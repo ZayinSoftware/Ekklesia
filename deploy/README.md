@@ -385,8 +385,10 @@ secret.
 | `INSTANCE` | The instance's name: its Compose project is `ekklesia-<name>`, its directories `<ETC_ROOT>/<name>` and `<STATE_ROOT>/<name>` | asked |
 | `HOSTNAME`, `STORAGE_HOSTNAME` | The installation's host name, which is the API's and, unless `ORIGINS=split`, the Dashboard's; and object storage's own. Each must be this installation's alone under the root. An install run never changes them | asked |
 | `PROXY` | How browsers reach it: `none`, nothing published; `existing`, a reverse proxy you already run in Docker; `other`, a reverse proxy on this host, through the installation's own routing service ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)); `tunnel`, a Cloudflare Tunnel ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)); or `caddy`, the installation's own proxy, with certificates it obtains itself ([The managed proxy](#the-managed-proxy)). Recorded | `none` |
-| `TUNNEL` | With `PROXY=tunnel`: `existing`, a tunnel you made in Cloudflare's dashboard. `managed`, one the installer provisions through Cloudflare's API, comes with a later part of the installer. Recorded | asked with `tunnel` |
+| `TUNNEL` | With `PROXY=tunnel`: `existing`, a tunnel you made in Cloudflare's dashboard; or `managed`, one the installer makes through Cloudflare's API ([A tunnel the installer makes](#a-tunnel-the-installer-makes)). Recorded | asked with `tunnel` |
 | `TUNNEL_TOKEN_FILE` | With `PROXY=tunnel`: the path of a file holding the tunnel's connector token, root's, mode 600 or stricter, with one link, named directly (not through a link). Needed at the first install, and by `tunnel-provision`; a later install run needs none, and refuses another token. The installer copies it and never deletes your file | asked at the first install with `tunnel` |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` | With `TUNNEL=managed`: your Cloudflare account's id, and the id of the zone that holds every one of the installation's host names, 32 hexadecimal characters each, as Cloudflare's dashboard shows them. Given, never discovered. Recorded; an install run never changes them | asked with `managed` |
+| `CLOUDFLARE_API_TOKEN_FILE` | With `TUNNEL=managed`: the path of a file holding Cloudflare's administrative token, checked as `TUNNEL_TOKEN_FILE` is. Read for the run alone, never kept: needed by every run that changes something at Cloudflare. A run without it makes no remote call | none |
 | `ORIGINS` | `same`, or `split`: the Dashboard on an origin of its own, `DASHBOARD_HOSTNAME` ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). Recorded | `same` |
 | `DASHBOARD_HOSTNAME` | The Dashboard's own host name, with `ORIGINS=split` only. Recorded | asked with `split` |
 | `PRIVATE` | `yes`: served on private networks only, and verified to be. `no`: public, which `PUBLIC_HOSTNAMES` must authorize. A tunnel is always public: `PROXY=tunnel` needs `no`. Recorded | `yes` |
@@ -446,7 +448,7 @@ secret.
 | `superuser-password` | `remove-superuser-password.sh`, then removes `POSTGRES_PASSWORD` from `postgres.env` and recreates `postgres` | (installer only, below) |
 | `services` | Starts everything | First boot 8 |
 | `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run. With `PROXY_LISTEN`, that one binding alone is published, and its listener's container is made with its gate closed; any other binding closes it | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
-| `tunnel` | With `PROXY=tunnel`: the connector token stored, the tunnel's journal and host binding, the exposure gate's configuration, and the routing service's tunnel listener checked from the gate. Prints your routes' origin settings. Nothing is opened. With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
+| `tunnel` | With `PROXY=tunnel`: the connector token stored, the tunnel's journal and host binding, the exposure gate's configuration, and the routing service's tunnel listener checked from the gate. With `TUNNEL=existing`, prints your routes' origin settings, and nothing is opened. With `TUNNEL=managed`, first makes the tunnel at Cloudflare with its routes closed and fetches its connector token, then lets the connector connect: nothing is public. With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel), [A tunnel the installer makes](#a-tunnel-the-installer-makes) |
 | (before `doctor`) | The storage under each location inspected for encryption, and the installation report written: reported, never required ([Storage encryption](#storage-encryption)) | `storage-encryption.sh` |
 | `backup-destination` | With `BACKUP_SHARE` a share: its mount, a systemd unit, mounted over SMB 3 with encryption required by the client and read back from the live mount; then the destination is recorded. With `later`, nothing | [The backup destination](#the-backup-destination) |
 | `backup-service` | With a share: the backup service, restic's REST server in its own Compose project, append-only, TLS from its own CA, no published port, storing on the share; its credentials made once. Never started unless the share is mounted encrypted | [The backup service](#the-backup-service) |
@@ -3746,6 +3748,77 @@ An ordinary install run given another token is refused, naming `tunnel-provision
 **Restores and clones.** The connector's token is not backed up. A restored or cloned installation
 does not match its host binding, so it stays closed until a later slice rebinds it (ADR 0102 S12), or
 `tunnel-provision` connects a token you rotated in the dashboard.
+
+### A tunnel the installer makes
+
+`PROXY=tunnel` with `TUNNEL=managed` has the installer make a tunnel of the installation's own through
+Cloudflare's API (ADR 0109). It needs your Cloudflare account's and zone's ids and, for each run that
+changes something at Cloudflare, an administrative token that Ekklesia never keeps. A tunnel is
+public, so it needs `PRIVATE=no` and `PUBLIC_HOSTNAMES` naming exactly the installation's host names.
+Everything of [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) about how it is reached,
+the guard, the exposure gate, the clearance and the fence holds for it too.
+
+**This part of the installer provisions it:** the tunnel, with its routes closed, and its connector.
+Publishing its host names (the routes and the DNS records), and removing it at Cloudflare, come with
+later parts. Until then an install with the owner in place stops at `publish`, and `tunnel-remove`,
+`tunnel-provision` and `discard` refuse it, changing nothing. `discard` is refused too when the tunnel's
+journal is here but its ledger is missing: that is lost state, never taken to mean nothing was made.
+
+**Before the first install:**
+- `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_ZONE_ID`, from the zone's overview page in Cloudflare's
+  dashboard. The zone must hold every host name of the installation.
+- An API token (**My Profile → API Tokens → Create Token**, a custom token) with exactly: **Account,
+  Cloudflare Tunnel, Edit** on that one account; **Zone, DNS, Edit** and **Zone, Zone, Read** on that
+  one zone. Give it an expiry. Put it in a file of root's, mode 600, such as `/root/cloudflare-token`,
+  and give its path as `CLOUDFLARE_API_TOKEN_FILE`. The installer checks that file as it checks
+  `TUNNEL_TOKEN_FILE`, and that it holds one line of 20 to 256 letters, digits, hyphens and
+  underscores. It never deletes your file. Once the runs that need the token are done, delete the file
+  and revoke the token in the dashboard.
+
+**What a run with the token does,** at the `tunnel` step:
+1. It reads the zone: it must belong to the account, and every host name must be in it, judged label
+   by label (`evilexample.org` is not in `example.org`). Nothing is changed before this check passes.
+2. It makes one tunnel, named `ekklesia-<installation id>-<32 hexadecimal characters>`. Every attempt
+   is recorded before it is sent. An attempt whose answer was lost is looked up by its exact name, and
+   is never presumed absent: a later run looks it up again. A tunnel that appears late is kept as a
+   spare, never used. At most three attempts are made in one run.
+3. It writes the tunnel's routes closed, the catch-all rule `http_status:404` alone, and reads them
+   back.
+4. It fetches the connector's token and stores it as an existing tunnel's,
+   `<ETC_ROOT>/<instance>/tunnel/connector/token` (root's, mode 400).
+5. It writes the journal, the gate's configuration and the clearance, so that the connector connects.
+   With the routes closed, nothing reaches the installation through it.
+
+Every later run with the token does this again: what was made is read back, and what is already as it
+should be is left alone. An attempt still unresolved is looked up again.
+
+**The API client** runs, one phase at a time, in a short-lived container of the installation's own
+image, as root with every capability dropped and a read-only root, on Docker's default bridge and on
+no network of the installation's, with no Docker socket and nothing in its environment. It talks only
+to `https://api.cloudflare.com`, verified against the image's public trust: no answer, variable or file
+changes either, and it refuses to start if a variable that could (such as `NODE_EXTRA_CA_CERTS` or a
+proxy variable) is set. It refuses redirects. The token reaches it on standard input alone: it is
+never in an argument, the environment, a file the installer writes, the record or a log. Its errors
+name the operation, the HTTP status and Cloudflare's error codes, never a response body.
+
+**The ledger,** `<ETC_ROOT>/<instance>/tunnel/cloudflare/ledger` (root's, mode 600), records every
+attempt and everything made at Cloudflare, with no token. Never edit or delete it: a ledger that is
+damaged or not this installation's, or one missing once the tunnel was set up, stops every remote step
+before it changes anything.
+
+**Drift.** If the tunnel is deleted, renamed or switched to local configuration in the dashboard, or
+its routes are changed there, the next run with the token stops and says so. It never repairs,
+overwrites or replaces anything, and never uses a spare instead.
+
+**Runs without the token** make no remote call:
+
+| State | Exit status |
+| --- | --- |
+| Not provisioned yet, or its provisioning interrupted | 4: waiting for the administrative token |
+| Provisioned, the initial owner pending | 3 |
+| Provisioned, the initial owner in place | 4 at `publish`: waiting for the administrative token |
+| Closed (its fence present) | 0, as an existing tunnel's |
+| On a host that does not match its binding | 1 |
 
 ### Fixed addresses on `edge`
 
