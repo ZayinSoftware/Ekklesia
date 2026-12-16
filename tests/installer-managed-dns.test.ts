@@ -147,6 +147,36 @@ describe("the routing service's DNS build", () => {
     expect(dockerfile).toContain("RUN setcap cap_net_bind_service=+ep /usr/bin/caddy");
   });
 
+  it("is judged as recorded by a command that installs nothing, whatever the checkout it runs from holds", async () => {
+    // status and maintenance have no commit: the build recorded, present as this installation built it,
+    // and the one the routing service runs, is what they report. Docker: the image's labels and id, and
+    // the routing service's container running the given image.
+    const tree = "0123456789abcdef0123456789abcdef01234567";
+    const words = (running: string) =>
+      withInstaller(
+        [
+          base(RECORDED_DNS),
+          "source_revision=''",
+          'mkdir -p "$(managed_directory)"',
+          `printf 'tag=ekklesia-main-routing-dns:0123456789ab\\ntree=${tree}\\nid=sha256:built\\n' >"$(dns_image_record)"`,
+          "dns_token_stored() { :; }",
+          'docker() { case "$1 $2" in',
+          `  "image inspect") case "$4" in *Labels*) printf '%s ${tree}\\n' "$install_id" ;; *) printf 'sha256:built\\n' ;; esac ;;`,
+          "  \"ps --all\") printf 'c1\\n' ;;",
+          `  "inspect --format") printf '${running}\\n' ;;`,
+          "  *) return 1 ;; esac; }",
+          "dns_words",
+        ].join("\n"),
+      );
+    const running = await words("sha256:built");
+    expect(running.code, running.output).toBe(0);
+    expect(running.output).toContain(
+      "DNS-01 through cloudflare: the routing service runs its recorded build, ekklesia-main-routing-dns:0123456789ab;",
+    );
+    const other = await words("sha256:another");
+    expect(other.output).toContain("the routing service does NOT run its recorded build");
+  });
+
   it("lists the build's modules from its binary with that one capability, which it cannot run without", async () => {
     // Docker as it answers for a binary with a file capability (setcap) that the container may not hold:
     // it is not run at all. The real daemon, for the Dockerfile's build: "exec /usr/bin/caddy: operation
