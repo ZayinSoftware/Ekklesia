@@ -1,9 +1,10 @@
 # 0120: The merge queue's run reuses a pull request run that passed on exactly the same files
 
-- Status: **Proposed** (2026-12-12). It records the maintainer's request of 2026-12-12: keep the merge
-  queue, but when the commit it tests has exactly the files a pull request's run already passed on,
-  do not run the whole suite again. The maintainer accepts or rejects this text in the review of the
-  pull request that adds it.
+- Status: **Accepted** (2026-12-13, by the maintainer, in the review of #206, the pull request that
+  added it). It records the maintainer's request of 2026-12-12: keep the merge queue, but when the
+  commit it tests has exactly the files a pull request's run already passed on, do not run the whole
+  suite again. Reuse is switched on under §5 by the pull request that follows #206, on the evidence
+  of 28 live queue verdicts from 2026-12-13 to 2026-12-15.
 - Date: 2026-12-12; revised 2026-12-13 after independent review (§2, §5).
 - Amends [0110](0110-merge-queue-for-main.md), from when reuse is switched on (§5):
   - §2, "a merge group runs every job a pull request runs": a merge group still runs every job, but
