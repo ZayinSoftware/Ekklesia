@@ -225,7 +225,7 @@ describe("network.managed-proxy", () => {
       summary: "Managed proxy closed until publish; client addresses unverified",
     });
     expect(closed.details).toContain(
-      "Closed until `publish`: port 80 answers only certificate challenges, and nothing answers on 443.",
+      "Closed until `publish`: nothing answers on 443, and port 80 answers only certificate challenges (with DNS-01, nothing).",
     );
     const after = managedProxyCheck(reading(section([site("valid", 80)])));
     expect(after.summary).toBe("Managed proxy published; client addresses unverified");

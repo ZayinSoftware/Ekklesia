@@ -76,6 +76,9 @@ const FAILURES: Readonly<Record<PublicCertificateFailureReason, string>> = Objec
   "rate-limited": "the CA's rate limit was reached",
   rejected: "the CA rejected the request",
   caa: "the name's CAA records do not allow this CA",
+  "dns-provider": "the DNS provider refused the challenge's record, or could not be reached",
+  "dns-zone": "the zone of the challenge's record could not be found in DNS",
+  "dns-propagation": "the challenge's record did not reach the zone's DNS servers in time",
   "ca-unreachable": "the CA could not be reached from this host",
   other: "the CA's answer was not one of the known kinds",
 });
@@ -231,7 +234,7 @@ export function managedProxyCheck(reading: InstallationReportReading): ManagedPr
       `As the installer last read it, at ${managed.inspectedAt}. ${RECORDED_ONLY}`,
       managed.phase === "published"
         ? "Published: the sites are open on LISTEN_ADDRESS, TCP ports 80 and 443."
-        : "Closed until `publish`: port 80 answers only certificate challenges, and nothing answers on 443.",
+        : "Closed until `publish`: nothing answers on 443, and port 80 answers only certificate challenges (with DNS-01, nothing).",
       "Client addresses unverified: audit attribution reduced. The listener trusts no forwarding header, and rate limiting stays on (ADR 0112 §2). The attended check against this listener comes with a later part of the installer.",
     ]),
     id: MANAGED_PROXY_CHECK_ID,
