@@ -429,7 +429,10 @@ export interface RemoteProxySection {
  * report holds no address, a host name included. `ekklesia-install status` names them on the host.
  */
 export type ManagedProxyPhase =
-  /** Before `publish`: port 80 answers only certificate challenges, and nothing answers on 443. */
+  /**
+   * Before `publish`: nothing answers on 443, and port 80 answers HTTP-01's certificate challenges alone
+   * (with DNS-01, nothing at all).
+   */
   "challenge-only" | "published";
 
 /** ADR 0112 §6's states, each relative to the certificate's own lifetime: a warning when less than a
@@ -470,6 +473,11 @@ export const PUBLIC_CERTIFICATE_FAILURES = Object.freeze([
   "rate-limited",
   "rejected",
   "caa",
+  // DNS-01 (S3b-3): the provider refused the record or was unreachable, the zone was not found, or the
+  // record did not reach the zone's servers in time.
+  "dns-provider",
+  "dns-zone",
+  "dns-propagation",
   "ca-unreachable",
   "other",
 ] as const);

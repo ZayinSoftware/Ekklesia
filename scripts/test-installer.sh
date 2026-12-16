@@ -68,7 +68,13 @@
 #     refusals, a port already held among them; before publish only challenges on port 80 and nothing on
 #     443, a failed attempt named in plain words; publish waiting for the certificates and checking them
 #     from storage and through the listener; a re-run changing nothing; renewal without a restart; and
-#     an expired certificate kept in service as it is.
+#     an expired certificate kept in service as it is;
+#   - its DNS-01 (CERTIFICATES=dns-01), in private mode with a delegated challenge zone, through the
+#     suite's TEST-ONLY DNS provider and a test DNS server (BIND) on this runner, never Cloudflare: the
+#     token file's checks, an invalid replacement changing nothing, a token the provider refuses named
+#     at once while the certificates keep serving, a corrected one renewing them; nothing on port 80 or
+#     443 before publish; the token in the routing service alone and in no log; the build recorded; and
+#     the production build (Cloudflare's module) checked offline with a dummy token.
 
 set -Eeuo pipefail
 
@@ -138,9 +144,11 @@ t="${base}-t"
 u="${base}-u"
 # PROXY=tunnel with a tunnel the installer makes (ADR 0109), against a fake of Cloudflare's API.
 n="${base}-n"
-# PROXY=caddy's one, the managed proxy with certificates from a test ACME server (ADR 0112).
+# PROXY=caddy's two, the managed proxy with certificates from a test ACME server (ADR 0112): P by
+# HTTP-01, Q by DNS-01.
 p="${base}-p"
-instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$n" "$p" "$r" "$t" "$u" "$x" "$y")
+q="${base}-q"
+instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$n" "$p" "$q" "$r" "$t" "$u" "$x" "$y")
 # The builders the installer creates (named, so a CI sweep finds them by this run's prefix): the shared
 # one, one too small to build with, and one a test plants without the installer's mark.
 builder="${project}-b"
@@ -168,6 +176,8 @@ short_state_root="${short_root}/s"
 started="$(date +%s)"
 runs=0
 harness_built=0
+# TEST-ONLY addresses this run added to the loopback interface (add_listen_address), removed by cleanup.
+listen_addresses=()
 
 step() { echo "==> $*"; }
 pass() { echo "ok   $*"; }
@@ -177,7 +187,7 @@ fail() {
 }
 
 cleanup() {
-  local status=$? instance
+  local status=$? instance address
   trap - EXIT INT TERM
   # Exactly this run's instances: their Compose projects, and the images the installer built for them.
   for instance in "${instances[@]}"; do
@@ -208,6 +218,11 @@ cleanup() {
     -rf "/host-tmp/${project}" "/host-tmp/${short_root#/tmp/}" >/dev/null 2>&1 || status=1
   docker network ls --quiet --filter "label=${EKKLESIA_CI_LABEL}=${project}" |
     xargs -r docker network rm >/dev/null 2>&1 || true
+  # The addresses before the harness image, which removes them.
+  for address in "${listen_addresses[@]}"; do
+    docker run --rm --network host --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" --entrypoint ip "$harness_image" \
+      addr del "${address}/32" dev lo >/dev/null 2>&1 || status=1
+  done
   if ((harness_built)); then
     docker image rm --force "$harness_image" >/dev/null 2>&1 || true
   fi
@@ -439,8 +454,9 @@ network_refusal caddy-certificates "CERTIFICATES is required" PROXY=caddy PRIVAT
   "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
 network_refusal caddy-private "CERTIFICATES=http-01 needs Let's Encrypt to reach this host on port 80, which private mode refuses" \
   PROXY=caddy CERTIFICATES=http-01
-network_refusal caddy-dns "CERTIFICATES=dns-01 comes with a later part of the installer (ADR 0112, slice S3b-3)" \
-  PROXY=caddy CERTIFICATES=dns-01
+network_refusal caddy-dns "DNS_PROVIDER is required" PROXY=caddy CERTIFICATES=dns-01
+network_refusal caddy-private-ca "CERTIFICATES=private-ca comes with a later part of the installer (ADR 0112, slice S3b-4)" \
+  PROXY=caddy CERTIFICATES=private-ca
 network_refusal caddy-elsewhere "CERTIFICATES is only for PROXY=caddy" PROXY=existing CERTIFICATES=http-01
 network_refusal caddy-address-elsewhere "LISTEN_ADDRESS is only for PROXY=caddy" PROXY=existing LISTEN_ADDRESS=192.0.2.10
 network_refusal tunnel-kind "TUNNEL is required" PROXY=tunnel PRIVATE=no
@@ -2827,6 +2843,375 @@ hrun jq -e '[.managedProxy.sites[] | select(.state == "expired" and .lastFailure
   "$p_report" >/dev/null || fail "P's report does not say the expired certificate and why its renewal failed."
 pass "the hourly task reports P's failed renewals as they occur, and its expired certificate, in its output and Doctor's report"
 harness_checkout="${stage}/src"
+
+# --- Networking: the managed proxy's DNS-01 (CERTIFICATES=dns-01; ADR 0112, slice S3b-3) ----------
+
+step "The managed proxy with DNS-01 (ADR 0112): private mode, a delegated challenge zone, the token's checks and replacement, the production build"
+# Nothing here reaches Cloudflare, Let's Encrypt or a real domain (§9). Q is installed from a second test
+# source, whose ACME endpoint names a second Pebble and the test DNS server, and whose DNS build
+# (deploy/caddy-dns) adds the suite's TEST-ONLY provider (tests/fixtures/caddy-dns-test) instead of
+# Cloudflare's: it is configured exactly as Cloudflare's is, with the token read through {file.*}, and
+# sends RFC 2136 updates signed with the token as a TSIG key's secret. The test DNS server is BIND,
+# pinned by digest; Pebble resolves the challenges through it. The production build, with Cloudflare's
+# module, is built from the commit under test and checked offline at the end.
+bind_image="internetsystemsconsortium/bind9:9.20@sha256:978201d91548ec63c3b1c1befd5e6a3c9fa127f79f9058fd82d8e3493fe90ce1"
+q_hosts="${q}.installer.test storage.${q}.installer.test"
+q_routing="ekklesia-${q}-routing-1"
+dns_files="${stage}/dns"
+dns_src="${stage}/dns-src"
+challenge_domain=challenges.test
+
+# P is done. Its routing service is stopped, as an operator may stop it, and its record still claims
+# its address: an installation's LISTEN_ADDRESS is its own (ADR 0112 §2), so Q is refused it below, and
+# is given a second address of this host.
+docker stop --time 10 "$p_routing" >/dev/null || fail "P's routing service could not be stopped."
+# add_listen_address <address>: a TEST-ONLY address of this host for a managed proxy after P's, on the
+# loopback interface: no other machine sees it, and cleanup removes it.
+add_listen_address() {
+  [[ "$(hrun ip -o -4 addr show)" != *" inet $1/"* ]] || fail "$1 is already an address of this host."
+  docker run --rm --network host --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" --entrypoint ip "$harness_image" \
+    addr add "$1/32" dev lo || fail "$1 could not be added to this host's loopback interface."
+  listen_addresses+=("$1")
+}
+q_ip=10.254.0.21
+add_listen_address "$q_ip"
+
+# dns_secret: a TEST-ONLY TSIG secret whose base64 is also of a Cloudflare token's form: 33 random
+# bytes (so no padding), drawn again until neither + nor / is in it.
+dns_secret() {
+  local secret
+  for _ in $(seq 1 200); do
+    secret="$(openssl rand -base64 33)"
+    if [[ "$secret" =~ ^[A-Za-z0-9]{44}$ ]]; then
+      printf '%s' "$secret"
+      return 0
+    fi
+  done
+  return 1
+}
+q_token="$(dns_secret)" && q_refused_token="$(dns_secret)" || fail "no TEST-ONLY TSIG secret of a token's form was drawn."
+dns_admin="$(openssl rand -base64 32)"
+hrun install -d -m 755 "$dns_files"
+{
+  printf 'key "ekklesia-test" { algorithm hmac-sha256; secret "%s"; };\n' "$q_token"
+  printf 'key "suite-admin" { algorithm hmac-sha256; secret "%s"; };\n' "$dns_admin"
+  printf 'options { directory "/var/cache/bind"; listen-on { any; }; listen-on-v6 { none; }; allow-query { any; };\n'
+  # Recursion, so that Pebble's lookup follows a host name's CNAME into the challenge zone.
+  printf '  recursion yes; allow-recursion { any; }; dnssec-validation no; };\n'
+  # The token may write TXT records in the challenge zone alone: the host names' zone is the suite's.
+  printf 'zone "installer.test" { type primary; file "/var/lib/bind/installer.test.zone"; update-policy { grant suite-admin zonesub ANY; }; };\n'
+  printf 'zone "%s" { type primary; file "/var/lib/bind/challenges.zone"; update-policy { grant ekklesia-test zonesub TXT; }; };\n' "$challenge_domain"
+} | hrun sh -c 'umask 022; cat >"$1"' put "${dns_files}/named.conf"
+# Q's host name is delegated from the start; its storage name not yet, as an operator who has not added
+# that CNAME would have it.
+printf '$TTL 1\n@ IN SOA ns.installer.test. hostmaster.installer.test. 1 60 60 60 1\n@ IN NS ns.installer.test.\nns IN A 127.0.0.1\n_acme-challenge.%s IN CNAME _acme-challenge.%s.installer.test.%s.\n' \
+  "$q" "$q" "$challenge_domain" | hrun sh -c 'umask 022; cat >"$1"' put "${dns_files}/installer.test.zone"
+printf '$TTL 1\n@ IN SOA ns.installer.test. hostmaster.installer.test. 1 60 60 60 1\n@ IN NS ns.installer.test.\n' |
+  hrun sh -c 'umask 022; cat >"$1"' put "${dns_files}/challenges.zone"
+docker run -d --name "${project}-bind" "${label[@]}" --network "$acme_network" \
+  -p "${managed_ip}:5353:53/udp" -p "${managed_ip}:5353:53/tcp" -v "${dns_files}:/suite:ro" --entrypoint sh "$bind_image" \
+  -c 'cp /suite/*.zone /var/lib/bind/ && chown -R bind:bind /var/lib/bind && exec named -u bind -f -c /suite/named.conf' \
+  >/dev/null || fail "the test DNS server could not be started."
+for _ in $(seq 1 30); do
+  [[ -n "$(docker exec "${project}-bind" dig +short @127.0.0.1 SOA "$challenge_domain" 2>/dev/null)" ]] && break
+  sleep 1
+done
+[[ -n "$(docker exec "${project}-bind" dig +short @127.0.0.1 SOA "$challenge_domain" 2>/dev/null)" ]] ||
+  fail "the test DNS server does not answer for ${challenge_domain}."
+bind_ip="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${acme_network}\").IPAddress}}" "${project}-bind")"
+# challenge_cname <host name>: the operator's delegation of the host name's challenge.
+challenge_cname() {
+  printf 'server 127.0.0.1 53\nzone installer.test\nupdate add _acme-challenge.%s. 1 CNAME _acme-challenge.%s.%s.\nsend\n' \
+    "$1" "$1" "$challenge_domain" | docker exec -i "${project}-bind" nsupdate -y "hmac-sha256:suite-admin:${dns_admin}"
+}
+docker run -d --name "${project}-pebble-dns" "${label[@]}" --network "$acme_network" \
+  -p "${managed_ip}:14001:14000" -p "${managed_ip}:15001:15000" \
+  -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=0 -v "${acme_files}:/acme:ro" "$pebble_image" \
+  -config /acme/pebble.json -dnsserver "${bind_ip}:53" >/dev/null || fail "the second Pebble could not be started."
+for _ in $(seq 1 60); do
+  hrun curl -sf --noproxy '*' --cacert "${acme_files}/directory-ca.crt" -o "${dns_files}/public-root.pem" \
+    "https://${managed_ip}:15001/roots/0" && break
+  sleep 1
+done
+hrun grep -q 'BEGIN CERTIFICATE' "${dns_files}/public-root.pem" || fail "the second Pebble's TEST-ONLY issuing root could not be read."
+
+# The test source: the commit under test, and one more commit. Its ACME endpoint names the second
+# Pebble and the test DNS server, which Caddy looks the zones up with; its DNS build adds the test
+# provider, given the address the routing service reaches the test DNS server at.
+hrun cp -a "${stage}/src" "$dns_src"
+hrun install -d -m 755 "${dns_src}/deploy/acme-endpoint.test"
+hrun cp "${acme_files}/directory-ca.crt" "${dns_src}/deploy/acme-endpoint.test/directory-roots.pem"
+hrun cp "${dns_files}/public-root.pem" "${dns_src}/deploy/acme-endpoint.test/public-roots.pem"
+printf '%s\n' "# TEST-ONLY: the installer suite's test source (scripts/test-installer.sh), never a release's." \
+  "directory=https://${managed_ip}:14001/dir" "issuer=CN=Pebble Intermediate CA*" \
+  "directory-roots=deploy/acme-endpoint.test/directory-roots.pem" \
+  "public-roots=deploy/acme-endpoint.test/public-roots.pem" "renew-interval=10s" "dns-resolvers=${managed_ip}:5353" |
+  hrun sh -c 'umask 022; cat >"$1"' put "${dns_src}/deploy/acme-endpoint.conf"
+hrun sh -c 'cd "$1/deploy/caddy-dns" && rm -- go.mod go.sum main.go modules && cp -R "$1/tests/fixtures/caddy-dns-test/." .' \
+  swap "$dns_src" || fail "the test source's DNS build could not be given the test provider."
+printf 'package ekklesiatest\n\n// TEST-ONLY: written by scripts/test-installer.sh.\nconst (\n\tserver  = "%s:5353"\n\tkeyName = "ekklesia-test."\n)\n' \
+  "$managed_ip" | hrun sh -c 'umask 022; cat >"$1"' put "${dns_src}/deploy/caddy-dns/ekklesiatest/server.go"
+hrun git -c safe.directory="$dns_src" -C "$dns_src" add -A
+hrun git -c safe.directory="$dns_src" -C "$dns_src" -c user.name=test -c user.email=test@installer.test \
+  commit --quiet -m "TEST-ONLY: the ACME endpoint names Pebble, and the DNS build adds the test provider"
+harness_checkout="$dns_src"
+
+# The tokens: Q's, one the test DNS server refuses, one others can read, and one of no token's form.
+hrun sh -c 'cd "$1" && umask 077 && printf "%s\n" "$2" >q-token && printf "%s\n" "$3" >q-token-refused &&
+  printf "not a token\n" >q-token-malformed && umask 022 && printf "%s\n" "$2" >q-token-readable' \
+  tokens "$dns_files" "$q_token" "$q_refused_token"
+q_answers() { # q_answers <token file> [<LISTEN_ADDRESS>]
+  answers_for "$q" "PROXY=caddy"$'\n'"CERTIFICATES=dns-01"$'\n'"LISTEN_ADDRESS=${2:-$q_ip}"$'\n'"PRIVATE=yes"$'\n'"DNS_PROVIDER=cloudflare"$'\n'"DNS_CHALLENGE_DOMAIN=${challenge_domain}"$'\n'"DNS_TOKEN_FILE=${dns_files}/$1"$'\n'
+}
+for token in q-token q-token-refused q-token-malformed q-token-readable; do
+  q_answers "$token" | put "${stage}/answers/${token/token/answers}.env"
+done
+q_answers q-token "$managed_ip" | put "${stage}/answers/q-answers-shared.env"
+# q_diagnose: before Q's certificates fail a check, what the suite could not see in its last lines: the
+# managed proxy's section of the last status, and the routing service's last warnings and errors, either
+# token masked.
+q_diagnose() {
+  local logs
+  echo "test-installer: Q's managed proxy, as its last status shows it:" >&2
+  sed -n '/^Managed proxy:/,/^$/p' <<<"$output" >&2
+  logs="$(docker logs --tail 300 "$q_routing" 2>&1 || true)"
+  echo "test-installer: the last warnings and errors of Q's routing service:" >&2
+  grep -E '"level":"(warn|error)"' <<<"$logs" | tail -n 15 | cut -c1-700 |
+    sed -e "s/${q_token}/<token>/g" -e "s/${q_refused_token}/<token>/g" >&2 || true
+}
+# q_token_absent <description>: no output of the last run holds either token.
+q_token_absent() {
+  if grep -qF -e "$q_token" -e "$q_refused_token" <<<"$output"; then fail "$1 repeated a token."; fi
+}
+
+installer q-readable 1 install --answers "${stage}/answers/q-answers-readable.env"
+expect_output "a token others can read" "must be 600 or stricter"
+q_token_absent "the refusal of a token others can read"
+hrun test ! -e "${etc_root}/${q}" || fail "a refused DNS-01 install made a directory."
+pass "a token file others can read is refused before anything is made, and the refusal never repeats it"
+
+installer q-shared 1 install --answers "${stage}/answers/q-answers-shared.env"
+expect_output "P's address" "${managed_ip} already serves ports 80 and 443 for ${p} under ${etc_root}; two installations cannot share LISTEN_ADDRESS."
+hrun test ! -e "${etc_root}/${q}" || fail "an install refused P's address made a directory."
+pass "an address another installation records as its LISTEN_ADDRESS is refused, with that installation's routing service stopped, before anything is made"
+
+# Q, its owner pending: in private mode, its certificates come through DNS-01, its storage name's first
+# attempt failing as long as that name's CNAME is missing.
+installer q-install 3 install --answers "${stage}/answers/q-answers.env"
+q_token_absent "Q's install"
+expect_output "Q" "ingress: the managed proxy, published on ${q_ip} ports 80 and 443 alone, answering nothing until publish (DNS-01)"
+expect_output "Q" "Building the routing service's Caddy with its DNS provider's module"
+expect_output "Q" "The DNS token is stored, root's and readable by root alone, in ${etc_root}/${q}/routing/dns/token"
+expect_output "Q" "Not checked: what the token may change"
+expect_output "Q" "Closed until the initial owner exists: nothing answers on port 80 or 443; the certificates come through DNS-01."
+expect_output "Q" "DNS-01 through cloudflare: the routing service runs its recorded build, ekklesia-${q}-routing-dns:"
+expect_output "Q" "challenges delegated to ${challenge_domain}."
+for _ in $(seq 1 45); do
+  installer q-status 0 status --answers "${stage}/answers/q-answers.env"
+  grep -qF "storage.${q}.installer.test: its last attempt failed: the CA did not find the challenge's TXT record" <<<"$output" &&
+    grep -qF " ${q}.installer.test: valid until" <<<"$output" && break
+  sleep 2
+done
+expect_output "Q's status" "Managed proxy: on ${q_ip}, TCP ports 80 and 443: closed until publish (DNS-01: nothing answers)"
+grep -qF " ${q}.installer.test: valid until" <<<"$output" || q_diagnose
+expect_output "Q's status" " ${q}.installer.test: valid until"
+expect_output "Q's status" "storage.${q}.installer.test: its last attempt failed: the CA did not find the challenge's TXT record: check that the token reaches the zone, and that _acme-challenge.<host name> is a CNAME to _acme-challenge.<host name>.${challenge_domain}."
+pass "Q, its owner pending, exits 3; its host name's certificate comes through the delegated challenge zone, and its storage name's missing CNAME is named in plain words"
+
+# Before publish: nothing answers on either port, and the routing service alone publishes, exactly as P's.
+for name in $q_hosts; do
+  code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: ${name}" "http://${q_ip}/" || true)"
+  [[ "$code" == 000 ]] || fail "before publish, port 80 answered ${name} with ${code}."
+  if hrun curl -sk --noproxy '*' -o /dev/null --max-time 5 --resolve "${name}:443:${q_ip}" "https://${name}/"; then
+    fail "before publish, something answered HTTPS for ${name} on 443."
+  fi
+done
+[[ "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$q_routing")" == \
+  "{\"443/tcp\":[{\"HostIp\":\"${q_ip}\",\"HostPort\":\"443\"}],\"80/tcp\":[{\"HostIp\":\"${q_ip}\",\"HostPort\":\"80\"}]}" ]] ||
+  fail "Q's routing service publishes $(docker inspect --format '{{json .HostConfig.PortBindings}}' "$q_routing")."
+q_facts="$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}} {{.HostConfig.SecurityOpt}}' "$q_routing")"
+[[ "$q_facts" =~ ^true\ \[ALL\]\ \[(CAP_)?NET_BIND_SERVICE\]\ \[no-new-privileges:true\]$ ]] ||
+  fail "Q's routing service is not read-only, with only its binary's capability: ${q_facts}."
+# The build it runs is the one recorded, from the test source's tree, listing exactly the test provider.
+q_build="$(docker inspect --format '{{.Config.Image}}' "$q_routing")"
+q_tree="$(hrun git -c safe.directory="$dns_src" -C "$dns_src" rev-parse 'HEAD:deploy/caddy-dns')"
+[[ "$q_build" == "ekklesia-${q}-routing-dns:${q_tree:0:12}" ]] || fail "Q's routing service runs ${q_build}, not its DNS build."
+modules="$(docker run --rm --network none "${label[@]}" --entrypoint caddy "$q_build" list-modules --skip-standard)"
+[[ "$(grep -E '^[a-z0-9_]+(\.[a-z0-9_]+)+$' <<<"$modules")" == dns.providers.ekklesiatest ]] || fail "Q's DNS build lists other modules."
+hrun jq -e --arg image "$q_build" --arg id "$(docker inspect --format '{{.Image}}' "$q_routing")" --arg tree "$q_tree" \
+  --arg golang "$(sed -n 's/^FROM \(golang:[^[:space:]]*\) AS build$/\1/p' deploy/caddy-dns/Dockerfile)" \
+  '.composition.routingBuild == {directory: "deploy/caddy-dns", tree: $tree, image: $image, imageId: $id} and
+    (.composition.dependencyImages | index($golang) != null)' "${state_root}/${q}/installation.json" >/dev/null ||
+  fail "Q's installation record does not name its DNS build, or the build's Go toolchain."
+pass "before publish, nothing answers on Q's ports 80 and 443; its routing service runs the recorded DNS build, read-only, with its binary's one capability"
+
+# The token: root's and 400 in a 700 directory, read-only in the routing service alone, and nowhere else.
+[[ "$(hrun stat -c '%u %a' "${etc_root}/${q}/routing/dns" "${etc_root}/${q}/routing/dns/token")" == $'0 700\n0 400' ]] ||
+  fail "Q's stored token is not root's, 400, in a directory of mode 700."
+hrun cmp -s "${dns_files}/q-token" "${etc_root}/${q}/routing/dns/token" || fail "Q's stored token is not the one given."
+for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${q}"); do
+  mounts="$(docker inspect --format '{{range .Mounts}}{{.Source}}>{{.Destination}}:{{.RW}} {{end}}' "$id")"
+  if [[ "$(docker inspect --format '{{.Name}}' "$id")" == "/${q_routing}" ]]; then
+    [[ "$mounts" == *"${etc_root}/${q}/routing/dns>/run/ekklesia-dns:false "* ]] ||
+      fail "Q's routing service does not read its token's directory read-only: ${mounts}."
+  else
+    [[ "$mounts" != *"/routing/dns"* && "$mounts" != *"/run/ekklesia-dns"* ]] ||
+      fail "$(docker inspect --format '{{.Name}}' "$id") is given Q's DNS token: ${mounts}."
+  fi
+  ! output_has_text "$q_token" docker inspect "$id" && ! output_has_text "$q_refused_token" docker inspect "$id" ||
+    fail "$(docker inspect --format '{{.Name}}' "$id")'s configuration holds a token."
+done
+! output_has_text "$q_token" docker logs "$q_routing" || fail "Q's routing service logged its token."
+! docker run --rm --network none "${label[@]}" -v "ekklesia-${q}_acme-data:/data:ro" --entrypoint grep "$postgres_image" \
+  -rqF "$q_token" /data || fail "Q's ACME volume holds its token."
+[[ "$(hrun grep -rlF "$q_token" "${etc_root}/${q}" "${state_root}/${q}")" == "${etc_root}/${q}/routing/dns/token" ]] ||
+  fail "Q's token is written somewhere other than its own file."
+pass "Q's token is root's and 400 in a 700 directory, read-only in the routing service alone, and in no configuration, log, ACME state or record"
+
+# A replacement of no token's form changes nothing (§5).
+q_before="$(instance_state "$q")"
+installer q-malformed 1 install --answers "${stage}/answers/q-answers-malformed.env"
+expect_output "a malformed token" "not one line holding a Cloudflare API token"
+diff <(printf '%s\n' "$q_before") <(printf '%s\n' "$(instance_state "$q")") >&2 ||
+  fail "a refused replacement of Q's token changed something."
+hrun cmp -s "${dns_files}/q-token" "${etc_root}/${q}/routing/dns/token" || fail "a refused replacement changed Q's stored token."
+pass "a replacement token of no token's form is refused, and the stored token, the certificates and the running service stay exactly as they were"
+
+# A token of the right form that the provider refuses (§5): stored, and the routing service started
+# again with it; the certificate it holds is kept, and the storage name's next attempt fails, named at
+# once (§6).
+q_started="$(docker inspect --format '{{.State.StartedAt}}' "$q_routing")"
+installer q-refused 3 install --answers "${stage}/answers/q-answers-refused.env"
+q_token_absent "the replacement"
+expect_output "a replaced token" "The DNS token is stored, root's and readable by root alone"
+[[ "$(docker inspect --format '{{.State.StartedAt}}' "$q_routing")" != "$q_started" ]] ||
+  fail "Q's routing service was not started again with its new token."
+hrun cmp -s "${dns_files}/q-token-refused" "${etc_root}/${q}/routing/dns/token" || fail "Q's token was not replaced."
+for _ in $(seq 1 45); do
+  installer q-refused-status 0 status --answers "${stage}/answers/q-answers-refused.env"
+  grep -qF "storage.${q}.installer.test: its last attempt failed: the DNS provider refused" <<<"$output" && break
+  sleep 2
+done
+expect_output "Q's refused token" "storage.${q}.installer.test: its last attempt failed: the DNS provider refused the challenge's record, or could not be reached: check the token (DNS_TOKEN_FILE), that it may edit the zone, and that Cloudflare's API is reachable from this host."
+grep -qE "^ +${q}\.installer\.test: (valid until|EXPIRED on)" <<<"$output" || fail "Q's host name's certificate was not kept."
+q_token_absent "Q's status"
+pass "a token the provider refuses replaces the stored one and restarts the routing service; the certificate it holds is kept, and the next attempt's failure is named at once"
+
+# Publish, with the corrected token and the storage name's CNAME added: the token is replaced again,
+# and both certificates come through before anything opens.
+challenge_cname "storage.${q}.installer.test" || fail "the storage name's CNAME could not be added."
+q_started="$(docker inspect --format '{{.State.StartedAt}}' "$q_routing")"
+q_password="$(openssl rand -hex 24)"
+installer_with_password q-publish 0 "$q_password" install --answers "${stage}/answers/q-answers.env"
+q_token_absent "Q's publish"
+expect_output "Q published" "The DNS token is stored, root's and readable by root alone"
+[[ "$(docker inspect --format '{{.State.StartedAt}}' "$q_routing")" != "$q_started" ]] ||
+  fail "Q's routing service was not started again with its corrected token."
+hrun cmp -s "${dns_files}/q-token" "${etc_root}/${q}/routing/dns/token" || fail "Q's corrected token was not stored."
+expect_output "Q published" "The certificates as the routing service stored them, checked by name, chain, issuer and date:"
+expect_output "Q published" "Local readiness: verified through the listener, by the installation's host names."
+expect_output "Q published" "The sites are open on ${q_ip}, ports 80 and 443."
+for name in $q_hosts; do
+  redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 -H "Host: ${name}" "http://${q_ip}/" || true)"
+  [[ "$redirect" == "308 https://${name}/" ]] || fail "port 80 answered ${name} with ${redirect}, not a redirect to HTTPS."
+done
+q_served() {
+  hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{http_version}' --max-time 10 \
+    --cacert "${dns_src}/deploy/acme-endpoint.test/public-roots.pem" --resolve "$1:443:${q_ip}" \
+    "https://$1/api/v1/health/ready" || true
+}
+[[ "$(q_served "${q}.installer.test")" == "200 2" ]] ||
+  fail "Q's API through the listener answered $(q_served "${q}.installer.test"), not 200 over HTTP/2."
+# The storage name's certificate verifies too: object storage answers, whatever it says to a bare request.
+[[ "$(q_served "storage.${q}.installer.test")" =~ ^[1-5][0-9][0-9]\ 2$ ]] ||
+  fail "Q's storage name through the listener answered $(q_served "storage.${q}.installer.test") over a verified connection."
+for _ in $(seq 1 30); do
+  installer q-published-status 0 status --answers "${stage}/answers/q-answers.env"
+  grep -qF "its last attempt failed" <<<"$output" || break
+  sleep 2
+done
+! grep -qF "its last attempt failed" <<<"$output" || fail "Q's status still names a failed attempt once both certificates were obtained."
+pass "with the corrected token and the CNAME added, publish waits for both certificates and serves Q's sites over HTTP/2 with the second Pebble's chain verified; the failures are cleared"
+
+# A re-run changes nothing, and restarts nothing: the token given again is the one stored.
+q_before="$(instance_state "$q")"
+installer q-again 0 install --answers "${stage}/answers/q-answers.env"
+expect_verified_again "Q again" "doctor"
+diff <(printf '%s\n' "$q_before") <(printf '%s\n' "$(instance_state "$q")") >&2 || fail "Q's re-run changed something."
+pass "a re-run of Q, its token given again, verifies every step again and changes nothing"
+
+# Renewal through DNS-01, with no restart.
+q_serial() {
+  hrun sh -c 'openssl s_client -connect "$1:443" -servername "$2" </dev/null 2>/dev/null | openssl x509 -noout -serial 2>/dev/null' \
+    serial "$q_ip" "$1"
+}
+q_started="$(docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' "$q_routing")"
+first_serial="$(q_serial "${q}.installer.test")"
+[[ "$first_serial" == serial=* ]] || fail "Q's listener presented no certificate."
+renewed=""
+for _ in $(seq 1 $((pebble_validity / 2 + 30))); do
+  renewed="$(q_serial "${q}.installer.test")"
+  [[ "$renewed" == serial=* && "$renewed" != "$first_serial" ]] && break
+  sleep 2
+done
+[[ "$renewed" != "$first_serial" ]] || fail "Q's certificate was not renewed within its ${pebble_validity}-second lifetime."
+[[ "$(docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' "$q_routing")" == "$q_started" ]] ||
+  fail "Q's routing service restarted to renew."
+[[ "$(q_served "${q}.installer.test")" == "200 2" ]] || fail "Q's API answered $(q_served "${q}.installer.test") after the renewal."
+pass "the routing service renews Q's certificates through DNS-01, and serves the new ones without a restart"
+harness_checkout="${stage}/src"
+docker rm --force "${project}-pebble-dns" "${project}-bind" >/dev/null
+
+# The production build, as the installer builds it for an operator: Caddy's pinned version with
+# Cloudflare's module alone, its binary's one capability, and {file.*} resolved in the token's field
+# (§5, §9). Offline: no network at all, so the token, a dummy of the right form, reaches nobody.
+dns_production="${project}:dns-production"
+DOCKER_BUILDKIT=1 docker build --quiet --label "${EKKLESIA_CI_LABEL}=${project}" --tag "$dns_production" deploy/caddy-dns >/dev/null ||
+  fail "the production DNS build (deploy/caddy-dns) could not be made."
+modules="$(docker run --rm --network none "${label[@]}" --entrypoint caddy "$dns_production" list-modules --skip-standard)"
+[[ "$(grep -E '^[a-z0-9_]+(\.[a-z0-9_]+)+$' <<<"$modules")" == dns.providers.cloudflare ]] || fail "the production DNS build lists other modules."
+caddy_version="${managed_caddy_image#caddy:}"
+[[ "$(docker run --rm --network none "${label[@]}" --entrypoint caddy "$dns_production" version)" == "v${caddy_version%%-*} "* ]] ||
+  fail "the production DNS build is not Caddy ${caddy_version%%-*}."
+[[ "$(docker run --rm --network none "${label[@]}" --entrypoint getcap "$dns_production" /usr/bin/caddy)" == "/usr/bin/caddy cap_net_bind_service=ep" ]] ||
+  fail "the production DNS build's binary lacks its one capability."
+[[ "$(docker image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{.Config.User}} {{.Config.WorkingDir}}' "$dns_production")" == \
+  "$(docker image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{.Config.User}} {{.Config.WorkingDir}}' "$managed_caddy_image")" ]] ||
+  fail "the production DNS build runs otherwise than the pinned Caddy image."
+dummy_token="TESTONLY$(openssl rand -hex 16)"
+hrun sh -c 'cd "$1" && umask 077 && mkdir production malformed && printf "%s\n" "$2" >production/token &&
+  printf "TESTONLY-short\n" >malformed/token && umask 022 &&
+  printf "%s\n" "{\"admin\": {\"disabled\": true}, \"logging\": {\"logs\": {\"default\": {\"level\": \"DEBUG\"}}},
+  \"storage\": {\"module\": \"file_system\", \"root\": \"/tmp/caddy\"},
+  \"apps\": {\"tls\": {\"certificates\": {\"automate\": [\"dns-check.installer.test\"]}, \"automation\": {\"policies\": [{
+    \"subjects\": [\"dns-check.installer.test\"], \"issuers\": [{\"module\": \"acme\", \"ca\": \"https://acme.installer.test/directory\",
+    \"challenges\": {\"http\": {\"disabled\": true}, \"tls-alpn\": {\"disabled\": true},
+      \"dns\": {\"provider\": {\"name\": \"cloudflare\", \"api_token\": \"{file./run/ekklesia-dns/token}\"}}}}]}]}}}}" >production.json' \
+  production "$dns_files" "$dummy_token"
+docker run -d --name "${project}-dns-production" "${label[@]}" --network none --read-only --tmpfs /tmp \
+  -v "${dns_files}/production:/run/ekklesia-dns:ro" -v "${dns_files}/production.json:/etc/ekklesia-dns.json:ro" \
+  --entrypoint caddy "$dns_production" run --config /etc/ekklesia-dns.json >/dev/null ||
+  fail "the production DNS build could not be started."
+for _ in $(seq 1 30); do
+  output_has_text dns-check.installer.test docker logs "${project}-dns-production" && break
+  sleep 1
+done
+[[ "$(docker inspect --format '{{.State.Running}}' "${project}-dns-production")" == true ]] || {
+  docker logs "${project}-dns-production" 2>&1 | tail -n 20 >&2
+  fail "the production DNS build did not start with a dummy token of the right form."
+}
+output_has_text dns-check.installer.test docker logs "${project}-dns-production" ||
+  fail "the production DNS build did not begin to obtain a certificate."
+! output_has_text "$dummy_token" docker logs "${project}-dns-production" || fail "the production DNS build logged its token."
+docker rm --force "${project}-dns-production" >/dev/null
+# A token of the wrong form stops Caddy from starting at all: why the installer checks the form first.
+if timeout 60 docker run --rm --network none "${label[@]}" --read-only --tmpfs /tmp \
+  -v "${dns_files}/malformed:/run/ekklesia-dns:ro" -v "${dns_files}/production.json:/etc/ekklesia-dns.json:ro" \
+  --entrypoint caddy "$dns_production" run --config /etc/ekklesia-dns.json >/dev/null 2>&1; then
+  fail "the production DNS build started with a token of the wrong form."
+fi
+docker image rm --force "$dns_production" >/dev/null
+pass "the production DNS build is Caddy ${caddy_version%%-*} with Cloudflare's module alone and its binary's one capability; it reads a dummy token through {file.*}, never logs it, and refuses to start with one of the wrong form"
 
 fi # remote
 if runs_part lifecycle; then

@@ -122,6 +122,32 @@ describe("the ACME endpoint", () => {
     });
   });
 
+  it("has the same keys for the installer and for the certificate check, the DNS test server's included", async () => {
+    // The check reads the endpoint file itself: a key the installer takes and the check refuses makes
+    // every check of that checkout fail, and every name read as not verified.
+    const installer = await readFile(installerFile, "utf8");
+    const listed = /\|\(([a-z|-]+)\)=\.\+\)\$' "\$file"/u.exec(installer)?.[1];
+    expect(listed).toBeDefined();
+    const keys = (listed ?? "").split("|").sort();
+    expect(keys).toContain("dns-resolvers");
+    const values = Object.fromEntries(
+      keys.map((key) => [
+        key,
+        key === "directory"
+          ? "https://192.0.2.1:14001/dir"
+          : key === "issuer"
+            ? "CN=Pebble Intermediate CA*"
+            : key === "renew-interval"
+              ? "10s"
+              : key === "dns-resolvers"
+                ? "192.0.2.1:5353"
+                : `deploy/acme-endpoint.test/${key}.pem`,
+      ]),
+    );
+    const text = keys.map((key) => `${key}=${values[key]}`).join("\n");
+    expect(parseEndpoint(text)).toEqual(values);
+  });
+
   it("is read from the checkout alone: the installer names no directory of its own, and reads no answer or environment for it", async () => {
     const installer = await readFile(installerFile, "utf8");
     // The one other mention is the report's name for it.
@@ -289,10 +315,10 @@ describe("what PROXY=caddy may be given (ADR 0112 §1, §2), refused before anyt
       "CERTIFICATES=http-01 needs Let's Encrypt to reach this host on port 80, which private mode refuses",
     ],
     [
-      "DNS-01, which comes later",
+      "DNS-01 without its provider",
       "answers[CERTIFICATES]=dns-01; answers[LISTEN_ADDRESS]=192.168.1.10",
       "no",
-      "CERTIFICATES=dns-01 comes with a later part of the installer (ADR 0112, slice S3b-3)",
+      "DNS_PROVIDER is required",
     ],
     [
       "private-ca, which comes later",
