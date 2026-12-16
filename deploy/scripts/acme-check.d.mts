@@ -3,6 +3,7 @@
 import type { X509Certificate } from "node:crypto";
 
 export declare const ERROR_WITHIN_MS: number;
+export declare function errorWithin(lifetime: number): number;
 export declare function parseEndpoint(text: string): Record<string, string> | null;
 export declare function issuerMatches(issuer: string, wanted: string): boolean;
 export declare function certificates(pem: string): X509Certificate[] | null;

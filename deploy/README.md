@@ -399,7 +399,10 @@ secret.
 | `PROXY_GROUP` | With `PROXY=other`: the group, by name or number, whose members may open the installation's routing socket. Every member is trusted to name the client ([Behind a proxy on this host](#behind-a-proxy-on-this-host)). Recorded as its number; not root's group | asked with `other` |
 | `PROXY_PORTS` | With `PROXY=other`: the ports your proxy listens on besides 80 and 443, separated by spaces, for private mode's check. Recorded; a run that gives it replaces the list | none |
 | `PROXY_LISTEN` | With `PROXY=other`, for reverse proxies on other machines: `<IPv4 address>:<port>`, an address of this host's own, where the installation's one published listener answers ([A proxy on another machine](#a-proxy-on-another-machine)). With `PRIVATE=yes`, a private address. IPv6 is deferred. Recorded; an install run never changes it | none |
-| `CERTIFICATES` | With `PROXY=caddy`: how its certificates are obtained, chosen explicitly. `http-01`: from Let's Encrypt, which reaches this host on port 80, so public only (`PRIVATE=no`). `dns-01` and `private-ca` come with later parts of the installer. Recorded; an install run never changes it | asked with `caddy` |
+| `CERTIFICATES` | With `PROXY=caddy`: how its certificates are obtained, chosen explicitly. `http-01`: from Let's Encrypt, which reaches this host on port 80, so public only (`PRIVATE=no`). `dns-01`: from Let's Encrypt, through a TXT record the DNS provider's API writes, public or private ([Certificates through DNS-01](#certificates-through-dns-01)). `private-ca` comes with a later part of the installer. Recorded; an install run never changes it | asked with `caddy` |
+| `DNS_PROVIDER` | With `CERTIFICATES=dns-01`: the DNS provider whose API answers the challenges. `cloudflare`, the one reviewed. Recorded | asked with `dns-01` |
+| `DNS_TOKEN_FILE` | With `CERTIFICATES=dns-01`: a file, root's and mode 600, holding the provider's API token alone on one line. Stored as a copy; a run that gives another replaces it. Never deleted by the installer | asked while none is stored |
+| `DNS_CHALLENGE_DOMAIN` | With `CERTIFICATES=dns-01`, optional: a zone of its own where the challenges are answered, each host name's `_acme-challenge` a CNAME into it. Recorded with the first install; an install run never moves it | none |
 | `LISTEN_ADDRESS` | With `PROXY=caddy`: the one IPv4 address of this host's own it listens on, TCP ports 80 and 443. Never `0.0.0.0` or a host name, never in a Docker network; with `PRIVATE=yes`, a private one. A private address is allowed with `PRIVATE=no`, for a host behind its router's port forwarding. IPv6 is deferred. Recorded; an install run never changes it | asked with `caddy` |
 | `PROXY_CLIENTS` | With `PROXY_LISTEN`: those proxies' own IPv4 addresses, separated by commas, at most 16. Exact addresses only: never this host's, a Docker network's or a gateway's, nor a loopback, link-local, multicast or broadcast one. Recorded; an install run never changes it | asked with `PROXY_LISTEN` |
 | `ETC_ROOT`, `STATE_ROOT` | Where the instances' directories go | `/etc/ekklesia`, `/var/lib/ekklesia` |
@@ -1008,6 +1011,8 @@ forward, so the timer doesn't name the backup's time. It is
   before it starts like the backup. The service shows a failure when the backup failed or the
   certificates need you, but only until the next tick, 15 minutes later, succeeds: `status` keeps
   both, the last run's result and what the certificates last found.
+- **Hourly, with the managed proxy.** Once an hour (UTC), the public certificates' task: each failed
+  attempt to obtain or renew one is reported as it occurs ([The managed proxy](#the-managed-proxy)).
 
 `status` shows the schedule, what the certificates last found, and the last run; the installation report gives Doctor the limit, the
 last run's identifier, result and end, the last success, and whether a stopped run had left its
@@ -1745,12 +1750,15 @@ restore check. It:
 
 - finishes any replacement an interruption left;
 - renews what is due;
-- reports the CA's end, and writes what Doctor reads.
+- reports the CA's end, and writes what Doctor reads;
+- with the [managed proxy](#the-managed-proxy), does the hourly task's work for its public
+  certificates too.
 
 It exits 1 when you are needed: a failed or pending renewal, damaged material, or a CA within 3
-months of its end. Otherwise it exits 0, with any warning printed. With a backup share, the
+months of its end (and, with the managed proxy, a public certificate's failed attempt, or one under 7
+days from its end). Otherwise it exits 0, with any warning printed. With a backup share, the
 [nightly backup's schedule](#the-nightly-backup) runs it once a night, after the backup. Without
-one (`BACKUP_SHARE=later`), run it daily from a timer of your own.
+one (`BACKUP_SHARE=later`), run it daily from a timer of your own, or hourly with the managed proxy.
 
 ```sh
 sudo deploy/ekklesia-install maintenance certificates --instance main
@@ -3979,8 +3987,10 @@ every other path uses (ADR 0104 §12), serves the installation's host names on o
 host, `LISTEN_ADDRESS`, TCP ports 80 and 443 alone, with certificates it obtains and renews itself.
 Nothing else of the installation is published. With `CERTIFICATES=http-01` the certificates come from
 Let's Encrypt, which must reach this host on port 80, so the installation is public: `PRIVATE=no`,
-and `PUBLIC_HOSTNAMES` naming exactly its host names. For a private installation, `dns-01` and
-`private-ca` come with later parts of the installer.
+and `PUBLIC_HOSTNAMES` naming exactly its host names. With `CERTIFICATES=dns-01` they come from Let's
+Encrypt too, through the DNS provider's API, so the installation may be private
+([Certificates through DNS-01](#certificates-through-dns-01)). `private-ca` comes with a later part of
+the installer.
 
 ```text
 INSTANCE=main
@@ -4020,17 +4030,39 @@ Encrypt's renewal information says to, or when a third of its lifetime remains, 
 as it is. Every install run and `status` list each certificate's state:
 - **valid**, with its end date;
 - **warning** once less than a third of its lifetime remains;
-- **error** under 7 days, or once expired.
+- **error** under 7 days, or once expired. A certificate whose whole lifetime is under 45 days (a
+  six-day profile, say) is an error in the same share of it instead, its last 7/45, not from the
+  moment it is issued.
 
 An expired certificate stays in service as it is until a renewal succeeds: the installation is never
 served over plain HTTP, or with an unverified certificate, instead. Each host name whose last attempt
-failed is named, with why. The installation report, Doctor and an hourly check of renewal failures
-come with the next part of the installer.
+failed is named, with why.
+
+**Reports.** Every install run (before Doctor, and at its end), `status`, and the hourly task write what
+they read into the installation report, and Doctor reads it there:
+- `certificates.public`: each site's certificate, by its place in `PUBLIC_HOSTNAMES` (the report names
+  no host). A warning with a third of its lifetime left, or when an attempt to obtain or renew it
+  failed, at once, until one succeeds. Once published, a **failure** (`NOT READY`) under 7 days, once
+  expired, or when the listener does not serve it as it must. Before `publish` nothing is served, so
+  what would fail is a warning, and `publish` is the gate.
+- `network.managed-proxy`: before `publish` or published, and *client addresses unverified* (a
+  warning, below).
+
+**The hourly task** reads the routing service's certificate events (its own log, in its ACME volume,
+from where it last read) and reports each failed attempt **once, as it occurs**, not when a threshold is
+reached: its run fails, so its systemd unit shows the failure, and `status` keeps the outcome. Every
+failed attempt is kept until the hourly task has reported it, so one that a success followed within the
+hour is still reported, and two attempts for one host name are two reports, whatever an install run or
+`status` read in between. At most the newest 1,000 wait; the report says how many earlier ones it let go. It also
+fails while a certificate is under 7 days from its end, expired, or not served as it must be. With
+backups, `maintenance due` runs it once an hour. Without backups, run
+`sudo deploy/ekklesia-install maintenance certificates --instance NAME` hourly from a timer of your own:
+it also does the installation's own certificates' daily work, and exits 1 when someone is needed.
 
 **What the routing service runs with:**
 - One CA, explicitly: Let's Encrypt's production directory, from `deploy/acme-endpoint.conf` in the
-  checkout. There is no fallback to another CA, and no contact address is sent. HTTP-01 is the one
-  challenge (TLS-ALPN is off).
+  checkout. There is no fallback to another CA, and no contact address is sent. The challenge chosen
+  is the one challenge: HTTP-01, or DNS-01 (TLS-ALPN is always off).
 - No administration endpoint, and its configuration is its two files alone, in
   `<ETC_ROOT>/<instance>/managed-proxy/`: `challenge.json` before publish, and `Caddyfile`, the routes
   of `Caddyfile.example` (or `Caddyfile.split.example`), once published. HTTP/1.1 and HTTP/2 only: no
@@ -4050,9 +4082,83 @@ way). Until the attended check from another machine has passed for this listener
 of the installer adds, every run and `status` say *client addresses unverified: audit attribution
 reduced*. Rate limiting stays on all the while, never loosened because addresses may be shared.
 
+#### Certificates through DNS-01
+
+`CERTIFICATES=dns-01` proves each host name to Let's Encrypt with a TXT record that the routing service
+writes through the DNS provider's API, so nothing needs to reach this host for it. It serves a private
+installation (`PRIVATE=yes`, on a private `LISTEN_ADDRESS`) as well as a public one. Cloudflare is the
+one provider (`DNS_PROVIDER=cloudflare`).
+
+```text
+INSTANCE=main
+HOSTNAME=ekklesia.example.org
+STORAGE_HOSTNAME=storage.example.org
+PROXY=caddy
+CERTIFICATES=dns-01
+LISTEN_ADDRESS=192.168.1.10
+PRIVATE=yes
+DNS_PROVIDER=cloudflare
+DNS_TOKEN_FILE=/root/cloudflare-dns-token
+```
+
+**The token.** In Cloudflare's dashboard, create a custom API token with exactly two permissions,
+*Zone · Zone · Read* and *Zone · DNS · Edit*, for one zone: the zone that answers the challenges (with
+delegation, below, the challenge zone alone). Put it alone on one line of a file, root's and mode 600
+(`sudo install -m 600 /dev/null /root/cloudflare-dns-token`, then paste it in), and give the file's path
+as `DNS_TOKEN_FILE`. The installer checks the file as it checks a tunnel's token (a regular file,
+root's, mode 600 or stricter, one link, no symbolic link) and that it holds one line of a token's
+characters, then stores a copy, root's and mode 400, in `<ETC_ROOT>/<instance>/routing/dns/token`. Your
+own file is never deleted: delete it once the run says the token is stored. The token is never in the
+environment, a command's arguments, a log, the installation record or report, or a backup: Caddy reads
+it, through its `{file.*}` placeholder, from that directory, mounted read-only into the routing service
+alone. What the token may change is not checked, which only Cloudflare's API could tell, so keep it to
+those two permissions on that one zone.
+
+**Replacing it.** Give `DNS_TOKEN_FILE` again, naming a file with the new token, on any install run.
+It is checked before anything changes: a file that fails a check is refused, and the stored token, the
+certificates and the routing service stay exactly as they were. A new token is written atomically
+(a temporary name, synced, renamed) and the routing service started again with it. If Cloudflare
+refuses it, the certificates already obtained keep serving, and the failed attempt is named at once by
+every run, `status` and the hourly task: give a corrected token. Nothing returns to an older token by
+itself. A run without `DNS_TOKEN_FILE` keeps the stored one; while none is stored, it is required.
+
+**Delegation (optional).** So that the token never needs your main zone, the challenges can be answered
+in a zone of their own, `DNS_CHALLENGE_DOMAIN` (for example `challenges.example.net`, a zone of its own
+on Cloudflare). Once, for each host name, add a CNAME in the host name's own zone:
+`_acme-challenge.<host name>` → `_acme-challenge.<host name>.<DNS_CHALLENGE_DOMAIN>`, and scope the token
+to the challenge zone alone. Let's Encrypt follows the CNAME, and the routing service writes the TXT
+record in the challenge zone itself, so a stolen token can change only challenge records.
+`DNS_CHALLENGE_DOMAIN` is recorded with the first install; an install run never moves it.
+
+**The build.** The stock Caddy image has no DNS provider. The installer builds the routing service's
+own Caddy from `deploy/caddy-dns/`: the Caddy version and image `compose.proxy.yaml` pins, with
+Cloudflare's module (`github.com/caddy-dns/cloudflare`, pinned with every other Go module in `go.mod`
+and `go.sum`), compiled with a Go toolchain image pinned by digest, in the installation's limited
+builder (`BUILD_CPUS`, `BUILD_MEMORY`). The build needs Docker Hub and the Go module proxy
+(`proxy.golang.org`, checked against `sum.golang.org`) reachable from this host. Its image,
+`ekklesia-<instance>-routing-dns:<tree>`, is made once for each version of that directory, checked to
+list exactly the modules `deploy/caddy-dns/modules` names, and recorded: in
+`<ETC_ROOT>/<instance>/managed-proxy/dns-image`, and in the installation record's composition
+(`routingBuild`, with the Go toolchain among its dependency images). `discard` keeps it, and says how
+to remove it.
+
+**Before `publish`, nothing at all.** The challenges never come to this host, so nothing answers on
+port 80 or 443 until `publish`. Once published, port 80 only redirects to HTTPS.
+
+**Failures**, named in plain words by every run, `status` and the hourly task: the provider refused the
+record or could not be reached (the token, its permissions, or Cloudflare's API from this host); the
+zone of the record was not found in DNS; the record did not appear at the zone's DNS servers in time;
+or Let's Encrypt did not find the record (with delegation, check the CNAME).
+
+**Private mode's host names become public.** Let's Encrypt's certificates are logged in Certificate
+Transparency, so a private installation's host names are visible there, though nothing on them can be
+reached from outside.
+
 ### DNS-01
 
-For an installation off the public Internet, LAN-only, or tunnel-only. DNS-01 needs a DNS provider
+With the installer, choose `PROXY=caddy` and `CERTIFICATES=dns-01`
+([Certificates through DNS-01](#certificates-through-dns-01)). By hand, for the reference deployment:
+for an installation off the public Internet, LAN-only, or tunnel-only. DNS-01 needs a DNS provider
 module, which the stock Caddy image does not contain:
 
 1. Build a Caddy image with the module (for example
