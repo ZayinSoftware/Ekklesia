@@ -3583,9 +3583,10 @@ expect_output "V published" "The site certificate, from the site CA, checked by 
 expect_output "V published" "Through the listener, ${v_ip}:443:"
 expect_output "V published" "Local readiness: verified through the listener, by the installation's host names."
 expect_output "V published" "The sites are open on ${v_ip}, ports 80 and 443."
-v_served() { # v_served <host name>: `<status> <HTTP version>` of the API's readiness, verified against the export
+v_served() { # v_served <host name> [<CA file>]: `<status> <HTTP version>` of the API's readiness, verified
+  # against the export (or the CA file given) alone
   hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{http_version}' --max-time 10 \
-    --cacert "${stage}/v-site-ca.crt" --resolve "${1}:443:${v_ip}" "https://${1}/api/v1/health/ready" || true
+    --cacert "${2:-${stage}/v-site-ca.crt}" --resolve "${1}:443:${v_ip}" "https://${1}/api/v1/health/ready" || true
 }
 [[ "$(v_served "${v}.installer.test")" == "200 2" ]] || fail "V's API answered $(v_served "${v}.installer.test") through the listener."
 for name in $v_hosts; do
@@ -3623,6 +3624,42 @@ v_new_serial="$(hrun openssl x509 -noout -serial -in "${v_site}/site.crt")"
 [[ "$(v_served "${v}.installer.test")" == "200 2" ]] || fail "V's API answered $(v_served "${v}.installer.test") after the renewal."
 hrun openssl verify -CAfile "${stage}/v-site-ca.crt" "${v_site}/site.crt" >/dev/null || fail "V's renewed certificate is not from its site CA."
 pass "V's site certificate, in its last third, is renewed from the site CA, the routing service restarted, and the new one served and verified"
+
+# Rotating the site CA, attended (ADR 0112 §8; S3b-4b): begun, the new CA exported for the devices and
+# trusted beside the old one; confirmed, the site certificate reissued from it and served; finished, the
+# new CA alone. A device that trusts only the old CA is refused once the certificate is reissued.
+installer v-rotate-early 1 ca-rotate --site --answers "${stage}/answers/v.env" --confirm "$v"
+expect_output "V's confirm before a begin" "no rotation of the site CA is under way to confirm"
+installer v-rotate-begin 0 ca-rotate --site --answers "${stage}/answers/v.env"
+expect_output "V's rotation begun" "ekklesia-install site-ca export --instance ${v} --out FILE"
+expect_output "V's rotation begun" "site: verified by name and chain."
+[[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${v_site_ca}/ca.crt")" == 2 ]] || fail "V's site CA's trust is not the old CA and the new while it rotates."
+[[ "$(v_serial "${v}.installer.test")" == "$v_new_serial" ]] || fail "V's listener changed its certificate as the rotation began."
+installer v-export-new 0 site-ca export --answers "${stage}/answers/v.env" --out "${stage}/v-site-ca-new.crt"
+expect_output "V's new site CA exported" "wrote the NEW site CA's certificate"
+v_next_fingerprint="$(hrun openssl x509 -noout -fingerprint -sha256 -in "${stage}/v-site-ca-new.crt" | sed 's/^[^=]*=//')"
+[[ "$v_next_fingerprint" != "$v_fingerprint" ]] || fail "the export during V's rotation is the old site CA."
+expect_output "V's new site CA exported" "$v_next_fingerprint"
+installer v-rotate-finish-early 1 ca-rotate --site --answers "${stage}/answers/v.env" --finish --confirm "$v"
+expect_output "V's finish before the confirm" "confirm it first (ekklesia-install ca-rotate --site --confirm ${v})"
+installer v-rotate-confirm 0 ca-rotate --site --answers "${stage}/answers/v.env" --confirm "$v"
+expect_output "V's rotation confirmed" "Every server certificate is issued by the new CA, and verified by name and chain."
+hrun openssl verify -CAfile "${stage}/v-site-ca-new.crt" "${v_site}/site.crt" >/dev/null || fail "V's site certificate is not the new site CA's after the confirm."
+[[ "$(v_serial "${v}.installer.test")" == "$(hrun openssl x509 -noout -serial -in "${v_site}/site.crt")" ]] ||
+  fail "V's listener does not serve the site certificate reissued from the new site CA."
+[[ "$(v_served "${v}.installer.test" "${stage}/v-site-ca-new.crt")" == "200 2" ]] ||
+  fail "V's API answered $(v_served "${v}.installer.test" "${stage}/v-site-ca-new.crt") against the new site CA alone."
+[[ "$(v_served "${v}.installer.test")" != "200 2" ]] || fail "a device trusting only the old site CA still reached V after the reissue."
+installer v-rotate-finish 0 ca-rotate --site --answers "${stage}/answers/v.env" --finish --confirm "$v"
+expect_output "V's rotation finished" "every device that trusts the site CA: it may now drop the old CA, and must keep the new one."
+[[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${v_site_ca}/ca.crt")" == 1 ]] || fail "V's old site CA is still trusted after the rotation finished."
+[[ "$(hrun openssl x509 -noout -fingerprint -sha256 -in "${v_site_ca}/ca.crt" | sed 's/^[^=]*=//')" == "$v_next_fingerprint" ]] ||
+  fail "V's site CA is not the new one after the rotation finished."
+[[ "$(hrun stat -c '%u %a' "${v_site_ca}/archive")" == "0 700" ]] || fail "V's old site CA is not archived root-only."
+installer v-after-rotation 0 install --answers "${stage}/answers/v.env"
+expect_verified_again "V after its rotation" "doctor"
+[[ "$(v_served "${v}.installer.test" "${stage}/v-site-ca-new.crt")" == "200 2" ]] || fail "V's API is not served after its rotation."
+pass "ca-rotate --site: the new site CA beside the old and exported for the devices, the site certificate reissued from it once confirmed and served, then the new CA alone"
 
 fi # remote
 if runs_part lifecycle; then
