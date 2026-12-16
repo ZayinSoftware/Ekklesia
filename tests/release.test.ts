@@ -3385,7 +3385,7 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
       repositoryState().rulesets.find((ruleset) => ruleset.name === name)?.id as number;
     const problems = () => releaseRefRulesetProblems(adminEnv(), bench.app.id);
     const some = (name: string, what: string, pattern: string) =>
-      `Ruleset "${name}" may protect only some of ${what}: a release ruleset counts only when it includes them all (as ${pattern}*, a wider pattern ending in * or **, or ~ALL) and excludes none of them.`;
+      `Ruleset "${name}" may protect only some of ${what}: a release ruleset counts only when it includes them all, as exactly ${pattern}* or ~ALL, and excludes none of them.`;
     const movable = [
       "No active ruleset that nobody may bypass stops anyone moving the v* tags.",
       "No active ruleset that nobody may bypass stops anyone deleting the v* tags.",
@@ -3394,24 +3394,30 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     const partTags = some("release tags: never moved", "the v* tags", "refs/tags/v");
     expect(await problems()).toEqual([]);
 
-    // Only some of the tags: a narrower pattern, one this check cannot prove covers them all, or an
-    // exclusion that could take any of them out. Each is a refusal, never a pass for the rest.
+    // Only some of the tags; a form whose coverage of them all GitHub does not document, even a wider
+    // one; or an exclusion that could take any of them out, whatever case GitHub matches in. Each is
+    // a refusal, never a pass for the rest.
     for (const [include, exclude] of [
       [["refs/tags/v0.*"], []],
       [["refs/tags/v*.*.*"], []],
       [["refs/tags/[v]*"], []],
       [["refs/tags/v0.*", "refs/tags/v1.*"], []],
-      [["refs/tags/v*"], ["refs/tags/v1.*"]],
-      [["~ALL"], ["refs/tags/v0.2.11"]],
       [["refs/tags/*1"], []],
+      [["refs/tags/*"], []],
+      [["refs/tags/**"], []],
+      [["refs/**"], []],
+      [["refs/tags/v**"], []],
+      [["refs/tags/v*"], ["refs/tags/v1.*"]],
+      [["refs/tags/v*"], ["refs/tags/V1.*"]],
+      [["refs/tags/v*"], ["refs/tags/**/v*"]],
+      [["~ALL"], ["refs/tags/v0.2.11"]],
     ] as const) {
       bench.github.updateRuleset(REPOSITORY, tagsNeverMoved, { exclude, include });
       expect(await problems(), `${include} without ${exclude}`).toEqual([partTags, ...movable]);
     }
-    // Every tag, in any form that provably covers them, with exclusions that cannot touch a v* tag.
+    // Every tag, as the class's own pattern or ~ALL, with exclusions that cannot touch a v* tag.
     for (const [include, exclude] of [
-      [["refs/tags/*"], []],
-      [["refs/tags/**"], ["refs/tags/other-*", "refs/tags/x/v*"]],
+      [["refs/tags/v*"], ["refs/tags/other-*", "refs/tags/x/v*", "refs/tags/v1/*"]],
       [["~ALL"], ["refs/tags/w*"]],
       [["refs/tags/v0.*", "refs/tags/v*"], []],
     ] as const) {
@@ -3422,6 +3428,15 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
       exclude: [],
       include: ["refs/tags/v*"],
     });
+
+    // The rule for every other tag counts as leaving v* alone only when it excludes exactly v*: a
+    // wider exclusion may not, so the rule may still stop the App tagging a release.
+    const otherTags = named("other tags");
+    bench.github.updateRuleset(REPOSITORY, otherTags, { exclude: ["refs/tags/*"] });
+    expect(await problems()).toEqual([
+      `Ruleset "other tags" stops the release App creating the v* tags: exclude them from it, or protect them only with the release rulesets.`,
+    ]);
+    bench.github.updateRuleset(REPOSITORY, otherTags, { exclude: ["refs/tags/v*"] });
 
     // Release branches created only by the App, but for some versions anyone may create them.
     const branchesCreated = named("release branches: created by the release App");

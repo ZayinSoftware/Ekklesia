@@ -930,14 +930,18 @@ and every `release-authorization/v*` branch:
   that name, which is what the line records.
 
 It reads every active ruleset that applies to the repository, its own and those it inherits from the
-organization, and counts one only when it covers a whole class: one of its patterns is the class's
-own (`refs/tags/v*`, `refs/heads/release/v*` or `refs/heads/release-authorization/v*`), a wider one
-ending in `*` or `**` (`refs/tags/*`, `refs/heads/release/**`), or `~ALL`, and none of its exclusions
-could match any ref of the class. A ruleset that names only some versions (`refs/tags/v0.*`), names
-them in a form it cannot prove covers them all (`refs/tags/v*.*.*`, `refs/tags/[v]*`), or excludes any
-of them (`refs/tags/v1.*`, even one tag) is a refusal, not a pass for the versions it does cover. Make
-the release rulesets in one of those forms; the check does not try to work out whether several
-narrower patterns together cover every version.
+organization, and counts one only when it covers a whole class in a form whose coverage follows from
+GitHub's documented matching: one of its patterns is exactly the class's own (`refs/tags/v*`,
+`refs/heads/release/v*` or `refs/heads/release-authorization/v*`) or `~ALL`, and none of its
+exclusions could match any ref of the class. GitHub matches patterns with Ruby's `File.fnmatch` in
+pathname mode, where `*` matches any name without a `/`; what a wider form such as `refs/tags/*` or
+`refs/tags/**` matches beyond that is not something the check relies on. So a ruleset that names
+only some versions (`refs/tags/v0.*`), names them in any other form (`refs/tags/*`, `refs/tags/**`,
+`refs/tags/v*.*.*`, `refs/tags/[v]*`), or excludes any of them (`refs/tags/v1.*`, even one tag, in
+either case) is a refusal, not a pass for the versions it does cover. Likewise, a rule for other tags
+leaves `v*` alone only when it excludes exactly `v*` (or `~ALL`). Make the release rulesets with the
+class's own pattern; the check does not try to work out whether several narrower patterns together
+cover every version.
 
 A ruleset it cannot read, or whose bypass list it is not shown, is a refusal: an organization's
 ruleset shows its bypass list only to an organization owner. A disabled or evaluate-only ruleset

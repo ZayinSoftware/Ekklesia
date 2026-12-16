@@ -1074,30 +1074,32 @@ const RELEASE_REF_CLASSES: readonly ReleaseRefClass[] = [
 const PATTERN_SPECIAL = /[*?[\]\\]/u;
 
 /**
- * Whether a ruleset pattern matches every ref of the class, in a form this check can prove: `~ALL`,
- * or a literal head the class's names all start with, then `**`, or then `*` when no class name has
- * a `/` after that head (`refs/tags/v*`, `refs/tags/*`, `refs/heads/release/**`). Any other pattern
- * is not taken to cover the class, even one that does.
+ * Whether a ruleset pattern matches every ref of the class, by GitHub's documented rules alone: the
+ * class's own pattern (`refs/tags/v*`), whose `*` matches any name without a `/`, or `~ALL`, every
+ * ref of the ruleset's kind. Nothing else is taken to cover the class, even a pattern that would:
+ * GitHub matches with Ruby's `File.fnmatch` in pathname mode, where what a wider form such as
+ * `refs/tags/**` matches is not documented.
  */
 function coversClass(pattern: string, refClass: ReleaseRefClass): boolean {
-  if (pattern === "~ALL") return true;
-  const wide = pattern.endsWith("**");
-  if (!wide && !pattern.endsWith("*")) return false;
-  const head = pattern.slice(0, wide ? -2 : -1);
-  if (PATTERN_SPECIAL.test(head) || !refClass.prefix.startsWith(head)) return false;
-  return wide || !refClass.prefix.slice(head.length).includes("/");
+  return pattern === "~ALL" || pattern === `${refClass.prefix}*`;
 }
 
-/** Whether a ruleset pattern could match any ref of the class: false only when it certainly cannot. */
+/**
+ * Whether a ruleset pattern could match any ref of the class: false only when its literal head, the
+ * part before any wildcard, class or escape, rules that out whatever the rest matches. GitHub does
+ * not document whether matching ignores case, so it is compared as if it might.
+ */
 function mayMatchClass(pattern: string, refClass: ReleaseRefClass): boolean {
   if (pattern === "~ALL") return true;
   // The default branch is main (refPatternMatches), which is never a release ref.
-  const literal = pattern === "~DEFAULT_BRANCH" ? "refs/heads/main" : pattern;
+  const literal = (pattern === "~DEFAULT_BRANCH" ? "refs/heads/main" : pattern).toLowerCase();
+  const prefix = refClass.prefix.toLowerCase();
   const special = literal.search(PATTERN_SPECIAL);
   const head = special === -1 ? literal : literal.slice(0, special);
-  if (head.startsWith(refClass.prefix)) return !head.slice(refClass.prefix.length).includes("/");
+  // A release ref has no `/` after its prefix, and a literal head is matched as it is written.
+  if (head.startsWith(prefix)) return !head.slice(prefix.length).includes("/");
   // A literal ref that is not in the class, or a head that leaves the class's prefix.
-  return special !== -1 && refClass.prefix.startsWith(head);
+  return special !== -1 && prefix.startsWith(head);
 }
 
 /**
@@ -1114,10 +1116,10 @@ function mayMatchClass(pattern: string, refClass: ReleaseRefClass): boolean {
  *   always, or the release could never be recorded;
  * - active rulesets with no bypass actor at all restrict updating and deleting every one of them.
  *
- * A ruleset protects a class only when one of its patterns provably covers the whole class
- * (`coversClass`) and none of its exclusions could match a ref of it (`mayMatchClass`): a ruleset
- * that covers only some of them, or names them in a form this check cannot prove, is a problem, not
- * a partial pass. Rulesets that are disabled or only evaluated stop nothing, so they count for
+ * A ruleset protects a class only when it names the whole class in a form whose coverage GitHub
+ * documents (`coversClass`) and none of its exclusions could match a ref of it (`mayMatchClass`): a
+ * ruleset that covers only some of them, or names them in any other form, is a problem, not a
+ * partial pass. Only such a form excludes a whole class, too. Rulesets that are disabled or only evaluated stop nothing, so they count for
  * nothing; the organization's rulesets for this repository count like its own.
  */
 export async function releaseRefRulesetProblems(
@@ -1201,7 +1203,7 @@ export async function releaseRefRulesetProblems(
         !exclude.some((pattern) => mayMatchClass(pattern, refClass));
       if (!whole) {
         problems.push(
-          `Ruleset "${ruleset.name}" may protect only some of ${what}: a release ruleset counts only when it includes them all (as ${refClass.prefix}*, a wider pattern ending in * or **, or ~ALL) and excludes none of them.`,
+          `Ruleset "${ruleset.name}" may protect only some of ${what}: a release ruleset counts only when it includes them all, as exactly ${refClass.prefix}* or ~ALL, and excludes none of them.`,
         );
         continue;
       }
