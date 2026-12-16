@@ -551,6 +551,37 @@ describe("the stored token", () => {
     expect(result.output).not.toContain(TOKEN);
   });
 
+  it("makes the services step start the routing service again once it is replaced, and only then", async () => {
+    // The step's inputs are the same before and after (the generation is left out of them): what the
+    // running service was made with decides.
+    const result = await withInstaller(
+      [
+        base(RECORDED_DNS),
+        "answers[PROXY]=caddy; answers[CERTIFICATES]=dns-01",
+        'mkdir -p "$etc_directory/routing/dns"',
+        `printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n' >"$etc_directory/routing/dns/generation"`,
+        "healthy() { :; }; service_container() { printf 'c0ffee\\n'; }",
+        `docker() { [[ "$1 $2 $4" == "inspect --format c0ffee" ]] && printf '%s\\n' "$running"; }`,
+        "inputs_services() { printf same; }; step_recorded_inputs() { printf same; }",
+        'act_services() { echo SERVICES-STARTED; running="$(dns_generation)"; }',
+        "mark_step() { :; }; write_record() { :; }; fault_point() { :; }",
+        "running=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; step_number=0",
+        "run_step services 'starting the services'",
+        `printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\\n' >"$etc_directory/routing/dns/generation"`,
+        "run_step services 'starting the services'",
+        "run_step services 'starting the services'",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(0);
+    const lines = result.output.split("\n").filter((line) => line !== "");
+    expect(lines).toEqual([
+      expect.stringMatching(/services: done, and verified again$/u),
+      expect.stringMatching(/services: starting the services$/u),
+      "SERVICES-STARTED",
+      expect.stringMatching(/services: done, and verified again$/u),
+    ]);
+  });
+
   it("is never in a backup", async () => {
     const installer = await readFile(installerFile, "utf8");
     expect(installer).toMatch(/^readonly BACKUP_NEVER=\(.*\brouting\/dns\b.*\)$/mu);

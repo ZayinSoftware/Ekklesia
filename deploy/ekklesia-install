@@ -6069,6 +6069,18 @@ replace_dns_token() {
 # carries as a label: a new one recreates it, so it reads the token it was given.
 new_dns_generation() { openssl rand -hex 16 | write_file "$(dns_generation_file)" 600 root:root; }
 
+# dns_token_running: the running routing service was made with the stored token's generation, so it
+# reads the token stored. The compose step's inputs leave the generation out (inputs_managed), so the
+# services step's do too: this is what makes that step start the service again, and Compose then
+# makes it anew for its new label, after store_dns_token stored another token.
+dns_token_running() {
+  local id generation
+  generation="$(dns_generation)"
+  id="$(service_container routing)"
+  [[ -n "$generation" && -n "$id" ]] &&
+    [[ "$(docker inspect --format '{{index .Config.Labels "org.ekklesia.install.dns-token"}}' "$id" 2>/dev/null)" == "$generation" ]]
+}
+
 # --- The build (ADR 0112 §1) ---
 
 # dns_image_ours <tag>: the image is this installation's build of the tree installed.
@@ -10054,6 +10066,7 @@ act_services() {
 verify_services() {
   healthy api audit postgres object-storage &&
     { [[ "${answers[PROXY]}" != other && "${answers[PROXY]}" != caddy ]] || healthy routing; } &&
+    { ! managed_dns || dns_token_running; } &&
     { ! remote_enabled || healthy routing-remote; } &&
     { [[ "${answers[PROXY]}" != tunnel ]] || verify_tunnel_services; }
 }
