@@ -1365,9 +1365,14 @@ t_ready() {
     -e "CHECK_ADDRESS=${t_gate}" -e CHECK_PORT=8443 -e CHECK_CA_FILE=/check/ca.crt \
     --entrypoint node "$t_image" /check/ingress-check.mjs >/dev/null 2>&1
 }
+# t_wait_open <what>: the path open again, opened by the guard as it runs now. The connector has its
+# token again, which the guard gives once it evaluates the path open, renewing its lease as it does,
+# and the Dashboard and the API answer through the gate. The gate alone can open on the last lease of a
+# guard that was stopped, killed or started again, as soon as the fence is gone. That lease is still
+# current for up to 10 s, and a closing measured next would count its expiry as its own.
 t_wait_open() {
   for _ in $(seq 1 60); do
-    t_ready && return 0
+    [[ "$(t_token_copy)" != absent ]] && t_ready && return 0
     sleep 1
   done
   fail "T's path did not open again through its gate within 60 s ($1)."
