@@ -461,6 +461,49 @@ describe("acme-check.mjs with the site CA", () => {
     return file;
   };
 
+  it("is run at publish with the time one check takes, though nothing is waited for", async () => {
+    // The check's container answers after a second, through the installer's own docker wrapper and its
+    // deadline; anything else asked of Docker fails.
+    const work = await temporary();
+    await mkdir(path.join(work, "bin"));
+    await writeFile(
+      path.join(work, "bin", "docker"),
+      [
+        "#!/bin/sh",
+        'case "$*" in',
+        "*acme-check.mjs*)",
+        "  sleep 1",
+        ...HOSTS.map((host) => `  echo "valid ${host} 2026-12-01T00:00:00Z 2027-12-01T00:00:00Z"`),
+        "  ;;",
+        "*) exit 1 ;;",
+        "esac",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+    const result = await withInstaller(
+      [
+        base(),
+        // The installer's wrapper, kept from the stubs' docker, which fails every call while the site CA
+        // and certificate are made.
+        "eval \"$(declare -f docker | sed '1s/^docker/installer_docker/')\"",
+        stubs,
+        made,
+        "eval \"$(declare -f installer_docker | sed '1s/^installer_docker/docker/')\"",
+        'PATH="$WORK/bin:$PATH"; image_tag=ekklesia-test; mkdir -p "$etc_directory/managed-proxy"',
+        "fault_point() { :; }; restart_managed_routing() { echo RESTARTED; }; managed_check_served() { :; }",
+        "act_managed_publish",
+      ].join("\n"),
+      work,
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      "The site certificate, from the site CA, checked by name, chain, issuer and date:",
+    );
+    expect(result.output).toContain("RESTARTED");
+    expect(result.output).not.toContain("NOT verified");
+  });
+
   it("judges the site certificate against the site CA alone: every host name, its issuer, its chain", async () => {
     const result = await withInstaller([base(), stubs, made].join("\n"));
     const etc = path.join(result.work, "etc", "main", "routing");

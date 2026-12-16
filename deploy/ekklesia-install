@@ -4748,6 +4748,9 @@ readonly MANAGED_ISSUE_WAIT_SECONDS=180
 readonly MANAGED_READY_WAIT_SECONDS=90
 # How long a diagnostic said after a wait has ended may take: best-effort, never the wait over again.
 readonly MANAGED_DIAGNOSTIC_SECONDS=10
+# How long one check of a certificate that exists already may take: its container's start and the
+# check itself (private-ca's site certificate, at publish).
+readonly MANAGED_CHECK_SECONDS=30
 
 managed_proxy() { [[ "${answers[PROXY]:-$(recorded_network proxy)}" == caddy ]]; }
 managed_directory() { printf '%s/managed-proxy' "$etc_directory"; }
@@ -5546,8 +5549,11 @@ managed_wait_issued() {
 act_managed_publish() {
   local output
   if managed_private_ca; then
-    # The site certificate exists already (the tls step issued it): nothing is being obtained.
-    if ! output="$(managed_wait_issued 0)"; then
+    # The site certificate exists already (the tls step issued it): nothing is being obtained, so
+    # nothing is waited for, but the one check is given the time it takes.
+    # shellcheck disable=SC2046 # one argument per host name
+    output="$(docker_deadline="$(deadline_now "$MANAGED_CHECK_SECONDS")" acme_check stored $(leaf_hostnames))" || true
+    if ! managed_issued "$output"; then
       say_certificates "      " "$output"
       die "the site certificate is not as it must be (see above), so nothing was opened. ekklesia-install maintenance certificates --instance ${instance} issues it again from the site CA; then run the installer again."
     fi
