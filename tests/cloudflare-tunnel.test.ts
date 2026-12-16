@@ -945,6 +945,126 @@ describe("removal (ADR 0109 §8): unpublished, then the tunnels deleted, reporte
     expect(error.kind).toBe("incomplete");
     expect(w.fake.tunnel(w.primary).deleted_at).not.toBeNull();
     expect(nth(w.fake.records(ZONE)).content).toBe("elsewhere.example");
+    // Put back as the installation made it, the record is reconciled on a retry, the primary it points
+    // at already gone: only the ingress is skipped for a removed primary, never its records.
+    w.fake.changeRecord(ZONE, first.id, { content: `${w.primary}.cfargotunnel.com` });
+    await phase(w, "unpublish");
+    expect(w.fake.records(ZONE)).toEqual([]);
+    await phase(w, "remove");
+    expect(await states(w)).toEqual(["removed", "removed", "removed"]);
+    expect(w.lines.at(-1)).toMatch(/^removal: complete/u);
+  });
+
+  it("looks a record attempt up again on a retry after its primary is gone, and deletes it once it lands", async () => {
+    const w = await published();
+    const ledger = await w.ledger();
+    const nonce = "abcdefabcdefabcdefabcdefabcdef12";
+    const hostname = `late.${HOST}`;
+    const comment = recordComment(INSTALLATION, nonce);
+    nth(ledger.generations).records.push({
+      nonce,
+      hostname,
+      comment,
+      intended: new Date(Date.now() - 60_000).toISOString(),
+      state: "unresolved",
+      id: null,
+    });
+    await writeLedger(w.options.ledger, ledger);
+    await phase(w, "unpublish");
+    expect(w.lines).toContain(
+      `unresolved: record (no id) at ${hostname} (comment ${comment}), which may still exist or appear later`,
+    );
+    const error = await stopped(phase(w, "remove"));
+    expect(error.kind).toBe("incomplete");
+    expect(w.fake.tunnel(w.primary).deleted_at).not.toBeNull();
+    expect(nth((await generationOf(w)).tunnels).state).toBe("removed");
+    // It lands after the primary was deleted: the next run still finds it by its comment, and deletes it.
+    const late = w.fake.addRecord(ZONE, {
+      name: hostname,
+      type: "CNAME",
+      content: `${w.primary}.cfargotunnel.com`,
+      proxied: true,
+      comment,
+    });
+    w.lines.length = 0;
+    await phase(w, "unpublish");
+    expect(w.fake.records(ZONE).some((r) => r.id === late.id)).toBe(false);
+    expect(w.lines).toContain(`record ${late.id} at ${hostname}: deleted`);
+    await phase(w, "remove");
+    expect(w.lines.at(-1)).toMatch(/^removal: complete/u);
+    expect(inventory(await w.ledger())).toContain(
+      "nothing left at Cloudflare that the installation made",
+    );
+  });
+
+  it("keeps a primary whose ingress drifted, removes everything else, and stays incomplete until it is resolved", async () => {
+    const w = await published();
+    const name = nth((await generationOf(w)).tunnels).name;
+    // A spare whose creation landed late: unrelated to the drift, it is still removed.
+    const ledger = await w.ledger();
+    const nonce = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+    const spareName = tunnelName(INSTALLATION, nonce);
+    nth(ledger.generations).tunnels.push({
+      nonce,
+      name: spareName,
+      intended: new Date(Date.now() - 60_000).toISOString(),
+      state: "unresolved",
+      id: null,
+    });
+    await writeLedger(w.options.ledger, ledger);
+    const spare = w.fake.addTunnel({ account: ACCOUNT, name: spareName });
+    const changed = {
+      ingress: [
+        { hostname: "elsewhere.installer.test", service: "http://192.0.2.20:80" },
+        { service: "http_status:404" },
+      ],
+    };
+    w.fake.setConfiguration(w.primary, changed);
+    await phase(w, "unpublish");
+    expect(w.lines).toContain(`ingress of tunnel ${w.primary} ${name}: left as it is (drift)`);
+    expect(w.lines).toContain(
+      `remains: ingress of tunnel ${w.primary} ${name}: the tunnel's ingress is not what the installation last wrote: drift, which is never overwritten. The tunnel is kept, not deleted.`,
+    );
+    expect(w.fake.records(ZONE)).toEqual([]);
+    const error = await stopped(phase(w, "remove"));
+    expect(error.kind).toBe("incomplete");
+    expect(w.fake.tunnel(w.primary).deleted_at).toBeNull();
+    expect(w.fake.tunnel(w.primary).config).toEqual(changed);
+    expect(w.fake.tunnel(spare.id).deleted_at).not.toBeNull();
+    expect(w.lines).toContain(
+      `remains: tunnel ${w.primary} ${name}: its ingress was not confirmed closed (drift, reported when the routes were closed), so it was not deleted`,
+    );
+    expect(inventory(await w.ledger())).toEqual([
+      `account ${ACCOUNT}`,
+      `zone ${ZONE}`,
+      `tunnel name ${name}`,
+      `generation 1: tunnel ${w.primary} ${name} (primary, confirmed)`,
+    ]);
+    // Run again, nothing changed: still kept, still incomplete, nothing deleted or written.
+    const before = w.fake.requests.filter((r) => r.method !== "GET").length;
+    await phase(w, "unpublish");
+    expect((await stopped(phase(w, "remove"))).kind).toBe("incomplete");
+    expect(w.fake.requests.filter((r) => r.method !== "GET").length).toBe(before);
+    // Resolved by whoever looks after the account, the tunnel deleted there: the next run completes.
+    w.fake.deleteTunnel(w.primary);
+    await phase(w, "unpublish");
+    await phase(w, "remove");
+    expect(w.lines).toContain(`tunnel ${w.primary} ${name}: already gone`);
+    expect(w.lines.at(-1)).toMatch(/^removal: complete/u);
+  });
+
+  it("keeps a primary whose ingress changed after the routes were closed", async () => {
+    const w = await published();
+    const name = nth((await generationOf(w)).tunnels).name;
+    await phase(w, "unpublish");
+    // The same closed rules written again outside the installation: a new version, so drift.
+    w.fake.setConfiguration(w.primary, { ingress: [{ service: "http_status:404" }] });
+    const error = await stopped(phase(w, "remove"));
+    expect(error.kind).toBe("incomplete");
+    expect(w.fake.tunnel(w.primary).deleted_at).toBeNull();
+    expect(w.lines).toContain(
+      `remains: tunnel ${w.primary} ${name}: its ingress is no longer the closed one the installation wrote (drift), so it was not deleted`,
+    );
   });
 
   it("reads a deletion whose answer was lost back by id, and converges after a kill", async () => {
@@ -1146,6 +1266,10 @@ describe("the ledger (ADR 0109 §5): exactly its format, written atomically, fai
         (l) => l.generations.push({ ...structuredClone(nth(l.generations)), generation: 1 }),
       ],
       ["a token-like key", (l) => Object.assign(nth(l.generations), { token: "x" })],
+      [
+        "a record with no primary",
+        (l) => Object.assign(nth(l.generations), { primary: null, ingress: null }),
+      ],
     ];
     for (const [name, damage] of cases) {
       const value = ledger();
@@ -1155,6 +1279,10 @@ describe("the ledger (ADR 0109 §5): exactly its format, written atomically, fai
     expect(() =>
       validateLedger(ledger(), { installation: "11111111-2222-3333-4444-555555555555" }),
     ).toThrow();
+    // No primary yet, and so no record: valid.
+    const unselected = ledger();
+    Object.assign(nth(unselected.generations), { primary: null, ingress: null, records: [] });
+    expect(validateLedger(unselected)).toBe(unselected);
   });
 
   it("fails closed on a damaged, oversized or linked ledger, and stops before any remote change", async () => {
