@@ -174,6 +174,12 @@ import {
 } from "./installation-report.js";
 import { dashboardMailStateCheck, mailRefusalWords } from "./mail-checks.js";
 import {
+  type ManagedProxyCheckId,
+  managedProxyCheck,
+  publicCertificatesCheck,
+  unreadableManagedProxyChecks,
+} from "./managed-proxy-check.js";
+import {
   type PermissionReviewCheckId,
   permissionReviewCheck,
   permissionReviewLinkOrigin,
@@ -223,6 +229,7 @@ export type DoctorCheckId =
   | BackupStorageCheckId
   | BackupRecentCheckId
   | RemoteProxyCheckId
+  | ManagedProxyCheckId
   | CertificatesCheckId
   | SecurityAuditCheckId
   | EventLogCheckId
@@ -2333,18 +2340,23 @@ export async function diagnoseEkklesia(
   let backupRecent: DoctorCheck;
   let remoteProxy: DoctorCheck;
   let certificates: DoctorCheck;
+  let managedProxy: DoctorCheck;
+  let publicCertificates: DoctorCheck;
   if (installationReport === undefined) {
     storageEncryption = unreadableStorageEncryptionCheck();
     backupStorage = unreadableBackupStorageCheck();
     backupRecent = unreadableBackupRecentCheck();
     remoteProxy = remoteProxyCheck({ kind: "unreadable", problem: "unreadable" });
     certificates = unreadableCertificatesCheck();
+    [publicCertificates, managedProxy] = unreadableManagedProxyChecks();
   } else {
     storageEncryption = storageEncryptionCheck(installationReport);
     backupStorage = backupStorageCheck(installationReport);
     backupRecent = backupRecentCheck(installationReport, Date.now());
     remoteProxy = remoteProxyCheck(installationReport);
     certificates = certificatesCheck(installationReport);
+    publicCertificates = publicCertificatesCheck(installationReport, Date.now());
+    managedProxy = managedProxyCheck(installationReport);
   }
 
   return publishReport([
@@ -2376,7 +2388,9 @@ export async function diagnoseEkklesia(
     backupStorage,
     backupRecent,
     remoteProxy,
+    managedProxy,
     certificates,
+    publicCertificates,
     ...auditChecks,
     inventoryCheck,
     ...eventChecks,

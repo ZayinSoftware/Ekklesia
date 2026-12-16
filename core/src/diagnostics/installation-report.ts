@@ -11,7 +11,8 @@ import path from "node:path";
  *
  * **One format.** Each part of the installation the installer reports on is one optional section of
  * this report, validated here: `storageEncryption` (S10), `backups` (S6, ADR 0103 §3),
- * `remoteProxy` (S3a part 2c) and `certificates` (S3b, ADR 0112 §8) now, and recovery (S7) later.
+ * `remoteProxy` (S3a part 2c), `certificates` (S3b, ADR 0112 §8) and `managedProxy` (S3b-2, ADR 0112
+ * §2 and §6) now, and recovery (S7) later.
  * A new section is added to this file, never as a second report.
  *
  * **Strict.** The report is read whole or not at all: a wrong format or version, anything larger
@@ -419,11 +420,94 @@ export interface RemoteProxySection {
   readonly verifiedAt: string | null;
 }
 
+/**
+ * The managed proxy (`PROXY=caddy`; ADR 0112 §2, §6; slice S3b-2): its publicly trusted certificates,
+ * **as the installer last read them**, before `publish` from the routing service's storage and after it
+ * through the listener. Present only for an installation with `PROXY=caddy`.
+ *
+ * Each site is named by its place in `PUBLIC_HOSTNAMES` (1 for the first), never by its name: the
+ * report holds no address, a host name included. `ekklesia-install status` names them on the host.
+ */
+export type ManagedProxyPhase =
+  /** Before `publish`: port 80 answers only certificate challenges, and nothing answers on 443. */
+  "challenge-only" | "published";
+
+/** ADR 0112 §6's states, each relative to the certificate's own lifetime: a warning when less than a
+ * third is left, an error under 7 days. */
+export const PUBLIC_CERTIFICATE_STATES = Object.freeze([
+  "valid",
+  "warning",
+  "error",
+  "expired",
+] as const);
+export type PublicCertificateState = (typeof PUBLIC_CERTIFICATE_STATES)[number];
+
+/** Why a site's certificate could not be judged (`deploy/scripts/acme-check.mjs`): none in the
+ * routing service's storage yet (`missing`), one there that can't be read, one with other names, from
+ * another issuer, or not chaining to the public roots, one not valid yet; or, through the listener,
+ * no answer in time, a failed handshake, a refused connection. `unchecked`: the check itself could not
+ * run. */
+export const PUBLIC_CERTIFICATE_PROBLEMS = Object.freeze([
+  "missing",
+  "unreadable",
+  "names",
+  "issuer",
+  "chain",
+  "not-yet-valid",
+  "timeout",
+  "handshake",
+  "refused",
+  "unchecked",
+] as const);
+export type PublicCertificateProblem = (typeof PUBLIC_CERTIFICATE_PROBLEMS)[number];
+
+/** Why the routing service's last attempt to obtain or renew a site's certificate failed, from its own
+ * certificate events, in fixed words: never the CA's message. */
+export const PUBLIC_CERTIFICATE_FAILURES = Object.freeze([
+  "connection",
+  "dns",
+  "unauthorized",
+  "rate-limited",
+  "rejected",
+  "caa",
+  "ca-unreachable",
+  "other",
+] as const);
+export type PublicCertificateFailureReason = (typeof PUBLIC_CERTIFICATE_FAILURES)[number];
+
+export interface PublicCertificateFailure {
+  readonly reason: PublicCertificateFailureReason;
+  /** When it failed, RFC 3339 in UTC. */
+  readonly at: string;
+}
+
+export type ManagedProxySite = (
+  | ({ readonly state: PublicCertificateState } & CertificateValidity)
+  | { readonly state: "unavailable"; readonly reason: PublicCertificateProblem }
+) & {
+  /** The last attempt that failed, kept until one succeeds for this site. */
+  readonly lastFailure?: PublicCertificateFailure | undefined;
+};
+
+export interface ManagedProxySection {
+  /** When the installer last read the certificates, RFC 3339 in UTC. */
+  readonly inspectedAt: string;
+  readonly phase: ManagedProxyPhase;
+  /** ADR 0112 §2: unverified until the attended check against this listener has passed. */
+  readonly clientAddresses: "unverified";
+  /** One per name of `PUBLIC_HOSTNAMES`, in its order. */
+  readonly sites: readonly ManagedProxySite[];
+}
+
+/** At most this many sites: far more than any installation names, and a bound on what is read. */
+export const MANAGED_PROXY_MAX_SITES = 64;
+
 export interface InstallationReport {
   readonly version: typeof INSTALLATION_REPORT_VERSION;
   readonly storageEncryption?: StorageEncryptionSection | undefined;
   readonly backups?: BackupsSection | undefined;
   readonly certificates?: CertificatesSection | undefined;
+  readonly managedProxy?: ManagedProxySection | undefined;
   readonly remoteProxy?: RemoteProxySection | undefined;
 }
 
@@ -452,7 +536,8 @@ export type InstallationReportRule =
   | "summary"
   | "backups"
   | "remote-proxy"
-  | "certificates";
+  | "certificates"
+  | "managed-proxy";
 
 export type InstallationReportReading =
   | { readonly kind: "not-configured" }
@@ -800,6 +885,51 @@ function remoteProxySection(value: unknown): RemoteProxySection {
   return Object.freeze({ checkedAt, hold, listener, verification, verifiedAt });
 }
 
+function managedProxySite(value: unknown): ManagedProxySite {
+  if (!isRecord(value)) invalid("managed-proxy");
+  const entry =
+    value.state === "unavailable"
+      ? exactObject(value, ["state", "reason"], ["lastFailure"])
+      : exactObject(value, ["state", "notBefore", "notAfter"], ["lastFailure"]);
+  let lastFailure: PublicCertificateFailure | undefined;
+  if (entry.lastFailure !== undefined) {
+    const failure = exactObject(entry.lastFailure, ["reason", "at"]);
+    lastFailure = Object.freeze({
+      reason: oneOf(failure.reason, PUBLIC_CERTIFICATE_FAILURES, "managed-proxy"),
+      at: timestamp(failure.at),
+    });
+  }
+  const failure = lastFailure === undefined ? {} : { lastFailure };
+  if (entry.state === "unavailable") {
+    return Object.freeze({
+      state: "unavailable",
+      reason: oneOf(entry.reason, PUBLIC_CERTIFICATE_PROBLEMS, "managed-proxy"),
+      ...failure,
+    });
+  }
+  const state = oneOf(entry.state, PUBLIC_CERTIFICATE_STATES, "managed-proxy");
+  const notBefore = timestamp(entry.notBefore);
+  const notAfter = timestamp(entry.notAfter);
+  if (notBefore > notAfter) invalid("managed-proxy");
+  return Object.freeze({ state, notBefore, notAfter, ...failure });
+}
+
+function managedProxySection(value: unknown): ManagedProxySection {
+  const section = exactObject(value, ["inspectedAt", "phase", "clientAddresses", "sites"]);
+  const inspectedAt = timestamp(section.inspectedAt);
+  const phase = oneOf(section.phase, ["challenge-only", "published"] as const, "managed-proxy");
+  const clientAddresses = oneOf(section.clientAddresses, ["unverified"] as const, "managed-proxy");
+  if (
+    !Array.isArray(section.sites) ||
+    section.sites.length === 0 ||
+    section.sites.length > MANAGED_PROXY_MAX_SITES
+  ) {
+    invalid("managed-proxy");
+  }
+  const sites = (section.sites as unknown[]).map(managedProxySite);
+  return Object.freeze({ inspectedAt, phase, clientAddresses, sites: Object.freeze(sites) });
+}
+
 /**
  * Validates a parsed report. Throws nothing: an unusable report is a reading, with a fixed reason.
  */
@@ -1022,7 +1152,7 @@ export function parseInstallationReport(value: unknown): InstallationReportReadi
     const report = exactObject(
       value,
       ["format", "version"],
-      ["storageEncryption", "backups", "remoteProxy", "certificates"],
+      ["storageEncryption", "backups", "remoteProxy", "certificates", "managedProxy"],
     );
     return Object.freeze({
       kind: "read",
@@ -1038,6 +1168,9 @@ export function parseInstallationReport(value: unknown): InstallationReportReadi
         ...(report.certificates === undefined
           ? {}
           : { certificates: certificatesSection(report.certificates) }),
+        ...(report.managedProxy === undefined
+          ? {}
+          : { managedProxy: managedProxySection(report.managedProxy) }),
       }),
     });
   } catch (error) {

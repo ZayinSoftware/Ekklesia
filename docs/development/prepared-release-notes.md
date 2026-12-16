@@ -114,11 +114,29 @@ No migration, and no API, permission, or module contract changes.
 
 No migration, and no API, permission, or module contract changes.
 
+## Rolling an upgrade back (ADR 0102 §5, slice S9-3)
+
+**For operators:** `ekklesia-install rollback --instance <name>` is new. Run with the installed
+release's own installer while an upgrade is under way (an upgrade that stopped, which `status` shows,
+with the command), it returns the installation to the release it was upgraded from. It says what it
+does and asks you to type the instance's name (or give `--confirm <name>`); from then on the upgrade
+never goes on, and a rollback that stops goes on when it is run again. Until the new release first
+changes the database, the installed release's image and record are put back and its own install run
+starts it again, with its data as it was. From then on, the upgrade's restore point is restored in
+place (below), attended at a terminal with R and R′ from recovery record 1: everything recorded since
+the restore point is lost, and what the upgrade left is kept aside until you remove it with
+`restore --mode in-place --remove-replaced`. The installation's history records the rollback; the new
+release's image is kept, as the plan's, for a later upgrade. An upgrade whose last steps have begun
+(its history records it) is finished, not rolled back (deploy/README.md, "Rolling an upgrade back").
+
+No migration, and no API, permission, or module contract changes.
+
 ## Restoring an installation in place (ADR 0102 §15, slice S8-5)
 
 **For operators:** `ekklesia-install restore --mode in-place --instance <name> [--run <run>]` puts a
 complete run of the installation's own, from its own backup share, in the place of its data: its
-database, its objects and its module storage. It is what rolling an upgrade back will go back with.
+database, its objects and its module storage. It is what rolling an upgrade back goes back with, once
+the upgrade has begun to change the database (above).
 Its configuration, credentials, signing key, backups, proxy and tunnel stay as they are, so the run
 must have been made by the release and modules the installation has now. At a terminal, it asks for R
 and R′ from recovery record 1 (never K), says what is lost (everything recorded since the run), and
@@ -148,8 +166,8 @@ ends, and displays show their offline state. No restore point, no upgrade: if it
 everything starts again as it was. An upgrade that stops is still under way: `status` says where it
 stands, every error names the one command that goes on with it (the upgrade again), and until it ends
 nothing else starts or changes the installation. When it ends, the installation's installer is the
-new release's, kept at `<STATE_ROOT>/<instance>/releases/<version>`. Rolling an upgrade back comes
-with a later release (deploy/README.md, "Upgrading with the installer").
+new release's, kept at `<STATE_ROOT>/<instance>/releases/<version>`. Until then, it can also be
+rolled back (above; deploy/README.md, "Upgrading with the installer").
 
 No migration, and no API, permission, or module contract changes.
 
