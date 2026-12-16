@@ -750,7 +750,7 @@ describe("publication (ADR 0109 §6 publish, §9, §11): at Cloudflare, with the
           realClient,
           prepare,
           `journal_get() { case "$1" in generation) echo ${generation} ;; *) echo managed ;; esac; }`,
-          'say_managed_publication "    "; echo ---; managed_status_words; echo; echo ---; act_publish',
+          'say_managed_publication "    "; echo ---; managed_tunnel_status_words; echo; echo ---; act_publish',
         ].join("\n"),
       );
     // Its own generation recorded, its routes closed and no record made: nothing published.
@@ -812,7 +812,7 @@ describe("publication (ADR 0109 §6 publish, §9, §11): at Cloudflare, with the
         "printf 'EKKLESIA_IDENTITY_BASE_URL=https://ekklesia.example.org\\nS3_DELIVERY_ENDPOINT=https://storage.example.org\\n' >\"$etc_directory/env/ekklesia.env\"",
         "journal_get() { echo 1; }",
         'docker() { printf "%s\\n" "$@" >"$WORK/docker-arguments"; echo "published: 0 of 2 host names"; }',
-        'managed_status_words >/dev/null; cat "$WORK/docker-arguments"',
+        'managed_tunnel_status_words >/dev/null; cat "$WORK/docker-arguments"',
       ].join("\n"),
     );
     const argv = result.output.trim().split("\n");
@@ -941,7 +941,7 @@ describe("publication (ADR 0109 §6 publish, §9, §11): at Cloudflare, with the
           "tunnel_ingress_check() { echo 'ok ready'; }",
           `tunnel_check() { if [[ "$2" == public ]]; then echo "failed $3 does not resolve"; return 1; fi; echo "ok 2 connection(s) to Cloudflare's edge ready, connector ${CONNECTOR_ID}"; }`,
           prepare,
-          "report_managed_readiness",
+          "report_managed_tunnel_readiness",
         ].join("\n"),
       );
     const unpublished = await report(statusStub(ledgerLines(false, false)));

@@ -3881,9 +3881,9 @@ cloudflare_status() {
     </dev/null 2>/dev/null
 }
 
-# managed_published <status lines>: whether they record this generation published: its ingress open,
-# and every host name's record made.
-managed_published() {
+# managed_tunnel_published <status lines>: whether they record this generation published: its ingress
+# open, and every host name's record made.
+managed_tunnel_published() {
   local count
   count="$(installation_hostnames | wc -l)"
   grep -qx 'ingress: open' <<<"$1" && grep -qx "published: ${count} of ${count} host names" <<<"$1"
@@ -3898,7 +3898,7 @@ managed_published() {
 # latest generation is another, is never read as anything (cloudflare_status fails: unknown).
 managed_publication() {
   local line
-  if managed_published "$1"; then
+  if managed_tunnel_published "$1"; then
     echo published
     return 0
   fi
@@ -4883,7 +4883,7 @@ verify_publish() {
   if managed_tunnel; then
     local managed_status
     managed_path_open && [[ -n "$(tunnel_service_ids tunnel 2>/dev/null)" ]] &&
-      managed_status="$(cloudflare_status)" && managed_published "$managed_status" &&
+      managed_status="$(cloudflare_status)" && managed_tunnel_published "$managed_status" &&
       { [[ -z "${answers[$CLOUDFLARE_TOKEN_ANSWER]:-}" ]] || ((cloudflare_published_now)); }
     return
   fi
@@ -4940,7 +4940,7 @@ report_tunnel_readiness() {
     return 0
   fi
   if managed_tunnel; then
-    report_managed_readiness
+    report_managed_tunnel_readiness
     return 0
   fi
   if ((owner_pending)); then
@@ -4992,11 +4992,11 @@ report_public_dns() {
   sed 's/^/  /' <<<"${output:-failed the check could not run}"
 }
 
-# report_managed_readiness: ADR 0109 §11's four lines for a managed tunnel, none inferred from another.
-# Its connector connects at `tunnel`, with Cloudflare's routes holding the catch-all rule alone until
+# report_managed_tunnel_readiness: ADR 0109 §11's four lines for a managed tunnel, none inferred from
+# another. Its connector connects at `tunnel`, with Cloudflare's routes holding the catch-all rule alone until
 # publish. Cloudflare's own view (the connections endpoint, the routes, the records) is read only by a
 # run with the administrative token: a run without it says so (ADR 0109 §6, "Runs without the token").
-report_managed_readiness() {
+report_managed_tunnel_readiness() {
   local output waited=0 published=0 managed_status="" publication=unknown
   if managed_status="$(cloudflare_status)"; then
     publication="$(managed_publication "$managed_status")"
@@ -5189,7 +5189,7 @@ tunnel_status_words() {
       "$(journal_get generation)" "$(journal_get exposure)"
   elif clearance_valid && [[ "$(journal_get kind)" == managed ]]; then
     printf 'managed, generation %s: connected since %s; ' "$(journal_get generation)" "$(journal_get cleared-at)"
-    managed_status_words
+    managed_tunnel_status_words
   elif clearance_valid; then
     printf '%s, generation %s: published (cleared %s)' "$(journal_get kind)" "$(journal_get generation)" "$(journal_get cleared-at)"
   else
@@ -5197,10 +5197,10 @@ tunnel_status_words() {
   fi
 }
 
-# managed_status_words: for status, what the tunnel's ledger records of this generation's publication,
-# with the installation's recorded host names, account and zone. Read only, and never at Cloudflare; a
+# managed_tunnel_status_words: for status, what the tunnel's ledger records of this generation's
+# publication, with the installation's recorded host names, account and zone. Read only, and never at Cloudflare; a
 # missing completion record of the publish step proves nothing either way (ADR 0109 §6, §11).
-managed_status_words() {
+managed_tunnel_status_words() {
   local managed_status
   answers[ORIGINS]="$(recorded_network origins)"
   recorded_hostname_answers
