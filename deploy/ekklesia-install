@@ -14694,8 +14694,7 @@ readonly BACKUP_CONFIGURATION_DIRECTORIES=(tls compose routes routing)
 # 0081 §9: it has its own repository), the backup's own credentials, the tunnel's connector token, its
 # clearance and fence, the gate's configuration and the Cloudflare client's staging (ADR 0109, ADR 0123
 # §2), and DNS-01 tokens (ADR 0112 D6). Checked again in the staged copy.
-readonly BACKUP_NEVER=(audit-key backup env/tunnel.env tunnel/connector tunnel/state tunnel/gate
-  tunnel/cloudflare/staging routing/dns)
+readonly BACKUP_NEVER=(audit-key backup env/tunnel.env tunnel/connector tunnel/state tunnel/gate tunnel/cloudflare/staging routing/dns)
 
 backup_staging_root() { printf '%s/backup-staging' "$state_directory"; }
 backup_status_file() { printf '%s/backup-status' "$state_directory"; }
