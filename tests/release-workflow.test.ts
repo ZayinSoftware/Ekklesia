@@ -28,6 +28,7 @@ interface Step {
 }
 interface Job {
   needs?: string | string[];
+  "runs-on"?: string;
   environment?: string;
   env?: Record<string, string>;
   if?: string;
@@ -90,7 +91,7 @@ describe("who can start a release, and from where", () => {
     expect(Object.keys(release.on)).toEqual(["workflow_dispatch"]);
   });
 
-  it("takes the version (required) and optional title, notes, pre-release, dry-run, abandon, staging evidence and restage inputs", async () => {
+  it("takes the version (required) and optional title, notes, pre-release, dry-run, source commit, abandon, staging evidence and restage inputs", async () => {
     const inputs = (await workflow()).on.workflow_dispatch?.inputs ?? {};
     expect(Object.keys(inputs)).toEqual([
       "version",
@@ -98,6 +99,7 @@ describe("who can start a release, and from where", () => {
       "notes",
       "prerelease",
       "dry_run",
+      "source_commit",
       "abandon",
       "evidence_sha256",
       "restage",
@@ -113,6 +115,9 @@ describe("who can start a release, and from where", () => {
     expect(inputs.prerelease?.default).toBe(true);
     // A release is a release unless someone ticks Dry run.
     expect(inputs.dry_run?.default).toBe(false);
+    // Optional on the form, so a dry run can be started first; the release tool refuses a release
+    // without it (sourceCommitProblems).
+    expect(inputs.source_commit).toMatchObject({ default: "", required: false, type: "string" });
   });
 
   it("publishes only from main, and only when the plan says this is a real release", async () => {
@@ -437,6 +442,122 @@ describe("credentials", () => {
     }
   });
 
+  it("runs every job on its own new GitHub-hosted machine, so nothing prepare's build ran is on a machine that holds a credential", async () => {
+    for (const [name, job] of Object.entries((await workflow()).jobs)) {
+      // A GitHub-hosted image gives each job a new virtual machine; a self-hosted runner would not.
+      expect(job["runs-on"], name).toBe("ubuntu-24.04");
+      expect(job, name).not.toHaveProperty("container");
+      expect(job, name).not.toHaveProperty("services");
+    }
+  });
+
+  it("gives prepare's token to no step that runs the build's code: only to the two steps before anything is installed", async () => {
+    const prepare = (await workflow()).jobs.prepare as Job;
+    expect(prepare.env).toBeUndefined();
+    const holding = prepare.steps.filter((step) =>
+      /github\.token|secrets\.|RELEASE_TOKEN|ACTIONS_/u.test(JSON.stringify(step)),
+    );
+    expect(holding.map((step) => step.name)).toEqual([
+      "Check the release is allowed",
+      "Make the release commit",
+    ]);
+    const names = prepare.steps.map((step) => step.name);
+    for (const step of holding) {
+      expect(names.indexOf(step.name)).toBeLessThan(names.indexOf("Install dependencies"));
+    }
+  });
+
+  it("restores no cache when it sets up Node, whatever package.json names as its package manager", async () => {
+    for (const [name, job] of Object.entries((await workflow()).jobs)) {
+      for (const step of job.steps.filter((entry) =>
+        entry.uses?.startsWith("actions/setup-node"),
+      )) {
+        expect(step.with, name).toEqual({
+          "node-version-file": ".node-version",
+          "package-manager-cache": false,
+        });
+      }
+    }
+  });
+
+  it("runs, where a credential is, only this repository's scripts, which load Node's own modules and each other: no dependency's code (ADR 0108 §8)", async () => {
+    const { jobs } = await workflow();
+    const holders = Object.entries(jobs).filter(([, job]) => job.environment === "release");
+    expect(holders.map(([name]) => name)).toEqual(["publish", "authorize", "finalize", "abandon"]);
+    const tracked = new Set(
+      execFileSync("git", ["ls-files", "-z"], { cwd: repositoryRoot, encoding: "utf8" })
+        .split("\0")
+        .filter(Boolean),
+    );
+    // What each step's script starts, in a job that holds a credential.
+    const started = new Set<string>();
+    const commands = new Set<string>();
+    for (const [name, job] of holders) {
+      for (const step of job.steps.filter((entry) => entry.run !== undefined)) {
+        for (const match of (step.run as string).matchAll(
+          /\b(node|bash)\s+(?!-)("?)([^\s"]+)\2(?:\s+([a-z-]+))?/gu,
+        )) {
+          const [, runner, , file, command] = match;
+          expect(tracked.has(file as string), `${name}: ${step.name} runs ${file}`).toBe(true);
+          started.add(`${runner} ${file}`);
+          if (file === "scripts/release.ts") commands.add(command as string);
+        }
+      }
+    }
+    expect([...started].sort()).toEqual([
+      "bash scripts/fetch-pinned-npm.sh",
+      "node deploy/scripts/release-authorization.mjs",
+      "node scripts/publish-package-train.ts",
+      "node scripts/release.ts",
+    ]);
+    // The one release.ts command that loads built code, module-ranges, runs only in prepare.
+    expect(commands.has("module-ranges")).toBe(false);
+
+    // Every module those scripts load, followed through every import: Node's own, or a tracked
+    // file of this repository. A package from node_modules would fail here, and none is installed.
+    const loadsAtRuntime = /^(?:import|export)\s*(?:\{|\*|"|[\w$]+\s*(?:,|from))/u;
+    const seen = new Set<string>();
+    const dynamic: string[] = [];
+    const queue = [...started].filter((entry) => entry.startsWith("node ")).map((e) => e.slice(5));
+    while (queue.length > 0) {
+      const file = queue.shift() as string;
+      if (seen.has(file)) continue;
+      seen.add(file);
+      const text = await read(file);
+      const specifiers: string[] = [];
+      // Static imports and re-exports: each starts a line and ends at its semicolon. `import type`
+      // and `export type` are erased before the script runs.
+      for (const start of text.matchAll(/^(?:import|export)\b[^;]*;/gmu)) {
+        const statement = start[0];
+        if (!loadsAtRuntime.test(statement)) continue;
+        const from = /(?:\bfrom\s*|^import\s*)"([^"]+)"/u.exec(statement);
+        // `export { name };` names this module's own; every import names where it loads from.
+        if (from === null && statement.startsWith("export")) continue;
+        expect(from, `${file}: ${statement}`).not.toBeNull();
+        specifiers.push((from as RegExpExecArray)[1] as string);
+      }
+      // Dynamic loads: a literal one is followed like any import; any other is listed below.
+      for (const call of text.matchAll(/\b(?:import|require)\s*\(\s*("[^"]*")?/gu)) {
+        if (call[1] !== undefined) specifiers.push(JSON.parse(call[1]) as string);
+        else {
+          const line = text.slice(text.lastIndexOf("\n", call.index) + 1).split("\n")[0];
+          dynamic.push(`${file}: ${line?.trim()}`);
+        }
+      }
+      for (const specifier of specifiers) {
+        if (specifier.startsWith("node:")) continue;
+        expect(specifier, `${file} loads ${specifier}`).toMatch(/^\.\.?\//u);
+        const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier));
+        expect(tracked.has(target), `${file} loads ${target}`).toBe(true);
+        queue.push(target);
+      }
+    }
+    expect(seen.size).toBeGreaterThan(4);
+    // The only load whose target is not written in the code: module-ranges' contracts package,
+    // which only prepare builds and runs, and which no job that holds a credential has.
+    expect(dynamic).toEqual(["scripts/release.ts: const contracts = (await import("]);
+  });
+
   it("never prints a secret, or puts one in a command line", async () => {
     const text = await workflowText();
     expect(text).not.toMatch(/echo[^\n]*(?:secrets\.|TOKEN)/u);
@@ -472,11 +593,38 @@ describe("inputs are data, never shell text", () => {
       "notes",
       "prerelease",
       "dry_run",
+      "source_commit",
       "evidence_sha256",
       "restage",
     ]) {
       expect(text).toContain(`\${{ inputs.${input} }}`);
     }
+  });
+
+  it("checks the Source commit in prepare's plan, and again from the run's own inputs where publish records the release (ADR 0108 §3)", async () => {
+    const { jobs } = await workflow();
+    const readers = Object.entries(jobs).flatMap(([job, entry]) =>
+      entry.steps
+        .filter((step) => JSON.stringify(step).includes("inputs.source_commit"))
+        .map((step) => [job, step.name, step.env?.RELEASE_SOURCE_COMMIT, step.run]),
+    );
+    expect(readers).toEqual([
+      [
+        "prepare",
+        "Check the release is allowed",
+        "${{ inputs.source_commit }}",
+        "node scripts/release.ts plan",
+      ],
+      [
+        "publish",
+        "Record the release on GitHub",
+        "${{ inputs.source_commit }}",
+        "node scripts/release.ts record",
+      ],
+    ]);
+    // Recording reads the input itself: never a value prepare handed on, which its build could set.
+    const record = jobs.publish?.steps.find((step) => step.name === "Record the release on GitHub");
+    expect(JSON.stringify(record?.env)).not.toMatch(/needs\.prepare\.outputs\.(?:base|commit)/u);
   });
 });
 

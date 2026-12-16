@@ -43,15 +43,18 @@ editing of nine package versions, and no tag to make by hand
 2. Enter the **Version**: the next release of `main`'s line, such as `0.2.11` (no `v`).
 3. Optionally enter a **Title** and **Notes** ([Release notes](#release-notes)). Leave **Pre-release**
    ticked before 1.0.
-4. To rehearse first, tick **Dry run**. It checks everything and builds and proves the packages, and
+4. First, tick **Dry run** and run it. It checks everything and builds and proves the packages, and
    changes nothing: no branch, tag, release, package, or commit. It runs only `prepare` and never
    holds a credential, so the jobs after it are proven by `pnpm test:release-automation` on every
-   change, and by the real run. The real run repeats every check and build the dry run made, on
-   `main` as it is when the run starts; both summaries name `main`'s commit, so if `main` moved
-   after your dry run, you see which commit the real run released before you approve anything on
-   npm.
-5. Leave **Abandon** unticked. Nothing overrides the first-party module check
-   ([First-party modules](#first-party-modules)).
+   change, and by the real run. Its summary names the **source commit**: the commit of `main` it
+   checked, which a release of the version is made from.
+5. For the release itself, leave **Dry run** unticked and enter that commit, all 40 characters, as
+   **Source commit**. The run releases exactly that commit or refuses: `prepare` checks it before
+   anything is installed, and `publish` checks it again, from the run's own inputs, before it writes
+   anything. If `main` has moved since the dry run, the run refuses instead of releasing a commit the
+   dry run did not check: run a new dry run and use the commit its summary names. The real run
+   repeats every check and build the dry run made, on that same commit. Leave **Abandon** unticked.
+   Nothing overrides the first-party module check ([First-party modules](#first-party-modules)).
 6. Run it. Once the release is recorded and its packages are staged, the run waits for you: inspect
    the nine staged packages ([Inspecting staged packages](#inspecting-staged-packages)), then approve
    them on npmjs.com, signed in with two-factor authentication. The run then
@@ -565,7 +568,10 @@ computer, run the inspection:
 ### When a release fails
 
 Nothing is ever moved or overwritten, so **run the workflow again with the same version**: it reads
-what exists and finishes the release. The run's log says where it stopped. Once a run's `authorize`
+what exists and finishes the release. The run's log says where it stopped. A version that is already
+recorded is released from the commit its first run recorded, so a new run of it takes the same
+**Source commit** as that first run, which its summary names; a refused or failed `prepare` recorded
+nothing, so a run after it takes the commit a new dry run names. Once a run's `authorize`
 job has signed, **re-run that run's failed jobs** instead. A new run of an authorized version is
 refused until `finalize` has kept the authorization, and then it publishes the kept release
 ([One authorization per version](#one-authorization-per-version)).
@@ -784,6 +790,12 @@ and it too happens before anything reaches npm.
 
 ### Who can reach the release's credentials
 
+**The trust boundary is `main`'s reviewed workflows and scripts.** What runs where a credential is
+present is only what the maintainer reviewed onto `main`: `release.yml`, this repository's release
+scripts, actions pinned by commit, and the npm pinned by its sha512. Everything else is untrusted:
+installing the build's dependencies, their lifecycle scripts, the build, the tests, and every file
+and value they produce. All of that runs only in `prepare`, which holds no secret.
+
 The App's key and the npm token are secrets of the `release` environment, never of the repository or
 the organization, so only a job that names the environment receives them, and only in the steps that
 name them. What keeps them from everything else:
@@ -806,10 +818,26 @@ name them. What keeps them from everything else:
   the run and who started this attempt are listed in `.github/release-maintainers.txt`; `record`,
   keeping the authorization, `finalize` and `abandon` check it again.
 - `prepare`, which installs and runs the build's dependencies, holds no secret, no ID token and only
-  read access. The jobs that hold a credential install nothing and use no cache: they run only this
-  repository's scripts, the pinned npm checked by its sha512, and actions pinned by commit, and they
-  check every file handed on against the SHA-256 the job that wrote it reported. Nothing a job hands
-  on is written into a script: it reaches a step only as an environment variable.
+  read access, and never names the `release` environment. Its read-only token goes only to its first
+  two steps, which run before anything is installed; no step that runs the build's code is given a
+  token.
+- Every job runs on its own new GitHub-hosted machine (`ubuntu-24.04`, no container, no self-hosted
+  runner), so nothing `prepare`'s build ran or left behind is on a machine that holds a credential.
+  What `prepare` hands on, its artifact and its outputs, is data: it is checked against the SHA-256
+  the job reported, reaches a step only as an environment variable and never as script text, and is
+  never run. `record` checks the release commit against `main` itself, and the Source commit against
+  the run's own inputs, not against anything `prepare` reported.
+- The jobs that hold a credential install nothing and restore no cache (`setup-node` is told not to,
+  whatever `package.json` names as the package manager). They run only `release.ts`,
+  `publish-package-train.ts`, `release-authorization.mjs` and `fetch-pinned-npm.sh`, and every
+  module those scripts load, followed through every import, is one of Node's own or a file tracked in
+  this repository: no package from `node_modules`, which those jobs never have. The one load the code
+  does not name, the built contracts package, belongs to `module-ranges`, which runs only in
+  `prepare`.
+- The npm they run is the pinned one, checked against its published sha512. It is given the packages
+  as tarball files, which run no lifecycle script, with `--ignore-scripts` and with every user,
+  global and project npm configuration ignored, so no package's script runs where the npm token or
+  the ID token is.
 - The App's key goes only to the step that mints its token. The token, for one hour and this
   repository's contents only, goes only to the steps that run `release.ts`, and the npm token only to
   staging and promoting.
@@ -819,9 +847,11 @@ name them. What keeps them from everything else:
 - The code on `main`, `release.yml` included, is what the maintainer reviewed: that review is the
   boundary for every change to the release.
 - The build's dependencies are the reviewed lockfile's. `prepare` runs them with no credential, but
-  what it builds is what is released: the gate proves the build reproducible and checks what each
-  package contains, and the approval on npm and the provenance check tie what is public to that
-  build. None of that proves the build is benign.
+  what it builds is what is released, and untrusted code there can change what `prepare` builds and
+  hands on: that is the integrity of the build, not access to a credential. The gate proves the build
+  reproducible and checks what each package contains, `record` checks the release commit against
+  `main`, and the approval on npm and the provenance check tie what is public to that build. None of
+  that proves the build is benign.
 - The maintainer, as the one administrator, code owner and npm approver; and GitHub and npm. A
   listed maintainer's account can start a release, which still publishes only what `main` holds, and
   nothing is public on npm until that maintainer approves it with two-factor authentication.
@@ -900,9 +930,10 @@ step that needs it (ADR 0108 §16, §19 requirement 10). A dry run needs none of
 - **The `release` environment**, admitting only `main` (a selected-branch rule, with no tags) and
   no required reviewer: your npm approval is the one human gate (ADR 0108 §1). `publish`,
   `authorize`, `finalize` and `abandon` run in it; `prepare` and `verify` never do.
-- **npm:** the `@ekklesia` organization, the one-day stage-only token for the first publication, then
-  a trusted publisher for each package naming this repository, `release.yml` and the `release`
-  environment, with tokens disallowed.
+- **npm:** the `@ekklesia` organization; for the first publication, the one-day stage-only token,
+  made on the release day after the last dry run and just before the release run, since a dry run
+  needs no credential; then a trusted publisher for each package naming this repository,
+  `release.yml` and the `release` environment, with tokens disallowed.
 
 ### Verifying the rulesets
 
@@ -1395,7 +1426,9 @@ tag it moved (`latest` or `next`), what happened to it (`moved`, `already-curren
 [Releasing a version](#credentials).)
 
 - **The first publication:** `NPM_STAGE_TOKEN`, a secret of the release environment holding a
-  granular, stage-only npm token for the `@ekklesia` scope that expires after a day. Only the staging
+  granular, stage-only npm token for the `@ekklesia` scope that expires after a day. It is made only
+  once the last dry run is green, just before the release run: a dry run needs no credential, and
+  nothing is configured ahead of the step that needs it (ADR 0108 §19). Only the staging
   step in `publish` and the promoting step in `finalize` receive it. It cannot publish a version:
   the maintainer's approval does. Like every stage-only token, it may still move dist-tags and
   deprecate versions, which is what promoting needs ([The release App's key, and the npm

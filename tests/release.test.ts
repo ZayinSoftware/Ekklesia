@@ -148,6 +148,8 @@ const input = (overrides: Partial<PlanInput> = {}): PlanInput => ({
   ref: "refs/heads/main",
   runId: "42",
   sha: repository.main,
+  // What the dry run's summary named: the commit this run checks out, unless a test says otherwise.
+  sourceCommit: overrides.sha ?? repository.main,
   title: "",
   version: "0.2.11",
   ...overrides,
@@ -339,6 +341,37 @@ describe("who may release, and from where", () => {
     expect(await refusal(planRelease(env(), input({ actor: "" })))).toMatch(/not listed/u);
     await rm(path.join(repository.checkout, ".github/release-maintainers.txt"));
     expect(await refusal(planRelease(env(), input()))).toMatch(/not listed/u);
+  });
+
+  it("releases only the Source commit the maintainer entered from the dry run's summary, and a dry run needs none", async () => {
+    // A release must name it, in full; any case, surrounding spaces ignored.
+    expect(await refusal(planRelease(env(), input({ sourceCommit: "" })))).toMatch(
+      /A release needs its Source commit: run a dry run of this version first/u,
+    );
+    expect(
+      await refusal(planRelease(env(), input({ sourceCommit: repository.main.slice(0, 12) }))),
+    ).toMatch(/full 40-character commit/u);
+    expect(await refusal(planRelease(env(), input({ sourceCommit: "0".repeat(40) })))).toMatch(
+      /This run releases [0-9a-f]{12}, not the Source commit 000000000000/u,
+    );
+    const named = ` ${repository.main.toUpperCase()} `;
+    expect((await planRelease(env(), input({ sourceCommit: named }))).base).toBe(repository.main);
+    // A dry run names none, or checks the one it is given the same way.
+    const dry = await planRelease(env(), input({ dryRun: true, sourceCommit: "" }));
+    expect(dry.base).toBe(repository.main);
+    expect(
+      await refusal(planRelease(env(), input({ dryRun: true, sourceCommit: "0".repeat(40) }))),
+    ).toMatch(/not the Source commit/u);
+
+    // main moves after the dry run: the release run, on the new main, refuses the dry run's commit.
+    const checked = dry.base;
+    const later = await advanceMain("later.txt", "Later");
+    expect(await refusal(planRelease(env(), input({ sha: later, sourceCommit: checked })))).toMatch(
+      new RegExp(
+        `This run releases ${later.slice(0, 12)}, not the Source commit ${checked.slice(0, 12)}: main has moved`,
+        "u",
+      ),
+    );
   });
 
   it("refuses a release from any ref but main", async () => {
@@ -1319,8 +1352,13 @@ describe("resuming a release", () => {
     const commit = await recordCommitOnBranch("0.2.11");
     await adminRelease({ draft: true, tag_name: "v0.2.11" });
     const newMain = await advanceMain("later.txt", "Later");
-    const plan = await planRelease(env(), input({ sha: newMain }));
+    // The new run takes the Source commit its first run named: the recorded commit's parent.
+    const plan = await planRelease(env(), input({ sha: newMain, sourceCommit: repository.main }));
     expect(plan).toMatchObject({ base: repository.main, existingCommit: commit, mode: "resume" });
+    // main's new tip is not what a recorded version releases.
+    expect(
+      await refusal(planRelease(env(), input({ sha: newMain, sourceCommit: newMain }))),
+    ).toMatch(/not the Source commit/u);
   });
 
   it("resumes after the tag was created and the draft exists", async () => {
@@ -2042,10 +2080,30 @@ describe("seal: the release manifest (ADR 0108 §18, §19)", () => {
 describe("record: the draft, the branch and the tag, before any npm step (ADR 0108 §4)", () => {
   const record = (prepared: Prepared, overrides: Partial<ReleaseEnvironment> = {}) =>
     recordRelease(appEnv(overrides), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
       actors: ACTORS,
       appId: bench.app.id,
       expectedManifestSha256: prepared.state.releaseManifest.sha256,
     });
+
+  it("records nothing unless the Source commit, read again from the run's own inputs, is the release's base", async () => {
+    const prepared = await prepare();
+    const before = await serverRefs();
+    for (const sourceCommit of ["", prepared.state.parent.slice(0, 12), "0".repeat(40)]) {
+      const message = await refusal(
+        recordRelease(appEnv(), prepared.state, prepared.out, {
+          actors: ACTORS,
+          appId: bench.app.id,
+          expectedManifestSha256: prepared.state.releaseManifest.sha256,
+          sourceCommit,
+        }),
+      );
+      expect(message).toMatch(/Source commit/u);
+    }
+    // Nothing was written: no branch, no tag, no draft.
+    expect(await serverRefs()).toEqual(before);
+    expect(draftsFor(prepared.state.tag)).toEqual([]);
+  });
 
   it("creates the complete draft, then the branch and the tag at the release commit; main is untouched", async () => {
     const prepared = await prepare();
@@ -2098,6 +2156,7 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
     // The run began while both drafts existed; the other run deletes its own while this one waits.
     const waits: number[] = [];
     const result = await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
       ...options,
       settle: {
         attempts: 3,
@@ -2121,6 +2180,7 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
     waits.length = 0;
     const message = await refusal(
       recordRelease(appEnv(), prepared.state, prepared.out, {
+        sourceCommit: prepared.state.parent,
         ...options,
         settle: { attempts: 3, intervalMs: 10, sleep: async (ms) => void waits.push(ms) },
       }),
@@ -2141,6 +2201,7 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
     const prepared = await prepare();
     const message = await refusal(
       recordRelease(appEnv(), prepared.state, prepared.out, {
+        sourceCommit: prepared.state.parent,
         actors: { actor: MAINTAINER, triggeringActor: "a-writer" },
       }),
     );
@@ -2152,6 +2213,7 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
     const prepared = await prepare();
     const message = await refusal(
       recordRelease(appEnv(), prepared.state, prepared.out, {
+        sourceCommit: prepared.state.parent,
         actors: ACTORS,
         expectedManifestSha256: "0".repeat(64),
       }),
@@ -2278,7 +2340,10 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
 describe("the staging evidence lives in the draft (ADR 0108 §9)", () => {
   async function recorded() {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     return prepared;
   }
 
@@ -2445,7 +2510,10 @@ describe("the staging evidence lives in the draft (ADR 0108 §9)", () => {
 describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
   async function ready(overrides: Partial<PlanInput> = {}) {
     const prepared = await prepare(overrides);
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     await pushEvidence(appEnv(), prepared.state, evidence(prepared.state, []));
     return prepared;
   }
@@ -2651,7 +2719,10 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
 
   it("attaches the authorized staging evidence when the draft lost it", async () => {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     const records = await authorizedTrain(prepared);
     await expect(finalize(prepared, records)).resolves.toMatchObject({ status: "released" });
     const published = repositoryState().releases.find((release) => !release.draft);
@@ -2702,7 +2773,12 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
     expect(await refusal(planRelease(env(), next))).toMatch(moved);
     // record checks the same, on main as it is when the next version is recorded.
     expect(
-      await refusal(recordRelease(appEnv(), following.state, following.out, { actors: ACTORS })),
+      await refusal(
+        recordRelease(appEnv(), following.state, following.out, {
+          sourceCommit: following.state.parent,
+          actors: ACTORS,
+        }),
+      ),
     ).toMatch(moved);
     await runGit(gitDir, ["update-ref", "refs/heads/release/v0.2.11", commit]);
 
@@ -2717,7 +2793,10 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
     // Back as the installer accepts it, the next version starts and records.
     await expect(planRelease(env(), next)).resolves.toMatchObject({ version: "0.2.12" });
     await expect(
-      recordRelease(appEnv(), following.state, following.out, { actors: ACTORS }),
+      recordRelease(appEnv(), following.state, following.out, {
+        sourceCommit: following.state.parent,
+        actors: ACTORS,
+      }),
     ).resolves.toBeDefined();
   });
 
@@ -3682,13 +3761,21 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
 
   it("never lets a new run replace the release manifest an authorization signed", async () => {
     const first = await prepare({ runId: "42" });
-    await recordRelease(appEnv(), first.state, first.out, { actors: ACTORS });
+    await recordRelease(appEnv(), first.state, first.out, {
+      sourceCommit: first.state.parent,
+      actors: ACTORS,
+    });
     const records = await publishTrain(first);
     // Signed and stored by authorize; the run then stopped before finalize kept anything.
     await storeAttestation((await authorize(first, records)).bundle.bytes);
     const second = await prepare({ runId: "43" });
     expect(
-      await refusal(recordRelease(appEnv(), second.state, second.out, { actors: ACTORS })),
+      await refusal(
+        recordRelease(appEnv(), second.state, second.out, {
+          sourceCommit: second.state.parent,
+          actors: ACTORS,
+        }),
+      ),
     ).toMatch(
       /holds the ekklesia-release-manifest\.json that v0\.2\.11's release authorization signed, and the files it signed are not kept, so a new run cannot finish v0\.2\.11: re-run the failed jobs of the run that authorized it/u,
     );
@@ -3701,7 +3788,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
   /** A recorded draft of 0.2.11, signed, with main's record of it agreeing with npm. */
   async function authorizedDraft() {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     const records = await publishTrain(prepared);
     // Only the authorization is in question here: nothing of the version is public.
     bench.registry.reset();
@@ -3829,7 +3919,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
    */
   async function authorizedOnNpm() {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     await pushEvidence(appEnv(), prepared.state, evidence(prepared.state, []));
     const records = await publishTrain(prepared, { "ekklesia-staging": "0.2.11" });
     const authorized = await authorize(prepared, records);
@@ -3865,7 +3958,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     expect(planned).not.toContain("a file on the draft release");
     // record, for the next version, refuses it the same way.
     const recorded = await refusal(
-      recordRelease(appEnv(), following.state, following.out, { actors: ACTORS }),
+      recordRelease(appEnv(), following.state, following.out, {
+        sourceCommit: following.state.parent,
+        actors: ACTORS,
+      }),
     );
     expect(recorded).toMatch(RECORD_UNAVAILABLE);
     expect(recorded).toContain(FROM_NPM);
@@ -4049,7 +4145,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     // The first run recorded the draft, kept its evidence there, was authorized and kept its
     // authorization, then stopped before finalize published anything.
     const first = await prepare({ runId: "42" });
-    await recordRelease(appEnv(), first.state, first.out, { actors: ACTORS });
+    await recordRelease(appEnv(), first.state, first.out, {
+      sourceCommit: first.state.parent,
+      actors: ACTORS,
+    });
     await pushEvidence(appEnv(), first.state, evidence(first.state, []));
     const records = await publishTrain(first);
     const { bundle } = await authorizeAndKeep(first, records);
@@ -4062,7 +4161,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     expect(second.state.releaseManifest.sha256).not.toBe(first.state.releaseManifest.sha256);
 
     // record leaves the authorized manifest on the draft, and only that one.
-    await recordRelease(appEnv(), second.state, second.out, { actors: ACTORS });
+    await recordRelease(appEnv(), second.state, second.out, {
+      sourceCommit: second.state.parent,
+      actors: ACTORS,
+    });
     const manifests = () =>
       draftsFor("v0.2.11")[0]?.assets.filter((asset) => asset.name === RELEASE_MANIFEST);
     expect(manifests()?.map((asset) => asset.digest)).toEqual([
@@ -4140,7 +4242,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
 
   it("publishes nothing from a kept copy of another release, or with other files", async () => {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     const records = await publishTrain(prepared);
     await authorizeAndKeep(prepared, records);
     const kept = (await readKeptCopy(env(), "0.2.11")) as KeptCopy;
@@ -4210,7 +4315,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     manifest?: (bytes: Uint8Array) => Uint8Array | null,
   ) {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     const records = await publishTrain(prepared);
     const { bundle } = await authorizeAndKeep(prepared, records);
     const digest = prepared.state.releaseManifest.sha256;
@@ -4345,7 +4453,10 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
 
   it("recovers a version signed but never kept, whose only manifest was its draft, and still holds once the draft is gone (ADR 0116)", async () => {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     const records = await publishTrain(prepared);
     // Signed and stored by authorize; the run then stopped before finalize kept anything, and is
     // too old to re-run. Only the draft holds the release manifest.
@@ -4569,7 +4680,10 @@ describe("artifacts: every job checks what it received before using it (ADR 0108
 describe("abandon: removes the draft of a version main's record resolved (ADR 0108 §20)", () => {
   it("refuses until main records the version, then deletes the draft and names the submissions to reject", async () => {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     await pushEvidence(appEnv(), prepared.state, evidence(prepared.state, ["@ekklesia/contracts"]));
     expect(await refusal(abandonRelease(appEnv(), "0.2.11", ACTORS))).toMatch(
       /0\.2\.11 is not recorded in \.github\/unfinished-releases\.txt on main/u,
@@ -4598,7 +4712,10 @@ describe("abandon: removes the draft of a version main's record resolved (ADR 01
 
   it("never abandons in a dry run: it refuses before it reads or deletes anything (#183)", async () => {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
     // Even with no credential and no maintainer: a dry run is refused first.
     for (const [environment, actors] of [
@@ -4618,7 +4735,10 @@ describe("abandon: removes the draft of a version main's record resolved (ADR 01
 
   it("withdraws a partly public version only once its public packages are deprecated", async () => {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     await publishPackage(prepared, "@ekklesia/ui", { "ekklesia-staging": "0.2.11" });
     await recordOnMain("0.2.11 abandoned 2026-12-05 invalid provenance\n");
     expect(await refusal(abandonRelease(appEnv(), "0.2.11", ACTORS))).toMatch(
@@ -4640,7 +4760,10 @@ describe("abandon: removes the draft of a version main's record resolved (ADR 01
 
   it("never abandons a published release, and only for a maintainer", async () => {
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     await recordOnMain("0.2.11 abandoned 2026-12-05 defect found during approval\n");
     expect(
       await refusal(
@@ -4668,7 +4791,10 @@ describe("talking to GitHub", () => {
       return fetch(url, init);
     };
     const prepared = await prepare();
-    await recordRelease(appEnv(), prepared.state, prepared.out, { actors: ACTORS });
+    await recordRelease(appEnv(), prepared.state, prepared.out, {
+      sourceCommit: prepared.state.parent,
+      actors: ACTORS,
+    });
     const draft = repositoryState().releases[0];
     const asset = draft?.assets[0];
     const { assetBytes } = await import("../scripts/release-github.ts");

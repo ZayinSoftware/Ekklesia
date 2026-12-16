@@ -144,6 +144,11 @@ interface WorkflowRun {
   publish?: string;
   /** The prepare job's outputs. */
   outputs: Record<string, string>;
+  /**
+   * The Source commit the maintainer enters: what a dry run's summary names, main's tip when the run
+   * starts, or, for a version already recorded, the base its first run's summary named.
+   */
+  readonly sourceCommit: string;
 }
 
 let runs = 0;
@@ -171,11 +176,17 @@ async function newRun(version: string, inputs: Record<string, string> = {}): Pro
   // allows for its many runs (scripts/lib/installer-github.ts), and a run that spends more than
   // GitHub allows still fails.
   github.resetRateLimits();
+  const recorded = (await serverRefs())[`refs/heads/release/v${version}`];
+  const sourceCommit =
+    recorded === undefined
+      ? currentMain
+      : await git(github.repositoryState(REPOSITORY).gitDir, ["rev-parse", `${recorded}^`]);
   return {
     inputs,
     outputs: {},
     prepare: await freshCheckout("prepare-"),
     runId: String(1000 + runs),
+    sourceCommit,
     version,
   };
 }
@@ -210,6 +221,7 @@ function releaseEnvironment(
     RELEASE_APP_ID: String(app.id),
     RELEASE_SETTLE_ATTEMPTS: "3",
     RELEASE_SETTLE_INTERVAL_MS: "100",
+    RELEASE_SOURCE_COMMIT: workflow.sourceCommit,
     RELEASE_TRIGGERING_ACTOR: MAINTAINER,
     RELEASE_UPLOADS_URL: origins.uploads,
     RELEASE_VERSION: workflow.version,
