@@ -29,6 +29,9 @@
 //               and every unresolved attempt, by id and name, with the latest primary's name, which
 //               tunnel-remove, tunnel-provision and discard take as their confirmation: what they list
 //               before it, and what discard's cleanup record holds (§8).
+//   verify      the ledger alone, with no token, no remote call and no host name: whether it is one
+//               tunnel-provision can work from with the journal's generation, for a backup to hold and
+//               a takeover to put back (ADR 0123 §2, §3).
 //
 // It prints one line per fact, in fixed words, and never a token, a response body or a header value.
 // Exit 0 when the phase is done, 1 when it stopped (a refusal, drift, an ambiguous or unresolved
@@ -1206,6 +1209,35 @@ function removalVerdict(say, ledger, report) {
 }
 
 /**
+ * verify: whether the ledger is a recovery state the installation's commands can work from with the
+ * journal's generation (ADR 0123 §2, §3), with no token and no remote call: present (a missing ledger
+ * is lost state, not proof that nothing was made), exactly its format and this installation's in this
+ * account and zone (readLedger), and recording the journal's generation as its latest, or the one
+ * before it: tunnel-provision binds a new generation in the journal before it records it here, and
+ * records every creation before it is sent, so nothing of a generation the ledger does not record yet
+ * was made. Anything else stops (ledger).
+ */
+export function verifyLedger(ledger, { generation: number }) {
+  if (ledger === null) {
+    throw new Stop(
+      "the tunnel's Cloudflare ledger is missing: a missing ledger is lost state, not proof that nothing was made.",
+      "ledger",
+    );
+  }
+  const latest = ledger.generations.at(-1);
+  if (!latest || (latest.generation !== number && latest.generation !== number - 1)) {
+    const recorded = latest ? `generation ${latest.generation} last` : "no generation";
+    throw new Stop(
+      `the ledger records ${recorded}, not the journal's generation ${number} or the one before it.`,
+      "ledger",
+    );
+  }
+  return [
+    `ledger: this installation's, its latest generation ${latest.generation}, the journal's ${number}`,
+  ];
+}
+
+/**
  * inventory: everything the ledger records that removal would delete, or that is unresolved, by id
  * and name, with no token and no remote call: what `tunnel-remove` lists before its confirmation, and
  * what discard's cleanup record holds (§8). Resources already removed are left out.
@@ -1261,6 +1293,7 @@ export const PHASES = Object.freeze([
   "unpublish",
   "remove",
   "inventory",
+  "verify",
 ]);
 
 /** parseArguments: the phase and its options, or null when they are not exactly valid. */
@@ -1326,7 +1359,8 @@ export function parseArguments(argv) {
     Number.isInteger(options.generation) &&
     typeof options.ledger === "string" &&
     path.isAbsolute(options.ledger) &&
-    options.hostnames.length > 0 &&
+    // verify takes no host name: the ledger alone is read. Every other phase takes them.
+    (options.phase === "verify") === (options.hostnames.length === 0) &&
     options.hostnames.every(isHostName) &&
     new Set(options.hostnames).size === options.hostnames.length &&
     (options.phase !== "provision" ||
@@ -1456,7 +1490,7 @@ async function main(argv) {
     say("refused: the arguments are not exactly what this client takes.");
     return 2;
   }
-  if (options.phase === "status" || options.phase === "inventory") {
+  if (options.phase === "status" || options.phase === "inventory" || options.phase === "verify") {
     // The ledger alone: no token is read, and nothing is asked of Cloudflare.
     try {
       const ledger = await readLedger(options.ledger, {
@@ -1464,7 +1498,8 @@ async function main(argv) {
         account: options.account,
         zone: options.zone,
       });
-      const lines = options.phase === "status" ? ledgerStatus(ledger, options) : inventory(ledger);
+      const read = { status: ledgerStatus, inventory, verify: verifyLedger }[options.phase];
+      const lines = read(ledger, options);
       for (const line of lines) say(line);
       return 0;
     } catch (error) {

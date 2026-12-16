@@ -40,6 +40,7 @@ import {
   parseArguments,
   runPhase,
   Stop,
+  verifyLedger,
   writeIngress,
 } from "../deploy/scripts/cloudflare-tunnel.mjs";
 import { type CloudflareFake, createCloudflareFake } from "../scripts/lib/cloudflare-fake.mjs";
@@ -1484,5 +1485,114 @@ describe("the client's arguments", () => {
       [...status.slice(0, 1), "--new", ...status.slice(1)],
     ];
     for (const argv of bad) expect(parseArguments(argv), argv.join(" ")).toBeNull();
+  });
+
+  it("takes no host name for verify alone", () => {
+    const verify = ["verify", ...base.slice(1, 11)];
+    expect(parseArguments(verify)).toMatchObject({ phase: "verify", hostnames: [] });
+    expect(parseArguments([...verify, "--", HOST])).toBeNull();
+    expect(parseArguments(["status", ...base.slice(1, 11)])).toBeNull();
+  });
+});
+
+describe("a recovery state (ADR 0123 §2, §3): the ledger verified, with no token and no remote call", () => {
+  const script = path.join(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "..",
+    "deploy",
+    "scripts",
+    "cloudflare-tunnel.mjs",
+  );
+  /** The client's verify phase, as a backup or a takeover runs it: its status and its line. */
+  async function verify(
+    ledger: string,
+    { generation = "1", installation = INSTALLATION, account = ACCOUNT, zone = ZONE } = {},
+  ) {
+    const argv = ["verify", "--installation", installation, "--account", account, "--zone", zone];
+    argv.push("--generation", generation, "--ledger", ledger);
+    try {
+      const { stdout } = await promisify(execFile)(process.execPath, [script, ...argv], {
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin" },
+      });
+      return { code: 0, stdout };
+    } catch (error) {
+      const failure = error as { code?: number; stdout?: string };
+      return { code: failure.code ?? -1, stdout: failure.stdout ?? "" };
+    }
+  }
+
+  it("takes a ledger recording the journal's generation, or the one before it, and nothing else", async () => {
+    const w = await world();
+    await w.run();
+    const ledger = await w.ledger();
+    expect(verifyLedger(ledger, { generation: 1 })).toEqual([
+      "ledger: this installation's, its latest generation 1, the journal's 1",
+    ]);
+    // tunnel-provision bound generation 2 in the journal, and was stopped before recording it here.
+    expect(verifyLedger(ledger, { generation: 2 })).toEqual([
+      "ledger: this installation's, its latest generation 1, the journal's 2",
+    ]);
+    const refused = (value: Ledger | null, generation: number) => {
+      try {
+        verifyLedger(value, { generation });
+      } catch (error) {
+        expect(error).toBeInstanceOf(Stop);
+        expect((error as Stop).kind).toBe("ledger");
+        return (error as Stop).message;
+      }
+      throw new Error("not refused");
+    };
+    expect(refused(null, 1)).toBe(
+      "the tunnel's Cloudflare ledger is missing: a missing ledger is lost state, not proof that nothing was made.",
+    );
+    expect(refused(ledger, 3)).toBe(
+      "the ledger records generation 1 last, not the journal's generation 3 or the one before it.",
+    );
+    const later = structuredClone(ledger);
+    Object.assign(nth(later.generations), { generation: 2 });
+    expect(refused(later, 1)).toBe(
+      "the ledger records generation 2 last, not the journal's generation 1 or the one before it.",
+    );
+    expect(refused({ ...ledger, generations: [] }, 1)).toBe(
+      "the ledger records no generation, not the journal's generation 1 or the one before it.",
+    );
+  });
+
+  it("stops, status 1, on a missing, malformed or mismatched ledger, reading nothing at Cloudflare", async () => {
+    const w = await world();
+    await w.run();
+    const requests = w.fake.requests.length;
+    expect(await verify(w.options.ledger)).toEqual({
+      code: 0,
+      stdout: "ledger: this installation's, its latest generation 1, the journal's 1\n",
+    });
+    const stopped = (reason: string) => ({ code: 1, stdout: `stopped (ledger): ${reason}\n` });
+    const foreign = "the tunnel's Cloudflare ledger is damaged or not this installation's";
+    expect(await verify(w.options.ledger, { generation: "3" })).toEqual(
+      stopped(
+        "the ledger records generation 1 last, not the journal's generation 3 or the one before it.",
+      ),
+    );
+    expect(
+      await verify(w.options.ledger, { installation: "11111111-2222-4333-8444-555555555555" }),
+    ).toEqual(stopped(`${foreign} (the ledger's installation).`));
+    expect(await verify(w.options.ledger, { account: OTHER_ACCOUNT })).toEqual(
+      stopped(`${foreign} (the ledger's account).`),
+    );
+    expect(await verify(w.options.ledger, { zone: OTHER_ZONE })).toEqual(
+      stopped(`${foreign} (the ledger's zone).`),
+    );
+    const content = await readFile(w.options.ledger, "utf8");
+    await writeFile(w.options.ledger, content.slice(0, -10));
+    expect(await verify(w.options.ledger)).toEqual(stopped(`${foreign} (the ledger is not JSON).`));
+    await writeFile(w.options.ledger, content.replace('"format"', '"formats"'));
+    expect((await verify(w.options.ledger)).code).toBe(1);
+    await rm(w.options.ledger);
+    expect(await verify(w.options.ledger)).toEqual(
+      stopped(
+        "the tunnel's Cloudflare ledger is missing: a missing ledger is lost state, not proof that nothing was made.",
+      ),
+    );
+    expect(w.fake.requests.length).toBe(requests);
   });
 });
