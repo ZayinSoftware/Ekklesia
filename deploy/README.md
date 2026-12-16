@@ -24,6 +24,7 @@ specific to one organization.
 | [`scripts/remove-superuser-password.sh`](scripts/remove-superuser-password.sh) | Removes the bootstrap superuser's network password; the socket still reaches it. |
 | [`scripts/database-state.sh`](scripts/database-state.sh) | Read-only: the facts about the database that the installer checks. |
 | [`scripts/restore-database.sh`](scripts/restore-database.sh) | A restore's: a backup run's dump into the empty database as the owner role, in one transaction that records which dump it was ([Restoring](#restoring)). |
+| [`scripts/set-aside-database.sh`](scripts/set-aside-database.sh) | An in-place restore's: sets the installation's database aside under another name, accepting no connection, with a new, empty one in its place; puts it back; or removes it ([Restoring in place](#restoring-in-place)). |
 | [`scripts/account-fence.sh`](scripts/account-fence.sh) | Read-only: says whether any Account or owner exists, and holds them still (no Account, owner, or migration can be added) until it is released. `discard` decides with it. |
 | [`Dockerfile`](Dockerfile) | The one production image, for the API and every operator command ([The production image](#the-production-image)). |
 | [`display-kiosk.md`](display-kiosk.md) | Setting up an unattended display screen: launch, pairing, and recovery. |
@@ -233,8 +234,9 @@ on demand ([The backup job](#the-backup-job)), runs one every night
 ([The nightly backup](#the-nightly-backup)), and checks each week that the newest restores
 ([The weekly restore check](#the-weekly-restore-check)). It upgrades the installation to a newer
 release, from a restore point, once you have read its plan and confirmed it
-([Upgrading with the installer](#upgrading-with-the-installer)); rolling an upgrade back comes with a
-later slice, and so do its other commands (`rollback`, and so on), which say so.
+([Upgrading with the installer](#upgrading-with-the-installer)), and rolls back an upgrade that has
+not ended ([Rolling an upgrade back](#rolling-an-upgrade-back)). It replaces the credentials it
+generated ([Replacing credentials](#replacing-credentials)).
 
 ```sh
 sudo deploy/ekklesia-install install --answers answers.env               # asks for the owner's password
@@ -382,9 +384,11 @@ secret.
 | --- | --- | --- |
 | `INSTANCE` | The instance's name: its Compose project is `ekklesia-<name>`, its directories `<ETC_ROOT>/<name>` and `<STATE_ROOT>/<name>` | asked |
 | `HOSTNAME`, `STORAGE_HOSTNAME` | The installation's host name, which is the API's and, unless `ORIGINS=split`, the Dashboard's; and object storage's own. Each must be this installation's alone under the root. An install run never changes them | asked |
-| `PROXY` | How browsers reach it: `none`, nothing published; `existing`, a reverse proxy you already run in Docker; `other`, a reverse proxy on this host, through the installation's own routing service ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)); or `tunnel`, a Cloudflare Tunnel ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)). `caddy` comes with a later part of the installer. Recorded | `none` |
-| `TUNNEL` | With `PROXY=tunnel`: `existing`, a tunnel you made in Cloudflare's dashboard. `managed`, one the installer provisions through Cloudflare's API, comes with a later part of the installer. Recorded | asked with `tunnel` |
+| `PROXY` | How browsers reach it: `none`, nothing published; `existing`, a reverse proxy you already run in Docker; `other`, a reverse proxy on this host, through the installation's own routing service ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)); `tunnel`, a Cloudflare Tunnel ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)); or `caddy`, the installation's own proxy, with certificates it obtains itself ([The managed proxy](#the-managed-proxy)). Recorded | `none` |
+| `TUNNEL` | With `PROXY=tunnel`: `existing`, a tunnel you made in Cloudflare's dashboard; or `managed`, one the installer makes through Cloudflare's API ([A tunnel the installer makes](#a-tunnel-the-installer-makes)). Recorded | asked with `tunnel` |
 | `TUNNEL_TOKEN_FILE` | With `PROXY=tunnel`: the path of a file holding the tunnel's connector token, root's, mode 600 or stricter, with one link, named directly (not through a link). Needed at the first install, and by `tunnel-provision`; a later install run needs none, and refuses another token. The installer copies it and never deletes your file | asked at the first install with `tunnel` |
+| `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` | With `TUNNEL=managed`: your Cloudflare account's id, and the id of the zone that holds every one of the installation's host names, 32 hexadecimal characters each, as Cloudflare's dashboard shows them. Given, never discovered. Recorded; an install run never changes them | asked with `managed` |
+| `CLOUDFLARE_API_TOKEN_FILE` | With `TUNNEL=managed`: the path of a file holding Cloudflare's administrative token, checked as `TUNNEL_TOKEN_FILE` is. Read for the run alone, never kept: needed by every run that changes something at Cloudflare. A run without it makes no remote call | none |
 | `ORIGINS` | `same`, or `split`: the Dashboard on an origin of its own, `DASHBOARD_HOSTNAME` ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). Recorded | `same` |
 | `DASHBOARD_HOSTNAME` | The Dashboard's own host name, with `ORIGINS=split` only. Recorded | asked with `split` |
 | `PRIVATE` | `yes`: served on private networks only, and verified to be. `no`: public, which `PUBLIC_HOSTNAMES` must authorize. A tunnel is always public: `PROXY=tunnel` needs `no`. Recorded | `yes` |
@@ -393,6 +397,11 @@ secret.
 | `PROXY_GROUP` | With `PROXY=other`: the group, by name or number, whose members may open the installation's routing socket. Every member is trusted to name the client ([Behind a proxy on this host](#behind-a-proxy-on-this-host)). Recorded as its number; not root's group | asked with `other` |
 | `PROXY_PORTS` | With `PROXY=other`: the ports your proxy listens on besides 80 and 443, separated by spaces, for private mode's check. Recorded; a run that gives it replaces the list | none |
 | `PROXY_LISTEN` | With `PROXY=other`, for reverse proxies on other machines: `<IPv4 address>:<port>`, an address of this host's own, where the installation's one published listener answers ([A proxy on another machine](#a-proxy-on-another-machine)). With `PRIVATE=yes`, a private address. IPv6 is deferred. Recorded; an install run never changes it | none |
+| `CERTIFICATES` | With `PROXY=caddy`: how its certificates are obtained, chosen explicitly. `http-01`: from Let's Encrypt, which reaches this host on port 80, so public only (`PRIVATE=no`). `dns-01`: from Let's Encrypt, through a TXT record the DNS provider's API writes, public or private ([Certificates through DNS-01](#certificates-through-dns-01)). `private-ca`: from the installation's own site CA, which each device trusts once, private only (`PRIVATE=yes`) ([Certificates from the installation's own site CA](#certificates-from-the-installations-own-site-ca)). Recorded; an install run never changes it | asked with `caddy` |
+| `DNS_PROVIDER` | With `CERTIFICATES=dns-01`: the DNS provider whose API answers the challenges. `cloudflare`, the one reviewed. Recorded | asked with `dns-01` |
+| `DNS_TOKEN_FILE` | With `CERTIFICATES=dns-01`: a file, root's and mode 600, holding the provider's API token alone on one line. Stored as a copy; a run that gives another replaces it. Never deleted by the installer | asked while none is stored |
+| `DNS_CHALLENGE_DOMAIN` | With `CERTIFICATES=dns-01`, optional: a zone of its own where the challenges are answered, each host name's `_acme-challenge` a CNAME into it. Recorded with the first install; an install run never moves it | none |
+| `LISTEN_ADDRESS` | With `PROXY=caddy`: the one IPv4 address of this host's own it listens on, TCP ports 80 and 443. Never `0.0.0.0` or a host name, never in a Docker network; with `PRIVATE=yes`, a private one. A private address is allowed with `PRIVATE=no`, for a host behind its router's port forwarding. IPv6 is deferred. Recorded; an install run never changes it | asked with `caddy` |
 | `PROXY_CLIENTS` | With `PROXY_LISTEN`: those proxies' own IPv4 addresses, separated by commas, at most 16. Exact addresses only: never this host's, a Docker network's or a gateway's, nor a loopback, link-local, multicast or broadcast one. Recorded; an install run never changes it | asked with `PROXY_LISTEN` |
 | `ETC_ROOT`, `STATE_ROOT` | Where the instances' directories go | `/etc/ekklesia`, `/var/lib/ekklesia` |
 | `CONFIRM_MIGRATIONS` | `yes` applies the migration plan it has just shown; `no` stops there. Without it, it asks. | asked |
@@ -442,7 +451,7 @@ secret.
 | `superuser-password` | `remove-superuser-password.sh`, then removes `POSTGRES_PASSWORD` from `postgres.env` and recreates `postgres` | (installer only, below) |
 | `services` | Starts everything | First boot 8 |
 | `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run. With `PROXY_LISTEN`, that one binding alone is published, and its listener's container is made with its gate closed; any other binding closes it | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
-| `tunnel` | With `PROXY=tunnel`: the connector token stored, the tunnel's journal and host binding, the exposure gate's configuration, and the routing service's tunnel listener checked from the gate. Prints your routes' origin settings. Nothing is opened. With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
+| `tunnel` | With `PROXY=tunnel`: the connector token stored, the tunnel's journal and host binding, the exposure gate's configuration, and the routing service's tunnel listener checked from the gate. With `TUNNEL=existing`, prints your routes' origin settings, and nothing is opened. With `TUNNEL=managed`, first makes the tunnel at Cloudflare with its routes closed and fetches its connector token, then lets the connector connect: nothing is public. With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel), [A tunnel the installer makes](#a-tunnel-the-installer-makes) |
 | (before `doctor`) | The storage under each location inspected for encryption, and the installation report written: reported, never required ([Storage encryption](#storage-encryption)) | `storage-encryption.sh` |
 | `backup-destination` | With `BACKUP_SHARE` a share: its mount, a systemd unit, mounted over SMB 3 with encryption required by the client and read back from the live mount; then the destination is recorded. With `later`, nothing | [The backup destination](#the-backup-destination) |
 | `backup-service` | With a share: the backup service, restic's REST server in its own Compose project, append-only, TLS from its own CA, no published port, storing on the share; its credentials made once. Never started unless the share is mounted encrypted | [The backup service](#the-backup-service) |
@@ -1000,6 +1009,8 @@ forward, so the timer doesn't name the backup's time. It is
   before it starts like the backup. The service shows a failure when the backup failed or the
   certificates need you, but only until the next tick, 15 minutes later, succeeds: `status` keeps
   both, the last run's result and what the certificates last found.
+- **Hourly, with the managed proxy.** Once an hour (UTC), the public certificates' task: each failed
+  attempt to obtain or renew one is reported as it occurs ([The managed proxy](#the-managed-proxy)).
 
 `status` shows the schedule, what the certificates last found, and the last run; the installation report gives Doctor the limit, the
 last run's identifier, result and end, the last success, and whether a stopped run had left its
@@ -1188,8 +1199,8 @@ only once its audit history agrees with the off-host anchors (ADR 0102 §15). It
 plan: `restore --plan` reads the backup share **without the backup service or the host that made the
 backups**, chooses the run, and says what a restore would take. It changes nothing on the share or in
 any installation. Without `--plan`, a proof or takeover restore goes on to rebuild the installation
-([Restoring](#restoring), [Taking over](#taking-over)); an in-place restore comes with a later slice,
-and the command says so.
+([Restoring](#restoring), [Taking over](#taking-over)), and an in-place restore puts the run in the
+place of the installation's own data ([Restoring in place](#restoring-in-place)).
 
 - **Three modes.** `proof` (another machine, the original still live) and `takeover` (another
   machine, once the old host is fenced) restore onto a host where the instance does not exist: no
@@ -1445,6 +1456,65 @@ once that restic has finished. The result goes to
 `<STATE_ROOT>/<instance>/backup-keys-status`, and `status` shows the last removal. With nothing to
 remove, it says so and asks nothing more.
 
+#### Restoring in place
+
+An `in-place` restore puts a complete run of the installation's own in the place of its data, on its
+own host: what an upgrade's rollback goes back with once the upgrade has begun to change the database
+(ADR 0102 §15). It replaces only the data, its database, its objects and its module storage, and keeps
+what was replaced aside until you remove it. The installation's configuration, credentials, internal
+trust, audit signing key, backups, proxy and tunnel stay as they are.
+
+```sh
+sudo deploy/ekklesia-install restore --mode in-place --instance main --plan
+sudo deploy/ekklesia-install restore --mode in-place --instance main [--run <run>]
+sudo deploy/ekklesia-install restore --mode in-place --instance main --put-back
+sudo deploy/ekklesia-install restore --mode in-place --instance main --remove-replaced
+```
+
+`--instance` alone reads the default roots, as `status` does; `--answers <file>` names other roots,
+and any answer it gives goes over the installation's saved ones. It reads the installation's own
+backup share (`BACKUP_SHARE`) with the share account it already has, under its own `BACKUP_COMPUTER`.
+
+- **Only a run of what the installation is now.** The run's composition and modules record must be
+  the installation's, and this installer's checkout that composition: its migration plan is then empty.
+  A rollback switches the composition back first. The plan says whether the run is the installation's
+  own composition.
+- **Attended.** R and R′ typed from record 1, never K: the signing key stays the installation's own.
+  Once every check has passed, it says what is lost (everything the installation recorded since the
+  run) and asks you to type the instance's name.
+- **Room for what it keeps.** Object storage's volume is copied whole before it is emptied, so the
+  filesystem Docker keeps its volumes on needs room for the copy, with 1 GiB to spare; the restore
+  measures it before anything is set aside, and stops if there is not.
+- **Set aside, never deleted.** Every service of the instance stops. Then, each once, its progress
+  recorded so a run that goes on never sets aside what the restore has put in its place: the audit
+  worker's state copied to `<STATE_ROOT>/<instance>/in-place/audit.before`; the database renamed
+  `<database>_replaced_<id>`, which accepts no connection (`scripts/set-aside-database.sh`), and a new,
+  empty one made and provisioned; the objects copied into the volume
+  `<project>_object-storage-data-replaced-<id>`, read back and compared whole, then emptied where they
+  were; module storage moved to `<STATE_ROOT>/<instance>/modules.replaced-<id>`.
+- **Restored isolated, as a takeover is.** The run's database, objects and module storage, with
+  `PROXY=none` for its own steps and the isolation overlay, never the proxy's or the tunnel's overlay:
+  nothing reaches it. Its audit history is checked against every anchors copy and against this host's
+  own checkpoint file as it was when the services stopped, which holds what was checkpointed after the
+  run: the check names that as the expected truncation and acknowledges it, so the audit worker keeps
+  the file in `retained/` and goes on from the restored head. A stop leaves it isolated
+  (below). Then every service starts, isolated, and Doctor must report `READY`.
+- **Out of isolation by an install run.** In the same command, an install run with the installation's
+  own answers starts it again as it is set up, under its normal steps and authorization; only then is
+  it recorded `restored`. Its record is `<STATE_ROOT>/<instance>/in-place/record`, its own: the record
+  of a restore that made the instance stays as it is.
+- **Nothing else runs meanwhile.** Until it is restored or put back, `install`, `configure`, `backup`,
+  `maintenance`, `upgrade` and every other command that would start, change or back up the instance
+  refuse it, and `status` says where the restore stands and the one command that goes on. Interrupted,
+  run the same command again: it continues from the run it began with, checking every step.
+- **`--put-back`** (with the instance's name typed, or `--confirm <name>`) works until the restore is
+  recorded `restored`, a stopped one included: it puts the database, the objects, module storage and
+  the audit worker's state back as they were, removes the run's, and starts the installation as it was
+  by an install run. Interrupted, run it again: it goes on from where it stopped.
+- **`--remove-replaced`**, once it is restored and you are satisfied, removes what was kept aside, for
+  good, after you type the instance's name. Until then nothing is put back: the installation has
+  written to the restored data since. A later in-place restore waits until it is removed.
+
 #### Replacing credentials
 
 `rotate` replaces every credential the installer generated and keeps on this host, on the live
@@ -1678,12 +1748,15 @@ restore check. It:
 
 - finishes any replacement an interruption left;
 - renews what is due;
-- reports the CA's end, and writes what Doctor reads.
+- reports the CA's end, and writes what Doctor reads;
+- with the [managed proxy](#the-managed-proxy), does the hourly task's work for its public
+  certificates too.
 
 It exits 1 when you are needed: a failed or pending renewal, damaged material, or a CA within 3
-months of its end. Otherwise it exits 0, with any warning printed. With a backup share, the
+months of its end (and, with the managed proxy, a public certificate's failed attempt, or one under 7
+days from its end). Otherwise it exits 0, with any warning printed. With a backup share, the
 [nightly backup's schedule](#the-nightly-backup) runs it once a night, after the backup. Without
-one (`BACKUP_SHARE=later`), run it daily from a timer of your own.
+one (`BACKUP_SHARE=later`), run it daily from a timer of your own, or hourly with the managed proxy.
 
 ```sh
 sudo deploy/ekklesia-install maintenance certificates --instance main
@@ -1859,9 +1932,9 @@ ADR 0102 §5. `upgrade` upgrades the installation to a newer release. It plans t
 the plan; once you confirm it, it takes a restore point, starts the new release, applies its
 migrations and checks the installation with Doctor. `upgrade --plan` shows the plan alone, and
 changes nothing of the installation: it builds the new release's image beside the running one, and
-keeps it for the upgrade. Rolling an upgrade back comes with a later slice: until then, an upgrade
-that stopped goes on only forward, when it is run again
-([An upgrade that stopped](#an-upgrade-that-stopped)).
+keeps it for the upgrade. An upgrade that stopped goes on when it is run again
+([An upgrade that stopped](#an-upgrade-that-stopped)), or is rolled back, until it has ended
+([Rolling an upgrade back](#rolling-an-upgrade-back)).
 
 ```sh
 sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --plan --instance main      # the plan alone
@@ -2014,6 +2087,53 @@ sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --instance main
   `tunnel-provision` and `remote` are refused, each naming the command that goes on with the upgrade.
   `status`, `fence` and `discard` are not; `discard` names the upgrade's images it leaves behind. A
   plan (`--plan`) is made only before an upgrade begins.
+- **Or roll it back,** with the same installer: every error and `status` name that command too
+  ([Rolling an upgrade back](#rolling-an-upgrade-back)).
+
+##### Rolling an upgrade back
+
+ADR 0102 §5. `rollback` undoes an upgrade that has not ended, and returns the installation to the
+release it was upgraded from. Run it with that release's installer, the same one an upgrade that
+stopped goes on with (`status` names it, as `Roll back:`); any other installer is refused by its
+commit, and says which one to run:
+
+```sh
+sudo /path/to/its/checkout/deploy/ekklesia-install rollback --instance main
+```
+
+- **Only while the upgrade is under way.** Once the installation's history records the upgrade (its
+  last steps), it is not rolled back: run the upgrade again to finish it. An upgrade that has ended is
+  not undone by an in-place restore either ([Restoring in place](#restoring-in-place)): that keeps the
+  composition the installation records, which the upgrade changed, so it refuses the restore point,
+  a run made by the release before. This release of the installer has no way back to an earlier
+  release once an upgrade has ended.
+- **It says what it does, and asks you to type the instance's name** (or give `--confirm
+  <instance>`). Nothing is changed before that. Once confirmed, the journal records the rollback, and
+  the upgrade never goes on: a rollback, stopped anywhere, goes on when it is run again, the same
+  way, without asking again. You may upgrade again once it has ended.
+- **Until the new release first changes the database** (the journal's step, before the rollback
+  boundary): the installed release's image and composition record are put back, if the new release's
+  install run had switched them, and the installed release's own install run, with the answers it was
+  last installed with, starts it again, as it was, with its data. Doctor must pass, as for any install
+  run.
+- **From then on,** the restore point is restored in place, as `restore --mode in-place` restores a
+  run ([Restoring in place](#restoring-in-place)), once the image and record are put back: it is
+  attended, at a terminal, with R and R′ from recovery record 1, checked against the anchors and the
+  host's checkpoint file, and isolated until it passes. **Everything recorded since the restore point
+  was taken is lost from the installation**, the upgrade's own changes with it. What the upgrade left
+  (the database, the objects and module storage as the new release had them) is kept aside, never
+  deleted by the rollback, until you remove it, once you are satisfied, with `restore --mode in-place
+  --remove-replaced`; it is not put back (`--put-back` is the restore's own, and is refused during a
+  rollback). The restore point's modules record becomes the installation's again. A restore that
+  STOPS (its audit history does not agree with the anchors) is never continued: the installation
+  stays isolated, and is investigated (ADR 0102 §15).
+- **The end.** The installation's history gets one `rollback` entry: when the rollback began (as its
+  journal records it, so that each attempt at an upgrade has its own), from which release, to which,
+  the restore point's run (`-` when it stopped before it had one) and the way (`restart` or
+  `in-place`). The upgrade's kept answers file, its checkout of the new release and, last, the
+  journal are removed, and the `-previous` tag. The new release's image is kept as
+  `<the image's tag>-upgrade`, which a later plan of that release uses again; `docker image rm` it
+  when you no longer mean to upgrade. The installed release's installer stays the installation's.
 
 #### Development builds
 
@@ -2145,6 +2265,9 @@ them; one that omits them uses the recorded ones.
   through an exposure gate that keeps it closed until the installation is ready and its initial owner
   exists. Nothing is published, and Cloudflare is never called
   ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)).
+- **`PROXY=caddy`: the managed proxy.** The same routing service serves the installation itself, on
+  `LISTEN_ADDRESS` ports 80 and 443, with certificates it obtains from Let's Encrypt. Until `publish`
+  it answers only certificate challenges ([The managed proxy](#the-managed-proxy)).
 - **`ORIGINS=split`** serves the Dashboard on `DASHBOARD_HOSTNAME` and the API on `HOSTNAME`
   ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). The installer sets the
   identity settings ADR 0045 asks for.
@@ -3634,6 +3757,77 @@ An ordinary install run given another token is refused, naming `tunnel-provision
 does not match its host binding, so it stays closed until a later slice rebinds it (ADR 0102 S12), or
 `tunnel-provision` connects a token you rotated in the dashboard.
 
+### A tunnel the installer makes
+
+`PROXY=tunnel` with `TUNNEL=managed` has the installer make a tunnel of the installation's own through
+Cloudflare's API (ADR 0109). It needs your Cloudflare account's and zone's ids and, for each run that
+changes something at Cloudflare, an administrative token that Ekklesia never keeps. A tunnel is
+public, so it needs `PRIVATE=no` and `PUBLIC_HOSTNAMES` naming exactly the installation's host names.
+Everything of [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) about how it is reached,
+the guard, the exposure gate, the clearance and the fence holds for it too.
+
+**This part of the installer provisions it:** the tunnel, with its routes closed, and its connector.
+Publishing its host names (the routes and the DNS records), and removing it at Cloudflare, come with
+later parts. Until then an install with the owner in place stops at `publish`, and `tunnel-remove`,
+`tunnel-provision` and `discard` refuse it, changing nothing. `discard` is refused too when the tunnel's
+journal is here but its ledger is missing: that is lost state, never taken to mean nothing was made.
+
+**Before the first install:**
+- `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_ZONE_ID`, from the zone's overview page in Cloudflare's
+  dashboard. The zone must hold every host name of the installation.
+- An API token (**My Profile → API Tokens → Create Token**, a custom token) with exactly: **Account,
+  Cloudflare Tunnel, Edit** on that one account; **Zone, DNS, Edit** and **Zone, Zone, Read** on that
+  one zone. Give it an expiry. Put it in a file of root's, mode 600, such as `/root/cloudflare-token`,
+  and give its path as `CLOUDFLARE_API_TOKEN_FILE`. The installer checks that file as it checks
+  `TUNNEL_TOKEN_FILE`, and that it holds one line of 20 to 256 letters, digits, hyphens and
+  underscores. It never deletes your file. Once the runs that need the token are done, delete the file
+  and revoke the token in the dashboard.
+
+**What a run with the token does,** at the `tunnel` step:
+1. It reads the zone: it must belong to the account, and every host name must be in it, judged label
+   by label (`evilexample.org` is not in `example.org`). Nothing is changed before this check passes.
+2. It makes one tunnel, named `ekklesia-<installation id>-<32 hexadecimal characters>`. Every attempt
+   is recorded before it is sent. An attempt whose answer was lost is looked up by its exact name, and
+   is never presumed absent: a later run looks it up again. A tunnel that appears late is kept as a
+   spare, never used. At most three attempts are made in one run.
+3. It writes the tunnel's routes closed, the catch-all rule `http_status:404` alone, and reads them
+   back.
+4. It fetches the connector's token and stores it as an existing tunnel's,
+   `<ETC_ROOT>/<instance>/tunnel/connector/token` (root's, mode 400).
+5. It writes the journal, the gate's configuration and the clearance, so that the connector connects.
+   With the routes closed, nothing reaches the installation through it.
+
+Every later run with the token does this again: what was made is read back, and what is already as it
+should be is left alone. An attempt still unresolved is looked up again.
+
+**The API client** runs, one phase at a time, in a short-lived container of the installation's own
+image, as root with every capability dropped and a read-only root, on Docker's default bridge and on
+no network of the installation's, with no Docker socket and nothing in its environment. It talks only
+to `https://api.cloudflare.com`, verified against the image's public trust: no answer, variable or file
+changes either, and it refuses to start if a variable that could (such as `NODE_EXTRA_CA_CERTS` or a
+proxy variable) is set. It refuses redirects. The token reaches it on standard input alone: it is
+never in an argument, the environment, a file the installer writes, the record or a log. Its errors
+name the operation, the HTTP status and Cloudflare's error codes, never a response body.
+
+**The ledger,** `<ETC_ROOT>/<instance>/tunnel/cloudflare/ledger` (root's, mode 600), records every
+attempt and everything made at Cloudflare, with no token. Never edit or delete it: a ledger that is
+damaged or not this installation's, or one missing once the tunnel was set up, stops every remote step
+before it changes anything.
+
+**Drift.** If the tunnel is deleted, renamed or switched to local configuration in the dashboard, or
+its routes are changed there, the next run with the token stops and says so. It never repairs,
+overwrites or replaces anything, and never uses a spare instead.
+
+**Runs without the token** make no remote call:
+
+| State | Exit status |
+| --- | --- |
+| Not provisioned yet, or its provisioning interrupted | 4: waiting for the administrative token |
+| Provisioned, the initial owner pending | 3 |
+| Provisioned, the initial owner in place | 4 at `publish`: waiting for the administrative token |
+| Closed (its fence present) | 0, as an existing tunnel's |
+| On a host that does not match its binding | 1 |
+
 ### Fixed addresses on `edge`
 
 `compose.proxy.yaml` gives `edge` the subnet `10.249.250.0/24` and lets Docker assign dynamic
@@ -3689,9 +3883,297 @@ verification is never turned off. An installation that also serves local display
 same hostnames a LAN path to the proxy (split-horizon DNS), so displays do not depend on the
 Internet link.
 
+### The managed proxy
+
+`PROXY=caddy` makes the installation its own reverse proxy (ADR 0112): its routing service, the one
+every other path uses (ADR 0104 §12), serves the installation's host names on one address of this
+host, `LISTEN_ADDRESS`, TCP ports 80 and 443 alone, with certificates it obtains and renews itself.
+Nothing else of the installation is published. With `CERTIFICATES=http-01` the certificates come from
+Let's Encrypt, which must reach this host on port 80, so the installation is public: `PRIVATE=no`,
+and `PUBLIC_HOSTNAMES` naming exactly its host names. With `CERTIFICATES=dns-01` they come from Let's
+Encrypt too, through the DNS provider's API, so the installation may be private
+([Certificates through DNS-01](#certificates-through-dns-01)). With `CERTIFICATES=private-ca` they come
+from the installation's own site CA, with no public DNS and no outside CA, for a private installation
+alone ([Certificates from the installation's own site CA](#certificates-from-the-installations-own-site-ca)).
+
+```text
+INSTANCE=main
+HOSTNAME=ekklesia.example.org
+STORAGE_HOSTNAME=storage.example.org
+PROXY=caddy
+CERTIFICATES=http-01
+LISTEN_ADDRESS=192.168.1.10
+PRIVATE=no
+PUBLIC_HOSTNAMES=ekklesia.example.org storage.example.org
+```
+
+**Before the first install:** both host names (three with split origins) resolve, in public DNS, to
+the address that reaches this host, and TCP ports 80 and 443 there reach `LISTEN_ADDRESS`, directly
+or through your router's port forwarding. Nothing else on this host may listen on `LISTEN_ADDRESS`
+port 80 or 443, nor on every address: the first install refuses, and says what it found. Two
+installations under one root cannot share the address: it is claimed under the root's lock, like
+the host names. A rootless Docker daemon is refused: it relays every published connection, so every
+visitor would seem to come from one address.
+
+**Before `publish`, only certificate challenges.** The routing service starts with the other
+services and begins obtaining the certificates at once. Port 80 answers only Let's Encrypt's
+challenges and drops every other request; nothing answers on 443, and no page of the installation is
+reachable. Doctor's required checks and the initial owner come first, as on every path. The `publish`
+step then waits, up to three minutes, for every certificate, and checks each as the routing service
+stored it: exactly its host name, a chain to the public roots, Let's Encrypt as its issuer, and its
+dates. Only then does it write `<ETC_ROOT>/<instance>/managed-proxy/published`, restart the routing
+service with the sites, and check each certificate again through the listener, with the
+installation's own answers. Port 80 then redirects to HTTPS. When a certificate is missing, the run
+says why, in plain words, from the routing service's own record of its attempts (DNS not pointing
+here, port 80 not reaching it, a rate limit), and stops with nothing opened. The routing service keeps
+trying on its own schedule, and is never restarted to hurry it, which would only spend attempts; run
+the installer again once DNS and the ports are right.
+
+**Renewal** is the routing service's own, with no restart: Caddy renews each certificate when Let's
+Encrypt's renewal information says to, or when a third of its lifetime remains, and puts it in service
+as it is. Every install run and `status` list each certificate's state:
+- **valid**, with its end date;
+- **warning** once less than a third of its lifetime remains;
+- **error** under 7 days, or once expired. A certificate whose whole lifetime is under 45 days (a
+  six-day profile, say) is an error in the same share of it instead, its last 7/45, not from the
+  moment it is issued.
+
+An expired certificate stays in service as it is until a renewal succeeds: the installation is never
+served over plain HTTP, or with an unverified certificate, instead. Each host name whose last attempt
+failed is named, with why.
+
+**Reports.** Every install run (before Doctor, and at its end), `status`, and the hourly task write what
+they read into the installation report, and Doctor reads it there:
+- `certificates.public`: each site's certificate, by its place in `PUBLIC_HOSTNAMES` (the report names
+  no host). A warning with a third of its lifetime left, or when an attempt to obtain or renew it
+  failed, at once, until one succeeds. Once published, a **failure** (`NOT READY`) under 7 days, once
+  expired, or when the listener does not serve it as it must. Before `publish` nothing is served, so
+  what would fail is a warning, and `publish` is the gate.
+- `network.managed-proxy`: before `publish` or published, and *client addresses unverified* (a
+  warning, below).
+
+**The hourly task** reads the routing service's certificate events (its own log, in its ACME volume,
+from where it last read) and reports each failed attempt **once, as it occurs**, not when a threshold is
+reached: its run fails, so its systemd unit shows the failure, and `status` keeps the outcome. Every
+failed attempt is kept until the hourly task has reported it, so one that a success followed within the
+hour is still reported, and two attempts for one host name are two reports, whatever an install run or
+`status` read in between. At most the newest 1,000 wait; the report says how many earlier ones it let go. It also
+fails while a certificate is under 7 days from its end, expired, or not served as it must be. With
+backups, `maintenance due` runs it once an hour. Without backups, run
+`sudo deploy/ekklesia-install maintenance certificates --instance NAME` hourly from a timer of your own:
+it also does the installation's own certificates' daily work, and exits 1 when someone is needed.
+
+**What the routing service runs with:**
+- One CA, explicitly: Let's Encrypt's production directory, from `deploy/acme-endpoint.conf` in the
+  checkout. There is no fallback to another CA, and no contact address is sent. The challenge chosen
+  is the one challenge: HTTP-01, or DNS-01 (TLS-ALPN is always off). With `private-ca`, no ACME issuer
+  at all: the site CA's certificate is the one it serves, and it obtains nothing.
+- No administration endpoint, and its configuration is its two files alone, in
+  `<ETC_ROOT>/<instance>/managed-proxy/`: `challenge.json` before publish, and `Caddyfile`, the routes
+  of `Caddyfile.example` (or `Caddyfile.split.example`), once published. HTTP/1.1 and HTTP/2 only: no
+  HTTP/3, so nothing on UDP.
+- A read-only container with no capability beyond the one its binary carries. Its one writable place
+  is the volume `ekklesia-<instance>_acme-data`, which holds Let's Encrypt's account key, the
+  certificates and their keys, and its record of each attempt. It is replaceable, and never backed up
+  (ADR 0112 §7): a restored installation obtains new certificates, and its published marker is not
+  restored either, so it stays closed until its own `publish`.
+- A network of its own, `ekklesia-<instance>_public`, through which its ports are published and it
+  reaches Let's Encrypt. Nothing else of the installation is on it.
+
+**Client addresses.** Every visitor reaches the routing service through Docker's publication, and it
+trusts no forwarding header from anyone: the client address is the connection's own. Docker may
+replace that with a gateway's address for some paths (ADR 0114 found local connections arrive that
+way). Until the attended check from another machine has passed for this listener, which a later part
+of the installer adds, every run and `status` say *client addresses unverified: audit attribution
+reduced*. Rate limiting stays on all the while, never loosened because addresses may be shared.
+
+#### Certificates through DNS-01
+
+`CERTIFICATES=dns-01` proves each host name to Let's Encrypt with a TXT record that the routing service
+writes through the DNS provider's API, so nothing needs to reach this host for it. It serves a private
+installation (`PRIVATE=yes`, on a private `LISTEN_ADDRESS`) as well as a public one. Cloudflare is the
+one provider (`DNS_PROVIDER=cloudflare`).
+
+```text
+INSTANCE=main
+HOSTNAME=ekklesia.example.org
+STORAGE_HOSTNAME=storage.example.org
+PROXY=caddy
+CERTIFICATES=dns-01
+LISTEN_ADDRESS=192.168.1.10
+PRIVATE=yes
+DNS_PROVIDER=cloudflare
+DNS_TOKEN_FILE=/root/cloudflare-dns-token
+```
+
+**The token.** In Cloudflare's dashboard, create a custom API token with exactly two permissions,
+*Zone · Zone · Read* and *Zone · DNS · Edit*, for one zone: the zone that answers the challenges (with
+delegation, below, the challenge zone alone). Put it alone on one line of a file, root's and mode 600
+(`sudo install -m 600 /dev/null /root/cloudflare-dns-token`, then paste it in), and give the file's path
+as `DNS_TOKEN_FILE`. The installer checks the file as it checks a tunnel's token (a regular file,
+root's, mode 600 or stricter, one link, no symbolic link) and that it holds one line of a token's
+characters, then stores a copy, root's and mode 400, in `<ETC_ROOT>/<instance>/routing/dns/token`. Your
+own file is never deleted: delete it once the run says the token is stored. The token is never in the
+environment, a command's arguments, a log, the installation record or report, or a backup: Caddy reads
+it, through its `{file.*}` placeholder, from that directory, mounted read-only into the routing service
+alone. What the token may change is not checked, which only Cloudflare's API could tell, so keep it to
+those two permissions on that one zone.
+
+**Replacing it.** Give `DNS_TOKEN_FILE` again, naming a file with the new token, on any install run.
+It is checked before anything changes: a file that fails a check is refused, and the stored token, the
+certificates and the routing service stay exactly as they were. A new token is written atomically
+(a temporary name, synced, renamed) and the routing service started again with it. If Cloudflare
+refuses it, the certificates already obtained keep serving, and the failed attempt is named at once by
+every run, `status` and the hourly task: give a corrected token. Nothing returns to an older token by
+itself. A run without `DNS_TOKEN_FILE` keeps the stored one; while none is stored, it is required.
+
+**Delegation (optional).** So that the token never needs your main zone, the challenges can be answered
+in a zone of their own, `DNS_CHALLENGE_DOMAIN` (for example `challenges.example.net`, a zone of its own
+on Cloudflare). Once, for each host name, add a CNAME in the host name's own zone:
+`_acme-challenge.<host name>` → `_acme-challenge.<host name>.<DNS_CHALLENGE_DOMAIN>`, and scope the token
+to the challenge zone alone. Let's Encrypt follows the CNAME, and the routing service writes the TXT
+record in the challenge zone itself, so a stolen token can change only challenge records.
+`DNS_CHALLENGE_DOMAIN` is recorded with the first install; an install run never moves it.
+
+**The build.** The stock Caddy image has no DNS provider. The installer builds the routing service's
+own Caddy from `deploy/caddy-dns/`: the Caddy version and image `compose.proxy.yaml` pins, with
+Cloudflare's module (`github.com/caddy-dns/cloudflare`, pinned with every other Go module in `go.mod`
+and `go.sum`), compiled with a Go toolchain image pinned by digest, in the installation's limited
+builder (`BUILD_CPUS`, `BUILD_MEMORY`). The build needs Docker Hub and the Go module proxy
+(`proxy.golang.org`, checked against `sum.golang.org`) reachable from this host. Its image,
+`ekklesia-<instance>-routing-dns:<tree>`, is made once for each version of that directory, checked to
+list exactly the modules `deploy/caddy-dns/modules` names, and recorded: in
+`<ETC_ROOT>/<instance>/managed-proxy/dns-image`, and in the installation record's composition
+(`routingBuild`, with the Go toolchain among its dependency images). `discard` keeps it, and says how
+to remove it.
+
+**Before `publish`, nothing at all.** The challenges never come to this host, so nothing answers on
+port 80 or 443 until `publish`. Once published, port 80 only redirects to HTTPS.
+
+**Failures**, named in plain words by every run, `status` and the hourly task: the provider refused the
+record or could not be reached (the token, its permissions, or Cloudflare's API from this host); the
+zone of the record was not found in DNS; the record did not appear at the zone's DNS servers in time;
+or Let's Encrypt did not find the record (with delegation, check the CNAME).
+
+**Private mode's host names become public.** Let's Encrypt's certificates are logged in Certificate
+Transparency, so a private installation's host names are visible there, though nothing on them can be
+reached from outside.
+
+#### Certificates from the installation's own site CA
+
+`CERTIFICATES=private-ca` serves a private installation over HTTPS with no public DNS and no outside
+CA (ADR 0112 §3a). The installation makes a CA of its own for browsers, the **site CA**, and each
+device that uses the installation trusts it once. It is only for `PRIVATE=yes`, on a private
+`LISTEN_ADDRESS`; a public installation keeps publicly trusted certificates, and the installer refuses
+`private-ca` without `PRIVATE=yes`. There is no fallback between modes, in either direction.
+
+```text
+PROXY=caddy
+CERTIFICATES=private-ca
+LISTEN_ADDRESS=192.168.1.10
+PRIVATE=yes
+```
+
+**The site CA** is made by the first install, in `<ETC_ROOT>/<instance>/routing/site-ca/`:
+- It is a CA of its own, never the installation CA that the database, object storage and the routing
+  hops verify each other with.
+- Its certificate is named *Site CA for* the installation's first host name, and lasts 10 years. A
+  certificate's name holds at most 64 characters, so a longer one is cut at its end behind `...`; its
+  Name Constraints, below, always name every host name in full.
+- It carries a critical **Name Constraints** extension permitting exactly the installation's host
+  names. A device that trusts it trusts it for those names alone, so its key, if it were ever stolen,
+  could not impersonate any other site to the church's devices. By the X.509 rules a name constraint
+  also covers names *under* each host name (`x.ekklesia.example.org`), which are the installation's
+  own names anyway.
+- Its key is root's, mode 600, in a 700 directory. The installer alone uses it, to issue the site
+  certificate. It is never mounted into a container, never exported, and never printed.
+- It is made once. If it is ever missing or damaged, the installer stops and says to restore it from a
+  backup: a new one would have to be trusted again by every device. Backups keep it, as trust state,
+  with the site certificate (`routing/` is backed up; only `routing/dns/` never is).
+
+**The site certificate** (`routing/site/`) is for exactly the installation's host names, for 397 days,
+never past the site CA's end. The installer renews it, as it renews the installation's own
+certificates: in the last third of its life, by every install run and by
+`maintenance certificates` (the daily task), restarting the routing service and checking the new
+certificate through the listener by name and against the site CA alone. A renewal that fails keeps the
+certificate in use, and is reported at once. The routing service reads `routing/site/` alone,
+read-only, and never sees `routing/site-ca/`.
+
+**Before `publish`, nothing at all:** nothing answers on port 80 or 443. At `publish` the sites open
+with the site certificate, checked first from its file and then through the listener, and port 80
+redirects to HTTPS.
+
+**Reports.** Every install run, `status` and Doctor show the site CA's end date and its fingerprint:
+a warning from 12 months before its end, an error from 3 months before it. Its rotation, with the old
+and new CA trusted side by side until every device trusts the new one
+(`ekklesia-install ca-rotate --site`), comes with a later part of the installer; until then that
+command is refused. `certificates.public` and `certificates.internal` in Doctor show the site
+certificate, and `certificates.internal` the site CA.
+
+##### Getting the site CA onto devices, securely
+
+Export its **public certificate**, on the server:
+
+```sh
+sudo deploy/ekklesia-install site-ca export --instance main --out /root/site-ca.crt
+```
+
+It writes the certificate alone, never the key, and prints its **SHA-256 fingerprint** on the server's
+terminal. Copy the file to each device by any means (a USB drive, email, a file share): the file is
+public. **Before trusting it on a device, check that the fingerprint the device shows is the one the
+server printed**, ignoring spaces, colons and letter case. Never trust a certificate whose fingerprint
+you have not checked against the server's: anyone could hand a device a certificate with the same
+name. Never copy the site CA's key anywhere.
+
+Trust it **for websites only**. Each platform, roughly (menu names change between versions):
+
+- **Windows:** check the fingerprint with `certutil -dump site-ca.crt` (its `Cert Hash(sha256)` line).
+  Then, as an administrator, `certutil -addstore -f Root site-ca.crt`, or open the file, choose
+  *Install Certificate*, *Local Machine*, and place it in *Trusted Root Certification Authorities*.
+  Remove it from `certlm.msc`, under *Trusted Root Certification Authorities*.
+- **macOS:** open the file in Keychain Access, add it to the *System* keychain, check its SHA-256
+  fingerprint in its details, then under *Trust* set *Secure Sockets Layer (SSL)* to *Always Trust*.
+  Or: `sudo security add-trusted-cert -d -r trustRoot -p ssl -k /Library/Keychains/System.keychain site-ca.crt`
+  after checking `openssl x509 -noout -fingerprint -sha256 -in site-ca.crt`. Remove it from Keychain
+  Access.
+- **iPhone and iPad:** open the file (AirDrop or Mail), then *Settings*, *Profile Downloaded*,
+  *Install*; its details show the SHA-256 fingerprint before you install it. Then turn on full trust
+  for it in *Settings*, *General*, *About*, *Certificate Trust Settings*. Remove it in *Settings*,
+  *General*, *VPN & Device Management*.
+- **Android:** *Settings*, *Security* (or *Security & privacy*), *Encryption & credentials*, *Install a
+  certificate*, *CA certificate*. Check its fingerprint afterwards under *Trusted credentials*, *User*,
+  and remove it there. Browsers trust it; many apps on Android 7 and later trust only the system's own
+  CAs, so an app may still refuse the installation.
+- **ChromeOS:** *Settings*, *Privacy and security*, *Security*, *Manage certificates*, *Authorities*
+  (or *Local certificates*), *Import*, and tick *Trust this certificate for identifying websites*
+  alone. Remove it there.
+- **Linux:** Debian and Ubuntu: copy it to `/usr/local/share/ca-certificates/site-ca.crt` and run
+  `sudo update-ca-certificates`; Fedora: copy it to `/etc/pki/ca-trust/source/anchors/` and run
+  `sudo update-ca-trust`. Chrome and Chromium read their own store:
+  `certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "Site CA" -i site-ca.crt` (from `libnss3-tools`).
+  Remove it the same ways (`--fresh`, `-D -n "Site CA"`).
+- **Firefox**, which may keep a store of its own: *Settings*, *Privacy & Security*, *Certificates*,
+  *View Certificates*, *Authorities*, *Import*, and tick *Trust this CA to identify websites* alone.
+  Remove it there.
+- **Many devices at once:** a device-management service can install it as a trusted root on the
+  devices it manages; give it the exported file, and check the fingerprint the service shows.
+- **Displays:** a screen that shows Signage must trust the site CA the same way, by its own platform,
+  before it can reach the installation.
+
+**When the site CA is rotated**, every device that trusts it must trust its successor: export and check
+it the same way, and remove the old one once the rotation finishes.
+
+**Which clients enforce the Name Constraints** on a CA you installed yourself is not yet confirmed for
+every platform. The installer suite confirms that OpenSSL 3 and Node refuse a certificate from the site
+CA for any other name; each platform above is confirmed in the attended acceptance (S11). Until a
+platform is confirmed, treat the constraint as defence in depth: install the site CA only on devices
+the church manages, and keep its key where the installer keeps it.
+
 ### DNS-01
 
-For an installation off the public Internet, LAN-only, or tunnel-only. DNS-01 needs a DNS provider
+With the installer, choose `PROXY=caddy` and `CERTIFICATES=dns-01`
+([Certificates through DNS-01](#certificates-through-dns-01)). By hand, for the reference deployment:
+for an installation off the public Internet, LAN-only, or tunnel-only. DNS-01 needs a DNS provider
 module, which the stock Caddy image does not contain:
 
 1. Build a Caddy image with the module (for example

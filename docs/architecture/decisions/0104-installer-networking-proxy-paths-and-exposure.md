@@ -8,9 +8,15 @@
     machine (§13).
   - Its design (§4, §5, §11, §12, §13) was reviewed and approved with those pull requests.
   - Acceptance marks no part of S3 complete, and waives no outstanding implementation, security
-    verification or acceptance criterion. §13 is an accepted design, not yet built.
+    verification or acceptance criterion. §13 was an accepted design, not yet built, at acceptance;
+    S3a part 2c built it (PR #140, merged as `ff9eb79`).
   - Certificate management and DNS-01 (S3b) get an ADR of their own. Any later change to these
     decisions is made by a reviewed amending or superseding ADR.
+  - **Amended by [0112](0112-certificate-management-managed-proxy-and-dns-01.md)** (§2, §9, §12:
+    the managed proxy's answers, its publication check and certificates),
+    **[0113](0113-existing-cloudflare-tunnel-c1.md)** (§2, §6, §12: the existing tunnel, C1) and
+    **[0114](0114-remote-proxy-source-check-and-verification.md)** (§13: the proxy on another
+    machine).
 - Date: 2026-12-03; amended 2026-12-04
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md) §7: how its paths are offered,
   checked and reported, and the slicing of S3.

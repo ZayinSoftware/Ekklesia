@@ -13,9 +13,9 @@ name: CI
 # there, so the queue's run is the run on the resulting commit that ADR 0106 rule 5 requires. One
 # thing decides by event, in `queue-reuse` only: whether a merge group's commit has exactly the files
 # a pull request run of this workflow already passed on, as GitHub's own records show it (ADR 0120).
-# For now it only reports what it would reuse, and every job runs exactly what a pull request runs.
-# `push` to `main` always runs everything, for the release's evidence, which counts main's own push
-# run (ADR 0108 §3).
+# If so, every job reports success without running again, naming that run; if not, every job runs
+# exactly what a pull request runs. `push` to `main` always runs everything, for the release's
+# evidence, which counts main's own push run (ADR 0108 §3).
 on:
   pull_request:
   merge_group:
@@ -64,11 +64,11 @@ jobs:
   # head was pushed, main's history, and the run's jobs — never anything a run says about itself. In
   # a pull request or push run it does nothing.
   #
-  # `QUEUE_REUSE` says what the verdict does. `report`, for now: every job runs in full, and the run
-  # notes which passing run it would have reused, so that the verdict can be compared with real queue
-  # runs before it saves any (ADR 0120 §5). `reuse` would let every other job report success without
-  # running again, naming that run. Whatever the setting, a decision that fails, or anything it cannot
-  # read, runs everything: this job never fails a run.
+  # `QUEUE_REUSE` says what the verdict does. `reuse`: every other job reports success without
+  # running again, naming that run. It was `report` first, running every job and noting what it would
+  # have reused, until those notes had been compared with real queue runs (ADR 0120 §5); setting it
+  # back to `report` turns reuse off. Whatever the setting, a decision that fails, or anything it
+  # cannot read, runs everything: this job never fails a run.
   #
   # Every other job runs after it, and while the run is not cancelled, whether it passed or not
   # (`!cancelled()`): a job that waited on a failed `queue-reuse` would be skipped, and a skipped
@@ -110,14 +110,17 @@ jobs:
         if: github.event_name == 'merge_group'
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          QUEUE_REUSE: report
+          QUEUE_REUSE: reuse
         run: node scripts/ci-already-passed.ts
 
   verify:
     needs: queue-reuse
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # This job takes 10 to 12 minutes, most of them the root test suite. On a busy runner it took 14 to
+    # 15 and more, and a 15-minute limit cancelled runs whose every test passed (issue #244). The limit
+    # leaves room for a runner half as slow again; no coverage is reduced for time.
+    timeout-minutes: 25
     steps:
       - name: Reuse the pull request run that passed on exactly these files
         if: needs.queue-reuse.outputs.reuse == 'true'
@@ -213,11 +216,12 @@ jobs:
   # itself and runs in a harness container that sees the daemon's paths (scripts/test-installer.sh).
   # The whole acceptance suite runs on every pull request, the migration-lock refusal and the
   # uninterrupted comparison install included. As one job it took 23 to 37 minutes and alone set how
-  # long CI took, so it runs as five parts at once, each on its own runner, each making every
-  # instance it uses. A sixth leg, `upgrade`, is the upgrade proved on its runner itself, as root
-  # (scripts/test-upgrade-host.sh, slice S9-2b): it needs real systemd and a real backup share, which
-  # the suite's harness container has neither of. `installer`, below, is the required check that
-  # stands for all of them.
+  # long CI took, so it runs as six parts at once, each on its own runner, each making every
+  # instance it uses; `managed`, a tunnel the installer makes, talks only to a fake of Cloudflare's
+  # API that it starts itself. A seventh leg, `upgrade`, is the upgrade proved on its runner itself,
+  # as root (scripts/test-upgrade-host.sh, slice S9-2b): it needs real systemd and a real backup
+  # share, which the suite's harness container has neither of. `installer`, below, is the required
+  # check that stands for all of them.
   installer-part:
     needs: queue-reuse
     if: ${{ !cancelled() }}
@@ -237,6 +241,8 @@ jobs:
             key: inst-b
           - part: tunnel
             key: inst-t
+          - part: managed
+            key: inst-n
           - part: releases
             key: inst-r
           - part: lifecycle

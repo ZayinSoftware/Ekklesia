@@ -238,6 +238,31 @@ describe("who can start a release, and from where", () => {
     expect(ci).toContain("bash scripts/test-release-automation.sh");
   });
 
+  it("keeps CI off the release credentials: pull requests, the queue and pushes to main only, read-only, with no environment, secret or ID token", async () => {
+    const ci = parse(await read(".github/workflows/ci.yml")) as Workflow;
+    // Neither pull_request_target nor workflow_run: no CI run ever acts with this repository's own
+    // permissions on code a pull request brought.
+    expect(Object.keys(ci.on).sort()).toEqual(["merge_group", "pull_request", "push"]);
+    expect(ci.on.push).toEqual({ branches: ["main"] });
+    expect(ci.permissions).toEqual({ contents: "read" });
+    for (const [name, job] of Object.entries(ci.jobs)) {
+      expect(job.environment, name).toBeUndefined();
+      for (const [scope, access] of Object.entries(job.permissions ?? {})) {
+        expect(access, `${name}: ${scope}`).toBe("read");
+      }
+    }
+    // The release environment admits main only; a workflow is a release path once it is on main,
+    // so every workflow is the maintainer's to review (.github/CODEOWNERS).
+    const owners = (await read(".github/CODEOWNERS"))
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line !== "" && !line.startsWith("#"));
+    const all = owners.indexOf("* @jpeet1218");
+    expect(all).toBeGreaterThanOrEqual(0);
+    expect(owners.indexOf("/.github/workflows/ @jpeet1218")).toBeGreaterThan(all);
+    expect(owners.indexOf("/.github/workflows/release.yml @jpeet1218")).toBeGreaterThan(all);
+  });
+
   it("replaces the old Publish packages workflow: there is one privileged path to the registry", async () => {
     const files = await import("node:fs/promises").then((fs) =>
       fs.readdir(path.join(repositoryRoot, ".github/workflows")),
@@ -422,6 +447,16 @@ describe("credentials", () => {
 });
 
 describe("inputs are data, never shell text", () => {
+  it("interpolates no expression into any run script: what an earlier job hands on reaches a step only as an environment variable", async () => {
+    // prepare runs the build's dependencies; were its outputs written into a later job's script,
+    // they could become shell text in a job that holds a credential.
+    for (const [name, job] of Object.entries((await workflow()).jobs)) {
+      for (const step of job.steps) {
+        expect(step.run ?? "", `${name}: ${step.name}`).not.toContain("${{");
+      }
+    }
+  });
+
   it("passes every input through an environment variable, never into a run script", async () => {
     for (const [name, job] of Object.entries((await workflow()).jobs)) {
       for (const step of job.steps) {

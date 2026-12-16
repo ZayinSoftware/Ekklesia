@@ -89,6 +89,7 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
         "remove-superuser-password.sh",
         "restore-database.sh",
         "server-certificate.sh",
+        "set-aside-database.sh",
         "storage-encryption-report.sh",
         "storage-encryption.sh",
       ].sort(),
@@ -161,21 +162,26 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
     expect(
       code.slice(code.indexOf("act_image() {"), code.indexOf("build_composition_image() {")),
     ).toContain('build_composition_image "$checkout" "$image_tag"');
-    expect(code.match(/docker buildx build /gu)).toHaveLength(1);
-    const actImage = code.slice(
-      code.indexOf("build_composition_image() {"),
-      code.indexOf("verify_image() {"),
-    );
-    const locked = actImage.indexOf("take_builder_lock");
-    expect(locked).toBeGreaterThan(0);
-    expect(actImage.indexOf("ensure_builder")).toBeGreaterThan(locked);
-    // Released only after the build and its memory check, never before.
-    expect(actImage.lastIndexOf("release_builder_lock")).toBeGreaterThan(
-      actImage.lastIndexOf("builder_oom_kills"),
-    );
-    expect(actImage.indexOf("release_builder_lock")).toBe(
-      actImage.lastIndexOf("release_builder_lock"),
-    );
+    // The one other build is the managed proxy's DNS build (ADR 0112 §1), under the same lock.
+    expect(code.match(/docker buildx build /gu)).toHaveLength(2);
+    const builds = [
+      code.slice(code.indexOf("build_composition_image() {"), code.indexOf("verify_image() {")),
+      code.slice(code.indexOf("ensure_dns_image() {"), code.indexOf("verify_dns_image() {")),
+    ];
+    for (const build of builds) {
+      expect(build.match(/docker buildx build /gu)).toHaveLength(1);
+      const locked = build.indexOf("take_builder_lock");
+      expect(locked).toBeGreaterThan(0);
+      expect(build.indexOf("ensure_builder")).toBeGreaterThan(locked);
+      expect(build.indexOf("docker buildx build ")).toBeGreaterThan(
+        build.indexOf("ensure_builder"),
+      );
+      // Released only after the build and its memory check, never before.
+      expect(build.lastIndexOf("release_builder_lock")).toBeGreaterThan(
+        build.lastIndexOf("builder_oom_kills"),
+      );
+      expect(build.indexOf("release_builder_lock")).toBe(build.lastIndexOf("release_builder_lock"));
+    }
     // ensure_builder never runs without it. The build inherits it, so an installer killed mid-build
     // leaves the builder locked until its build ends; the instance's lock is never inherited.
     expect(code).toContain(`[[ -n "$builder_lock_fd" ]] || die "the builder's lock is not held."`);
@@ -299,6 +305,14 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
 });
 
 describe("the installer keeps what it must never make again", () => {
+  it("defines each of its functions once: a later definition would silently replace the earlier one", async () => {
+    const names = [...(await installer()).matchAll(/^([A-Za-z_][A-Za-z0-9_]*)\(\) \{/gmu)].map(
+      (match) => match[1],
+    );
+    expect(names.length).toBeGreaterThan(100);
+    expect(names.filter((name, index) => names.indexOf(name) !== index)).toEqual([]);
+  });
+
   it("never redirects its own error output away for good (`exec … 2>/dev/null`)", async () => {
     expect(await installerCode()).not.toMatch(/^\s*exec\s[^\n]*2>\/dev\/null/mu);
   });
@@ -408,22 +422,41 @@ describe("the account fence (deploy/scripts/account-fence.sh)", () => {
 });
 
 describe("the installer refuses before it needs root", () => {
-  it("says a later slice's command is not in this release", async () => {
-    // `fence` and `maintenance keys` are S12-3's (tests/installer-fence.test.ts,
-    // tests/installer-backup-keys.test.ts), and `rotate` S12-4's (tests/installer-rotate.test.ts);
-    // `keys` alone is no command. `upgrade` is S9-1's and S9-2's (tests/installer-upgrade.test.ts),
-    // below.
-    for (const command of ["rollback"]) {
-      const result = await run([command]);
-      expect(result.code, command).toBe(64);
-      expect(result.output).toContain(`'${command}' is not in this release of the installer`);
-    }
+  it("takes `keys` alone as no command", async () => {
+    // Every command of ADR 0102's slices is in this release now: `fence` and `maintenance keys` are
+    // S12-3's (tests/installer-fence.test.ts, tests/installer-backup-keys.test.ts), `rotate` S12-4's
+    // (tests/installer-rotate.test.ts), `upgrade` S9-1's and S9-2's, and `rollback` S9-3's
+    // (tests/installer-upgrade.test.ts), below. `keys` alone is no command.
     const keys = await run(["keys"]);
     expect(keys.code).toBe(64);
     expect(keys.output).toContain(
       "ekklesia-install maintenance keys [--answers FILE] [--instance NAME]",
     );
     expect(keys.output).not.toContain("is not in this release");
+  });
+
+  it("rolls an upgrade back, with its answers, instance and confirmation, and nothing else", async () => {
+    for (const args of [
+      ["rollback", "--answers", "/nonexistent"],
+      ["rollback", "--answers", "/nonexistent", "--instance", "main", "--confirm", "main"],
+    ]) {
+      const result = await run(args);
+      expect(result.code, args.join(" ")).toBe(1);
+      expect(result.output, args.join(" ")).toContain("the answers file cannot be read.");
+      expect(result.output).not.toContain("is not in this release of the installer");
+    }
+    for (const args of [
+      ["rollback", "--plan"],
+      ["rollback", "--to", "0.3.0"],
+      ["rollback", "--confirm"],
+      ["rollback", "--put-back"],
+    ]) {
+      const refused = await run(args);
+      expect(refused.code, args.join(" ")).toBe(64);
+      expect(refused.output, args.join(" ")).toContain(
+        "ekklesia-install rollback [--answers FILE] [--instance NAME] [--confirm NAME]",
+      );
+    }
   });
 
   it("plans an upgrade, and upgrades, and takes a confirmation only for the upgrade itself", async () => {
@@ -490,30 +523,53 @@ describe("the installer refuses before it needs root", () => {
     }
   });
 
-  it("takes a restore with its mode and answers, and says an in-place restore is not in this release", async () => {
-    const result = await run(["restore", "--mode", "in-place", "--answers", "/nonexistent"]);
-    expect(result.code).toBe(64);
-    expect(result.output).toContain("an in-place restore is not in this release of the installer");
-    expect(result.output).toContain("--plan shows what one would take, and changes nothing");
-    // Its plan is: it goes on to read its answers.
-    const plan = await run([
-      "restore",
-      "--mode",
-      "in-place",
-      "--plan",
-      "--answers",
-      "/nonexistent",
-    ]);
-    expect(plan.code).not.toBe(64);
-    expect(plan.output).not.toContain("is not in this release of the installer");
-    // Proof and takeover restores are in this release (slices S8-3, S8-4): each goes on to read its
-    // answers.
-    for (const mode of ["proof", "takeover"]) {
-      const restore = await run(["restore", "--mode", mode, "--answers", "/nonexistent"]);
-      expect(restore.code, mode).not.toBe(64);
-      expect(restore.output, mode).not.toContain("is not in this release of the installer");
+  it("takes a restore with its mode and answers, an in-place one with its instance alone", async () => {
+    // Every mode is in this release (slices S8-3, S8-4, S8-5): each goes on to read its answers, an
+    // in-place restore its instance's.
+    for (const args of [
+      ["restore", "--mode", "proof", "--answers", "/nonexistent"],
+      ["restore", "--mode", "takeover", "--answers", "/nonexistent"],
+      ["restore", "--mode", "in-place", "--answers", "/nonexistent"],
+      ["restore", "--mode", "in-place", "--plan", "--answers", "/nonexistent"],
+      ["restore", "--mode", "in-place", "--instance", "main"],
+      ["restore", "--mode", "in-place", "--instance", "main", "--put-back"],
+      ["restore", "--mode", "in-place", "--instance", "main", "--put-back", "--confirm", "main"],
+      [
+        "restore",
+        "--mode",
+        "in-place",
+        "--instance",
+        "main",
+        "--remove-replaced",
+        "--confirm",
+        "main",
+      ],
+    ]) {
+      const restore = await run(args);
+      expect(restore.code, args.join(" ")).not.toBe(64);
+      expect(restore.output, args.join(" ")).not.toContain(
+        "is not in this release of the installer",
+      );
     }
     for (const args of [
+      ["restore", "--mode", "in-place"],
+      ["restore", "--mode", "proof", "--instance", "main"],
+      ["restore", "--mode", "proof", "--answers", "/nonexistent", "--put-back"],
+      ["restore", "--mode", "takeover", "--answers", "/nonexistent", "--confirm", "main"],
+      ["restore", "--mode", "in-place", "--instance", "main", "--confirm", "main"],
+      ["restore", "--mode", "in-place", "--instance", "main", "--put-back", "--remove-replaced"],
+      ["restore", "--mode", "in-place", "--instance", "main", "--put-back", "--plan"],
+      [
+        "restore",
+        "--mode",
+        "in-place",
+        "--instance",
+        "main",
+        "--remove-replaced",
+        "--run",
+        "20261201T020000Z-0a1b2c3d",
+      ],
+      ["status", "--put-back"],
       ["restore", "--plan", "--answers", "/nonexistent"],
       ["restore", "--mode", "proof", "--plan"],
       ["restore", "--mode", "elsewhere", "--plan", "--answers", "/nonexistent"],

@@ -95,6 +95,9 @@ describe("development infrastructure", () => {
     expect(verify).toBeDefined();
     expect(commands).toContain("pnpm install --frozen-lockfile");
     expect(commands).toContain("pnpm ci:verify");
+    // verify takes 10 to 12 minutes, most of them the root test suite. On a busy runner it passed 15,
+    // where its old limit cancelled runs with every test passing (#244). No coverage is reduced for time.
+    expect(verify?.["timeout-minutes"]).toBe(25);
     expect(infrastructureCommands).toContain("bash scripts/smoke-infrastructure.sh");
     // Beside verify, on a runner of its own: it waits for no job but the queue's reuse verdict
     // (ADR 0120, tests/ci-independence.test.ts).

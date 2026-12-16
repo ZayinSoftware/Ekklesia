@@ -15,7 +15,7 @@
 # scripts/lib/installer-test-host.sh.
 #
 # What it proves (ADR 0102 S1's acceptance, and the owner's S1b list):
-#   - refusals before anything is made: unknown or malformed answers, a command not in this release,
+#   - refusals before anything is made: unknown or malformed answers, a rollback with nothing to roll back,
 #     Compose older than 2.24 (with a stub CLI reporting each version), a checkout with uncommitted
 #     changes, and a directory, volume or backup service network the installer did not create (it
 #     never adopts one);
@@ -46,6 +46,14 @@
 #     within 12 s of the guard's last renewal (measured and printed), the gate's watchdog, restarts, the
 #     host binding, interrupted runs, tunnel-remove, tunnel-provision and discard; and installations
 #     from before part 2b taking the new steps as no-ops;
+#   - a tunnel the installer makes (TUNNEL=managed, ADR 0109), through a TEST-ONLY fake of Cloudflare's
+#     API, never Cloudflare: its token file checked through its descriptor and never printed; status 4
+#     with no remote call while the administrative token is missing; another account's zone refused
+#     before any change; the client killed after a creation or before its ingress write, and the
+#     installer killed before storing the connector token, each run after resuming with one tunnel in
+#     all; the routes the catch-all rule alone and the path open through the gate, nothing public; a
+#     re-run reading it back and changing nothing; drift refused, repairing nothing; and publication,
+#     discard and tunnel-remove refused until S3c's later parts;
 #   - a proxy on another machine (PROXY_LISTEN, ADR 0104 §13, ADR 0114), with stand-in sources holding
 #     TEST-ONLY documentation addresses inside the test's own containers, never a firewall change: the
 #     refusals of ADR 0114 §2; one binding on exactly PROXY_LISTEN; closed until the attended check;
@@ -54,7 +62,26 @@
 #     interrupted; this host refused at the handshake through the published port; held connections
 #     ended within 3 s of closed, a hung guard and a killed enforcer (measured and printed); a re-run
 #     changing nothing; restarts; revocation; V1's Docker version and networking changes; and a renewal
-#     of the routing service's certificate served by the listener too before it counts as done.
+#     of the routing service's certificate served by the listener too before it counts as done;
+#   - the managed proxy (PROXY=caddy, ADR 0112), against Pebble and its DNS stand-in on this runner, never
+#     Let's Encrypt or a real domain, from a test source whose ACME endpoint names them: LISTEN_ADDRESS'
+#     refusals, a port already held among them; before publish only challenges on port 80 and nothing on
+#     443, a failed attempt named in plain words; publish waiting for the certificates and checking them
+#     from storage and through the listener; a re-run changing nothing; renewal without a restart; and
+#     an expired certificate kept in service as it is;
+#   - its DNS-01 (CERTIFICATES=dns-01), in private mode with a delegated challenge zone, through the
+#     suite's TEST-ONLY DNS provider and a test DNS server (BIND) on this runner, never Cloudflare: the
+#     token file's checks, an invalid replacement changing nothing, a token the provider refuses named
+#     at once while the certificates keep serving, a corrected one renewing them; nothing on port 80 or
+#     443 before publish; the token in the routing service alone and in no log; the build recorded; and
+#     the production build (Cloudflare's module) checked offline with a dummy token;
+#   - its own site CA (CERTIFICATES=private-ca), in private mode, never any outside CA: refused on a
+#     public path; the site CA name-constrained, critically, to exactly the host names, OpenSSL refusing
+#     a certificate from it for another name; its key in no container, configuration, record or log;
+#     nothing on port 80 or 443 before publish; `site-ca export` writing the public certificate alone,
+#     with its fingerprint; the sites served with the site certificate, verified against the exported
+#     CA alone; a re-run changing nothing; the site certificate renewed and served again; and another
+#     mode refused.
 
 set -Eeuo pipefail
 
@@ -66,22 +93,24 @@ source "$repository_root/scripts/lib/ci-project.sh"
 # shellcheck source=scripts/lib/listing.sh
 source "$repository_root/scripts/lib/listing.sh"
 
-# The suite has five parts, which CI runs as parallel jobs (`installer-part`), each on its own runner
+# The suite has six parts, which CI runs as parallel jobs (`installer-part`), each on its own runner
 # and its own Docker daemon. Each part makes every instance it uses itself:
 #   lifecycle  the refusals; instance A killed at every step and re-run; B beside A; credentials and
 #              limits; discard (B and C); and the damaged installation E, with A's owner last;
 #   builder    the image builder (F and G), and a proxy on this host (H and K), with H's certificates;
 #   tunnel     an existing Cloudflare Tunnel (T and U, and H, made again here when the builder part
 #              does not run);
-#   remote     a proxy on another machine (H, made again here when the builder part does not run);
+#   managed    a tunnel the installer makes (N), against a fake of Cloudflare's API;
+#   remote     a proxy on another machine (H, made again here when the builder part does not run),
+#              and the managed proxy (P);
 #   releases   a disposable GitHub, release composition (R), first modules and first use (M), and
 #              networking (X, Y and M through their proxies).
 # EKKLESIA_INSTALLER_PART names one; unset, or `all`, runs every part in one run, in the order below.
 part="${EKKLESIA_INSTALLER_PART:-all}"
 case "$part" in
-all | lifecycle | builder | tunnel | remote | releases) ;;
+all | lifecycle | builder | tunnel | managed | remote | releases) ;;
 *)
-  echo "test-installer: EKKLESIA_INSTALLER_PART must be all, lifecycle, builder, tunnel, remote or releases." >&2
+  echo "test-installer: EKKLESIA_INSTALLER_PART must be all, lifecycle, builder, tunnel, managed, remote or releases." >&2
   exit 2
   ;;
 esac
@@ -120,7 +149,14 @@ k_group=4343
 # PROXY=tunnel's two, each an existing Cloudflare Tunnel's (ADR 0113): T published, U discarded.
 t="${base}-t"
 u="${base}-u"
-instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$r" "$t" "$u" "$x" "$y")
+# PROXY=tunnel with a tunnel the installer makes (ADR 0109), against a fake of Cloudflare's API.
+n="${base}-n"
+# PROXY=caddy's three, the managed proxy (ADR 0112): P by HTTP-01 and Q by DNS-01, from a test ACME
+# server; V by its own site CA (private-ca).
+p="${base}-p"
+q="${base}-q"
+v="${base}-v"
+instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$n" "$p" "$q" "$r" "$t" "$u" "$v" "$x" "$y")
 # The builders the installer creates (named, so a CI sweep finds them by this run's prefix): the shared
 # one, one too small to build with, and one a test plants without the installer's mark.
 builder="${project}-b"
@@ -148,6 +184,8 @@ short_state_root="${short_root}/s"
 started="$(date +%s)"
 runs=0
 harness_built=0
+# TEST-ONLY addresses this run added to the loopback interface (add_listen_address), removed by cleanup.
+listen_addresses=()
 
 step() { echo "==> $*"; }
 pass() { echo "ok   $*"; }
@@ -157,7 +195,7 @@ fail() {
 }
 
 cleanup() {
-  local status=$? instance
+  local status=$? instance address
   trap - EXIT INT TERM
   # Exactly this run's instances: their Compose projects, and the images the installer built for them.
   for instance in "${instances[@]}"; do
@@ -188,6 +226,11 @@ cleanup() {
     -rf "/host-tmp/${project}" "/host-tmp/${short_root#/tmp/}" >/dev/null 2>&1 || status=1
   docker network ls --quiet --filter "label=${EKKLESIA_CI_LABEL}=${project}" |
     xargs -r docker network rm >/dev/null 2>&1 || true
+  # The addresses before the harness image, which removes them.
+  for address in "${listen_addresses[@]}"; do
+    docker run --rm --network host --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" --entrypoint ip "$harness_image" \
+      addr del "${address}/32" dev lo >/dev/null 2>&1 || status=1
+  done
   if ((harness_built)); then
     docker image rm --force "$harness_image" >/dev/null 2>&1 || true
   fi
@@ -415,10 +458,17 @@ network_refusal() {
   expect_output "$name" "$text"
   hrun test ! -e "${etc_root}/${d}" || fail "the refused ${name} install made a directory."
 }
-network_refusal caddy "PROXY=caddy, the managed Caddy proxy, comes with a later part of the installer" PROXY=caddy
+network_refusal caddy-certificates "CERTIFICATES is required" PROXY=caddy PRIVATE=no \
+  "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
+network_refusal caddy-private "CERTIFICATES=http-01 needs Let's Encrypt to reach this host on port 80, which private mode refuses" \
+  PROXY=caddy CERTIFICATES=http-01
+network_refusal caddy-dns "DNS_PROVIDER is required" PROXY=caddy CERTIFICATES=dns-01
+network_refusal caddy-private-ca "CERTIFICATES=private-ca is for private installations alone (PRIVATE=yes, ADR 0112 §3a)" \
+  PROXY=caddy CERTIFICATES=private-ca PRIVATE=no "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
+network_refusal caddy-elsewhere "CERTIFICATES is only for PROXY=caddy" PROXY=existing CERTIFICATES=http-01
+network_refusal caddy-address-elsewhere "LISTEN_ADDRESS is only for PROXY=caddy" PROXY=existing LISTEN_ADDRESS=192.0.2.10
 network_refusal tunnel-kind "TUNNEL is required" PROXY=tunnel PRIVATE=no
-network_refusal tunnel-managed "TUNNEL=managed, a tunnel the installer provisions through Cloudflare's API, comes with a later part of the installer" \
-  PROXY=tunnel TUNNEL=managed PRIVATE=no
+network_refusal tunnel-managed "CLOUDFLARE_ACCOUNT_ID is required" PROXY=tunnel TUNNEL=managed PRIVATE=no
 network_refusal tunnel-private "PROXY=tunnel makes the installation public through Cloudflare, so it cannot be PRIVATE=yes" \
   PROXY=tunnel TUNNEL=existing PRIVATE=yes
 network_refusal tunnel-elsewhere "TUNNEL is only for PROXY=tunnel." PROXY=existing TUNNEL=existing
@@ -436,12 +486,12 @@ network_refusal public-other-names "PUBLIC_HOSTNAMES must name exactly this inst
   PROXY=existing PRIVATE=no "PUBLIC_HOSTNAMES=${d}.installer.test"
 network_refusal public-not-public "PUBLIC_HOSTNAMES authorizes a public path, but this installation is not public" \
   "PUBLIC_HOSTNAMES=${d}.installer.test storage.${d}.installer.test"
-pass "networking answers are refused before anything is made: a later path, a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed, private, unnamed, for another path or without its token file"
-installer rollback 64 rollback --answers "${stage}/answers/d.env"
-expect_output "rollback" "'rollback' is not in this release"
+pass "networking answers are refused before anything is made: the managed proxy without its CERTIFICATES, with HTTP-01 in private mode, with DNS-01 (a later part), or its answers for another path; a Dashboard host name without split origins or on the API's, a public path not authorized by exactly its host names, a routing group that is root's, missing, or for another path, and a tunnel that is managed without its Cloudflare account, private, unnamed, for another path or without its token file"
 installer upgrade 64 upgrade --plan --confirm d --answers "${stage}/answers/d.env"
 expect_output "upgrade" "ekklesia-install upgrade [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]"
-pass "a command from a later slice says it is not in this release, and an upgrade's plan takes no confirmation"
+installer rollback 1 rollback --answers "${stage}/answers/d.env"
+expect_output "rollback" "there is nothing to roll back"
+pass "an upgrade's plan takes no confirmation, and a rollback needs an upgrade under way"
 
 for version in v2.23.3 2.23.3 1.29.2; do
   output="$(host stub-docker "compose-version=${version}" clock=unreadable -- install \
@@ -1817,6 +1867,260 @@ harness_mounts=()
 pass "a tunnel installation's discard closes its path first and leaves nothing of it, never touching Cloudflare or the operator's token file; the other installations are as they were"
 
 fi # tunnel
+if runs_part managed; then
+
+# --- Networking: a tunnel the installer makes (PROXY=tunnel, TUNNEL=managed) -----------------------
+
+step "A tunnel the installer makes (ADR 0109): provisioned through a disposable Cloudflare API, its routes closed"
+# Nothing real: no Cloudflare account, token or DNS. The installer's API client talks to a fake of
+# Cloudflare's API (scripts/lib/cloudflare-fake-server.mjs), TEST-ONLY, in a container of its own on
+# Docker's default bridge, where the client's container is too. The installer runs from a copy of the
+# staged commit in which deploy/scripts/cloudflare-endpoint.mjs, alone, names that fake and its
+# TEST-ONLY CA, committed there because the installer refuses a checkout with uncommitted changes
+# (ADR 0109 §10). The connector token the fake gives is random bytes, not a connector token's JSON:
+# the pinned cloudflared refuses it at once and never leaves this host, and Docker starts it again,
+# harmlessly, as for T.
+harness_mounts=(--mount type=bind,source=/etc/machine-id,target=/etc/machine-id,readonly)
+n_files="${stage}/managed"
+hrun install -d -m 700 "$n_files" "${n_files}/tls"
+n_admin="TEST-ONLY-cloudflare-administrative-token-$(openssl rand -hex 8)"
+printf '%s\n' "$n_admin" | put "${n_files}/admin"
+cf_account=0123456789abcdef0123456789abcdef
+cf_zone=00112233445566778899aabbccddeeff
+cf_other_account=fedcba9876543210fedcba9876543210
+cf_other_zone=ffeeddccbbaa99887766554433221100
+node_image="$(sed -n 's/^FROM \(node:[^ ]*\) AS base$/\1/p' deploy/Dockerfile)"
+[[ "$node_image" == node:*@sha256:* ]] || fail "deploy/Dockerfile's pinned Node image was not found."
+docker run --detach --name "${project}-cloudflare" --network bridge --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --user 0:0 "${label[@]}" \
+  -v "${stage}/src/scripts/lib:/fake:ro" -v "${n_files}:/files:ro" --entrypoint node "$node_image" \
+  /fake/cloudflare-fake-server.mjs serve --tls /files/tls --token-file /files/admin \
+  --accounts "[{\"id\":\"${cf_account}\",\"zones\":[{\"id\":\"${cf_zone}\",\"name\":\"installer.test\"}]},{\"id\":\"${cf_other_account}\",\"zones\":[{\"id\":\"${cf_other_zone}\",\"name\":\"installer.test\"}]}]" \
+  >/dev/null || fail "the Cloudflare fake could not be started."
+cf_address="$(docker inspect --format '{{.NetworkSettings.Networks.bridge.IPAddress}}' "${project}-cloudflare")"
+[[ "$cf_address" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the Cloudflare fake has no address on the default bridge."
+# Its TEST-ONLY CA and certificate, for its address: the key first, the certificate last, each renamed
+# into place, since the fake starts serving once both are there.
+hrun sh -c 'cd "$1" && umask 077 &&
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=TEST-ONLY Cloudflare fake CA" \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout ca.key -out ca.crt 2>/dev/null &&
+  openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=TEST-ONLY Cloudflare fake" \
+    -keyout server.key.next -out server.csr 2>/dev/null &&
+  printf "subjectAltName=IP:%s\n" "$2" >server.ext &&
+  openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile server.ext -out server.crt.next 2>/dev/null &&
+  mv server.key.next server.key && mv server.crt.next server.crt' tls "${n_files}/tls" "$cf_address" ||
+  fail "the Cloudflare fake's TEST-ONLY certificate could not be made."
+for _ in $(seq 1 30); do
+  [[ "$(docker logs "${project}-cloudflare" 2>&1)" == *"cloudflare fake: serving"* ]] && break
+  sleep 1
+done
+[[ "$(docker logs "${project}-cloudflare" 2>&1)" == *"cloudflare fake: serving"* ]] || {
+  docker logs --tail 20 "${project}-cloudflare" >&2
+  fail "the Cloudflare fake did not start serving."
+}
+# cf <command> [JSON]: one control request to the fake, from inside its container. cf_get <jq filter>:
+# a fact of its state.
+cf() { docker exec "${project}-cloudflare" node /fake/cloudflare-fake-server.mjs control "$@"; }
+cf_get() { cf state | hrun jq -r "$1"; }
+
+# The commit under test, with the endpoint module alone replaced, committed in a copy of its own.
+hrun cp -a "${stage}/src" "${stage}/managed-src"
+{
+  echo "// TEST-ONLY: the installer suite's disposable Cloudflare API (scripts/test-installer.sh, part managed)."
+  echo "export const ORIGIN = \"https://${cf_address}:8443\";"
+  echo 'export const API_PATH = "/client/v4";'
+  echo "export const TRUST = Object.freeze([$(hrun jq -Rs . "${n_files}/tls/ca.crt")]);"
+} | hrun sh -c 'cat >"$1"' endpoint "${stage}/managed-src/deploy/scripts/cloudflare-endpoint.mjs"
+hrun git -c safe.directory="${stage}/managed-src" -C "${stage}/managed-src" -c user.name="Installer test" \
+  -c user.email=test@installer.test commit --quiet -am "TEST-ONLY: the Cloudflare fake's endpoint" ||
+  fail "the fake's endpoint could not be committed in the copy."
+harness_checkout="${stage}/managed-src"
+
+n_answers() { # n_answers <zone> [extra lines]
+  answers_for "$n" "PROXY=tunnel"$'\n'"TUNNEL=managed"$'\n'"PRIVATE=no"$'\n'"PUBLIC_HOSTNAMES=${n}.installer.test storage.${n}.installer.test"$'\n'"CLOUDFLARE_ACCOUNT_ID=${cf_account}"$'\n'"CLOUDFLARE_ZONE_ID=$1"$'\n'"${2:-}"
+}
+n_answers "$cf_zone" "CLOUDFLARE_API_TOKEN_FILE=${n_files}/admin"$'\n' | put "${stage}/answers/n.env"
+n_answers "$cf_zone" | put "${stage}/answers/n-run.env"
+n_answers "$cf_other_zone" | put "${stage}/answers/n-other-zone-run.env"
+n_answers "$cf_other_zone" "CLOUDFLARE_API_TOKEN_FILE=${n_files}/admin"$'\n' | put "${stage}/answers/n-other-zone.env"
+
+# Refused before anything is made: a connector token file, which only TUNNEL=existing takes, and an
+# administrative token file of another mode or behind a link, checked through its descriptor on this
+# host's kernel, never printed.
+n_answers "$cf_zone" "TUNNEL_TOKEN_FILE=${n_files}/admin"$'\n' | put "${stage}/answers/n-connector-token.env"
+installer n-connector-token 1 install --answers "${stage}/answers/n-connector-token.env"
+expect_output "a connector token file" "TUNNEL_TOKEN_FILE is only for TUNNEL=existing: a managed tunnel's connector token comes from Cloudflare's API."
+printf '%s\n' "$n_admin" | put "${n_files}/loose"
+hrun chmod 644 "${n_files}/loose"
+hrun ln -s "${n_files}/admin" "${n_files}/link"
+for refusal in "loose:its mode is 644: it must be 600 or stricter" "link:its path is a symbolic link"; do
+  name="${refusal%%:*}"
+  n_answers "$cf_zone" "CLOUDFLARE_API_TOKEN_FILE=${n_files}/${name}"$'\n' | put "${stage}/answers/n-${name}.env"
+  installer "n-admin-${name}" 1 install --answers "${stage}/answers/n-${name}.env"
+  expect_output "a ${name} administrative token file" "${refusal#*:}"
+  grep -qF "$n_admin" <<<"$output" && fail "a refusal printed the administrative token."
+done
+hrun test ! -e "${etc_root}/${n}" || fail "a refused run made N's directory."
+[[ "$(cf_get .requests)" == 0 ]] || fail "a refused run reached the Cloudflare fake."
+pass "a connector token file, and an administrative token file of another mode or behind a link, are refused before anything is made, without the token, and nothing reaches Cloudflare"
+
+# Without the administrative token: everything local, then status 4 at the tunnel step, no remote call.
+installer n-no-token 4 install --answers "${stage}/answers/n-other-zone-run.env"
+expect_output "N, no token" "tunnel is not provisioned at Cloudflare yet, or its provisioning was interrupted, which needs Cloudflare's administrative token."
+expect_output "N, no token" "Nothing was changed at Cloudflare; a later run resumes from here."
+[[ "$(cf_get .requests)" == 0 ]] || fail "N's run without the administrative token reached the Cloudflare fake."
+n_ledger="${etc_root}/${n}/tunnel/cloudflare/ledger"
+n_journal="${etc_root}/${n}/tunnel/journal"
+hrun test ! -e "$n_ledger" -a ! -e "$n_journal" || fail "N's run without the token made a ledger or a journal."
+n_image="$(image_of "$n")"
+pass "without the administrative token, N is installed up to its tunnel step and exits 4, saying the token is needed, with no remote call"
+
+# A zone of another account: the client stops at its read-only zone check, before any change.
+installer n-other-zone 1 install --answers "${stage}/answers/n-other-zone.env"
+expect_output "another account's zone" "stopped (zone): the zone CLOUDFLARE_ZONE_ID names belongs to another account than CLOUDFLARE_ACCOUNT_ID."
+expect_output "another account's zone" "the tunnel's provisioning stopped at Cloudflare (see above). Nothing more was changed there"
+grep -qF "$n_admin" <<<"$output" && fail "the client's refusal printed the administrative token."
+[[ "$(cf_get .changes)" == 0 ]] || fail "the zone check of another account's zone changed something at the Cloudflare fake."
+hrun test ! -e "$n_ledger" || fail "the refused zone left a ledger."
+pass "a zone of another account is refused by the client's zone check, changing nothing at Cloudflare and leaving no ledger; with no ledger yet, the zone answer can still be corrected"
+
+# Interrupted: the client killed once Cloudflare had made the tunnel but before its id was recorded,
+# then before its ingress write; then the installer killed after the client finished, before storing
+# the connector token. Each next run resumes: one tunnel in all, never a second.
+fault=cloudflare:tunnel:answered
+installer n-killed-created 1 install --answers "${stage}/answers/n.env"
+fault=""
+expect_output "N, client killed" "the tunnel's provisioning: the API client did not finish (status 137). What it began is in the tunnel's ledger"
+[[ "$(cf_get '.tunnels | length')" == 1 ]] || fail "the killed client left $(cf_get '.tunnels | length') tunnels."
+hrun test -f "$n_ledger" -a ! -e "$n_journal" || fail "the killed client left no ledger, or a journal."
+fault=cloudflare:ingress:intended
+installer n-killed-ingress 1 install --answers "${stage}/answers/n.env"
+fault=""
+expect_output "N, client killed before its ingress" "the API client did not finish (status 137)"
+[[ "$(cf_get '.tunnels | length')" == 1 ]] || fail "the resumed client made another tunnel."
+[[ "$(cf_get '.tunnels[0].config')" == null ]] || fail "the client killed before its ingress write wrote it."
+fault=tunnel:provisioned
+installer n-killed-provisioned 137 install --answers "${stage}/answers/n.env"
+fault=""
+hrun test ! -e "$n_journal" -a ! -e "${etc_root}/${n}/tunnel/connector/token" ||
+  fail "the installer killed before storing the connector token left a journal or a stored token."
+requests="$(cf_get .requests)"
+installer n-interrupted-no-token 4 install --answers "${stage}/answers/n-run.env"
+expect_output "N, interrupted, no token" "tunnel is not provisioned at Cloudflare yet, or its provisioning was interrupted"
+[[ "$(cf_get .requests)" == "$requests" ]] || fail "a run without the token reached the Cloudflare fake."
+pass "killed after Cloudflare made the tunnel, before its ingress write, or after the client finished, each next run resumes, making no second tunnel; without the token an interrupted provisioning exits 4"
+
+# With the token: provisioned, its routes closed, the connector's token stored, and the path open
+# through the gate, while nothing is public. The owner is pending: status 3.
+installer n-install 3 install --answers "${stage}/answers/n.env"
+expect_output "N" "tunnel: your tunnel at Cloudflare, its routes closed until publish, its connector's token, its journal and the exposure gate"
+expect_output "N" "zone installer.test: the account's, and every host name is in it"
+expect_output "N" "ingress: closed, the catch-all rule alone"
+expect_output "N" "The connector token from Cloudflare is stored, root's and readable by root alone"
+expect_output "N" "Nothing is public: the tunnel's routes at Cloudflare hold the catch-all rule alone until publish."
+expect_output "N" "Local readiness: verified through the exposure gate, where the tunnel's connector reaches the installation."
+expect_output "N" "Public DNS and TLS: not checked: nothing is published yet."
+expect_output "N" "publish: not yet: nothing is published before the initial owner exists"
+n_tunnel="$(cf_get '.tunnels[0].id')"
+n_tunnel_name="$(cf_get '.tunnels[0].name')"
+[[ "$(cf_get '.tunnels | length')" == 1 && "$n_tunnel_name" =~ ^ekklesia-[0-9a-f-]{36}-[0-9a-f]{32}$ ]] ||
+  fail "N's tunnel at the fake is not one, named for its installation: ${n_tunnel_name}."
+[[ "$(cf_get '.tunnels[0].config | tojson')" == '{"ingress":[{"service":"http_status:404"}]}' ]] ||
+  fail "N's routes at the fake are not the catch-all rule alone."
+[[ "$(cf tunnel "{\"id\":\"${n_tunnel}\"}" | hrun jq -r .token)" == "$(hrun cat "${etc_root}/${n}/tunnel/connector/token")" ]] ||
+  fail "N's stored connector token is not the one the fake gives."
+[[ "$(hrun stat -c '%u:%g %a' "${etc_root}/${n}/tunnel/connector/token" "$n_ledger" "${etc_root}/${n}/tunnel/cloudflare")" == $'0:0 400\n0:0 600\n0:0 700' ]] ||
+  fail "N's stored token, ledger or Cloudflare directory is not root's alone."
+[[ -z "$(hrun ls -A "${etc_root}/${n}/tunnel/cloudflare/staging")" ]] || fail "N's staged connector token was left behind."
+[[ "$(hrun sed -n 's/^kind=//p' "$n_journal")" == managed ]] || fail "N's journal is not a managed tunnel's."
+n_prefix="$(hrun sed -n 's/^tunnel-subnet=\(.*\)\.0\/24$/\1/p' "${etc_root}/${n}/network")"
+n_container() { printf 'ekklesia-%s-%s-1' "$n" "$1"; }
+# n_ready: the Dashboard and the API's readiness through N's gate, as its connector reaches them.
+n_ready() {
+  docker run --rm --network "ekklesia-${n}_tunnel" --read-only --cap-drop ALL "${label[@]}" \
+    -v "${stage}/src/deploy/scripts/ingress-check.mjs:/check/ingress-check.mjs:ro" \
+    -v "${etc_root}/${n}/tls/ca.crt:/check/ca.crt:ro" \
+    -e "CHECK_API_ORIGIN=https://${n}.installer.test" -e "CHECK_DASHBOARD_ORIGIN=https://${n}.installer.test" \
+    -e "CHECK_ADDRESS=${n_prefix}.126" -e CHECK_PORT=8443 -e CHECK_CA_FILE=/check/ca.crt \
+    --entrypoint node "$n_image" /check/ingress-check.mjs >/dev/null 2>&1
+}
+n_ready || fail "N is not ready through its exposure gate."
+hrun test -f "${etc_root}/${n}/tunnel/state/clear" || fail "N has no clearance."
+# N's facts, for a re-run's comparison. Its connector, given a token it refuses, exits and is started
+# again by Docker all along: that container is compared by its identity alone.
+n_facts() { instance_state "$n" | sed "s#^\(/ekklesia-${n}-tunnel-1 [^ ]*\) .*#\1#"; }
+pass "with the token, N's tunnel is made once, its routes the catch-all rule alone, its connector token stored root's and 400; the path is open through the gate, nothing is public, and the owner is pending (status 3)"
+
+# Again with the token: read back at Cloudflare, nothing changed there or here. Without it: no remote
+# call at all, the step verified locally.
+changes="$(cf_get .changes)"
+requests="$(cf_get .requests)"
+n_before="$(n_facts)"
+installer n-again-token 3 install --answers "${stage}/answers/n.env"
+expect_output "N, again with the token" "The path is open, as an earlier run opened it"
+[[ "$(cf_get .changes)" == "$changes" ]] || fail "a re-run with the token changed something at the Cloudflare fake."
+(($(cf_get .requests) > requests)) || fail "a re-run with the token did not read N's tunnel back."
+[[ "$(n_facts)" == "$n_before" ]] || fail "a re-run with the token changed N's files or containers."
+requests="$(cf_get .requests)"
+installer n-again 3 install --answers "${stage}/answers/n-run.env"
+expect_output "N, again" "tunnel: done, and verified again"
+[[ "$(cf_get .requests)" == "$requests" ]] || fail "a re-run without the token reached the Cloudflare fake."
+[[ "$(n_facts)" == "$n_before" ]] || fail "a re-run without the token changed N's files or containers."
+pass "a re-run with the token reads the tunnel back and changes nothing there or here; without it, no remote call is made and nothing changes"
+
+# Drift: the tunnel renamed outside the installation stops the next run with the token, which repairs
+# nothing; put back, the run goes on.
+cf change-tunnel "{\"id\":\"${n_tunnel}\",\"changes\":{\"name\":\"renamed-in-the-dashboard\"}}" >/dev/null
+changes="$(cf_get .changes)"
+installer n-drift 1 install --answers "${stage}/answers/n.env"
+expect_output "N, drift" "drift, which is never repaired or replaced"
+[[ "$(cf_get .changes)" == "$changes" && "$(cf_get '.tunnels | length')" == 1 ]] || fail "the run that found drift changed something at the Cloudflare fake."
+n_ready || fail "the run that found drift closed N's path."
+cf change-tunnel "{\"id\":\"${n_tunnel}\",\"changes\":{\"name\":\"${n_tunnel_name}\"}}" >/dev/null
+installer n-drift-gone 3 install --answers "${stage}/answers/n.env"
+pass "a tunnel renamed outside the installation is drift: the run with the token stops, changing nothing at Cloudflare and closing nothing here; put back, the next run goes on"
+
+# The administrative token is in no output, record, answers, state, log, argument or environment; the
+# connector token only in its stored file.
+leaks="$(hrun sh -c 'grep -rlF "$4" "$1" "$2" "$3" 2>/dev/null || true' \
+  leaks "${stage}/runs" "${etc_root}/${n}" "${state_root}/${n}" "$n_admin")"
+[[ -z "$leaks" ]] || fail "the administrative token appears in ${leaks//$'\n'/, }."
+n_token="$(hrun cat "${etc_root}/${n}/tunnel/connector/token")"
+leaks="$(hrun sh -c 'grep -rlF "$4" "$1" "$2" "$3" 2>/dev/null | grep -v "^$2/tunnel/connector/token\$" || true' \
+  leaks "${stage}/runs" "${etc_root}/${n}" "${state_root}/${n}" "$n_token")"
+[[ -z "$leaks" ]] || fail "N's connector token appears in ${leaks//$'\n'/, }."
+hrun grep -q '^CLOUDFLARE_API_TOKEN_FILE=' "${etc_root}/${n}/answers" && fail "N's saved answers keep the administrative token's file."
+for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${n}"); do
+  facts="$(docker inspect --format '{{json .Config.Env}} {{json .Config.Cmd}} {{json .Args}}' "$id")"
+  [[ "$facts" != *"$n_admin"* && "$facts" != *"$n_token"* ]] || fail "a token is in a container's environment or arguments."
+  logs="$(docker logs "$id" 2>&1)"
+  [[ "$logs" != *"$n_admin"* && "$logs" != *"$n_token"* ]] || fail "a token is in a container's log."
+done
+# The client's containers are the installer's own, outside Compose: none may remain.
+! listing_has_line "project=" docker ps --all --filter "label=org.ekklesia.install.instance=${n}" \
+  --format 'project={{.Label "com.docker.compose.project"}}' || fail "an API client's container was left behind."
+pass "the administrative token appears in no output, record, answers, state, log, argument or environment, the connector token only in its stored file, and no API client's container is left behind"
+
+# The owner: publish then needs the token (status 4 without it); with it, publication is refused until
+# a later part, as is everything that would change or forget what is at Cloudflare.
+n_password="$(openssl rand -hex 24)"
+installer_with_password n-owner 4 "$n_password" install --answers "${stage}/answers/n-run.env"
+expect_output "N, its owner" "tunnel is provisioned but not published: none of its host names is public yet, which needs Cloudflare's administrative token."
+changes="$(cf_get .changes)"
+installer n-publish 1 install --answers "${stage}/answers/n.env"
+expect_output "N, publish" "publishing a managed tunnel's host names at Cloudflare comes with a later part of the installer"
+installer n-discard 1 discard --answers "${stage}/answers/n-run.env" --confirm "$n"
+expect_output "N, discard" "Discard never changes anything at Cloudflare, and never forgets it"
+installer n-remove 1 tunnel-remove --answers "${stage}/answers/n-run.env" --confirm "$n"
+expect_output "N, tunnel-remove" "removing and reprovisioning it there comes with a later part of the installer"
+[[ "$(cf_get .changes)" == "$changes" ]] || fail "a refused publish, discard or tunnel-remove changed something at the Cloudflare fake."
+n_ready || fail "a refused discard or tunnel-remove closed N's path."
+docker rm --force "${project}-cloudflare" >/dev/null
+harness_checkout="${stage}/src"
+harness_mounts=()
+pass "with its owner, N's publish waits for the token (status 4); publication, discard and tunnel-remove are refused until the later parts, changing nothing at Cloudflare and closing nothing here"
+
+fi # managed
 if runs_part remote; then
 
 # --- Networking: a proxy on another machine (PROXY=other with PROXY_LISTEN; ADR 0104 §13, ADR 0114) --
@@ -2285,6 +2589,789 @@ for _ in $(seq 1 20); do remote_listening && break; sleep 0.5; done
 host_refused || fail "this host was not refused at the handshake after the rotation."
 docker rm --force "${project}-source-listed" "${project}-source-unlisted" >/dev/null
 pass "paired again from a new request, edge2 connects with its new certificate, verifying the new installation CA; its old certificate is refused"
+
+fi # remote
+if runs_part remote; then
+
+# --- Networking: the managed proxy (PROXY=caddy, CERTIFICATES=http-01; ADR 0112, slice S3b-2) ------
+
+step "The managed proxy (ADR 0112): certificates from a test ACME server, only challenges before publish, the sites on LISTEN_ADDRESS once published"
+# In the remote part, which had minutes to spare. Nothing here reaches Let's Encrypt, a DNS provider or
+# a real domain. Pebble, Let's Encrypt's test ACME server, and its DNS stand-in pebble-challtestsrv,
+# both pinned by digest, run on this runner alone: the stand-in answers the test's own host names
+# (*.installer.test) with this host's address, and Pebble validates HTTP-01 there. The installation
+# reaches Pebble only because P is installed from the suite's test source: a clone of the commit under
+# test with one more commit, which replaces the ACME endpoint (deploy/acme-endpoint.conf) with one
+# naming Pebble, its TEST-ONLY roots, and a short renewal check (ADR 0112 §9, as ADR 0109 §10). The
+# image never reads either file (.dockerignore), so P builds from the commit's cached layers. Pebble's
+# certificates live ${pebble_validity} seconds, so renewal and expiry are seen within the test.
+pebble_image="ghcr.io/letsencrypt/pebble:2.10.3@sha256:0c81f05db371f436c97fb894bd6d2ab8fc9c8e2ce40f8bef8a8e15941bcd75ef"
+challtestsrv_image="ghcr.io/letsencrypt/pebble-challtestsrv:2.10.3@sha256:0152c8cb506e2ecba2900ed47d23932e27e3e6575a7d2c8ef93c7719ee3dea4c"
+pebble_validity=150
+managed_caddy_image="$(sed -n 's/^[[:space:]]*image: \(caddy:[^[:space:]]*\)$/\1/p' deploy/compose.proxy.yaml)"
+[[ "$managed_caddy_image" == caddy:*@sha256:* ]] || fail "compose.proxy.yaml's pinned Caddy image was not found."
+# This host's own address towards other machines: LISTEN_ADDRESS. PRIVATE=no allows a private one, as
+# for a host behind its router's port forwarding.
+managed_ip="$(hrun ip -o -4 route get 192.0.2.1 | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+[[ "$managed_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "this host's IPv4 address towards other machines was not found."
+p_hosts="${p}.installer.test storage.${p}.installer.test"
+p_routing="ekklesia-${p}-routing-1"
+acme_files="${stage}/acme"
+managed_src="${stage}/managed-src"
+
+# Pebble's own HTTPS listener: a TEST-ONLY CA and a certificate for this host's address, which is how
+# the routing service reaches Pebble's directory (published on this host's address alone).
+hrun install -d -m 755 "$acme_files"
+hrun sh -c 'cd "$1" && umask 022 &&
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout directory-ca.key -out directory-ca.crt \
+    -days 2 -subj "/CN=TEST-ONLY ACME directory CA" -addext "basicConstraints=critical,CA:TRUE" \
+    -addext "keyUsage=critical,keyCertSign" 2>/dev/null &&
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout pebble.key -out pebble.csr \
+    -subj "/CN=TEST-ONLY Pebble" 2>/dev/null &&
+  printf "subjectAltName=IP:%s\nextendedKeyUsage=serverAuth\n" "$2" >pebble.ext &&
+  openssl x509 -req -in pebble.csr -CA directory-ca.crt -CAkey directory-ca.key -out pebble.crt -days 2 \
+    -extfile pebble.ext 2>/dev/null && chmod 644 pebble.key' acme "$acme_files" "$managed_ip" ||
+  fail "Pebble's TEST-ONLY certificate could not be made."
+printf '{"pebble": {"listenAddress": "0.0.0.0:14000", "managementListenAddress": "0.0.0.0:15000",
+  "certificate": "/acme/pebble.crt", "privateKey": "/acme/pebble.key", "httpPort": 80, "tlsPort": 443,
+  "ocspResponderURL": "", "externalAccountBindingRequired": false, "retryAfter": {"authz": 1, "order": 1},
+  "profiles": {"default": {"description": "TEST-ONLY, short-lived", "validityPeriod": %s}}}}\n' "$pebble_validity" |
+  hrun sh -c 'umask 022; cat >"$1"' put "${acme_files}/pebble.json"
+acme_network="${project}-acme"
+docker network create "${label[@]}" "$acme_network" >/dev/null || fail "the ACME test network could not be made."
+docker run -d --name "${project}-challtestsrv" "${label[@]}" --network "$acme_network" "$challtestsrv_image" \
+  -defaultIPv4 "$managed_ip" -defaultIPv6 "" -dnsserver :8053 -http01 "" -https01 "" -tlsalpn01 "" -doh "" \
+  -management :8055 >/dev/null || fail "pebble-challtestsrv could not be started."
+dns_ip="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${acme_network}\").IPAddress}}" "${project}-challtestsrv")"
+docker run -d --name "${project}-pebble" "${label[@]}" --network "$acme_network" \
+  -p "${managed_ip}:14000:14000" -p "${managed_ip}:15000:15000" \
+  -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=0 -v "${acme_files}:/acme:ro" "$pebble_image" \
+  -config /acme/pebble.json -dnsserver "${dns_ip}:8053" >/dev/null || fail "Pebble could not be started."
+for _ in $(seq 1 60); do
+  hrun curl -sf --noproxy '*' --cacert "${acme_files}/directory-ca.crt" -o "${acme_files}/public-root.pem" \
+    "https://${managed_ip}:15000/roots/0" && break
+  sleep 1
+done
+hrun grep -q 'BEGIN CERTIFICATE' "${acme_files}/public-root.pem" || fail "Pebble's TEST-ONLY issuing root could not be read."
+# challtestsrv_a <host> [address]: what the stand-in answers for a host name; without an address, its default.
+challtestsrv_a() {
+  if (($# > 1)); then
+    hrun curl -sf --noproxy '*' -X POST -d "{\"host\":\"$1.\",\"addresses\":[\"$2\"]}" "http://${dns_ip}:8055/add-a" >/dev/null
+  else
+    hrun curl -sf --noproxy '*' -X POST -d "{\"host\":\"$1.\"}" "http://${dns_ip}:8055/clear-a" >/dev/null
+  fi
+}
+
+# The test source: the commit under test, and one more commit replacing the endpoint.
+hrun cp -a "${stage}/src" "$managed_src"
+hrun install -d -m 755 "${managed_src}/deploy/acme-endpoint.test"
+hrun cp "${acme_files}/directory-ca.crt" "${managed_src}/deploy/acme-endpoint.test/directory-roots.pem"
+hrun cp "${acme_files}/public-root.pem" "${managed_src}/deploy/acme-endpoint.test/public-roots.pem"
+printf '%s\n' "# TEST-ONLY: the installer suite's test source (scripts/test-installer.sh), never a release's." \
+  "directory=https://${managed_ip}:14000/dir" "issuer=CN=Pebble Intermediate CA*" \
+  "directory-roots=deploy/acme-endpoint.test/directory-roots.pem" \
+  "public-roots=deploy/acme-endpoint.test/public-roots.pem" "renew-interval=10s" |
+  hrun sh -c 'umask 022; cat >"$1"' put "${managed_src}/deploy/acme-endpoint.conf"
+hrun git -c safe.directory="$managed_src" -C "$managed_src" add -A
+hrun git -c safe.directory="$managed_src" -C "$managed_src" -c user.name=test -c user.email=test@installer.test \
+  commit --quiet -m "TEST-ONLY: the ACME endpoint names Pebble"
+managed_revision="$(hrun git -c safe.directory="$managed_src" -C "$managed_src" rev-parse HEAD)"
+harness_checkout="$managed_src"
+
+p_answers() { # p_answers [extra lines]
+  answers_for "$p" "PROXY=caddy"$'\n'"CERTIFICATES=http-01"$'\n'"LISTEN_ADDRESS=${managed_ip}"$'\n'"PRIVATE=no"$'\n'"PUBLIC_HOSTNAMES=${p_hosts}"$'\n'"${1:-}"
+}
+p_answers | put "${stage}/answers/p.env"
+
+# Refused before anything is made: an address not this host's, the wildcard, and an address whose port
+# 80 something on this host already holds.
+for refusal in "192.0.2.99|LISTEN_ADDRESS, 192.0.2.99, is not one of this host's addresses" \
+  "0.0.0.0|never 0.0.0.0"; do
+  p_answers | sed "s/^LISTEN_ADDRESS=.*/LISTEN_ADDRESS=${refusal%%|*}/" | put "${stage}/answers/p-refused.env"
+  installer p-refused 1 install --answers "${stage}/answers/p-refused.env"
+  expect_output "LISTEN_ADDRESS=${refusal%%|*}" "${refusal#*|}"
+done
+docker run -d --name "${project}-taken" "${label[@]}" --network host --entrypoint caddy "$managed_caddy_image" \
+  respond --listen "${managed_ip}:80" taken >/dev/null || fail "the stand-in on port 80 could not be started."
+for _ in $(seq 1 40); do hrun ss -Hltn | grep -qF " ${managed_ip}:80 " && break; sleep 0.5; done
+installer p-taken 1 install --answers "${stage}/answers/p.env"
+expect_output "a taken port 80" "something on this host already listens on ${managed_ip}:80"
+docker rm --force "${project}-taken" >/dev/null
+hrun test ! -e "${etc_root}/${p}" || fail "a refused PROXY=caddy install made a directory."
+pass "LISTEN_ADDRESS naming another host's address or 0.0.0.0, or one whose port 80 is already held on this host, is refused before anything is made"
+
+# P, its owner pending. Its storage host name points at an address where nothing answers on port 80,
+# so that name's first attempt fails, as a misdirected DNS record would make it.
+challtestsrv_a "storage.${p}.installer.test" "$dns_ip"
+installer p-install 3 install --answers "${stage}/answers/p.env"
+expect_output "P" "ingress: the managed proxy, published on ${managed_ip} ports 80 and 443 alone, answering only certificate challenges until publish"
+expect_output "P" "publish: not yet: nothing is published before the initial owner exists"
+expect_output "P" "Closed until the initial owner exists: port 80 answers only certificate challenges, and nothing answers on 443."
+expect_output "P" "Client addresses: client addresses unverified: audit attribution reduced."
+p_image="$(image_of "$p")"
+[[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$p_image")" == "$managed_revision" ]] ||
+  fail "P's image was not built from the test source."
+# The storage name's failure, in plain words, once the routing service has tried (at once, as it starts).
+for _ in $(seq 1 30); do
+  installer p-status 0 status --answers "${stage}/answers/p.env"
+  grep -qF "storage.${p}.installer.test: its last attempt failed: the CA could not connect to this host on port 80 for it" <<<"$output" &&
+    grep -qF "${p}.installer.test: valid until" <<<"$output" && break
+  sleep 2
+done
+expect_output "P's status" "Managed proxy: on ${managed_ip}, TCP ports 80 and 443: closed until publish (certificate challenges only)"
+expect_output "P's status" "${p}.installer.test: valid until"
+expect_output "P's status" "storage.${p}.installer.test: its last attempt failed: the CA could not connect to this host on port 80 for it"
+expect_output "P's status" "client addresses unverified: audit attribution reduced"
+grep -qF "${dns_ip}" <<<"$output" && fail "P's status repeats the address from the CA's answer."
+pass "P, its owner pending, exits 3; its first certificate is obtained before publish, and its storage name's failed attempt is named in plain words"
+
+# Before publish: port 80 answers nothing but challenges, nothing answers on 443, and the routing
+# service alone publishes, exactly TCP 80 and 443 on LISTEN_ADDRESS.
+for path in / /api/v1/health/ready /.well-known/acme-challenge/unknown; do
+  code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: ${p}.installer.test" "http://${managed_ip}${path}" || true)"
+  [[ "$code" == 000 ]] || fail "before publish, port 80 answered ${path} with ${code}."
+done
+for name in $p_hosts; do
+  if hrun curl -sk --noproxy '*' -o /dev/null --max-time 5 --resolve "${name}:443:${managed_ip}" "https://${name}/"; then
+    fail "before publish, something answered HTTPS for ${name} on 443."
+  fi
+done
+[[ "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$p_routing")" == \
+  "{\"443/tcp\":[{\"HostIp\":\"${managed_ip}\",\"HostPort\":\"443\"}],\"80/tcp\":[{\"HostIp\":\"${managed_ip}\",\"HostPort\":\"80\"}]}" ]] ||
+  fail "P's routing service publishes $(docker inspect --format '{{json .HostConfig.PortBindings}}' "$p_routing")."
+for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${p}"); do
+  [[ "$(docker inspect --format '{{.Name}}' "$id")" == "/${p_routing}" ||
+    "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$id")" == '{}' ]] ||
+    fail "$(docker inspect --format '{{.Name}}' "$id") publishes a port."
+done
+# Docker names an added capability with or without its CAP_ prefix, by version (as the tunnel's guard).
+p_facts="$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}} {{.HostConfig.SecurityOpt}}' "$p_routing")"
+[[ "$p_facts" =~ ^true\ \[ALL\]\ \[(CAP_)?NET_BIND_SERVICE\]\ \[no-new-privileges:true\]$ ]] ||
+  fail "P's routing service is not read-only, with only its binary's capability: ${p_facts}."
+[[ "$(docker inspect --format '{{range .Mounts}}{{if .RW}}{{.Destination}} {{end}}{{end}}' "$p_routing")" == "/data " ]] ||
+  fail "P's routing service writes somewhere other than its ACME volume: $(docker inspect --format '{{range .Mounts}}{{if .RW}}{{.Destination}} {{end}}{{end}}' "$p_routing")."
+hrun test ! -e "${etc_root}/${p}/managed-proxy/published" || fail "P was published before its owner existed."
+pass "before publish, port 80 answers only challenges, nothing answers on 443, and only the routing service publishes: TCP 80 and 443 on ${managed_ip}, read-only, writing only its ACME volume"
+
+# Publish, once the storage name is directed here again. The suite restarts the routing service, so it
+# tries again now rather than at its next back-off: the installer itself never does.
+challtestsrv_a "storage.${p}.installer.test"
+docker restart --time 10 "$p_routing" >/dev/null
+p_password="$(openssl rand -hex 24)"
+installer_with_password p-publish 0 "$p_password" install --answers "${stage}/answers/p.env"
+expect_output "P published" "publish: opening the managed proxy's sites, once its certificates are checked"
+expect_output "P published" "The certificates as the routing service stored them, checked by name, chain, issuer and date:"
+expect_output "P published" "Through the listener, ${managed_ip}:443:"
+expect_output "P published" "Local readiness: verified through the listener, by the installation's host names."
+expect_output "P published" "The sites are open on ${managed_ip}, ports 80 and 443."
+expect_output "P published" "Not verified externally: from this host, by the installation's host names."
+[[ "$(hrun stat -c '%u %a' "${etc_root}/${p}/managed-proxy/published")" == "0 644" ]] || fail "P's published marker is not root's, mode 644."
+for name in $p_hosts; do
+  redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 -H "Host: ${name}" "http://${managed_ip}/" || true)"
+  [[ "$redirect" == "308 https://${name}/" ]] || fail "port 80 answered ${name} with ${redirect}, not a redirect to HTTPS."
+done
+served="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{http_version}' --max-time 10 \
+  --cacert "${managed_src}/deploy/acme-endpoint.test/public-roots.pem" --resolve "${p}.installer.test:443:${managed_ip}" \
+  "https://${p}.installer.test/api/v1/health/ready" || true)"
+[[ "$served" == "200 2" ]] || fail "the API's readiness through the listener answered ${served}, not 200 over HTTP/2."
+pass "publish waits for both certificates, checks them from storage and again through the listener, then serves the sites over HTTP/2 with Pebble's chain verified, port 80 redirecting"
+
+# Doctor's reading (S3b-2b): the report's managedProxy section, each site by its place, never its name.
+p_report="${state_root}/${p}/report/installation-report.json"
+hrun jq -e '.managedProxy | .phase == "published" and .clientAddresses == "unverified" and (.sites | length == 2) and
+  all(.sites[]; (.state == "valid" or .state == "warning" or .state == "error") and has("notAfter"))' "$p_report" >/dev/null ||
+  fail "P's report does not carry both published certificates."
+! hrun grep -q 'installer\.test' "$p_report" || fail "P's report names a host."
+pass "P's installation report carries each site's certificate for Doctor, by its place, naming no host"
+
+# A re-run changes nothing, and restarts nothing.
+p_before="$(instance_state "$p")"
+installer p-again 0 install --answers "${stage}/answers/p.env"
+expect_verified_again "P again" "doctor"
+p_after="$(instance_state "$p")"
+diff <(printf '%s\n' "$p_before") <(printf '%s\n' "$p_after") >&2 || fail "P's re-run changed something."
+pass "a re-run of P verifies every step again, the published sites included, and changes nothing"
+
+# Renewal, with no restart: the routing service replaces each certificate before it expires, and serves
+# the new one as it is.
+p_serial() {
+  hrun sh -c 'openssl s_client -connect "$1:443" -servername "$2" </dev/null 2>/dev/null | openssl x509 -noout -serial 2>/dev/null' \
+    serial "$managed_ip" "$1"
+}
+p_started="$(docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' "$p_routing")"
+first_serial="$(p_serial "${p}.installer.test")"
+[[ "$first_serial" == serial=* ]] || fail "P's listener presented no certificate."
+renewed=""
+for _ in $(seq 1 $((pebble_validity / 2 + 30))); do
+  renewed="$(p_serial "${p}.installer.test")"
+  [[ "$renewed" == serial=* && "$renewed" != "$first_serial" ]] && break
+  sleep 2
+done
+[[ "$renewed" != "$first_serial" ]] || fail "P's certificate was not renewed within its ${pebble_validity}-second lifetime."
+[[ "$(docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' "$p_routing")" == "$p_started" ]] ||
+  fail "P's routing service restarted to renew."
+docker run --rm --network none "${label[@]}" -v "ekklesia-${p}_acme-data:/data:ro" --entrypoint grep "$postgres_image" \
+  -q '"msg":"certificate renewed successfully"' /data/ekklesia/certificate-events.log ||
+  fail "P's routing service recorded no renewal."
+pass "the routing service renews P's certificates before they expire, and serves the new ones without a restart"
+
+# Expiry never weakens TLS (§6): with the CA gone, a certificate expires and stays in service as it
+# is; the sites are never served over plain HTTP, or with another certificate, instead.
+docker stop --time 5 "${project}-pebble" >/dev/null
+expired=""
+for _ in $(seq 1 $((pebble_validity + 30))); do
+  if hrun sh -c 'openssl s_client -connect "$1:443" -servername "$2" </dev/null 2>/dev/null | openssl x509 -noout -checkend 0 >/dev/null 2>&1' \
+    check "$managed_ip" "${p}.installer.test"; then
+    sleep 2
+  else
+    expired=1
+    break
+  fi
+done
+[[ -n "$expired" ]] || fail "P's certificate did not expire with the CA gone."
+[[ "$(p_serial "${p}.installer.test")" == serial=* ]] || fail "P's listener stopped presenting its expired certificate."
+code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 10 \
+  --cacert "${managed_src}/deploy/acme-endpoint.test/public-roots.pem" --resolve "${p}.installer.test:443:${managed_ip}" \
+  "https://${p}.installer.test/" || true)"
+[[ "$code" == 000 ]] || fail "a client verifying P's expired certificate was answered (${code})."
+redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 -H "Host: ${p}.installer.test" "http://${managed_ip}/" || true)"
+[[ "$redirect" == "308 https://${p}.installer.test/" ]] || fail "with its certificate expired, port 80 answered ${redirect}, not a redirect."
+installer p-expired-status 0 status --answers "${stage}/answers/p.env"
+expect_output "P expired" "${p}.installer.test: EXPIRED on"
+expect_output "P expired" "${p}.installer.test: its last attempt failed: the CA could not be reached from this host."
+pass "with the CA gone, P's certificate expires and stays in service as it is, port 80 still redirects, and status says EXPIRED and why"
+
+# The hourly task (S3b-2b): `maintenance certificates`, which an installation without backups runs from
+# its operator's timer, reports each failed renewal once, as it occurs, and the expired certificate.
+installer p-maintenance 1 maintenance certificates --answers "${stage}/answers/p.env"
+expect_output "P maintenance" "${p}.installer.test: an attempt at"
+expect_output "P maintenance" "failed: the CA could not be reached from this host."
+expect_output "P maintenance" "Public certificates need the operator: see above."
+hrun jq -e '[.managedProxy.sites[] | select(.state == "expired" and .lastFailure.reason == "ca-unreachable")] | length >= 1' \
+  "$p_report" >/dev/null || fail "P's report does not say the expired certificate and why its renewal failed."
+pass "the hourly task reports P's failed renewals as they occur, and its expired certificate, in its output and Doctor's report"
+harness_checkout="${stage}/src"
+
+# --- Networking: the managed proxy's DNS-01 (CERTIFICATES=dns-01; ADR 0112, slice S3b-3) ----------
+
+step "The managed proxy with DNS-01 (ADR 0112): private mode, a delegated challenge zone, the token's checks and replacement, the production build"
+# Nothing here reaches Cloudflare, Let's Encrypt or a real domain (§9). Q is installed from a second test
+# source, whose ACME endpoint names a second Pebble and the test DNS server, and whose DNS build
+# (deploy/caddy-dns) adds the suite's TEST-ONLY provider (tests/fixtures/caddy-dns-test) instead of
+# Cloudflare's: it is configured exactly as Cloudflare's is, with the token read through {file.*}, and
+# sends RFC 2136 updates signed with the token as a TSIG key's secret. The test DNS server is BIND,
+# pinned by digest; Pebble resolves the challenges through it. The production build, with Cloudflare's
+# module, is built from the commit under test and checked offline at the end.
+bind_image="internetsystemsconsortium/bind9:9.20@sha256:978201d91548ec63c3b1c1befd5e6a3c9fa127f79f9058fd82d8e3493fe90ce1"
+q_hosts="${q}.installer.test storage.${q}.installer.test"
+q_routing="ekklesia-${q}-routing-1"
+dns_files="${stage}/dns"
+dns_src="${stage}/dns-src"
+challenge_domain=challenges.test
+
+# P is done. Its routing service is stopped, as an operator may stop it, and its record still claims
+# its address: an installation's LISTEN_ADDRESS is its own (ADR 0112 §2), so Q is refused it below, and
+# is given a second address of this host.
+docker stop --time 10 "$p_routing" >/dev/null || fail "P's routing service could not be stopped."
+# add_listen_address <address>: a TEST-ONLY address of this host for a managed proxy after P's, on the
+# loopback interface: no other machine sees it, and cleanup removes it.
+add_listen_address() {
+  [[ "$(hrun ip -o -4 addr show)" != *" inet $1/"* ]] || fail "$1 is already an address of this host."
+  docker run --rm --network host --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" --entrypoint ip "$harness_image" \
+    addr add "$1/32" dev lo || fail "$1 could not be added to this host's loopback interface."
+  listen_addresses+=("$1")
+}
+q_ip=10.254.0.21
+add_listen_address "$q_ip"
+
+# dns_secret: a TEST-ONLY TSIG secret whose base64 is also of a Cloudflare token's form: 33 random
+# bytes (so no padding), drawn again until neither + nor / is in it.
+dns_secret() {
+  local secret
+  for _ in $(seq 1 200); do
+    secret="$(openssl rand -base64 33)"
+    if [[ "$secret" =~ ^[A-Za-z0-9]{44}$ ]]; then
+      printf '%s' "$secret"
+      return 0
+    fi
+  done
+  return 1
+}
+q_token="$(dns_secret)" && q_refused_token="$(dns_secret)" || fail "no TEST-ONLY TSIG secret of a token's form was drawn."
+dns_admin="$(openssl rand -base64 32)"
+hrun install -d -m 755 "$dns_files"
+{
+  printf 'key "ekklesia-test" { algorithm hmac-sha256; secret "%s"; };\n' "$q_token"
+  printf 'key "suite-admin" { algorithm hmac-sha256; secret "%s"; };\n' "$dns_admin"
+  printf 'options { directory "/var/cache/bind"; listen-on { any; }; listen-on-v6 { none; }; allow-query { any; };\n'
+  # Recursion, so that Pebble's lookup follows a host name's CNAME into the challenge zone.
+  printf '  recursion yes; allow-recursion { any; }; dnssec-validation no; };\n'
+  # The token may write TXT records in the challenge zone alone: the host names' zone is the suite's.
+  printf 'zone "installer.test" { type primary; file "/var/lib/bind/installer.test.zone"; update-policy { grant suite-admin zonesub ANY; }; };\n'
+  printf 'zone "%s" { type primary; file "/var/lib/bind/challenges.zone"; update-policy { grant ekklesia-test zonesub TXT; }; };\n' "$challenge_domain"
+} | hrun sh -c 'umask 022; cat >"$1"' put "${dns_files}/named.conf"
+# Q's host name is delegated from the start; its storage name not yet, as an operator who has not added
+# that CNAME would have it.
+printf '$TTL 1\n@ IN SOA ns.installer.test. hostmaster.installer.test. 1 60 60 60 1\n@ IN NS ns.installer.test.\nns IN A 127.0.0.1\n_acme-challenge.%s IN CNAME _acme-challenge.%s.installer.test.%s.\n' \
+  "$q" "$q" "$challenge_domain" | hrun sh -c 'umask 022; cat >"$1"' put "${dns_files}/installer.test.zone"
+printf '$TTL 1\n@ IN SOA ns.installer.test. hostmaster.installer.test. 1 60 60 60 1\n@ IN NS ns.installer.test.\n' |
+  hrun sh -c 'umask 022; cat >"$1"' put "${dns_files}/challenges.zone"
+docker run -d --name "${project}-bind" "${label[@]}" --network "$acme_network" \
+  -p "${managed_ip}:5353:53/udp" -p "${managed_ip}:5353:53/tcp" -v "${dns_files}:/suite:ro" --entrypoint sh "$bind_image" \
+  -c 'cp /suite/*.zone /var/lib/bind/ && chown -R bind:bind /var/lib/bind && exec named -u bind -f -c /suite/named.conf' \
+  >/dev/null || fail "the test DNS server could not be started."
+for _ in $(seq 1 30); do
+  [[ -n "$(docker exec "${project}-bind" dig +short @127.0.0.1 SOA "$challenge_domain" 2>/dev/null)" ]] && break
+  sleep 1
+done
+[[ -n "$(docker exec "${project}-bind" dig +short @127.0.0.1 SOA "$challenge_domain" 2>/dev/null)" ]] ||
+  fail "the test DNS server does not answer for ${challenge_domain}."
+bind_ip="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${acme_network}\").IPAddress}}" "${project}-bind")"
+# challenge_cname <host name>: the operator's delegation of the host name's challenge.
+challenge_cname() {
+  printf 'server 127.0.0.1 53\nzone installer.test\nupdate add _acme-challenge.%s. 1 CNAME _acme-challenge.%s.%s.\nsend\n' \
+    "$1" "$1" "$challenge_domain" | docker exec -i "${project}-bind" nsupdate -y "hmac-sha256:suite-admin:${dns_admin}"
+}
+docker run -d --name "${project}-pebble-dns" "${label[@]}" --network "$acme_network" \
+  -p "${managed_ip}:14001:14000" -p "${managed_ip}:15001:15000" \
+  -e PEBBLE_VA_NOSLEEP=1 -e PEBBLE_WFE_NONCEREJECT=0 -v "${acme_files}:/acme:ro" "$pebble_image" \
+  -config /acme/pebble.json -dnsserver "${bind_ip}:53" >/dev/null || fail "the second Pebble could not be started."
+for _ in $(seq 1 60); do
+  hrun curl -sf --noproxy '*' --cacert "${acme_files}/directory-ca.crt" -o "${dns_files}/public-root.pem" \
+    "https://${managed_ip}:15001/roots/0" && break
+  sleep 1
+done
+hrun grep -q 'BEGIN CERTIFICATE' "${dns_files}/public-root.pem" || fail "the second Pebble's TEST-ONLY issuing root could not be read."
+
+# The test source: the commit under test, and one more commit. Its ACME endpoint names the second
+# Pebble and the test DNS server, which Caddy looks the zones up with; its DNS build adds the test
+# provider, given the address the routing service reaches the test DNS server at.
+hrun cp -a "${stage}/src" "$dns_src"
+hrun install -d -m 755 "${dns_src}/deploy/acme-endpoint.test"
+hrun cp "${acme_files}/directory-ca.crt" "${dns_src}/deploy/acme-endpoint.test/directory-roots.pem"
+hrun cp "${dns_files}/public-root.pem" "${dns_src}/deploy/acme-endpoint.test/public-roots.pem"
+printf '%s\n' "# TEST-ONLY: the installer suite's test source (scripts/test-installer.sh), never a release's." \
+  "directory=https://${managed_ip}:14001/dir" "issuer=CN=Pebble Intermediate CA*" \
+  "directory-roots=deploy/acme-endpoint.test/directory-roots.pem" \
+  "public-roots=deploy/acme-endpoint.test/public-roots.pem" "renew-interval=10s" "dns-resolvers=${managed_ip}:5353" |
+  hrun sh -c 'umask 022; cat >"$1"' put "${dns_src}/deploy/acme-endpoint.conf"
+hrun sh -c 'cd "$1/deploy/caddy-dns" && rm -- go.mod go.sum main.go modules && cp -R "$1/tests/fixtures/caddy-dns-test/." .' \
+  swap "$dns_src" || fail "the test source's DNS build could not be given the test provider."
+printf 'package ekklesiatest\n\n// TEST-ONLY: written by scripts/test-installer.sh.\nconst (\n\tserver  = "%s:5353"\n\tkeyName = "ekklesia-test."\n)\n' \
+  "$managed_ip" | hrun sh -c 'umask 022; cat >"$1"' put "${dns_src}/deploy/caddy-dns/ekklesiatest/server.go"
+hrun git -c safe.directory="$dns_src" -C "$dns_src" add -A
+hrun git -c safe.directory="$dns_src" -C "$dns_src" -c user.name=test -c user.email=test@installer.test \
+  commit --quiet -m "TEST-ONLY: the ACME endpoint names Pebble, and the DNS build adds the test provider"
+harness_checkout="$dns_src"
+
+# The tokens: Q's, one the test DNS server refuses, one others can read, and one of no token's form.
+hrun sh -c 'cd "$1" && umask 077 && printf "%s\n" "$2" >q-token && printf "%s\n" "$3" >q-token-refused &&
+  printf "not a token\n" >q-token-malformed && umask 022 && printf "%s\n" "$2" >q-token-readable' \
+  tokens "$dns_files" "$q_token" "$q_refused_token"
+q_answers() { # q_answers <token file> [<LISTEN_ADDRESS>]
+  answers_for "$q" "PROXY=caddy"$'\n'"CERTIFICATES=dns-01"$'\n'"LISTEN_ADDRESS=${2:-$q_ip}"$'\n'"PRIVATE=yes"$'\n'"DNS_PROVIDER=cloudflare"$'\n'"DNS_CHALLENGE_DOMAIN=${challenge_domain}"$'\n'"DNS_TOKEN_FILE=${dns_files}/$1"$'\n'
+}
+for token in q-token q-token-refused q-token-malformed q-token-readable; do
+  q_answers "$token" | put "${stage}/answers/${token/token/answers}.env"
+done
+q_answers q-token "$managed_ip" | put "${stage}/answers/q-answers-shared.env"
+# q_diagnose: before Q's certificates fail a check, what the suite could not see in its last lines: the
+# managed proxy's section of the last status, and the routing service's last warnings and errors, either
+# token masked.
+q_diagnose() {
+  local logs
+  echo "test-installer: Q's managed proxy, as its last status shows it:" >&2
+  sed -n '/^Managed proxy:/,/^$/p' <<<"$output" >&2
+  logs="$(docker logs --tail 300 "$q_routing" 2>&1 || true)"
+  echo "test-installer: the last warnings and errors of Q's routing service:" >&2
+  grep -E '"level":"(warn|error)"' <<<"$logs" | tail -n 15 | cut -c1-700 |
+    sed -e "s/${q_token}/<token>/g" -e "s/${q_refused_token}/<token>/g" >&2 || true
+}
+# q_token_absent <description>: no output of the last run holds either token.
+q_token_absent() {
+  if grep -qF -e "$q_token" -e "$q_refused_token" <<<"$output"; then fail "$1 repeated a token."; fi
+}
+
+installer q-readable 1 install --answers "${stage}/answers/q-answers-readable.env"
+expect_output "a token others can read" "must be 600 or stricter"
+q_token_absent "the refusal of a token others can read"
+hrun test ! -e "${etc_root}/${q}" || fail "a refused DNS-01 install made a directory."
+pass "a token file others can read is refused before anything is made, and the refusal never repeats it"
+
+installer q-shared 1 install --answers "${stage}/answers/q-answers-shared.env"
+expect_output "P's address" "${managed_ip} already serves ports 80 and 443 for ${p} under ${etc_root}; two installations cannot share LISTEN_ADDRESS."
+hrun test ! -e "${etc_root}/${q}" || fail "an install refused P's address made a directory."
+pass "an address another installation records as its LISTEN_ADDRESS is refused, with that installation's routing service stopped, before anything is made"
+
+# Q, its owner pending: in private mode, its certificates come through DNS-01, its storage name's first
+# attempt failing as long as that name's CNAME is missing.
+installer q-install 3 install --answers "${stage}/answers/q-answers.env"
+q_token_absent "Q's install"
+expect_output "Q" "ingress: the managed proxy, published on ${q_ip} ports 80 and 443 alone, answering nothing until publish (DNS-01)"
+expect_output "Q" "Building the routing service's Caddy with its DNS provider's module"
+expect_output "Q" "The DNS token is stored, root's and readable by root alone, in ${etc_root}/${q}/routing/dns/token"
+expect_output "Q" "Not checked: what the token may change"
+expect_output "Q" "Closed until the initial owner exists: nothing answers on port 80 or 443; the certificates come through DNS-01."
+expect_output "Q" "DNS-01 through cloudflare: the routing service runs its recorded build, ekklesia-${q}-routing-dns:"
+expect_output "Q" "challenges delegated to ${challenge_domain}."
+for _ in $(seq 1 45); do
+  installer q-status 0 status --answers "${stage}/answers/q-answers.env"
+  grep -qF "storage.${q}.installer.test: its last attempt failed: the CA did not find the challenge's TXT record" <<<"$output" &&
+    grep -qF " ${q}.installer.test: valid until" <<<"$output" && break
+  sleep 2
+done
+expect_output "Q's status" "Managed proxy: on ${q_ip}, TCP ports 80 and 443: closed until publish (DNS-01: nothing answers)"
+grep -qF " ${q}.installer.test: valid until" <<<"$output" || q_diagnose
+expect_output "Q's status" " ${q}.installer.test: valid until"
+expect_output "Q's status" "storage.${q}.installer.test: its last attempt failed: the CA did not find the challenge's TXT record: check that the token reaches the zone, and that _acme-challenge.<host name> is a CNAME to _acme-challenge.<host name>.${challenge_domain}."
+pass "Q, its owner pending, exits 3; its host name's certificate comes through the delegated challenge zone, and its storage name's missing CNAME is named in plain words"
+
+# Before publish: nothing answers on either port, and the routing service alone publishes, exactly as P's.
+for name in $q_hosts; do
+  code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: ${name}" "http://${q_ip}/" || true)"
+  [[ "$code" == 000 ]] || fail "before publish, port 80 answered ${name} with ${code}."
+  if hrun curl -sk --noproxy '*' -o /dev/null --max-time 5 --resolve "${name}:443:${q_ip}" "https://${name}/"; then
+    fail "before publish, something answered HTTPS for ${name} on 443."
+  fi
+done
+[[ "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$q_routing")" == \
+  "{\"443/tcp\":[{\"HostIp\":\"${q_ip}\",\"HostPort\":\"443\"}],\"80/tcp\":[{\"HostIp\":\"${q_ip}\",\"HostPort\":\"80\"}]}" ]] ||
+  fail "Q's routing service publishes $(docker inspect --format '{{json .HostConfig.PortBindings}}' "$q_routing")."
+q_facts="$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.CapAdd}} {{.HostConfig.SecurityOpt}}' "$q_routing")"
+[[ "$q_facts" =~ ^true\ \[ALL\]\ \[(CAP_)?NET_BIND_SERVICE\]\ \[no-new-privileges:true\]$ ]] ||
+  fail "Q's routing service is not read-only, with only its binary's capability: ${q_facts}."
+# The build it runs is the one recorded, from the test source's tree, listing exactly the test provider.
+q_build="$(docker inspect --format '{{.Config.Image}}' "$q_routing")"
+q_tree="$(hrun git -c safe.directory="$dns_src" -C "$dns_src" rev-parse 'HEAD:deploy/caddy-dns')"
+[[ "$q_build" == "ekklesia-${q}-routing-dns:${q_tree:0:12}" ]] || fail "Q's routing service runs ${q_build}, not its DNS build."
+modules="$(docker run --rm --network none "${label[@]}" --entrypoint caddy "$q_build" list-modules --skip-standard)"
+[[ "$(grep -E '^[a-z0-9_]+(\.[a-z0-9_]+)+$' <<<"$modules")" == dns.providers.ekklesiatest ]] || fail "Q's DNS build lists other modules."
+hrun jq -e --arg image "$q_build" --arg id "$(docker inspect --format '{{.Image}}' "$q_routing")" --arg tree "$q_tree" \
+  --arg golang "$(sed -n 's/^FROM \(golang:[^[:space:]]*\) AS build$/\1/p' deploy/caddy-dns/Dockerfile)" \
+  '.composition.routingBuild == {directory: "deploy/caddy-dns", tree: $tree, image: $image, imageId: $id} and
+    (.composition.dependencyImages | index($golang) != null)' "${state_root}/${q}/installation.json" >/dev/null ||
+  fail "Q's installation record does not name its DNS build, or the build's Go toolchain."
+pass "before publish, nothing answers on Q's ports 80 and 443; its routing service runs the recorded DNS build, read-only, with its binary's one capability"
+
+# The token: root's and 400 in a 700 directory, read-only in the routing service alone, and nowhere else.
+[[ "$(hrun stat -c '%u %a' "${etc_root}/${q}/routing/dns" "${etc_root}/${q}/routing/dns/token")" == $'0 700\n0 400' ]] ||
+  fail "Q's stored token is not root's, 400, in a directory of mode 700."
+hrun cmp -s "${dns_files}/q-token" "${etc_root}/${q}/routing/dns/token" || fail "Q's stored token is not the one given."
+for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${q}"); do
+  mounts="$(docker inspect --format '{{range .Mounts}}{{.Source}}>{{.Destination}}:{{.RW}} {{end}}' "$id")"
+  if [[ "$(docker inspect --format '{{.Name}}' "$id")" == "/${q_routing}" ]]; then
+    [[ "$mounts" == *"${etc_root}/${q}/routing/dns>/run/ekklesia-dns:false "* ]] ||
+      fail "Q's routing service does not read its token's directory read-only: ${mounts}."
+  else
+    [[ "$mounts" != *"/routing/dns"* && "$mounts" != *"/run/ekklesia-dns"* ]] ||
+      fail "$(docker inspect --format '{{.Name}}' "$id") is given Q's DNS token: ${mounts}."
+  fi
+  ! output_has_text "$q_token" docker inspect "$id" && ! output_has_text "$q_refused_token" docker inspect "$id" ||
+    fail "$(docker inspect --format '{{.Name}}' "$id")'s configuration holds a token."
+done
+! output_has_text "$q_token" docker logs "$q_routing" || fail "Q's routing service logged its token."
+! docker run --rm --network none "${label[@]}" -v "ekklesia-${q}_acme-data:/data:ro" --entrypoint grep "$postgres_image" \
+  -rqF "$q_token" /data || fail "Q's ACME volume holds its token."
+[[ "$(hrun grep -rlF "$q_token" "${etc_root}/${q}" "${state_root}/${q}")" == "${etc_root}/${q}/routing/dns/token" ]] ||
+  fail "Q's token is written somewhere other than its own file."
+pass "Q's token is root's and 400 in a 700 directory, read-only in the routing service alone, and in no configuration, log, ACME state or record"
+
+# A replacement of no token's form changes nothing (§5).
+q_before="$(instance_state "$q")"
+installer q-malformed 1 install --answers "${stage}/answers/q-answers-malformed.env"
+expect_output "a malformed token" "not one line holding a Cloudflare API token"
+diff <(printf '%s\n' "$q_before") <(printf '%s\n' "$(instance_state "$q")") >&2 ||
+  fail "a refused replacement of Q's token changed something."
+hrun cmp -s "${dns_files}/q-token" "${etc_root}/${q}/routing/dns/token" || fail "a refused replacement changed Q's stored token."
+pass "a replacement token of no token's form is refused, and the stored token, the certificates and the running service stay exactly as they were"
+
+# A token of the right form that the provider refuses (§5): stored, and the routing service started
+# again with it; the certificate it holds is kept, and the storage name's next attempt fails, named at
+# once (§6).
+q_started="$(docker inspect --format '{{.State.StartedAt}}' "$q_routing")"
+installer q-refused 3 install --answers "${stage}/answers/q-answers-refused.env"
+q_token_absent "the replacement"
+expect_output "a replaced token" "The DNS token is stored, root's and readable by root alone"
+[[ "$(docker inspect --format '{{.State.StartedAt}}' "$q_routing")" != "$q_started" ]] ||
+  fail "Q's routing service was not started again with its new token."
+hrun cmp -s "${dns_files}/q-token-refused" "${etc_root}/${q}/routing/dns/token" || fail "Q's token was not replaced."
+for _ in $(seq 1 45); do
+  installer q-refused-status 0 status --answers "${stage}/answers/q-answers-refused.env"
+  grep -qF "storage.${q}.installer.test: its last attempt failed: the DNS provider refused" <<<"$output" && break
+  sleep 2
+done
+expect_output "Q's refused token" "storage.${q}.installer.test: its last attempt failed: the DNS provider refused the challenge's record, or could not be reached: check the token (DNS_TOKEN_FILE), that it may edit the zone, and that Cloudflare's API is reachable from this host."
+grep -qE "^ +${q}\.installer\.test: (valid until|EXPIRED on)" <<<"$output" || fail "Q's host name's certificate was not kept."
+q_token_absent "Q's status"
+pass "a token the provider refuses replaces the stored one and restarts the routing service; the certificate it holds is kept, and the next attempt's failure is named at once"
+
+# Publish, with the corrected token and the storage name's CNAME added: the token is replaced again,
+# and both certificates come through before anything opens.
+challenge_cname "storage.${q}.installer.test" || fail "the storage name's CNAME could not be added."
+q_started="$(docker inspect --format '{{.State.StartedAt}}' "$q_routing")"
+q_password="$(openssl rand -hex 24)"
+installer_with_password q-publish 0 "$q_password" install --answers "${stage}/answers/q-answers.env"
+q_token_absent "Q's publish"
+expect_output "Q published" "The DNS token is stored, root's and readable by root alone"
+[[ "$(docker inspect --format '{{.State.StartedAt}}' "$q_routing")" != "$q_started" ]] ||
+  fail "Q's routing service was not started again with its corrected token."
+hrun cmp -s "${dns_files}/q-token" "${etc_root}/${q}/routing/dns/token" || fail "Q's corrected token was not stored."
+expect_output "Q published" "The certificates as the routing service stored them, checked by name, chain, issuer and date:"
+expect_output "Q published" "Local readiness: verified through the listener, by the installation's host names."
+expect_output "Q published" "The sites are open on ${q_ip}, ports 80 and 443."
+for name in $q_hosts; do
+  redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 -H "Host: ${name}" "http://${q_ip}/" || true)"
+  [[ "$redirect" == "308 https://${name}/" ]] || fail "port 80 answered ${name} with ${redirect}, not a redirect to HTTPS."
+done
+q_served() {
+  hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{http_version}' --max-time 10 \
+    --cacert "${dns_src}/deploy/acme-endpoint.test/public-roots.pem" --resolve "$1:443:${q_ip}" \
+    "https://$1/api/v1/health/ready" || true
+}
+[[ "$(q_served "${q}.installer.test")" == "200 2" ]] ||
+  fail "Q's API through the listener answered $(q_served "${q}.installer.test"), not 200 over HTTP/2."
+# The storage name's certificate verifies too: object storage answers, whatever it says to a bare request.
+[[ "$(q_served "storage.${q}.installer.test")" =~ ^[1-5][0-9][0-9]\ 2$ ]] ||
+  fail "Q's storage name through the listener answered $(q_served "storage.${q}.installer.test") over a verified connection."
+for _ in $(seq 1 30); do
+  installer q-published-status 0 status --answers "${stage}/answers/q-answers.env"
+  grep -qF "its last attempt failed" <<<"$output" || break
+  sleep 2
+done
+! grep -qF "its last attempt failed" <<<"$output" || fail "Q's status still names a failed attempt once both certificates were obtained."
+pass "with the corrected token and the CNAME added, publish waits for both certificates and serves Q's sites over HTTP/2 with the second Pebble's chain verified; the failures are cleared"
+
+# A re-run changes nothing, and restarts nothing: the token given again is the one stored.
+q_before="$(instance_state "$q")"
+installer q-again 0 install --answers "${stage}/answers/q-answers.env"
+expect_verified_again "Q again" "doctor"
+diff <(printf '%s\n' "$q_before") <(printf '%s\n' "$(instance_state "$q")") >&2 || fail "Q's re-run changed something."
+pass "a re-run of Q, its token given again, verifies every step again and changes nothing"
+
+# Renewal through DNS-01, with no restart.
+q_serial() {
+  hrun sh -c 'openssl s_client -connect "$1:443" -servername "$2" </dev/null 2>/dev/null | openssl x509 -noout -serial 2>/dev/null' \
+    serial "$q_ip" "$1"
+}
+q_started="$(docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' "$q_routing")"
+first_serial="$(q_serial "${q}.installer.test")"
+[[ "$first_serial" == serial=* ]] || fail "Q's listener presented no certificate."
+renewed=""
+for _ in $(seq 1 $((pebble_validity / 2 + 30))); do
+  renewed="$(q_serial "${q}.installer.test")"
+  [[ "$renewed" == serial=* && "$renewed" != "$first_serial" ]] && break
+  sleep 2
+done
+[[ "$renewed" != "$first_serial" ]] || fail "Q's certificate was not renewed within its ${pebble_validity}-second lifetime."
+[[ "$(docker inspect --format '{{.State.StartedAt}} {{.RestartCount}}' "$q_routing")" == "$q_started" ]] ||
+  fail "Q's routing service restarted to renew."
+[[ "$(q_served "${q}.installer.test")" == "200 2" ]] || fail "Q's API answered $(q_served "${q}.installer.test") after the renewal."
+pass "the routing service renews Q's certificates through DNS-01, and serves the new ones without a restart"
+harness_checkout="${stage}/src"
+docker rm --force "${project}-pebble-dns" "${project}-bind" >/dev/null
+
+# The production build, as the installer builds it for an operator: Caddy's pinned version with
+# Cloudflare's module alone, its binary's one capability, and {file.*} resolved in the token's field
+# (§5, §9). Offline: no network at all, so the token, a dummy of the right form, reaches nobody.
+dns_production="${project}:dns-production"
+DOCKER_BUILDKIT=1 docker build --quiet --label "${EKKLESIA_CI_LABEL}=${project}" --tag "$dns_production" deploy/caddy-dns >/dev/null ||
+  fail "the production DNS build (deploy/caddy-dns) could not be made."
+modules="$(docker run --rm --network none "${label[@]}" --entrypoint caddy "$dns_production" list-modules --skip-standard)"
+[[ "$(grep -E '^[a-z0-9_]+(\.[a-z0-9_]+)+$' <<<"$modules")" == dns.providers.cloudflare ]] || fail "the production DNS build lists other modules."
+caddy_version="${managed_caddy_image#caddy:}"
+[[ "$(docker run --rm --network none "${label[@]}" --entrypoint caddy "$dns_production" version)" == "v${caddy_version%%-*} "* ]] ||
+  fail "the production DNS build is not Caddy ${caddy_version%%-*}."
+[[ "$(docker run --rm --network none "${label[@]}" --entrypoint getcap "$dns_production" /usr/bin/caddy)" == "/usr/bin/caddy cap_net_bind_service=ep" ]] ||
+  fail "the production DNS build's binary lacks its one capability."
+[[ "$(docker image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{.Config.User}} {{.Config.WorkingDir}}' "$dns_production")" == \
+  "$(docker image inspect --format '{{json .Config.Entrypoint}} {{json .Config.Cmd}} {{.Config.User}} {{.Config.WorkingDir}}' "$managed_caddy_image")" ]] ||
+  fail "the production DNS build runs otherwise than the pinned Caddy image."
+dummy_token="TESTONLY$(openssl rand -hex 16)"
+hrun sh -c 'cd "$1" && umask 077 && mkdir production malformed && printf "%s\n" "$2" >production/token &&
+  printf "TESTONLY-short\n" >malformed/token && umask 022 &&
+  printf "%s\n" "{\"admin\": {\"disabled\": true}, \"logging\": {\"logs\": {\"default\": {\"level\": \"DEBUG\"}}},
+  \"storage\": {\"module\": \"file_system\", \"root\": \"/tmp/caddy\"},
+  \"apps\": {\"tls\": {\"certificates\": {\"automate\": [\"dns-check.installer.test\"]}, \"automation\": {\"policies\": [{
+    \"subjects\": [\"dns-check.installer.test\"], \"issuers\": [{\"module\": \"acme\", \"ca\": \"https://acme.installer.test/directory\",
+    \"challenges\": {\"http\": {\"disabled\": true}, \"tls-alpn\": {\"disabled\": true},
+      \"dns\": {\"provider\": {\"name\": \"cloudflare\", \"api_token\": \"{file./run/ekklesia-dns/token}\"}}}}]}]}}}}" >production.json' \
+  production "$dns_files" "$dummy_token"
+docker run -d --name "${project}-dns-production" "${label[@]}" --network none --read-only --tmpfs /tmp \
+  -v "${dns_files}/production:/run/ekklesia-dns:ro" -v "${dns_files}/production.json:/etc/ekklesia-dns.json:ro" \
+  --entrypoint caddy "$dns_production" run --config /etc/ekklesia-dns.json >/dev/null ||
+  fail "the production DNS build could not be started."
+for _ in $(seq 1 30); do
+  output_has_text dns-check.installer.test docker logs "${project}-dns-production" && break
+  sleep 1
+done
+[[ "$(docker inspect --format '{{.State.Running}}' "${project}-dns-production")" == true ]] || {
+  docker logs "${project}-dns-production" 2>&1 | tail -n 20 >&2
+  fail "the production DNS build did not start with a dummy token of the right form."
+}
+output_has_text dns-check.installer.test docker logs "${project}-dns-production" ||
+  fail "the production DNS build did not begin to obtain a certificate."
+! output_has_text "$dummy_token" docker logs "${project}-dns-production" || fail "the production DNS build logged its token."
+docker rm --force "${project}-dns-production" >/dev/null
+# A token of the wrong form stops Caddy from starting at all: why the installer checks the form first.
+if timeout 60 docker run --rm --network none "${label[@]}" --read-only --tmpfs /tmp \
+  -v "${dns_files}/malformed:/run/ekklesia-dns:ro" -v "${dns_files}/production.json:/etc/ekklesia-dns.json:ro" \
+  --entrypoint caddy "$dns_production" run --config /etc/ekklesia-dns.json >/dev/null 2>&1; then
+  fail "the production DNS build started with a token of the wrong form."
+fi
+docker image rm --force "$dns_production" >/dev/null
+pass "the production DNS build is Caddy ${caddy_version%%-*} with Cloudflare's module alone and its binary's one capability; it reads a dummy token through {file.*}, never logs it, and refuses to start with one of the wrong form"
+
+# --- Networking: the managed proxy's own site CA (CERTIFICATES=private-ca; ADR 0112 §3a, slice S3b-4) ---
+
+step "The managed proxy with its own site CA (ADR 0112 §3a): private mode, name-constrained, exported with its fingerprint, renewed"
+# Nothing here reaches any CA: V is installed from the commit under test, whose ACME endpoint is Let's
+# Encrypt's, and private-ca configures no issuer at all. V's host names resolve nowhere: every request
+# below names LISTEN_ADDRESS itself.
+harness_checkout="${stage}/src"
+v_hosts="${v}.installer.test storage.${v}.installer.test"
+v_routing="ekklesia-${v}-routing-1"
+v_site_ca="${etc_root}/${v}/routing/site-ca"
+v_site="${etc_root}/${v}/routing/site"
+# Q keeps its address, and P its own: V is given a third (add_listen_address, in Q's section).
+v_ip=10.254.0.22
+add_listen_address "$v_ip"
+v_answers() { # v_answers <PRIVATE> [<CERTIFICATES>]
+  # A public path is authorized as an operator would, so that only CERTIFICATES can refuse it.
+  local public=""
+  [[ "$1" != no ]] || public="PUBLIC_HOSTNAMES=${v_hosts}"$'\n'
+  answers_for "$v" "PROXY=caddy"$'\n'"CERTIFICATES=${2:-private-ca}"$'\n'"LISTEN_ADDRESS=${v_ip}"$'\n'"PRIVATE=$1"$'\n'"${public}"
+}
+v_answers yes | put "${stage}/answers/v.env"
+v_answers no | put "${stage}/answers/v-public.env"
+v_answers yes dns-01 | put "${stage}/answers/v-dns.env"
+
+installer v-public 1 install --answers "${stage}/answers/v-public.env"
+expect_output "private-ca on a public path" "CERTIFICATES=private-ca is for private installations alone (PRIVATE=yes, ADR 0112 §3a)"
+hrun test ! -e "${etc_root}/${v}" || fail "a refused private-ca install made a directory."
+pass "private-ca is refused on a public path, before anything is made"
+
+installer v-install 3 install --answers "${stage}/answers/v.env"
+expect_output "V" "ingress: the managed proxy, published on ${v_ip} ports 80 and 443 alone, answering nothing until publish (private-ca)"
+expect_output "V" "The site CA was made, for the installation's host names alone (ADR 0112 §3a)."
+expect_output "V" "site: in place. The sites are not published yet; the routing service serves it from publish on."
+expect_output "V" "Closed until the initial owner exists: nothing answers on port 80 or 443."
+expect_output "V" "The site certificate, from the site CA:"
+v_fingerprint="$(hrun openssl x509 -noout -fingerprint -sha256 -in "${v_site_ca}/ca.crt" | sed 's/^[^=]*=//')"
+[[ "$v_fingerprint" =~ ^([0-9A-F]{2}:){31}[0-9A-F]{2}$ ]] || fail "V's site CA has no fingerprint."
+expect_output "V" "SHA-256 fingerprint ${v_fingerprint}."
+for name in $v_hosts; do expect_output "V" " ${name}: valid until"; done
+# The site CA: its own, critically constrained to exactly V's host names, its key root's alone.
+v_text="$(hrun openssl x509 -noout -text -in "${v_site_ca}/ca.crt")"
+# Named for its first host name, cut at its end behind "..." to the 64 characters a certificate's name
+# holds: CI's instance names are long enough to need it.
+v_ca_name="Site CA for ${v}.installer.test"
+((${#v_ca_name} <= 64)) || v_ca_name="${v_ca_name:0:61}..."
+[[ "$(sed -n 's/^ *Subject: CN *= *//p' <<<"$v_text")" == "$v_ca_name" ]] || fail "V's site CA is not named ${v_ca_name}."
+# Its last extension: the lines from it to the signature, which name each permitted subtree.
+v_constraints="$(sed -n '/X509v3 Name Constraints: critical/,/Signature Algorithm/p' <<<"$v_text" | sed '1d;$d;s/^ *//' | paste -sd ' ' -)"
+[[ "$v_constraints" == "Permitted: DNS:${v}.installer.test DNS:storage.${v}.installer.test" ]] ||
+  fail "V's site CA is not constrained, critically, to exactly its host names: ${v_constraints:-none}."
+[[ "$(hrun stat -c '%u %a' "$v_site_ca" "${v_site_ca}/ca.key" "${v_site}/site.key")" == $'0 700\n0 600\n0 600' ]] ||
+  fail "V's site CA and site key are not root's alone."
+! hrun cmp -s "${v_site_ca}/ca.crt" "${etc_root}/${v}/tls/ca.crt" || fail "V's site CA is its installation CA."
+hrun openssl verify -CAfile "${v_site_ca}/ca.crt" "${v_site}/site.crt" >/dev/null || fail "V's site certificate does not chain to its site CA."
+! hrun openssl verify -CAfile "${etc_root}/${v}/tls/ca.crt" "${v_site}/site.crt" >/dev/null 2>&1 ||
+  fail "V's site certificate verifies against its installation CA."
+# TEST-ONLY: a certificate the site CA signs for another name, which a device that trusts it refuses.
+hrun sh -c 'set -e; cd "$(mktemp -d)"
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout other.key -subj /CN=bank.example.com -out other.csr 2>/dev/null
+  printf "subjectAltName = DNS:bank.example.com\nbasicConstraints = CA:FALSE\nextendedKeyUsage = serverAuth\n" >ext
+  openssl x509 -req -in other.csr -CA "$1/ca.crt" -CAkey "$1/ca.key" -set_serial 4242 -days 2 -extfile ext -out other.crt 2>/dev/null
+  if openssl verify -CAfile "$1/ca.crt" other.crt >result 2>&1; then exit 1; fi
+  grep -q "permitted subtree violation" result' constraint "$v_site_ca" ||
+  fail "OpenSSL did not refuse a certificate from V's site CA for another name."
+pass "V, its owner pending, exits 3; its site CA is its own, constrained critically to exactly its host names, and OpenSSL refuses one it signs for another name"
+
+# Before publish: nothing answers on either port, and the routing service alone publishes.
+for name in $v_hosts; do
+  code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 -H "Host: ${name}" "http://${v_ip}/" || true)"
+  [[ "$code" == 000 ]] || fail "before publish, port 80 answered ${name} with ${code}."
+  if hrun curl -sk --noproxy '*' -o /dev/null --max-time 5 --resolve "${name}:443:${v_ip}" "https://${name}/"; then
+    fail "before publish, something answered HTTPS for ${name} on 443."
+  fi
+done
+# The site CA's key: in its file alone, in no container, configuration, record or log.
+v_key_line="$(hrun sed -n '2p' "${v_site_ca}/ca.key")"
+[[ ${#v_key_line} -ge 40 ]] || fail "V's site CA key could not be read for the check."
+# Regular files alone (the harness's grep is BusyBox's: no -D), so a socket or pipe is never read.
+[[ "$(hrun find "${etc_root}/${v}" "${state_root}/${v}" "${stage}/runs" -type f -exec grep -lF -- "$v_key_line" {} +)" == \
+  "${v_site_ca}/ca.key" ]] ||
+  fail "V's site CA key is written somewhere other than its own file."
+for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${v}"); do
+  mounts="$(docker inspect --format '{{range .Mounts}}{{.Source}}>{{.Destination}}:{{.RW}} {{end}}' "$id")"
+  [[ "$mounts" != *"/routing/site-ca"* ]] || fail "$(docker inspect --format '{{.Name}}' "$id") is given V's site CA: ${mounts}."
+  if [[ "$(docker inspect --format '{{.Name}}' "$id")" == "/${v_routing}" ]]; then
+    [[ "$mounts" == *"${v_site}>/etc/caddy/site:false "* ]] || fail "V's routing service does not read its site certificate read-only: ${mounts}."
+  fi
+  ! output_has_text "$v_key_line" docker inspect "$id" || fail "$(docker inspect --format '{{.Name}}' "$id")'s configuration holds V's site CA key."
+  ! output_has_text "$v_key_line" docker logs "$id" || fail "$(docker inspect --format '{{.Name}}' "$id") logged V's site CA key."
+done
+! hrun grep -qE 'acme|cert_issuer' "${etc_root}/${v}/managed-proxy/Caddyfile" || fail "V's published configuration names an ACME issuer."
+pass "before publish nothing answers on V's ports 80 and 443; the site CA's key is in its own file alone, never in a container, configuration or log, and no issuer is configured"
+
+# site-ca export: the public certificate alone, and its fingerprint on this terminal.
+installer v-export 0 site-ca export --answers "${stage}/answers/v.env" --out "${stage}/v-site-ca.crt"
+expect_output "site-ca export" "the public certificate alone, never its key."
+expect_output "site-ca export" "  ${v_fingerprint}"
+[[ "$(hrun stat -c '%a' "${stage}/v-site-ca.crt")" == 644 ]] || fail "the exported site CA is not readable."
+! hrun grep -q 'PRIVATE KEY' "${stage}/v-site-ca.crt" || fail "the export holds a key."
+[[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${stage}/v-site-ca.crt")" == 1 ]] || fail "the export holds other than one certificate."
+[[ "$(hrun openssl x509 -noout -fingerprint -sha256 -in "${stage}/v-site-ca.crt" | sed 's/^[^=]*=//')" == "$v_fingerprint" ]] ||
+  fail "the export is not V's site CA."
+pass "site-ca export writes V's site CA's public certificate alone, readable, and says its fingerprint here"
+
+# Publish, verified against the exported site CA alone; no public root trusts it.
+v_password="$(openssl rand -hex 24)"
+installer_with_password v-publish 0 "$v_password" install --answers "${stage}/answers/v.env"
+expect_output "V published" "The site certificate, from the site CA, checked by name, chain, issuer and date:"
+expect_output "V published" "Through the listener, ${v_ip}:443:"
+expect_output "V published" "Local readiness: verified through the listener, by the installation's host names."
+expect_output "V published" "The sites are open on ${v_ip}, ports 80 and 443."
+v_served() { # v_served <host name>: `<status> <HTTP version>` of the API's readiness, verified against the export
+  hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{http_version}' --max-time 10 \
+    --cacert "${stage}/v-site-ca.crt" --resolve "${1}:443:${v_ip}" "https://${1}/api/v1/health/ready" || true
+}
+[[ "$(v_served "${v}.installer.test")" == "200 2" ]] || fail "V's API answered $(v_served "${v}.installer.test") through the listener."
+for name in $v_hosts; do
+  redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 -H "Host: ${name}" "http://${v_ip}/" || true)"
+  [[ "$redirect" == "308 https://${name}/" ]] || fail "port 80 answered ${name} with ${redirect}, not a redirect to HTTPS."
+  if hrun curl -s --noproxy '*' -o /dev/null --max-time 5 --resolve "${name}:443:${v_ip}" "https://${name}/"; then
+    fail "${name}'s certificate verified with the public roots alone."
+  fi
+done
+pass "publish opens V's sites with the site certificate, verified against the exported site CA alone over HTTP/2, port 80 redirecting"
+
+# A re-run changes nothing; another mode is refused.
+v_before="$(instance_state "$v")"
+installer v-again 0 install --answers "${stage}/answers/v.env"
+expect_verified_again "V again" "doctor"
+diff <(printf '%s\n' "$v_before") <(printf '%s\n' "$(instance_state "$v")") >&2 || fail "V's re-run changed something."
+installer v-dns 1 install --answers "${stage}/answers/v-dns.env"
+expect_output "another mode" "CERTIFICATES differs from what instance ${v} was installed with (private-ca)"
+pass "a re-run of V verifies every step again and changes nothing; a run naming another mode is refused"
+
+# Renewal: a TEST-ONLY site certificate in its last third, planted from V's own site CA, is renewed by the
+# daily task from the site CA, the routing service restarted, and the new one served and verified.
+host plant-leaf "$v_site_ca" "$v_site" site 0 -300 90 $v_hosts
+v_serial() {
+  hrun sh -c 'openssl s_client -connect "$1:443" -servername "$2" </dev/null 2>/dev/null | openssl x509 -noout -serial 2>/dev/null' \
+    serial "$v_ip" "$1"
+}
+v_old_serial="$(hrun openssl x509 -noout -serial -in "${v_site}/site.crt")"
+installer v-renew 0 maintenance certificates --answers "${stage}/answers/v.env"
+expect_output "V's renewal" "site: less than a third of its lifetime is left; renewing it from the site CA."
+expect_output "V's renewal" "site: renewed; routing restarted and serves it, verified by name and chain."
+v_new_serial="$(hrun openssl x509 -noout -serial -in "${v_site}/site.crt")"
+[[ "$v_new_serial" != "$v_old_serial" ]] || fail "V's site certificate was not renewed."
+[[ "$(v_serial "${v}.installer.test")" == "$v_new_serial" ]] || fail "V's listener does not serve the renewed site certificate."
+[[ "$(v_served "${v}.installer.test")" == "200 2" ]] || fail "V's API answered $(v_served "${v}.installer.test") after the renewal."
+hrun openssl verify -CAfile "${stage}/v-site-ca.crt" "${v_site}/site.crt" >/dev/null || fail "V's renewed certificate is not from its site CA."
+pass "V's site certificate, in its last third, is renewed from the site CA, the routing service restarted, and the new one served and verified"
 
 fi # remote
 if runs_part lifecycle; then

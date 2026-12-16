@@ -100,17 +100,26 @@
   Accepted 2026-12-05; S3 is not complete):
   - S3a part 1 (PR #359, on the former host) gave the installer `PROXY=none` and `PROXY=existing`,
     same and split origins, host names of their own, and explicit public exposure;
-  - part 2a adds the installation's own routing service and `PROXY=other`, a proxy on the host
-    reaching it over a group-only Unix socket;
-  - part 2b adds `PROXY=tunnel` with `TUNNEL=existing`
+  - part 2a (PR #99) adds the installation's own routing service and `PROXY=other`, a proxy on the
+    host reaching it over a group-only Unix socket;
+  - part 2b (PR #132) adds `PROXY=tunnel` with `TUNNEL=existing`
     ([ADR 0113](../architecture/decisions/0113-existing-cloudflare-tunnel-c1.md)): a tunnel made in
     Cloudflare's dashboard, connected by its token file, reaching the routing service over HTTPS
     verified against the installation CA, through ADR 0109's exposure gate, guard and lease, and
     opened only at the final `publish` step, after Doctor and the initial owner. Local
     `tunnel-remove` and `tunnel-provision` close it and replace its token; Cloudflare is never
     called;
-  - the remote proxy (part 2c), S3b (the managed proxy, with ACME) and S3c (a tunnel provisioned
-    through Cloudflare's API, ADR 0109) follow.
+  - part 2c (PR #140) adds a proxy on another machine
+    ([ADR 0114](../architecture/decisions/0114-remote-proxy-source-check-and-verification.md)), which
+    completes S3a;
+  - S3b part 1 (PR #135,
+    [ADR 0112](../architecture/decisions/0112-certificate-management-managed-proxy-and-dns-01.md))
+    renews the internal certificates and rotates the installation CA with overlapping trust;
+  - S3b's managed proxy with HTTP-01, DNS-01 and the site CA for browsers is in review, not merged;
+  - S3c, a tunnel provisioned through Cloudflare's API (ADR 0109, as the Proposed
+    [ADR 0123](../architecture/decisions/0123-managed-tunnel-ledger-backups-and-takeover-rebind.md)
+    amends it): part 1 (PR #253) adds the API client, the ledger and provisioning, which the
+    installer does not call yet; parts 2 to 5 are not merged.
 
   **Slice S10, storage encryption, is complete,** each part with `main`'s CI passing at its merge:
   - S10a, the check, judged on a real kernel by the required check `storage-encryption` (PR #87,
@@ -149,7 +158,28 @@
 
   Host-configured mail stays supported (ADR 0107 §1, D5).
 
-  The rest of 2.5a is not started.
+  **Slices S6, backups, S7, off-host anchors, S8, restore, S9, upgrade and rollback, and S12,
+  recovery procedures, are complete** (ADR 0102 §5 and §11–§15, with ADR 0103 and ADR 0117), each
+  pull request merged through the merge queue with its run on that very commit passing. ADR 0102's
+  status lists each one, with its merge commit and run:
+  - S6: PRs #127, #131 and #134 (the destination, the service and repositories, the recovery keys
+    and records), #137 and #141 (the job, the nightly run and `backup.recent`), #142, #143 and #146
+    (the weekly restore check, the quiesced backup, attended pruning);
+  - S7: PRs #147 and #157 (checkpoints copied off the host every five minutes, and a restore checked
+    against them);
+  - S8: PRs #159, #161–#165 and #167 (planning from the share, the rebuild, isolated verification
+    against the anchors, the signing key's proof, a takeover and its backups), #234 (the in-place
+    restore) and #242 (#240);
+  - S9: PRs #160 (Doctor and a database behind its release, #44), #214 and #215 (the plan), #222
+    and #225 (the upgrade and its proof on a host) and #235 (rollback);
+  - S12: PRs #171 and #177 (sessions and passwords ended, an owner's password at the terminal), #174
+    (a suspect signing key), #172 and #173 (`fence`, an old host's keys removed), #223 and #224
+    (`rotate`), #227, #243 and #246 (compromise recovery).
+
+  Their real-host runs (the real share, a restore onto a second machine, a recovery run for real)
+  are part of S11.
+
+  S11, the attended exit proof, comes last.
 - **The backup responsibility boundary accepted, 2026-12-01.**
   [ADR 0103](../architecture/decisions/0103-backup-responsibility-boundary.md) (PR #323) amends ADR
   0102's backups:
