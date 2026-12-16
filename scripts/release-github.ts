@@ -960,6 +960,8 @@ interface RulesetJson {
   readonly name: string;
   readonly target?: string;
   readonly enforcement: string;
+  /** "Organization" for one the repository inherits from its organization. */
+  readonly source_type?: string;
   readonly conditions?: { ref_name?: { include?: string[]; exclude?: string[] } } | null;
   readonly rules?: readonly { type: string; parameters?: Record<string, unknown> }[];
   readonly bypass_actors?: readonly {
@@ -1047,25 +1049,76 @@ export async function rulesetVerdict(
   return { problems, warnings };
 }
 
-/** The release tags and release branches, by a name each pattern covers, and what to call them. */
-const RELEASE_REF_CLASSES = [
-  ["refs/tags/v0.0.0", "the v* tags"],
-  ["refs/heads/release/v0.0.0", "the release/v* branches"],
-] as const;
+/**
+ * A class of release refs: every ref of one kind whose name is `prefix` followed by anything without
+ * a `/`, as a ruleset's `v*` names them (fnmatch's `*` never matches `/`).
+ */
+interface ReleaseRefClass {
+  readonly kind: "branch" | "tag";
+  readonly prefix: string;
+  readonly what: string;
+}
+
+/** The release tags and branches (ADR 0108 §4), and the kept copies of authorizations (§20). */
+const RELEASE_REF_CLASSES: readonly ReleaseRefClass[] = [
+  { kind: "tag", prefix: "refs/tags/v", what: "the v* tags" },
+  { kind: "branch", prefix: "refs/heads/release/v", what: "the release/v* branches" },
+  {
+    kind: "branch",
+    prefix: "refs/heads/release-authorization/v",
+    what: "the release-authorization/v* branches",
+  },
+];
+
+/** Where a pattern stops being literal: fnmatch's wildcards, classes and escapes. */
+const PATTERN_SPECIAL = /[*?[\]\\]/u;
 
 /**
- * A repository administrator's check of the rulesets that make the release tags and release
- * branches what ADR 0108 §4 says they are: created only by the release App, and never moved or
- * deleted, by anyone. Only someone who may edit a ruleset is shown who may bypass it, so this needs
- * an administrator's token; the workflow cannot run it. Every way the configuration falls short is a
- * problem, and a ruleset that cannot be read, or whose bypass list is not shown, is never a pass:
+ * Whether a ruleset pattern matches every ref of the class, in a form this check can prove: `~ALL`,
+ * or a literal head the class's names all start with, then `**`, or then `*` when no class name has
+ * a `/` after that head (`refs/tags/v*`, `refs/tags/*`, `refs/heads/release/**`). Any other pattern
+ * is not taken to cover the class, even one that does.
+ */
+function coversClass(pattern: string, refClass: ReleaseRefClass): boolean {
+  if (pattern === "~ALL") return true;
+  const wide = pattern.endsWith("**");
+  if (!wide && !pattern.endsWith("*")) return false;
+  const head = pattern.slice(0, wide ? -2 : -1);
+  if (PATTERN_SPECIAL.test(head) || !refClass.prefix.startsWith(head)) return false;
+  return wide || !refClass.prefix.slice(head.length).includes("/");
+}
+
+/** Whether a ruleset pattern could match any ref of the class: false only when it certainly cannot. */
+function mayMatchClass(pattern: string, refClass: ReleaseRefClass): boolean {
+  if (pattern === "~ALL") return true;
+  // The default branch is main (refPatternMatches), which is never a release ref.
+  const literal = pattern === "~DEFAULT_BRANCH" ? "refs/heads/main" : pattern;
+  const special = literal.search(PATTERN_SPECIAL);
+  const head = special === -1 ? literal : literal.slice(0, special);
+  if (head.startsWith(refClass.prefix)) return !head.slice(refClass.prefix.length).includes("/");
+  // A literal ref that is not in the class, or a head that leaves the class's prefix.
+  return special !== -1 && refClass.prefix.startsWith(head);
+}
+
+/**
+ * A repository administrator's check of the rulesets that make the release refs what ADR 0108 says
+ * they are: the v* tags and release/v* branches (§4) and the release-authorization/v* branches
+ * (§20) are created only by the release App, and never moved or deleted, by anyone. Only someone
+ * who may edit a ruleset is shown who may bypass it, so this needs an administrator's token; the
+ * workflow cannot run it. Every way the configuration falls short is a problem, and a ruleset that
+ * cannot be read, or whose bypass list is not shown, is never a pass. For each class of release refs:
  *
- * - some active ruleset restricts creating them, with the release App as its only bypass actor;
- * - every active ruleset that would stop creating them lists the release App, always, among its
- *   bypass actors, or the release could never be recorded;
- * - active rulesets with no bypass actor at all restrict updating and deleting them.
+ * - some active ruleset restricts creating every one of them, with the release App as its only
+ *   bypass actor, always;
+ * - every active ruleset that could stop creating any of them lets the release App bypass it,
+ *   always, or the release could never be recorded;
+ * - active rulesets with no bypass actor at all restrict updating and deleting every one of them.
  *
- * Rules in rulesets that are disabled or only evaluated stop nothing, so they count for nothing.
+ * A ruleset protects a class only when one of its patterns provably covers the whole class
+ * (`coversClass`) and none of its exclusions could match a ref of it (`mayMatchClass`): a ruleset
+ * that covers only some of them, or names them in a form this check cannot prove, is a problem, not
+ * a partial pass. Rulesets that are disabled or only evaluated stop nothing, so they count for
+ * nothing; the organization's rulesets for this repository count like its own.
  */
 export async function releaseRefRulesetProblems(
   environment: GitHubEnvironment,
@@ -1095,8 +1148,8 @@ export async function releaseRefRulesetProblems(
   }
   const isTheApp = (actor: { actor_id: number | null; actor_type: string }) =>
     actor.actor_type === "Integration" && actor.actor_id === appId;
-  for (const [ref, what] of RELEASE_REF_CLASSES) {
-    const kind = ref.startsWith("refs/tags/") ? "tag" : "branch";
+  for (const refClass of RELEASE_REF_CLASSES) {
+    const { what } = refClass;
     let createdOnlyByTheApp = false;
     let neverUpdated = false;
     let neverDeleted = false;
@@ -1104,9 +1157,9 @@ export async function releaseRefRulesetProblems(
       const include = ruleset.conditions?.ref_name?.include ?? [];
       const exclude = ruleset.conditions?.ref_name?.exclude ?? [];
       if (
-        ruleset.target !== kind ||
-        !include.some((pattern) => refPatternMatches(pattern, ref)) ||
-        exclude.some((pattern) => refPatternMatches(pattern, ref))
+        ruleset.target !== refClass.kind ||
+        !include.some((pattern) => mayMatchClass(pattern, refClass)) ||
+        exclude.some((pattern) => coversClass(pattern, refClass))
       ) {
         continue;
       }
@@ -1114,8 +1167,14 @@ export async function releaseRefRulesetProblems(
       if (rules.length === 0) continue;
       const bypass = ruleset.bypass_actors;
       if (!Array.isArray(bypass)) {
+        // Only those who may edit a ruleset are shown its bypass list: for one the repository
+        // inherits, the organization's owners.
+        const editor =
+          ruleset.source_type === "Organization"
+            ? "an organization owner's"
+            : "a repository administrator's";
         problems.push(
-          `This credential is not shown who may bypass ruleset "${ruleset.name}", which covers ${what}: run this with a repository administrator's.`,
+          `This credential is not shown who may bypass ruleset "${ruleset.name}", which covers ${what}: run this with ${editor}.`,
         );
         continue;
       }
@@ -1129,9 +1188,26 @@ export async function releaseRefRulesetProblems(
           `Ruleset "${ruleset.name}" stops the release App creating ${what}: exclude them from it, or protect them only with the release rulesets.`,
         );
       }
-      if (types.has("creation") && bypass.length === 1 && theAppAlways) createdOnlyByTheApp = true;
+      const createsOnlyByTheApp = types.has("creation") && bypass.length === 1 && theAppAlways;
+      // An update rule that lets a branch take its upstream's commits moves it.
+      const stopsUpdates = rules.some(
+        (rule) => rule.type === "update" && rule.parameters?.update_allows_fetch_and_merge !== true,
+      );
+      const protects =
+        createsOnlyByTheApp || (bypass.length === 0 && (stopsUpdates || types.has("deletion")));
+      if (!protects) continue;
+      const whole =
+        include.some((pattern) => coversClass(pattern, refClass)) &&
+        !exclude.some((pattern) => mayMatchClass(pattern, refClass));
+      if (!whole) {
+        problems.push(
+          `Ruleset "${ruleset.name}" may protect only some of ${what}: a release ruleset counts only when it includes them all (as ${refClass.prefix}*, a wider pattern ending in * or **, or ~ALL) and excludes none of them.`,
+        );
+        continue;
+      }
+      if (createsOnlyByTheApp) createdOnlyByTheApp = true;
       if (bypass.length === 0) {
-        if (types.has("update")) neverUpdated = true;
+        if (stopsUpdates) neverUpdated = true;
         if (types.has("deletion")) neverDeleted = true;
       }
     }

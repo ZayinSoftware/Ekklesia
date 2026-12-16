@@ -3380,6 +3380,107 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     ]);
   });
 
+  it("counts a release ruleset only when it covers every release ref of its kind, and refuses one that covers only some of them, own or inherited (§4, §20)", async () => {
+    const named = (name: string) =>
+      repositoryState().rulesets.find((ruleset) => ruleset.name === name)?.id as number;
+    const problems = () => releaseRefRulesetProblems(adminEnv(), bench.app.id);
+    const some = (name: string, what: string, pattern: string) =>
+      `Ruleset "${name}" may protect only some of ${what}: a release ruleset counts only when it includes them all (as ${pattern}*, a wider pattern ending in * or **, or ~ALL) and excludes none of them.`;
+    const movable = [
+      "No active ruleset that nobody may bypass stops anyone moving the v* tags.",
+      "No active ruleset that nobody may bypass stops anyone deleting the v* tags.",
+    ];
+    const tagsNeverMoved = named("release tags: never moved");
+    const partTags = some("release tags: never moved", "the v* tags", "refs/tags/v");
+    expect(await problems()).toEqual([]);
+
+    // Only some of the tags: a narrower pattern, one this check cannot prove covers them all, or an
+    // exclusion that could take any of them out. Each is a refusal, never a pass for the rest.
+    for (const [include, exclude] of [
+      [["refs/tags/v0.*"], []],
+      [["refs/tags/v*.*.*"], []],
+      [["refs/tags/[v]*"], []],
+      [["refs/tags/v0.*", "refs/tags/v1.*"], []],
+      [["refs/tags/v*"], ["refs/tags/v1.*"]],
+      [["~ALL"], ["refs/tags/v0.2.11"]],
+      [["refs/tags/*1"], []],
+    ] as const) {
+      bench.github.updateRuleset(REPOSITORY, tagsNeverMoved, { exclude, include });
+      expect(await problems(), `${include} without ${exclude}`).toEqual([partTags, ...movable]);
+    }
+    // Every tag, in any form that provably covers them, with exclusions that cannot touch a v* tag.
+    for (const [include, exclude] of [
+      [["refs/tags/*"], []],
+      [["refs/tags/**"], ["refs/tags/other-*", "refs/tags/x/v*"]],
+      [["~ALL"], ["refs/tags/w*"]],
+      [["refs/tags/v0.*", "refs/tags/v*"], []],
+    ] as const) {
+      bench.github.updateRuleset(REPOSITORY, tagsNeverMoved, { exclude, include });
+      expect(await problems(), `${include} without ${exclude}`).toEqual([]);
+    }
+    bench.github.updateRuleset(REPOSITORY, tagsNeverMoved, {
+      exclude: [],
+      include: ["refs/tags/v*"],
+    });
+
+    // Release branches created only by the App, but for some versions anyone may create them.
+    const branchesCreated = named("release branches: created by the release App");
+    bench.github.updateRuleset(REPOSITORY, branchesCreated, {
+      exclude: ["refs/heads/release/v9*"],
+    });
+    expect(await problems()).toEqual([
+      some(
+        "release branches: created by the release App",
+        "the release/v* branches",
+        "refs/heads/release/v",
+      ),
+      "No active ruleset stops anyone but the release App creating the release/v* branches: one restricting creation, with the release App as its only bypass actor, is needed.",
+    ]);
+    bench.github.updateRuleset(REPOSITORY, branchesCreated, { exclude: [] });
+
+    // Kept copies that may be fast-forwarded from upstream: an update rule that allows it moves them.
+    const keptNeverMoved = named("release authorizations: never moved");
+    bench.github.updateRuleset(REPOSITORY, keptNeverMoved, {
+      rules: [
+        { parameters: { update_allows_fetch_and_merge: true }, type: "update" },
+        { type: "deletion" },
+        { type: "non_fast_forward" },
+      ],
+    });
+    expect(await problems()).toEqual([
+      "No active ruleset that nobody may bypass stops anyone moving the release-authorization/v* branches.",
+    ]);
+    bench.github.updateRuleset(REPOSITORY, keptNeverMoved, {
+      rules: [{ type: "update" }, { type: "deletion" }, { type: "non_fast_forward" }],
+    });
+
+    // A ruleset the repository inherits from its organization counts like its own: one that stops
+    // creating some v* tags stops the App, and only an organization owner is shown who may bypass it.
+    const inherited = bench.github.addRuleset(REPOSITORY, {
+      bypassActors: [{ actor_id: null, actor_type: "OrganizationAdmin", bypass_mode: "always" }],
+      include: ["refs/tags/v1*"],
+      name: "organization tags",
+      organization: true,
+      rules: [{ type: "creation" }],
+      target: "tag",
+    });
+    expect(await problems()).toEqual([
+      `Ruleset "organization tags" stops the release App creating the v* tags: exclude them from it, or protect them only with the release rulesets.`,
+    ]);
+    const repositoryAdmin = bench.github.issueUserToken(MAINTAINER);
+    expect(await releaseRefRulesetProblems(env({ token: repositoryAdmin }), bench.app.id)).toEqual([
+      `This credential is not shown who may bypass ruleset "organization tags", which covers the v* tags: run this with an organization owner's.`,
+    ]);
+    // An inherited ruleset that never lets anyone move some of them is still only some of them.
+    bench.github.updateRuleset(REPOSITORY, inherited, {
+      bypassActors: [],
+      rules: [{ type: "update" }, { type: "deletion" }],
+    });
+    expect(await problems()).toEqual([some("organization tags", "the v* tags", "refs/tags/v")]);
+    bench.github.removeRuleset(REPOSITORY, inherited);
+    expect(await problems()).toEqual([]);
+  });
+
   it("keeps nothing once a verified ruleset is switched off, only evaluated, or no longer covers the version, and a ruleset added later changes nothing it verified (#179)", async () => {
     const ids = rulesetIds();
     const creating = `No verified ruleset stops anyone but the release App creating ${keptRef} (ADR 0108 §20).`;

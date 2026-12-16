@@ -878,7 +878,8 @@ step that needs it (ADR 0108 §16, §19 requirement 10). A dry run needs none of
 - **Rulesets on `main`:** no deletion, no force push, a pull request with one approval, and the
   required CI checks, each bound to GitHub Actions (integration 15368).
 - **Rulesets for `v*` tags and `release/v*` branches:** creation only by the release App (its only
-  bypass), and no update or deletion by anyone. A rule that restricts every other tag to
+  bypass), and no update or deletion by anyone, each naming its refs as `refs/tags/v*` or
+  `refs/heads/release/v*` with no exclusions. A rule that restricts every other tag to
   administrators must exclude `v*`, or list the same App. Make the release rulesets active and
   [verify them](#verifying-the-rulesets) before you narrow an existing rule that covers `v*`, so
   `v*` is never unprotected: until it is narrowed, the check names that rule as the one stopping the
@@ -918,19 +919,30 @@ RELEASE_APP_ID=<the App's numeric ID> RELEASE_TOKEN="$(gh auth token)" \
 node scripts/release.ts rulesets
 ```
 
-It reads only, and refuses, printing no value, unless:
+It reads only, and refuses, printing no value, unless, for every `v*` tag, every `release/v*` branch
+and every `release-authorization/v*` branch:
 
-- for the `v*` tags and the `release/v*` branches: an active ruleset restricts creating them with the
-  release App as its only bypass actor; every active ruleset that would stop creating them lets the
-  release App bypass it always; and active rulesets with no bypass actor at all restrict updating and
-  deleting them;
-- for `release-authorization/v*`: a ruleset restricts creating it with the release App as its only
-  bypass actor, and rulesets with no bypass at all restrict updating and deleting it, as GitHub
-  applies them to a branch of that name.
+- an active ruleset restricts creating them with the release App as its only bypass actor, always;
+- every active ruleset that could stop creating any of them lets the release App bypass it always;
+- active rulesets with no bypass actor at all restrict updating and deleting them. An update rule that
+  lets a branch take its upstream's changes does not count;
+- and, for `release-authorization/v*`, those rulesets are also the ones GitHub applies to a branch of
+  that name, which is what the line records.
 
-A ruleset it cannot read, or whose bypass list it is not shown, is a refusal, and a disabled or
-evaluate-only ruleset counts for nothing. Otherwise it prints one line: each `release-authorization/v*`
-ruleset, the rules it was checked for, and when GitHub last changed it. Set that line as the
+It reads every active ruleset that applies to the repository, its own and those it inherits from the
+organization, and counts one only when it covers a whole class: one of its patterns is the class's
+own (`refs/tags/v*`, `refs/heads/release/v*` or `refs/heads/release-authorization/v*`), a wider one
+ending in `*` or `**` (`refs/tags/*`, `refs/heads/release/**`), or `~ALL`, and none of its exclusions
+could match any ref of the class. A ruleset that names only some versions (`refs/tags/v0.*`), names
+them in a form it cannot prove covers them all (`refs/tags/v*.*.*`, `refs/tags/[v]*`), or excludes any
+of them (`refs/tags/v1.*`, even one tag) is a refusal, not a pass for the versions it does cover. Make
+the release rulesets in one of those forms; the check does not try to work out whether several
+narrower patterns together cover every version.
+
+A ruleset it cannot read, or whose bypass list it is not shown, is a refusal: an organization's
+ruleset shows its bypass list only to an organization owner. A disabled or evaluate-only ruleset
+counts for nothing. Otherwise it prints one line: each `release-authorization/v*` ruleset, the rules
+it was checked for, and when GitHub last changed it. Set that line as the
 variable, for example with
 `gh variable set EKKLESIA_RELEASE_AUTHORIZATION_RULESETS --env release --body '<the line>'`.
 Run it again on the day of each release, just before the run, and set the line again: it comes out

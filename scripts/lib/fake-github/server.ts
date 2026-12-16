@@ -124,6 +124,8 @@ export type FakeEvent =
 
 export interface RulesetInput {
   readonly name: string;
+  /** One of the organization's rulesets that applies to the repository, rather than its own. */
+  readonly organization?: boolean;
   readonly target: "branch" | "tag";
   readonly enforcement?: "active" | "disabled" | "evaluate";
   readonly include: readonly string[];
@@ -514,6 +516,7 @@ export class FakeGitHub {
     this.#repository(repository).rulesets.push({
       id,
       name: input.name,
+      source_type: input.organization === true ? "Organization" : "Repository",
       target: input.target,
       enforcement: input.enforcement ?? "active",
       conditions: {

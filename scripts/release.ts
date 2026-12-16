@@ -4505,7 +4505,7 @@ async function printVerifiedRulesets(): Promise<void> {
   const all = [...new Set([...refProblems, ...problems])];
   if (all.length > 0) throw new ReleaseRefusal([...all, "Nothing to set was printed."]);
   process.stderr.write(
-    "The v* tags and the release/v* branches are created only by the release App and never moved or deleted, as ADR 0108 §4 needs.\n",
+    "Every v* tag, release/v* branch and release-authorization/v* branch is created only by the release App and never moved or deleted, as ADR 0108 §4 and §20 need.\n",
   );
   for (const entry of record) {
     process.stderr.write(

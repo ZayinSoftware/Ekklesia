@@ -932,11 +932,28 @@ describe("the protected main the release must work around", () => {
       "update",
     ]);
     expect(verified.stderr).toContain(
-      "The v* tags and the release/v* branches are created only by the release App and never moved or deleted",
+      "Every v* tag, release/v* branch and release-authorization/v* branch is created only by the release App and never moved or deleted",
     );
     expect(verified.stderr).toContain(
       "Set the release environment's variable EKKLESIA_RELEASE_AUTHORIZATION_RULESETS",
     );
+
+    // A release ruleset that covers only some versions: nothing to set, and the record is withheld.
+    const tagsNeverMoved = github
+      .repositoryState(REPOSITORY)
+      .rulesets.find((ruleset) => ruleset.name === "release tags: never moved")?.id as number;
+    github.updateRuleset(REPOSITORY, tagsNeverMoved, { include: ["refs/tags/v0.*"] });
+    try {
+      const partial = await verifyRulesets(admin);
+      expect(partial.code).toBe(1);
+      expect(partial.stdout).toBe("");
+      expect(partial.stderr).toContain(
+        'Ruleset "release tags: never moved" may protect only some of the v* tags',
+      );
+      expect(partial.stderr).toContain("Nothing to set was printed.");
+    } finally {
+      github.updateRuleset(REPOSITORY, tagsNeverMoved, { include: ["refs/tags/v*"] });
+    }
   });
 });
 
