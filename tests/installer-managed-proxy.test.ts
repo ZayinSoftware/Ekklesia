@@ -1114,7 +1114,7 @@ describe("the hourly task and the report's managed proxy section", () => {
     "",
   ].join("\n");
   const state =
-    'cat "$state_directory/managed-proxy/failures"; echo "cursor $(cat "$state_directory/managed-proxy/events-cursor")"';
+    'cat "$state_directory/managed-proxy/failures"; echo "cursor $(managed_events_value cursor)"';
 
   it("keeps each host name's newest failure until it is obtained or renewed, from a cursor, the same when read again", async () => {
     const events = [
@@ -1170,6 +1170,63 @@ describe("the hourly task and the report's managed proxy section", () => {
     expect(again.output).toContain("storage.example.org: an attempt at 2026-12-15T03:00:01Z");
     expect(again.output).not.toContain("an attempt at 2026-12-15T02:00:01Z");
     expect(again.output).toContain("problems=1");
+  });
+
+  it("reports a failure that a success followed before the hour, and every failure of one host name, even when status read them first", async () => {
+    const events = [
+      "1797300001 storage.example.org failed connection",
+      "1797300002 ekklesia.example.org failed dns",
+      "1797300003 ekklesia.example.org failed rate-limited",
+      "1797300004 storage.example.org obtained",
+    ];
+    const hourly = 'maintenance_public_certificates; echo "problems=$public_certificate_problems"';
+    // In one batch, read by the hourly task itself; and read by status (a record) before it.
+    for (const before of ["", "managed_record_events; "]) {
+      const result = await run(events, `${before}${hourly}; ${state}; ${hourly}`, VALID);
+      expect(result.code, result.output).toBe(0);
+      const [first = "", second = ""] = result.output.split(/^problems=1\n/mu);
+      for (const reported of [
+        "storage.example.org: an attempt at 2026-12-15T02:00:01Z to obtain or renew its certificate failed: the CA could not connect",
+        "ekklesia.example.org: an attempt at 2026-12-15T02:00:02Z to obtain or renew its certificate failed: the CA could not look the name up in DNS",
+        "ekklesia.example.org: an attempt at 2026-12-15T02:00:03Z to obtain or renew its certificate failed: the CA's rate limit was reached",
+      ]) {
+        expect(first, before).toContain(reported);
+      }
+      // The current problem is another thing: storage's certificate was obtained since.
+      expect(second, before).toMatch(
+        /^ekklesia\.example\.org rate-limited 2026-12-15T02:00:03Z\ncursor 1797300004\n/u,
+      );
+      // Reported once: the next hour has nothing to say of them.
+      expect(second, before).not.toContain("an attempt at");
+      expect(second, before).toContain("problems=0");
+    }
+  });
+
+  it("keeps at most the newest unreported failures, and says how many earlier ones it let go", async () => {
+    const events = Array.from(
+      { length: 1003 },
+      (_, index) => `${1797300000 + index} storage.example.org failed connection`,
+    );
+    const result = await run(
+      events,
+      [
+        "managed_record_events; managed_unreported | wc -l; managed_unreported | head -n 1",
+        'hour="$(maintenance_public_certificates)"; grep -c "an attempt at" <<<"$hour"; grep "earlier failed" <<<"$hour"',
+        "maintenance_public_certificates >/dev/null; managed_unreported | wc -l; managed_events_value dropped; echo",
+      ].join("\n"),
+      VALID,
+    );
+    expect(result.code, result.output).toBe(0);
+    const lines = result.output.split("\n").map((line) => line.trim());
+    expect(lines.slice(0, 5)).toEqual([
+      "1000",
+      "1797300003 storage.example.org connection",
+      "1000",
+      "ekklesia-install: 3 earlier failed attempts are not listed: more than 1000 came before this report.",
+      // Reported: nothing is left, and nothing is counted as let go.
+      "0",
+    ]);
+    expect(lines[5]).toBe("0");
   });
 
   it("needs someone for a certificate under 7 days or expired, and once published for one not served; a warning needs nobody", async () => {

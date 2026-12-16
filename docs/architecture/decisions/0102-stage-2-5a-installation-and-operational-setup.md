@@ -127,6 +127,23 @@
     **Slice S12, recovery procedures, is complete.** A restore and a recovery each void every
     storage-encryption attestation (#101). Running a recovery for real stays with S11.
 
+  - slice **S9**, upgrade and rollback (§5), each pull request merged through the merge queue with
+    its run on that very commit passing:
+    - **S9-0**, Doctor naming a database that is behind its release instead of reading it as
+      tampering (#44, the former host's #285: PR #160, `932ad1b`,
+      [run 632](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48782148730));
+    - **S9-1**, the upgrade's plan (PR #214, `be037e5`,
+      [run 741](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49186774528), and PR #215, `90b850a`,
+      [run 749](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49300540186));
+    - **S9-2**, the upgrade from a quiesced restore point (PR #222, `6470faa`,
+      [run 785](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49366656884)) and its proof on a
+      host (PR #225, `9048bf6`, [run 798](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49386929109));
+    - **S9-3**, rolling an upgrade back to the release it came from, by starting that release again
+      or by the in-place restore of the restore point (PR #235, `8f63e51`,
+      [run 937](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49622650174)).
+
+    **Slice S9, upgrade and rollback, is complete.**
+
   **In progress:**
   - slice **S3**, proxy and TLS (§7, as [0104](0104-installer-networking-proxy-paths-and-exposure.md),
     [0112](0112-certificate-management-managed-proxy-and-dns-01.md),
@@ -141,14 +158,14 @@
       proxy on another machine (PR #140, `ff9eb79`, the queue's [run 502](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48059507918));
     - **S3b** part 1, the internal certificates renewed and the installation CA rotated (PR #135,
       `3aa1830`, [run 528](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48227476368));
-    - not started: S3b's managed proxy with HTTP-01, DNS-01 and the site CA for browsers, and
-      **S3c**, the tunnel provisioned through Cloudflare's API ([0109](0109-api-managed-cloudflare-tunnel.md);
-      its gate, guard and lease came with part 2b).
-  - slice **S9**, upgrade and rollback (§5): Doctor names a database that is behind its release
-    instead of reading it as tampering (S9-0, #44, the former host's #285: PR #160, `932ad1b`); the
-    plan (S9-1, PRs #214, `be037e5`, and #215, `90b850a`); the upgrade from a quiesced restore point,
-    and its proof on a host (S9-2, PRs #222, `6470faa`, and #225, `9048bf6`). Each merged through
-    the merge queue with its run on that commit passing. Rollback is not merged yet.
+    - not merged: S3b's managed proxy with HTTP-01, DNS-01 and the site CA for browsers (in review);
+    - **S3c**, the tunnel provisioned through Cloudflare's API ([0109](0109-api-managed-cloudflare-tunnel.md),
+      as the Proposed [0123](0123-managed-tunnel-ledger-backups-and-takeover-rebind.md) amends it),
+      whose gate, guard and lease came with part 2b: part 1, the API client, the ledger and
+      provisioning, which the installer does not call yet (PR #253, `8ee6e75`, the queue's
+      [run 934](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49622382350)); not merged: parts 2 to
+      5, the installer's `TUNNEL=managed`, publication, removal and reprovisioning, and a backup's
+      rebind after a takeover.
 
   #337 is resolved (PR #340, merged as `aa3410b`), and so is #59, the former host's #331, which S8
   needed (PR #123, merged as `e84124a`). Of the *Fixes* row, #289 (#45 on GitHub) is resolved by PR
