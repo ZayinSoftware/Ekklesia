@@ -35,6 +35,10 @@
     (2026-12-10):** an authorized version whose draft was published before `finalize` is recorded
     `unavailable`, its line naming that release, and `plan`, `record` and `abandon` each refuse an
     `abandoned` or `withdrawn` record of an authorized version (§20).
+  - **Amended by [0124](0124-npm-approval-wait-runs-in-its-own-job.md) (2026-12-17):** `publish`
+    stages and finishes, and a separate `approval` job waits for the maintainer's npm approval. It
+    holds the `release` environment and the release App's token, for the draft's staging evidence
+    only, and no ID token, attestations permission or npm credential (§1, §8).
 
   Publishing stays disabled (ADR 0105 §3) until the maintainer authorizes enabling it and approves
   the first release. Nothing here authorizes a publication, a release, a tag, a settings change or a

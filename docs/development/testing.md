@@ -1822,8 +1822,9 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   own guarantees (manual start only, read-only `prepare` and `verify`, no job with write access to
   contents of its own, `attestations: write` and the pinned `actions/attest` only in `authorize`,
   which signs only when no authorization exists and verifies what it hands on with the pinned
-  verifier, the release App's token minted only in `publish`, `finalize` and `abandon` and given only
-  to the release tool's writing steps, the `release` environment only in those jobs and `authorize`,
+  verifier, the release App's token minted only in `publish`, `approval`, `finalize` and `abandon`
+  and given only to the release tool's writing steps, the `release` environment only in those jobs
+  and `authorize`,
   the npm token in the staging and promoting steps only, only the pinned npm and the allowed actions
   pinned by commit,
   no install or cache after `prepare`, every handed-on file checked at the digest its job reported
@@ -2083,6 +2084,10 @@ These need Docker and build images locally; nothing is pushed or published.
   duration and its number of installer runs, and the parts' runs add up to one full run's, but for
   H's install, which `tunnel` and `remote` each make again when they run without `builder`. A seventh
   leg, `upgrade`, runs `scripts/test-upgrade-host.sh` (below) instead of a part of the suite.
+  The `tunnel` and `managed` parts restart Docker itself, for ADR 0109 §10's proof that a tunnel's
+  fence holds across a Docker restart, but only on a GitHub Actions runner, which is the job's own
+  machine. Run anywhere else, they say so and leave out only those checks: the suite never restarts
+  a workstation's Docker.
 
   It prints the services' memory peaks under their limits.
 - `sudo bash scripts/test-upgrade-host.sh` (CI `installer-part (upgrade)`, a leg of the

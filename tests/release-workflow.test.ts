@@ -204,7 +204,7 @@ describe("who can start a release, and from where", () => {
     const publish = jobs.publish as Job;
     const check = publish.steps.findIndex((step) => step.name === "Check who started this attempt");
     expect(publish.steps[check]?.run).toBe("node scripts/release.ts actors");
-    for (const name of ["publish", "verify", "authorize", "finalize"]) {
+    for (const name of ["publish", "approval", "verify", "authorize", "finalize"]) {
       const job = jobs[name] as Job;
       const at = job.steps.findIndex((step) => step.name === "Check who started this attempt");
       const firstCredential = job.steps.findIndex((step) =>
@@ -1253,9 +1253,9 @@ describe("the order that keeps a release consistent", () => {
     }
   });
 
-  it("never builds, installs or restores a cache in a job after prepare (ADR 0108 §8)", async () => {
+  it("never builds, installs or restores a cache in a job after prepare (ADR 0108 §8, ADR 0124 §2)", async () => {
     const { jobs } = await workflow();
-    for (const name of ["publish", "verify", "authorize", "finalize", "abandon"]) {
+    for (const name of ["publish", "approval", "verify", "authorize", "finalize", "abandon"]) {
       const job = jobs[name] as Job;
       const runs = job.steps.map((step) => step.run ?? "").join("\n");
       expect(runs, name).not.toMatch(
@@ -1380,7 +1380,7 @@ describe("publishing is enabled (ADR 0108 §16)", () => {
     const plan = (jobs.prepare as Job).steps.find((step) => step.id === "plan") as Step;
     expect(plan.env?.RELEASE_DRY_RUN).toBe("${{ inputs.dry_run }}");
     expect(jobs.publish?.if).toContain("needs.prepare.outputs.mode == 'release'");
-    for (const name of ["verify", "authorize", "finalize"]) {
+    for (const name of ["approval", "verify", "authorize", "finalize"]) {
       expect(jobs[name]?.needs, name).toContain("publish");
     }
   });

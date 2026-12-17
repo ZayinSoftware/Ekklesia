@@ -927,7 +927,8 @@ day and deleted afterwards (below). A dry run needs none of them; a release need
   `EKKLESIA_RELEASE_APP_CLIENT_ID` and `EKKLESIA_RELEASE_APP_ID`.
 - **The `release` environment**, admitting only `main` (a selected-branch rule, with no tags) and
   no required reviewer: your npm approval is the one human gate (ADR 0108 §1). `publish`,
-  `authorize`, `finalize` and `abandon` run in it; `prepare` and `verify` never do.
+  `approval`, `authorize`, `finalize` and `abandon` run in it (ADR 0124); `prepare` and `verify`
+  never do.
 - **npm:** the `@ekklesia` organization; for the first publication, the one-day stage-only token,
   made on the release day after the last dry run and just before the release run, since a dry run
   needs no credential; then a trusted publisher for each package naming this repository,
