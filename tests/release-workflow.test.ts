@@ -484,8 +484,14 @@ describe("credentials", () => {
     const { jobs } = await workflow();
     const holders = Object.entries(jobs).filter(([, job]) => job.environment === "release");
     expect(holders.map(([name]) => name)).toEqual(["publish", "authorize", "finalize", "abandon"]);
-    const tracked = new Set(
-      execFileSync("git", ["ls-files", "-z"], { cwd: repositoryRoot, encoding: "utf8" })
+    // This repository's own files: tracked, or new and not ignored, so never a build output or a
+    // dependency. (The release-shaped copy that tests/release-commit-independence.test.ts runs this
+    // suite in has a fresh repository that tracks nothing yet.)
+    const source = new Set(
+      execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
+        cwd: repositoryRoot,
+        encoding: "utf8",
+      })
         .split("\0")
         .filter(Boolean),
     );
@@ -498,7 +504,7 @@ describe("credentials", () => {
           /\b(node|bash)\s+(?!-)("?)([^\s"]+)\2(?:\s+([a-z-]+))?/gu,
         )) {
           const [, runner, , file, command] = match;
-          expect(tracked.has(file as string), `${name}: ${step.name} runs ${file}`).toBe(true);
+          expect(source.has(file as string), `${name}: ${step.name} runs ${file}`).toBe(true);
           started.add(`${runner} ${file}`);
           if (file === "scripts/release.ts") commands.add(command as string);
         }
@@ -513,8 +519,8 @@ describe("credentials", () => {
     // The one release.ts command that loads built code, module-ranges, runs only in prepare.
     expect(commands.has("module-ranges")).toBe(false);
 
-    // Every module those scripts load, followed through every import: Node's own, or a tracked
-    // file of this repository. A package from node_modules would fail here, and none is installed.
+    // Every module those scripts load, followed through every import: Node's own, or one of this
+    // repository's own files. A package from node_modules would fail here, and none is installed.
     const loadsAtRuntime = /^(?:import|export)\s*(?:\{|\*|"|[\w$]+\s*(?:,|from))/u;
     const seen = new Set<string>();
     const dynamic: string[] = [];
@@ -548,7 +554,7 @@ describe("credentials", () => {
         if (specifier.startsWith("node:")) continue;
         expect(specifier, `${file} loads ${specifier}`).toMatch(/^\.\.?\//u);
         const target = path.posix.normalize(path.posix.join(path.posix.dirname(file), specifier));
-        expect(tracked.has(target), `${file} loads ${target}`).toBe(true);
+        expect(source.has(target), `${file} loads ${target}`).toBe(true);
         queue.push(target);
       }
     }
