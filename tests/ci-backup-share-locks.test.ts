@@ -155,11 +155,11 @@ describe("the backup share suite's takeover and tunnel parts", () => {
 
   it("runs every command that takes the lock of an instance whose timers tick through when_unlocked", async () => {
     const locking =
-      /(?:installer" (?:backup|rotate|fence|ca-rotate|configure|upgrade|maintenance (?:keys|prune))[ "]|on_(?:new|recovered)_host (?:maintenance (?:keys|prune)|restore --mode in-place)|on_tunnel_host (?:install|backup|fence|tunnel-provision) )/u;
+      /(?:installer" (?:backup|rotate|fence|ca-rotate|configure|upgrade|maintenance (?:keys|prune))[ "]|on_(?:new|recovered)_host (?:maintenance (?:keys|prune)|restore --mode in-place)|on_tunnel_host (?:install|backup|fence|tunnel-provision|maintenance) )/u;
     const commands = (await takeoverPart()).filter(({ text }) => locking.test(text));
     // C's first backup, its keys' removal, rotation, its last backup, D's first backup, the
     // in-place restore and the backups around it; the tunnel part's install runs once its timers
-    // tick, backups, fence and tunnel-provision: all of them.
+    // tick, anchors tick, backups, fence and tunnel-provision: all of them.
     expect(commands.length).toBeGreaterThanOrEqual(15);
     for (const { line, text } of commands) {
       expect(text, `line ${line}`).toMatch(

@@ -2626,6 +2626,21 @@ tunnel_attended=0
 [[ "$(grep -c 'BACKUP RECOVERY RECORD' "$work/tunnel-terminal")" == 2 ]] || fail "M's two records were not shown on the terminal."
 pass "with its owner and a connected connector, M is published, both records naming its tunnel; at a terminal, its recovery keys are made"
 
+# The off-host anchors hold a copy of M's checkpoint file before its run, as N's takeover restore checks
+# the run's audit history against them. A live backup copies none itself, and the timer's tick, every 5
+# minutes, may not have come since the audit worker wrote its first checkpoint: so a tick here, once the
+# file is there.
+managed_checkpoints="$managed_state/audit/checkpoints.json"
+for _ in $(seq 1 24); do
+  [[ -f "$managed_checkpoints" ]] && break
+  sleep 5
+done
+[[ -f "$managed_checkpoints" ]] || fail "M's audit worker wrote no checkpoint."
+output="$(when_unlocked on_tunnel_host maintenance anchors --answers "$work/managed.answers")" ||
+  fail "an anchors tick on M failed: ${output}"
+grep -qx 'result=succeeded' "$managed_state/anchors-status" ||
+  fail "M's anchors hold no copy of its checkpoint file: $(cat "$managed_state/anchors-status" 2>&1)"
+
 # Its backup: a whole run whose configuration holds the tunnel's journal and ledger, read back with R
 # from the share mounted read-only, and never its connector token, clearance, fence or gate.
 output="$(when_unlocked on_tunnel_host backup --answers "$work/managed.answers")" ||
