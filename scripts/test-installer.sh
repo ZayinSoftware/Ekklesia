@@ -52,8 +52,17 @@
 #     before any change; the client killed after a creation or before its ingress write, and the
 #     installer killed before storing the connector token, each run after resuming with one tunnel in
 #     all; the routes the catch-all rule alone and the path open through the gate, nothing public; a
-#     re-run reading it back and changing nothing; drift refused, repairing nothing; and publication,
-#     discard and tunnel-remove refused until S3c's later parts;
+#     re-run reading it back and changing nothing; drift refused, repairing nothing; publication: status
+#     4 without the token naming the host names that remain, nothing published without a connected
+#     connector (a stand-in in the connector's place), an unexpected replica or a foreign record
+#     refused, changing nothing; a publication killed part way reported as 1 of 2 and resumed; the
+#     routes one rule per host name to the gate over verified HTTPS, one proxied CNAME per host name;
+#     re-runs reading it back with the token and saying Cloudflare was not re-read without it; a record
+#     changed outside it refused as drift; discard refused while the ledger records the tunnel, and its
+#     cleanup record with LEAVE_CLOUDFLARE_RESOURCES; tunnel-remove needing the token and the tunnel's
+#     name, stopping before the tunnel while a connector is listed (closing, nothing disconnected), then
+#     complete, and no remote call after; tunnel-provision making generation 2 at Cloudflare once the
+#     first is taken down, then published, its records naming the new tunnel alone;
 #   - a proxy on another machine (PROXY_LISTEN, ADR 0104 §13, ADR 0114), with stand-in sources holding
 #     TEST-ONLY documentation addresses inside the test's own containers, never a firewall change: the
 #     refusals of ADR 0114 §2; one binding on exactly PROXY_LISTEN; closed until the attended check;
@@ -1871,7 +1880,7 @@ if runs_part managed; then
 
 # --- Networking: a tunnel the installer makes (PROXY=tunnel, TUNNEL=managed) -----------------------
 
-step "A tunnel the installer makes (ADR 0109): provisioned through a disposable Cloudflare API, its routes closed"
+step "A tunnel the installer makes (ADR 0109): provisioned, published, removed and reprovisioned, through a disposable Cloudflare API"
 # Nothing real: no Cloudflare account, token or DNS. The installer's API client talks to a fake of
 # Cloudflare's API (scripts/lib/cloudflare-fake-server.mjs), TEST-ONLY, in a container of its own on
 # Docker's default bridge, where the client's container is too. The installer runs from a copy of the
@@ -2080,6 +2089,36 @@ cf change-tunnel "{\"id\":\"${n_tunnel}\",\"changes\":{\"name\":\"${n_tunnel_nam
 installer n-drift-gone 3 install --answers "${stage}/answers/n.env"
 pass "a tunnel renamed outside the installation is drift: the run with the token stops, changing nothing at Cloudflare and closing nothing here; put back, the next run goes on"
 
+# Discard never changes anything at Cloudflare, and never forgets it (ADR 0109 §8): refused while the
+# ledger records the tunnel, listing it and naming tunnel-remove; with LEAVE_CLOUDFLARE_RESOURCES naming
+# the tunnel, its cleanup record is written, root's, outside the instance's directories, before anything
+# is removed. N has no owner yet, so the discard would go on: it is killed just after the record.
+changes="$(cf_get .changes)"
+installer n-discard 1 discard --answers "${stage}/answers/n-run.env" --confirm "$n"
+expect_output "N, discard" "      generation 1: tunnel ${n_tunnel} ${n_tunnel_name} (primary, confirmed)"
+expect_output "N, discard" "remove it first with ekklesia-install tunnel-remove"
+n_answers "$cf_zone" "LEAVE_CLOUDFLARE_RESOURCES=${n}"$'\n' | put "${stage}/answers/n-leave-another.env"
+installer n-discard-another-name 1 discard --answers "${stage}/answers/n-leave-another.env" --confirm "$n"
+expect_output "N, discard, another name" "LEAVE_CLOUDFLARE_RESOURCES must be the tunnel's name, ${n_tunnel_name}."
+n_answers "$cf_zone" "LEAVE_CLOUDFLARE_RESOURCES=${n_tunnel_name}"$'\n' | put "${stage}/answers/n-leave.env"
+installer n-install-leave 1 install --answers "${stage}/answers/n-leave.env"
+expect_output "N, install with LEAVE_CLOUDFLARE_RESOURCES" "LEAVE_CLOUDFLARE_RESOURCES is only for discard."
+fault=discard:recorded
+installer n-discard-recorded 137 discard --answers "${stage}/answers/n-leave.env" --confirm "$n"
+fault=""
+expect_output "N, discard, the tunnel left" "is recorded in ${etc_root}/.cloudflare-cleanup/${n}-"
+n_cleanup="${etc_root}/.cloudflare-cleanup/${n}-$(hrun sed -n 's/^installation=//p' "$n_journal")"
+[[ "$(hrun stat -c '%u:%g %a' "${etc_root}/.cloudflare-cleanup" "$n_cleanup")" == $'0:0 700\n0:0 600' ]] ||
+  fail "N's cleanup record, or its directory, is not root's alone."
+for line in "account ${cf_account}" "zone ${cf_zone}" "generation 1: tunnel ${n_tunnel} ${n_tunnel_name} (primary, confirmed)"; do
+  hrun grep -qxF "$line" "$n_cleanup" || fail "N's cleanup record lacks: ${line}."
+done
+hrun grep -qF "$n_admin" "$n_cleanup" && fail "N's cleanup record holds the administrative token."
+[[ "$(cf_get .changes)" == "$changes" ]] || fail "a discard changed something at the Cloudflare fake."
+n_ready || fail "a refused or interrupted discard closed N's path."
+hrun rm -r "${etc_root}/.cloudflare-cleanup"
+pass "discard is refused while the ledger records the tunnel, listing it and naming tunnel-remove; LEAVE_CLOUDFLARE_RESOURCES must name the tunnel, and is for discard alone; with it, the cleanup record (account, zone, the tunnel by id and name) is written root's, 600, outside the instance, before anything is removed; Cloudflare is never changed"
+
 # The administrative token is in no output, record, answers, state, log, argument or environment; the
 # connector token only in its stored file.
 leaks="$(hrun sh -c 'grep -rlF "$4" "$1" "$2" "$3" 2>/dev/null || true' \
@@ -2101,24 +2140,236 @@ done
   --format 'project={{.Label "com.docker.compose.project"}}' || fail "an API client's container was left behind."
 pass "the administrative token appears in no output, record, answers, state, log, argument or environment, the connector token only in its stored file, and no API client's container is left behind"
 
-# The owner: publish then needs the token (status 4 without it); with it, publication is refused until
-# a later part, as is everything that would change or forget what is at Cloudflare.
+# The owner: publish then needs the token (status 4 without it), naming the host names that remain.
 n_password="$(openssl rand -hex 24)"
+# N's host names, in the order the installer takes them (sorted).
+mapfile -t n_hosts < <(printf '%s\n' "${n}.installer.test" "storage.${n}.installer.test" | LC_ALL=C sort)
 installer_with_password n-owner 4 "$n_password" install --answers "${stage}/answers/n-run.env"
-expect_output "N, its owner" "tunnel is provisioned but not published: none of its host names is public yet, which needs Cloudflare's administrative token."
+expect_output "N, its owner" "publish: your tunnel's routes and DNS records at Cloudflare, now that Doctor's required checks have passed and the initial owner exists"
+expect_output "N, its owner" "published: 0 of 2 host names"
+expect_output "N, its owner" "tunnel is provisioned but not published at Cloudflare: ${n_hosts[0]} ${n_hosts[1]} still to publish, which needs Cloudflare's administrative token."
+# cf_records: N's zone's records at the fake, as JSON.
+cf_records() { cf records "{\"zone\":\"${cf_zone}\"}"; }
+[[ "$(cf_records | hrun jq length)" == 0 ]] || fail "N's records were made before publish."
+pass "with its owner, N's publish waits for the administrative token (status 4), naming both host names, with nothing published"
+
+# Publication needs the installation's connector, connected: the pinned cloudflared, given the fake's
+# token, never is, so nothing is published (ADR 0109 §9).
 changes="$(cf_get .changes)"
-installer n-publish 1 install --answers "${stage}/answers/n.env"
-expect_output "N, publish" "publishing a managed tunnel's host names at Cloudflare comes with a later part of the installer"
-installer n-discard 1 discard --answers "${stage}/answers/n-run.env" --confirm "$n"
-expect_output "N, discard" "Discard never changes anything at Cloudflare, and never forgets it"
-installer n-remove 1 tunnel-remove --answers "${stage}/answers/n-run.env" --confirm "$n"
-expect_output "N, tunnel-remove" "removing and reprovisioning it there comes with a later part of the installer"
-[[ "$(cf_get .changes)" == "$changes" ]] || fail "a refused publish, discard or tunnel-remove changed something at the Cloudflare fake."
-n_ready || fail "a refused discard or tunnel-remove closed N's path."
-docker rm --force "${project}-cloudflare" >/dev/null
+installer n-publish-unconnected 1 install --answers "${stage}/answers/n.env"
+expect_output "N, its connector not connected" "the tunnel's connector is not connected to Cloudflare"
+[[ "$(cf_get .changes)" == "$changes" ]] || fail "a publication without a connected connector changed something at the Cloudflare fake."
+pass "without a connected connector, nothing is published, and nothing is changed at Cloudflare"
+
+# A stand-in connector in the connector's place (its address on N's tunnel network), answering /ready as
+# cloudflared does, with a connector id of its own, which the fake lists as connected to N's tunnel.
+# n_stand_in <tunnel id>: N's connector stopped, the stand-in in its place, and `n_connector` its id.
+n_stand_in() {
+  docker stop "$(n_container tunnel)" >/dev/null || fail "N's connector could not be stopped."
+  n_connector="$(cat /proc/sys/kernel/random/uuid)"
+  docker run --detach --name "${project}-n-connector" "${label[@]}" --network "ekklesia-${n}_tunnel" \
+    --ip "${n_prefix}.125" --read-only --cap-drop ALL --security-opt no-new-privileges --user 65532:65532 \
+    --entrypoint node "$node_image" -e '
+      const id = process.argv[1];
+      require("node:http").createServer((request, response) => {
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify({ status: 200, readyConnections: 2, connectorId: id }));
+      }).listen(20241, "0.0.0.0");' "$n_connector" >/dev/null || fail "N's stand-in connector could not be started."
+  cf connect "{\"id\":\"${1}\",\"connector\":\"${n_connector}\"}" >/dev/null
+}
+n_stand_in "$n_tunnel"
+
+# Another connector at Cloudflare is an unexpected replica: nothing is published, and it is never
+# disconnected by the installer.
+n_replica="$(cat /proc/sys/kernel/random/uuid)"
+cf connect "{\"id\":\"${n_tunnel}\",\"connector\":\"${n_replica}\"}" >/dev/null
+changes="$(cf_get .changes)"
+installer n-publish-replica 1 install --answers "${stage}/answers/n.env"
+expect_output "N, a replica" "another connector than the installation's is connected to the tunnel (${n_replica}): an unexpected replica."
+[[ "$(cf_get .changes)" == "$changes" ]] || fail "a publication refused for a replica changed something at the Cloudflare fake."
+[[ "$(cf_get '.tunnels[0].config | tojson')" == '{"ingress":[{"service":"http_status:404"}]}' ]] ||
+  fail "a publication refused for a replica opened N's routes."
+cf disconnect "{\"id\":\"${n_tunnel}\",\"connector\":\"${n_replica}\"}" >/dev/null
+pass "an unexpected replica at Cloudflare stops publication, which changes nothing there and never disconnects it"
+
+# A record of any type already at a host name stops publication before the routes open; it is never
+# overwritten or adopted.
+foreign="$(cf add-record "{\"zone\":\"${cf_zone}\",\"record\":{\"name\":\"${n_hosts[1]}\",\"type\":\"TXT\",\"content\":\"someone else's\"}}" | hrun jq -r .id)"
+changes="$(cf_get .changes)"
+installer n-publish-exposed 1 install --answers "${stage}/answers/n.env"
+expect_output "N, a foreign record" "a TXT record already exists at ${n_hosts[1]}, which the installation did not make: it is never overwritten or adopted."
+[[ "$(cf_get .changes)" == "$changes" ]] || fail "a publication refused for a foreign record changed something at the Cloudflare fake."
+[[ "$(cf_records | hrun jq -r 'map(.content) | join(",")')" == "someone else's" ]] || fail "the foreign record was changed, or another made."
+cf delete-record "{\"zone\":\"${cf_zone}\",\"id\":\"${foreign}\"}" >/dev/null
+pass "a foreign record at a host name stops publication before anything opens, and is left as it is"
+
+# Killed once its first record was made: a partial publication, which a run without the token reports,
+# naming the host name that remains (status 4), and the next run with the token resumes.
+fault=cloudflare:record:created
+installer n-publish-killed 1 install --answers "${stage}/answers/n.env"
+fault=""
+expect_output "N, killed" "the API client did not finish (status 137)"
+[[ "$(cf_records | hrun jq length)" == 1 ]] || fail "the killed publication left $(cf_records | hrun jq length) records."
+installer n-partial 4 install --answers "${stage}/answers/n-run.env"
+expect_output "N, partly published" "record ${n_hosts[0]}: published"
+expect_output "N, partly published" "published: 1 of 2 host names"
+expect_output "N, partly published" "is provisioned but not published at Cloudflare: ${n_hosts[1]} still to publish"
+# status reads the ledger, not the publish step's missing completion record: partly published, never
+# "closed until publish".
+installer n-partial-status 0 status --answers "${stage}/answers/n-run.env"
+expect_output "N's status, partly published" "PARTLY published at Cloudflare, as the tunnel's ledger records (1 of 2 host names published, ingress: open; not re-read there); still to publish: ${n_hosts[1]}."
+[[ "$output" != *"until publish"* ]] || fail "N's status after a partial publication says its routes are closed until publish."
+pass "a publication killed part way is reported as published: 1 of 2 host names by a run without the token, which names the one that remains (status 4), and by status, from the ledger"
+
+requests="$(cf_get .requests)"
+installer n-publish 0 install --answers "${stage}/answers/n.env"
+expect_output "N, published" "The connector is connected to Cloudflare's edge: 2 connection(s) to Cloudflare's edge ready, connector ${n_connector}."
+expect_output "N, published" "connector ${n_connector}: the one connector Cloudflare lists"
+expect_output "N, published" "ingress: open, as written"
+expect_output "N, published" "published: 2 of 2 host names"
+expect_output "N, published" "Connector: 2 connection(s) to Cloudflare's edge ready, connector ${n_connector}; Cloudflare lists it as the tunnel's one connector (read back at publish, this run)."
+expect_output "N, published" "Public DNS and TLS: not verified (which is not a failure of the installation):"
+expect_output "N, published" "Independent external accessibility: unverified."
+installer n-published-status 0 status --answers "${stage}/answers/n-run.env"
+expect_output "N's status, published" "published at Cloudflare, as the tunnel's ledger records (published: 2 of 2 host names; not re-read there)"
+# Only the ledger's own record of the journal's generation says what is published: a missing ledger, or
+# one whose latest generation is another, is unknown, never nothing published.
+hrun cp -p "$n_ledger" "${n_ledger}.kept"
+hrun rm "$n_ledger"
+installer n-ledger-missing-status 0 status --answers "${stage}/answers/n-run.env"
+expect_output "N's status, its ledger missing" "what is published at Cloudflare is UNKNOWN: the tunnel's ledger could not be read (stopped (ledger): the tunnel's Cloudflare ledger is missing, so what was made at Cloudflare is not known: a missing ledger is lost state, not proof that nothing was made.)"
+hrun sh -c 'jq -c ".generations[-1].generation = 2" "$1" >"$2"' sh "${n_ledger}.kept" "$n_ledger"
+installer n-ledger-generation-status 0 status --answers "${stage}/answers/n-run.env"
+expect_output "N's status, another generation in its ledger" "what is published at Cloudflare is UNKNOWN: the tunnel's ledger could not be read (stopped (ledger): the ledger records generation 2 last, not generation 1, the journal's, so what this generation made at Cloudflare is not known.)"
+[[ "$output" != *"nothing published"* ]] || fail "N's status read a ledger of another generation as nothing published."
+hrun mv "${n_ledger}.kept" "$n_ledger"
+pass "status reads a missing ledger, or one whose latest generation is not the journal's, as UNKNOWN, never as nothing published"
+n_rules="$(cf_get '.tunnels[0].config.ingress | tojson')"
+expected_rules="$(hrun jq -cn --arg a "${n_hosts[0]}" --arg b "${n_hosts[1]}" '[$a, $b | {hostname: ., service: "https://tunnel-gate:8443", originRequest: {originServerName: ., caPool: "/etc/ekklesia/ca.crt", noTLSVerify: false}}] + [{service: "http_status:404"}]')"
+[[ "$n_rules" == "$expected_rules" ]] || fail "N's routes at the fake are ${n_rules}, not one rule per host name through the gate, then the catch-all."
+n_install="$(hrun sed -n 's/^installation=//p' "$n_journal")"
+n_records="$(cf_records | hrun jq -c --arg install "$n_install" 'sort_by(.name) | map({name, type, content, proxied, ours: (.comment | startswith("ekklesia:\($install):"))})')"
+expected_records="$(hrun jq -cn --arg a "${n_hosts[0]}" --arg b "${n_hosts[1]}" --arg t "${n_tunnel}.cfargotunnel.com" '[$a, $b] | sort | map({name: ., type: "CNAME", content: $t, proxied: true, ours: true})')"
+[[ "$n_records" == "$expected_records" ]] || fail "N's records at the fake are ${n_records}."
+[[ "$(docker inspect --format '{{.State.Running}}' "$(n_container tunnel)")" == false ]] || fail "publication started N's real connector again."
+pass "with the token and its connector connected, N is published: its routes one rule per host name to the gate over verified HTTPS, then the catch-all; one proxied CNAME per host name, the installation's; the connector untouched"
+
+# Again with the token: everything read back, nothing changed. Without it: no remote call, exit 0, and the
+# run says Cloudflare was not re-read.
+changes="$(cf_get .changes)"
+requests="$(cf_get .requests)"
+installer n-published-token 0 install --answers "${stage}/answers/n.env"
+expect_output "N, published, again with the token" "Cloudflare lists it as the tunnel's one connector (read back at publish, this run)."
+[[ "$(cf_get .changes)" == "$changes" ]] || fail "a re-run of a published tunnel with the token changed something at the Cloudflare fake."
+(($(cf_get .requests) > requests)) || fail "a re-run of a published tunnel with the token did not read it back."
+requests="$(cf_get .requests)"
+installer n-published 0 install --answers "${stage}/answers/n-run.env"
+expect_output "N, published, without the token" "publish: done, and verified again"
+expect_output "N, published, without the token" "Cloudflare's list of the tunnel's connectors was not re-read: this run had no administrative token."
+expect_output "N, published, without the token" "At Cloudflare: not re-read: this run had no administrative token."
+[[ "$(cf_get .requests)" == "$requests" ]] || fail "a re-run of a published tunnel without the token reached the Cloudflare fake."
+pass "a published tunnel's re-run with the token reads everything back and changes nothing; without it, no remote call is made, it exits 0 and says Cloudflare was not re-read"
+
+# Drift: a record changed outside the installation stops the next run with the token, which repairs
+# nothing; put back, the run goes on.
+n_record="$(cf_records | hrun jq -r --arg h "${n_hosts[1]}" '.[] | select(.name == $h) | .id')"
+cf change-record "{\"zone\":\"${cf_zone}\",\"id\":\"${n_record}\",\"changes\":{\"content\":\"elsewhere.example\"}}" >/dev/null
+changes="$(cf_get .changes)"
+installer n-record-drift 1 install --answers "${stage}/answers/n.env"
+expect_output "N, a record's drift" "the DNS record ${n_record} at ${n_hosts[1]} is gone or no longer as the installation made it: drift, which is never repaired or replaced."
+[[ "$(cf_get .changes)" == "$changes" ]] || fail "the run that found a record's drift changed something at the Cloudflare fake."
+n_ready || fail "the run that found a record's drift closed N's path."
+cf change-record "{\"zone\":\"${cf_zone}\",\"id\":\"${n_record}\",\"changes\":{\"content\":\"${n_tunnel}.cfargotunnel.com\"}}" >/dev/null
+installer n-record-drift-gone 0 install --answers "${stage}/answers/n.env"
+pass "a record changed outside the installation is drift: the run with the token stops, changing nothing at Cloudflare and closing nothing here; put back, the next run goes on"
+
+# Publication's runs too: the administrative token in no output, record, answers, state or log, and no
+# API client's container left behind.
+leaks="$(hrun sh -c 'grep -rlF "$4" "$1" "$2" "$3" 2>/dev/null || true' \
+  leaks "${stage}/runs" "${etc_root}/${n}" "${state_root}/${n}" "$n_admin")"
+[[ -z "$leaks" ]] || fail "the administrative token appears in ${leaks//$'\n'/, }."
+! listing_has_line "project=" docker ps --all --filter "label=org.ekklesia.install.instance=${n}" \
+  --format 'project={{.Label "com.docker.compose.project"}}' || fail "an API client's container was left behind."
+pass "publication's runs leave the administrative token nowhere, and no API client's or ledger reader's container behind"
+
+# tunnel-remove (ADR 0109 §8): the administrative token, and the tunnel's name typed after the listing
+# of everything it deletes. While Cloudflare lists a connector (the stand-in's, which the installer never
+# disconnects), removal closes the path here, closes the routes and deletes the records there, removes
+# the connector and its token here, then stops before deleting the tunnel: not complete, `closing`.
+changes="$(cf_get .changes)"
+installer n-remove-no-token 1 tunnel-remove --answers "${stage}/answers/n-run.env" --confirm "$n_tunnel_name"
+expect_output "N, tunnel-remove without the token" "tunnel-remove needs Cloudflare's administrative token"
+installer n-remove-instance-name 1 tunnel-remove --answers "${stage}/answers/n.env" --confirm "$n"
+expect_output "N, tunnel-remove, the instance's name" "      tunnel name ${n_tunnel_name}"
+expect_output "N, tunnel-remove, the instance's name" "      generation 1: record "
+expect_output "N, tunnel-remove, the instance's name" "the name typed does not match; nothing was changed."
+[[ "$(cf_get .changes)" == "$changes" ]] || fail "a refused tunnel-remove changed something at the Cloudflare fake."
+n_ready || fail "a refused tunnel-remove closed N's path."
+installer n-remove-connected 1 tunnel-remove --answers "${stage}/answers/n.env" --confirm "$n_tunnel_name"
+expect_output "N, tunnel-remove, a connector listed" "ingress of tunnel ${n_tunnel} ${n_tunnel_name}: closed, the catch-all rule alone"
+expect_output "N, tunnel-remove, a connector listed" "connectors are still connected (${n_connector} on tunnel ${n_tunnel} ${n_tunnel_name})"
+expect_output "N, tunnel-remove, a connector listed" "removal is not complete"
+[[ "$(cf_get '.tunnels[0].config | tojson')" == '{"ingress":[{"service":"http_status:404"}]}' ]] ||
+  fail "tunnel-remove did not close N's routes."
+[[ "$(cf_records | hrun jq length)" == 0 ]] || fail "tunnel-remove left N's records."
+[[ "$(cf_get '.tunnels[0].deleted_at')" == null && "$(cf_get '.tunnels[0].status')" == healthy ]] ||
+  fail "tunnel-remove deleted N's tunnel, or disconnected its connector, while Cloudflare listed one."
+[[ "$(hrun sed -n 's/^exposure=//p' "$n_journal")" == closing ]] || fail "N's unfinished removal is not closing."
+hrun test -e "${etc_root}/${n}/tunnel/state/fence" -a ! -e "${etc_root}/${n}/tunnel/connector/token" ||
+  fail "N's unfinished removal left no fence, or its connector's token."
+! listing_has_line "/$(n_container tunnel)" docker ps --all --format '/{{.Names}}' ||
+  fail "tunnel-remove left N's connector's container."
+n_ready && fail "N's path is open after tunnel-remove."
+pass "tunnel-remove needs the token and the tunnel's name, listed first; with a connector still listed at Cloudflare it closes the path here, the routes and records there, removes the connector here, and stops before deleting the tunnel, which disconnects nothing: closing, not complete"
+
+# The stand-in gone, and Cloudflare listing no connector: tunnel-remove again completes. Then it confirms
+# the removal without the token, and an install run, even with it, makes no remote call.
+docker rm --force "${project}-n-connector" >/dev/null
+cf disconnect "{\"id\":\"${n_tunnel}\",\"connector\":\"${n_connector}\"}" >/dev/null
+installer n-remove 0 tunnel-remove --answers "${stage}/answers/n.env" --confirm "$n_tunnel_name"
+expect_output "N, tunnel-remove" "connectors: none connected"
+expect_output "N, tunnel-remove" "tunnel ${n_tunnel} ${n_tunnel_name}: deleted"
+expect_output "N, tunnel-remove" "removal: complete, everything the installation made at Cloudflare is confirmed removed"
+expect_output "N, tunnel-remove" "Deleting a DNS record does not prove traffic has stopped"
+[[ "$(cf_get '.tunnels[0].deleted_at')" != null ]] || fail "tunnel-remove did not delete N's tunnel."
+[[ "$(hrun sed -n 's/^exposure=//p' "$n_journal")" == removed ]] || fail "N's completed removal is not recorded."
+requests="$(cf_get .requests)"
+installer n-remove-again 0 tunnel-remove --answers "${stage}/answers/n-run.env"
+expect_output "N, tunnel-remove again" "Instance ${n}'s tunnel was already removed. Confirming it stays closed:"
+installer n-removed 0 install --answers "${stage}/answers/n.env"
+expect_output "N, removed" "Its tunnel was removed here (ekklesia-install tunnel-remove)"
+expect_output "N, removed" "Cloudflare was not changed by this run: tunnel-remove removed everything the installation made there."
+[[ "$(cf_get .requests)" == "$requests" ]] || fail "a run after N's removal reached the Cloudflare fake."
+! listing_has_line "/$(n_container tunnel)" docker ps --format '/{{.Names}}' ||
+  fail "an install run after N's removal started a connector."
+pass "once Cloudflare lists no connector, tunnel-remove deletes the tunnel and completes; again, it confirms the removal without the token; an install run then, even with the token, makes no remote call and no connector"
+
+# tunnel-provision (Joey's C2-1): every earlier generation taken down first (here, already), then a new
+# generation at Cloudflare, its routes closed until publish, and the path open here; published by the
+# next install run with the token, through a new stand-in.
+installer n-provision 0 tunnel-provision --answers "${stage}/answers/n.env" --confirm "$n_tunnel_name"
+expect_output "N, tunnel-provision" "Reprovisioned: generation 2 is open here."
+[[ "$(cf_get '[.tunnels[] | select(.deleted_at == null)] | length')" == 1 ]] || fail "N's reprovisioning did not leave one tunnel."
+n_tunnel="$(cf_get '.tunnels[] | select(.deleted_at == null) | .id')"
+[[ "$(cf tunnel "{\"id\":\"${n_tunnel}\"}" | hrun jq -c .config)" == '{"ingress":[{"service":"http_status:404"}]}' ]] ||
+  fail "N's new tunnel's routes are not the catch-all rule alone."
+[[ "$(cf tunnel "{\"id\":\"${n_tunnel}\"}" | hrun jq -r .token)" == "$(hrun cat "${etc_root}/${n}/tunnel/connector/token")" ]] ||
+  fail "N's stored connector token is not its new tunnel's."
+[[ "$(hrun sed -n 's/^generation=//p;s/^exposure=//p' "$n_journal" | paste -sd ' ' -)" == "2 cleared" ]] ||
+  fail "N's journal is not generation 2, cleared."
+n_ready || fail "N's path is not open after tunnel-provision."
+n_stand_in "$n_tunnel"
+installer n-publish-2 0 install --answers "${stage}/answers/n.env"
+expect_output "N, generation 2, published" "published: 2 of 2 host names"
+[[ "$(cf_records | hrun jq -r 'map(.content) | unique | join(",")')" == "${n_tunnel}.cfargotunnel.com" && "$(cf_records | hrun jq length)" == 2 ]] ||
+  fail "N's records do not name its new tunnel alone."
+leaks="$(hrun sh -c 'grep -rlF "$4" "$1" "$2" "$3" 2>/dev/null || true' \
+  leaks "${stage}/runs" "${etc_root}/${n}" "${state_root}/${n}" "$n_admin")"
+[[ -z "$leaks" ]] || fail "the administrative token appears in ${leaks//$'\n'/, }."
+docker rm --force "${project}-cloudflare" "${project}-n-connector" >/dev/null
 harness_checkout="${stage}/src"
 harness_mounts=()
-pass "with its owner, N's publish waits for the token (status 4); publication, discard and tunnel-remove are refused until the later parts, changing nothing at Cloudflare and closing nothing here"
+pass "tunnel-provision makes a new generation at Cloudflare once the earlier one is taken down, its routes closed and the path open here; the next run with the token publishes it, its records naming the new tunnel alone"
 
 fi # managed
 if runs_part remote; then
@@ -3332,9 +3583,10 @@ expect_output "V published" "The site certificate, from the site CA, checked by 
 expect_output "V published" "Through the listener, ${v_ip}:443:"
 expect_output "V published" "Local readiness: verified through the listener, by the installation's host names."
 expect_output "V published" "The sites are open on ${v_ip}, ports 80 and 443."
-v_served() { # v_served <host name>: `<status> <HTTP version>` of the API's readiness, verified against the export
+v_served() { # v_served <host name> [<CA file>]: `<status> <HTTP version>` of the API's readiness, verified
+  # against the export (or the CA file given) alone
   hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{http_version}' --max-time 10 \
-    --cacert "${stage}/v-site-ca.crt" --resolve "${1}:443:${v_ip}" "https://${1}/api/v1/health/ready" || true
+    --cacert "${2:-${stage}/v-site-ca.crt}" --resolve "${1}:443:${v_ip}" "https://${1}/api/v1/health/ready" || true
 }
 [[ "$(v_served "${v}.installer.test")" == "200 2" ]] || fail "V's API answered $(v_served "${v}.installer.test") through the listener."
 for name in $v_hosts; do
@@ -3372,6 +3624,42 @@ v_new_serial="$(hrun openssl x509 -noout -serial -in "${v_site}/site.crt")"
 [[ "$(v_served "${v}.installer.test")" == "200 2" ]] || fail "V's API answered $(v_served "${v}.installer.test") after the renewal."
 hrun openssl verify -CAfile "${stage}/v-site-ca.crt" "${v_site}/site.crt" >/dev/null || fail "V's renewed certificate is not from its site CA."
 pass "V's site certificate, in its last third, is renewed from the site CA, the routing service restarted, and the new one served and verified"
+
+# Rotating the site CA, attended (ADR 0112 §8; S3b-4b): begun, the new CA exported for the devices and
+# trusted beside the old one; confirmed, the site certificate reissued from it and served; finished, the
+# new CA alone. A device that trusts only the old CA is refused once the certificate is reissued.
+installer v-rotate-early 1 ca-rotate --site --answers "${stage}/answers/v.env" --confirm "$v"
+expect_output "V's confirm before a begin" "no rotation of the site CA is under way to confirm"
+installer v-rotate-begin 0 ca-rotate --site --answers "${stage}/answers/v.env"
+expect_output "V's rotation begun" "ekklesia-install site-ca export --instance ${v} --out FILE"
+expect_output "V's rotation begun" "site: verified by name and chain."
+[[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${v_site_ca}/ca.crt")" == 2 ]] || fail "V's site CA's trust is not the old CA and the new while it rotates."
+[[ "$(v_serial "${v}.installer.test")" == "$v_new_serial" ]] || fail "V's listener changed its certificate as the rotation began."
+installer v-export-new 0 site-ca export --answers "${stage}/answers/v.env" --out "${stage}/v-site-ca-new.crt"
+expect_output "V's new site CA exported" "wrote the NEW site CA's certificate"
+v_next_fingerprint="$(hrun openssl x509 -noout -fingerprint -sha256 -in "${stage}/v-site-ca-new.crt" | sed 's/^[^=]*=//')"
+[[ "$v_next_fingerprint" != "$v_fingerprint" ]] || fail "the export during V's rotation is the old site CA."
+expect_output "V's new site CA exported" "$v_next_fingerprint"
+installer v-rotate-finish-early 1 ca-rotate --site --answers "${stage}/answers/v.env" --finish --confirm "$v"
+expect_output "V's finish before the confirm" "confirm it first (ekklesia-install ca-rotate --site --confirm ${v})"
+installer v-rotate-confirm 0 ca-rotate --site --answers "${stage}/answers/v.env" --confirm "$v"
+expect_output "V's rotation confirmed" "Every server certificate is issued by the new CA, and verified by name and chain."
+hrun openssl verify -CAfile "${stage}/v-site-ca-new.crt" "${v_site}/site.crt" >/dev/null || fail "V's site certificate is not the new site CA's after the confirm."
+[[ "$(v_serial "${v}.installer.test")" == "$(hrun openssl x509 -noout -serial -in "${v_site}/site.crt")" ]] ||
+  fail "V's listener does not serve the site certificate reissued from the new site CA."
+[[ "$(v_served "${v}.installer.test" "${stage}/v-site-ca-new.crt")" == "200 2" ]] ||
+  fail "V's API answered $(v_served "${v}.installer.test" "${stage}/v-site-ca-new.crt") against the new site CA alone."
+[[ "$(v_served "${v}.installer.test")" != "200 2" ]] || fail "a device trusting only the old site CA still reached V after the reissue."
+installer v-rotate-finish 0 ca-rotate --site --answers "${stage}/answers/v.env" --finish --confirm "$v"
+expect_output "V's rotation finished" "every device that trusts the site CA: it may now drop the old CA, and must keep the new one."
+[[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${v_site_ca}/ca.crt")" == 1 ]] || fail "V's old site CA is still trusted after the rotation finished."
+[[ "$(hrun openssl x509 -noout -fingerprint -sha256 -in "${v_site_ca}/ca.crt" | sed 's/^[^=]*=//')" == "$v_next_fingerprint" ]] ||
+  fail "V's site CA is not the new one after the rotation finished."
+[[ "$(hrun stat -c '%u %a' "${v_site_ca}/archive")" == "0 700" ]] || fail "V's old site CA is not archived root-only."
+installer v-after-rotation 0 install --answers "${stage}/answers/v.env"
+expect_verified_again "V after its rotation" "doctor"
+[[ "$(v_served "${v}.installer.test" "${stage}/v-site-ca-new.crt")" == "200 2" ]] || fail "V's API is not served after its rotation."
+pass "ca-rotate --site: the new site CA beside the old and exported for the devices, the site certificate reissued from it once confirmed and served, then the new CA alone"
 
 fi # remote
 if runs_part lifecycle; then

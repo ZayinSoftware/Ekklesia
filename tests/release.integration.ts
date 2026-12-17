@@ -144,6 +144,11 @@ interface WorkflowRun {
   publish?: string;
   /** The prepare job's outputs. */
   outputs: Record<string, string>;
+  /**
+   * The Source commit the maintainer enters: what a dry run's summary names, main's tip when the run
+   * starts, or, for a version already recorded, the base its first run's summary named.
+   */
+  readonly sourceCommit: string;
 }
 
 let runs = 0;
@@ -171,11 +176,17 @@ async function newRun(version: string, inputs: Record<string, string> = {}): Pro
   // allows for its many runs (scripts/lib/installer-github.ts), and a run that spends more than
   // GitHub allows still fails.
   github.resetRateLimits();
+  const recorded = (await serverRefs())[`refs/heads/release/v${version}`];
+  const sourceCommit =
+    recorded === undefined
+      ? currentMain
+      : await git(github.repositoryState(REPOSITORY).gitDir, ["rev-parse", `${recorded}^`]);
   return {
     inputs,
     outputs: {},
     prepare: await freshCheckout("prepare-"),
     runId: String(1000 + runs),
+    sourceCommit,
     version,
   };
 }
@@ -210,6 +221,7 @@ function releaseEnvironment(
     RELEASE_APP_ID: String(app.id),
     RELEASE_SETTLE_ATTEMPTS: "3",
     RELEASE_SETTLE_INTERVAL_MS: "100",
+    RELEASE_SOURCE_COMMIT: workflow.sourceCommit,
     RELEASE_TRIGGERING_ACTOR: MAINTAINER,
     RELEASE_UPLOADS_URL: origins.uploads,
     RELEASE_VERSION: workflow.version,
@@ -384,8 +396,9 @@ async function lastStatedEvidence(workflow: WorkflowRun): Promise<string | undef
   return stated.at(-1)?.[1];
 }
 
-/** The publish job's "stage and wait" step: the evidence is restored from the draft first and kept
- * there after every phase, whatever the phase's outcome. */
+/** The publish job's staging, then the approval job's wait: the evidence is restored from the draft
+ * first and kept there after every phase, whatever the phase's outcome. publish finishes once the
+ * evidence is kept; approval starts from the copy the run kept, as the workflow's approval job does. */
 async function stageAndWait(
   workflow: WorkflowRun,
   auth: "token" | "oidc",
@@ -431,6 +444,17 @@ async function stageAndWait(
   };
   await keep();
   if (stage.code !== 0) return { stage };
+  // The approval job: the run's own copy of what publish kept decides which draft evidence it reads.
+  const runCopy = path.join(dir, "release-staging-kept", EVIDENCE);
+  await mkdir(path.dirname(runCopy), { recursive: true });
+  await cp(path.join(dir, EVIDENCE), runCopy);
+  const restored = await release(workflow, "evidence", {
+    env: { RUN_KEPT_EVIDENCE: runCopy },
+    flags: ["pull", "--out", EVIDENCE],
+    token,
+  });
+  expect(restored.code, restored.stderr).toBe(0);
+  expect(restored.outputs.sha256).toBe(sha256(await readFile(runCopy)));
   const wait = await publishTool(
     workflow,
     "await",

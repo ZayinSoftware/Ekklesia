@@ -569,11 +569,11 @@ describe("the steps (ADR 0109 §12, ADR 0113 §1)", () => {
     expect(install).toMatch(
       /publish\)\n\s+refuse_compromise_unwhole "Nothing is published"\n\s+if \(\(owner_pending\)\); then\n\s+skip_step "\$step" "not yet: nothing is published before the initial owner exists"\n\s+elif \[\[ -n "\$tunnel_closed" \]\]; then/u,
     );
-    // The clearance is written in one place, called only by publish and tunnel-provision, and, for a
-    // managed tunnel alone, whose routes at Cloudflare stay closed until publish, by its tunnel step
-    // (ADR 0109 §6 step 4).
+    // The clearance is written in one place, called only by publish and tunnel-provision (C1's, and a
+    // managed tunnel's), and, for a managed tunnel alone, whose routes at Cloudflare stay closed until
+    // publish, by its tunnel step (ADR 0109 §6 step 4).
     const callers = [...code.matchAll(/^\s+write_clearance$/gmu)];
-    expect(callers).toHaveLength(3);
+    expect(callers).toHaveLength(4);
     const publish = code.slice(code.indexOf("act_publish() {"), code.indexOf("verify_publish() {"));
     expect(publish).toContain("write_clearance");
     expect(publish).toContain("! fence_present");
@@ -586,7 +586,12 @@ describe("the steps (ADR 0109 §12, ADR 0113 §1)", () => {
     );
     const provision = code.slice(
       code.indexOf("command_tunnel_provision() {"),
-      code.indexOf("stored_token_is() {"),
+      code.indexOf("\n}\n", code.indexOf("command_tunnel_provision() {")),
+    );
+    const conditions = code.slice(code.indexOf("require_publication_conditions() {"));
+    expect(conditions.indexOf("doctor.js --require")).toBeGreaterThan(0);
+    expect(conditions.indexOf("doctor.js --require")).toBeLessThan(
+      conditions.indexOf("owner-bootstrap"),
     );
     // In order: closed, a new generation, the token, verified, Doctor and the owner, the clearance, the fence last.
     const order = [
@@ -595,15 +600,36 @@ describe("the steps (ADR 0109 §12, ADR 0113 §1)", () => {
       "store_tunnel_token",
       "stored_token_is",
       "check_tunnel_listener",
-      "doctor.js --require",
-      "owner-bootstrap",
+      "require_publication_conditions",
       "write_clearance",
       'rm -f -- "$(tunnel_state_directory)/fence"',
     ].map((marker) => provision.indexOf(marker));
     expect(order.every((index) => index > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    // Nothing but tunnel-provision removes a fence.
-    expect([...code.matchAll(/rm -f -- "\$\(tunnel_state_directory\)\/fence"/gu)]).toHaveLength(1);
+    // A managed tunnel's, in the same order, with everything earlier taken down at Cloudflare first.
+    const managed = code.slice(
+      code.indexOf("reprovision_managed_tunnel() {"),
+      code.indexOf("\n}\n", code.indexOf("reprovision_managed_tunnel() {")),
+    );
+    const managedOrder = [
+      "confirm_managed",
+      "close_tunnel",
+      "take_down_managed",
+      'write_journal "$generation" closed',
+      '"$CLOUDFLARE_TOKEN_ANSWER" provision_managed_tunnel',
+      "check_tunnel_listener",
+      "require_publication_conditions",
+      "write_clearance",
+      'rm -f -- "$(tunnel_state_directory)/fence"',
+      "open_tunnel_path",
+    ].map((marker) => managed.indexOf(marker));
+    expect(managedOrder.every((index) => index > 0)).toBe(true);
+    expect([...managedOrder].sort((a, b) => a - b)).toEqual(managedOrder);
+    // Nothing but tunnel-provision removes a fence: C1's, and a managed tunnel's.
+    const fences = [...code.matchAll(/rm -f -- "\$\(tunnel_state_directory\)\/fence"/gu)];
+    expect(fences).toHaveLength(2);
+    expect(provision).toContain('rm -f -- "$(tunnel_state_directory)/fence"');
+    expect(managed).toContain('rm -f -- "$(tunnel_state_directory)/fence"');
   });
 
   it("closes first in discard and tunnel-remove, and never contacts Cloudflare", async () => {

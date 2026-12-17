@@ -13,7 +13,8 @@
 //
 // Control commands: state, requests, inject {action, match}, land-late, add-tunnel {account, name,
 // configSource, createdAt}, change-tunnel {id, changes}, delete-tunnel {id}, set-configuration {id,
-// config}, tunnel {id}, connect {id, connector, originIp}, disconnect {id, connector}.
+// config}, tunnel {id}, connect {id, connector, originIp}, disconnect {id, connector}, records {zone},
+// add-record {zone, record}, change-record {zone, id, changes}, delete-record {zone, id}.
 
 import { readFile, stat } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -101,6 +102,16 @@ function controller(fake) {
     disconnect: ({ id, connector }) => {
       fake.disconnect(id, connector);
       return { disconnected: id };
+    },
+    records: ({ zone }) => fake.records(zone),
+    "add-record": ({ zone, record }) => fake.addRecord(zone, record),
+    "change-record": ({ zone, id, changes }) => {
+      fake.changeRecord(zone, id, changes);
+      return { changed: id };
+    },
+    "delete-record": ({ zone, id }) => {
+      fake.deleteRecord(zone, id);
+      return { deleted: id };
     },
   };
   return createServer((request, response) => {

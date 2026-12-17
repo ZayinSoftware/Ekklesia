@@ -487,6 +487,12 @@ export function createCloudflareFake({
       tunnel.version += 1;
     },
     addRecord: (zone, record) => structuredClone(makeRecord(zone, record)),
+    changeRecord(zone, id, changes) {
+      Object.assign(records.get(zone).get(id), changes);
+    },
+    deleteRecord(zone, id) {
+      records.get(zone).delete(id);
+    },
     connect(id, { connector = randomUUID(), originIp = "192.0.2.10" } = {}) {
       tunnels
         .get(id)

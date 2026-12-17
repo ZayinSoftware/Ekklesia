@@ -255,6 +255,7 @@ sudo deploy/ekklesia-install rotate --instance main      # new credentials; see 
 sudo deploy/ekklesia-install discard --instance main     # asks you to type the name
 sudo deploy/ekklesia-install tunnel-remove --instance main             # PROXY=tunnel: close it here
 sudo deploy/ekklesia-install tunnel-provision --answers provision.env  # PROXY=tunnel: a new token
+sudo deploy/ekklesia-install tunnel-remove --answers remove.env        # TUNNEL=managed: at Cloudflare too
 sudo deploy/ekklesia-install proxy-client issue --instance main --name edge1 --csr edge1.csr  # PROXY_LISTEN
 sudo deploy/ekklesia-install proxy-client verify-source --instance main  # attended, from other machines
 ```
@@ -389,6 +390,7 @@ secret.
 | `TUNNEL_TOKEN_FILE` | With `PROXY=tunnel`: the path of a file holding the tunnel's connector token, root's, mode 600 or stricter, with one link, named directly (not through a link). Needed at the first install, and by `tunnel-provision`; a later install run needs none, and refuses another token. The installer copies it and never deletes your file | asked at the first install with `tunnel` |
 | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_ZONE_ID` | With `TUNNEL=managed`: your Cloudflare account's id, and the id of the zone that holds every one of the installation's host names, 32 hexadecimal characters each, as Cloudflare's dashboard shows them. Given, never discovered. Recorded; an install run never changes them | asked with `managed` |
 | `CLOUDFLARE_API_TOKEN_FILE` | With `TUNNEL=managed`: the path of a file holding Cloudflare's administrative token, checked as `TUNNEL_TOKEN_FILE` is. Read for the run alone, never kept: needed by every run that changes something at Cloudflare. A run without it makes no remote call | none |
+| `LEAVE_CLOUDFLARE_RESOURCES` | For `discard` alone, with `TUNNEL=managed`: the tunnel's name, as discard lists it, to discard the installation while what it made at Cloudflare stays there, recorded in a cleanup record first ([A tunnel the installer makes](#a-tunnel-the-installer-makes)). Refused by every other command. Never kept | none |
 | `ORIGINS` | `same`, or `split`: the Dashboard on an origin of its own, `DASHBOARD_HOSTNAME` ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). Recorded | `same` |
 | `DASHBOARD_HOSTNAME` | The Dashboard's own host name, with `ORIGINS=split` only. Recorded | asked with `split` |
 | `PRIVATE` | `yes`: served on private networks only, and verified to be. `no`: public, which `PUBLIC_HOSTNAMES` must authorize. A tunnel is always public: `PROXY=tunnel` needs `no`. Recorded | `yes` |
@@ -461,7 +463,7 @@ secret.
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 | `backup-recovery` | With a share, at a terminal: the recovery keys, the keys repository holding the audit signing key, and the two recovery records, shown on the terminal alone and typed back from both copies of each. Pending, with exit status 3, without a terminal; with `later`, nothing | [Recovery keys and records](#recovery-keys-and-records) |
-| `publish` | With `PROXY=tunnel`, last, and only once Doctor's checks passed and the owner exists: the clearance that opens the tunnel's path, then a bounded wait for the connector's token and local readiness through the gate. Never removes a fence. Skipped while the owner is pending. With `PROXY_LISTEN`, last and under the same conditions: the listener for proxies on other machines opens, once its attended check has passed ([A proxy on another machine](#a-proxy-on-another-machine)). With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) |
+| `publish` | With `PROXY=tunnel`, last, and only once Doctor's checks passed and the owner exists: the clearance that opens the tunnel's path, then a bounded wait for the connector's token and local readiness through the gate. With `TUNNEL=managed`, whose path opened at `tunnel`, the routes and DNS records at Cloudflare instead, with the administrative token. Never removes a fence. Skipped while the owner is pending. With `PROXY_LISTEN`, last and under the same conditions: the listener for proxies on other machines opens, once its attended check has passed ([A proxy on another machine](#a-proxy-on-another-machine)). With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel), [A tunnel the installer makes](#a-tunnel-the-installer-makes) |
 
 **Re-runs and interruptions.** Run it again after any failure or interruption:
 - A step already done is verified again. One whose inputs changed, such as a limit, is done again.
@@ -892,11 +894,17 @@ successful run carried forward. **A failed run never stops the installation.**
 the Compose files under `compose/`, the TLS material under `tls/` (the installation CA and the
 certificates: trust state is backed up), the proxy's and routing's files (`ingress.yaml`,
 `routing.yaml`, `routes/`, `routing/`), `network`, `composition`, `modules`, `first-use`,
-`storage-encryption.verifications` and the overlay; and from `<STATE_ROOT>/<instance>/`, the
-installation record and Dashboard mail's `mail/mail.json` when no change of it is under way (ADR 0107
-§6). **Never:** the audit signing key's directory (`audit-key/`, which has its own repository), the
-backup's own credentials (`backup/`), the tunnel's connector token (`env/tunnel.env`), and DNS-01
-tokens (`routing/dns/`). The run stops if any of those is in what it staged. So the data repository
+`storage-encryption.verifications` and the overlay; with a tunnel the installer made, its journal and
+Cloudflare ledger (`tunnel/journal`, `tunnel/cloudflare/ledger`: neither holds a credential, ADR 0123),
+the staged ledger proved one a takeover can work from, or the run stops with no manifest: a damaged
+journal, a missing ledger (lost state, not an unprovisioned tunnel) or a ledger the Cloudflare client
+refuses (not this installation's, account or zone, or not recording the journal's generation or the one
+before it) would otherwise be taken over as if nothing had been made at Cloudflare; and from `<STATE_ROOT>/<instance>/`, the installation record and Dashboard mail's `mail/mail.json`
+when no change of it is under way (ADR 0107 §6). **Never:** the audit signing key's directory
+(`audit-key/`, which has its own repository), the backup's own credentials (`backup/`), the tunnel's
+connector token (`env/tunnel.env`, `tunnel/connector/`), its clearance and fence (`tunnel/state/`), the
+exposure gate's configuration (`tunnel/gate/`) and the Cloudflare client's staging
+(`tunnel/cloudflare/staging/`), and DNS-01 tokens (`routing/dns/`). The run stops if any of those is in what it staged. So the data repository
 holds every other installation secret, which is why its recovery key R is kept off this host.
 
 **Plaintext on the way.** The objects and configuration pass through
@@ -956,6 +964,19 @@ A writer is live when its container runs, or when its restart policy is restarti
 (restart backoff): either is stopped, and one that was in restart backoff is started again as it
 was, without waiting for it to become healthy, which it was not before. A paused writer is not
 stopped: the run refuses, before anything stops, until it is unpaused or stopped.
+
+**A stop is checked, not assumed.** Docker has been seen to report a writer running again right
+after it said the writer stopped (issue #231). So, after each writer's stop, the run waits two
+seconds and looks again, before it touches the next writer. One that did not stop, or is running or
+restarting again, is stopped again (the audit worker once its sealer has sealed what is unsealed), up
+to three stops in all; the run says so, naming each of its live containers, whether it is the
+service's own or a `docker compose run` one, when it started, and how often its restart policy
+restarted it. Then, if it is still live, the run fails with the same details and nothing is backed up.
+So the API is found stopped before the audit worker seals its last records and stops, and what an
+API that ran again wrote is sealed and covered by the worker's final checkpoint. The run fails at
+once, with nothing backed up, when a writer is found paused after its stop, when the API is found
+running again once the audit worker has stopped (what it wrote then could not be sealed), and when a
+writer the run did not stop is found running. Nothing is copied until every writer is found stopped.
 
 **The fence.** From the moment every writer is stopped until the manifest is written, the run
 follows Docker's events for the installation's containers. If any starts, restarts or is unpaused,
@@ -1381,6 +1402,19 @@ differences, and then `install` takes it over.
   keys REST password. Write each down twice and type it back, as at enrollment; then destroy the old
   copies, which hold the same keys. Without a terminal, the install run changes nothing, isolation
   included (or set `BACKUP_SHARE=later` to set backups up later).
+- **A tunnel the installer made** (`TUNNEL=managed`) comes back closed. The restore puts back its
+  journal and Cloudflare ledger, with the fence, and records the account and zone they were made in:
+  never its connector's token or clearance (ADR 0123). Its restore check proves the ledger one
+  `tunnel-provision` can work from, as a backup does, before anything starts; a ledger that fails it
+  stops the restore. The journal stays bound to the old host, so no
+  connector starts and nothing calls Cloudflare. Take it over with `PROXY=tunnel` and `TUNNEL=managed`
+  (the account and zone are the ledger's; others are refused before it leaves isolation): the run takes
+  over everything else, says the tunnel waits, and exits 4. Then stop the old host's installation if it
+  still runs, and bind the tunnel here with `tunnel-provision`, the administrative token and the
+  tunnel's name: it takes down at Cloudflare what the old host's generation made (its tunnel only once
+  Cloudflare lists no connector of it), then makes a new one here. An install run with the token then
+  publishes it ([A tunnel the installer makes](#a-tunnel-the-installer-makes)). A proof restore never
+  puts the tunnel back.
 - **The old host's keys** stay in the repositories: `status` lists each as a key the record does not
   name. The share's new password is what keeps the old host out until you remove them, at a terminal,
   once the old host is fenced ([Removing an old host's keys](#removing-an-old-hosts-keys)).
@@ -1826,7 +1860,9 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
 - **With `PROXY=tunnel`, it closes the tunnel's path first,** before anything is removed, exactly as
   `tunnel-remove` does ([An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel)): every
   connection through the tunnel ends. It never touches Cloudflare: your tunnel and its routes remain
-  in your account, to delete or rotate there.
+  in your account, to delete or rotate there. A tunnel the installer made is refused while its ledger
+  records anything at Cloudflare, unless `LEAVE_CLOUDFLARE_RESOURCES` names it, and its cleanup record
+  is then written first ([A tunnel the installer makes](#a-tunnel-the-installer-makes)).
 - **The nightly backup's timer is stopped and removed** before the backup service, when it is the
   installation's own.
 - **The backup service is removed and a backup share unmounted,** and its unit and empty mount point
@@ -3766,10 +3802,10 @@ public, so it needs `PRIVATE=no` and `PUBLIC_HOSTNAMES` naming exactly the insta
 Everything of [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) about how it is reached,
 the guard, the exposure gate, the clearance and the fence holds for it too.
 
-**This part of the installer provisions it:** the tunnel, with its routes closed, and its connector.
-Publishing its host names (the routes and the DNS records), and removing it at Cloudflare, come with
-later parts. Until then an install with the owner in place stops at `publish`, and `tunnel-remove`,
-`tunnel-provision` and `discard` refuse it, changing nothing. `discard` is refused too when the tunnel's
+**The installer provisions, publishes, removes and reprovisions it:** the tunnel, with its routes
+closed, and its connector, at `tunnel`; its routes and DNS records at `publish`; everything it made at
+Cloudflare taken down by `tunnel-remove`; a new tunnel by `tunnel-provision`. `discard` never changes
+anything at Cloudflare. `discard` is refused when the tunnel's
 journal is here but its ledger is missing: that is lost state, never taken to mean nothing was made.
 
 **Before the first install:**
@@ -3800,6 +3836,33 @@ journal is here but its ledger is missing: that is lost state, never taken to me
 Every later run with the token does this again: what was made is read back, and what is already as it
 should be is left alone. An attempt still unresolved is looked up again.
 
+**At `publish`,** the last step, once Doctor's required checks have passed and the initial owner
+exists, a run with the token:
+1. Asks the connector which it is: its own `/ready` gives its connector id once it has a connection to
+   Cloudflare's edge. Without one, nothing is published.
+2. Reads the zone again, then the tunnel and its routes, which must still be as the installation made
+   them.
+3. Reads Cloudflare's list of the tunnel's connectors, which must hold exactly that one. Another
+   connector there (a copy of the token run somewhere else) is an unexpected replica: nothing is
+   published while it is connected, and it is never disconnected automatically. Find where it runs,
+   or rotate the tunnel's token.
+4. Checks each host name: a record of any type already at that exact name stops publication, and is
+   never overwritten or adopted. A wildcard record that covers the name is reported, and never changed:
+   the name resolves through it until the installation's own record exists, and again once that is
+   removed.
+5. Opens the routes: one rule per host name, to `https://tunnel-gate:8443` with the host name as the
+   origin server name, verified against the installation's CA (No TLS Verify stays off), then the
+   catch-all.
+6. Makes one proxied CNAME per host name, to `<tunnel id>.cfargotunnel.com`, its comment naming the
+   installation, one at a time. Each is recorded before it is sent and read back after. A run that stops
+   part way has published some host names: it says "published: k of n host names", and the next run
+   with the token resumes.
+
+The connector is never restarted for this: the routes change at Cloudflare, not here. Other ways
+Cloudflare can route a host name (Workers routes, Load Balancing, Spectrum) are not readable with this
+token: check that none of them takes the installation's host names. Every later run with the token reads
+the routes, the records and the list of connectors back, and stops on drift.
+
 **The API client** runs, one phase at a time, in a short-lived container of the installation's own
 image, as root with every capability dropped and a read-only root, on Docker's default bridge and on
 no network of the installation's, with no Docker socket and nothing in its environment. It talks only
@@ -3814,9 +3877,23 @@ attempt and everything made at Cloudflare, with no token. Never edit or delete i
 damaged or not this installation's, or one missing once the tunnel was set up, stops every remote step
 before it changes anything.
 
-**Drift.** If the tunnel is deleted, renamed or switched to local configuration in the dashboard, or
-its routes are changed there, the next run with the token stops and says so. It never repairs,
-overwrites or replaces anything, and never uses a spare instead.
+**Drift.** If the tunnel is deleted, renamed or switched to local configuration in the dashboard, its
+routes are changed there, or one of its DNS records is changed or deleted, the next run with the token
+stops and says so. It never repairs, overwrites or replaces anything, and never uses a spare instead.
+
+**Readiness,** the four lines of an existing tunnel, with Cloudflare's view where a run has it: the
+**Connector** line says that Cloudflare lists it as the tunnel's one connector when this run published
+or read it back, and that Cloudflare was not re-read when the run had no token. **Public DNS and TLS**
+is checked once the tunnel is published. Until then it says what the ledger records, never assumed from
+the steps a run finished: nothing published yet, only partly published (the ledger's lines and the host
+names still to publish, which a run with the token finishes), or unknown, when the ledger cannot be read.
+Only the ledger's own record of the journal's generation says nothing is published: a missing ledger is
+lost state, and a ledger whose latest generation is another records nothing of this one, so both are
+unknown, like a damaged one. A published tunnel's run without the token ends by saying that the state at Cloudflare was not re-read.
+`ekklesia-install status` reads the same ledger, with no token and no remote call: published, nothing
+published, PARTLY published with the host names still to publish, or UNKNOWN. For a tunnel closed here
+(its removal begun, or its fence present), status and the run's report say what the ledger records still
+at Cloudflare, which `tunnel-remove` with the token takes down, or that it was removed there.
 
 **Runs without the token** make no remote call:
 
@@ -3824,9 +3901,70 @@ overwrites or replaces anything, and never uses a spare instead.
 | --- | --- |
 | Not provisioned yet, or its provisioning interrupted | 4: waiting for the administrative token |
 | Provisioned, the initial owner pending | 3 |
-| Provisioned, the initial owner in place | 4 at `publish`: waiting for the administrative token |
-| Closed (its fence present) | 0, as an existing tunnel's |
-| On a host that does not match its binding | 1 |
+| Provisioned, the initial owner in place, not published or only partly | 4 at `publish`, naming the host names that remain: waiting for the administrative token |
+| Published | 0: the local parts checked, Cloudflare not re-read |
+| Closed: its removal begun (`closing`), or its fence present | 4, naming `tunnel-remove` (and `tunnel-provision`): the local close completed, no connector started, nothing published |
+| Taken over from a backup, still bound to the old host (below) | 4, naming `tunnel-provision`: every other step runs, and the takeover completes |
+| On a host that does not match its binding otherwise (a clone) | 1 |
+
+**Removing it: `tunnel-remove`.** It needs `CLOUDFLARE_API_TOKEN_FILE` in the answers, and the tunnel's
+name typed (or `--confirm <name>`) once it has listed, from the ledger, everything it deletes: the
+account and zone, the tunnel's name (`tunnel name`), then every tunnel (spares included) and DNS record,
+each by id and name, and every attempt whose outcome is not known. Then, in order (ADR 0109 §8):
+1. It closes the path here, as an existing tunnel's `tunnel-remove` does: the fence, the clearance
+   removed, the connector stopped with no token, and the gate refusing.
+2. It closes the tunnel's routes at Cloudflare to the catch-all rule alone, read back.
+3. It deletes each DNS record the installation made, by id, after reading it back.
+4. It removes the connector's container and deletes its stored token here.
+5. It waits, for up to 30 seconds, until Cloudflare lists no connector for any tunnel it made. One
+   still listed (a copy of the token running somewhere else included) stops removal before any tunnel is
+   deleted: Ekklesia never disconnects a connector. Stop it where it runs, then run `tunnel-remove`
+   again.
+6. It deletes every tunnel it made, by id. The tunnel's own routes are read back first: one whose
+   routes could not be closed, or changed since, is kept.
+7. It looks up every attempt whose outcome is not known again; one found is deleted too.
+
+A resource changed outside the installation (drift) is never deleted: every deletion, a retry after a
+lost answer included, reads the resource back first, and removal goes on with the others and lists it. Routes changed outside the installation keep their tunnel too, since deleting the tunnel
+would delete them. Removal is complete only when the ledger holds nothing that is not confirmed
+removed, no unresolved attempt, and the run left nothing as it is: until then the tunnel stays closed
+here (`closing`), the command exits 1 listing what is left, and running it again with the token
+resumes. Every run goes through every generation again, the DNS records of a tunnel already deleted
+included, so a record left by an earlier run, or one that appears late, is still deleted. A record put
+back as the installation made it is deleted by the next run, and anything deleted at Cloudflare by
+whoever looks after the account is found gone. Once complete, the journal records
+it removed, and a later install run makes no remote call and starts no connector. Deleting a DNS record
+does not prove traffic has stopped: resolvers may keep it for its time to live. `tunnel-remove` is
+refused on a host the tunnel is not bound to (a restored or cloned installation): the installation it
+came from may still be served by it.
+
+**A new tunnel: `tunnel-provision`.** It needs `PUBLIC_HOSTNAMES`, `CLOUDFLARE_API_TOKEN_FILE` and the
+tunnel's name typed, and never `TUNNEL_TOKEN_FILE`. It closes the path here, takes every earlier
+generation down at Cloudflare in removal's order (steps 2 to 7 above), then makes a new generation: a
+new tunnel, its routes closed, its connector's token stored, the gate's configuration verified, and,
+once Doctor's required checks pass and the initial owner exists, the clearance, then the fence removed.
+It stops, the path closed, while anything earlier is left at Cloudflare; attempts whose outcome is not
+known stay in the ledger, and every `tunnel-remove` looks them up again. The routes at Cloudflare stay
+closed until the next install run with the token publishes them. On a restored or cloned host,
+`tunnel-provision` binds the tunnel here: stop the installation it came from first, since its tunnel is
+deleted only once Cloudflare lists no connector of it.
+
+**After a takeover.** A backup holds the journal and the ledger, never the connector's token, the
+clearance or the fence, and a takeover puts them back closed and still bound to the old host
+([Taking over](#taking-over), ADR 0123). Its install runs exit 4 until `tunnel-provision` binds the
+tunnel here, as above: the old generation is taken down at Cloudflare, so its DNS records no longer
+stand in the way of the new one's. Nothing needs deleting in the dashboard.
+
+**Discard** never changes anything at Cloudflare, and never forgets what is there. While the ledger
+records anything there not confirmed removed, or an attempt whose outcome is not known, discard is
+refused, listing it and naming `tunnel-remove`. To leave it there instead, give
+`LEAVE_CLOUDFLARE_RESOURCES=<the tunnel's name>` in the answers: discard then writes, before it removes
+anything, a cleanup record, `<ETC_ROOT>/.cloudflare-cleanup/<instance>-<installation id>` (root's, mode
+600), holding the account and zone, every tunnel and record by id and name with its last known state,
+and the attempts to search for (by name, or by the record's comment). It holds no credential, survives
+the discard, and its path is printed. Delete what it lists in the dashboard when it is no longer needed.
+A copy restored or cloned onto this host, whose tunnel is still bound to the host it came from, is
+discarded without either: what its ledger lists is that installation's, which may still use it.
 
 ### Fixed addresses on `edge`
 
@@ -4104,11 +4242,9 @@ with the site certificate, checked first from its file and then through the list
 redirects to HTTPS.
 
 **Reports.** Every install run, `status` and Doctor show the site CA's end date and its fingerprint:
-a warning from 12 months before its end, an error from 3 months before it. Its rotation, with the old
-and new CA trusted side by side until every device trusts the new one
-(`ekklesia-install ca-rotate --site`), comes with a later part of the installer; until then that
-command is refused. `certificates.public` and `certificates.internal` in Doctor show the site
-certificate, and `certificates.internal` the site CA.
+a warning from 12 months before its end, an error from 3 months before it: rotate it before then
+(below, "Rotating the site CA"). `certificates.public` and `certificates.internal` in Doctor show the
+site certificate, and `certificates.internal` the site CA.
 
 ##### Getting the site CA onto devices, securely
 
@@ -4160,8 +4296,51 @@ Trust it **for websites only**. Each platform, roughly (menu names change betwee
 - **Displays:** a screen that shows Signage must trust the site CA the same way, by its own platform,
   before it can reach the installation.
 
-**When the site CA is rotated**, every device that trusts it must trust its successor: export and check
-it the same way, and remove the old one once the rotation finishes.
+##### Rotating the site CA
+
+The site CA lasts 10 years. Rotate it before then, when `status` or Doctor warns that its end is near,
+or whenever you want a new one. Its devices are the ones that must take part, so the rotation waits
+for you between its steps, and every device keeps working throughout: each trusts the old CA and the
+new side by side until the site certificate comes from the new one.
+
+1. **Begin**, on the server:
+
+   ```bash
+   sudo deploy/ekklesia-install ca-rotate --site --instance <instance>
+   ```
+
+   This makes the new site CA, constrained to the same host names. The site certificate still comes
+   from the old one, so nothing changes for any device yet.
+2. **Give every device the new CA.** `site-ca export` now writes the **new** CA, and says its
+   fingerprint:
+
+   ```bash
+   sudo deploy/ekklesia-install site-ca export --instance <instance> --out site-ca-new.crt
+   ```
+
+   Install it on each device exactly as above, checking its fingerprint first, and **keep the old one**
+   for now. `status` shows both fingerprints while the rotation is under way.
+3. **Confirm**, once every device trusts the new CA, by typing the instance's name:
+
+   ```bash
+   sudo deploy/ekklesia-install ca-rotate --site --instance <instance> --confirm <instance>
+   ```
+
+   The site certificate is reissued from the new CA, served by the routing service, and checked
+   through the listener against the new CA alone. A device that does not trust the new CA stops
+   trusting the sites from here, so confirm only once every device does.
+4. **Finish**, right after:
+
+   ```bash
+   sudo deploy/ekklesia-install ca-rotate --site --instance <instance> --finish --confirm <instance>
+   ```
+
+   The old CA leaves the installation's trust, and is archived, root-only, in
+   `routing/site-ca/archive/`. Then remove the old site CA from every device, as above.
+
+Each step can be interrupted and run again. A step run out of order is refused and changes nothing.
+Replacing the site CA after a compromise of the server, at once and without this overlap, is not part
+of the compromise recovery (`ekklesia-install rotate`) yet; it comes with a later part of the installer.
 
 **Which clients enforce the Name Constraints** on a CA you installed yourself is not yet confirmed for
 every platform. The installer suite confirms that OpenSSL 3 and Node refuse a certificate from the site

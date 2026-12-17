@@ -65,6 +65,12 @@ export interface CloudflareFake {
   landLate(): (string | null)[];
   tunnels(): FakeTunnelView[];
   tunnel(id: string): {
+    id: string;
+    account: string;
+    name: string;
+    created_at: string;
+    deleted_at: string | null;
+    config_src: string;
     token: string;
     config: unknown;
     version: number;
@@ -90,6 +96,8 @@ export interface CloudflareFake {
       comment?: string | null;
     },
   ): FakeRecord;
+  changeRecord(zone: string, id: string, changes: Record<string, unknown>): void;
+  deleteRecord(zone: string, id: string): void;
   connect(id: string, options?: { connector?: string; originIp?: string }): string;
   disconnect(id: string, connector?: string): void;
 }
