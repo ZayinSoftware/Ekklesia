@@ -2083,6 +2083,10 @@ These need Docker and build images locally; nothing is pushed or published.
   duration and its number of installer runs, and the parts' runs add up to one full run's, but for
   H's install, which `tunnel` and `remote` each make again when they run without `builder`. A seventh
   leg, `upgrade`, runs `scripts/test-upgrade-host.sh` (below) instead of a part of the suite.
+  The `tunnel` and `managed` parts restart Docker itself, for ADR 0109 §10's proof that a tunnel's
+  fence holds across a Docker restart, but only on a GitHub Actions runner, which is the job's own
+  machine. Run anywhere else, they say so and leave out only those checks: the suite never restarts
+  a workstation's Docker.
 
   It prints the services' memory peaks under their limits.
 - `sudo bash scripts/test-upgrade-host.sh` (CI `installer-part (upgrade)`, a leg of the

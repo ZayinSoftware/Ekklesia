@@ -654,6 +654,8 @@ describe("the steps (ADR 0109 §12, ADR 0113 §1)", () => {
       code.indexOf("say_cloudflare_untouched() {"),
     );
     const steps = [
+      "fault_point tunnel-close start",
+      'write_file "$state/fence"',
       "fault_point tunnel-close fenced",
       "fault_point tunnel-close cleared",
       "fault_point tunnel-close closing",
