@@ -794,11 +794,13 @@ jobs:
   # third (slice S8-4b2), with the recoveries that follow it. Listed last.
   #
   # As one job it took 19 to 25 minutes and grew with each recovery slice (#245), so the backup share's
-  # suite runs as two parts at once (tests/ci-storage-parts.test.ts): `proof`, with the
+  # suite runs as three parts at once (tests/ci-storage-parts.test.ts): `proof`, with the
   # storage-encryption check, runs its sections 1 to 14 (about 13 minutes); `takeover` runs sections 1
-  # to 12 again, which make what a takeover starts from, then the takeover and everything after it
-  # (about 20). No section is left out. The limit leaves room for a slow runner, which takes half as
-  # long again.
+  # to 12 again, which make what a takeover starts from, then the takeover and the recoveries after it
+  # (about 20); `tunnel` runs sections 19 and 20 alone, a managed Cloudflare tunnel's installation
+  # backed up, taken over onto another host and bound there, against a TEST-ONLY fake of Cloudflare's
+  # API. No section is left out. The limit leaves room for a slow runner, which takes half as long
+  # again.
   storage-part:
     needs: queue-reuse
     if: ${{ !cancelled() }}
@@ -808,7 +810,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [proof, takeover]
+        part: [proof, takeover, tunnel]
     env:
       EKKLESIA_BACKUP_SHARE_PART: ${{ matrix.part }}
     steps:
@@ -850,7 +852,7 @@ jobs:
 
       - name: Mount a real SMB 3 backup share only with encryption required, and read it back (${{ matrix.part }})
         if: needs.queue-reuse.outputs.reuse != 'true'
-        run: sudo --preserve-env=EKKLESIA_BACKUP_SHARE_PART bash scripts/test-backup-share-host.sh
+        run: sudo --preserve-env=EKKLESIA_BACKUP_SHARE_PART,EKKLESIA_TEST_REGISTRY_MIRROR bash scripts/test-backup-share-host.sh
 
   # The storage suites' required check: it passes only when every part has. `always()`, not
   # `!cancelled()`: a required check that is skipped counts as passing, so this job must run, and fail,

@@ -1379,15 +1379,16 @@ differences, and then `install` takes it over.
   as `create-audit-key.sh` leaves one (the anchors tick binds each copy to it). The instance runs isolated
   with it, so its checkpoints are signed, and the restore ends `verified`, still isolated.
 - **Taken over by `install`.** `sudo deploy/ekklesia-install install --answers <file>`, with the
-  installation's own answers: its `PROXY` and ingress, and its `BACKUP_SHARE` with
+  installation's own answers: its `PROXY`, `PRIVATE` and ingress, and its `BACKUP_SHARE` with
   `BACKUP_SHARE_CREDENTIALS` holding the share's new password. The run makes every check that can
   refuse it first (the tunnel and proxy checks, and the host names claimed under the host name lock),
-  and records how the installation is reached (its `PROXY` replaces the restore's `none`). Only then
-  does it stop the isolated services and remove the isolation overlay, and it brings the instance onto
-  the network through its normal steps, under their normal authorization. A refused run leaves it
-  isolated and `verified`. Until every step has run, `status` shows it as being taken over, not yet
-  the live installation, and only `install` continues it, held to the `PROXY` it began with; then it
-  is recorded `taken-over`.
+  and records how the installation is reached (its `PROXY` replaces the restore's `none`, and its
+  `PRIVATE` the one recorded with it, which decided nothing there). Only then does it stop the
+  isolated services and remove the isolation overlay, and it brings the instance onto the network
+  through its normal steps, under their normal authorization. A refused run leaves it isolated and
+  `verified`. Until every step has run, `status` shows it as being taken over, not yet the live
+  installation, and only `install` continues it, held to the `PROXY` and `PRIVATE` it began with; then
+  it is recorded `taken-over`.
 - **Its backups continue in the run's repositories, and only in them.** The restore records each
   repository it read the run from (data, anchors and keys) by its restic identifier, and a restore
   continued later reads only those. The install refuses a repository whose identifier differs before
