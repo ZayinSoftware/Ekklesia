@@ -775,14 +775,15 @@ recorded_network() { marker_get "$(network_file)" "$1"; }
 
 # network_answer <key> <recorded key> <default>: the answer, else the recorded value, else the default.
 # A given answer that differs from the recorded one is refused: an install run never changes it. The one
-# exception is a verified takeover's PROXY=none, which is the restore's own (restore_host_answers forces
-# it), never the installation's: the install run that takes it over gives the live PROXY, and records it
-# before the instance leaves isolation (command_install), so a run that continues the takeover is held
-# to it like any other.
+# exception is a verified takeover's PROXY=none, and the PRIVATE recorded with it, which are the
+# restore's own (restore_host_answers forces PROXY=none, so PRIVATE decided nothing there), never the
+# installation's: the install run that takes it over gives the live PROXY and PRIVATE (a tunnel, or any
+# public path, needs PRIVATE=no), and records them before the instance leaves isolation
+# (command_install), so a run that continues the takeover is held to them like any other.
 network_answer() {
   local key="$1" recorded
   recorded="$(recorded_network "$2")"
-  if [[ "$key" == PROXY && "$recorded" == none ]] && takeover_unbound; then
+  if [[ "$key" == PROXY || "$key" == PRIVATE ]] && [[ "$(recorded_network proxy)" == none ]] && takeover_unbound; then
     recorded=""
   fi
   if [[ -n "${answers[$key]+set}" ]]; then

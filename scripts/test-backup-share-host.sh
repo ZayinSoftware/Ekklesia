@@ -2726,6 +2726,10 @@ for expected in "Taking over: instance rebound, restored from run ${managed_run}
   [[ "$output" == *"$expected"* ]] || fail "the install run that takes N over did not say: ${expected}: ${output}"
 done
 grep -qx 'result=taken-over' "$rebound_state/restore" || fail "N is not recorded as taken over: $(cat "$rebound_state/restore")"
+# How N is reached is the install run's, in place of the restore's PROXY=none and the PRIVATE recorded
+# with it: the restore's answers gave no PRIVATE, as an operator's need not.
+grep -qx 'proxy=tunnel' "$rebound_etc/network" && grep -qx 'private=no' "$rebound_etc/network" ||
+  fail "N's takeover did not record how it is reached: $(cat "$rebound_etc/network")"
 rebound_prefix="$(sed -n 's/^tunnel-subnet=\(.*\)\.0\/24$/\1/p' "$rebound_etc/network")"
 [[ -n "$rebound_prefix" ]] || fail "N has no tunnel subnet."
 [[ "$(cf_get .requests)" == "$requests" ]] || fail "N's restore or takeover reached Cloudflare."

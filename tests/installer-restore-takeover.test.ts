@@ -742,6 +742,52 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
     }
   });
 
+  // The restore records PRIVATE's default (yes) beside its PROXY=none, where it decided nothing. A public
+  // installation, a tunnel above all, is taken over with PRIVATE=no: refused before, so the documented
+  // takeover of a managed tunnel could never leave isolation (found by the host suite's tunnel part).
+  it("takes the live PRIVATE in place of the one recorded with the restore's none only until an install run binds it", async () => {
+    for (const [state, proxy, given, taken] of [
+      ["verified", "none", "existing", true],
+      ["taking-over", "none", "none", false],
+      ["taken-over", "none", "none", false],
+      ["no restore", "none", "none", false],
+      // Bound by an earlier run with its PROXY, and the PRIVATE that run gave, before it was stopped.
+      ["verified", "existing", "existing", false],
+    ] as const) {
+      const installation = await Installation.create();
+      if (state !== "no restore") {
+        await recorded(installation, VERIFIED.replace("result=verified", `result=${state}`));
+      }
+      await mkdir(path.join(installation.work, "new/etc/restored"), { recursive: true });
+      await writeFile(
+        path.join(installation.work, "new/etc/restored/network"),
+        `proxy=${proxy}\norigins=same\ndashboard-hostname=\nprivate=yes\nhostnames=files.example.org www.example.org\ningress-subnet=\n`,
+      );
+      const result = await installation.run(
+        [
+          target(),
+          "answers[HOSTNAME]=www.example.org; answers[STORAGE_HOSTNAME]=files.example.org",
+          'compose_args=(--project-name ekklesia-restored --file "$WORK/compose.yaml")',
+          `answers[PROXY]=${given}`,
+          "answers[PRIVATE]=no",
+          ...(given === "none"
+            ? []
+            : ['answers[PUBLIC_HOSTNAMES]="www.example.org files.example.org"']),
+          'resolve_network_answers && echo "PROXY=${answers[PROXY]} PRIVATE=${answers[PRIVATE]}"',
+        ].join("\n"),
+      );
+      if (taken) {
+        expect(result.code, state).toBe(0);
+        expect(result.output).toContain(`PROXY=${given} PRIVATE=no`);
+      } else {
+        expect(result.code, `${state} ${proxy}`).toBe(1);
+        expect(result.output).toContain(
+          "PRIVATE differs from what instance restored was installed with (yes); an install run never changes how it is reached.",
+        );
+      }
+    }
+  });
+
   it("leaves isolation only once nothing can refuse the run, and is being taken over until the run finishes", async () => {
     const installation = await Installation.create();
     await recorded(installation, VERIFIED);
