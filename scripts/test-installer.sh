@@ -62,7 +62,12 @@
 #     cleanup record with LEAVE_CLOUDFLARE_RESOURCES; tunnel-remove needing the token and the tunnel's
 #     name, stopping before the tunnel while a connector is listed (closing, nothing disconnected), then
 #     complete, and no remote call after; tunnel-provision making generation 2 at Cloudflare once the
-#     first is taken down, then published, its records naming the new tunnel alone;
+#     first is taken down, then published, its records naming the new tunnel alone; a cloned host (its
+#     state directory copied) given no token, install and tunnel-remove refused with no remote call,
+#     and tunnel-provision deleting no tunnel while the original's connector is listed, then binding
+#     the clone with generation 3; tunnel-remove killed at each point after the fence, then the gate,
+#     the routing service, the guard, the connector and Docker restarted, the path staying closed; and a
+#     binding to another host refusing the connector its token, also after Docker restarted;
 #   - a proxy on another machine (PROXY_LISTEN, ADR 0104 §13, ADR 0114), with stand-in sources holding
 #     TEST-ONLY documentation addresses inside the test's own containers, never a firewall change: the
 #     refusals of ADR 0114 §2; one binding on exactly PROXY_LISTEN; closed until the attended check;
@@ -861,6 +866,121 @@ make_h_alone() {
   other_answers "$h" "$h_group" | put "${stage}/answers/h.env"
   installer_with_password h-install 0 "$(openssl rand -hex 24)" install --answers "${stage}/answers/h.env"
   expect_output "H" "Local readiness: verified through the routing endpoint."
+}
+
+# path_state <instance> <gate address> <image>: one observation of the instance's tunnel path, from
+# where its connector stands, as one word:
+#   - `closed`: the gate refused a new connection, and the connector's token volume holds no token;
+#   - `open: <what>`: the gate passed data on a new connection, or kept one open while its container
+#     ran the whole time, or the volume holds a token;
+#   - `unavailable`: a probe could not run, or could not reach the gate (Docker restarting, the gate's
+#     container not running yet). That shows neither, and is never counted as closed.
+# While the gate's container is stopped, nothing holds its address: a new connection waits for the
+# address's lookup to fail, which can outlast the check's window (tunnel-check.mjs's
+# REFUSAL_WINDOW_MS), and the check then says it was kept open. So a connection kept open counts as
+# open only when the gate's container ran, started at the same moment, before and after the probe.
+path_state() {
+  local gate token before after
+  before="$(docker inspect --format '{{.State.Running}} {{.State.StartedAt}}' "ekklesia-$1-tunnel-gate-1" 2>/dev/null || true)"
+  gate="$(docker run --rm --network "ekklesia-$1_tunnel" --read-only --cap-drop ALL "${label[@]}" \
+    -v "${stage}/src/deploy/scripts:/check:ro" --entrypoint node "$3" \
+    /check/tunnel-check.mjs refuses "$2" 8443 2>/dev/null || true)"
+  after="$(docker inspect --format '{{.State.Running}} {{.State.StartedAt}}' "ekklesia-$1-tunnel-gate-1" 2>/dev/null || true)"
+  token="$(docker run --rm --network none "${label[@]}" -v "ekklesia-$1_tunnel-token:/volume:ro" --entrypoint sh \
+    "$postgres_image" -c 'if [ -e /volume/token ]; then stat -c "%u %a %s" /volume/token; else echo absent; fi' \
+    2>/dev/null || true)"
+  case "$gate" in
+  "ok     the exposure gate refuses a new connection") gate=closed ;;
+  "failed the exposure gate passed data on a new connection")
+    echo "open: the gate let a new connection through (it passed data on it)"
+    return
+    ;;
+  "failed the exposure gate kept a new connection open")
+    if [[ "$before" == "true "* && "$after" == "$before" ]]; then
+      echo "open: the gate let a new connection through (it kept it open)"
+      return
+    fi
+    gate=unavailable
+    ;;
+  *) gate=unavailable ;;
+  esac
+  case "$token" in
+  absent) token=closed ;;
+  [0-9]*" "[0-7]*" "[0-9]*)
+    echo "open: the connector's token volume holds a token (owner, mode and size ${token})"
+    return
+    ;;
+  *) token=unavailable ;;
+  esac
+  if [[ "$gate" == closed && "$token" == closed ]]; then echo closed; else echo unavailable; fi
+}
+# started_since <moment in seconds> <container...>: each container runs, started at or after that moment.
+started_since() {
+  local moment="$1" container state
+  shift
+  for container in "$@"; do
+    state="$(docker inspect --format '{{.State.Running}} {{.State.StartedAt}}' "$container" 2>/dev/null)" || return 1
+    [[ "$state" == "true "* ]] && (($(date -d "${state#true }" +%s) >= moment)) || return 1
+  done
+}
+# restart_watched <what> <instance> <gate address> <image> "<container...>" <command...>: a restart, with
+# the path watched the whole way through. The path must be observed closed first. Then the command runs
+# in the background, and path_state is observed over and over: while the command runs; until each
+# container named (space-separated, maybe none) runs again, started since; and then for at least 5 s,
+# more than two of the guard's 2 s cycles, with at least two `closed` observations in that time. One
+# `open` observation fails at once, whatever comes after it. An `unavailable` one is only repeated. At
+# most 3 minutes.
+restart_watched() {
+  local what="$1" instance="$2" address="$3" image="$4" containers=() state moment pid settled="" closed=0
+  read -r -a containers <<<"$5"
+  shift 5
+  state="$(path_state "$instance" "$address" "$image")"
+  [[ "$state" == closed ]] || fail "${what}: the path was not observed closed before the restart (${state})."
+  moment="$(date +%s)"
+  "$@" >/dev/null 2>&1 &
+  pid=$!
+  while :; do
+    state="$(path_state "$instance" "$address" "$image")"
+    [[ "$state" != open:* ]] || fail "${what}: ${state#open: }."
+    if [[ -z "$settled" ]] && ! kill -0 "$pid" 2>/dev/null && started_since "$moment" "${containers[@]}"; then
+      settled="$(date +%s)"
+    elif [[ -n "$settled" && "$state" == closed ]]; then
+      closed=$((closed + 1))
+      if ((closed >= 2 && $(date +%s) - settled >= 5)); then break; fi
+    fi
+    (($(date +%s) - moment < 180)) ||
+      fail "${what}: within 3 minutes, the services did not all run again, or the path was not seen closed twice over 5 s after (last: ${state})."
+    sleep 0.5
+  done
+  wait "$pid" || fail "${what}: the restart itself failed (${*})."
+}
+# restart_docker <what> <instance> <gate address> <image> "<container...>": Docker itself restarted, as
+# a host's update or administrator restarts it: every container stops, and those with a restart policy
+# start again. Watched as restart_watched watches it, the containers named being those Docker must
+# start again. Only on a GitHub Actions runner, which is this job's own machine; anywhere else the suite
+# never restarts someone's Docker, and this returns 1 saying so, for the caller to skip what needs it.
+restart_docker() {
+  if [[ "${GITHUB_ACTIONS:-}" != true ]]; then
+    echo "     not run here: the suite restarts Docker only on a CI runner, its job's own machine"
+    return 1
+  fi
+  restart_watched "$1" "$2" "$3" "$4" "$5" sudo -n systemctl restart docker
+  docker info >/dev/null 2>&1 || fail "${1}: Docker does not answer after its restart."
+}
+# instance_healthy_again <instance>: after Docker restarted, every container of the instance that has a
+# health check reports healthy again, within 3 minutes.
+instance_healthy_again() {
+  local id health waiting
+  for _ in $(seq 1 90); do
+    waiting=0
+    for id in $(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-$1"); do
+      health="$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id" 2>/dev/null)" || health=gone
+      [[ -z "$health" || "$health" == healthy ]] || waiting=1
+    done
+    ((waiting)) || return 0
+    sleep 2
+  done
+  fail "instance ${1}'s services were not healthy again within 3 minutes of Docker's restart."
 }
 
 if runs_part builder; then
@@ -1942,12 +2062,28 @@ hrun test ! -e "${etc_root}/${t}/tunnel/connector/token" -a -f "${t_state}/fence
 [[ "$(docker inspect --format '{{.State.Running}}' "$(t_container tunnel)")" == false ]] || fail "T's connector still runs."
 t_wait_closed "removed"
 hrun test -f "${t_files}/token-1" -a -f "${t_files}/token-2" || fail "tunnel-remove deleted an operator's token file."
-# Restarts, the path closed: it stays closed.
+# Restarts, the path closed: it stays closed, watched from before each restart until more than two of
+# the guard's cycles after the service runs again (restart_watched).
 for service in tunnel-gate tunnel-guard routing; do
-  docker restart "$(t_container "$service")" >/dev/null || fail "T's ${service} could not be restarted."
+  restart_watched "T removed, and its ${service} restarted" "$t" "$t_gate" "$t_image" "$(t_container "$service")" \
+    docker restart "$(t_container "$service")"
 done
-sleep 5
-t_refuses && [[ "$(t_token_copy)" == absent ]] || fail "T's path opened after its services restarted."
+# Docker itself restarted, the removal complete (ADR 0109 §10), with no installer run: T's services start
+# again, the connector stays stopped as tunnel-remove left it, and the path stays closed, watched from
+# before the restart through more than two of the guard's cycles after it. H, beside it, is ready again.
+if restart_docker "T removed, and Docker restarted" "$t" "$t_gate" "$t_image" \
+  "$(t_container tunnel-gate) $(t_container tunnel-guard) $(t_container routing)"; then
+  [[ "$(docker inspect --format '{{.State.Running}}' "$(t_container tunnel)")" == false ]] ||
+    fail "Docker's restart started T's connector, which tunnel-remove stopped."
+  instance_healthy_again "$t"
+  instance_healthy_again "$h"
+  for _ in $(seq 1 20); do
+    [[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" != 200 ]] || break
+    sleep 3
+  done
+  [[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "H was not ready again after Docker restarted."
+  echo "     Docker restarted after the removal: T's path stayed closed, and H is ready again"
+fi
 installer t-removed-token 1 install --answers "${stage}/answers/t.env"
 expect_output "removed, with a token file" "reconnect it with ekklesia-install tunnel-provision"
 installer t-removed 0 install --answers "${stage}/answers/t-run.env"
@@ -2556,10 +2692,159 @@ expect_output "N, generation 2, published" "published: 2 of 2 host names"
 leaks="$(hrun sh -c 'grep -rlF "$4" "$1" "$2" "$3" 2>/dev/null || true' \
   leaks "${stage}/runs" "${etc_root}/${n}" "${state_root}/${n}" "$n_admin")"
 [[ -z "$leaks" ]] || fail "the administrative token appears in ${leaks//$'\n'/, }."
-docker rm --force "${project}-cloudflare" "${project}-n-connector" >/dev/null
+pass "tunnel-provision makes a new generation at Cloudflare once the earlier one is taken down, its routes closed and the path open here; the next run with the token publishes it, its records naming the new tunnel alone"
+
+# n_refuses: N's gate refuses a connection. n_token_copy: the connector's token as its volume holds it,
+# owner, mode and size, or `absent`.
+n_refuses() {
+  docker run --rm --network "ekklesia-${n}_tunnel" --read-only --cap-drop ALL "${label[@]}" \
+    -v "${stage}/src/deploy/scripts:/check:ro" --entrypoint node "$n_image" \
+    /check/tunnel-check.mjs refuses "${n_prefix}.126" 8443 >/dev/null 2>&1
+}
+n_token_copy() {
+  docker run --rm --network none "${label[@]}" -v "ekklesia-${n}_tunnel-token:/volume:ro" --entrypoint sh "$postgres_image" \
+    -c 'if [ -e /volume/token ]; then stat -c "%u %a %s" /volume/token; else echo absent; fi'
+}
+
+# A cloned host (ADR 0109 §7 and §10, ADR 0123 §5). N's state directory is copied as a copy of the
+# host's disk leaves it: the same path, but another directory (another inode), the one the journal is
+# not bound to. Its guard, started again as the clone's boot starts it, gives the connector no token,
+# and the gate refuses. On the clone, install and tunnel-remove are refused and status says why, none of
+# them reaching Cloudflare. tunnel-provision then binds it here. While Cloudflare still lists the
+# original's connector (the stand-in), it closes the routes and deletes the records, never the tunnel,
+# and makes no new one. Once the original is stopped, it takes the earlier generation down and makes
+# generation 3, bound to the clone's directory, and the path opens. The original's directory is kept
+# beside it (`.original`), where N's other services still write until Docker restarts them below.
+n_tunnel_name="$(cf_get '.tunnels[] | select(.deleted_at == null) | .name')"
+n_bound_state="$(hrun sed -n 's/^binding-state=//p' "$n_journal")"
+hrun sh -c 'mv "$1" "$1.original" && cp -a "$1.original" "$1"' clone "${state_root}/${n}" ||
+  fail "N's state directory could not be copied."
+[[ "$(hrun stat -c %i "${state_root}/${n}")" != "$n_bound_state" ]] ||
+  fail "the copy of N's state directory is the directory the journal is bound to."
+docker restart "$(n_container tunnel-guard)" >/dev/null || fail "N's guard could not be started again on the clone."
+for attempt in $(seq 1 30); do
+  n_refuses && [[ "$(n_token_copy)" == absent ]] && break
+  ((attempt < 30)) || fail "N's guard gave the clone's connector a token, or its gate is open."
+  sleep 1
+done
+requests="$(cf_get .requests)"
+installer n-clone-install 1 install --answers "${stage}/answers/n.env"
+expect_output "N, cloned" "it was restored or cloned here. The guard gives the connector no token, no connector is started, and Cloudflare is not called. ekklesia-install tunnel-provision binds it here"
+installer n-clone-remove 1 tunnel-remove --answers "${stage}/answers/n.env" --confirm "$n_tunnel_name"
+expect_output "N, cloned, tunnel-remove" "so removal is refused here (ADR 0109 §10)"
+installer n-clone-status 0 status --answers "${stage}/answers/n-run.env"
+expect_output "N's status, cloned" "managed, generation 2: bound to another host (restored or cloned here), so closed; ekklesia-install tunnel-provision binds it here"
+[[ "$(cf_get .requests)" == "$requests" ]] || fail "a run on the clone reached the Cloudflare fake."
+n_refuses && [[ "$(n_token_copy)" == absent ]] || fail "N's path opened on the clone."
+# The original still runs: its connector, the stand-in, is the one Cloudflare lists.
+installer n-clone-provision-live 1 tunnel-provision --answers "${stage}/answers/n.env" --confirm "$n_tunnel_name"
+expect_output "N, cloned, tunnel-provision" "it was restored or"
+expect_output "N, cloned, tunnel-provision" "connectors are still connected (${n_connector} on tunnel ${n_tunnel} ${n_tunnel_name})"
+expect_output "N, cloned, tunnel-provision" "the earlier generation is not taken down at Cloudflare (see above), so no new one is made."
+[[ "$(cf_get '[.tunnels[] | select(.deleted_at == null) | .id] | join(" ")')" == "$n_tunnel" ]] ||
+  fail "tunnel-provision on the clone deleted the original's tunnel, or made another, while its connector was listed."
+[[ "$(cf_get ".tunnels[] | select(.id == \"${n_tunnel}\") | .status")" == healthy ]] ||
+  fail "tunnel-provision on the clone disconnected the original's connector."
+[[ "$(cf tunnel "{\"id\":\"${n_tunnel}\"}" | hrun jq -c .config)" == '{"ingress":[{"service":"http_status:404"}]}' &&
+  "$(cf_records | hrun jq length)" == 0 ]] || fail "tunnel-provision on the clone left the original's routes or records."
+n_refuses && [[ "$(n_token_copy)" == absent ]] || fail "N's path opened on the clone while the original's tunnel stays."
+# The original stopped: its connector gone from Cloudflare's list, and from the connector's address.
+docker rm --force "${project}-n-connector" >/dev/null
+cf disconnect "{\"id\":\"${n_tunnel}\",\"connector\":\"${n_connector}\"}" >/dev/null
+installer n-clone-provision 0 tunnel-provision --answers "${stage}/answers/n.env" --confirm "$n_tunnel_name"
+expect_output "N, cloned, tunnel-provision again" "Reprovisioned: generation 3 is open here."
+[[ "$(cf_get '[.tunnels[] | select(.deleted_at == null)] | length')" == 1 &&
+  "$(cf_get '.tunnels[] | select(.deleted_at == null) | .id')" != "$n_tunnel" ]] ||
+  fail "tunnel-provision on the clone did not replace the original's tunnel with one new tunnel."
+n_tunnel="$(cf_get '.tunnels[] | select(.deleted_at == null) | .id')"
+n_tunnel_name="$(cf_get '.tunnels[] | select(.deleted_at == null) | .name')"
+[[ "$(cf tunnel "{\"id\":\"${n_tunnel}\"}" | hrun jq -r .token)" == "$(hrun cat "${etc_root}/${n}/tunnel/connector/token")" ]] ||
+  fail "the clone's stored connector token is not its new tunnel's."
+[[ "$(hrun sed -n 's/^generation=//p;s/^exposure=//p;s/^binding-state=//p' "$n_journal" | paste -sd ' ' -)" == "3 $(hrun stat -c %i "${state_root}/${n}") cleared" ]] ||
+  fail "N's journal is not generation 3, cleared, bound to the clone's state directory."
+n_ready || fail "N's path is not open on the clone after tunnel-provision."
+pass "a cloned host: no token and the gate refuses; install and tunnel-remove refused and no call to Cloudflare; tunnel-provision deletes no tunnel while the original's connector is listed, then binds the clone with generation 3 once it is gone"
+
+# The fence holds across restarts (ADR 0109 §10): tunnel-remove killed at each point of its local close,
+# before it contacts Cloudflare, then the gate, the routing service, the guard and the connector
+# restarted one at a time, and then Docker itself, with no installer run. At each, the connector gets
+# no token and the gate refuses. Before the fence is written nothing is closed, so the points are those
+# after it. N's own connector runs, as Docker restarts it all along with the fake's token, which
+# cloudflared refuses (above). Put back by hand between points: the fence removed, the clearance and the
+# journal restored. Docker's restart also ends the Cloudflare fake, which nothing after this needs.
+n_state="${etc_root}/${n}/tunnel/state"
+# n_closed <what>: the gate refuses and the connector's token volume is empty, now and 3 s later, longer
+# than the guard's cycle, with the fence in place. Only to establish the closed state the killed run
+# left (its closing timed by the tunnel part's measurements); every restart after it is watched by
+# restart_watched, where one observation of an open path fails.
+n_closed() {
+  local attempt
+  for attempt in $(seq 1 30); do
+    n_refuses && [[ "$(n_token_copy)" == absent ]] && break
+    ((attempt < 30)) || fail "N's path is open, or its connector has a token, after ${1}."
+    sleep 1
+  done
+  sleep 3
+  n_refuses && [[ "$(n_token_copy)" == absent ]] || fail "N's path opened again after ${1}."
+  hrun test -f "${n_state}/fence" || fail "N's fence is gone after ${1}."
+}
+n_wait_open() {
+  for _ in $(seq 1 90); do
+    n_ready && return 0
+    sleep 1
+  done
+  fail "N's path did not open again through its gate within 90 s (${1})."
+}
+hrun cp -p "${n_state}/clear" "${stage}/n-saved-clear"
+hrun cp -p "$n_journal" "${stage}/n-saved-journal"
+docker_restarts=0
+for point in fenced cleared closing stopped; do
+  fault="tunnel-close:${point}"
+  installer "n-remove-killed-${point}" 137 tunnel-remove --answers "${stage}/answers/n.env" --confirm "$n_tunnel_name"
+  fault=""
+  expect_output "N, tunnel-remove killed at ${point}" "fault injected at tunnel-close:${point}"
+  n_closed "tunnel-remove killed at ${point}"
+  # Each restart watched from before it until more than two of the guard's cycles after the service
+  # runs again (restart_watched): one observation of an open path fails, whatever follows. The
+  # connector, which Docker starts over and over without a token, is not waited for.
+  for service in tunnel-gate routing tunnel-guard tunnel; do
+    containers="$(n_container "$service")"
+    [[ "$service" != tunnel ]] || containers=""
+    restart_watched "tunnel-remove killed at ${point}, and N's ${service} restarted" "$n" "${n_prefix}.126" "$n_image" \
+      "$containers" docker restart "$(n_container "$service")"
+    hrun test -f "${n_state}/fence" || fail "N's fence is gone after its ${service} restarted."
+  done
+  if restart_docker "tunnel-remove killed at ${point}, and Docker restarted" "$n" "${n_prefix}.126" "$n_image" \
+    "$(n_container tunnel-gate) $(n_container routing) $(n_container tunnel-guard)"; then
+    docker_restarts=$((docker_restarts + 1))
+    hrun test -f "${n_state}/fence" || fail "N's fence is gone after Docker restarted."
+  fi
+  hrun sh -c 'cp -p "$2" "$1/journal" && cp -p "$3" "$1/state/clear" && rm -f "$1/state/fence"' \
+    put-back "${etc_root}/${n}/tunnel" "${stage}/n-saved-journal" "${stage}/n-saved-clear"
+  instance_healthy_again "$n"
+  n_wait_open "put back after tunnel-remove killed at ${point}"
+done
+echo "     Docker restarted ${docker_restarts} times"
+pass "tunnel-remove killed at each point after the fence, then the gate, the routing service, the guard and the connector each restarted, and Docker restarted: the connector gets no token and the gate refuses, with no installer run"
+
+# The host binding (ADR 0109 §10): bound to another host in the test's own journal edit, as a restore
+# or clone leaves it, the guard gives the connector no token, also once Docker has restarted.
+hrun sh -c 'sed "s/^binding-machine=.*/binding-machine=sha256:$2/" "$1" >"$1.edit" && chmod 600 "$1.edit" && mv -f "$1.edit" "$1"' \
+  bind "$n_journal" "$(printf 'TEST-ONLY another host' | sha256sum | cut -d ' ' -f 1)"
+for _ in $(seq 1 30); do
+  n_refuses && [[ "$(n_token_copy)" == absent ]] && break
+  sleep 1
+done
+n_refuses && [[ "$(n_token_copy)" == absent ]] || fail "N's guard gave its connector a token while bound to another host."
+restart_docker "bound to another host, and Docker restarted" "$n" "${n_prefix}.126" "$n_image" \
+  "$(n_container tunnel-gate) $(n_container routing) $(n_container tunnel-guard)" || :
+hrun cp -p "${stage}/n-saved-journal" "$n_journal"
+instance_healthy_again "$n"
+n_wait_open "bound to its host again"
+pass "bound to another host, the guard gives the connector no token and the gate refuses, also after Docker restarted; bound to its own again, the path opens"
+docker rm --force "${project}-cloudflare" >/dev/null
 harness_checkout="${stage}/src"
 harness_mounts=()
-pass "tunnel-provision makes a new generation at Cloudflare once the earlier one is taken down, its routes closed and the path open here; the next run with the token publishes it, its records naming the new tunnel alone"
 
 fi # managed
 if runs_part remote; then
