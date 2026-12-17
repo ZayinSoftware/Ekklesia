@@ -1,14 +1,15 @@
 # 0124: The npm approval wait runs in its own job
 
-- Status: **Proposed** (2026-12-17). It records the maintainer's choice of 2026-12-17, 02:27 UTC,
+- Status: **Accepted** (2026-12-17). It records the maintainer's choice of 2026-12-17, 02:27 UTC,
   "Wait in its own job", made on a finding of the maintainer's review of the release instructions:
   GitHub shows a job's summary on the run's page only once the job finishes, so the table of what
   to approve on npm was not guaranteed to be readable while `publish` waited. Pull request #283
   implemented that choice and merged on 2026-12-17 without this ADR, although 0108 §1 and §8's
-  tests, as 0115 §1 amended them, do not allow the new job. This ADR is the record that should have
-  come with it. If it is not accepted, #283's `approval` job is reverted and the wait returns to
-  `publish`. Publishing stays disabled, and nothing here authorizes a publication, a release, a tag,
-  a settings change or a deployment.
+  tests, as 0115 §1 amended them, do not allow the new job. The independent review then asked the
+  maintainer to accept the credential change itself, and on 2026-12-17, 12:43 UTC, the maintainer
+  accepted this ADR: the `approval` job may mint the existing release App token, with the same
+  permission, only to read and save the draft's staging evidence. Publishing stays disabled, and
+  nothing here authorizes a publication, a release, a tag, a settings change, a deployment or R8.
 - Date: 2026-12-17
 - Amends [0108](0108-github-native-releases-and-npm-staged-publishing.md):
   - §1: `publish` no longer waits for the maintainer's approval on npm; a new job, `approval`, waits
