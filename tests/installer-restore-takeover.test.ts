@@ -788,6 +788,65 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
     }
   });
 
+  // The install run that takes a restore over with a proxy adds its ingress overlay before the step that
+  // writes it. Its check for an interrupted configure listed the isolated API with that overlay, which
+  // Compose refuses as a missing file: so no takeover with any PROXY but none could leave isolation
+  // (found by the host suite's tunnel part).
+  it("lists the isolated API with the files it runs with, never an overlay the run writes later", async () => {
+    const installation = await Installation.create();
+    await recorded(installation, VERIFIED);
+    const etc = path.join(installation.work, "new/etc/restored");
+    await mkdir(path.join(etc, "compose"), { recursive: true });
+    await mkdir(path.join(etc, "env"), { recursive: true });
+    await writeFile(path.join(etc, "compose/compose.yaml"), "services: {}\n");
+    await writeFile(path.join(etc, "resources.yaml"), "services: {}\n");
+    await writeFile(path.join(etc, "isolation.yaml"), "networks: {}\n");
+    await writeFile(path.join(etc, "env/ekklesia.env"), "EKKLESIA_PASSWORD_BREACH_CHECK=off\n");
+    await writeFile(path.join(etc, "first-use"), "password-breach-check=off\n");
+    for (const [api, code, said] of [
+      ["", 0, "NO CONFIGURE LEFT"],
+      ["off", 0, "NO CONFIGURE LEFT"],
+      ["k-anonymity", 1, "the running API still has the previous breach check"],
+    ] as const) {
+      const result = await installation.run(
+        [
+          target(),
+          `install_id=${INSTALLATION}`,
+          'compose_args=(--project-name ekklesia-restored --file "$etc_directory/compose/compose.yaml" --file "$etc_directory/resources.yaml" --file "$etc_directory/isolation.yaml" --file "$etc_directory/tunnel.yaml")',
+          // Compose as it is: a file that is not there is refused.
+          "docker() {",
+          '  if [[ "$1" == compose ]]; then',
+          '    echo "COMPOSE ${*:2}" >>"$WORK/compose-calls"',
+          '    local argument previous=""',
+          '    for argument in "$@"; do',
+          '      [[ "$previous" != --file || -f "$argument" ]] || { echo "open ${argument}: no such file or directory" >&2; return 1; }',
+          '      previous="$argument"',
+          "    done",
+          `    [[ -z "${api}" ]] || echo api-container`,
+          `  elif [[ "$1" == inspect ]]; then printf 'EKKLESIA_PASSWORD_BREACH_CHECK=%s\\n' "${api}"; fi`,
+          "}",
+          'refuse_interrupted_configure && echo "NO CONFIGURE LEFT"',
+          // The run's own Compose files are as they were: the ingress overlay stays for its later steps.
+          'echo "ARGS ${compose_args[*]##*/}"',
+        ].join("\n"),
+      );
+      expect(result.code, api).toBe(code);
+      expect(result.output).toContain(said);
+      if (code === 0) {
+        expect(result.output).toContain(
+          "ARGS --project-name ekklesia-restored --file compose.yaml --file resources.yaml --file isolation.yaml --file tunnel.yaml",
+        );
+      }
+    }
+    const calls = await installation.lines("compose-calls");
+    expect(calls).toHaveLength(3);
+    for (const call of calls) {
+      expect(call).toBe(
+        `COMPOSE --project-name ekklesia-restored --file ${etc}/compose/compose.yaml --file ${etc}/resources.yaml --file ${etc}/isolation.yaml ps --quiet api`,
+      );
+    }
+  });
+
   it("leaves isolation only once nothing can refuse the run, and is being taken over until the run finishes", async () => {
     const installation = await Installation.create();
     await recorded(installation, VERIFIED);

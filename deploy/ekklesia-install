@@ -870,6 +870,23 @@ add_isolation_overlay() {
   compose_args+=(--file "$overlay")
 }
 
+# only_present_compose_files: compose_args without each `--file` that is not there yet. An overlay an
+# install run adds (its ingress, its backups) is written only by a later step, and Compose refuses a file
+# that is not there; what runs now, a restore's isolated instance above all, was started without it. For
+# a command about what runs now: run it in a subshell, or keep compose_args to put back.
+only_present_compose_files() {
+  local index
+  local -a present=()
+  for ((index = 0; index < ${#compose_args[@]}; index++)); do
+    if [[ "${compose_args[index]}" == --file && ! -f "${compose_args[index + 1]:-}" ]]; then
+      index=$((index + 1))
+      continue
+    fi
+    present+=("${compose_args[index]}")
+  done
+  compose_args=("${present[@]}")
+}
+
 # restore_leave_isolation: an install run takes over a verified takeover (§15 step 9: only then may the
 # restore leave isolation), once every check that can refuse the run has passed. The record says
 # `taking-over` first, so whatever stops the run from here leaves an instance status shows as being taken
@@ -880,7 +897,7 @@ add_isolation_overlay() {
 # (restore_taken_over).
 restore_leave_isolation() {
   local index overlay
-  local -a kept=() running=() every=()
+  local -a kept=() every=()
   overlay="$(isolation_file)"
   restore_mode="$(recorded_restore mode)"
   restore_chosen[run]="$(recorded_restore run)"
@@ -891,17 +908,9 @@ restore_leave_isolation() {
     say "Taking over: instance ${instance}, restored from run ${restore_chosen[run]}, continues the takeover an earlier install run began."
   fi
   if [[ -f "$overlay" ]]; then
-    # Stopped with the files it runs with: an overlay this run adds (its ingress, its backups) is written
-    # only by a later step, and Compose refuses a file that is not there.
-    for ((index = 0; index < ${#compose_args[@]}; index++)); do
-      if [[ "${compose_args[index]}" == --file && ! -f "${compose_args[index + 1]:-}" ]]; then
-        index=$((index + 1))
-        continue
-      fi
-      running+=("${compose_args[index]}")
-    done
+    # Stopped with the files it runs with.
     every=("${compose_args[@]}")
-    compose_args=("${running[@]}")
+    only_present_compose_files
     compose down --remove-orphans >/dev/null 2>&1 ||
       die "instance ${instance}'s isolated services could not be stopped, so it has not left isolation: it is still isolated, and is shown as being taken over until an install run finishes taking it over. Run ekklesia-install install --answers <file> again; nothing else was changed."
     compose_args=("${every[@]}")
@@ -19838,7 +19847,10 @@ refuse_interrupted_configure() {
   [[ "$(env_get "$env_file" EKKLESIA_PASSWORD_BREACH_CHECK)" == "$recorded" ]] ||
     die "a configure run was interrupted: ekklesia.env's breach check differs from the one recorded for this installation. Finish it by running ekklesia-install configure --password-breach-check <value> again; nothing was changed."
   [[ -f "$etc_directory/compose/compose.yaml" && -f "$etc_directory/resources.yaml" ]] || return 0
-  api_container="$(compose ps --quiet api)" || die "Docker could not list instance ${instance}'s services; nothing was changed."
+  # The API as it runs: with the files it was started with, never an overlay this run writes later (a
+  # takeover's ingress, which its restore's isolated instance runs without).
+  api_container="$(only_present_compose_files && compose ps --quiet api)" ||
+    die "Docker could not list instance ${instance}'s services; nothing was changed."
   [[ -n "$api_container" ]] || return 0
   api_value="$(api_breach_check "$api_container")" ||
     die "Docker could not say what instance ${instance}'s API was started with; nothing was changed."
