@@ -2750,8 +2750,10 @@ rebound_prefix="$(sed -n 's/^tunnel-subnet=\(.*\)\.0\/24$/\1/p' "$rebound_etc/ne
 [[ "$(cf_get .requests)" == "$requests" ]] || fail "N's restore or takeover reached Cloudflare."
 tunnel_refuses rebound "$rebound_prefix" "$rebound_image" && [[ "$(tunnel_token rebound)" == absent ]] ||
   fail "N's path is open, or its connector has a token, while its tunnel is bound to M."
-[[ "$(docker inspect --format '{{.State.Running}}' ekklesia-rebound-tunnel-1 2>/dev/null || echo false)" == false ]] ||
-  fail "N's connector runs while its tunnel is bound to M."
+# Running or restarting, by its labels: `docker inspect` of a container that is not there prints an empty
+# line before its error, so "not there" never reads as one word.
+[[ -z "$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-rebound --filter label=com.docker.compose.service=tunnel)" ]] ||
+  fail "N's connector runs while its tunnel is bound to M: $(docker ps --all --filter label=com.docker.compose.project=ekklesia-rebound --filter label=com.docker.compose.service=tunnel --format '{{.Names}} {{.Status}}')"
 output="$(on_tunnel_host status --answers "$work/rebound.answers")" || fail "status of N failed: ${output}"
 [[ "$output" == *"managed, generation 1: bound to another host (restored or cloned here), so closed; ekklesia-install tunnel-provision binds it here"* ]] ||
   fail "status does not say N's tunnel is bound to another host: ${output}"
