@@ -61,8 +61,8 @@
 # EKKLESIA_INSTALL_FAULT=<step>:<before|mid|after> kills the installer at that point: before a step
 # acts, in the middle of its first file write (written, not yet renamed), or after it acted but before
 # it was recorded. Also secrets:staged and secrets:committed (either side of the record that commits
-# the credential set), discard:fenced, the tunnel's local close (tunnel-close:fenced, :cleared,
-# :closing and :stopped), tunnel-remove:token, tunnel-provision:generation, :stored and :cleared,
+# the credential set), discard:fenced, the tunnel's local close (tunnel-close:start, :fenced,
+# :cleared, :closing and :stopped), tunnel-remove:token, tunnel-provision:generation, :stored and :cleared,
 # rotate:staged, :committed, :stopped, :files, :provisioned, :services, :trust, :backup, :recorded and :ended,
 # and tunnel:provisioned (a managed tunnel's client finished, its connector token not yet stored).
 # EKKLESIA_INSTALL_FAULT=cloudflare:<point> kills a managed tunnel's API client at one of its own points
@@ -4595,6 +4595,7 @@ close_tunnel() {
   local state before after gate_running=0 attempt
   state="$(tunnel_state_directory)"
   ensure_tunnel_directories
+  fault_point tunnel-close start
   if ! fence_present; then
     printf 'fenced %s' "$(now_moment)" | write_file "$state/fence" 600 root:root
   fi
