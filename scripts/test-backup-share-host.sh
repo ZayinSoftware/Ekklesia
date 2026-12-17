@@ -2645,6 +2645,9 @@ done
 [[ "$(read_directly "${values[0]}" tunnel-server/ekklesia dump "$managed_files" /backup/configuration/etc/tunnel/journal)" == "$(cat "$managed_etc/tunnel/journal")" ]] ||
   fail "the journal in M's backup is not M's."
 umount -- "$work/read-only"
+# As the run holds them: fence changes M's journal next, closing the tunnel.
+cp -p "$managed_etc/tunnel/journal" "$work/managed-backed-up-journal"
+cp -p "$managed_etc/tunnel/cloudflare/ledger" "$work/managed-backed-up-ledger"
 pass "M's backup is a whole run whose configuration holds its tunnel's journal and Cloudflare ledger, read back with R, and never its connector token, clearance, fence or gate"
 
 # 20. M taken over onto N, and its tunnel bound there (ADR 0123 §3 to §5). The real `fence` closes M's
@@ -2690,11 +2693,13 @@ tunnel_attended=0
 for expected in "The tunnel's ledger, put back with its journal: " "Result: READY" "Verified: run ${managed_run}"; do
   [[ "$output$(cat "$work/tunnel-terminal")" == *"$expected"* ]] || fail "the takeover restore did not say: ${expected}: ${output}"
 done
-cmp -s "$rebound_etc/tunnel/journal" "$managed_etc/tunnel/journal" &&
-  cmp -s "$rebound_etc/tunnel/cloudflare/ledger" "$managed_etc/tunnel/cloudflare/ledger" &&
-  [[ -f "$rebound_etc/tunnel/state/fence" && ! -e "$rebound_etc/tunnel/state/clear" && ! -e "$rebound_etc/tunnel/connector/token" ]] &&
-  grep -qx "run=${managed_run}" "$rebound_etc/tunnel/cloudflare/restored" ||
-  fail "N's restore did not put back M's journal and ledger alone, fenced."
+cmp -s "$rebound_etc/tunnel/journal" "$work/managed-backed-up-journal" &&
+  cmp -s "$rebound_etc/tunnel/cloudflare/ledger" "$work/managed-backed-up-ledger" ||
+  fail "N's restore did not put back the journal and ledger M's run holds."
+[[ -f "$rebound_etc/tunnel/state/fence" && ! -e "$rebound_etc/tunnel/state/clear" && ! -e "$rebound_etc/tunnel/connector/token" ]] ||
+  fail "N's restored tunnel is not fenced alone: $(find "$rebound_etc/tunnel" -type f | sort | tr '\n' ' ')"
+grep -qx "run=${managed_run}" "$rebound_etc/tunnel/cloudflare/restored" ||
+  fail "N's restore did not record the run its tunnel came from: $(cat "$rebound_etc/tunnel/cloudflare/restored" 2>&1)"
 pass "a takeover restore puts back M's tunnel journal and ledger, fenced, with no token or clearance, checks the ledger, and ends verified ($(($(date +%s) - started)) s)"
 
 # The install run that takes it over: the operator's answers with the share and its new password. M's
