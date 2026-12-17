@@ -1822,8 +1822,9 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   own guarantees (manual start only, read-only `prepare` and `verify`, no job with write access to
   contents of its own, `attestations: write` and the pinned `actions/attest` only in `authorize`,
   which signs only when no authorization exists and verifies what it hands on with the pinned
-  verifier, the release App's token minted only in `publish`, `finalize` and `abandon` and given only
-  to the release tool's writing steps, the `release` environment only in those jobs and `authorize`,
+  verifier, the release App's token minted only in `publish`, `approval`, `finalize` and `abandon`
+  and given only to the release tool's writing steps, the `release` environment only in those jobs
+  and `authorize`,
   the npm token in the staging and promoting steps only, only the pinned npm and the allowed actions
   pinned by commit,
   no install or cache after `prepare`, every handed-on file checked at the digest its job reported
