@@ -900,7 +900,8 @@ dist-tags.
 ### Configuration the release relies on
 
 The maintainer made these settings before publishing was enabled (ADR 0108 §16, §19 requirement
-10), and keeps them. A dry run needs none of them; a release needs every one:
+10), and keeps them, except the first publication's npm token, which is made only on the release
+day and deleted afterwards (below). A dry run needs none of them; a release needs every one:
 
 - **Rulesets on `main`:** no deletion, no force push, a pull request with one approval, and the
   required CI checks, each bound to GitHub Actions (integration 15368).
