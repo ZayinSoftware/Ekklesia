@@ -868,33 +868,104 @@ make_h_alone() {
   expect_output "H" "Local readiness: verified through the routing endpoint."
 }
 
-# restart_docker: Docker itself restarted, as a host's update or administrator restarts it: every
-# container stops, and those with a restart policy start again. Only on a GitHub Actions runner, which
-# is this job's own machine; anywhere else the suite never restarts someone's Docker, and this returns 1
-# saying so, for the caller to skip what needs it. Sets `docker_restarted_at`, in seconds.
+# path_state <instance> <gate address> <image>: one observation of the instance's tunnel path, from
+# where its connector stands, as one word:
+#   - `closed`: the gate refused a new connection, and the connector's token volume holds no token;
+#   - `open: <what>`: the gate passed data on a new connection, or kept one open while its container
+#     ran the whole time, or the volume holds a token;
+#   - `unavailable`: a probe could not run, or could not reach the gate (Docker restarting, the gate's
+#     container not running yet). That shows neither, and is never counted as closed.
+# While the gate's container is stopped, nothing holds its address: a new connection waits for the
+# address's lookup to fail, which can outlast the check's window (tunnel-check.mjs's
+# REFUSAL_WINDOW_MS), and the check then says it was kept open. So a connection kept open counts as
+# open only when the gate's container ran, started at the same moment, before and after the probe.
+path_state() {
+  local gate token before after
+  before="$(docker inspect --format '{{.State.Running}} {{.State.StartedAt}}' "ekklesia-$1-tunnel-gate-1" 2>/dev/null || true)"
+  gate="$(docker run --rm --network "ekklesia-$1_tunnel" --read-only --cap-drop ALL "${label[@]}" \
+    -v "${stage}/src/deploy/scripts:/check:ro" --entrypoint node "$3" \
+    /check/tunnel-check.mjs refuses "$2" 8443 2>/dev/null || true)"
+  after="$(docker inspect --format '{{.State.Running}} {{.State.StartedAt}}' "ekklesia-$1-tunnel-gate-1" 2>/dev/null || true)"
+  token="$(docker run --rm --network none "${label[@]}" -v "ekklesia-$1_tunnel-token:/volume:ro" --entrypoint sh \
+    "$postgres_image" -c 'if [ -e /volume/token ]; then stat -c "%u %a %s" /volume/token; else echo absent; fi' \
+    2>/dev/null || true)"
+  case "$gate" in
+  "ok     the exposure gate refuses a new connection") gate=closed ;;
+  "failed the exposure gate passed data on a new connection")
+    echo "open: the gate let a new connection through (it passed data on it)"
+    return
+    ;;
+  "failed the exposure gate kept a new connection open")
+    if [[ "$before" == "true "* && "$after" == "$before" ]]; then
+      echo "open: the gate let a new connection through (it kept it open)"
+      return
+    fi
+    gate=unavailable
+    ;;
+  *) gate=unavailable ;;
+  esac
+  case "$token" in
+  absent) token=closed ;;
+  [0-9]*" "[0-7]*" "[0-9]*)
+    echo "open: the connector's token volume holds a token (owner, mode and size ${token})"
+    return
+    ;;
+  *) token=unavailable ;;
+  esac
+  if [[ "$gate" == closed && "$token" == closed ]]; then echo closed; else echo unavailable; fi
+}
+# started_since <moment in seconds> <container...>: each container runs, started at or after that moment.
+started_since() {
+  local moment="$1" container state
+  shift
+  for container in "$@"; do
+    state="$(docker inspect --format '{{.State.Running}} {{.State.StartedAt}}' "$container" 2>/dev/null)" || return 1
+    [[ "$state" == "true "* ]] && (($(date -d "${state#true }" +%s) >= moment)) || return 1
+  done
+}
+# restart_watched <what> <instance> <gate address> <image> "<container...>" <command...>: a restart, with
+# the path watched the whole way through. The path must be observed closed first. Then the command runs
+# in the background, and path_state is observed over and over: while the command runs; until each
+# container named (space-separated, maybe none) runs again, started since; and then for at least 5 s,
+# more than two of the guard's 2 s cycles, with at least two `closed` observations in that time. One
+# `open` observation fails at once, whatever comes after it. An `unavailable` one is only repeated. At
+# most 3 minutes.
+restart_watched() {
+  local what="$1" instance="$2" address="$3" image="$4" containers=() state moment pid settled="" closed=0
+  read -r -a containers <<<"$5"
+  shift 5
+  state="$(path_state "$instance" "$address" "$image")"
+  [[ "$state" == closed ]] || fail "${what}: the path was not observed closed before the restart (${state})."
+  moment="$(date +%s)"
+  "$@" >/dev/null 2>&1 &
+  pid=$!
+  while :; do
+    state="$(path_state "$instance" "$address" "$image")"
+    [[ "$state" != open:* ]] || fail "${what}: ${state#open: }."
+    if [[ -z "$settled" ]] && ! kill -0 "$pid" 2>/dev/null && started_since "$moment" "${containers[@]}"; then
+      settled="$(date +%s)"
+    elif [[ -n "$settled" && "$state" == closed ]]; then
+      closed=$((closed + 1))
+      if ((closed >= 2 && $(date +%s) - settled >= 5)); then break; fi
+    fi
+    (($(date +%s) - moment < 180)) ||
+      fail "${what}: within 3 minutes, the services did not all run again, or the path was not seen closed twice over 5 s after (last: ${state})."
+    sleep 0.5
+  done
+  wait "$pid" || fail "${what}: the restart itself failed (${*})."
+}
+# restart_docker <what> <instance> <gate address> <image> "<container...>": Docker itself restarted, as
+# a host's update or administrator restarts it: every container stops, and those with a restart policy
+# start again. Watched as restart_watched watches it, the containers named being those Docker must
+# start again. Only on a GitHub Actions runner, which is this job's own machine; anywhere else the suite
+# never restarts someone's Docker, and this returns 1 saying so, for the caller to skip what needs it.
 restart_docker() {
   if [[ "${GITHUB_ACTIONS:-}" != true ]]; then
     echo "     not run here: the suite restarts Docker only on a CI runner, its job's own machine"
     return 1
   fi
-  docker_restarted_at="$(date +%s)"
-  sudo -n systemctl restart docker || fail "Docker could not be restarted on this runner."
-  for _ in $(seq 1 60); do
-    docker info >/dev/null 2>&1 && return 0
-    sleep 1
-  done
-  fail "Docker did not answer within 60 s of its restart."
-}
-# running_since <container> <moment in seconds>: waits until the container runs, started at or after
-# that moment: started again by Docker after its restart, as its restart policy says.
-running_since() {
-  local state
-  for _ in $(seq 1 120); do
-    state="$(docker inspect --format '{{.State.Running}} {{.State.StartedAt}}' "$1" 2>/dev/null || true)"
-    [[ "$state" == "true "* ]] && (($(date -d "${state#true }" +%s) >= $2)) && return 0
-    sleep 1
-  done
-  fail "${1} was not started again within 120 s of Docker's restart."
+  restart_watched "$1" "$2" "$3" "$4" "$5" sudo -n systemctl restart docker
+  docker info >/dev/null 2>&1 || fail "${1}: Docker does not answer after its restart."
 }
 # instance_healthy_again <instance>: after Docker restarted, every container of the instance that has a
 # health check reports healthy again, within 3 minutes.
@@ -1991,21 +2062,17 @@ hrun test ! -e "${etc_root}/${t}/tunnel/connector/token" -a -f "${t_state}/fence
 [[ "$(docker inspect --format '{{.State.Running}}' "$(t_container tunnel)")" == false ]] || fail "T's connector still runs."
 t_wait_closed "removed"
 hrun test -f "${t_files}/token-1" -a -f "${t_files}/token-2" || fail "tunnel-remove deleted an operator's token file."
-# Restarts, the path closed: it stays closed.
+# Restarts, the path closed: it stays closed, watched from before each restart until more than two of
+# the guard's cycles after the service runs again (restart_watched).
 for service in tunnel-gate tunnel-guard routing; do
-  docker restart "$(t_container "$service")" >/dev/null || fail "T's ${service} could not be restarted."
+  restart_watched "T removed, and its ${service} restarted" "$t" "$t_gate" "$t_image" "$(t_container "$service")" \
+    docker restart "$(t_container "$service")"
 done
-sleep 5
-t_refuses && [[ "$(t_token_copy)" == absent ]] || fail "T's path opened after its services restarted."
 # Docker itself restarted, the removal complete (ADR 0109 §10), with no installer run: T's services start
-# again, the connector stays stopped as tunnel-remove left it, and the path stays closed. H, beside it,
-# is ready again.
-if restart_docker; then
-  for service in tunnel-gate tunnel-guard routing; do
-    running_since "$(t_container "$service")" "$docker_restarted_at"
-  done
-  sleep 5
-  t_refuses && [[ "$(t_token_copy)" == absent ]] || fail "T's path opened after Docker restarted."
+# again, the connector stays stopped as tunnel-remove left it, and the path stays closed, watched from
+# before the restart through more than two of the guard's cycles after it. H, beside it, is ready again.
+if restart_docker "T removed, and Docker restarted" "$t" "$t_gate" "$t_image" \
+  "$(t_container tunnel-gate) $(t_container tunnel-guard) $(t_container routing)"; then
   [[ "$(docker inspect --format '{{.State.Running}}' "$(t_container tunnel)")" == false ]] ||
     fail "Docker's restart started T's connector, which tunnel-remove stopped."
   instance_healthy_again "$t"
@@ -2707,7 +2774,9 @@ pass "a cloned host: no token and the gate refuses; install and tunnel-remove re
 # journal restored. Docker's restart also ends the Cloudflare fake, which nothing after this needs.
 n_state="${etc_root}/${n}/tunnel/state"
 # n_closed <what>: the gate refuses and the connector's token volume is empty, now and 3 s later, longer
-# than the guard's cycle, with the fence in place.
+# than the guard's cycle, with the fence in place. Only to establish the closed state the killed run
+# left (its closing timed by the tunnel part's measurements); every restart after it is watched by
+# restart_watched, where one observation of an open path fails.
 n_closed() {
   local attempt
   for attempt in $(seq 1 30); do
@@ -2735,16 +2804,20 @@ for point in fenced cleared closing stopped; do
   fault=""
   expect_output "N, tunnel-remove killed at ${point}" "fault injected at tunnel-close:${point}"
   n_closed "tunnel-remove killed at ${point}"
+  # Each restart watched from before it until more than two of the guard's cycles after the service
+  # runs again (restart_watched): one observation of an open path fails, whatever follows. The
+  # connector, which Docker starts over and over without a token, is not waited for.
   for service in tunnel-gate routing tunnel-guard tunnel; do
-    docker restart "$(n_container "$service")" >/dev/null || fail "N's ${service} could not be restarted."
-    n_closed "tunnel-remove killed at ${point}, and N's ${service} restarted"
+    containers="$(n_container "$service")"
+    [[ "$service" != tunnel ]] || containers=""
+    restart_watched "tunnel-remove killed at ${point}, and N's ${service} restarted" "$n" "${n_prefix}.126" "$n_image" \
+      "$containers" docker restart "$(n_container "$service")"
+    hrun test -f "${n_state}/fence" || fail "N's fence is gone after its ${service} restarted."
   done
-  if restart_docker; then
+  if restart_docker "tunnel-remove killed at ${point}, and Docker restarted" "$n" "${n_prefix}.126" "$n_image" \
+    "$(n_container tunnel-gate) $(n_container routing) $(n_container tunnel-guard)"; then
     docker_restarts=$((docker_restarts + 1))
-    for service in tunnel-gate routing tunnel-guard; do
-      running_since "$(n_container "$service")" "$docker_restarted_at"
-    done
-    n_closed "tunnel-remove killed at ${point}, and Docker restarted"
+    hrun test -f "${n_state}/fence" || fail "N's fence is gone after Docker restarted."
   fi
   hrun sh -c 'cp -p "$2" "$1/journal" && cp -p "$3" "$1/state/clear" && rm -f "$1/state/fence"' \
     put-back "${etc_root}/${n}/tunnel" "${stage}/n-saved-journal" "${stage}/n-saved-clear"
@@ -2763,13 +2836,8 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 n_refuses && [[ "$(n_token_copy)" == absent ]] || fail "N's guard gave its connector a token while bound to another host."
-if restart_docker; then
-  for service in tunnel-gate routing tunnel-guard; do
-    running_since "$(n_container "$service")" "$docker_restarted_at"
-  done
-  sleep 5
-  n_refuses && [[ "$(n_token_copy)" == absent ]] || fail "N's path opened, bound to another host, after Docker restarted."
-fi
+restart_docker "bound to another host, and Docker restarted" "$n" "${n_prefix}.126" "$n_image" \
+  "$(n_container tunnel-gate) $(n_container routing) $(n_container tunnel-guard)" || :
 hrun cp -p "${stage}/n-saved-journal" "$n_journal"
 instance_healthy_again "$n"
 n_wait_open "bound to its host again"
