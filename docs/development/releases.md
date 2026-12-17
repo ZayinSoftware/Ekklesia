@@ -830,8 +830,9 @@ name them. What keeps them from everything else:
 - The jobs that hold a credential install nothing and restore no cache (`setup-node` is told not to,
   whatever `package.json` names as the package manager). They run only `release.ts`,
   `publish-package-train.ts`, `release-authorization.mjs` and `fetch-pinned-npm.sh`, and every
-  module those scripts load, followed through every import, is one of Node's own or a file tracked in
-  this repository: no package from `node_modules`, which those jobs never have. The one load the code
+  module those scripts load, followed through every import, is one of Node's own or one of this
+  repository's own source files: no package from `node_modules`, which those jobs never have, and no
+  build output. The one load the code
   does not name, the built contracts package, belongs to `module-ranges`, which runs only in
   `prepare`.
 - The npm they run is the pinned one, checked against its published sha512. It is given the packages
