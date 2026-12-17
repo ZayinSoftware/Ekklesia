@@ -8,7 +8,8 @@ import { repositoryRoot } from "./release-test-support.ts";
 
 /**
  * The backup share's host suite (scripts/test-backup-share-host.sh) runs the installer on instances
- * whose own timers tick beside it on real systemd: C's from its takeover's install on, then D's. A tick
+ * whose own timers tick beside it on real systemd: C's from its takeover's install on, then D's, and the
+ * tunnel part's two installations' from their install runs on. A tick
  * holds the instance's lock (the anchors' one for a moment, the 15-minute one while it runs), and an
  * installer command that takes the lock then refuses at once (#250). Every such command goes through
  * one helper, `when_unlocked`, which runs it again only while that refusal is the only reason it
@@ -125,8 +126,8 @@ describe("when_unlocked, as the backup share suite defines it", () => {
   });
 });
 
-describe("the backup share suite's takeover part", () => {
-  /** The part's lines, numbered as in the script. */
+describe("the backup share suite's takeover and tunnel parts", () => {
+  /** The parts' lines, from the takeover part's block to the end, numbered as in the script. */
   async function takeoverPart() {
     const lines = (await script()).split("\n").map((text, index) => ({ line: index + 1, text }));
     const start = lines.findIndex(({ text }) => text === "if runs_part takeover; then");
@@ -134,32 +135,35 @@ describe("the backup share suite's takeover part", () => {
     return lines.slice(start);
   }
 
-  it("defines when_unlocked once, before its first command, and waits for a lock nowhere else", async () => {
+  it("defines when_unlocked once, before any part's block, and waits for a lock nowhere else", async () => {
     const text = await script();
-    const part = await takeoverPart();
-    const definition = part.find(({ text }) => text === "when_unlocked() {");
-    const uses = part.filter(
+    const lines = text.split("\n");
+    // Outside every part's block, so the tunnel part, which runs without the takeover's, has it too.
+    const definition = lines.indexOf("when_unlocked() {") + 1;
+    const firstBlock =
+      lines.findIndex((line) => /^if (?:runs_part \w+|starts_from_a); then$/u.test(line)) + 1;
+    expect(definition).toBeGreaterThan(0);
+    expect(definition).toBeLessThan(firstBlock);
+    const uses = (await takeoverPart()).filter(
       ({ text }) => /\bwhen_unlocked (?!<)/u.test(text) && !text.startsWith("#"),
     );
-    expect(definition).toBeDefined();
     expect(text.match(/^when_unlocked\(\) \{$/gmu)).toHaveLength(1);
     expect(uses.length).toBeGreaterThan(0);
-    for (const use of uses)
-      expect(use.line, use.text).toBeGreaterThan(definition?.line ?? Infinity);
     // One way to wait: no loop of its own around a command that may meet a tick.
     expect(text.match(/holds instance/gu)).toHaveLength(1);
   });
 
   it("runs every command that takes the lock of an instance whose timers tick through when_unlocked", async () => {
     const locking =
-      /(?:installer" (?:backup|rotate|fence|ca-rotate|configure|upgrade|maintenance (?:keys|prune))[ "]|on_(?:new|recovered)_host (?:maintenance (?:keys|prune)|restore --mode in-place))/u;
+      /(?:installer" (?:backup|rotate|fence|ca-rotate|configure|upgrade|maintenance (?:keys|prune))[ "]|on_(?:new|recovered)_host (?:maintenance (?:keys|prune)|restore --mode in-place)|on_tunnel_host (?:install|backup|fence|tunnel-provision) )/u;
     const commands = (await takeoverPart()).filter(({ text }) => locking.test(text));
     // C's first backup, its keys' removal, rotation, its last backup, D's first backup, the
-    // in-place restore and the backups around it: all of them.
+    // in-place restore and the backups around it; the tunnel part's install runs once its timers
+    // tick, backups, fence and tunnel-provision: all of them.
     expect(commands.length).toBeGreaterThanOrEqual(15);
     for (const { line, text } of commands) {
       expect(text, `line ${line}`).toMatch(
-        /\bwhen_unlocked (?:bash "\$installer"|on_(?:new|recovered)_host) /u,
+        /\bwhen_unlocked (?:bash "\$installer"|on_(?:new|recovered|tunnel)_host) /u,
       );
     }
   });

@@ -2113,10 +2113,14 @@ These need Docker and build images locally; nothing is pushed or published.
 - `sudo bash scripts/test-backup-share-host.sh` (CI `storage-part`, also judged by
   `storage-encryption`) proves the backup share, the backups, anchors, restores, takeover and the
   recoveries after it on a real host, against disposable SMB 3 servers; its header lists every
-  section. It runs as root, so only on a disposable machine. CI runs it as two parts at once:
+  section. It runs as root, so only on a disposable machine. CI runs it as three parts at once:
   `EKKLESIA_BACKUP_SHARE_PART=proof` runs sections 1 to 14, with the proof restore;
-  `EKKLESIA_BACKUP_SHARE_PART=takeover` runs sections 1 to 12 again, then the takeover and every
-  section after it. Unset, it runs every section in one run (`tests/ci-storage-parts.test.ts`).
+  `EKKLESIA_BACKUP_SHARE_PART=takeover` runs sections 1 to 12 again, then the takeover and the
+  recoveries after it; `EKKLESIA_BACKUP_SHARE_PART=tunnel` runs only its last sections, where a
+  managed Cloudflare tunnel's installation, made against a TEST-ONLY fake of Cloudflare's API as the
+  installer suite's managed part makes one, is backed up, taken over onto another host and bound
+  there by `tunnel-provision` (ADR 0123). Unset, it runs every section in one run
+  (`tests/ci-storage-parts.test.ts`).
 
 ## The upgrade path
 
