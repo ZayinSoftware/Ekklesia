@@ -2105,6 +2105,42 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
     expect(draftsFor(prepared.state.tag)).toEqual([]);
   });
 
+  it("records nothing when the base it was sealed with is not the release commit's own parent, even with a Source commit that agrees with that base", async () => {
+    // The release commit is built on main as it is now; main then moves on, and what prepare hands
+    // on claims the new tip as the base, in the state and in a manifest sealed to match. Every check
+    // that reads only what prepare handed on agrees with it, and so does the Source commit.
+    const prepared = await prepare();
+    const later = await advanceMain("later.txt", "Later");
+    const bytes = Buffer.from(
+      `${JSON.stringify({ ...prepared.manifest, base: later }, null, 2)}\n`,
+    );
+    await writeFile(path.join(prepared.out, RELEASE_MANIFEST), bytes);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    const state: ReleaseState = {
+      ...prepared.state,
+      parent: later,
+      releaseManifest: { ...prepared.state.releaseManifest, sha256: digest },
+    };
+    const before = await serverRefs();
+    const message = await refusal(
+      recordRelease(appEnv(), state, prepared.out, {
+        actors: ACTORS,
+        appId: bench.app.id,
+        expectedManifestSha256: digest,
+        sourceCommit: later,
+      }),
+    );
+    expect(message).toContain(
+      `The release commit's parent ${prepared.state.parent.slice(0, 12)} is not the base ${later.slice(0, 12)} this release was sealed with.`,
+    );
+    expect(message).toContain(
+      `This run releases ${prepared.state.parent.slice(0, 12)}, not the Source commit ${later.slice(0, 12)}`,
+    );
+    // Nothing was written: no branch, no tag, no draft.
+    expect(await serverRefs()).toEqual(before);
+    expect(draftsFor(prepared.state.tag)).toEqual([]);
+  });
+
   it("creates the complete draft, then the branch and the tag at the release commit; main is untouched", async () => {
     const prepared = await prepare();
     const before = await runGit(repositoryState().gitDir, ["rev-parse", "refs/heads/main"]);

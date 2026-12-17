@@ -50,8 +50,8 @@ editing of nine package versions, and no tag to make by hand
    checked, which a release of the version is made from.
 5. For the release itself, leave **Dry run** unticked and enter that commit, all 40 characters, as
    **Source commit**. The run releases exactly that commit or refuses: `prepare` checks it before
-   anything is installed, and `publish` checks it again, from the run's own inputs, before it writes
-   anything. If `main` has moved since the dry run, the run refuses instead of releasing a commit the
+   anything is installed, and `publish` checks it again, from the run's own inputs, against the
+   release commit's own parent as Git reads it, before it writes anything. If `main` has moved since the dry run, the run refuses instead of releasing a commit the
    dry run did not check: run a new dry run and use the commit its summary names. The real run
    repeats every check and build the dry run made, on that same commit. Leave **Abandon** unticked.
    Nothing overrides the first-party module check ([First-party modules](#first-party-modules)).
@@ -825,8 +825,9 @@ name them. What keeps them from everything else:
   runner), so nothing `prepare`'s build ran or left behind is on a machine that holds a credential.
   What `prepare` hands on, its artifact and its outputs, is data: it is checked against the SHA-256
   the job reported, reaches a step only as an environment variable and never as script text, and is
-  never run. `record` checks the release commit against `main` itself, and the Source commit against
-  the run's own inputs, not against anything `prepare` reported.
+  never run. `record` checks the release commit against `main` itself, and reads the commit's parent
+  from the commit it holds: the base `prepare` sealed must be that parent, and the Source commit, read
+  from the run's own inputs, must be it too. Nothing `prepare` reported decides what is released.
 - The jobs that hold a credential install nothing and restore no cache (`setup-node` is told not to,
   whatever `package.json` names as the package manager). They run only `release.ts`,
   `publish-package-train.ts`, `release-authorization.mjs` and `fetch-pinned-npm.sh`, and every

@@ -1685,6 +1685,17 @@ export async function fetchMain(environment: ReleaseEnvironment): Promise<string
   });
 }
 
+/** A commit's one parent, as Git reads it from the commit itself, or nothing when it has none or more. */
+async function onlyParent(
+  environment: ReleaseEnvironment,
+  commit: string,
+): Promise<string | undefined> {
+  const parents = (await git(environment, ["rev-list", "--parents", "-n", "1", commit]))
+    .split(" ")
+    .slice(1);
+  return parents.length === 1 ? parents[0] : undefined;
+}
+
 /** What is wrong with a release commit, or nothing: one parent that is main's history, exactly the
  * version edit and nothing else, and a tree that is consistent at the version. */
 export async function releaseCommitProblems(
@@ -1694,12 +1705,9 @@ export async function releaseCommitProblems(
   options: { ancestorOf: string },
 ): Promise<string[]> {
   const problems: string[] = [];
-  const parents = (await git(environment, ["rev-list", "--parents", "-n", "1", commit]))
-    .split(" ")
-    .slice(1);
-  if (parents.length !== 1)
+  const parent = await onlyParent(environment, commit);
+  if (parent === undefined)
     return [`Release commit ${commit.slice(0, 8)} must have exactly one parent.`];
-  const parent = parents[0] as string;
   const ancestor = await git(environment, [
     "merge-base",
     "--is-ancestor",
@@ -2363,8 +2371,6 @@ export async function recordRelease(
   const problems = [
     ...(await actorProblems(environment, options.actors)),
     ...(await artifactProblems(state, outDirectory, options.expectedManifestSha256)),
-    // From the inputs as GitHub hands them to this job, not from anything prepare handed on.
-    ...sourceCommitProblems(options.sourceCommit, state.parent, false),
   ];
   if (problems.length > 0) throw new ReleaseRefusal(problems);
   const refs = await remoteRefs(environment, [
@@ -2387,6 +2393,19 @@ export async function recordRelease(
   if ("problems" in verdict) problems.push(...verdict.problems);
   if ((await git(environment, ["rev-parse", `${state.commit}^{tree}`])) !== state.tree) {
     problems.push("The release commit's tree is not the one that was built and proven.");
+  }
+  // What is released is the release commit's own parent, as Git reads it from the commit this job
+  // holds, not the base prepare sealed: the two must agree, and the Source commit, read from this
+  // run's own inputs, must be that parent. (verifyReleaseCommit has said why when there is no one
+  // parent.)
+  const parent = await onlyParent(environment, state.commit);
+  if (parent !== undefined) {
+    if (parent !== state.parent) {
+      problems.push(
+        `The release commit's parent ${parent.slice(0, 12)} is not the base ${state.parent.slice(0, 12)} this release was sealed with.`,
+      );
+    }
+    problems.push(...sourceCommitProblems(options.sourceCommit, parent, false));
   }
   if (refs.get(branchRef) === undefined && refs.get("refs/heads/main") !== state.parent) {
     problems.push(

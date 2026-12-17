@@ -73,7 +73,7 @@ name: Release Ekklesia
 #                    commit: the commit of main it checked, which a release is made from.
 #   Source commit    required unless Dry run: the full commit the dry run's summary names. The run
 #                    releases exactly that commit, or refuses: in `prepare`, and again in `publish`
-#                    before anything is written. Running again for a recorded version, the commit
+#                    against the release commit's own Git parent, before anything is written. Running again for a recorded version, the commit
 #                    its first run's summary names.
 #   Abandon          the last step of the attended recovery (ADR 0108 §20), once main's
 #                    .github/unfinished-releases.txt records the version as abandoned or withdrawn:
