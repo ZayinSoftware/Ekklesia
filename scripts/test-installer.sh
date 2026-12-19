@@ -3995,8 +3995,9 @@ v_ca_name="Site CA for ${v}.installer.test"
 [[ "$(sed -n 's/^ *Subject: CN *= *//p' <<<"$v_text")" == "$v_ca_name" ]] || fail "V's site CA is not named ${v_ca_name}."
 # Its last extension: the lines from it to the signature, which name each permitted subtree.
 v_constraints="$(sed -n '/X509v3 Name Constraints: critical/,/Signature Algorithm/p' <<<"$v_text" | sed '1d;$d;s/^ *//' | paste -sd ' ' -)"
-[[ "$v_constraints" == "Permitted: DNS:${v}.installer.test DNS:storage.${v}.installer.test" ]] ||
-  fail "V's site CA is not constrained, critically, to exactly its host names: ${v_constraints:-none}."
+# Every IP address excluded: without it the CA could sign for any address (Ekklesia-Security #23).
+[[ "$v_constraints" == "Permitted: DNS:${v}.installer.test DNS:storage.${v}.installer.test Excluded: IP:0.0.0.0/0.0.0.0 IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0" ]] ||
+  fail "V's site CA is not constrained, critically, to exactly its host names and no IP address: ${v_constraints:-none}."
 [[ "$(hrun stat -c '%u %a' "$v_site_ca" "${v_site_ca}/ca.key" "${v_site}/site.key")" == $'0 700\n0 600\n0 600' ]] ||
   fail "V's site CA and site key are not root's alone."
 ! hrun cmp -s "${v_site_ca}/ca.crt" "${etc_root}/${v}/tls/ca.crt" || fail "V's site CA is its installation CA."
@@ -4011,7 +4012,15 @@ hrun sh -c 'set -e; cd "$(mktemp -d)"
   if openssl verify -CAfile "$1/ca.crt" other.crt >result 2>&1; then exit 1; fi
   grep -q "permitted subtree violation" result' constraint "$v_site_ca" ||
   fail "OpenSSL did not refuse a certificate from V's site CA for another name."
-pass "V, its owner pending, exits 3; its site CA is its own, constrained critically to exactly its host names, and OpenSSL refuses one it signs for another name"
+# TEST-ONLY: and one it signs for V's own address, which no host name of V's names.
+hrun sh -c 'set -e; cd "$(mktemp -d)"
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout ip.key -subj /CN=address -out ip.csr 2>/dev/null
+  printf "subjectAltName = IP:%s\nbasicConstraints = CA:FALSE\nextendedKeyUsage = serverAuth\n" "$2" >ext
+  openssl x509 -req -in ip.csr -CA "$1/ca.crt" -CAkey "$1/ca.key" -set_serial 4243 -days 2 -extfile ext -out ip.crt 2>/dev/null
+  if openssl verify -CAfile "$1/ca.crt" ip.crt >result 2>&1; then exit 1; fi
+  grep -q "excluded subtree violation" result' constraint "$v_site_ca" "$v_ip" ||
+  fail "OpenSSL did not refuse a certificate from V's site CA for an IP address."
+pass "V, its owner pending, exits 3; its site CA is its own, constrained critically to exactly its host names, and OpenSSL refuses one it signs for another name or for an IP address"
 
 # Before publish: nothing answers on either port, and the routing service alone publishes.
 for name in $v_hosts; do

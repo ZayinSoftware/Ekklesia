@@ -4220,10 +4220,12 @@ PRIVATE=yes
   certificate's name holds at most 64 characters, so a longer one is cut at its end behind `...`; its
   Name Constraints, below, always name every host name in full.
 - It carries a critical **Name Constraints** extension permitting exactly the installation's host
-  names. A device that trusts it trusts it for those names alone, so its key, if it were ever stolen,
-  could not impersonate any other site to the church's devices. By the X.509 rules a name constraint
-  also covers names *under* each host name (`x.ekklesia.example.org`), which are the installation's
-  own names anyway.
+  names and excluding every IP address, IPv4 and IPv6. A device that trusts it trusts it for those
+  names alone, so its key, if it were ever stolen, could not impersonate any other site to the church's
+  devices, nor anything reached by its address, such as a router's or a NAS's admin page. By the X.509
+  rules a name constraint also covers names *under* each host name (`x.ekklesia.example.org`), which
+  are the installation's own names anyway. A site CA made by an installer from before this exclusion
+  carries none: `ekklesia-install ca-rotate --site` replaces it with one that does.
 - Its key is root's, mode 600, in a 700 directory. The installer alone uses it, to issue the site
   certificate. It is never mounted into a container, never exported, and never printed.
 - It is made once. If it is ever missing or damaged, the installer stops and says to restore it from a
@@ -4345,9 +4347,9 @@ of the compromise recovery (`ekklesia-install rotate`) yet; it comes with a late
 
 **Which clients enforce the Name Constraints** on a CA you installed yourself is not yet confirmed for
 every platform. The installer suite confirms that OpenSSL 3 and Node refuse a certificate from the site
-CA for any other name; each platform above is confirmed in the attended acceptance (S11). Until a
-platform is confirmed, treat the constraint as defence in depth: install the site CA only on devices
-the church manages, and keep its key where the installer keeps it.
+CA for any other name or for an IP address; each platform above is confirmed in the attended
+acceptance (S11). Until a platform is confirmed, treat the constraint as defence in depth: install the
+site CA only on devices the church manages, and keep its key where the installer keeps it.
 
 ### DNS-01
 
