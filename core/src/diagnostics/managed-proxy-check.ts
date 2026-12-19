@@ -31,7 +31,9 @@ import type {
  *
  * `network.managed-proxy`, the listener: before `publish`, or published. Always a **warning** while
  * client addresses are unverified (§2): "client addresses unverified: audit attribution reduced", until
- * the attended check against this listener has passed.
+ * the attended check against this listener has passed. An installation reached by its address alone
+ * (ADR 0125) is said to be a trial, first: {@link TRIAL_WORDS}. Nothing else about it is judged
+ * differently.
  *
  * Both are **`skipped`** with no report, an unusable one (`storage.encryption` says why), or an
  * installation without the managed proxy.
@@ -54,6 +56,10 @@ export interface ManagedProxyCheck {
 type Severity = "pass" | "warning" | "failure";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** ADR 0125 §6: how every report names an installation reached by its address alone. */
+export const TRIAL_WORDS =
+  "Trial installation, reached by its address only: for trying Ekklesia, not for a church's real data.";
 
 const RECORDED_ONLY =
   "Doctor cannot see the routing service's storage or the host's listener from inside its container: this is the installer's last reading, made by every install run, `status` and the hourly maintenance task.";
@@ -231,20 +237,25 @@ export function publicCertificatesCheck(
 export function managedProxyCheck(reading: InstallationReportReading): ManagedProxyCheck {
   const managed = section(MANAGED_PROXY_CHECK_ID, reading);
   if (isCheck(managed)) return managed;
+  const trial = managed.trial === true;
+  const summary =
+    managed.phase === "published"
+      ? "Managed proxy published; client addresses unverified"
+      : "Managed proxy closed until publish; client addresses unverified";
   return Object.freeze({
     details: Object.freeze([
+      ...(trial ? [TRIAL_WORDS] : []),
       `As the installer last read it, at ${managed.inspectedAt}. ${RECORDED_ONLY}`,
       managed.phase === "published"
-        ? "Published: the sites are open on LISTEN_ADDRESS, TCP ports 80 and 443."
+        ? trial
+          ? "Published: the sites are open on LISTEN_ADDRESS, TCP ports 80 and 443, and object storage on its own port, STORAGE_PORT."
+          : "Published: the sites are open on LISTEN_ADDRESS, TCP ports 80 and 443."
         : "Closed until `publish`: nothing answers on 443, and port 80 answers only certificate challenges (with DNS-01 or private-ca, nothing).",
       "Client addresses unverified: audit attribution reduced. The listener trusts no forwarding header, and rate limiting stays on (ADR 0112 §2). The attended check against this listener comes with a later part of the installer.",
     ]),
     id: MANAGED_PROXY_CHECK_ID,
     status: "warning",
-    summary:
-      managed.phase === "published"
-        ? "Managed proxy published; client addresses unverified"
-        : "Managed proxy closed until publish; client addresses unverified",
+    summary: trial ? `Trial installation. ${summary}` : summary,
   });
 }
 

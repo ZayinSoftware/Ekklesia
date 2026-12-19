@@ -25,6 +25,11 @@
 //       While the site CA rotates (§8; slice S3b-4b), the file is its trust bundle, the old CA and the
 //       new, and either is that CA; never more than those two.
 //
+// An address-only trial (ADR 0125) is reached by an IPv4 address, and object storage by that address
+// and a port of its own. Its "host names" are `<address>` and `<address>:<port>`: a certificate names the
+// address as an IP subject alternative name, served sends no SNI for it (RFC 6066 has none for an
+// address), and `<address>:<port>` is checked on that port instead of <port>.
+//
 // One line per host name: `<state> <host name> <not before> <not after>`, the state valid, warning,
 // error or expired, or `failed <host name> <reason>`, the reason a fixed word (missing, unreadable,
 // names, chain, issuer, not-yet-valid, refused, timeout, handshake). Nothing printed carries a
@@ -42,6 +47,7 @@ export const ERROR_WITHIN_MS = 7 * DAY_MS;
 const ERROR_LIFETIME_MS = 45 * DAY_MS;
 const TIMEOUT_MS = 10_000;
 const HOST_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/u;
+const ADDRESS_HOST = /^(\d{1,3}(?:\.\d{1,3}){3})(?::([1-9]\d{0,4}))?$/u;
 const ENDPOINT_KEYS = new Set([
   "directory",
   "issuer",
@@ -126,12 +132,37 @@ export function datesState(notBefore, notAfter, now) {
   return "valid";
 }
 
+/**
+ * The IPv4 address an address-only trial's host name stands for, and the port it names, if any (ADR
+ * 0125); null for a host name, or for anything that is neither.
+ */
+export function addressHost(name) {
+  const match = ADDRESS_HOST.exec(name);
+  if (match === null || !net.isIPv4(match[1])) return null;
+  const port = match[2] === undefined ? undefined : Number(match[2]);
+  if (port !== undefined && port > 65535) return null;
+  return { address: match[1], port };
+}
+
+/** Whether a name given on the command line is a host name, or an address-only trial's. */
+export function hostValid(name) {
+  return HOST_NAME.test(name) || addressHost(name) !== null;
+}
+
+/** A host name as a certificate's subject alternative name reads: `DNS:<name>`, or, for an address
+ * (with or without its port, which no certificate names), `IP Address:<address>`. */
+function alternativeName(host) {
+  const literal = addressHost(host);
+  return literal === null ? `DNS:${host}` : `IP Address:${literal.address}`;
+}
+
 /** Whether a certificate's names are exactly the expected host names, each once, nothing else: the
- * complete set, compared both ways, and no name repeated (a repeat must not stand in for one missing). */
+ * complete set, compared both ways, and no name repeated (a repeat must not stand in for one missing).
+ * An address and the same address with a port are one name. */
 export function namesAre(leaf, hosts) {
   const names = (leaf.subjectAltName ?? "").split(", ").filter((name) => name !== "");
   const given = new Set(names);
-  const wanted = new Set(hosts.map((host) => `DNS:${host}`));
+  const wanted = new Set(hosts.map(alternativeName));
   return (
     given.size === names.length &&
     given.size === wanted.size &&
@@ -198,11 +229,13 @@ function served(endpoint, testRoots, address, port, host, site) {
       resolve(line);
     };
     // Verified by the handshake, never turned off: an unauthorized peer is reported, never trusted.
-    // rejectUnauthorized is false only so an expired certificate is reported as expired.
+    // rejectUnauthorized is false only so an expired certificate is reported as expired. An address
+    // is sent no SNI, and one with a port is checked on that port (ADR 0125).
+    const literal = addressHost(host);
     const socket = connect({
       host: address,
-      port,
-      servername: host,
+      port: literal?.port ?? port,
+      ...(literal === null ? { servername: host } : {}),
       ...(testRoots === undefined ? {} : { ca: testRoots }),
       rejectUnauthorized: false,
       ALPNProtocols: ["http/1.1"],
@@ -283,11 +316,7 @@ async function main(argv) {
     site = { authorities: read, hosts: [] };
   }
   let lines;
-  if (
-    mode === "stored" &&
-    rest.length >= 2 &&
-    rest.slice(1).every((name) => HOST_NAME.test(name))
-  ) {
+  if (mode === "stored" && rest.length >= 2 && rest.slice(1).every(hostValid)) {
     const [directory, ...hosts] = rest;
     const now = Date.now();
     if (site !== undefined) site.hosts = hosts;
@@ -297,7 +326,7 @@ async function main(argv) {
     rest.length >= 3 &&
     net.isIPv4(rest[0]) &&
     /^[1-9]\d{0,4}$/u.test(rest[1]) &&
-    rest.slice(2).every((name) => HOST_NAME.test(name))
+    rest.slice(2).every(hostValid)
   ) {
     const [address, port, ...hosts] = rest;
     if (site !== undefined) site.hosts = hosts;
