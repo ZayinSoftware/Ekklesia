@@ -4163,8 +4163,9 @@ add_listen_address "$w_ip"
 w_site_ca="${etc_root}/${w}/routing/site-ca"
 w_site="${etc_root}/${w}/routing/site"
 w_routing="ekklesia-${w}-routing-1"
-w_answers() { # w_answers [extra lines]: answers_for's, without its host names
-  answers_for "$w" "ADDRESS_ONLY=yes"$'\n'"LISTEN_ADDRESS=${w_ip}"$'\n'"${1:-}" | sed '/^HOSTNAME=/d;/^STORAGE_HOSTNAME=/d'
+w_answers() { # w_answers [extra lines]: answers_for's without its host names, then the extra lines
+  answers_for "$w" | sed '/^HOSTNAME=/d;/^STORAGE_HOSTNAME=/d'
+  printf 'ADDRESS_ONLY=yes\nLISTEN_ADDRESS=%s\n%s' "$w_ip" "${1:-}"
 }
 w_answers | put "${stage}/answers/w.env"
 w_answers "HOSTNAME=${w}.installer.test"$'\n' | put "${stage}/answers/w-named.env"
@@ -4186,14 +4187,16 @@ expect_output "W" "Closed until the initial owner exists: nothing answers on por
 for name in "$w_ip" "${w_ip}:8443"; do expect_output "W" " ${name}: valid until"; done
 [[ "$(hrun sed -n 's/^\(hostnames\|address-only\|storage-port\)=//p' "${etc_root}/${w}/network")" == "${w_ip} ${w_ip}:8443"$'\n'"yes"$'\n'"8443" ]] ||
   fail "W's network record does not hold its address, as its host names, and its storage port."
-[[ "$(hrun sed -n 's/^\(EKKLESIA_IDENTITY_BASE_URL\|S3_DELIVERY_ENDPOINT\)=//p' "${etc_root}/${w}/env/ekklesia.env" | tr -d '"')" == \
-  "https://${w_ip}"$'\n'"https://${w_ip}:8443" ]] || fail "W's API is not told its origin and its delivery origin by address."
+w_setting() { hrun sed -n "s/^$1=//p" "${etc_root}/${w}/env/ekklesia.env" | tr -d '"'; }
+[[ "$(w_setting EKKLESIA_IDENTITY_BASE_URL) $(w_setting S3_DELIVERY_ENDPOINT)" == "https://${w_ip} https://${w_ip}:8443" ]] ||
+  fail "W's API is not told its origin and its delivery origin by address."
 # The site CA: permitting W's address alone and no host name; the site certificate naming the address.
 w_constraints="$(hrun openssl x509 -noout -text -in "${w_site_ca}/ca.crt" |
   sed -n '/X509v3 Name Constraints: critical/,/Signature Algorithm/p' | sed '1d;$d;s/^ *//' | paste -sd ' ' -)"
 [[ "$w_constraints" == "Permitted: DNS:invalid IP:${w_ip}/255.255.255.255" ]] ||
   fail "W's site CA is not constrained, critically, to its one address and no host name: ${w_constraints:-none}."
-[[ "$(hrun openssl x509 -noout -ext subjectAltName -subject -in "${w_site}/site.crt" | sed 's/^ *//' | paste -sd ' ' -)" == \
+# OpenSSL ends the extension's heading line with a space: trimmed, with each line's indent.
+[[ "$(hrun openssl x509 -noout -ext subjectAltName -subject -in "${w_site}/site.crt" | sed 's/^ *//;s/ *$//' | paste -sd ' ' -)" == \
   "X509v3 Subject Alternative Name: IP Address:${w_ip} subject=CN = Site certificate" ]] ||
   fail "W's site certificate does not name its address alone, under a fixed common name."
 # TEST-ONLY: certificates the site CA signs for another address and for a host name, which a device that
@@ -4214,8 +4217,14 @@ for port in 80 443 8443; do
     fail "before publish, something answered on ${w_ip}:${port}."
   fi
 done
-[[ "$(docker port "$w_routing" | LC_ALL=C sort)" == "443/tcp -> ${w_ip}:443"$'\n'"80/tcp -> ${w_ip}:80"$'\n'"8443/tcp -> ${w_ip}:8443" ]] ||
-  fail "W's routing service publishes other than ${w_ip} TCP 80, 443 and 8443: $(docker port "$w_routing" | paste -sd ' ' -)."
+w_binding() { printf '"%s/tcp":[{"HostIp":"%s","HostPort":"%s"}]' "$1" "$w_ip" "$1"; }
+[[ "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$w_routing")" == "{$(w_binding 443),$(w_binding 80),$(w_binding 8443)}" ]] ||
+  fail "W's routing service publishes $(docker inspect --format '{{json .HostConfig.PortBindings}}' "$w_routing")."
+for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${w}"); do
+  [[ "$(docker inspect --format '{{.Name}}' "$id")" == "/${w_routing}" ||
+    "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$id")" == '{}' ]] ||
+    fail "$(docker inspect --format '{{.Name}}' "$id") publishes a port."
+done
 pass "W, its owner pending, exits 3, marked as a trial; its site CA permits its one address and no host name, and OpenSSL refuses one it signs for another address or a host name; nothing answers before publish, and exactly its three ports are published"
 
 installer w-export 0 site-ca export --answers "${stage}/answers/w.env" --out "${stage}/w-site-ca.crt"
