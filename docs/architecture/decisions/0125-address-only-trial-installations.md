@@ -1,6 +1,7 @@
 # 0125: Address-only trial installations
 
-- Status: **Proposed** (2026-12-19). It records the maintainer's decisions:
+- Status: **Accepted** (2026-12-19, 20:49 UTC, when the maintainer accepted this ADR). Proposed
+  2026-12-19 in the pull request that builds it (#291). It records the maintainer's decisions:
   - **2026-12-18, 22:38 UTC:** before 0.2.11, add a fully local installation reached only by the
     server's local address: no Cloudflare, and no host names. It is above all for someone who wants
     to try Ekklesia from the public repository.
