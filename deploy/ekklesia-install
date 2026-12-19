@@ -6036,6 +6036,13 @@ managed_caddyfile_content() {
     printf '\t# serves the site certificate, from the site CA (CERTIFICATES=private-ca), and nothing is ever\n'
     printf '\t# obtained from any CA.\n'
     printf '\tadmin off\n\tpersist_config off\n\tauto_https disable_certs\n'
+    if address_only; then
+      # ADR 0125 §4: a client sends no server name for an address, and inside its container the routing
+      # service is reached on its own address, never the published one, so it is told which name such a
+      # handshake is for. Without it, every browser's handshake fails.
+      printf '\t# A handshake with no server name, as every client sends for an address, is for this one.\n'
+      printf '\tdefault_sni %s\n' "$(listen_address)"
+    fi
   else
     printf '\t# No administration endpoint, and the configuration is this file alone. One issuer, explicitly:\n'
     printf '\t# the ACME endpoint of this checkout (%s), with no fallback to another CA and no\n' "$ACME_ENDPOINT_FILE"

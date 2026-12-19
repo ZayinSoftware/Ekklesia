@@ -701,6 +701,11 @@ describe("the routing service of an address-only trial", () => {
     const tls = "\ttls /etc/caddy/site/site.crt /etc/caddy/site/site.key\n";
     expect(caddyfile).toContain(`\n${ADDRESS} {\n${tls}`);
     expect(caddyfile).toContain(`\n${ADDRESS}:8443 {\n${tls}`);
+    // A client sends no server name for an address, and the routing service sees its own address in its
+    // container: without a default name, every handshake failed (the installer suite's section W).
+    const globals = caddyfile.slice(0, caddyfile.indexOf("\n}\n"));
+    expect(globals).toContain(`\tauto_https disable_certs\n`);
+    expect(globals).toContain(`\tdefault_sni ${ADDRESS}\n`);
     const storage = caddyfile.slice(caddyfile.indexOf(`\n${ADDRESS}:8443 {\n`));
     const dashboard = caddyfile.slice(
       caddyfile.indexOf(`\n${ADDRESS} {\n`),
@@ -771,7 +776,7 @@ describe("the routing service of an address-only trial", () => {
     );
     const [caddyfile = "", rest = ""] = result.output.split("====\n");
     expect(caddyfile).toContain("header_up Host {host}\n");
-    expect(caddyfile).not.toMatch(/sandbox|nosniff|-Cookie|hostport/u);
+    expect(caddyfile).not.toMatch(/sandbox|nosniff|-Cookie|hostport|default_sni/u);
     expect(rest).toBe(`[${ADDRESS}:443/443/tcp ${ADDRESS}:80/80/tcp ]\n2\n`);
   });
 

@@ -122,6 +122,10 @@ fingerprint; no download page.
 - **Before `publish`,** nothing answers on any of them, as with every `private-ca` installation.
 - **At `publish`,** port 443 serves the Dashboard and the API, `STORAGE_PORT` serves object storage,
   and port 80 redirects to `https://<address>/`.
+- **A handshake with no server name is for the address.** A client sends no server name (SNI) for an
+  address (RFC 6066 §3), and inside its container the routing service is reached on its own address,
+  never the published one. So the routing service takes the address as the name of any handshake
+  that has none (Caddy's `default_sni`). Without it, every such handshake fails.
 - **Conflicts:** a first install is refused if anything already listens on any of the three.
 - **Client addresses,** 0112 §2's rules unchanged: no forwarding header is trusted from any peer, and
   rate limiting stays on.
