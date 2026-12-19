@@ -24,6 +24,8 @@ name: Release Ekklesia
 #   * Only when both the actor and the user who triggered the attempt are listed in
 #     .github/release-maintainers.txt, only on main (a dry run may be rehearsed on any branch: it
 #     writes nothing and receives no secret).
+#   * The commit released must be the Source commit the maintainer entered, the one the dry run
+#     checked: if main moved since, the run refuses instead of releasing another commit.
 #   * The version must be in main's development line, and the next release of that line after every
 #     tag, release made before the move to GitHub, and published package version.
 #   * The main commit being released must have passed every check main's rules require, reported by
@@ -34,8 +36,11 @@ name: Release Ekklesia
 #     release manifest: the composition, the classification and main's rules and CI evidence.
 #   * `publish` records first: the complete draft release, then release/v<version> and the tag, all
 #     before anything reaches npm. The tag makes the release commit's source public at once. It then
-#     stages the nine packages and waits while the maintainer approves them on npm; each approved
-#     version is public from that moment, so nine packages are never published atomically.
+#     stages the nine packages and ends, so its summary, with the table of what to approve, is on the
+#     run's page: GitHub shows a job's summary once the job has finished.
+#   * `approval` waits while the maintainer approves them on npm; each approved version is public
+#     from that moment, so nine packages are never published atomically. It reads npm anonymously
+#     and holds only the App token, to keep the staging evidence in the draft.
 #   * `verify` has no secret and no ID token. It reads every package anonymously, checks its bytes
 #     against the seal and verifies its npm provenance (§6).
 #   * `authorize` signs the release authorization (§19) over the sealed manifest, every asset and the
@@ -52,10 +57,12 @@ name: Release Ekklesia
 #     recovery (ADR 0108 §20), which ends with the abandon input (below).
 #   * No job can write the repository's contents with its own token (`contents: read` everywhere);
 #     `authorize`'s may only write attestations. The only write credential for contents is the
-#     release App's one-hour token, minted in `publish`, `finalize` and `abandon` from a secret of
-#     the `release` environment, which admits only main (§2, §4).
+#     release App's one-hour token, minted in `publish`, `approval`, `finalize` and `abandon` from a
+#     secret of the `release` environment, which admits only main (§2, §4).
 #   * The jobs with credentials install nothing and restore no cache. They run main's reviewed
-#     scripts, actions pinned by commit, and only the npm checked against its published sha512 (§8).
+#     scripts, which import only Node's own modules and each other, actions pinned by commit, and only
+#     the npm checked against its published sha512, which runs no package's scripts (§8). Every job
+#     runs on its own new GitHub-hosted machine, so nothing `prepare`'s build ran is left on theirs.
 #   * Runs never overlap, and a started release is never cancelled part way.
 #
 # Inputs, as the run form shows them:
@@ -65,7 +72,12 @@ name: Release Ekklesia
 #   Pre-release      ticked by default before 1.0. Sealed into the release manifest: the published
 #                    release and npm's tags follow the manifest, never later edits. A pre-release
 #                    moves `next`, never `latest` (ADR 0108 §7, option A).
-#   Dry run          checks and builds everything, changes nothing.
+#   Dry run          checks and builds everything, changes nothing. Its summary names the source
+#                    commit: the commit of main it checked, which a release is made from.
+#   Source commit    required unless Dry run: the full commit the dry run's summary names. The run
+#                    releases exactly that commit, or refuses: in `prepare`, and again in `publish`
+#                    against the release commit's own Git parent, before anything is written. Running again for a recorded version, the commit
+#                    its first run's summary names.
 #   Abandon          the last step of the attended recovery (ADR 0108 §20), once main's
 #                    .github/unfinished-releases.txt records the version as abandoned or withdrawn:
 #                    deletes the draft release, keeps the tag, branch and packages (the version is
@@ -120,6 +132,11 @@ on:
         required: false
         default: false
         type: boolean
+      source_commit:
+        description: Source commit (required unless Dry run; the full commit the dry run's summary names)
+        required: false
+        default: ""
+        type: string
       abandon:
         description: Remove this version's draft instead (only once main's unfinished-releases record lists it)
         required: false
@@ -191,6 +208,7 @@ jobs:
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version-file: .node-version
+          package-manager-cache: false
 
       # Read-only: who, where, which version, and what already exists. Inputs reach the script as
       # environment variables, never as shell text.
@@ -203,6 +221,7 @@ jobs:
           RELEASE_NOTES: ${{ inputs.notes }}
           RELEASE_PRERELEASE: ${{ inputs.prerelease }}
           RELEASE_DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_SOURCE_COMMIT: ${{ inputs.source_commit }}
           RELEASE_APP_ID: ${{ vars.EKKLESIA_RELEASE_APP_ID }}
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
@@ -269,7 +288,7 @@ jobs:
           RELEASE_VERSION: ${{ inputs.version }}
         run: |
           echo "Dry run complete: release $RELEASE_VERSION is allowed, its commit and package train are proven."
-          echo "Nothing was pushed, tagged, published, or released. Run again without Dry run to release."
+          echo "Nothing was pushed, tagged, published, or released. To release what it checked, run again without Dry run, with the Source commit its summary names."
 
   publish:
     needs: prepare
@@ -284,8 +303,6 @@ jobs:
       # npm signs each package's provenance, and trusted publishing signs in, with the job's own
       # ID token.
       id-token: write
-    outputs:
-      evidence_sha256: ${{ steps.staged.outputs.evidence_sha256 }}
     env:
       MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
       TRAIN_VERSION: ${{ needs.prepare.outputs.version }}
@@ -305,6 +322,7 @@ jobs:
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version-file: .node-version
+          package-manager-cache: false
 
       # Before any credential is used: a writer who re-runs a maintainer's run is refused here.
       - name: Check who started this attempt
@@ -361,6 +379,7 @@ jobs:
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          RELEASE_SOURCE_COMMIT: ${{ inputs.source_commit }}
         run: node scripts/release.ts record
 
       # The staging evidence lives in the draft release (§9), so a new run resumes where the last
@@ -427,8 +446,94 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-      # The maintainer approves each package on npmjs.com with two-factor authentication; each one
-      # is public from its approval. A run still waiting ends with exit 75 and resumes when run again.
+      # This job ends here, so its summary, with the table of packages to approve, is on the run's
+      # page before anyone approves: GitHub shows a job's summary once the job has finished. The wait
+      # is the approval job's.
+      - name: Say how to finish a failed release
+        if: failure()
+        run: |
+          echo "The release did not finish. Nothing was overwritten or deleted."
+          echo "Run Release Ekklesia again with the same version: it verifies what exists and resumes."
+          echo "A new run after packages were staged needs Staging evidence: the last SHA-256 this run's summary states for it."
+          echo "See docs/development/releases.md, 'When a release fails'."
+
+  # The maintainer approves each package on npmjs.com with two-factor authentication; each one is
+  # public from its approval. The wait is a job of its own so that publish has finished before it
+  # starts, and publish's summary, with the table of packages to approve, is on the run's page (GitHub
+  # shows a job's summary once the job has finished). It holds what publish held while it waited: the
+  # release App's token, to read and keep the staging evidence in the draft. No npm credential and no
+  # ID token: approvals are read from npm anonymously.
+  approval:
+    needs: [prepare, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: read
+    outputs:
+      evidence_sha256: ${{ steps.staged.outputs.evidence_sha256 }}
+    env:
+      MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
+      TRAIN_VERSION: ${{ needs.prepare.outputs.version }}
+      TRAIN_REVISION: ${{ needs.prepare.outputs.commit }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      # Before any credential is used: a writer who re-runs a maintainer's run is refused here.
+      - name: Check who started this attempt
+        env:
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: node scripts/release.ts actors
+
+      - name: Receive the release the gate proved
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-prepared
+          path: release-prepared/
+
+      # The staging evidence this run kept last, publish's or an earlier attempt of this job's, from
+      # the run's own artifact, which nothing outside the run can write (§9).
+      - name: Receive the staging evidence this run kept
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-staging-kept
+          path: release-staging-kept/
+
+      - name: Check what the earlier jobs handed on
+        env:
+          RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+        run: node scripts/release.ts artifacts
+
+      # The only write credential, for this repository's contents only, revoked when the job ends
+      # (§2, §4).
+      - name: Mint the release App's token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.EKKLESIA_RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.EKKLESIA_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      # As publish restores it: the draft's evidence, used only at the SHA-256 of the copy this run
+      # kept, so the draft and this run never disagree about what was staged.
+      - name: Restore the staging evidence
+        env:
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          RUN_KEPT_EVIDENCE: release-staging-kept/staging-evidence.json
+        run: node scripts/release.ts evidence pull --out staging-evidence.json
+
+      # A run still waiting ends with exit 75: approve the rest, then re-run the failed jobs.
       - name: Wait for the maintainer's approval on npm
         run: |
           node scripts/publish-package-train.ts await \
@@ -473,15 +578,15 @@ jobs:
         if: failure()
         run: |
           echo "The release did not finish. Nothing was overwritten or deleted."
-          echo "Run Release Ekklesia again with the same version: it verifies what exists and resumes."
-          echo "A new run after packages were staged needs Staging evidence: the last SHA-256 this run's summary states for it."
+          echo "If packages still wait on npm, approve them there, then re-run the failed jobs: the wait resumes from the evidence this run kept."
+          echo "A new run after packages were staged needs Staging evidence: the last SHA-256 this run's summaries state for it."
           echo "See docs/development/releases.md, 'When a release fails'."
 
   # Read-only, with no secret and no ID token (§1, §6): every package is read anonymously, checked
   # against the seal, and its npm provenance verified. Nothing moves and nothing is authorized
   # unless every check passes.
   verify:
-    needs: [prepare, publish]
+    needs: [prepare, publish, approval]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -504,6 +609,7 @@ jobs:
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version-file: .node-version
+          package-manager-cache: false
 
       - name: Check who started this attempt
         env:
@@ -526,7 +632,7 @@ jobs:
       - name: Check what the earlier jobs handed on
         env:
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
-          STAGING_EVIDENCE_SHA256: ${{ needs.publish.outputs.evidence_sha256 }}
+          STAGING_EVIDENCE_SHA256: ${{ needs.approval.outputs.evidence_sha256 }}
         run: node scripts/release.ts artifacts --staging-evidence release-staged/staging-evidence.json
 
       - name: Fetch the pinned npm
@@ -578,7 +684,7 @@ jobs:
   # that may write attestations, and it holds no App token and no npm credential. One authorization
   # per version (§20): an earlier one for exactly this release is handed on, any other refuses.
   authorize:
-    needs: [prepare, publish, verify]
+    needs: [prepare, publish, approval, verify]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release
@@ -605,6 +711,7 @@ jobs:
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version-file: .node-version
+          package-manager-cache: false
 
       - name: Check who started this attempt
         env:
@@ -633,7 +740,7 @@ jobs:
       - name: Check what the earlier jobs handed on
         env:
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
-          STAGING_EVIDENCE_SHA256: ${{ needs.publish.outputs.evidence_sha256 }}
+          STAGING_EVIDENCE_SHA256: ${{ needs.approval.outputs.evidence_sha256 }}
           PUBLICATION_RECORD_SHA256: ${{ needs.verify.outputs.publication_record_sha256 }}
           PROVENANCE_RECORD_SHA256: ${{ needs.verify.outputs.provenance_record_sha256 }}
         run: >-
@@ -720,7 +827,7 @@ jobs:
           echo "See docs/development/releases.md, 'When a release fails' and 'One authorization per version'."
 
   finalize:
-    needs: [prepare, publish, verify, authorize]
+    needs: [prepare, publish, approval, verify, authorize]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release
@@ -745,6 +852,7 @@ jobs:
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version-file: .node-version
+          package-manager-cache: false
 
       - name: Check who started this attempt
         env:
@@ -779,7 +887,7 @@ jobs:
       - name: Check what the earlier jobs handed on
         env:
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
-          STAGING_EVIDENCE_SHA256: ${{ needs.publish.outputs.evidence_sha256 }}
+          STAGING_EVIDENCE_SHA256: ${{ needs.approval.outputs.evidence_sha256 }}
           PUBLICATION_RECORD_SHA256: ${{ needs.verify.outputs.publication_record_sha256 }}
           PROVENANCE_RECORD_SHA256: ${{ needs.verify.outputs.provenance_record_sha256 }}
           AUTHORIZATION_SHA256: ${{ needs.authorize.outputs.authorization_sha256 }}
@@ -917,6 +1025,7 @@ jobs:
         uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
         with:
           node-version-file: .node-version
+          package-manager-cache: false
 
       - name: Mint the release App's token
         id: app

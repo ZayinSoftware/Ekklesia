@@ -11,7 +11,8 @@ import { emptyLedger, tunnelName } from "../deploy/scripts/cloudflare-ledger.mjs
  * PROXY=tunnel with TUNNEL=managed (ADR 0109 §2, §3, §6; slice S3c part 2), with Docker and the host
  * stubbed: the answers and their refusals, the administrative token's file, how the API client's
  * container is started, what a run without the token does (exit 4), how the connector token Cloudflare
- * gives is stored, and what stays refused until later parts. The client itself is proved by
+ * gives is stored, removal, reprovisioning and discard, and the backup and takeover path (ADR 0123).
+ * The client itself is proved by
  * tests/cloudflare-api.test.ts and tests/cloudflare-tunnel.test.ts, and the whole path by the
  * installer suite's `managed` part (scripts/test-installer.sh).
  */
@@ -75,6 +76,53 @@ const setup = [
   `printf '%s\\n' ${JSON.stringify(ADMIN)} >"$WORK/admin"; chmod 600 "$WORK/admin"`,
   asRoot,
 ].join("\n");
+
+/** Docker stubbed to run the real Cloudflare client's ledger-only phases with node, its mounts mapped. */
+const realClient = [
+  "docker() {",
+  '  local client="" ledger="" argument arguments=()',
+  "  while (($#)); do",
+  '    case "$1" in',
+  '    -v) case "$2" in',
+  '        *:/client/cloudflare-tunnel.mjs:ro) client="${2%:/client/cloudflare-tunnel.mjs:ro}" ;;',
+  '        *:/cloudflare:ro) ledger="${2%:/cloudflare:ro}/ledger" ;;',
+  "        esac",
+  "        shift 2 ;;",
+  "    /client/cloudflare-tunnel.mjs) shift; break ;;",
+  "    *) shift ;;",
+  "    esac",
+  "  done",
+  '  for argument in "$@"; do [[ "$argument" == /cloudflare/ledger ]] && argument="$ledger"; arguments+=("$argument"); done',
+  '  node "$client" "${arguments[@]}"',
+  "}",
+].join("\n");
+
+/** A real ledger, as the client writes it: one generation, its primary confirmed, its routes closed. */
+function ledgerJson({ generation = 1, installation = INSTALLATION } = {}): string {
+  const nonce = "0123456789abcdef0123456789abcdef";
+  const ledger = emptyLedger({ installation, account: ACCOUNT, zone: ZONE });
+  ledger.generations.push({
+    generation,
+    primary: nonce,
+    tunnels: [
+      {
+        nonce,
+        name: tunnelName(installation, nonce),
+        intended: "2026-12-15T12:00:00.000Z",
+        state: "confirmed",
+        id: "3f1c2a1b-0000-4000-8000-000000000001",
+      },
+    ],
+    ingress: {
+      state: "confirmed",
+      rules: [{ service: "http_status:404" }],
+      previous: null,
+      version: 1,
+    },
+    records: [],
+  });
+  return JSON.stringify(ledger);
+}
 
 describe("the answers of TUNNEL=managed (ADR 0109 §2)", () => {
   const resolve = (answersScript: string, recorded = "") =>
@@ -465,6 +513,120 @@ describe("runs without the administrative token (ADR 0109 §6): no remote call, 
   });
 });
 
+describe("a closed managed tunnel's runs (ADR 0109 §6's table): exit 4, naming tunnel-remove", () => {
+  const finish = (closed: string, tunnel: string, prepare = "") =>
+    withInstaller(
+      [
+        setup,
+        prepare,
+        `answers[TUNNEL]=${tunnel}; tunnel_closed=${closed}`,
+        'mkdir -p "$etc_directory/tunnel/cloudflare"; echo "{}" >"$(cloudflare_ledger)"',
+        "tunnel_journal_valid() { :; }; journal_get() { echo closing; }",
+        "restore_taken_over() { :; }; write_saved_answers() { :; }; write_record() { :; }",
+        "composition_description() { echo composition; }; report_readiness() { report_tunnel_readiness; }",
+        "owner_pending=0; backup_recovery_pending=0; taken_over_now=0",
+        'install_finish; echo "finished"',
+      ].join("\n"),
+    );
+
+  it("exits 4 when its removal was begun or its fence was present, naming tunnel-remove", async () => {
+    // Its removal begun: the routes closed at Cloudflare, one record still there.
+    const result = await finish(
+      "closed",
+      "managed",
+      "cloudflare_status() { printf '%s\\n' 'tunnel 3f1c2a1b-0000-4000-8000-000000000001: provisioned' 'ingress: closed' 'record ekklesia.example.org: published' 'record storage.example.org: not published' 'published: 1 of 2 host names'; }",
+    );
+    expect(result.code).toBe(4);
+    expect(result.output).toContain(
+      "Finish its removal at\nCloudflare with ekklesia-install tunnel-remove and the administrative token",
+    );
+    // What is still at Cloudflare comes from the ledger: nothing reaches the installation, but the
+    // record is not said to be gone.
+    expect(result.output).toContain(
+      "At Cloudflare, as the tunnel's ledger records (not re-read there):\n  tunnel 3f1c2a1b-0000-4000-8000-000000000001: provisioned\n  ingress: closed\n  record ekklesia.example.org: published\n",
+    );
+    expect(result.output).not.toContain("nothing is published");
+    expect(result.output).toContain("Cloudflare was not changed by this run.");
+    expect(result.output).not.toContain("finished");
+
+    const unreadable = await finish(
+      "closed",
+      "managed",
+      "cloudflare_status() { echo 'stopped (ledger): the ledger is not JSON'; return 1; }",
+    );
+    expect(unreadable.code).toBe(4);
+    expect(unreadable.output).toMatch(
+      /What is at Cloudflare is unknown: the tunnel's ledger \(\S+\/tunnel\/cloudflare\/ledger\) could not be read\n\(stopped \(ledger\): the ledger is not JSON\)\.\n/u,
+    );
+  });
+
+  it("says in status what a closed managed tunnel left at Cloudflare, from the ledger", async () => {
+    const status = (lines: string[], exposure = "closing", bound = true) =>
+      withInstaller(
+        [
+          setup,
+          'mkdir -p "$etc_directory/tunnel"; : >"$etc_directory/tunnel/journal"',
+          "tunnel_journal_valid() { :; }; fence_present() { :; }",
+          `tunnel_binding_matches() { ${bound ? ":" : "return 1"}; }`,
+          `journal_get() { case "$1" in kind) echo managed ;; generation) echo 1 ;; exposure) echo ${exposure} ;; esac; }`,
+          `cloudflare_status() { printf '%s\\n' ${lines.map((l) => JSON.stringify(l)).join(" ")}; }`,
+          "tunnel_status_words; echo",
+        ].join("\n"),
+      );
+    const closed =
+      "managed, generation 1: closed (closing); ekklesia-install tunnel-provision reopens it; ";
+    const left = await status([
+      "tunnel 3f1c2a1b-0000-4000-8000-000000000001: provisioned",
+      "ingress: closed",
+      "record ekklesia.example.org: published",
+      "record storage.example.org: not published",
+      "published: 1 of 2 host names",
+    ]);
+    expect(left.output).toBe(
+      `${closed}still at Cloudflare, as the tunnel's ledger records (1 of 2 host names published, ingress: closed; not re-read there): ekklesia-install tunnel-remove, with the administrative token, takes it down\n`,
+    );
+    const removed = await status(
+      [
+        "tunnel 3f1c2a1b-0000-4000-8000-000000000001: removed",
+        "ingress: closed",
+        "record ekklesia.example.org: not published",
+        "record storage.example.org: not published",
+        "published: 0 of 2 host names",
+      ],
+      "removed",
+    );
+    expect(removed.output).toBe(
+      "managed, generation 1: closed (removed); ekklesia-install tunnel-provision reopens it; removed at Cloudflare, as the tunnel's ledger records (not re-read there)\n",
+    );
+    // Restored or cloned here: what the other host's generation published stays until the rebind.
+    const elsewhere = await status(
+      [
+        "tunnel 3f1c2a1b-0000-4000-8000-000000000001: provisioned",
+        "ingress: open",
+        "record ekklesia.example.org: published",
+        "record storage.example.org: published",
+        "published: 2 of 2 host names",
+      ],
+      "cleared",
+      false,
+    );
+    expect(elsewhere.output).toBe(
+      "managed, generation 1: bound to another host (restored or cloned here), so closed; ekklesia-install tunnel-provision binds it here; still at Cloudflare for the host it is bound to, as the tunnel's ledger records (2 of 2 host names published, ingress: open; not re-read there): tunnel-provision takes it down there when it binds the tunnel here\n",
+    );
+  });
+
+  it("exits 0 once removed, and for an existing tunnel as ADR 0113 §6 says", async () => {
+    for (const [closed, tunnel] of [
+      ["removed", "managed"],
+      ["closed", "existing"],
+    ] as const) {
+      const result = await finish(closed, tunnel);
+      expect(result.code, `${closed} ${tunnel}`).toBe(0);
+      expect(result.output).toContain("finished");
+    }
+  });
+});
+
 describe("runs with the administrative token (ADR 0109 §6): Cloudflare read back every time", () => {
   // A provisioned tunnel's local parts, all in order: the journal, the gate's configuration, the token.
   const provisioned = [
@@ -664,7 +826,7 @@ describe("publication (ADR 0109 §6 publish, §9, §11): at Cloudflare, with the
         [
           base,
           'mkdir -p "$etc_directory/tunnel"; : >"$etc_directory/tunnel/journal"',
-          "tunnel_journal_valid() { :; }",
+          "tunnel_journal_valid() { :; }; tunnel_binding_matches() { :; }",
           "clearance_valid() { :; }",
           prepare,
           "tunnel_status_words; echo",
@@ -699,49 +861,9 @@ describe("publication (ADR 0109 §6 publish, §9, §11): at Cloudflare, with the
 
   it("reads a missing ledger, or one whose latest generation is not the journal's, as unknown, never as nothing published", async () => {
     // The real client's status phase, run by node where the installer runs its container.
-    const realClient = [
-      "docker() {",
-      '  local client="" ledger="" argument arguments=()',
-      "  while (($#)); do",
-      '    case "$1" in',
-      '    -v) case "$2" in',
-      '        *:/client/cloudflare-tunnel.mjs:ro) client="${2%:/client/cloudflare-tunnel.mjs:ro}" ;;',
-      '        *:/cloudflare:ro) ledger="${2%:/cloudflare:ro}/ledger" ;;',
-      "        esac",
-      "        shift 2 ;;",
-      "    /client/cloudflare-tunnel.mjs) shift; break ;;",
-      "    *) shift ;;",
-      "    esac",
-      "  done",
-      '  for argument in "$@"; do [[ "$argument" == /cloudflare/ledger ]] && argument="$ledger"; arguments+=("$argument"); done',
-      '  node "$client" "${arguments[@]}"',
-      "}",
-    ].join("\n");
-    const nonce = "0123456789abcdef0123456789abcdef";
-    const ledger = emptyLedger({ installation: INSTALLATION, account: ACCOUNT, zone: ZONE });
-    ledger.generations.push({
-      generation: 1,
-      primary: nonce,
-      tunnels: [
-        {
-          nonce,
-          name: tunnelName(INSTALLATION, nonce),
-          intended: "2026-12-15T12:00:00.000Z",
-          state: "confirmed",
-          id: TUNNEL,
-        },
-      ],
-      ingress: {
-        state: "confirmed",
-        rules: [{ service: "http_status:404" }],
-        previous: null,
-        version: 1,
-      },
-      records: [],
-    });
     const written = [
       'mkdir -p "$(cloudflare_directory)"',
-      `printf '%s' '${JSON.stringify(ledger)}' >"$(cloudflare_ledger)"`,
+      `printf '%s' '${ledgerJson()}' >"$(cloudflare_ledger)"`,
     ].join("\n");
     const run = (prepare: string, generation: number) =>
       withInstaller(
@@ -1000,51 +1122,867 @@ describe("publication (ADR 0109 §6 publish, §9, §11): at Cloudflare, with the
   });
 });
 
-describe("what stays refused until later parts of S3c", () => {
-  it("refuses discard while the ledger records what is at Cloudflare, or is missing beside the journal, before anything is closed", async () => {
-    const refused = await withInstaller(
+describe("removal, reprovisioning and discard (ADR 0109 §8; Joey's C2-1)", () => {
+  const TUNNEL = "3f1c2a1b-0000-4000-8000-000000000001";
+  const NAME = `ekklesia-${INSTALLATION}-0123456789abcdef0123456789abcdef`;
+  const RECORD = "0123456789abcdef0123456789abcd01";
+  const ATTEMPT = `ekklesia-${INSTALLATION}-fedcba9876543210fedcba9876543210`;
+  const head = [`account ${ACCOUNT}`, `zone ${ZONE}`, `tunnel name ${NAME}`];
+  const inventories = {
+    listed: [
+      ...head,
+      `generation 1: tunnel ${TUNNEL} ${NAME} (primary, confirmed)`,
+      `generation 1: record ${RECORD} ekklesia.example.org (confirmed)`,
+    ],
+    nothing: [...head, "nothing left at Cloudflare that the installation made"],
+    unresolved: [
+      ...head,
+      `generation 1: tunnel attempt ${ATTEMPT} (unresolved: search for that name)`,
+    ],
+  };
+  const files = Object.entries(inventories)
+    .map(
+      ([name, lines]) =>
+        `printf '%s\\n' ${lines.map((l) => JSON.stringify(l)).join(" ")} >"$WORK/${name}"`,
+    )
+    .join("\n");
+  // An installed managed tunnel, provisioned and published, with Docker, the journal's writer, the
+  // local close and the client stubbed. The client's `remove` phase leaves the inventory named by AFTER.
+  const base = [
+    setup,
+    files,
+    'cp "$WORK/listed" "$WORK/inventory"',
+    'mkdir -p "$etc_directory/tunnel/cloudflare" "$etc_directory/tunnel/connector" "$etc_directory/tunnel/state" "$etc_directory/tunnel/gate"',
+    'echo "{}" >"$etc_directory/tunnel/cloudflare/ledger"',
+    'echo token >"$etc_directory/tunnel/connector/token"',
+    'touch "$etc_directory/tunnel/journal" "$etc_directory/tunnel/state/fence"',
+    'answers[CLOUDFLARE_API_TOKEN_FILE]="$WORK/admin"',
+    "tunnel_journal_valid() { :; }",
+    `journal_get() { case "$1" in generation) cat "$WORK/generation" 2>/dev/null || echo 1 ;; exposure) echo "\${EXPOSURE:-cleared}" ;; installation) echo ${INSTALLATION} ;; kind) echo managed ;; *) echo - ;; esac; }`,
+    'write_journal() { echo "journal $*"; echo "$1" >"$WORK/generation"; }',
+    'tunnel_binding_matches() { [[ -z "${MOVED:-}" ]]; }',
+    'fence_present() { [[ -n "${FENCED:-}" ]]; }',
+    'close_tunnel() { echo "close_tunnel"; }',
+    "tunnel_service_ids() { echo c0ffee; }",
+    // Docker's calls on the script's own standard output (descriptor 3), even where the installer
+    // sends a call's output elsewhere.
+    "exec 3>&1",
+    'docker() { echo "docker $*" >&3; }',
+    'cloudflare_ledger_read() { echo "read $*" >>"$WORK/reads"; cat "$WORK/inventory"; }',
+    `cloudflare_client() { local status="CLIENT_\${1}"; echo "client $1 \${*:3}"; cat "/proc/self/fd/$2" >"$WORK/client-input"; [[ "$1" != remove || -z "\${AFTER:-}" ]] || cp "$WORK/$AFTER" "$WORK/inventory"; return "\${!status:-0}"; }`,
+  ].join("\n");
+  const comesBefore = (output: string, first: string, second: string) => {
+    expect(output).toContain(first);
+    expect(output).toContain(second);
+    expect(output.indexOf(first)).toBeLessThan(output.indexOf(second));
+  };
+
+  it("reads the inventory as it reads the status: no network, no token, the ledger read-only", async () => {
+    const result = await withInstaller(
       [
         setup,
-        'mkdir -p "$etc_directory/tunnel/cloudflare"; echo "{}" >"$etc_directory/tunnel/cloudflare/ledger"',
-        "refuse_managed_discard",
+        'docker() { printf "%s\\n" "$@" >"$WORK/docker-arguments"; cat >"$WORK/docker-input"; echo "tunnel name x"; }',
+        'read_managed_inventory "Nothing was changed."; echo "name ${managed_tunnel_name}"; echo ---; cat "$WORK/docker-arguments"; echo ---; cat "$WORK/docker-input"',
       ].join("\n"),
     );
-    expect(refused.code).toBe(1);
-    expect(refused.output).toContain(
-      "Discard never changes anything at Cloudflare, and never forgets it: remove the tunnel first with ekklesia-install tunnel-remove",
-    );
-    // Never provisioned: no journal, no ledger.
-    const none = await withInstaller([setup, "refuse_managed_discard && echo allowed"].join("\n"));
-    expect(none.output).toBe("allowed\n");
-    // Its journal here and its ledger missing: lost state, never taken as nothing made.
-    const lost = await withInstaller(
+    const [said, argumentsText, input] = result.output.split("---\n");
+    expect(said).toBe("name x\n");
+    const argv = (argumentsText ?? "").trim().split("\n");
+    const pairs = (flag: string) => argv.flatMap((a, i) => (a === flag ? [argv[i + 1]] : []));
+    expect(argv).not.toContain("--interactive");
+    expect(pairs("--network")).toEqual(["none"]);
+    expect(pairs("--cap-drop")).toEqual(["ALL"]);
+    expect(pairs("-v").at(-1)).toMatch(/\/etc\/main\/tunnel\/cloudflare:\/cloudflare:ro$/u);
+    expect(argv).toContain("inventory");
+    // No journal: generation 1; the host names as recorded at install.
+    expect(pairs("--generation")).toEqual(["1"]);
+    expect(argv.slice(-3)).toEqual(["--", "ekklesia.example.org", "storage.example.org"]);
+    expect(input).toBe("");
+    const damaged = await withInstaller(
       [
         setup,
-        'mkdir -p "$etc_directory/tunnel"; echo kind=managed >"$etc_directory/tunnel/journal"',
-        "refuse_managed_discard && echo allowed",
+        "cloudflare_ledger_read() { echo 'stopped (ledger): the ledger is not JSON'; return 1; }",
+        'read_managed_inventory "Nothing was changed."',
       ].join("\n"),
     );
-    expect(lost.code).toBe(1);
-    expect(lost.output).not.toContain("allowed");
-    expect(lost.output).toMatch(
-      /tunnel journal \(\S+\/tunnel\/journal\) is here, but its Cloudflare ledger \(\S+\/tunnel\/cloudflare\/ledger\) is missing, so what was made at Cloudflare cannot be known/u,
+    expect(damaged.code).toBe(1);
+    expect(damaged.output).toContain(
+      "could not be read (stopped (ledger): the ledger is not JSON). Nothing was changed.",
     );
-    expect(lost.output).toContain("Nothing was removed.");
-    const code = await installer();
-    const discard = code.slice(code.indexOf("command_discard() {"));
-    expect(discard.indexOf("refuse_managed_discard")).toBeGreaterThan(0);
-    expect(discard.indexOf("refuse_managed_discard")).toBeLessThan(discard.indexOf("close_tunnel"));
   });
 
-  it("refuses tunnel-remove and tunnel-provision for a managed tunnel, changing nothing", async () => {
+  it("takes the recorded account and zone for both commands, and refuses a connector token", async () => {
+    const run = (answersScript: string) =>
+      withInstaller(
+        [
+          setup,
+          "unset 'answers[CLOUDFLARE_ACCOUNT_ID]' 'answers[CLOUDFLARE_ZONE_ID]'",
+          answersScript,
+          'managed_command_answers; echo "${answers[CLOUDFLARE_ACCOUNT_ID]} ${answers[CLOUDFLARE_ZONE_ID]}"',
+        ].join("\n"),
+      );
+    expect((await run("")).output).toBe(`${ACCOUNT} ${ZONE}\n`);
+    expect((await run(`answers[CLOUDFLARE_ZONE_ID]=${ZONE}`)).output).toBe(`${ACCOUNT} ${ZONE}\n`);
+    const moved = await run(`answers[CLOUDFLARE_ZONE_ID]=${"f".repeat(32)}`);
+    expect(moved.code).toBe(1);
+    expect(moved.output).toContain(
+      "CLOUDFLARE_ZONE_ID differs from what instance main was installed with",
+    );
+    const connector = await run('answers[TUNNEL_TOKEN_FILE]="$WORK/admin"');
+    expect(connector.code).toBe(1);
+    expect(connector.output).toContain("TUNNEL_TOKEN_FILE is only for TUNNEL=existing");
     const code = await installer();
     const setupCode = code.slice(
       code.indexOf("tunnel_command_setup() {"),
       code.indexOf("confirm_instance() {"),
     );
-    expect(setupCode).toMatch(
-      /\[\[ "\$\{answers\[TUNNEL\]\}" != managed \]\] \|\|\n\s+die "instance \$\{instance\}'s tunnel was made at Cloudflare by the installer/u,
+    expect(setupCode).toContain('[[ "${answers[TUNNEL]}" != managed ]] || managed_command_answers');
+    for (const [command, managed] of [
+      ["command_tunnel_remove() {", "remove_managed_tunnel"],
+      ["command_tunnel_provision() {", "reprovision_managed_tunnel"],
+    ] as const) {
+      const body = code.slice(code.indexOf(command), code.indexOf("\n}\n", code.indexOf(command)));
+      expect(body.indexOf("tunnel_command_setup")).toBeLessThan(body.indexOf(managed));
+      expect(body.indexOf(managed)).toBeLessThan(body.indexOf("confirm_instance"));
+    }
+  });
+
+  it("removes in §8's order, the tunnel's name typed after the listing, and records it removed", async () => {
+    const result = await withInstaller(
+      [base, `confirm_name=${NAME}`, "AFTER=nothing", "remove_managed_tunnel; echo done"].join(
+        "\n",
+      ),
     );
-    expect(setupCode.indexOf("!= managed")).toBeLessThan(setupCode.indexOf("refuse_foreign"));
+    expect(result.code).toBe(0);
+    const { output } = result;
+    comesBefore(output, "At Cloudflare, the tunnel's ledger records", `      tunnel name ${NAME}`);
+    comesBefore(
+      output,
+      `      generation 1: record ${RECORD} ekklesia.example.org (confirmed)`,
+      "close_tunnel",
+    );
+    comesBefore(
+      output,
+      "close_tunnel",
+      "client unpublish --generation 1 --ledger /cloudflare/ledger",
+    );
+    comesBefore(output, "client unpublish", "docker rm --force c0ffee");
+    comesBefore(
+      output,
+      "docker rm --force c0ffee",
+      "client remove --generation 1 --ledger /cloudflare/ledger",
+    );
+    comesBefore(output, "client remove", "journal 1 removed - -");
+    expect(output).toContain(
+      "Removed: everything the installation made at Cloudflare is confirmed removed",
+    );
+    expect(output).toContain("Deleting a DNS record does not prove traffic has stopped");
+    expect(output).toMatch(/done\n$/u);
+    // The token reached the client through its descriptor alone; the stored connector token is gone.
+    const check = await withInstaller(
+      [
+        base,
+        `confirm_name=${NAME}`,
+        "AFTER=nothing",
+        "remove_managed_tunnel >/dev/null 3>/dev/null",
+        'cat "$WORK/client-input"; ls "$etc_directory/tunnel/connector"',
+      ].join("\n"),
+    );
+    expect(check.output).toBe(`${ADMIN}\n`);
+  });
+
+  it("changes nothing without the token, with another name typed, or on a host it is not bound to", async () => {
+    for (const [script, expected] of [
+      [
+        "unset 'answers[CLOUDFLARE_API_TOKEN_FILE]'",
+        "tunnel-remove needs Cloudflare's administrative token",
+      ],
+      [`confirm_name=${INSTALLATION}`, "the name typed does not match; nothing was changed."],
+      ["confirm_name=main", "the name typed does not match; nothing was changed."],
+      [`MOVED=1; confirm_name=${NAME}`, "removal is refused here (ADR 0109 §10)"],
+      ['rm "$etc_directory/tunnel/cloudflare/ledger"', "the tunnel's Cloudflare ledger"],
+    ] as const) {
+      const result = await withInstaller([base, script, "remove_managed_tunnel"].join("\n"));
+      expect(result.code).toBe(1);
+      expect(result.output).toContain(expected);
+      expect(result.output).not.toContain("close_tunnel");
+      expect(result.output).not.toContain("client ");
+    }
+    // No journal: nothing at all, or an install that was interrupted while provisioning.
+    const nothing = await withInstaller(
+      [base, 'rm -r "$etc_directory/tunnel"', "remove_managed_tunnel"].join("\n"),
+    );
+    expect(nothing.output).toContain("Instance main has no tunnel set up yet; nothing to remove.");
+    const interrupted = await withInstaller(
+      [base, 'rm "$etc_directory/tunnel/journal"', "remove_managed_tunnel"].join("\n"),
+    );
+    expect(interrupted.code).toBe(1);
+    expect(interrupted.output).toContain(
+      "Run the installer again with CLOUDFLARE_API_TOKEN_FILE first",
+    );
+  });
+
+  it("stays closing, listing what is left, when removal is not complete; a stop at unpublish removes nothing here", async () => {
+    const incomplete = await withInstaller(
+      [
+        base,
+        `confirm_name=${NAME}`,
+        "AFTER=unresolved; CLIENT_remove=1",
+        "remove_managed_tunnel",
+      ].join("\n"),
+    );
+    expect(incomplete.code).toBe(1);
+    expect(incomplete.output).not.toContain("journal 1 removed");
+    comesBefore(
+      incomplete.output,
+      "Still recorded at Cloudflare:",
+      `(unresolved: search for that name)`,
+    );
+    expect(incomplete.output).toContain("removal is not complete");
+    expect(incomplete.output).toContain("The tunnel stays closed here (closing)");
+    const stopped = await withInstaller(
+      [base, `confirm_name=${NAME}`, "CLIENT_unpublish=1", "remove_managed_tunnel"].join("\n"),
+    );
+    expect(stopped.code).toBe(1);
+    expect(stopped.output).toContain(
+      "closing the tunnel's routes and deleting its DNS records stopped at Cloudflare",
+    );
+    expect(stopped.output).not.toContain("docker rm");
+    expect(stopped.output).not.toContain("client remove");
+    const killed = await withInstaller(
+      [base, `confirm_name=${NAME}`, "CLIENT_remove=137", "remove_managed_tunnel"].join("\n"),
+    );
+    expect(killed.code).toBe(1);
+    expect(killed.output).toContain("did not finish (status 137)");
+  });
+
+  it("confirms an already removed tunnel stays closed, with no token and no remote call", async () => {
+    const result = await withInstaller(
+      [
+        base,
+        'cp "$WORK/nothing" "$WORK/inventory"; rm "$etc_directory/tunnel/connector/token"',
+        "unset 'answers[CLOUDFLARE_API_TOKEN_FILE]'",
+        "EXPOSURE=removed FENCED=1 remove_managed_tunnel",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(0);
+    expect(result.output).toContain(
+      "Instance main's tunnel was already removed. Confirming it stays closed:",
+    );
+    expect(result.output).toContain("close_tunnel");
+    expect(result.output).toContain("Cloudflare was not asked again.");
+    expect(result.output).not.toContain("client ");
+  });
+
+  // Reprovisioning: the steps after the take-down stubbed where they need the running installation.
+  const reprovision = [
+    base,
+    'answers[PUBLIC_HOSTNAMES]="storage.example.org ekklesia.example.org"',
+    "host_binding() { echo machine hardware state; }",
+    `provision_managed_tunnel() { echo "client provision --generation $(journal_get generation)"; printf '%s\\n' ${JSON.stringify(CONNECTOR)} >"$(tunnel_token_file)"; chmod 400 "$(tunnel_token_file)"; }`,
+    "check_tunnel_listener() { echo listener; }",
+    'require_publication_conditions() { echo "doctor and owner"; }',
+    'write_clearance() { echo "clearance $(journal_get generation)"; }',
+    'open_tunnel_path() { echo "path open"; }',
+    `confirm_name=${NAME}`,
+  ].join("\n");
+
+  it("reprovisions by taking every earlier generation down first, then a new generation, closed until publish", async () => {
+    const result = await withInstaller(
+      [
+        reprovision,
+        "AFTER=nothing",
+        'reprovision_managed_tunnel; echo done; ls "$etc_directory/tunnel/state"',
+      ].join("\n"),
+    );
+    expect(result.code).toBe(0);
+    const { output } = result;
+    comesBefore(output, `      generation 1: tunnel ${TUNNEL}`, "close_tunnel");
+    comesBefore(output, "close_tunnel", "client unpublish --generation 1");
+    comesBefore(output, "client unpublish", "docker rm --force c0ffee");
+    comesBefore(output, "docker rm --force c0ffee", "client remove --generation 1");
+    comesBefore(
+      output,
+      "client remove --generation 1",
+      "journal 2 closed - - machine hardware state",
+    );
+    comesBefore(output, "journal 2 closed", "client provision --generation 2");
+    comesBefore(output, "client provision --generation 2", "listener");
+    comesBefore(output, "listener", "doctor and owner");
+    comesBefore(output, "doctor and owner", "clearance 2");
+    comesBefore(output, "clearance 2", "path open");
+    expect(output).toContain("Reprovisioned: generation 2 is open here.");
+    expect(output).toContain("Its routes at Cloudflare hold the catch-all rule alone until");
+    // The fence went last; the gate's configuration names the new generation.
+    expect(output).toMatch(/done\n$/u);
+    const gate = await withInstaller(
+      [
+        reprovision,
+        "AFTER=nothing",
+        'reprovision_managed_tunnel >/dev/null; cat "$(tunnel_gate_config)"',
+      ].join("\n"),
+    );
+    expect(gate.output).toMatch(/generation=2/u);
+  });
+
+  it("makes no new generation while anything known is left; attempts whose outcome is unknown stay", async () => {
+    const left = await withInstaller(
+      [reprovision, "AFTER=listed; CLIENT_remove=1", "reprovision_managed_tunnel"].join("\n"),
+    );
+    expect(left.code).toBe(1);
+    expect(left.output).toContain("the earlier generation is not taken down at Cloudflare");
+    expect(left.output).not.toContain("journal 2");
+    expect(left.output).not.toContain("client provision");
+    const unresolved = await withInstaller(
+      [reprovision, "AFTER=unresolved; CLIENT_remove=1", "reprovision_managed_tunnel"].join("\n"),
+    );
+    expect(unresolved.code).toBe(0);
+    expect(unresolved.output).toContain(
+      "The attempts whose outcome is not known stay in the ledger",
+    );
+    expect(unresolved.output).toContain("client provision --generation 2");
+    for (const [script, expected] of [
+      ["unset 'answers[PUBLIC_HOSTNAMES]'", "authorize it with PUBLIC_HOSTNAMES"],
+      [
+        "unset 'answers[CLOUDFLARE_API_TOKEN_FILE]'",
+        "tunnel-provision needs Cloudflare's administrative token",
+      ],
+      ["confirm_name=main", "the name typed does not match"],
+    ] as const) {
+      const refused = await withInstaller(
+        [reprovision, script, "reprovision_managed_tunnel"].join("\n"),
+      );
+      expect(refused.code).toBe(1);
+      expect(refused.output).toContain(expected);
+      expect(refused.output).not.toContain("close_tunnel");
+    }
+    const moved = await withInstaller(
+      [reprovision, "MOVED=1 AFTER=nothing", "reprovision_managed_tunnel"].join("\n"),
+    );
+    expect(moved.code).toBe(0);
+    comesBefore(
+      moved.output,
+      "tunnel-provision binds it to this host, taking its earlier generation down",
+      "close_tunnel",
+    );
+  });
+
+  it("binds a takeover's restored tunnel here: its record of the run goes once the journal is bound", async () => {
+    const result = await withInstaller(
+      [
+        reprovision,
+        "MOVED=1 AFTER=nothing",
+        'printf "run=x\\naccount=%s\\nzone=%s\\n" a b >"$etc_directory/tunnel/cloudflare/restored"',
+        'fault_point() { [[ "$1 $2" != "tunnel-provision generation" ]] || { echo "after the journal:"; ls "$etc_directory/tunnel/cloudflare"; }; }',
+        "reprovision_managed_tunnel",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(0);
+    comesBefore(result.output, "client remove --generation 1", "journal 2 closed");
+    // At the fault point right after the journal: the record is gone, the ledger stays.
+    comesBefore(result.output, "journal 2 closed", "after the journal:\nledger\n");
+    expect(result.output).not.toContain("restored\n");
+  });
+
+  // Discard: the check before anything is closed, and the cleanup record.
+  const discard = 'managed_discard_check; echo "state ${managed_discard_state}"';
+
+  it("refuses discard while something is left at Cloudflare, naming tunnel-remove, and lets it go once nothing is", async () => {
+    const refused = await withInstaller([base, discard].join("\n"));
+    expect(refused.code).toBe(1);
+    comesBefore(
+      refused.output,
+      `      generation 1: tunnel ${TUNNEL}`,
+      "remove it first with ekklesia-install tunnel-remove",
+    );
+    expect(refused.output).toContain("LEAVE_CLOUDFLARE_RESOURCES=<the tunnel's name>");
+    const unresolved = await withInstaller(
+      [base, 'cp "$WORK/unresolved" "$WORK/inventory"', discard].join("\n"),
+    );
+    expect(unresolved.code).toBe(1);
+    const removed = await withInstaller(
+      [base, 'cp "$WORK/nothing" "$WORK/inventory"', discard].join("\n"),
+    );
+    expect(removed.output).toBe("state removed\n");
+    // Never provisioned: no journal, no ledger.
+    const none = await withInstaller(
+      [
+        base,
+        'rm "$etc_directory/tunnel/cloudflare/ledger" "$etc_directory/tunnel/journal"',
+        discard,
+      ].join("\n"),
+    );
+    expect(none.output).toBe("state \n");
+    // The journal here and the ledger missing: lost state, never taken as nothing made.
+    const lost = await withInstaller(
+      [base, 'rm "$etc_directory/tunnel/cloudflare/ledger"', discard].join("\n"),
+    );
+    expect(lost.code).toBe(1);
+    expect(lost.output).not.toMatch(/^state /mu);
+    expect(lost.output).toMatch(
+      /tunnel journal \(\S+\/tunnel\/journal\) is here, but its Cloudflare ledger \(\S+\/tunnel\/cloudflare\/ledger\) is missing, so what was made at Cloudflare cannot be known/u,
+    );
+    expect(lost.output).toContain("Nothing was removed.");
+    const wrong = await withInstaller(
+      [base, "answers[LEAVE_CLOUDFLARE_RESOURCES]=main", discard].join("\n"),
+    );
+    expect(wrong.code).toBe(1);
+    expect(wrong.output).toContain(
+      `LEAVE_CLOUDFLARE_RESOURCES must be the tunnel's name, ${NAME}.`,
+    );
+    const code = await installer();
+    const body = code.slice(code.indexOf("command_discard() {"));
+    expect(body.indexOf("managed_discard_check")).toBeGreaterThan(0);
+    expect(body.indexOf("managed_discard_check")).toBeLessThan(
+      body.indexOf("discarding needs the instance's name typed"),
+    );
+    expect(body.indexOf("write_cleanup_record")).toBeLessThan(body.indexOf("close_tunnel"));
+  });
+
+  it("leaves a restored or cloned copy's resources alone: they are the installation's it came from", async () => {
+    const result = await withInstaller(
+      [
+        base,
+        "MOVED=1",
+        discard,
+        "write_cleanup_record; say_discarded_cloudflare",
+        'ls -a "$etc_root"',
+      ].join("\n"),
+    );
+    expect(result, result.output).toMatchObject({ code: 0 });
+    expect(result.output).toContain("state elsewhere\n");
+    expect(result.output).toContain(
+      "Cloudflare was not changed: what the tunnel's ledger lists there was made by the installation on the host this copy was restored or cloned from",
+    );
+    expect(result.output).not.toContain(".cloudflare-cleanup");
+    expect(result.output).not.toContain("LEAVE_CLOUDFLARE_RESOURCES");
+    // Its ledger missing too: still the other host's, never this copy's lost state.
+    const noLedger = await withInstaller(
+      [base, "MOVED=1", 'rm "$etc_directory/tunnel/cloudflare/ledger"', discard].join("\n"),
+    );
+    expect(noLedger.output).toBe("state elsewhere\n");
+    expect(await readFile(installerFile, "utf8")).toContain(
+      "bound to another host (restored or cloned here), so closed; ekklesia-install tunnel-provision binds it here",
+    );
+  });
+
+  it("writes the cleanup record, root's and 600, outside the instance's directories, before anything is removed", async () => {
+    const result = await withInstaller(
+      [
+        base,
+        `answers[LEAVE_CLOUDFLARE_RESOURCES]=${NAME}`,
+        "now_moment() { echo 2026-12-15T17:00:00Z; }",
+        "managed_discard_check; write_cleanup_record; say_discarded_cloudflare",
+        'echo ---; ls -a "$etc_root/.cloudflare-cleanup"; command stat -c "%a" "$etc_root/.cloudflare-cleanup" "$etc_root/.cloudflare-cleanup/main-' +
+          INSTALLATION +
+          '"; echo ---; cat "$etc_root/.cloudflare-cleanup/main-' +
+          INSTALLATION +
+          '"',
+      ].join("\n"),
+    );
+    expect(result.code).toBe(0);
+    const [said, listing, record] = result.output.split("---\n");
+    expect(said).toContain(`is recorded in ${"$WORK"}`.replace("$WORK", ""));
+    expect(said).toContain(
+      "Cloudflare was not changed: what the installation made there stays, recorded in",
+    );
+    expect(listing).toBe(`.\n..\nmain-${INSTALLATION}\n700\n600\n`);
+    expect(record).toBe(
+      [
+        `# Left at Cloudflare by the discard of instance main (installation ${INSTALLATION}), 2026-12-15T17:00:00Z.`,
+        "# Delete these in your Cloudflare account when they are no longer needed (deploy/README.md, Discard).",
+        ...inventories.listed,
+        "",
+      ].join("\n"),
+    );
+    expect(record).not.toContain(ADMIN);
+  });
+
+  it("takes LEAVE_CLOUDFLARE_RESOURCES for discard alone", async () => {
+    const work = await mkdtemp(path.join(tmpdir(), "ekklesia-managed-leave-"));
+    scratch.push(work);
+    const answers = path.join(work, "answers");
+    await writeFile(answers, `INSTANCE=main\nLEAVE_CLOUDFLARE_RESOURCES=${NAME}\n`);
+    for (const command of ["install", "status", "tunnel-remove"]) {
+      const refused = await execFileAsync("bash", [
+        installerFile,
+        command,
+        "--answers",
+        answers,
+      ]).then(
+        () => ({ code: 0, output: "" }),
+        (error: { code?: number; stderr?: string }) => ({
+          code: error.code ?? 1,
+          output: error.stderr ?? "",
+        }),
+      );
+      expect(refused.code).toBe(1);
+      expect(refused.output).toContain(
+        "LEAVE_CLOUDFLARE_RESOURCES is only for discard. Nothing was changed.",
+      );
+    }
+  });
+});
+
+describe("backups and takeovers of a managed tunnel (ADR 0123; Joey's C2-1)", () => {
+  const RUN = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const BINDING = `sha256:${"a".repeat(64)} none 4242`;
+  // A managed tunnel as an install leaves it: a real journal and ledger, beside what is never backed up.
+  const installed = [
+    setup,
+    'mkdir -p "$etc_directory/tunnel/cloudflare/staging" "$etc_directory/tunnel/connector" "$etc_directory/tunnel/state" "$etc_directory/tunnel/gate"',
+    `write_journal 1 cleared 2026-12-15T17:00:00Z - ${JSON.stringify(BINDING)}`,
+    `printf '%s' '${ledgerJson()}' >"$etc_directory/tunnel/cloudflare/ledger"`,
+    realClient,
+    'echo token >"$etc_directory/tunnel/connector/token"',
+    'echo staged >"$etc_directory/tunnel/cloudflare/staging/token"',
+    'echo cleared >"$etc_directory/tunnel/state/clear"; echo fenced >"$etc_directory/tunnel/state/fence"',
+    'echo generation=1 >"$etc_directory/tunnel/gate/config"',
+    'echo "{}" >"$state_directory/installation.json"',
+  ].join("\n");
+  const stage = 'stage_configuration "$WORK/out"; (cd "$WORK/out" && find . -type f | sort)';
+
+  it("backs up the journal and the ledger, both, and never the token, clearance, fence, gate or staging", async () => {
+    const result = await withInstaller([installed, stage].join("\n"));
+    expect(result, result.output).toMatchObject({ code: 0 });
+    expect(result.output).toBe(
+      [
+        "./etc/network",
+        "./etc/tunnel/cloudflare/ledger",
+        "./etc/tunnel/journal",
+        "./state/installation.json",
+        "",
+      ].join("\n"),
+    );
+    // C1's journal, and a managed tunnel not provisioned yet (no journal): nothing of it, and the run goes on.
+    for (const change of [
+      `sed -i "s/^tunnel=managed$/tunnel=existing/" "$etc_directory/network"; answers[TUNNEL]=existing; write_journal 1 cleared - - ${JSON.stringify(BINDING)}`,
+      'rm "$etc_directory/tunnel/journal" "$etc_directory/tunnel/cloudflare/ledger"',
+    ]) {
+      const left = await withInstaller([installed, change, stage].join("\n"));
+      expect(left, change).toMatchObject({ code: 0 });
+      expect(left.output, change).not.toContain("tunnel/");
+    }
+    // The journal of tunnel-provision stopped after it bound generation 2, before the ledger recorded it.
+    const bound = await withInstaller(
+      [installed, `write_journal 2 closed - - ${JSON.stringify(BINDING)}`, stage].join("\n"),
+    );
+    expect(bound, bound.output).toMatchObject({ code: 0 });
+    expect(bound.output).toContain("./etc/tunnel/cloudflare/ledger\n");
+  });
+
+  it("stops the run, its manifest unwritten, unless the staged journal and ledger are a usable recovery state", async () => {
+    const lost = "is not one a takeover could work from (stopped (ledger): ";
+    const foreign = "the tunnel's Cloudflare ledger is damaged or not this installation's";
+    const cases: [string, string, string][] = [
+      [
+        "a damaged journal",
+        'echo damaged >>"$etc_directory/tunnel/journal"',
+        "tunnel journal (WORK/etc/main/tunnel/journal) is damaged, or not this installation's managed tunnel's, so its state at Cloudflare could not be backed up as a takeover needs it (ADR 0123 §2). The run is incomplete: no manifest was written.",
+      ],
+      [
+        "a missing ledger",
+        'rm "$etc_directory/tunnel/cloudflare/ledger"',
+        "Cloudflare ledger (WORK/etc/main/tunnel/cloudflare/ledger) is missing: lost state, not proof that nothing was made.",
+      ],
+      [
+        "a malformed ledger",
+        'printf "{" >"$etc_directory/tunnel/cloudflare/ledger"',
+        `${lost}${foreign} (the ledger is not JSON).)`,
+      ],
+      [
+        "another installation's ledger",
+        `printf '%s' '${ledgerJson({ installation: "11111111-2222-4333-8444-555555555555" })}' >"$etc_directory/tunnel/cloudflare/ledger"`,
+        `${lost}${foreign} (the ledger's installation).)`,
+      ],
+      [
+        "a ledger of another account",
+        'sed -i "s/^cloudflare-account=.*/cloudflare-account=fedcba9876543210fedcba9876543210/" "$etc_directory/network"',
+        `${lost}${foreign} (the ledger's account).)`,
+      ],
+      [
+        "a ledger without the journal's generation",
+        `write_journal 3 cleared 2026-12-15T17:00:00Z - ${JSON.stringify(BINDING)}`,
+        `${lost}the ledger records generation 1 last, not the journal's generation 3 or the one before it.)`,
+      ],
+      [
+        "a staged copy that is not what was checked",
+        'cp() { command cp "$@"; [[ "${*: -1}" != */tunnel/cloudflare/ledger ]] || echo damaged >"${*: -1}"; }',
+        `${lost}${foreign} (the ledger is not JSON).)`,
+      ],
+    ];
+    for (const [name, change, message] of cases) {
+      const refused = await withInstaller([installed, change, stage].join("\n"));
+      expect(refused.code, name).toBe(1);
+      expect(refused.output.replaceAll(/\/\S*\/(etc\/main)/gu, "WORK/$1"), name).toContain(message);
+    }
+    // Whatever puts them there, the token and the tunnel's state never stay in the staged copy.
+    const guarded = await withInstaller(
+      [
+        installed,
+        'rm() { [[ "$*" == *tunnel/connector* ]] || command rm "$@"; }',
+        'stage_managed_tunnel() { mkdir -p "$1/tunnel/connector"; echo token >"$1/tunnel/connector/token"; }',
+        'stage_configuration "$WORK/out"',
+      ].join("\n"),
+    );
+    expect(guarded.code).toBe(1);
+    expect(guarded.output).toContain("tunnel/connector would have been backed up; it never is");
+  });
+
+  // A takeover's restore-configuration step, with the run's configuration staged as a backup holds it.
+  const staged = [
+    installed,
+    `${stage} >/dev/null`,
+    'rm -r "$etc_directory/tunnel"',
+    `restore_mode=takeover; restore_chosen[run]=${RUN}`,
+    'restore_staged_etc() { echo "$WORK/out/etc"; }',
+    "now_moment() { echo 2026-12-16T09:00:00Z; }",
+  ].join("\n");
+
+  it("puts them back on a takeover, the fence first, still bound to the host they came from", async () => {
+    const result = await withInstaller(
+      [
+        staged,
+        'restore_managed_tunnel "$WORK/out/etc"',
+        "echo ---",
+        '(cd "$etc_directory/tunnel" && find . -type f | sort)',
+        'cat "$etc_directory/tunnel/state/fence"; echo; cat "$etc_directory/tunnel/cloudflare/restored"',
+        'cmp "$WORK/out/etc/tunnel/journal" "$etc_directory/tunnel/journal" && echo journal-same',
+        "restored_managed_tunnel_verified && echo verified",
+        'echo changed >>"$etc_directory/tunnel/cloudflare/ledger"',
+        "restored_managed_tunnel_verified || echo not-verified",
+      ].join("\n"),
+    );
+    expect(result, result.output).toMatchObject({ code: 0 });
+    expect(result.output.split("---\n")[1]).toBe(
+      [
+        "./cloudflare/ledger",
+        "./cloudflare/restored",
+        "./journal",
+        "./state/fence",
+        "fenced 2026-12-16T09:00:00Z",
+        `run=${RUN}`,
+        `account=${ACCOUNT}`,
+        `zone=${ZONE}`,
+        "journal-same",
+        "verified",
+        "not-verified",
+        "",
+      ].join("\n"),
+    );
+    // The fence is written before the journal and the ledger come back.
+    const code = await installer();
+    const body = code.slice(code.indexOf("restore_managed_tunnel() {"));
+    const fence = body.indexOf("/fence");
+    expect(fence).toBeGreaterThan(0);
+    expect(fence).toBeLessThan(body.indexOf('"$(cloudflare_ledger)"'));
+    expect(fence).toBeLessThan(body.indexOf('"$(tunnel_journal)"'));
+    // A takeover alone: never a proof restore. An in-place restore has no restore-configuration step.
+    const act = code.slice(code.indexOf("act_restore_configuration() {"));
+    expect(act.slice(0, act.indexOf("\n}\n"))).toContain(
+      '[[ "$restore_mode" != takeover ]] || restore_managed_tunnel "$etc"',
+    );
+    expect(code).toMatch(/readonly RESTORE_IN_PLACE_STEPS=\([^)]*\)/u);
+    expect(code.match(/readonly RESTORE_IN_PLACE_STEPS=\([^)]*\)/u)?.[0]).not.toContain(
+      "restore-configuration",
+    );
+  });
+
+  it("puts back nothing a backup lacks, and stops on what does not add up", async () => {
+    const none = await withInstaller(
+      [
+        staged,
+        'rm -r "$WORK/out/etc/tunnel"',
+        'restore_managed_tunnel "$WORK/out/etc"; ls "$etc_directory"',
+      ].join("\n"),
+    );
+    expect(none.output).toBe("network\n");
+    for (const [change, message] of [
+      [
+        'rm "$WORK/out/etc/tunnel/cloudflare/ledger"',
+        "holds its tunnel's journal without its Cloudflare ledger",
+      ],
+      [
+        'sed -i "/^cloudflare-/d" "$WORK/out/etc/network"',
+        "came without the Cloudflare account and zone they were made in",
+      ],
+      [
+        'sed -i "s/^installation=.*/installation=11111111-2222-4333-8444-555555555555/" "$WORK/out/etc/tunnel/journal"',
+        "tunnel journal is damaged, or not this installation's managed tunnel's",
+      ],
+    ] as const) {
+      const refused = await withInstaller(
+        [staged, change, 'restore_managed_tunnel "$WORK/out/etc"'].join("\n"),
+      );
+      expect(refused.code, change).toBe(1);
+      expect(refused.output).toContain(message);
+    }
+  });
+
+  it("proves the ledger it put back usable at restore-check, before anything starts, or stops the restore", async () => {
+    const check = (change: string) =>
+      withInstaller(
+        [
+          staged,
+          'restore_managed_tunnel "$WORK/out/etc" >/dev/null',
+          change,
+          "restored_ledger_check",
+        ].join("\n"),
+      );
+    const usable = await check("");
+    expect(usable, usable.output).toMatchObject({ code: 0 });
+    expect(usable.output).toBe(
+      `    The tunnel's ledger, put back with its journal: this installation's, its latest generation 1, the journal's 1; in the account and zone run ${RUN} was made in.\n`,
+    );
+    const foreign = "the tunnel's Cloudflare ledger is damaged or not this installation's";
+    const cases: [string, string, string][] = [
+      [
+        "a malformed ledger",
+        'printf "{" >"$(cloudflare_ledger)"',
+        `${foreign} (the ledger is not JSON).`,
+      ],
+      [
+        "another installation's ledger",
+        `printf '%s' '${ledgerJson({ installation: "11111111-2222-4333-8444-555555555555" })}' >"$(cloudflare_ledger)"`,
+        `${foreign} (the ledger's installation).`,
+      ],
+      [
+        "a ledger of another zone than the run's",
+        'sed -i "s/^zone=.*/zone=ffeeddccbbaa99887766554433221100/" "$(cloudflare_restored_file)"',
+        `${foreign} (the ledger's zone).`,
+      ],
+      [
+        "a ledger of a later generation than the journal's",
+        `printf '%s' '${ledgerJson({ generation: 3 })}' >"$(cloudflare_ledger)"`,
+        "the ledger records generation 3 last, not the journal's generation 1 or the one before it.",
+      ],
+    ];
+    for (const [name, change, reason] of cases) {
+      const refused = await check(change);
+      expect(refused.code, name).toBe(1);
+      expect(refused.output, name).toContain(
+        `run ${RUN}'s tunnel ledger, put back with its journal, is not one tunnel-provision could work from (stopped (ledger): ${reason}), so the run cannot be taken over (ADR 0123 §3); nothing of the restore was started.`,
+      );
+    }
+    // A takeover's restore-check runs it first; a proof or in-place restore has no ledger put back.
+    const code = await installer();
+    const act = code.slice(code.indexOf("act_restore_check() {"));
+    const firstStep = act.slice(0, act.indexOf("restore_anchors_directory"));
+    expect(firstStep).toContain(
+      '[[ "$restore_mode" != takeover || ! -f "$(cloudflare_restored_file)" ]] || restored_ledger_check',
+    );
+  });
+
+  // The takeover's install run: the restored record and the restore's own, the journal bound elsewhere.
+  const restored = [
+    staged,
+    'restore_managed_tunnel "$WORK/out/etc" >/dev/null',
+    `printf "mode=takeover\\nrun=%s\\nresult=verified\\n" ${RUN} >"$state_directory/restore"`,
+    "tunnel_binding_matches() { [[ -n ${MATCHES:-} ]]; }",
+    'close_tunnel() { echo "close_tunnel"; }',
+  ].join("\n");
+
+  it("takes the restored ledger's account and zone, refusing others, and TUNNEL=managed alone", async () => {
+    const resolve = (answersScript: string) =>
+      withInstaller(
+        [
+          restored,
+          'rm "$etc_directory/network"',
+          "unset 'answers[CLOUDFLARE_ACCOUNT_ID]' 'answers[CLOUDFLARE_ZONE_ID]' 'answers[TUNNEL]'",
+          answersScript,
+          'resolve_tunnel_answer && echo "${answers[CLOUDFLARE_ACCOUNT_ID]} ${answers[CLOUDFLARE_ZONE_ID]}"',
+        ].join("\n"),
+      );
+    const taken = await resolve("answers[TUNNEL]=managed");
+    expect(taken, taken.output).toMatchObject({ code: 0 });
+    expect(taken.output).toBe(`${ACCOUNT} ${ZONE}\n`);
+    const other = await resolve(
+      "answers[TUNNEL]=managed; answers[CLOUDFLARE_ZONE_ID]=ffeeddccbbaa99887766554433221100",
+    );
+    expect(other.code).toBe(1);
+    expect(other.output).toContain(
+      `CLOUDFLARE_ZONE_ID differs from what instance main was installed with (${ZONE}), and its tunnel was made there`,
+    );
+    const existing = await resolve("answers[TUNNEL]=existing");
+    expect(existing.code).toBe(1);
+    expect(existing.output).toContain("it is taken over with TUNNEL=managed");
+  });
+
+  it("goes on with the tunnel closed in the takeover's runs; a clone still stops, changing nothing", async () => {
+    const preflight =
+      'tunnel_preflight; echo "closed=${tunnel_closed}"; ls "$etc_directory/tunnel/state"';
+    const takeover = await withInstaller(
+      [restored, 'rm "$etc_directory/tunnel/state/fence"', preflight].join("\n"),
+    );
+    expect(takeover, takeover.output).toMatchObject({ code: 0 });
+    expect(takeover.output).toBe("closed=restored\nfence\n");
+    // Its later runs too, while the record of the restore is there: until tunnel-provision binds it.
+    const later = await withInstaller(
+      [
+        restored,
+        'sed -i "s/^result=.*/result=taken-over/" "$state_directory/restore"',
+        preflight,
+      ].join("\n"),
+    );
+    expect(later.output).toBe("closed=restored\nfence\n");
+    // A clone: no takeover restored it here.
+    for (const change of [
+      'rm "$state_directory/restore"',
+      'rm "$etc_directory/tunnel/cloudflare/restored"',
+      'sed -i "s/^mode=.*/mode=proof/" "$state_directory/restore"',
+    ]) {
+      const clone = await withInstaller([restored, change, preflight].join("\n"));
+      expect(clone.code, change).toBe(1);
+      expect(clone.output).toContain(
+        "ekklesia-install tunnel-provision binds it here, with the administrative token",
+      );
+      expect(clone.output).not.toContain("closed=");
+    }
+    // Bound here: the restore's record no longer matters, and the fence is completed as any fence is.
+    const bound = await withInstaller([restored, "MATCHES=1", preflight].join("\n"));
+    expect(bound.output).toContain(
+      "Completing the local close:\nclose_tunnel\nclosed=closed\nfence\n",
+    );
+  });
+
+  it("makes no remote call, starts no connector, publishes nothing, and exits 4 naming tunnel-provision", async () => {
+    const result = await withInstaller(
+      [
+        restored,
+        "tunnel_closed=restored",
+        "provision_managed_tunnel() { echo REMOTE; }; cloudflare_client() { echo REMOTE; }",
+        // The restored ledger: the other host's generation, published there.
+        "cloudflare_status() { printf '%s\\n' 'tunnel 3f1c2a1b-0000-4000-8000-000000000001: provisioned' 'ingress: open' 'published: 2 of 2 host names'; }",
+        "check_tunnel_listener() { echo listener; }",
+        "act_tunnel; verify_tunnel && echo verified",
+        "restore_taken_over() { echo taken-over; }; write_saved_answers() { :; }; write_record() { :; }",
+        "composition_description() { echo composition; }; report_readiness() { report_tunnel_readiness; }",
+        "owner_pending=0; backup_recovery_pending=0; taken_over_now=0",
+        "install_finish; echo not-reached",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(4);
+    expect(result.output).not.toContain("REMOTE");
+    expect(result.output).not.toContain("not-reached");
+    expect(result.output).toContain("verified\n");
+    expect(result.output).toContain("taken-over\n");
+    expect(result.output).toContain(
+      `Its tunnel came back with the takeover from run ${RUN}, still bound to the host it ran on`,
+    );
+    expect(result.output).toContain("Bind it here with ekklesia-install tunnel-provision");
+    // What the other host published is not said to be gone: the restored ledger's lines.
+    expect(result.output).toContain(
+      "What that host's generation made at Cloudflare, as the restored ledger records (not re-read there):\n  tunnel 3f1c2a1b-0000-4000-8000-000000000001: provisioned\n  ingress: open\n  published: 2 of 2 host names\n",
+    );
+    expect(result.output).not.toContain("nothing is published");
+    // The connector is stopped, never started, and publish is skipped, as for any closed tunnel.
+    const code = await installer();
+    const services = code.slice(code.indexOf("act_tunnel_services() {"));
+    expect(services.slice(0, services.indexOf("\n}\n"))).toMatch(
+      /if \[\[ -n "\$tunnel_closed" \]\]; then\n\s+stop_connector/u,
+    );
+    expect(code).toContain(
+      'elif [[ -n "$tunnel_closed" ]]; then\n        skip_step "$step" "nothing: the tunnel is closed here',
+    );
   });
 });

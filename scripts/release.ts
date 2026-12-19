@@ -1227,6 +1227,11 @@ export interface PlanInput {
   readonly ref: string;
   /** The commit the run checked out. */
   readonly sha: string;
+  /**
+   * The Source commit input: the commit the maintainer says this run releases, as its dry run's
+   * summary names it. A release refuses any other; a dry run may leave it empty.
+   */
+  readonly sourceCommit: string;
   readonly dryRun: boolean;
   readonly title: string;
   readonly notes: string;
@@ -1313,6 +1318,34 @@ export async function generatedNotes(
 const localTreeOf = (environment: ReleaseEnvironment) => async (commit: string) =>
   (await git(environment, ["rev-parse", `${commit}^{tree}`]).catch(() => undefined)) ??
   (await apiTreeOf(environment, commit));
+
+/**
+ * Whether the run releases the commit the maintainer named. A release must name its base, the commit
+ * of `main` it is made from, in full, as the dry run's summary states it: so `main` moving after the
+ * dry run, or a commit typed wrongly, refuses instead of releasing something else. A dry run may
+ * name none; one that names a commit checks it the same way.
+ */
+export function sourceCommitProblems(given: string, base: string, dryRun: boolean): string[] {
+  const commit = given.trim().toLowerCase();
+  if (commit === "") {
+    return dryRun
+      ? []
+      : [
+          "A release needs its Source commit: run a dry run of this version first, and enter the source commit its summary names.",
+        ];
+  }
+  if (!/^[0-9a-f]{40}$/u.test(commit)) {
+    return [
+      "Source commit must be the full 40-character commit the dry run's summary names, not a short one.",
+    ];
+  }
+  if (commit !== base) {
+    return [
+      `This run releases ${base.slice(0, 12)}, not the Source commit ${commit.slice(0, 12)}: main has moved since that dry run, or another commit was entered. Run a dry run again, and enter the source commit its summary names.`,
+    ];
+  }
+  return [];
+}
 
 export async function planRelease(
   environment: ReleaseEnvironment,
@@ -1461,6 +1494,8 @@ export async function planRelease(
       );
     }
   }
+  // Only the commit the maintainer named, which is the one the dry run checked.
+  problems.push(...sourceCommitProblems(input.sourceCommit, base, input.dryRun));
   if (classified) {
     problems.push(
       ...requestedVersionProblems(
@@ -1650,6 +1685,17 @@ export async function fetchMain(environment: ReleaseEnvironment): Promise<string
   });
 }
 
+/** A commit's one parent, as Git reads it from the commit itself, or nothing when it has none or more. */
+async function onlyParent(
+  environment: ReleaseEnvironment,
+  commit: string,
+): Promise<string | undefined> {
+  const parents = (await git(environment, ["rev-list", "--parents", "-n", "1", commit]))
+    .split(" ")
+    .slice(1);
+  return parents.length === 1 ? parents[0] : undefined;
+}
+
 /** What is wrong with a release commit, or nothing: one parent that is main's history, exactly the
  * version edit and nothing else, and a tree that is consistent at the version. */
 export async function releaseCommitProblems(
@@ -1659,12 +1705,9 @@ export async function releaseCommitProblems(
   options: { ancestorOf: string },
 ): Promise<string[]> {
   const problems: string[] = [];
-  const parents = (await git(environment, ["rev-list", "--parents", "-n", "1", commit]))
-    .split(" ")
-    .slice(1);
-  if (parents.length !== 1)
+  const parent = await onlyParent(environment, commit);
+  if (parent === undefined)
     return [`Release commit ${commit.slice(0, 8)} must have exactly one parent.`];
-  const parent = parents[0] as string;
   const ancestor = await git(environment, [
     "merge-base",
     "--is-ancestor",
@@ -2191,6 +2234,8 @@ export interface Actors {
 
 export interface RecordOptions {
   readonly actors: Actors;
+  /** The Source commit input, read again from the run's own inputs: the release's base must be it. */
+  readonly sourceCommit: string;
   /** The release manifest's SHA-256 from the prepare job's outputs. */
   readonly expectedManifestSha256?: string | undefined;
   readonly appId?: number | undefined;
@@ -2348,6 +2393,19 @@ export async function recordRelease(
   if ("problems" in verdict) problems.push(...verdict.problems);
   if ((await git(environment, ["rev-parse", `${state.commit}^{tree}`])) !== state.tree) {
     problems.push("The release commit's tree is not the one that was built and proven.");
+  }
+  // What is released is the release commit's own parent, as Git reads it from the commit this job
+  // holds, not the base prepare sealed: the two must agree, and the Source commit, read from this
+  // run's own inputs, must be that parent. (verifyReleaseCommit has said why when there is no one
+  // parent.)
+  const parent = await onlyParent(environment, state.commit);
+  if (parent !== undefined) {
+    if (parent !== state.parent) {
+      problems.push(
+        `The release commit's parent ${parent.slice(0, 12)} is not the base ${state.parent.slice(0, 12)} this release was sealed with.`,
+      );
+    }
+    problems.push(...sourceCommitProblems(options.sourceCommit, parent, false));
   }
   if (refs.get(branchRef) === undefined && refs.get("refs/heads/main") !== state.parent) {
     problems.push(
@@ -4549,6 +4607,7 @@ async function main(argv: readonly string[]): Promise<void> {
         ref: process.env.GITHUB_REF ?? "",
         runId: process.env.GITHUB_RUN_ID ?? "local",
         sha: process.env.GITHUB_SHA ?? (await git(environment, ["rev-parse", "HEAD"])),
+        sourceCommit: process.env.RELEASE_SOURCE_COMMIT ?? "",
         title: process.env.RELEASE_TITLE ?? "",
         version: process.env.RELEASE_VERSION ?? "",
       };
@@ -4559,6 +4618,11 @@ async function main(argv: readonly string[]): Promise<void> {
         `Release ${plan.tag}: ${plan.mode}${plan.dryRun ? " (dry run)" : ""} from ${plan.base.slice(0, 12)}, ${plan.prerelease ? "a pre-release" : "a release"}; notes: ${plan.notes.source}.\nCI passed: ${plan.ciDescription ?? "not shown (a dry run on another branch)"}.\n`,
       );
       for (const warning of plan.warnings) process.stdout.write(`warning: ${warning}\n`);
+      await writeSummary([
+        plan.dryRun
+          ? `Source commit of ${plan.tag}: \`${plan.base}\`. To release what this dry run checked, enter it as Source commit; the release refuses any other.`
+          : `Source commit of ${plan.tag}: \`${plan.base}\`, as entered.`,
+      ]);
       await writeOutputs({ mode: plan.dryRun ? "dry-run" : "release", version: plan.version });
       break;
     }
@@ -4607,6 +4671,7 @@ async function main(argv: readonly string[]): Promise<void> {
         actors: actorsFromProcess(),
         appId: appIdFromProcess(),
         expectedManifestSha256: variable("RELEASE_MANIFEST_SHA256"),
+        sourceCommit: process.env.RELEASE_SOURCE_COMMIT ?? "",
       });
       process.stdout.write(
         result.published

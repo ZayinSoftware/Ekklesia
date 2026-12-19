@@ -96,9 +96,12 @@ async function configured(running = ["api", "audit"]): Promise<Installation> {
  * The installation's services, stubbed: `running` lists what runs, `restarting` and `paused` what is
  * in restart backoff or paused, `one-shots` the one-shot services with a container; every stop, start
  * and part is logged to `order`. `FAIL` names a part that fails, `FAIL_STOP` and `FAIL_START` a
- * service that will not stop or start, `RESTARTS` one that its restart policy starts again as soon as
- * it is stopped, and `ONE_SHOT_LATE` a one-shot service that starts while the writers are being
- * stopped.
+ * service that will not stop or start, `FAIL_STOP_ONCE` one whose first stop fails, `RESTARTS` one
+ * that its restart policy starts again as soon as it is stopped, `RESTARTS_ONCE` one it starts again
+ * once, right after its first stop (#231), `RESTARTS_LATE` one it starts again once, a moment after
+ * its stop (while the run waits for Docker), `PAUSES_LATE` one paused then, `STARTS_WITH_STOP` a
+ * writer something starts when another is stopped, and `ONE_SHOT_LATE` a one-shot service that
+ * starts while the writers are being stopped. `containers` lists, for Docker's inspection of a live writer, `<service> <id> <inspected>`.
  *
  * Docker's events (the fence, `project_starts`): `events` is Docker's own record of the window, and
  * `events-live` what the watch has been handed, which it writes out when it is stopped. `DURING_COPY`
@@ -107,7 +110,15 @@ async function configured(running = ["api", "audit"]): Promise<Installation> {
  */
 const STUBS = [
   "add_ingress_overlay() { :; }; verify_backup_job() { :; }; check_backup_transport() { printf encrypted; }",
-  "step_recorded_inputs() { printf 'sha256:x'; }; backup_recovery_enrolled() { :; }; sleep() { :; }",
+  "step_recorded_inputs() { printf 'sha256:x'; }; backup_recovery_enrolled() { :; }",
+  // Every wait is logged, none taken; the run's wait for Docker after a writer's stop is when a late
+  // restart, or pause, of that writer lands.
+  "sleep() {",
+  '  local last; last="$(tail -n 1 "$WORK/order" 2>/dev/null)" || last=""',
+  '  echo "$*" >>"$WORK/sleeps"',
+  '  [[ "$last" != "stop ${RESTARTS_LATE-}" ]] || { echo "$RESTARTS_LATE" >>"$WORK/running"; RESTARTS_LATE=""; }',
+  '  [[ "$last" != "stop ${PAUSES_LATE-}" ]] || { echo "$PAUSES_LATE" >>"$WORK/paused"; PAUSES_LATE=""; }',
+  "}",
   // The anchors uploader (slice S7), its own tests in installer-backup-anchors.test.ts.
   'take_anchors_lock() { :; }; anchors_upload() { echo anchors >>"$WORK/order"; anchors_digest="$(file_digest "$1")"; anchors_uploaded="7 $(printf 5%.0s {1..64})"; }',
   "backup_compose() { :; }",
@@ -126,6 +137,11 @@ const STUBS = [
   '  "volume ls") printf "ekklesia-main_postgres-data\\nekklesia-main_object-storage-data\\n" ;;',
   // A writer's state (writer_state), over every container of its service.
   '  "ps --all")',
+  // A live writer's containers, by ID, for Docker's inspection (live_writer_containers).
+  '    if [[ "$3 $5" == "--quiet label=com.docker.compose.project=ekklesia-main" ]]; then',
+  '      sed -n "s/^${7#label=com.docker.compose.service=} \\([0-9a-f]*\\) .*/\\1/p" "$WORK/containers" 2>/dev/null',
+  "      return 0",
+  "    fi",
   // The backup project's ownership check before its `up` (refuse_foreign_backup_resources): nothing there.
   '    [[ "${*: -1}" == "{{.State}}" ]] || return 0',
   '    [[ "$4" == label=com.docker.compose.project=ekklesia-main ]] || return 1',
@@ -133,6 +149,7 @@ const STUBS = [
   '    for file in running restarting paused; do ! grep -qx -- "$writer" "$WORK/$file" 2>/dev/null || echo "$file"; done',
   "    echo exited ;;",
   '  "network ls") return 0 ;;',
+  '  "inspect --format") sed -n "s/^[a-z]* ${*: -1} //p" "$WORK/containers" ;;',
   // The checkpoint file's check (checkpoint_file_check): Core's line for the mounted copy, from
   // `checkpoint-lines`; a copy not listed there makes Docker fail.
   '  "run --rm")',
@@ -157,9 +174,12 @@ const STUBS = [
   "  stop)",
   '    echo "stop $last" >>"$WORK/order"',
   '    [[ "${FAIL_STOP-}" != "$last" ]] || return 1',
+  '    [[ "${FAIL_STOP_ONCE-}" != "$last" ]] || { FAIL_STOP_ONCE=""; return 1; }',
+  '    [[ -z "${STARTS_WITH_STOP-}" ]] || grep -qx -- "$STARTS_WITH_STOP" "$WORK/running" || echo "$STARTS_WITH_STOP" >>"$WORK/running"',
   '    sed -i "/^${last}\\$/d" "$WORK/running"',
   '    [[ ! -f "$WORK/restarting" ]] || sed -i "/^${last}\\$/d" "$WORK/restarting"',
   '    [[ "${RESTARTS-}" != "$last" ]] || echo "$last" >>"$WORK/running"',
+  '    [[ "${RESTARTS_ONCE-}" != "$last" ]] || { echo "$last" >>"$WORK/running"; RESTARTS_ONCE=""; }',
   '    [[ -z "${ONE_SHOT_LATE-}" ]] || echo "$ONE_SHOT_LATE" >>"$WORK/one-shots"',
   "    return 0 ;;",
   "  up)",
@@ -659,8 +679,14 @@ describe("a quiesced backup", () => {
     const result = await backup(installation, { FAIL_STOP: "audit" });
     expect(result.code).toBe(1);
     expect(result.output).toContain("the audit worker could not be stopped; nothing was backed up");
+    // Tried three times in all (#231), and nothing after.
+    expect(result.output.split("the audit worker did not stop; stopping it again.")).toHaveLength(
+      3,
+    );
     expect(await order(installation)).toEqual([
       "stop api",
+      "stop audit",
+      "stop audit",
       "stop audit",
       "start audit",
       "start api",
@@ -794,7 +820,7 @@ describe("a quiesced backup", () => {
     expect(await installation.exists("state/quiesced")).toBe(false);
   });
 
-  it("backs nothing up when a stopped writer is started again before the copy", async () => {
+  it("backs nothing up when a stopped writer is started again before the copy, however often it is stopped", async () => {
     const installation = await configured();
     const result = await backup(installation, { RESTARTS: "audit" });
     expect(result.code).toBe(1);
@@ -804,9 +830,172 @@ describe("a quiesced backup", () => {
     expect(await order(installation)).toEqual([
       "stop api",
       "stop audit",
+      "stop audit",
+      "stop audit",
       "start audit",
       "start api",
     ]);
+    expect((await status(installation)).reason).toContain(
+      "the audit worker could not be stopped, or started again (it is running)",
+    );
+  });
+
+  // #231: on CI, Docker twice reported a container running right after a stop that succeeded (the
+  // audit worker after `compose stop`, the backup service after `docker stop`). The run looked once,
+  // found it running, and refused the backup; an upgrade's restore point would have refused the same.
+  it("stops again a writer found running right after a stop that succeeded, names its container, and takes the run", async () => {
+    const installation = await configured();
+    await writeFile(
+      path.join(installation.work, "containers"),
+      [
+        "audit 3f3f3f3f3f3f3f3f3f3f 3f3f3f3f3f3f running False 1 2026-12-14T18:46:51.94Z",
+        // An ended `docker compose run` of the same service is not live, and is not named.
+        "audit 4e4e4e4e4e4e4e4e4e4e 4e4e4e4e4e4e exited True 0 2026-12-14T17:00:00Z",
+        "",
+      ].join("\n"),
+    );
+    const result = await backup(installation, { RESTARTS_ONCE: "audit" });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      "the audit worker is running again after it was stopped (container 3f3f3f3f3f3f, the service's own, running since 2026-12-14T18:46:51.94Z, restarted 1 time(s) by its restart policy); stopping it again.",
+    );
+    expect(result.output).not.toContain("4e4e4e4e4e4e");
+    expect(result.output).toMatch(/quiesced \(every writer stopped\), complete and checked/u);
+    // Sealed again before its second stop, and every part taken with both stopped.
+    expect(await installation.lines("audit-reads")).toEqual(["0", "0"]);
+    expect(await order(installation)).toEqual([
+      "stop api",
+      "stop audit",
+      "stop audit",
+      "anchors",
+      "database ",
+      "export",
+      "files ",
+      "check",
+      "manifest",
+      "start audit",
+      "start api",
+    ]);
+    // Docker was given its moment after each stop: the API's, and both of the audit worker's.
+    expect(await installation.lines("sleeps")).toEqual(["2", "2", "2"]);
+    expect(await installation.lines("running")).toEqual(["audit", "api"]);
+    expect(await status(installation)).toMatchObject({ kind: "quiesced", result: "succeeded" });
+  });
+
+  it("gives Docker a moment after a stop, and stops again a writer it starts in it", async () => {
+    const installation = await configured();
+    const result = await backup(installation, { RESTARTS_LATE: "audit" });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      "the audit worker is running again after it was stopped (Docker named no container); stopping it again.",
+    );
+    expect(await order(installation)).toEqual([
+      "stop api",
+      "stop audit",
+      "stop audit",
+      "anchors",
+      "database ",
+      "export",
+      "files ",
+      "check",
+      "manifest",
+      "start audit",
+      "start api",
+    ]);
+  });
+
+  it("stops again a writer whose stop failed, before any after it, and takes the run", async () => {
+    const installation = await configured();
+    const result = await backup(installation, { FAIL_STOP_ONCE: "api" });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      "the API (and every module with it) did not stop; stopping it again.",
+    );
+    // The audit worker is stopped only once the API is.
+    expect(await order(installation)).toEqual([
+      "stop api",
+      "stop api",
+      "stop audit",
+      "anchors",
+      "database ",
+      "export",
+      "files ",
+      "check",
+      "manifest",
+      "start audit",
+      "start api",
+    ]);
+  });
+
+  // Review of #278: the API is confirmed stopped before the audit worker seals its last and stops, so
+  // what an API that ran again wrote is sealed, and covered by the worker's final checkpoint.
+  it("stops the API again, found running after its stop, before the audit worker seals what it wrote and stops", async () => {
+    const installation = await configured();
+    // The record the API wrote when it ran again, unsealed until the worker's sealer passes.
+    await writeFile(path.join(installation.work, "unsealed-reads"), "1\n");
+    const result = await backup(installation, { RESTARTS_ONCE: "api" });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain(
+      "the API (and every module with it) is running again after it was stopped (Docker named no container); stopping it again.",
+    );
+    expect(await installation.lines("audit-reads")).toEqual(["1", "0"]);
+    expect(await order(installation)).toEqual([
+      "stop api",
+      "stop api",
+      "stop audit",
+      "anchors",
+      "database ",
+      "export",
+      "files ",
+      "check",
+      "manifest",
+      "start audit",
+      "start api",
+    ]);
+    // A moment after each of the API's stops, the wait for the sealer, and a moment after the worker's.
+    expect(await installation.lines("sleeps")).toEqual(["2", "2", "2", "2"]);
+  });
+
+  it("backs nothing up when the API runs again once the audit worker has stopped, and stops nothing again", async () => {
+    const installation = await configured();
+    const result = await backup(installation, { STARTS_WITH_STOP: "api" });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the API (and every module with it) could not be stopped, or started again (it is running); nothing was backed up, and what was stopped is started again.",
+    );
+    // What it wrote after the worker's last seal could not be sealed: the API is not stopped again.
+    expect(await order(installation)).toEqual([
+      "stop api",
+      "stop audit",
+      "start audit",
+      "start api",
+    ]);
+    expect(await installation.exists("state/quiesced")).toBe(false);
+  });
+
+  it("backs nothing up when a writer it stopped is paused a moment later, and stops it no more", async () => {
+    const installation = await configured();
+    const result = await backup(installation, { PAUSES_LATE: "audit" });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the audit worker is paused, which is not stopped: a quiesced backup never takes it for stopped, nor unpauses it. Nothing was backed up, and what was stopped is started again.",
+    );
+    expect(await order(installation)).toEqual([
+      "stop api",
+      "stop audit",
+      "start audit",
+      "start api",
+    ]);
+  });
+
+  it("never stops a writer it did not stop, found running: it backs nothing up at once", async () => {
+    const installation = await configured(["api"]);
+    const result = await backup(installation, { STARTS_WITH_STOP: "audit" });
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      "the audit worker could not be stopped, or started again (it is running); nothing was backed up",
+    );
+    expect(await order(installation)).toEqual(["stop api", "start api"]);
   });
 
   it("follows Docker's events from once the writers are stopped, and lets the run's own export start", async () => {

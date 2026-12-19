@@ -61,8 +61,8 @@
 # EKKLESIA_INSTALL_FAULT=<step>:<before|mid|after> kills the installer at that point: before a step
 # acts, in the middle of its first file write (written, not yet renamed), or after it acted but before
 # it was recorded. Also secrets:staged and secrets:committed (either side of the record that commits
-# the credential set), discard:fenced, the tunnel's local close (tunnel-close:fenced, :cleared,
-# :closing and :stopped), tunnel-remove:token, tunnel-provision:generation, :stored and :cleared,
+# the credential set), discard:fenced, the tunnel's local close (tunnel-close:start, :fenced,
+# :cleared, :closing and :stopped), tunnel-remove:token, tunnel-provision:generation, :stored and :cleared,
 # rotate:staged, :committed, :stopped, :files, :provisioned, :services, :trust, :backup, :recorded and :ended,
 # and tunnel:provisioned (a managed tunnel's client finished, its connector token not yet stored).
 # EKKLESIA_INSTALL_FAULT=cloudflare:<point> kills a managed tunnel's API client at one of its own points
@@ -356,6 +356,7 @@ answer_known() {
   PROXY_LISTEN | PROXY_CLIENTS) return 0 ;;
   CERTIFICATES | LISTEN_ADDRESS | DNS_PROVIDER | "$DNS_TOKEN_ANSWER" | DNS_CHALLENGE_DOMAIN) return 0 ;;
   TUNNEL | "$TUNNEL_TOKEN_ANSWER" | CLOUDFLARE_ACCOUNT_ID | CLOUDFLARE_ZONE_ID | "$CLOUDFLARE_TOKEN_ANSWER") return 0 ;;
+  LEAVE_CLOUDFLARE_RESOURCES) return 0 ;;
   MODULE_[1-9]) return 0 ;;
   BACKUP_SHARE | BACKUP_SHARE_CREDENTIALS | BACKUP_COMPUTER | BACKUP_TIME | BACKUP_WARN_HOURS | BACKUP_CHECK) return 0 ;;
   BACKUP_KEEP_DAILY | BACKUP_KEEP_WEEKLY | BACKUP_KEEP_MONTHLY | BACKUP_KEEP_UPGRADE_DAYS) return 0 ;;
@@ -648,6 +649,12 @@ valid_answer() {
       return 1
     }
     ;;
+  LEAVE_CLOUDFLARE_RESOURCES)
+    [[ "$value" =~ ^[a-z0-9][a-z0-9-]{0,99}$ ]] || {
+      echo "LEAVE_CLOUDFLARE_RESOURCES must be the tunnel's name, as discard lists it."
+      return 1
+    }
+    ;;
   CLOUDFLARE_ACCOUNT_ID | CLOUDFLARE_ZONE_ID)
     [[ "$value" =~ ^[0-9a-f]{32}$ ]] || {
       echo "${key} must be Cloudflare's identifier for it: 32 lower-case hexadecimal characters, as Cloudflare's dashboard shows it."
@@ -768,14 +775,15 @@ recorded_network() { marker_get "$(network_file)" "$1"; }
 
 # network_answer <key> <recorded key> <default>: the answer, else the recorded value, else the default.
 # A given answer that differs from the recorded one is refused: an install run never changes it. The one
-# exception is a verified takeover's PROXY=none, which is the restore's own (restore_host_answers forces
-# it), never the installation's: the install run that takes it over gives the live PROXY, and records it
-# before the instance leaves isolation (command_install), so a run that continues the takeover is held
-# to it like any other.
+# exception is a verified takeover's PROXY=none, and the PRIVATE recorded with it, which are the
+# restore's own (restore_host_answers forces PROXY=none, so PRIVATE decided nothing there), never the
+# installation's: the install run that takes it over gives the live PROXY and PRIVATE (a tunnel, or any
+# public path, needs PRIVATE=no), and records them before the instance leaves isolation
+# (command_install), so a run that continues the takeover is held to them like any other.
 network_answer() {
   local key="$1" recorded
   recorded="$(recorded_network "$2")"
-  if [[ "$key" == PROXY && "$recorded" == none ]] && takeover_unbound; then
+  if [[ "$key" == PROXY || "$key" == PRIVATE ]] && [[ "$(recorded_network proxy)" == none ]] && takeover_unbound; then
     recorded=""
   fi
   if [[ -n "${answers[$key]+set}" ]]; then
@@ -862,6 +870,23 @@ add_isolation_overlay() {
   compose_args+=(--file "$overlay")
 }
 
+# only_present_compose_files: compose_args without each `--file` that is not there yet. An overlay an
+# install run adds (its ingress, its backups) is written only by a later step, and Compose refuses a file
+# that is not there; what runs now, a restore's isolated instance above all, was started without it. For
+# a command about what runs now: run it in a subshell, or keep compose_args to put back.
+only_present_compose_files() {
+  local index
+  local -a present=()
+  for ((index = 0; index < ${#compose_args[@]}; index++)); do
+    if [[ "${compose_args[index]}" == --file && ! -f "${compose_args[index + 1]:-}" ]]; then
+      index=$((index + 1))
+      continue
+    fi
+    present+=("${compose_args[index]}")
+  done
+  compose_args=("${present[@]}")
+}
+
 # restore_leave_isolation: an install run takes over a verified takeover (§15 step 9: only then may the
 # restore leave isolation), once every check that can refuse the run has passed. The record says
 # `taking-over` first, so whatever stops the run from here leaves an instance status shows as being taken
@@ -872,7 +897,7 @@ add_isolation_overlay() {
 # (restore_taken_over).
 restore_leave_isolation() {
   local index overlay
-  local -a kept=() running=() every=()
+  local -a kept=() every=()
   overlay="$(isolation_file)"
   restore_mode="$(recorded_restore mode)"
   restore_chosen[run]="$(recorded_restore run)"
@@ -883,17 +908,9 @@ restore_leave_isolation() {
     say "Taking over: instance ${instance}, restored from run ${restore_chosen[run]}, continues the takeover an earlier install run began."
   fi
   if [[ -f "$overlay" ]]; then
-    # Stopped with the files it runs with: an overlay this run adds (its ingress, its backups) is written
-    # only by a later step, and Compose refuses a file that is not there.
-    for ((index = 0; index < ${#compose_args[@]}; index++)); do
-      if [[ "${compose_args[index]}" == --file && ! -f "${compose_args[index + 1]:-}" ]]; then
-        index=$((index + 1))
-        continue
-      fi
-      running+=("${compose_args[index]}")
-    done
+    # Stopped with the files it runs with.
     every=("${compose_args[@]}")
-    compose_args=("${running[@]}")
+    only_present_compose_files
     compose down --remove-orphans >/dev/null 2>&1 ||
       die "instance ${instance}'s isolated services could not be stopped, so it has not left isolation: it is still isolated, and is shown as being taken over until an install run finishes taking it over. Run ekklesia-install install --answers <file> again; nothing else was changed."
     compose_args=("${every[@]}")
@@ -3502,8 +3519,10 @@ readonly CLOUDFLARE_TOKEN_MAX_BYTES=512
 readonly CLOUDFLARE_SCRIPTS=(cloudflare-tunnel.mjs cloudflare-api.mjs cloudflare-ledger.mjs cloudflare-endpoint.mjs)
 
 # Set before any step (tunnel_preflight): `removed` when tunnel-remove completed, `closed` when the run
-# found the fence, or a removal begun, and completed the local close. Either way the connector is never
-# started, nothing is published, and the run names tunnel-provision (ADR 0113 §6). Empty otherwise.
+# found the fence, or a removal begun, and completed the local close, `restored` when a takeover put a
+# managed tunnel's journal back here, still bound to the host it came from (ADR 0123 §4). Either way the
+# connector is never started, nothing is published, and the run names tunnel-provision (ADR 0113 §6).
+# Empty otherwise.
 tunnel_closed=""
 # Whether this run's publish step acted: the readiness report then waits, bounded, for the connector.
 tunnel_published_now=0
@@ -3517,6 +3536,9 @@ tunnel_scripts_directory() { printf '%s/compose/tunnel' "$etc_directory"; }
 cloudflare_directory() { printf '%s/cloudflare' "$(tunnel_directory)"; }
 cloudflare_ledger() { printf '%s/ledger' "$(cloudflare_directory)"; }
 cloudflare_staging() { printf '%s/staging' "$(cloudflare_directory)"; }
+# What a takeover put back with the journal and the ledger (ADR 0123 §3): the run, and the account and
+# zone the ledger was made in.
+cloudflare_restored_file() { printf '%s/restored' "$(cloudflare_directory)"; }
 managed_tunnel() { [[ "${answers[PROXY]:-}" == tunnel && "${answers[TUNNEL]:-}" == managed ]]; }
 tunnel_network() { printf '%s_tunnel' "$project"; }
 tunnel_token_volume() { printf '%s_tunnel-token' "$project"; }
@@ -3547,7 +3569,7 @@ connector_image() {
 # `managed` (C2, ADR 0109). A tunnel is a public path, so private mode refuses it (ADR 0104 §9). A managed
 # tunnel's account and zone are recorded too, and never change.
 resolve_tunnel_answer() {
-  local recorded entry key
+  local recorded entry key field
   recorded="$(recorded_network tunnel)"
   if [[ -n "${answers[TUNNEL]+set}" ]]; then
     answer TUNNEL ""
@@ -3561,6 +3583,8 @@ resolve_tunnel_answer() {
   [[ "${answers[PRIVATE]}" == no ]] ||
     die "PROXY=tunnel makes the installation public through Cloudflare, so it cannot be PRIVATE=yes (ADR 0104 §9). Install with PRIVATE=no, and PUBLIC_HOSTNAMES naming exactly its host names; nothing was changed."
   if [[ "${answers[TUNNEL]}" != managed ]]; then
+    [[ ! -e "$(cloudflare_restored_file)" ]] ||
+      die "instance ${instance} was restored with its managed tunnel's journal and Cloudflare ledger: it is taken over with TUNNEL=managed, so that tunnel-provision can take down at Cloudflare what the installation made there (ADR 0123 §4). Nothing was changed."
     refuse_cloudflare_answers "TUNNEL=managed"
     return 0
   fi
@@ -3569,7 +3593,10 @@ resolve_tunnel_answer() {
   for entry in CLOUDFLARE_ACCOUNT_ID:cloudflare-account:"Your Cloudflare account's id" \
     CLOUDFLARE_ZONE_ID:cloudflare-zone:"The id of the Cloudflare zone holding this installation's host names"; do
     IFS=: read -r key recorded <<<"${entry%:*}"
-    recorded="$(recorded_network "$recorded")"
+    # A takeover's are the ones the restored ledger was made in (ADR 0123 §4), until it records its own.
+    field="$recorded"
+    recorded="$(recorded_network "$field")"
+    [[ -n "$recorded" ]] || recorded="$(marker_get "$(cloudflare_restored_file)" "${field#cloudflare-}")"
     if [[ -n "${answers[$key]+set}" ]]; then
       answer "$key" ""
       # Until something was made at Cloudflare (no ledger yet), a mistyped id can still be corrected.
@@ -3789,17 +3816,86 @@ cloudflare_failed() {
 
 # --- Provisioning a managed tunnel (ADR 0109 §6 steps 1-4, §7) -----------------------------------------
 
-# refuse_managed_discard: discard never changes anything at Cloudflare, and never forgets what is there
-# (ADR 0109 §8): while a managed tunnel's ledger records what was made there, it is refused before
-# anything is closed or removed. A missing ledger beside the tunnel's journal is lost state, as
-# provisioning treats it, never evidence that nothing was made: refused too, keeping everything here.
-refuse_managed_discard() {
-  [[ "$(recorded_network proxy)" == tunnel && "$(recorded_network tunnel)" == managed ]] || return 0
-  if [[ ! -e "$(cloudflare_ledger)" && ! -L "$(cloudflare_ledger)" ]]; then
-    [[ -e "$(tunnel_journal)" || -L "$(tunnel_journal)" ]] || return 0
-    die "instance ${instance}'s tunnel journal ($(tunnel_journal)) is here, but its Cloudflare ledger ($(cloudflare_ledger)) is missing, so what was made at Cloudflare cannot be known: a missing ledger is lost state, not proof that nothing was made. Discard never forgets what is at Cloudflare: put the ledger back from a copy of the instance's configuration, then discard again. Nothing was removed."
+# managed_discard_check: discard never changes anything at Cloudflare, and never forgets what is there
+# (ADR 0109 §8, E2). While a managed tunnel's ledger records something made there and not confirmed
+# removed, or an attempt whose outcome is not known, discard is refused, naming tunnel-remove, unless
+# LEAVE_CLOUDFLARE_RESOURCES names the tunnel (its name as the listing shows it); then
+# `managed_cleanup_lines` holds what write_cleanup_record keeps. Checked before anything is closed or
+# removed. A ledger that cannot be read refuses discard: what is at Cloudflare cannot be told then; so
+# does a missing one beside a managed tunnel's journal bound to this host.
+# A copy restored or cloned here, whose journal is bound to another host (ADR 0123 §6): what its ledger
+# lists belongs to the installation on that host, which may still be using it, so discard neither
+# refuses nor writes a cleanup record (`elsewhere`), with its ledger or without.
+managed_cleanup_lines=""
+managed_discard_state=""
+managed_discard_check() {
+  local key
+  if [[ -e "$(tunnel_journal)" ]] && tunnel_journal_valid && [[ "$(journal_get kind)" == managed ]] && ! tunnel_binding_matches; then
+    managed_discard_state=elsewhere
+    return 0
   fi
-  die "instance ${instance}'s tunnel was made at Cloudflare, and its ledger ($(cloudflare_ledger)) records what is there. Discard never changes anything at Cloudflare, and never forgets it: remove the tunnel first with ekklesia-install tunnel-remove, which comes with a later part of the installer (ADR 0102 S3c, ADR 0109 §8). Nothing was removed."
+  if [[ ! -e "$(cloudflare_ledger)" && ! -L "$(cloudflare_ledger)" ]]; then
+    # Never provisioned: no journal and no ledger. A managed tunnel's journal with no ledger is lost
+    # state, as provisioning treats it, never evidence that nothing was made.
+    [[ "$(recorded_network tunnel)" == managed ]] && [[ -e "$(tunnel_journal)" || -L "$(tunnel_journal)" ]] || return 0
+    die "instance ${instance}'s tunnel journal ($(tunnel_journal)) is here, but its Cloudflare ledger ($(cloudflare_ledger)) is missing, so what was made at Cloudflare cannot be known: a missing ledger is lost state, not proof that nothing was made. Discard never forgets what is at Cloudflare: put the ledger back from a backup of the instance's configuration, then discard again. Nothing was removed."
+  fi
+  managed_discard_state=removed
+  [[ -f "$(cloudflare_ledger)" && ! -L "$(cloudflare_ledger)" ]] ||
+    die "the tunnel's Cloudflare ledger ($(cloudflare_ledger)) is not a file; what the installation made at Cloudflare cannot be told. Nothing was removed."
+  for key in CLOUDFLARE_ACCOUNT_ID:cloudflare-account CLOUDFLARE_ZONE_ID:cloudflare-zone; do
+    answers[${key%%:*}]="$(recorded_network "${key#*:}")"
+  done
+  read_managed_inventory "Discard never forgets what was made at Cloudflare, so nothing was removed: restore the ledger from a backup."
+  managed_left || return 0
+  if [[ -z "${answers[LEAVE_CLOUDFLARE_RESOURCES]+set}" ]]; then
+    say "At Cloudflare, the tunnel's ledger records (account, zone, the tunnel's name, then what is there):"
+    say_managed_inventory
+    die "instance ${instance}'s tunnel was made at Cloudflare, and what is listed above is not confirmed removed. Discard never changes anything at Cloudflare, and never forgets it: remove it first with ekklesia-install tunnel-remove; or, to leave it there, give LEAVE_CLOUDFLARE_RESOURCES=<the tunnel's name>, and discard first writes a cleanup record of it. Nothing was removed."
+  fi
+  [[ "${answers[LEAVE_CLOUDFLARE_RESOURCES]}" == "${managed_tunnel_name:-$instance}" ]] ||
+    die "LEAVE_CLOUDFLARE_RESOURCES must be the tunnel's name, ${managed_tunnel_name:-$instance}. Nothing was removed."
+  managed_cleanup_lines="$managed_inventory_lines"
+  managed_discard_state=left
+}
+
+# cleanup_record_directory: root's, 700, under the configuration root, outside every instance's own
+# directories (an instance's name never starts with a dot), so that a record survives its discard.
+cleanup_record_directory() { printf '%s/.cloudflare-cleanup' "$etc_root"; }
+cleanup_record() { printf '%s/%s-%s' "$(cleanup_record_directory)" "$instance" "$install_id"; }
+
+# write_cleanup_record: what discard leaves at Cloudflare (ADR 0109 §8): the account and zone, every
+# tunnel and record by id and name with its last known state, and every unresolved attempt's name or
+# comment, to search for. It holds no credential. Written, synced, before anything is removed.
+write_cleanup_record() {
+  local directory record
+  [[ -n "$managed_cleanup_lines" ]] || return 0
+  directory="$(cleanup_record_directory)"
+  [[ ! -L "$directory" ]] || die "${directory} is a link; the installer never follows one. Nothing was removed."
+  [[ -d "$directory" ]] || install -d -m 700 -o root -g root -- "$directory"
+  chmod 700 -- "$directory"
+  record="$(cleanup_record)"
+  {
+    printf '# Left at Cloudflare by the discard of instance %s (installation %s), %s.
+' "$instance" "$install_id" "$(now_moment)"
+    printf '# Delete these in your Cloudflare account when they are no longer needed (deploy/README.md, Discard).
+'
+    printf '%s
+' "$managed_cleanup_lines"
+  } | write_file "$record" 600 root:root
+  sync -- "$directory"
+  say "What the installation made at Cloudflare, and discard leaves there, is recorded in ${record} (root's, mode"
+  say "600): its account and zone, every tunnel and record by id and name, and the attempts to search for."
+}
+
+# say_discarded_cloudflare: discard's last line on Cloudflare, which it never changes.
+say_discarded_cloudflare() {
+  case "$managed_discard_state" in
+  left) say "Cloudflare was not changed: what the installation made there stays, recorded in $(cleanup_record)." ;;
+  removed) say "Cloudflare was not changed: the tunnel's ledger recorded nothing left there that the installation made." ;;
+  elsewhere) say "Cloudflare was not changed: what the tunnel's ledger lists there was made by the installation on the host this copy was restored or cloned from, and stays that installation's (ADR 0123 §6)." ;;
+  *) say_cloudflare_untouched ;;
+  esac
 }
 
 ensure_cloudflare_directories() {
@@ -3892,20 +3988,40 @@ managed_connector=""
 # directory mounted read-only: no remote call is made. Status 0 with the lines; anything else when the
 # ledger could not be read, its reason the last line: damaged, not this installation's, missing (lost
 # state, never proof that nothing was made), or not recording this generation as its latest.
-cloudflare_status() {
-  local module mounts=()
+cloudflare_status() { cloudflare_ledger_read status "$(journal_get generation)"; }
+
+# cloudflare_ledger_read <status|inventory> <generation> [host name...]: the client's phases that read
+# the ledger alone, in the account and zone of the answers. The host names are the installation's
+# unless given.
+cloudflare_ledger_read() {
+  local phase="$1" generation="$2" hostnames=()
+  shift 2
+  if (($# > 0)); then hostnames=("$@"); else mapfile -t hostnames < <(installation_hostnames); fi
+  cloudflare_ledger_client "$(cloudflare_directory)" "${answers[CLOUDFLARE_ACCOUNT_ID]}" \
+    "${answers[CLOUDFLARE_ZONE_ID]}" "$phase" --generation "$generation" -- "${hostnames[@]}"
+}
+
+# cloudflare_ledger_client <directory> <account> <zone> <phase> <argument>...: a phase of the client that
+# reads the ledger alone, <directory>/ledger, mounted read-only, on no network, with no token and no
+# capability. Nothing is asked of Cloudflare.
+cloudflare_ledger_client() {
+  local directory="$1" account="$2" zone="$3" phase="$4" module mounts=()
+  shift 4
   for module in "${CLOUDFLARE_SCRIPTS[@]}"; do
     mounts+=(-v "${scripts_directory}/${module}:/client/${module}:ro")
   done
-  # shellcheck disable=SC2046 # one argument per host name
   docker run --rm --pull never --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges:true --user 0:0 --label "${ID_LABEL}=${install_id}" \
-    --label "${INSTANCE_LABEL}=${instance}" "${mounts[@]}" -v "$(cloudflare_directory):/cloudflare:ro" \
-    --entrypoint node "$image_tag" /client/cloudflare-tunnel.mjs status --installation "$install_id" \
-    --account "${answers[CLOUDFLARE_ACCOUNT_ID]}" --zone "${answers[CLOUDFLARE_ZONE_ID]}" \
-    --generation "$(journal_get generation)" --ledger /cloudflare/ledger -- $(installation_hostnames) \
-    </dev/null 2>/dev/null
+    --label "${INSTANCE_LABEL}=${instance}" "${mounts[@]}" -v "${directory}:/cloudflare:ro" \
+    --entrypoint node "$image_tag" /client/cloudflare-tunnel.mjs "$phase" --installation "$install_id" \
+    --account "$account" --zone "$zone" --ledger /cloudflare/ledger "$@" </dev/null 2>/dev/null
 }
+
+# managed_ledger_check <directory> <account> <zone> <generation>: whether <directory>/ledger is a recovery
+# state tunnel-provision can work from with the journal's generation (cloudflare-tunnel.mjs verify,
+# ADR 0123 §2, §3): there, exactly its format, this installation's in that account and zone, recording
+# that generation or the one before it as its latest. Its line; on failure, the reason as the last line.
+managed_ledger_check() { cloudflare_ledger_client "$1" "$2" "$3" verify --generation "$4"; }
 
 # managed_tunnel_published <status lines>: whether they record this generation published: its ingress
 # open, and every host name's record made.
@@ -4026,6 +4142,254 @@ wait_for_managed_publication() {
   sed 's/^/      /' <<<"$managed_status"
   remaining="$(managed_remaining "$managed_status")"
   wait_for_admin_token "is provisioned but not published at Cloudflare: ${remaining:-every host name} still to publish"
+}
+
+# --- Removing and reprovisioning a managed tunnel (ADR 0109 §8; Joey's C2-1) -----------------------------
+
+# managed_inventory_lines: the ledger's inventory (read_managed_inventory): the account and zone, the
+# latest primary's name, and everything made at Cloudflare and not confirmed removed, with every attempt
+# whose outcome is not known, each by id and name. managed_tunnel_name: that name, or nothing when no
+# tunnel was ever made there.
+managed_inventory_lines=""
+managed_tunnel_name=""
+
+# read_managed_inventory <what was changed>: reads them, with no token and no remote call. A ledger that
+# cannot be read stops the command (ADR 0109 §5): what is at Cloudflare cannot be told then.
+read_managed_inventory() {
+  local generation=1 hostnames
+  ! tunnel_journal_valid || generation="$(journal_get generation)"
+  # The host names recorded at install: the inventory does not depend on them, and discard may run
+  # without the installation's settings.
+  read -r -a hostnames <<<"$(recorded_network hostnames)"
+  managed_inventory_lines="$(cloudflare_ledger_read inventory "$generation" "${hostnames[@]}")" ||
+    die "the tunnel's Cloudflare ledger ($(cloudflare_ledger)) could not be read (${managed_inventory_lines:-the reader did not run}). ${1}"
+  managed_tunnel_name="$(sed -n 's/^tunnel name //p' <<<"$managed_inventory_lines")"
+}
+
+# managed_left: the ledger records something at Cloudflare not confirmed removed, or an attempt whose
+# outcome is not known. managed_known_left: a tunnel or record made, not counting those attempts.
+managed_left() { grep -q '^generation ' <<<"$managed_inventory_lines"; }
+managed_known_left() {
+  awk '/^generation / && !/\(unresolved: / { found = 1 } END { exit !found }' <<<"$managed_inventory_lines"
+}
+
+say_managed_inventory() {
+  local line
+  while IFS= read -r line; do
+    [[ -z "$line" ]] || say "      ${line}"
+  done <<<"$managed_inventory_lines"
+}
+
+# confirm_managed <what is done>: what deletes at Cloudflare is confirmed with the tunnel's name, typed
+# (ADR 0109 §8): its latest primary's, as the listing shows it; the instance's name when no tunnel was
+# ever made there.
+confirm_managed() {
+  local expected="${managed_tunnel_name:-$instance}" what="the tunnel's name (\"tunnel name\" above)"
+  local typed="${confirm_name:-}"
+  [[ -n "$managed_tunnel_name" ]] || what="the instance's name"
+  if [[ -z "$typed" ]]; then
+    [[ -t "$operator_input" ]] || die "${1}: it needs ${what} typed: --confirm ${expected}, or a terminal."
+    read -r -u "$operator_input" -p "${1}. Type ${what} to confirm: " typed
+  fi
+  [[ "$typed" == "$expected" ]] || die "the name typed does not match; nothing was changed."
+}
+
+# managed_command_answers: what tunnel-remove and tunnel-provision take for a managed tunnel: the account
+# and zone it was installed with (an answer given must be the same), and never a connector token, which
+# Cloudflare's API gives.
+managed_command_answers() {
+  local entry key recorded
+  [[ -z "${answers[$TUNNEL_TOKEN_ANSWER]+set}" ]] ||
+    die "${TUNNEL_TOKEN_ANSWER} is only for TUNNEL=existing: a managed tunnel's connector token comes from Cloudflare's API. Nothing was changed."
+  for entry in CLOUDFLARE_ACCOUNT_ID:cloudflare-account CLOUDFLARE_ZONE_ID:cloudflare-zone; do
+    key="${entry%%:*}"
+    recorded="$(recorded_network "${entry#*:}")"
+    [[ -n "$recorded" ]] ||
+      die "instance ${instance}'s network file records no ${key}, so its tunnel at Cloudflare cannot be found. Nothing was changed."
+    [[ -z "${answers[$key]+set}" || "${answers[$key]}" == "$recorded" ]] ||
+      die "${key} differs from what instance ${instance} was installed with (${recorded}). Nothing was changed."
+    answers[$key]="$recorded"
+  done
+}
+
+# require_admin_token <command>: both commands need the administrative token (ADR 0109 §8), checked
+# before anything is done, as every credential file is.
+require_admin_token() {
+  [[ -n "${answers[$CLOUDFLARE_TOKEN_ANSWER]+set}" ]] ||
+    die "${1} needs Cloudflare's administrative token for a tunnel the installer made: give ${CLOUDFLARE_TOKEN_ANSWER} in the answers, naming a file that holds it, root's and mode 600 (deploy/README.md, \"A tunnel the installer makes\"). Nothing was changed."
+  resolve_admin_token
+}
+
+# managed_journal_ready: the journal and the ledger both there, and this installation's; otherwise the
+# command stops, changing nothing: what is at Cloudflare cannot be told without the ledger (ADR 0109 §5).
+managed_journal_ready() {
+  tunnel_journal_valid && [[ "$(journal_get installation)" == "$install_id" ]] ||
+    die "the tunnel's journal ($(tunnel_journal)) is missing, damaged, or not this installation's: the guard gives no token, so the path stays closed. Restore it, or discard the installation. Nothing was changed."
+  [[ -f "$(cloudflare_ledger)" && ! -L "$(cloudflare_ledger)" ]] ||
+    die "the tunnel's Cloudflare ledger ($(cloudflare_ledger)) is missing: what the installation made at Cloudflare cannot be told, so nothing is changed there (ADR 0109 §5). Restore it from a backup. Nothing was changed."
+}
+
+# remove_connector: §8 step 4: the connector's container, which close_tunnel stopped, removed, and its
+# stored token deleted. tunnel-provision creates it again (restart_connector).
+remove_connector() {
+  local id
+  for id in $(tunnel_service_ids tunnel); do
+    docker rm --force "$id" >/dev/null ||
+      die "the tunnel's connector could not be removed; the path stays closed. Run the command again."
+  done
+  if [[ -e "$(tunnel_token_file)" ]]; then
+    rm -f -- "$(tunnel_token_file)"
+    sync -- "$(tunnel_directory)/connector"
+  fi
+}
+
+# cloudflare_removal_failed <status> <what>: a removal phase that stopped, or could not run, ends the
+# command with the path closed here; the next run with the token resumes from the ledger.
+cloudflare_removal_failed() {
+  case "$1" in
+  1) die "${2} stopped at Cloudflare (see above). The tunnel's path stays closed here, and nothing was disconnected or overwritten; run the command again with the token once that is resolved." ;;
+  2) die "${2}: the API client refused to start (see above). The tunnel's path stays closed here; nothing more was changed at Cloudflare." ;;
+  *) die "${2}: the API client did not finish (status ${1}). The tunnel's path stays closed here; what it began is in the tunnel's ledger, and the next run with the token resumes it." ;;
+  esac
+}
+
+# take_down_managed <descriptor>: ADR 0109 §8 steps 2 to 7, for every generation the ledger records, once
+# close_tunnel has done step 1: the routes closed and the DNS records deleted at Cloudflare (unpublish);
+# the connector's container and its token removed here; then, once Cloudflare lists no connector, the
+# tunnels deleted there and the unresolved attempts looked up again (remove). Status 0 when the ledger
+# holds nothing left; 1 when the client's lines above name what is left; anything else ends the command.
+take_down_managed() {
+  local fd="$1" status=0
+  say "    At Cloudflare, with the administrative token (account ${answers[CLOUDFLARE_ACCOUNT_ID]}, zone ${answers[CLOUDFLARE_ZONE_ID]}):"
+  cloudflare_client unpublish "$fd" --generation "$(journal_get generation)" --ledger /cloudflare/ledger || status=$?
+  ((status == 0)) || cloudflare_removal_failed "$status" "closing the tunnel's routes and deleting its DNS records"
+  fault_point tunnel-remove unpublished
+  remove_connector
+  say "    The connector's container is removed here, and its stored token deleted."
+  fault_point tunnel-remove token
+  cloudflare_client remove "$fd" --generation "$(journal_get generation)" --ledger /cloudflare/ledger || status=$?
+  case "$status" in
+  0 | 1) return "$status" ;;
+  *) cloudflare_removal_failed "$status" "deleting the tunnel at Cloudflare" ;;
+  esac
+}
+
+# remove_managed_tunnel: tunnel-remove for a managed tunnel (ADR 0109 §8): with the administrative token,
+# and the tunnel's name typed once everything to be deleted is listed, the path closed here first, then
+# everything the installation made at Cloudflare taken down, in §8's order. Done only once the ledger
+# holds nothing left: until then the tunnel stays `closing` and closed, and running it again resumes.
+# Never on a host the tunnel is not bound to (ADR 0109 §7, §10): the installation it came from may still
+# be served by it.
+remove_managed_tunnel() {
+  local status=0
+  if [[ ! -e "$(tunnel_journal)" && ! -L "$(tunnel_journal)" ]]; then
+    if [[ ! -e "$(cloudflare_ledger)" && ! -L "$(cloudflare_ledger)" && ! -e "$(tunnel_token_file)" ]]; then
+      say "Instance ${instance} has no tunnel set up yet; nothing to remove."
+      return 0
+    fi
+    die "instance ${instance}'s tunnel has no journal yet: an install was interrupted while provisioning it at Cloudflare. Run the installer again with ${CLOUDFLARE_TOKEN_ANSWER} first, so that it completes. Nothing was changed."
+  fi
+  managed_journal_ready
+  tunnel_binding_matches ||
+    die "this installation's tunnel is bound to another host, or another state directory (ADR 0109 §7): it was restored or cloned here, and the tunnel at Cloudflare may still serve the installation it came from, so removal is refused here (ADR 0109 §10). Remove it where it runs, or reprovision it here with ekklesia-install tunnel-provision, which takes it down at Cloudflare once no connector of it is connected. Nothing was changed."
+  read_managed_inventory "Nothing was changed."
+  if [[ "$(journal_get exposure)" == removed && ! -e "$(tunnel_token_file)" ]] && fence_present && ! managed_left; then
+    say "Instance ${instance}'s tunnel was already removed. Confirming it stays closed:"
+    close_tunnel
+    say "Nothing is left at Cloudflare that the installation made: its ledger ($(cloudflare_ledger)) records every"
+    say "resource removed. Cloudflare was not asked again."
+    return 0
+  fi
+  require_admin_token tunnel-remove
+  say "At Cloudflare, the tunnel's ledger records (account, zone, the tunnel's name, then what is deleted):"
+  say_managed_inventory
+  confirm_managed "This closes instance ${instance}'s tunnel here, ending every connection through it, then deletes at Cloudflare everything listed above"
+  say "Removing instance ${instance}'s tunnel, here and at Cloudflare:"
+  close_tunnel
+  with_credential_file "${answers[$CLOUDFLARE_TOKEN_ANSWER]}" "$CLOUDFLARE_TOKEN_ANSWER" take_down_managed || status=$?
+  if ((status != 0)); then
+    read_managed_inventory "The path stays closed."
+    say "Still recorded at Cloudflare:"
+    say_managed_inventory
+    die "removal is not complete: what is left is listed above, by why (remains, unresolved) and by what the ledger knows of it. The tunnel stays closed here (closing); run tunnel-remove again with the token once that is resolved."
+  fi
+  write_journal "$(journal_get generation)" removed "$(journal_get cleared-at)" "$(journal_get fenced-at)"
+  say "Removed: everything the installation made at Cloudflare is confirmed removed, its connector and token are gone"
+  say "here, and the fence stays, so the path stays closed until ekklesia-install tunnel-provision makes a new"
+  say "generation. Deleting a DNS record does not prove traffic has stopped: resolvers may keep it for its time to"
+  say "live, and other routing to this host may exist."
+}
+
+# reprovision_managed_tunnel: tunnel-provision for a managed tunnel (ADR 0109 §8, Joey's C2-1): every
+# earlier generation taken down at Cloudflare first, then a new one made there, in tunnel-provision's
+# order: closed first, ending every connection; everything earlier taken down (take_down_managed); a new
+# generation, bound to this host; its primary at Cloudflare with closed routes, and its connector token
+# stored; the configuration verified; Doctor's required checks and the initial owner again; then the
+# clearance, and the fence removed, last. Its routes at Cloudflare stay closed until publish. Interrupted
+# or stopped, the path stays closed, and running it again finishes it: a generation it had begun to make
+# is taken down with the others, and another made.
+reprovision_managed_tunnel() {
+  local generation binding output status=0
+  require_public_hostnames
+  require_admin_token tunnel-provision
+  managed_journal_ready
+  binding="$(host_binding)" ||
+    die "this host's machine id (${HOST_MACHINE_ID}) or the instance's state directory cannot be read, so the tunnel cannot be bound to this host (ADR 0109 §7). Nothing was changed."
+  if ! tunnel_binding_matches; then
+    say "This installation's tunnel was bound to another host, or another state directory (ADR 0109 §7): it was restored or"
+    say "cloned here. tunnel-provision binds it to this host, taking its earlier generation down at Cloudflare first. Its"
+    say "tunnels are deleted only once Cloudflare lists no connector of theirs: stop the installation it came from first."
+  fi
+  read_managed_inventory "Nothing was changed."
+  say "At Cloudflare, the tunnel's ledger records (account, zone, the tunnel's name, then what is taken down first):"
+  say_managed_inventory
+  confirm_managed "This closes instance ${instance}'s tunnel, ending every connection through it, deletes at Cloudflare everything listed above, makes a new tunnel there, and opens it here again once Doctor's required checks pass and the initial owner exists"
+  say "Reprovisioning instance ${instance}'s tunnel:"
+  # 1. Closed first.
+  close_tunnel
+  # 2. Every earlier generation taken down at Cloudflare. Attempts whose outcome is not known stay in the
+  # ledger: every removal looks them up again.
+  with_credential_file "${answers[$CLOUDFLARE_TOKEN_ANSWER]}" "$CLOUDFLARE_TOKEN_ANSWER" take_down_managed || status=$?
+  if ((status != 0)); then
+    read_managed_inventory "The path stays closed."
+    if managed_known_left; then
+      say "Still recorded at Cloudflare:"
+      say_managed_inventory
+      die "the earlier generation is not taken down at Cloudflare (see above), so no new one is made. The path stays closed; run tunnel-provision again with the token once that is resolved."
+    fi
+    say "    Every tunnel and record made is removed. The attempts whose outcome is not known stay in the ledger, and"
+    say "    every tunnel-remove looks them up again."
+  fi
+  # 3. A new generation, bound to this host: a clearance of an earlier one never opens it again.
+  generation=$(($(journal_get generation) + 1))
+  write_journal "$generation" closed - "$(journal_get fenced-at)" "$binding"
+  # A takeover's record of the run it came from (ADR 0123 §3) has served: the journal is bound here.
+  rm -f -- "$(cloudflare_restored_file)"
+  fault_point tunnel-provision generation
+  # 4. Its primary at Cloudflare, its routes closed, its connector token stored; the gate's configuration.
+  with_credential_file "${answers[$CLOUDFLARE_TOKEN_ANSWER]}" "$CLOUDFLARE_TOKEN_ANSWER" provision_managed_tunnel
+  write_if_changed "$(tunnel_gate_config)" 600 root:root "$(gate_config_content "$generation")"
+  fault_point tunnel-provision stored
+  # 5. Verified.
+  [[ "$(cat -- "$(tunnel_gate_config)")" == "$(gate_config_content "$(journal_get generation)")" ]] ||
+    die "the gate's configuration and the journal do not agree; the path stays closed. Run tunnel-provision again."
+  [[ -f "$(tunnel_token_file)" && ! -L "$(tunnel_token_file)" && "$(stat -c '%u %a' -- "$(tunnel_token_file)")" == "0 400" ]] ||
+    die "the connector's token from Cloudflare is not stored as it must be; the path stays closed. Run tunnel-provision again."
+  output="$(check_tunnel_listener)" || {
+    sed 's/^/      /' <<<"$output"
+    die "the routing service's tunnel listener did not answer the exposure gate (see above); the path stays closed. Run the installer, then tunnel-provision again."
+  }
+  say "    The new configuration is verified: the journal and the gate agree, the connector's token from Cloudflare is"
+  say "    stored, and the routing service's tunnel listener answers the exposure gate."
+  # 6. The publication conditions, again.
+  require_publication_conditions
+  write_clearance
+  fault_point tunnel-provision cleared
+  rm -f -- "$(tunnel_state_directory)/fence"
+  sync -- "$(tunnel_state_directory)"
+  open_tunnel_path
+  say "Reprovisioned: generation ${generation} is open here. Its routes at Cloudflare hold the catch-all rule alone until"
+  say "publish: run the installer with ${CLOUDFLARE_TOKEN_ANSWER} to publish them."
 }
 
 # --- The journal, the clearance, the fence and the gate's configuration ------------------------------
@@ -4241,6 +4605,7 @@ close_tunnel() {
   local state before after gate_running=0 attempt
   state="$(tunnel_state_directory)"
   ensure_tunnel_directories
+  fault_point tunnel-close start
   if ! fence_present; then
     printf 'fenced %s' "$(now_moment)" | write_file "$state/fence" 600 root:root
   fi
@@ -4283,11 +4648,14 @@ close_tunnel() {
 
 say_cloudflare_untouched() {
   if [[ "${answers[TUNNEL]:-}" == managed ]]; then
-    if [[ -e "$(cloudflare_ledger)" ]]; then
-      say "Cloudflare was not changed: the tunnel the installer made there, its routes closed, stays in your account,"
-      say "recorded in the tunnel's ledger ($(cloudflare_ledger))."
-    else
+    if [[ ! -e "$(cloudflare_ledger)" ]]; then
       say "Cloudflare was not changed: nothing was made there for this installation."
+    elif tunnel_journal_valid && [[ "$(journal_get exposure)" == removed ]]; then
+      say "Cloudflare was not changed by this run: tunnel-remove removed everything the installation made there."
+    else
+      say "Cloudflare was not changed by this run. What the installation made there stays in your account, recorded in"
+      say "the tunnel's ledger ($(cloudflare_ledger)): ekklesia-install tunnel-remove, with the administrative token,"
+      say "takes it down."
     fi
     return 0
   fi
@@ -4297,12 +4665,22 @@ say_cloudflare_untouched() {
 
 # --- Before any step (ADR 0109 §6's table, as ADR 0113 §6 applies it to C1) ---------------------------
 
+# restored_managed_here: a takeover restored this instance with its managed tunnel's journal and ledger
+# (ADR 0123 §3), which tunnel-provision has not bound to this host yet.
+restored_managed_here() {
+  [[ -f "$(cloudflare_restored_file)" && -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover ]]
+}
+
 # tunnel_preflight: an installation with PROXY=tunnel whose journal or fence exists, before any step:
 #   - a journal that is damaged, or not this installation's: stops, changing nothing (exit 1);
 #   - a host that does not match its binding (ADR 0109 §7): starts no connector, changes nothing (exit 1);
+#     but a managed tunnel a takeover restored here (ADR 0123 §4): the run goes on with the tunnel
+#     closed (`restored`), starting no connector, making no remote call and publishing nothing, and
+#     exits 4, naming tunnel-provision;
 #   - removed: the run goes on, starts no connector and publishes nothing (exit 0);
 #   - removal begun (`closing`), or the fence present: completes the local close, then goes on as
-#     removed does, naming tunnel-provision (exit 0).
+#     removed does, naming tunnel-provision (exit 0); a managed tunnel's names tunnel-remove too, and
+#     exits 4 (ADR 0109 §6's table).
 tunnel_preflight() {
   [[ "${answers[PROXY]}" == tunnel && -n "$install_id" ]] || return 0
   if [[ -e "$(tunnel_journal)" || -L "$(tunnel_journal)" ]]; then
@@ -4310,8 +4688,18 @@ tunnel_preflight() {
       die "the tunnel's journal ($(tunnel_journal)) is damaged or not in its format. Every tunnel operation stops, and the path stays closed: the guard gives the connector no token. Restore the journal, or discard the installation. Nothing was changed."
     [[ "$(journal_get installation)" == "$install_id" && "$(journal_get kind)" == "${answers[TUNNEL]}" ]] ||
       die "the tunnel's journal belongs to another installation. Nothing was changed."
-    tunnel_binding_matches ||
+    if ! tunnel_binding_matches; then
+      # A takeover's (ADR 0123 §4): the run goes on with the tunnel closed, so that it leaves isolation
+      # and records how the installation is reached, which tunnel-provision needs to bind it here.
+      if [[ "$(journal_get kind)" == managed ]] && restored_managed_here; then
+        fence_present || printf 'fenced %s' "$(now_moment)" | write_file "$(tunnel_state_directory)/fence" 600 root:root
+        tunnel_closed=restored
+        return 0
+      fi
+      [[ "$(journal_get kind)" != managed ]] ||
+        die "this installation's tunnel is bound to another host, or another state directory (ADR 0109 §7): it was restored or cloned here. The guard gives the connector no token, no connector is started, and Cloudflare is not called. ekklesia-install tunnel-provision binds it here, with the administrative token: it takes down at Cloudflare what the host it came from made, once Cloudflare lists no connector of it, then makes a new tunnel here (ADR 0123 §5). Nothing was changed."
       die "this installation's tunnel is bound to another host, or another state directory (ADR 0109 §7): it was restored or cloned here. The guard gives the connector no token, and no connector is started. A later slice rebinds it (ADR 0102 S12); until then, ekklesia-install tunnel-provision can reconnect it with a token you rotated in Cloudflare's dashboard. Nothing was changed."
+    fi
     if [[ "$(journal_get exposure)" == removed ]]; then
       fence_present || printf 'fenced %s' "$(now_moment)" | write_file "$(tunnel_state_directory)/fence" 600 root:root
       tunnel_closed=removed
@@ -4955,6 +5343,38 @@ verify_tunnel_services() {
 
 report_tunnel_readiness() {
   local output waited=0
+  if [[ "$tunnel_closed" == restored ]]; then
+    say "Its tunnel came back with the takeover from run $(marker_get "$(cloudflare_restored_file)" run), still bound to the host it ran on"
+    say "(ADR 0123 §4): no connector runs here, Cloudflare was not called, and the exposure gate refuses every"
+    say "connection, so nothing reaches this host through it. Bind it here with ekklesia-install tunnel-provision, the"
+    say "administrative token and the tunnel's name: it takes down at Cloudflare what that host's generation made, once"
+    say "Cloudflare lists no connector of it (stop that host's installation first), then makes a new tunnel here. Then"
+    say "run the installer with the token, to publish it."
+    if output="$(cloudflare_status)"; then
+      say "What that host's generation made at Cloudflare, as the restored ledger records (not re-read there):"
+      sed 's/^/  /' <<<"$output"
+    else
+      say "What that host's generation made at Cloudflare is unknown: the restored ledger ($(cloudflare_ledger))"
+      say "could not be read (${output:-the reader did not run})."
+    fi
+    return 0
+  fi
+  if [[ "$tunnel_closed" == closed ]] && managed_tunnel; then
+    # ADR 0109 §6: a managed tunnel's removal begun, or its fence present, waits for the operator (exit 4).
+    say "Its tunnel is closed (its removal was begun, or its fence was present): no connector runs, and the exposure"
+    say "gate refuses every connection, so nothing reaches the installation through it. Finish its removal at"
+    say "Cloudflare with ekklesia-install tunnel-remove and the administrative token, or make a new tunnel with"
+    say "tunnel-provision."
+    if output="$(cloudflare_status)"; then
+      say "At Cloudflare, as the tunnel's ledger records (not re-read there):"
+      sed 's/^/  /' <<<"$output"
+    else
+      say "What is at Cloudflare is unknown: the tunnel's ledger ($(cloudflare_ledger)) could not be read"
+      say "(${output:-the reader did not run})."
+    fi
+    say_cloudflare_untouched
+    return 0
+  fi
   if [[ -n "$tunnel_closed" ]]; then
     if [[ "$tunnel_closed" == removed ]]; then
       say "Its tunnel was removed here (ekklesia-install tunnel-remove): no connector runs, nothing is published,"
@@ -5069,10 +5489,14 @@ report_managed_tunnel_readiness() {
   fi
 }
 
-# --- tunnel-remove and tunnel-provision (ADR 0113 §3-§4): local, never at Cloudflare -------------------
+# --- tunnel-remove and tunnel-provision (ADR 0113 §3-§4; for a managed tunnel, ADR 0109 §8) -----------
+# For an existing tunnel (C1) both are local, and never contact Cloudflare. For a managed one (C2) both
+# take down at Cloudflare what the installation made there (remove_managed_tunnel,
+# reprovision_managed_tunnel).
 
 # tunnel_command_setup: what both commands need: this installation, with PROXY=tunnel recorded, its
-# host names (from its own settings), and no foreign directory or resource.
+# host names (from its own settings), and no foreign directory or resource; for a managed tunnel, its
+# account and zone as recorded.
 tunnel_command_setup() {
   require_root
   take_lock
@@ -5083,8 +5507,7 @@ tunnel_command_setup() {
     die "instance ${instance} has no tunnel (PROXY=$(recorded_network proxy)); nothing was changed."
   answers[PROXY]=tunnel
   answers[TUNNEL]="$(recorded_network tunnel)"
-  [[ "${answers[TUNNEL]}" != managed ]] ||
-    die "instance ${instance}'s tunnel was made at Cloudflare by the installer: removing and reprovisioning it there comes with a later part of the installer (ADR 0102 S3c, ADR 0109 §8). Nothing was changed."
+  [[ "${answers[TUNNEL]}" != managed ]] || managed_command_answers
   answers[ORIGINS]="$(recorded_network origins)"
   answers[PRIVATE]="$(recorded_network private)"
   recorded_hostname_answers
@@ -5107,6 +5530,10 @@ confirm_instance() {
 # tunnel removed; the fence stays. Never contacts Cloudflare. Run again, it finishes an interrupted one.
 command_tunnel_remove() {
   tunnel_command_setup
+  if managed_tunnel; then
+    remove_managed_tunnel
+    return 0
+  fi
   if [[ ! -e "$(tunnel_journal)" && ! -L "$(tunnel_journal)" ]]; then
     [[ -f "$(tunnel_token_file)" ]] || {
       say "Instance ${instance} has no tunnel set up yet; nothing to remove."
@@ -5142,20 +5569,19 @@ command_tunnel_remove() {
 # verified initial owner required again; then the clearance, and the fence removed, last. Interrupted
 # or failed, the path stays closed, and running it again finishes it.
 command_tunnel_provision() {
-  local given generation output binding
+  local generation output binding
   tunnel_command_setup
   refuse_fenced_instance
   refuse_upgrading_instance
   refuse_rotating_instance
+  if managed_tunnel; then
+    reprovision_managed_tunnel
+    return 0
+  fi
   [[ -n "${answers[$TUNNEL_TOKEN_ANSWER]+set}" ]] ||
     die "tunnel-provision needs ${TUNNEL_TOKEN_ANSWER} in the answers: the file holding the token to connect. Nothing was changed."
   answer "$TUNNEL_TOKEN_ANSWER" ""
-  [[ -n "${answers[PUBLIC_HOSTNAMES]+set}" ]] ||
-    die "tunnel-provision makes the installation public again: authorize it with PUBLIC_HOSTNAMES, naming exactly its host names: $(recorded_network hostnames). Nothing was changed."
-  answer PUBLIC_HOSTNAMES ""
-  given="$(tr ' ' '\n' <<<"${answers[PUBLIC_HOSTNAMES]}" | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')"
-  [[ "$given" == "$(recorded_network hostnames)" && "$given" == "$(installation_hostnames | tr '\n' ' ' | sed 's/ $//')" ]] ||
-    die "PUBLIC_HOSTNAMES must name exactly this installation's host names, no more and no fewer: $(recorded_network hostnames). Nothing was changed."
+  require_public_hostnames
   with_credential_file "${answers[$TUNNEL_TOKEN_ANSWER]}" "$TUNNEL_TOKEN_ANSWER" check_connector_token
   tunnel_journal_valid && [[ "$(journal_get installation)" == "$install_id" ]] ||
     die "the tunnel's journal ($(tunnel_journal)) is missing, damaged, or not this installation's. Nothing was changed."
@@ -5189,12 +5615,7 @@ command_tunnel_provision() {
   say "    The new configuration is verified: the journal and the gate agree, the token is the one given, and the routing"
   say "    service's tunnel listener answers the exposure gate."
   # 5. The publication conditions, again.
-  output="$(compose run --rm --no-deps -T migrate node core/dist/cli/doctor.js --require "$DOCTOR_GATE" 2>&1)" || {
-    printf '%s\n' "$output" | sed 's/^/    /'
-    die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE}); the path stays closed."
-  }
-  [[ "$(database_state owner-bootstrap)" == completed ]] ||
-    die "the initial owner does not exist yet, so nothing is published; the path stays closed. Create it with the installer (install), then run tunnel-provision again."
+  require_publication_conditions
   write_clearance
   fault_point tunnel-provision cleared
   rm -f -- "$(tunnel_state_directory)/fence"
@@ -5204,15 +5625,51 @@ command_tunnel_provision() {
   report_tunnel_readiness
 }
 
+# require_public_hostnames: tunnel-provision makes the installation public again: PUBLIC_HOSTNAMES must
+# authorize it, naming exactly its host names (ADR 0113 §4, ADR 0109 §8).
+require_public_hostnames() {
+  local given
+  [[ -n "${answers[PUBLIC_HOSTNAMES]+set}" ]] ||
+    die "tunnel-provision makes the installation public again: authorize it with PUBLIC_HOSTNAMES, naming exactly its host names: $(recorded_network hostnames). Nothing was changed."
+  answer PUBLIC_HOSTNAMES ""
+  given="$(tr ' ' '\n' <<<"${answers[PUBLIC_HOSTNAMES]}" | sed '/^$/d' | sort -u | tr '\n' ' ' | sed 's/ $//')"
+  [[ "$given" == "$(recorded_network hostnames)" && "$given" == "$(installation_hostnames | tr '\n' ' ' | sed 's/ $//')" ]] ||
+    die "PUBLIC_HOSTNAMES must name exactly this installation's host names, no more and no fewer: $(recorded_network hostnames). Nothing was changed."
+}
+
+# require_publication_conditions: before tunnel-provision opens the path again: Doctor's required checks
+# pass, and the initial owner exists (ADR 0113 §1, §4).
+require_publication_conditions() {
+  local output
+  output="$(compose run --rm --no-deps -T migrate node core/dist/cli/doctor.js --require "$DOCTOR_GATE" 2>&1)" || {
+    printf '%s\n' "$output" | sed 's/^/    /'
+    die "Doctor did not pass the checks an installation needs (${DOCTOR_GATE}); the path stays closed."
+  }
+  [[ "$(database_state owner-bootstrap)" == completed ]] ||
+    die "the initial owner does not exist yet, so nothing is published; the path stays closed. Create it with the installer (install), then run tunnel-provision again."
+}
+
 # tunnel_status_words: the tunnel's state, for status. Read only: it changes nothing.
 tunnel_status_words() {
   if [[ ! -e "$(tunnel_journal)" ]]; then
     printf '%s, not set up yet' "$(recorded_network tunnel)"
   elif ! tunnel_journal_valid; then
     printf 'its journal is damaged: every tunnel operation stops, and the path stays closed'
+  elif ! tunnel_binding_matches; then
+    printf '%s, generation %s: bound to another host (restored or cloned here), so closed; ekklesia-install tunnel-provision binds it here' \
+      "$(journal_get kind)" "$(journal_get generation)"
+    [[ "$(journal_get kind)" != managed ]] || {
+      printf '; '
+      managed_tunnel_status_words elsewhere
+    }
   elif fence_present || [[ "$(journal_get exposure)" == closing || "$(journal_get exposure)" == removed ]]; then
     printf '%s, generation %s: closed (%s); ekklesia-install tunnel-provision reopens it' "$(journal_get kind)" \
       "$(journal_get generation)" "$(journal_get exposure)"
+    # A managed tunnel's records at Cloudflare outlive a local close until tunnel-remove takes them down.
+    [[ "$(journal_get kind)" != managed ]] || {
+      printf '; '
+      managed_tunnel_status_words closed
+    }
   elif clearance_valid && [[ "$(journal_get kind)" == managed ]]; then
     printf 'managed, generation %s: connected since %s; ' "$(journal_get generation)" "$(journal_get cleared-at)"
     managed_tunnel_status_words
@@ -5223,8 +5680,10 @@ tunnel_status_words() {
   fi
 }
 
-# managed_tunnel_status_words: for status, what the tunnel's ledger records of this generation's
-# publication, with the installation's recorded host names, account and zone. Read only, and never at Cloudflare; a
+# managed_tunnel_status_words [closed|elsewhere]: for status, what the tunnel's ledger records of this
+# generation's publication, with the installation's recorded host names, account and zone; `closed` for a
+# tunnel closed here, whose resources at Cloudflare wait for tunnel-remove; `elsewhere` for one bound to
+# another host, whose resources wait for tunnel-provision's rebind. Read only, and never at Cloudflare; a
 # missing completion record of the publish step proves nothing either way (ADR 0109 §6, §11).
 managed_tunnel_status_words() {
   local managed_status
@@ -5232,9 +5691,30 @@ managed_tunnel_status_words() {
   recorded_hostname_answers
   answers[CLOUDFLARE_ACCOUNT_ID]="$(recorded_network cloudflare-account)"
   answers[CLOUDFLARE_ZONE_ID]="$(recorded_network cloudflare-zone)"
+  # Taken over and not yet bound here: the account and zone it was made in, as the restore recorded them.
+  if [[ -f "$(cloudflare_restored_file)" ]]; then
+    [[ -n "${answers[CLOUDFLARE_ACCOUNT_ID]}" ]] || answers[CLOUDFLARE_ACCOUNT_ID]="$(marker_get "$(cloudflare_restored_file)" account)"
+    [[ -n "${answers[CLOUDFLARE_ZONE_ID]}" ]] || answers[CLOUDFLARE_ZONE_ID]="$(marker_get "$(cloudflare_restored_file)" zone)"
+  fi
   if ! managed_status="$(cloudflare_status)"; then
     printf "what is published at Cloudflare is UNKNOWN: the tunnel's ledger could not be read (%s)" \
       "$(tail -n 1 <<<"${managed_status:-the reader did not run}")"
+    return 0
+  fi
+  if grep -q '^tunnel .*: removed$' <<<"$managed_status" && [[ "$(managed_publication "$managed_status")" == none ]]; then
+    printf "removed at Cloudflare, as the tunnel's ledger records (not re-read there)"
+    return 0
+  fi
+  # Closed here, what is still at Cloudflare waits for tunnel-remove, not for an install run; bound to
+  # another host, for tunnel-provision's rebind (ADR 0123 §5).
+  if [[ "${1:-}" == closed && "$(managed_publication "$managed_status")" != none ]]; then
+    printf "still at Cloudflare, as the tunnel's ledger records (%s published, %s; not re-read there): ekklesia-install tunnel-remove, with the administrative token, takes it down" \
+      "$(sed -n 's/^published: //p' <<<"$managed_status")" "$(grep '^ingress: ' <<<"$managed_status" || true)"
+    return 0
+  fi
+  if [[ "${1:-}" == elsewhere && "$(managed_publication "$managed_status")" != none ]]; then
+    printf "still at Cloudflare for the host it is bound to, as the tunnel's ledger records (%s published, %s; not re-read there): tunnel-provision takes it down there when it binds the tunnel here" \
+      "$(sed -n 's/^published: //p' <<<"$managed_status")" "$(grep '^ingress: ' <<<"$managed_status" || true)"
     return 0
   fi
   case "$(managed_publication "$managed_status")" in
@@ -14658,9 +15138,10 @@ readonly BACKUP_CONFIGURATION_FILES=(
 )
 readonly BACKUP_CONFIGURATION_DIRECTORIES=(tls compose routes routing)
 # Never in a backup, whatever the lists above name: the audit signing key's directory (ADR 0080, ADR
-# 0081 §9: it has its own repository), the backup's own credentials, the tunnel's connector token
-# (ADR 0109), and DNS-01 tokens (ADR 0112 D6). Checked again in the staged copy.
-readonly BACKUP_NEVER=(audit-key backup env/tunnel.env routing/dns)
+# 0081 §9: it has its own repository), the backup's own credentials, the tunnel's connector token, its
+# clearance and fence, the gate's configuration and the Cloudflare client's staging (ADR 0109, ADR 0123
+# §2), and DNS-01 tokens (ADR 0112 D6). Checked again in the staged copy.
+readonly BACKUP_NEVER=(audit-key backup env/tunnel.env tunnel/connector tunnel/state tunnel/gate tunnel/cloudflare/staging routing/dns)
 
 backup_staging_root() { printf '%s/backup-staging' "$state_directory"; }
 backup_status_file() { printf '%s/backup-status' "$state_directory"; }
@@ -14771,6 +15252,7 @@ stage_configuration() {
     [[ -d "$etc_directory/$name" && ! -L "$etc_directory/$name" ]] || continue
     cp -a -- "$etc_directory/$name" "$to/etc/$name"
   done
+  stage_managed_tunnel "$to/etc"
   for name in "${BACKUP_NEVER[@]}"; do
     rm -rf -- "${to:?}/etc/${name:?}"
   done
@@ -14793,6 +15275,35 @@ stage_configuration() {
   for name in "${BACKUP_NEVER[@]}"; do
     [[ ! -e "$to/etc/$name" ]] || die "${name} would have been backed up; it never is. Nothing was backed up."
   done
+}
+
+# stage_managed_tunnel <the staged etc>: a managed tunnel's journal and Cloudflare ledger (ADR 0123 §2),
+# both: a takeover puts them back, so that tunnel-provision can take down at Cloudflare what the
+# installation made there. Neither holds a credential. C1's journal is not backed up (C1 has nothing at
+# Cloudflare the installation made), nor anything of a managed tunnel not provisioned yet (no journal).
+# The staged copy is proved usable before the run goes on: a managed journal damaged or not this
+# installation's, a missing ledger (lost state, not an unprovisioned tunnel) or a ledger the client's
+# verify phase refuses stops the run, its manifest unwritten. A backup that left them out would be taken
+# over as if nothing had been made at Cloudflare.
+stage_managed_tunnel() {
+  local to="$1" output
+  [[ -e "$(tunnel_journal)" || -L "$(tunnel_journal)" ]] || return 0
+  if [[ "$(recorded_network tunnel)" != managed ]]; then
+    ! { tunnel_journal_valid && [[ "$(journal_get kind)" == managed ]]; } || die "instance ${instance}'s tunnel journal ($(tunnel_journal)) is a managed tunnel's, but its network answers do not say TUNNEL=managed, so its state at Cloudflare could not be backed up as a takeover needs it (ADR 0123 §2). The run is incomplete: no manifest was written."
+    return 0
+  fi
+  [[ -f "$(tunnel_journal)" && ! -L "$(tunnel_journal)" ]] && tunnel_journal_valid &&
+    [[ "$(journal_get kind)" == managed && "$(journal_get installation)" == "$install_id" ]] ||
+    die "instance ${instance}'s tunnel journal ($(tunnel_journal)) is damaged, or not this installation's managed tunnel's, so its state at Cloudflare could not be backed up as a takeover needs it (ADR 0123 §2). The run is incomplete: no manifest was written."
+  [[ -f "$(cloudflare_ledger)" && ! -L "$(cloudflare_ledger)" ]] ||
+    die "instance ${instance}'s tunnel journal ($(tunnel_journal)) is here, but its Cloudflare ledger ($(cloudflare_ledger)) is missing: lost state, not proof that nothing was made. A backup without it could not be taken over as ADR 0123 §2 needs: tunnel-provision could not take down at Cloudflare what the installation made there. Put the ledger back from a copy of the instance's configuration; no backup completes until then. The run is incomplete: no manifest was written."
+  ensure_directory 700 root:root "$to/tunnel"
+  ensure_directory 700 root:root "$to/tunnel/cloudflare"
+  cp -p -- "$(tunnel_journal)" "$to/tunnel/journal"
+  cp -p -- "$(cloudflare_ledger)" "$to/tunnel/cloudflare/ledger"
+  output="$(managed_ledger_check "$to/tunnel/cloudflare" "$(recorded_network cloudflare-account)" \
+    "$(recorded_network cloudflare-zone)" "$(journal_get generation)")" ||
+    die "instance ${instance}'s tunnel ledger ($(cloudflare_ledger)) is not one a takeover could work from ($(tail -n 1 <<<"${output:-the reader did not run}")), so its state at Cloudflare could not be backed up (ADR 0123 §2). The run is incomplete: no manifest was written."
 }
 
 # backup_manifest <run> <started> <database snapshot> <entries> <files snapshot> <files> <mail>: the
@@ -14929,6 +15440,17 @@ backup_ready() {
 # restart backoff is started as it was, not waited for. What was stopped is recorded before anything
 # is, in `<STATE_ROOT>/<instance>/quiesced`: should the run itself be killed, the next tick, or the
 # next backup, starts them again.
+# A stop that succeeded is not taken for a stopped writer (#231): Docker has been seen to report a
+# writer running again right after `compose stop` said it stopped. So each writer's stop is confirmed
+# before the next writer is touched (quiesce_stop): the run gives Docker a moment
+# (QUIESCE_SETTLE_SECONDS), then looks again. A writer that a stop did not stop, or that is running or
+# restarting again, is stopped again (the audit worker once its sealer has sealed what is unsealed),
+# up to QUIESCE_STOP_ATTEMPTS stops; then the run fails, as it always has, naming each of the writer's
+# live containers, and whether Docker's restart policy restarted it, so the cause can be told apart.
+# So the API is stopped for good before the audit worker seals its last: an API that ran again after
+# its first stop wrote nothing the worker's final checkpoint misses. One found live again once a
+# writer after it has stopped, or found paused, fails the run at once, as does a writer the run did not
+# stop that is found live: what the API wrote after the worker's last seal could not be sealed.
 # The fence, from the moment every writer is stopped until the manifest is written (review of #143):
 # Docker's events are followed for every container of the installation's project that starts,
 # restarts or is unpaused (`docker compose run` and `up`, `docker start`, a restart policy), however
@@ -14940,6 +15462,8 @@ backup_ready() {
 # makes them the operator's boundary.
 
 readonly QUIESCE_STOP_SECONDS=60
+readonly QUIESCE_STOP_ATTEMPTS=3
+readonly QUIESCE_SETTLE_SECONDS=2
 readonly ONE_SHOT_SERVICES=(migrate migrations provision)
 quiesced_file() { printf '%s/quiesced' "$state_directory"; }
 quiesced_checkpoints=""
@@ -14980,6 +15504,27 @@ writer_state() {
   *$'\n'restarting$'\n'*) printf restarting ;;
   *) printf stopped ;;
   esac
+}
+
+# live_writer_containers <service>: each container of a writer that runs or is in restart backoff, as
+# `container <id>, <the service's own | a one-off (docker compose run)>, <state> since <started>,
+# restarted <n> time(s) by its restart policy`, joined by `; `. Docker counts a restart policy's
+# restarts since the container was last started by a command, which sets the count to 0: so a count
+# above 0 says the restart policy started it, and 0 with a start after the stop says something else
+# did (#231). Empty when Docker cannot say.
+live_writer_containers() {
+  local ids id state oneoff restarts started detail=""
+  ids="$(docker ps --all --quiet --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" \
+    --filter "label=com.docker.compose.service=$1" 2>/dev/null)" || return 0
+  for id in $ids; do
+    read -r id state oneoff restarts started < <(docker inspect --format \
+      '{{printf "%.12s" .ID}} {{.State.Status}} {{with index .Config.Labels "com.docker.compose.oneoff"}}{{.}}{{else}}-{{end}} {{.RestartCount}} {{.State.StartedAt}}' \
+      "$id" 2>/dev/null) || continue
+    [[ "$state" == running || "$state" == restarting ]] || continue
+    [[ "$oneoff" == True ]] && oneoff="a one-off (docker compose run)" || oneoff="the service's own"
+    detail+="${detail:+; }container ${id}, ${oneoff}, ${state} since ${started}, restarted ${restarts} time(s) by its restart policy"
+  done
+  printf '%s' "$detail"
 }
 
 # project_starts <since> <until>: every start, restart and unpause of a container of the
@@ -15050,11 +15595,59 @@ end_quiesce_watch() {
   fi
 }
 
+# writer_live <writer> <state>: dies for a writer found live once it was stopped, naming its live
+# containers (#231).
+writer_live() {
+  local containers
+  containers="$(live_writer_containers "$1")"
+  die "$(writer_title "$1") could not be stopped, or started again (it is ${2}${containers:+: ${containers}}); nothing was backed up, and what was stopped is started again."
+}
+
+# quiesce_stop <run> <writer> [<writer stopped before it>...]: stops a writer, and confirms it stays
+# stopped, and that every writer stopped before it still is, or dies (#231).
+quiesce_stop() {
+  local run="$1" service="$2" attempt state="" failed="" containers="" earlier
+  for ((attempt = 1; ; attempt++)); do
+    # The audit worker's final checkpoint covers only what its sealer has sealed, and its sealer
+    # finishes the pass it is in, no more: what the API wrote last is sealed first.
+    [[ "$service" != audit ]] || wait_audit_sealed
+    if ((attempt == 1)); then
+      say "Quiesced backup ${run}: stopping $(writer_title "$service")."
+    elif [[ -n "$failed" ]]; then
+      say "Quiesced backup ${run}: $(writer_title "$service") did not stop; stopping it again."
+    else
+      say "Quiesced backup ${run}: $(writer_title "$service") is ${state} again after it was stopped (${containers:-Docker named no container}); stopping it again."
+    fi
+    failed=""
+    compose stop --timeout "$QUIESCE_STOP_SECONDS" "$service" >/dev/null 2>&1 || failed=1
+    # Docker is given a moment to start it again.
+    without_lock sleep "$QUIESCE_SETTLE_SECONDS"
+    for earlier in "${@:3}"; do
+      state="$(writer_state "$earlier")" ||
+        die "Docker could not say whether $(writer_title "$earlier") is stopped; nothing was backed up, and what was stopped is started again."
+      [[ "$state" == stopped ]] || writer_live "$earlier" "$state"
+    done
+    state="$(writer_state "$service")" ||
+      die "Docker could not say whether $(writer_title "$service") is stopped; nothing was backed up, and what was stopped is started again."
+    case "$state" in
+    stopped) return 0 ;;
+    paused)
+      die "$(writer_title "$service") is paused, which is not stopped: a quiesced backup never takes it for stopped, nor unpauses it. Nothing was backed up, and what was stopped is started again."
+      ;;
+    esac
+    containers="$(live_writer_containers "$service")"
+    ((attempt < QUIESCE_STOP_ATTEMPTS)) || break
+  done
+  [[ -z "$failed" ]] ||
+    die "$(writer_title "$service") could not be stopped; nothing was backed up, and what was stopped is started again."
+  writer_live "$service" "$state"
+}
+
 # quiesce_writers <run> <staging>: inside the run, after backup_ready. Dies, before or after stopping
 # anything, when a writer cannot be stopped or a one-shot service runs; the run's caller starts again
 # whatever the record names. Once every writer is stopped, the fence's watch starts.
 quiesce_writers() {
-  local run="$1" service running state stopped=() restarting=()
+  local run="$1" service running state stopped=() restarting=() confirmed=()
   running="$(one_shot_running)" || die "Docker could not list the installation's one-shot services; nothing was stopped or backed up."
   [[ -z "$running" ]] ||
     die "the one-shot service ${running} is running; a quiesced backup waits until it has ended. Nothing was stopped or backed up."
@@ -15072,13 +15665,10 @@ quiesce_writers() {
   # Recorded first: whatever stops this run, what it stopped is started again.
   printf 'run=%s\nstopped=%s\nrestarting=%s\n' "$run" "${stopped[*]}" "${restarting[*]}" |
     write_file "$(quiesced_file)" 600 root:root
+  # In §5's order, each confirmed stopped before the next is touched.
   for service in "${stopped[@]}"; do
-    # The audit worker's final checkpoint covers only what its sealer has sealed, and its sealer
-    # finishes the pass it is in, no more: what the API wrote last is sealed first.
-    [[ "$service" != audit ]] || wait_audit_sealed
-    say "Quiesced backup ${run}: stopping $(writer_title "$service")."
-    compose stop --timeout "$QUIESCE_STOP_SECONDS" "$service" >/dev/null 2>&1 ||
-      die "$(writer_title "$service") could not be stopped; nothing was backed up, and what was stopped is started again."
+    quiesce_stop "$run" "$service" "${confirmed[@]}"
+    confirmed+=("$service")
   done
   fault_point backup quiesced
   # From here until the manifest, any container of the installation that starts fails the run.
@@ -15087,8 +15677,7 @@ quiesce_writers() {
   for service in api audit; do
     state="$(writer_state "$service")" ||
       die "Docker could not say whether $(writer_title "$service") is stopped; nothing was backed up."
-    [[ "$state" == stopped ]] ||
-      die "$(writer_title "$service") could not be stopped, or started again (it is ${state}); nothing was backed up, and what was stopped is started again."
+    [[ "$state" == stopped ]] || writer_live "$service" "$state"
   done
   running="$(one_shot_running)" || die "Docker could not list the installation's one-shot services; nothing was backed up."
   [[ -z "$running" ]] ||
@@ -17363,6 +17952,8 @@ act_restore_configuration() {
   rm -rf -- "${state_directory:?}/modules"
   install -d -m 755 -o root -g root -- "$storage"
   cp -a -- "$(restore_staged modules)/." "$storage/"
+  # A managed tunnel's journal and ledger, by a takeover alone (ADR 0123 §3).
+  [[ "$restore_mode" != takeover ]] || restore_managed_tunnel "$etc"
   # The storage-encryption verifications, voided for good as soon as they are back (#101): as a
   # recovery's in a compromise recovery, a restore's otherwise.
   if [[ -f "$etc/storage-encryption.verifications" && ! -L "$etc/storage-encryption.verifications" ]]; then
@@ -17373,6 +17964,56 @@ act_restore_configuration() {
       void_storage_attestations restore
     fi
   fi
+}
+
+# restore_managed_tunnel <the run's etc>: a managed tunnel's journal and Cloudflare ledger, put back by a
+# takeover (ADR 0123 §3), the fence first: only tunnel-provision reopens the path. The journal keeps the
+# binding of the host it came from, so the guard gives no connector a token here, and no run starts one
+# or calls Cloudflare, until tunnel-provision takes down there what that host's generation made and
+# binds a new one here (ADR 0123 §5). With them, the account and zone the ledger was made in, from the
+# run's network answers. Never a clearance, a token or a connector: none is backed up. A proof restore
+# never puts them back, and an in-place restore keeps the live installation's own.
+restore_managed_tunnel() {
+  local etc="$1" account zone
+  [[ -f "$etc/tunnel/journal" && ! -L "$etc/tunnel/journal" ]] || return 0
+  [[ -f "$etc/tunnel/cloudflare/ledger" && ! -L "$etc/tunnel/cloudflare/ledger" ]] ||
+    die "run ${restore_chosen[run]}'s configuration holds its tunnel's journal without its Cloudflare ledger; nothing more was restored."
+  account="$(marker_get "$etc/network" cloudflare-account)"
+  zone="$(marker_get "$etc/network" cloudflare-zone)"
+  [[ "$account" =~ ^[0-9a-f]{32}$ && "$zone" =~ ^[0-9a-f]{32}$ ]] ||
+    die "run ${restore_chosen[run]}'s tunnel journal and ledger came without the Cloudflare account and zone they were made in (its network answers); nothing more was restored."
+  ensure_tunnel_directories
+  ensure_cloudflare_directories
+  fence_present || printf 'fenced %s' "$(now_moment)" | write_file "$(tunnel_state_directory)/fence" 600 root:root
+  copy_if_changed "$etc/tunnel/cloudflare/ledger" "$(cloudflare_ledger)" 600 root:root
+  copy_if_changed "$etc/tunnel/journal" "$(tunnel_journal)" 600 root:root
+  tunnel_journal_valid && [[ "$(journal_get installation)" == "$install_id" && "$(journal_get kind)" == managed ]] ||
+    die "run ${restore_chosen[run]}'s tunnel journal is damaged, or not this installation's managed tunnel's; nothing more was restored."
+  write_if_changed "$(cloudflare_restored_file)" 600 root:root \
+    "$(printf 'run=%s\naccount=%s\nzone=%s' "${restore_chosen[run]}" "$account" "$zone")"
+}
+
+# restored_ledger_check: the tunnel ledger a takeover put back with its journal is one tunnel-provision can
+# work from (managed_ledger_check, ADR 0123 §3): this installation's, in the account and zone the run was
+# made in, recording the journal's generation or the one before it. A copy of the bytes alone proves
+# none of that. Checked at restore-check, once the installation's image is there and before anything of
+# the restore starts or it is recorded as verified; a ledger that fails it stops the restore.
+restored_ledger_check() {
+  local output
+  output="$(managed_ledger_check "$(cloudflare_directory)" "$(marker_get "$(cloudflare_restored_file)" account)" \
+    "$(marker_get "$(cloudflare_restored_file)" zone)" "$(journal_get generation)")" ||
+    die "run ${restore_chosen[run]}'s tunnel ledger, put back with its journal, is not one tunnel-provision could work from ($(tail -n 1 <<<"${output:-the reader did not run}")), so the run cannot be taken over (ADR 0123 §3); nothing of the restore was started. Discard it and restore another run."
+  say "    The tunnel's ledger, put back with its journal: ${output#ledger: }; in the account and zone run ${restore_chosen[run]} was made in."
+}
+
+# restored_managed_tunnel_verified: what restore_managed_tunnel put back is the run's, fenced.
+restored_managed_tunnel_verified() {
+  local etc
+  etc="$(restore_staged_etc)"
+  [[ "$restore_mode" == takeover && -f "$etc/tunnel/journal" ]] || return 0
+  fence_present && cmp -s -- "$etc/tunnel/journal" "$(tunnel_journal)" &&
+    cmp -s -- "$etc/tunnel/cloudflare/ledger" "$(cloudflare_ledger)" &&
+    [[ "$(marker_get "$(cloudflare_restored_file)" run)" == "${restore_chosen[run]}" ]]
 }
 
 verify_restore_configuration() {
@@ -17400,6 +18041,7 @@ verify_restore_configuration() {
   fi
   cmp -s -- "$(restore_staged_etc)/composition" "$(composition_file)" &&
     cmp -s -- "$(restore_staged_etc)/modules" "$(modules_file)" || return 1
+  restored_managed_tunnel_verified || return 1
   # No verification of the old host's storage still stands.
   [[ ! -f "$(storage_verifications_file)" ]] ||
     ! awk -F '\t' 'NF == 8 && $2 == "recorded" { found = 1 } END { exit !found }' "$(storage_verifications_file)"
@@ -18061,6 +18703,8 @@ act_restore_check() {
   local directory id digest evidence recorded output status=0 classification reasons log="$state_directory/logs/restore-check.log" checked acknowledged earlier left
   local host="" copies
   local -a files=() anchors=() gaps=()
+  # A takeover's tunnel ledger first: here the installation's image is there to read it with.
+  [[ "$restore_mode" != takeover || ! -f "$(cloudflare_restored_file)" ]] || restored_ledger_check
   directory="$(restore_anchors_directory)"
   evidence="$(restore_check_evidence)" ||
     die "the anchors copies kept with instance ${instance} (${directory}) do not match the record of what was read from the share; nothing of the restore was started. $(restore_start_over)"
@@ -19356,7 +20000,10 @@ refuse_interrupted_configure() {
   [[ "$(env_get "$env_file" EKKLESIA_PASSWORD_BREACH_CHECK)" == "$recorded" ]] ||
     die "a configure run was interrupted: ekklesia.env's breach check differs from the one recorded for this installation. Finish it by running ekklesia-install configure --password-breach-check <value> again; nothing was changed."
   [[ -f "$etc_directory/compose/compose.yaml" && -f "$etc_directory/resources.yaml" ]] || return 0
-  api_container="$(compose ps --quiet api)" || die "Docker could not list instance ${instance}'s services; nothing was changed."
+  # The API as it runs: with the files it was started with, never an overlay this run writes later (a
+  # takeover's ingress, which its restore's isolated instance runs without).
+  api_container="$(only_present_compose_files && compose ps --quiet api)" ||
+    die "Docker could not list instance ${instance}'s services; nothing was changed."
   [[ -n "$api_container" ]] || return 0
   api_value="$(api_breach_check "$api_container")" ||
     die "Docker could not say what instance ${instance}'s API was started with; nothing was changed."
@@ -19659,6 +20306,11 @@ install_finish() {
     say "Then review every Account, role, grant and permission record against the verified audit, and undo what was changed without authorization (deploy/README.md, \"Recovering from a compromise\")."
   fi
   report_readiness
+  # A managed tunnel a takeover restored waits for tunnel-provision (ADR 0123 §4).
+  [[ "$tunnel_closed" != restored ]] || exit "$ADMIN_TOKEN_WAITING_STATUS"
+  # A managed tunnel closed here, its removal begun or its fence present, waits for the operator (ADR
+  # 0109 §6's table): tunnel-remove finishes it, or tunnel-provision makes a new one.
+  [[ "$tunnel_closed" != closed ]] || ! managed_tunnel || exit "$ADMIN_TOKEN_WAITING_STATUS"
 }
 
 command_status() {
@@ -19853,7 +20505,7 @@ command_discard() {
   refuse_foreign_directories
   # Every resource must carry this installation's id, the image included (it is kept, not removed).
   refuse_foreign_resources
-  refuse_managed_discard
+  managed_discard_check
   # The backup share's mount goes at the end, but is checked now: one discard would refuse to stop or
   # remove refuses the discard before anything is closed or removed (it is checked again just before
   # it is unmounted).
@@ -19907,6 +20559,9 @@ command_discard() {
   # A backup also forbids discarding (ADR 0102 §5): refused above, before the fence.
 
   say "Discarding instance ${instance} (installation ${install_id})."
+  # What is left at Cloudflare is recorded first, outside the instance's directories (ADR 0109 §8).
+  write_cleanup_record
+  fault_point discard recorded
   # A listener for proxies on other machines closes first, ending every connection (ADR 0104 §13).
   [[ -z "$(recorded_network proxy-listen)" ]] || close_remote
   if [[ "$(recorded_network proxy)" == tunnel ]]; then
@@ -19958,7 +20613,7 @@ command_discard() {
       say "So is ${upgrade_tag}, the routing service's DNS build: remove it with \`docker image rm ${upgrade_tag}\` when nothing uses it."
   done < <(docker image ls --filter "label=${ID_LABEL}=${install_id}" --filter "label=${DNS_TREE_LABEL}" \
     --format '{{.Repository}}:{{.Tag}}' 2>/dev/null || true)
-  ((discarded_tunnel == 0)) || say_cloudflare_untouched
+  ((discarded_tunnel == 0)) || say_discarded_cloudflare
 }
 
 # --- Command: fence (ADR 0102 §15; slice S12) -------------------------------------------------------
@@ -20923,7 +21578,7 @@ installed_with_file() { printf '%s/installed-with' "$etc_directory"; }
 # (the composition records it, and an upgrade names its own target), a restore's, a compromise
 # recovery's owner address, and the credential files a first run reads once (the share account's, the
 # tunnel's token).
-readonly ONE_RUN_ANSWERS=" CONFIRM_MIGRATIONS PRERELEASE RELEASE RESTORE_SHARE RESTORE_SHARE_CREDENTIALS RESTORE_COMPUTER RECOVERY_OWNER_EMAIL BACKUP_SHARE_CREDENTIALS ${TUNNEL_TOKEN_ANSWER} ${CLOUDFLARE_TOKEN_ANSWER} "
+readonly ONE_RUN_ANSWERS=" CONFIRM_MIGRATIONS PRERELEASE RELEASE RESTORE_SHARE RESTORE_SHARE_CREDENTIALS RESTORE_COMPUTER RECOVERY_OWNER_EMAIL BACKUP_SHARE_CREDENTIALS ${TUNNEL_TOKEN_ANSWER} ${CLOUDFLARE_TOKEN_ANSWER} LEAVE_CLOUDFLARE_RESOURCES "
 
 # write_saved_answers: once an install run has gone through its steps, the answers it was given, beside
 # the instance's name and roots, without the one-run answers; and the installer that ran it.
@@ -22397,6 +23052,9 @@ main() {
   fi
   [[ "$command" != rollback ]] || rollback_answers_file="$answers_file"
   [[ -z "$answers_file" ]] || load_answers "$answers_file"
+  # Discard's alone: no other command leaves what was made at Cloudflare (ADR 0109 §8).
+  [[ "$command" == discard || -z "${answers[LEAVE_CLOUDFLARE_RESOURCES]+set}" ]] ||
+    die "LEAVE_CLOUDFLARE_RESOURCES is only for discard. Nothing was changed."
   if [[ "$command" == verify-release ]]; then
     [[ -n "$release_option" ]] || usage
     [[ -z "${answers[RELEASE]+set}" || "${answers[RELEASE]}" == "$release_option" ]] ||

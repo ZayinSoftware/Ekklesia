@@ -131,34 +131,57 @@
 #      backups and anchors go on, and `--remove-replaced` removes what was kept aside. A second one,
 #      stopped by a fault once it has set the data aside, refuses backups until `--put-back` puts every
 #      part back: the row is there again, nothing is left aside, and backups go on.
+#  19. a managed Cloudflare tunnel's installation backed up (ADR 0123 §2; slice S3c part 6), on a share
+#      of its own: the real `install`, from a copy of this commit whose Cloudflare endpoint module alone
+#      names a disposable, TEST-ONLY fake of Cloudflare's API (as the installer suite's managed part
+#      does, ADR 0109 §10), makes the tunnel there, its owner, its recovery keys at a stood-in terminal,
+#      and publishes it through a stand-in connector; its backup is a whole run whose configuration
+#      holds the tunnel's journal and Cloudflare ledger, and never its connector token, clearance or
+#      fence.
+#  20. that installation taken over onto another host and its tunnel bound there (ADR 0123 §3 to §5): the
+#      real `fence` closes the tunnel and stops the old host, whose connector Cloudflare still lists;
+#      `restore --mode takeover` puts the journal and ledger back, fenced, the ledger checked; the
+#      `install` run that takes it over leaves isolation with the tunnel closed, starts no connector,
+#      calls Cloudflare not once, and exits 4 naming tunnel-provision, as status says; tunnel-provision
+#      closes the routes and deletes the records but no tunnel while the old connector is listed, then,
+#      once it is not, takes the old generation down and makes a new one, bound to this host and open
+#      through its gate; an install run publishes it, every record naming the new tunnel; and its next
+#      backup holds the new generation's journal.
 #
-# The suite has two parts, which CI runs as parallel jobs (`storage-part`), each on its own runner: as
+# The suite has three parts, which CI runs as parallel jobs (`storage-part`), each on its own runner: as
 # one job it neared its time limit (#245). `proof` runs sections 1 to 14. `takeover` runs sections 1 to
 # 12 again, which make the installation, its backups and anchors that a takeover starts from, then 15
-# on. Sections 13 and 14 leave nothing that 15 on use: the runs 13 adds are never complete, 14
-# discards its instance, and the backup service 13 stops is stopped by 15's fence in any case.
-# EKKLESIA_BACKUP_SHARE_PART names one; unset, or `all`, runs every section in one run, in order:
+# to 18. Sections 13 and 14 leave nothing that 15 on use: the runs 13 adds are never complete, 14
+# discards its instance, and the backup service 13 stops is stopped by 15's fence in any case. `tunnel`
+# runs 19 and 20 alone: they make an installation of their own, on a share of their own, and use
+# nothing of 1 to 18. EKKLESIA_BACKUP_SHARE_PART names one; unset, or `all`, runs every section in one
+# run, in order:
 #
 #   sudo EKKLESIA_BACKUP_SHARE_PART=takeover bash scripts/test-backup-share-host.sh
 #
 # Needs: Docker (it builds two images, one of them Ekklesia's from this commit, runs two containers,
-# the backup service's and the installation's, pulls the pinned images, and removes them), systemd,
-# mount.cifs (cifs-utils), jq, and a kernel with the cifs file system.
+# the backup service's and the installation's, pulls the pinned images, and removes them; the tunnel
+# part builds the installation's image through the installer's own builder, and runs the fake and a
+# stand-in connector), systemd, mount.cifs (cifs-utils), git, jq, and a kernel with the cifs file
+# system.
 
 set -Eeuo pipefail
 export LC_ALL=C
 
 part="${EKKLESIA_BACKUP_SHARE_PART:-all}"
 case "$part" in
-all | proof | takeover) ;;
+all | proof | takeover | tunnel) ;;
 *)
-  echo "test-backup-share-host: EKKLESIA_BACKUP_SHARE_PART must be all, proof or takeover." >&2
+  echo "test-backup-share-host: EKKLESIA_BACKUP_SHARE_PART must be all, proof, takeover or tunnel." >&2
   exit 2
   ;;
 esac
 # runs_part <part>: whether this run proves that part. Its blocks below are deliberately not indented,
 # so the sections inside them keep their lines. What is in no block runs in every part.
 runs_part() { [[ "$part" == all || "$part" == "$1" ]]; }
+# starts_from_a: whether this run makes installation A, its backups and anchors (sections 1 to 12),
+# which the proof and the takeover start from. The tunnel part makes an installation of its own.
+starts_from_a() { [[ "$part" != tunnel ]]; }
 
 repository_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 installer="$repository_root/deploy/ekklesia-install"
@@ -175,18 +198,47 @@ pass() { echo "ok - $*"; }
   echo "test-backup-share-host: run as root, on a disposable machine." >&2
   exit 1
 }
-for command in docker systemctl systemd-escape mount.cifs findmnt openssl jq; do
+for command in docker systemctl systemd-escape mount.cifs findmnt openssl git jq; do
   command -v "$command" >/dev/null 2>&1 || fail "${command} is required."
 done
 modprobe cifs 2>/dev/null || true
 grep -qw cifs /proc/filesystems || fail "this kernel has no cifs file system."
 
+# stop_service <project> <service> <what>: the test's own stop of a service with a restart policy,
+# checked, not assumed (#231): Docker has been seen to report a container running again right after
+# `docker stop` said it stopped. Every running container of the service is stopped; after two seconds
+# it is looked for again. One found is described as Docker inspects it (one-off or not, since when,
+# and how often its restart policy restarted it, which a start by a command resets) and stopped
+# again, up to three stops; then the test fails, with the same description.
+stop_service() {
+  local labels=(--filter "label=com.docker.compose.project=$1" --filter "label=com.docker.compose.service=$2")
+  local ids stops found=""
+  for stops in 1 2 3 4; do
+    ids="$(docker ps --quiet "${labels[@]}")"
+    [[ -n "$ids" ]] || return 0
+    # shellcheck disable=SC2086 # one ID a word
+    found="$(docker inspect --format '{{printf "%.12s" .ID}} {{.State.Status}} one-off={{with index .Config.Labels "com.docker.compose.oneoff"}}{{.}}{{else}}-{{end}} since {{.State.StartedAt}}, restarted {{.RestartCount}} time(s) by its restart policy' $ids | paste -sd ';' -)"
+    ((stops < 4)) || break
+    ((stops == 1)) || echo "test-backup-share-host: $3 is running again after it was stopped (${found}); stopping it again (#231)." >&2
+    # shellcheck disable=SC2086 # one ID a word
+    docker stop $ids >/dev/null || fail "$3 could not be stopped."
+    sleep 2
+  done
+  fail "$3 is still running: ${found}."
+}
+
 work="$(mktemp -d /var/tmp/ekklesia-backup-share.XXXXXX)"
-servers=(ekklesia-test-share-sealed ekklesia-test-share-plain)
+servers=(ekklesia-test-share-sealed ekklesia-test-share-plain ekklesia-test-share-tunnel)
 cleanup() {
   local unit project
+  # The tunnel part's fake of Cloudflare's API and its stand-in connectors, outside every project; and
+  # the image builder its installation's install run made.
+  docker rm -f ekklesia-test-cloudflare ekklesia-test-connector-managed ekklesia-test-connector-rebound >/dev/null 2>&1 || true
+  docker rm -f buildx_buildkit_ekklesia-test-backup-share0 >/dev/null 2>&1 || true
+  docker volume rm buildx_buildkit_ekklesia-test-backup-share0_state >/dev/null 2>&1 || true
   # The backup service's containers hold the share's mounts: they go first.
-  for project in ekklesia-service_backup ekklesia-other_backup ekklesia-taken_backup ekklesia-recovered_backup; do
+  for project in ekklesia-service_backup ekklesia-other_backup ekklesia-taken_backup ekklesia-recovered_backup \
+    ekklesia-managed_backup ekklesia-rebound_backup; do
     docker ps --all --quiet --filter "label=com.docker.compose.project=${project}" | xargs -r docker rm -f >/dev/null 2>&1 || true
     docker network rm "${project}_backup" >/dev/null 2>&1 || true
   done
@@ -195,8 +247,9 @@ cleanup() {
   docker volume rm ekklesia-service_postgres-data ekklesia-service_object-storage-data >/dev/null 2>&1 || true
   docker network rm ekklesia-service_data ekklesia-service_storage ekklesia-service_egress >/dev/null 2>&1 || true
   docker image rm ekklesia-service:development-0f3c2a1b >/dev/null 2>&1 || true
-  # Section 14's restored instance, section 15's taken over, and section 17's recovered.
-  for project in ekklesia-restored ekklesia-taken ekklesia-recovered; do
+  # Section 14's restored instance, section 15's taken over, section 17's recovered, and the tunnel
+  # part's two.
+  for project in ekklesia-restored ekklesia-taken ekklesia-recovered ekklesia-managed ekklesia-rebound; do
     for kind in ps volume network; do
       case "$kind" in
       ps) docker ps --all --quiet --filter "label=com.docker.compose.project=${project}" | xargs -r docker rm -f >/dev/null 2>&1 || true ;;
@@ -204,13 +257,15 @@ cleanup() {
       esac
     done
     docker image rm "${project}:development-0f3c2a1b" >/dev/null 2>&1 || true
+    docker image ls --quiet --filter "label=org.ekklesia.install.project=${project}" | xargs -r docker image rm -f >/dev/null 2>&1 || true
   done
   # Section 9's disposable PostgreSQL.
   docker ps --all --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker rm -f >/dev/null 2>&1 || true
   docker volume ls --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker volume rm >/dev/null 2>&1 || true
   docker network ls --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker network rm >/dev/null 2>&1 || true
-  # Section 8's timers, and section 15's, before anything they could start.
-  for unit in /etc/systemd/system/ekklesia-*-0f3c2a1b-{maintenance,anchors}.timer /etc/systemd/system/ekklesia-*-0f3c2a1b-{maintenance,anchors}.service; do
+  # Section 8's timers, section 15's, and the tunnel part's, before anything they could start.
+  for unit in /etc/systemd/system/ekklesia-{*-0f3c2a1b,managed-*,rebound-*}-{maintenance,anchors}.timer \
+    /etc/systemd/system/ekklesia-{*-0f3c2a1b,managed-*,rebound-*}-{maintenance,anchors}.service; do
     [[ -f "$unit" ]] || continue
     systemctl disable --now --quiet "$(basename -- "$unit")" 2>/dev/null || true
     rm -f -- "$unit"
@@ -286,6 +341,37 @@ installer() {
 }
 
 step="act_backup_destination && verify_backup_destination"
+
+# read_directly <key> <repository> <restic arguments...>: restic on a repository of the share mounted
+# read-only at $work/read-only, with the key alone and no network, as an operator with a record reads it.
+# The client and the prune service name the one pinned image.
+restic_image="$(sed -n 's/^[[:space:]]*image: \(restic\/restic:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$repository_root/deploy/compose.backup.yaml" | sort -u)"
+[[ -n "$restic_image" && "$restic_image" != *$'\n'* ]] || fail "compose.backup.yaml does not pin one restic image."
+read_directly() {
+  printf '%s' "$1" | docker run --rm -i --pull missing --network none --read-only --volume "$work/read-only:/share:ro" \
+    "$restic_image" --no-lock --no-cache --password-file /dev/stdin -r "/share/ekklesia-backups/$2" "${@:3}"
+}
+mkdir -p "$work/read-only"
+
+# when_unlocked <command> <arguments...>: the command and its output, run again while it is refused
+# only because its instance's lock is held (#250), every 5 seconds for at most 5 minutes. From section
+# 15's install run on, C's and then D's own timers tick beside the test on real systemd, and the tunnel
+# part's installations' from their install runs on: the anchors' tick, every 5 minutes, holds the lock a
+# moment to write the report, and the 15-minute one while it runs. Every command that takes the lock of
+# an instance whose timers tick goes through it.
+when_unlocked() {
+  local output status attempt
+  for attempt in $(seq 1 60); do
+    status=0
+    output="$("$@" 2>&1)" || status=$?
+    ((status != 0)) && [[ "$output" == *"another run of the installer holds instance "*"'s lock."* ]] || break
+    sleep 5
+  done
+  printf '%s' "$output"
+  return "$status"
+}
+
+if starts_from_a; then
 
 # 1. A server that encrypts: mounted, sealed, enabled for boot after the network, and removed whole.
 output="$(installer sealed //127.0.0.1/backups "$step && backup_mount_unit && backup_mount_point" 2>&1)" ||
@@ -443,7 +529,7 @@ gate_refuses() {
   [[ "$(docker logs "$server" 2>&1)" == *"/data is not the backup share mounted over SMB 3 with encryption required by the client"* ]] ||
     fail "the server stopped for another reason than its gate."
 }
-docker stop "$server" >/dev/null
+stop_service ekklesia-service_backup rest-server "the backup service"
 systemctl stop "$service_unit"
 ! findmnt -rn --mountpoint "$service_point" >/dev/null || fail "the share is still mounted."
 mkdir "$service_point/ekklesia-backups"
@@ -510,16 +596,8 @@ docker exec "${servers[0]}" test -f /srv/backups/ekklesia-backups/church-server-
 pass "the recovery keys are added through the real server and the signing key backed up in its own repository, with no value in the output, a file, or the server's log"
 
 # Read with the records alone: the share mounted read-only by hand, restic with no network.
-mkdir -p "$work/read-only"
 mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
   fail "the share could not be mounted read-only by hand."
-# The client and the prune service name the one pinned image.
-restic_image="$(sed -n 's/^[[:space:]]*image: \(restic\/restic:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$repository_root/deploy/compose.backup.yaml" | sort -u)"
-[[ -n "$restic_image" && "$restic_image" != *$'\n'* ]] || fail "compose.backup.yaml does not pin one restic image."
-read_directly() {
-  printf '%s' "$1" | docker run --rm -i --pull missing --network none --read-only --volume "$work/read-only:/share:ro" \
-    "$restic_image" --no-lock --no-cache --password-file /dev/stdin -r "/share/ekklesia-backups/$2" "${@:3}"
-}
 [[ "$(read_directly "${values[0]}" church-server/ekklesia snapshots --json | jq length)" == 1 ]] ||
   fail "R does not open the data repository read directly from the share."
 read_directly "${values[1]}" church-server-anchors/ekklesia cat config >/dev/null ||
@@ -1176,6 +1254,8 @@ fi
 [[ -z "$(ls -A "$work/ekklesia-backup-share/service/backup-check")" ]] || fail "the check left its anchors copies behind."
 pass "the weekly check verifies the quiesced run by the anchors, and, once something is checkpointed after it, finds the expected truncation and names its range"
 
+fi # starts from A
+
 if runs_part proof; then
 
 # 13. A restore's plan (ADR 0102 §15; slice S8-1). Two runs newer than the quiesced one are added
@@ -1197,10 +1277,7 @@ broken_database="$(printf 'not a dump' | add_part "$broken" database database.du
 printf '{"format":1,"run":"%s","kind":"online","installation":"0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b","instance":"service","composition":{"kind":"development","version":"","revision":"%s"},"startedAt":"2026-12-08T00:00:00Z","completedAt":"2026-12-08T00:01:00Z","parts":[{"part":"database","snapshot":"%s","holds":["database.dump"],"checks":[{"check":"pg_restore --list","entries":1}]},{"part":"files","snapshot":"%s","holds":["objects","configuration","modules"],"checks":[{"check":"files staged and backed up","files":1}],"mail":"none"}]}\n' \
   "$broken" "$(printf 'a%.0s' $(seq 40))" "$broken_database" "$missing_files" |
   add_part "$broken" manifest manifest.json | grep -q . || fail "a broken run's manifest could not be added."
-server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)"
-docker stop "$server" >/dev/null
-[[ -z "$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)" ]] ||
-  fail "the backup service is still running."
+stop_service ekklesia-service_backup rest-server "the backup service"
 printf 'INSTANCE=restored\nETC_ROOT=%s\nSTATE_ROOT=%s\nRESTORE_SHARE=//127.0.0.1/backups\nRESTORE_SHARE_CREDENTIALS=%s\nRESTORE_COMPUTER=church-server\n' \
   "$work/etc" "$work/ekklesia-backup-share" "$work/share.credentials" >"$work/restore.answers"
 restore_point="$work/ekklesia-backup-share/.restore/restored"
@@ -1504,6 +1581,7 @@ pass "a proof restore is never restored again or installed; discard removes it, 
 
 fi # proof
 
+if starts_from_a; then
 # Removing the service and the mount leaves the repositories on the share. A's are section 15's fence's.
 installer other //127.0.0.1/backups 'remove_backup_service && remove_backup_mount "$(recorded_backup unit)"' >/dev/null 2>&1 ||
   fail "instance other's backup service or mount could not be removed."
@@ -1512,6 +1590,7 @@ installer other //127.0.0.1/backups 'remove_backup_service && remove_backup_moun
 docker exec "${servers[0]}" test -f /srv/backups/ekklesia-backups/church-server/ekklesia/config ||
   fail "removing the service changed the share's repositories."
 pass "removing the backup service and the mount leaves the repositories on the share"
+fi # starts from A
 
 if runs_part takeover; then
 
@@ -1525,22 +1604,6 @@ if runs_part takeover; then
 # restores the live signing key and starts it isolated, verified; then `install` takes it over. It leaves
 # isolation, and its backups continue in the run's repositories: this host's new keys added with R and
 # R′, typed; K proved; records 1 and 2 made again with the same keys and this host's new passwords.
-# when_unlocked <command> <arguments...>: the command and its output, run again while it is refused
-# only because its instance's lock is held (#250), every 5 seconds for at most 5 minutes. C's and then
-# D's own timers tick beside the test on real systemd from their install runs on: the anchors' tick,
-# every 5 minutes, holds the lock a moment to write the report, and the 15-minute one while it runs.
-# Every command here that takes the lock of an instance whose timers tick goes through it.
-when_unlocked() {
-  local output status attempt
-  for attempt in $(seq 1 60); do
-    status=0
-    output="$("$@" 2>&1)" || status=$?
-    ((status != 0)) && [[ "$output" == *"another run of the installer holds instance "*"'s lock."* ]] || break
-    sleep 5
-  done
-  printf '%s' "$output"
-  return "$status"
-}
 output="$(when_unlocked bash "$installer" fence --answers "$work/service.answers" --confirm service)" ||
   fail "the old host could not be fenced: ${output}"
 [[ "$output" == *"Fenced: nothing of instance service runs, ticks or holds the backup share on this host."* ]] ||
@@ -2330,3 +2393,422 @@ output="$(when_unlocked bash "$installer" backup --answers "$work/taken-install.
 [[ "$output" == *"Backed up: run "*", complete and checked"* ]] || fail "C's backup once put back did not complete: ${output}"
 pass "an in-place restore stopped after setting C's data aside refuses backups until --put-back puts every part back: the row written before it is there again, nothing is left aside, and C's backups go on"
 fi # takeover
+
+if runs_part tunnel; then
+
+# 19. A managed Cloudflare tunnel's installation backed up (ADR 0123 §2; slice S3c part 6). Its own share
+# and roots, nothing of sections 1 to 18. Nothing real: no Cloudflare account, token or DNS. The
+# installer's API client talks to a TEST-ONLY fake of Cloudflare's API (scripts/lib/cloudflare-fake-server.mjs)
+# in a container of its own on Docker's default bridge, where the client's containers are too. The
+# installer runs from a copy of this commit in which deploy/scripts/cloudflare-endpoint.mjs alone names
+# that fake and its TEST-ONLY CA, committed there because the installer refuses a checkout with
+# uncommitted changes, as the installer suite's managed part does (ADR 0109 §10). The connector token
+# the fake gives is random bytes: the pinned cloudflared refuses it and Docker starts it again,
+# harmlessly. The connector Cloudflare lists is a stand-in in its place, answering /ready as
+# cloudflared does, as in that part.
+start_server "${servers[2]}" 127.0.0.3 required
+tunnel_share=//127.0.0.3/backups
+printf 'username=backup\npassword=%s\n' "$password" >"$work/tunnel-share.credentials"
+chmod 600 "$work/tunnel-share.credentials"
+cf_files="$work/cloudflare"
+install -d -m 700 "$cf_files" "$cf_files/tls"
+cf_admin="TEST-ONLY-cloudflare-administrative-token-$(openssl rand -hex 8)"
+printf '%s\n' "$cf_admin" >"$cf_files/admin"
+chmod 600 "$cf_files/admin"
+cf_account=0123456789abcdef0123456789abcdef
+cf_zone=00112233445566778899aabbccddeeff
+node_image="$(sed -n 's/^FROM \(node:[^ ]*\) AS base$/\1/p' "$repository_root/deploy/Dockerfile")"
+[[ "$node_image" == node:*@sha256:* ]] || fail "deploy/Dockerfile's pinned Node image was not found."
+docker run --detach --name ekklesia-test-cloudflare --network bridge --read-only --cap-drop ALL \
+  --security-opt no-new-privileges --user 0:0 \
+  -v "$repository_root/scripts/lib:/fake:ro" -v "$cf_files:/files:ro" --entrypoint node "$node_image" \
+  /fake/cloudflare-fake-server.mjs serve --tls /files/tls --token-file /files/admin \
+  --accounts "[{\"id\":\"${cf_account}\",\"zones\":[{\"id\":\"${cf_zone}\",\"name\":\"example.org\"}]}]" \
+  >/dev/null || fail "the Cloudflare fake could not be started."
+cf_address="$(docker inspect --format '{{.NetworkSettings.Networks.bridge.IPAddress}}' ekklesia-test-cloudflare)"
+[[ "$cf_address" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "the Cloudflare fake has no address on the default bridge."
+# Its TEST-ONLY CA and certificate, for its address: the key first, the certificate last, each renamed
+# into place, since the fake starts serving once both are there.
+(
+  cd "$cf_files/tls" && umask 077 &&
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=TEST-ONLY Cloudflare fake CA" \
+      -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign -keyout ca.key -out ca.crt 2>/dev/null &&
+    openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=TEST-ONLY Cloudflare fake" \
+      -keyout server.key.next -out server.csr 2>/dev/null &&
+    printf 'subjectAltName=IP:%s\n' "$cf_address" >server.ext &&
+    openssl x509 -req -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -days 2 -extfile server.ext \
+      -out server.crt.next 2>/dev/null &&
+    mv server.key.next server.key && mv server.crt.next server.crt
+) || fail "the Cloudflare fake's TEST-ONLY certificate could not be made."
+for _ in $(seq 1 30); do
+  [[ "$(docker logs ekklesia-test-cloudflare 2>&1)" == *"cloudflare fake: serving"* ]] && break
+  sleep 1
+done
+[[ "$(docker logs ekklesia-test-cloudflare 2>&1)" == *"cloudflare fake: serving"* ]] || {
+  docker logs --tail 20 ekklesia-test-cloudflare >&2
+  fail "the Cloudflare fake did not start serving."
+}
+# cf <command> [JSON]: one control request to the fake, from inside its container. cf_get <jq filter>: a
+# fact of its state. cf_records: the zone's records, as JSON. cf_live: the tunnels not deleted, by id.
+cf() { docker exec ekklesia-test-cloudflare node /fake/cloudflare-fake-server.mjs control "$@"; }
+cf_get() { cf state | jq -r "$1"; }
+cf_records() { cf records "{\"zone\":\"${cf_zone}\"}"; }
+cf_live() { cf_get '[.tunnels[] | select(.deleted_at == null) | .id] | join(" ")'; }
+
+# This commit, with the endpoint module alone replaced, committed in a copy of its own; and the
+# installer, from that copy, for a run of its functions (on_tunnel_host).
+tunnel_checkout="$work/tunnel-checkout"
+mkdir -p "$tunnel_checkout"
+git -c safe.directory="$repository_root" -C "$repository_root" archive --format=tar HEAD | tar -x -C "$tunnel_checkout" ||
+  fail "this commit could not be copied for the tunnel part."
+{
+  echo "// TEST-ONLY: the backup share suite's disposable Cloudflare API (scripts/test-backup-share-host.sh, part tunnel)."
+  echo "export const ORIGIN = \"https://${cf_address}:8443\";"
+  echo 'export const API_PATH = "/client/v4";'
+  echo "export const TRUST = Object.freeze([$(jq -Rs . "$cf_files/tls/ca.crt")]);"
+} >"$tunnel_checkout/deploy/scripts/cloudflare-endpoint.mjs"
+git -C "$tunnel_checkout" -c init.defaultBranch=main init --quiet &&
+  git -C "$tunnel_checkout" add --all &&
+  git -C "$tunnel_checkout" -c user.name="Backup share test" -c user.email=test@example.org \
+    commit --quiet -m "TEST-ONLY: this commit, with the Cloudflare fake's endpoint" ||
+  fail "the fake's endpoint could not be committed in the copy."
+[[ -z "$(git -C "$tunnel_checkout" status --porcelain)" ]] || fail "the copy is not exactly its commit."
+lines=()
+while IFS= read -r line; do lines+=("$line"); done <"$tunnel_checkout/deploy/ekklesia-install"
+[[ "${lines[-1]}" == 'main "$@"' ]] || fail "the installer no longer ends with main."
+printf '%s\n' "${lines[@]:0:${#lines[@]}-1}" >"$work/tunnel-installer.sh"
+
+# The two hosts: M, where the installation is made and backed up, and N, where it is taken over. Each
+# has roots of its own, as two machines would; the computer its backups are kept under is M's.
+managed_root="$work/managed-host"
+rebound_root="$work/rebound-host"
+install -d -m 755 "$managed_root/etc" "$managed_root/state" "$rebound_root/etc" "$rebound_root/state"
+managed_etc="$managed_root/etc/managed"
+managed_state="$managed_root/state/managed"
+rebound_etc="$rebound_root/etc/rebound"
+rebound_state="$rebound_root/state/rebound"
+# CI only (#117): the installer's BuildKit builder pulls its base images itself, past the daemon's Docker
+# Hub mirror (scripts/ci-docker-hub-mirror.sh, which sets this). buildx reads a default BuildKit
+# configuration from the installer's BUILDX_CONFIG, `<ETC_ROOT>/.buildx`, when it creates a builder, so
+# this gives it the same mirror, as scripts/test-installer.sh does for its own.
+if [[ -n "${EKKLESIA_TEST_REGISTRY_MIRROR:-}" ]]; then
+  [[ "$EKKLESIA_TEST_REGISTRY_MIRROR" =~ ^[a-z0-9][a-z0-9.-]*[a-z0-9](:[0-9]+)?$ ]] ||
+    fail "EKKLESIA_TEST_REGISTRY_MIRROR must be a registry host name."
+  install -d -m 700 "$managed_root/etc/.buildx"
+  printf '[registry."docker.io"]\n  mirrors = ["%s"]\n' "$EKKLESIA_TEST_REGISTRY_MIRROR" \
+    >"$managed_root/etc/.buildx/buildkitd.default.toml"
+fi
+# tunnel_answers <instance> <root> [extra lines]: the answers every run of that host's installation
+# gives; with the administrative token's file only where a run names it.
+tunnel_answers() {
+  printf 'INSTANCE=%s\nETC_ROOT=%s/etc\nSTATE_ROOT=%s/state\n' "$1" "$2" "$2"
+  printf 'HOSTNAME=ekklesia.example.org\nSTORAGE_HOSTNAME=storage.ekklesia.example.org\n'
+  printf 'PROXY=tunnel\nTUNNEL=managed\nPRIVATE=no\nPUBLIC_HOSTNAMES=ekklesia.example.org storage.ekklesia.example.org\n'
+  printf 'CLOUDFLARE_ACCOUNT_ID=%s\nCLOUDFLARE_ZONE_ID=%s\nPASSWORD_BREACH_CHECK=off\n' "$cf_account" "$cf_zone"
+  printf '%s' "${3:-}"
+}
+tunnel_answers managed "$managed_root" "COMPOSITION=development
+BUILDER=ekklesia-test-backup-share
+CONFIRM_MIGRATIONS=yes
+OWNER_EMAIL=owner@example.org
+BACKUP_SHARE=${tunnel_share}
+BACKUP_SHARE_CREDENTIALS=${work}/tunnel-share.credentials
+BACKUP_COMPUTER=tunnel-server
+" >"$work/managed.answers"
+{ cat "$work/managed.answers" && echo "CLOUDFLARE_API_TOKEN_FILE=${cf_files}/admin"; } >"$work/managed-token.answers"
+
+# on_tunnel_host <command> <arguments...>: the real command, from the copy, its operator's standard
+# input the file $tunnel_input names (a password, or what they type); and only with tunnel_attended=1,
+# at a terminal, stood in for by $work/tunnel-terminal. Each value the installer makes for a record is
+# the next line of $work/tunnel-values.
+tunnel_input=/dev/null
+tunnel_attended=0
+on_tunnel_host() {
+  bash -c 'source "$1"; checkout="$2"; self_directory="$2/deploy"; scripts_directory="$2/deploy/scripts"
+    if [[ "$3" == 1 ]]; then recovery_attended() { :; }; fi
+    recovery_terminal_path="$4"; values="$5"
+    new_recovery_value() {
+      local n
+      n=$(($(cat "$values.used" 2>/dev/null || echo 0) + 1))
+      echo "$n" >"$values.used"
+      sed -n "${n}p" "$values" | tr -d "\n"
+    }
+    shift 5; main "$@"' bash "$work/tunnel-installer.sh" "$tunnel_checkout" "$tunnel_attended" "$work/tunnel-terminal" \
+    "$work/tunnel-values" "$@" <"$tunnel_input" 2>&1
+}
+values=()
+for _ in 1 2 3 4 5; do values+=("$(openssl rand 25 | base32 -w 0)"); done
+# R, R′, the keys REST password and K for M's records; then N's new keys REST password.
+printf '%s\n' "${values[@]}" >"$work/tunnel-values"
+
+# M's first run, with the token and no owner: the installation made, its tunnel provisioned at the fake
+# with its routes closed, its backups enrolled; the owner and the recovery keys pending, nothing public.
+started="$(date +%s)"
+output="$(when_unlocked on_tunnel_host install --answers "$work/managed-token.answers")" && status=0 || status=$?
+[[ "$status" == 3 ]] || fail "M's first install run exited ${status}, not 3: ${output}"
+for expected in "ingress: closed, the catch-all rule alone" \
+  "The connector token from Cloudflare is stored, root's and readable by root alone" \
+  "Local readiness: verified through the exposure gate, where the tunnel's connector reaches the installation." \
+  "publish: not yet: nothing is published before the initial owner exists"; do
+  [[ "$output" == *"$expected"* ]] || fail "M's first install run did not say: ${expected}: ${output}"
+done
+managed_tunnel="$(cf_get '.tunnels[0].id')"
+managed_tunnel_name="$(cf_get '.tunnels[0].name')"
+[[ "$(cf_live)" == "$managed_tunnel" && "$managed_tunnel_name" =~ ^ekklesia-[0-9a-f-]{36}-[0-9a-f]{32}$ ]] ||
+  fail "M's tunnel at the fake is not one, named for its installation: $(cf state)"
+managed_install="$(sed -n 's/^id=//p' "$managed_etc/.ekklesia-installation")"
+managed_image="ekklesia-managed:development-${managed_install:0:8}"
+managed_prefix="$(sed -n 's/^tunnel-subnet=\(.*\)\.0\/24$/\1/p' "$managed_etc/network")"
+[[ -n "$managed_install" && -n "$managed_prefix" ]] && docker image inspect "$managed_image" >/dev/null 2>&1 ||
+  fail "M has no installation id, tunnel subnet or image."
+pass "the real install makes M from the copy, its tunnel at the fake with its routes closed, its connector token stored, the path open through its gate, its backups enrolled, and the owner pending ($(($(date +%s) - started)) s)"
+
+# tunnel_ready <instance> <etc> <prefix> <image>: the Dashboard and the API's readiness through the
+# instance's gate, as its connector reaches them. tunnel_refuses <instance> <prefix> <image>: the gate
+# refuses a new connection. tunnel_token <instance>: the connector's token volume, `absent` or its
+# token's owner, mode and size.
+tunnel_ready() {
+  docker run --rm --network "ekklesia-$1_tunnel" --read-only --cap-drop ALL \
+    -v "$tunnel_checkout/deploy/scripts/ingress-check.mjs:/check/ingress-check.mjs:ro" -v "$2/tls/ca.crt:/check/ca.crt:ro" \
+    -e CHECK_API_ORIGIN=https://ekklesia.example.org -e CHECK_DASHBOARD_ORIGIN=https://ekklesia.example.org \
+    -e "CHECK_ADDRESS=$3.126" -e CHECK_PORT=8443 -e CHECK_CA_FILE=/check/ca.crt \
+    --entrypoint node "$4" /check/ingress-check.mjs >/dev/null 2>&1
+}
+tunnel_refuses() {
+  docker run --rm --network "ekklesia-$1_tunnel" --read-only --cap-drop ALL \
+    -v "$tunnel_checkout/deploy/scripts:/check:ro" --entrypoint node "$3" \
+    /check/tunnel-check.mjs refuses "$2.126" 8443 >/dev/null 2>&1
+}
+tunnel_token() {
+  docker run --rm --network none -v "ekklesia-$1_tunnel-token:/volume:ro" --entrypoint sh "$node_image" \
+    -c 'if [ -e /volume/token ]; then stat -c "%u %a %s" /volume/token; else echo absent; fi'
+}
+tunnel_ready managed "$managed_etc" "$managed_prefix" "$managed_image" || fail "M is not ready through its exposure gate."
+
+# stand_in <instance> <prefix> <tunnel>: the instance's connector stopped, and a stand-in in its place
+# (its address on the instance's tunnel network), answering /ready as cloudflared does with a connector
+# id of its own, which the fake lists as connected to the tunnel. Its id: stand_in_connector.
+stand_in() {
+  docker stop "ekklesia-$1-tunnel-1" >/dev/null || fail "$1's connector could not be stopped."
+  stand_in_connector="$(cat /proc/sys/kernel/random/uuid)"
+  docker run --detach --name "ekklesia-test-connector-$1" --network "ekklesia-$1_tunnel" --ip "$2.125" \
+    --read-only --cap-drop ALL --security-opt no-new-privileges --user 65532:65532 --entrypoint node "$node_image" -e '
+      const id = process.argv[1];
+      require("node:http").createServer((request, response) => {
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify({ status: 200, readyConnections: 2, connectorId: id }));
+      }).listen(20241, "0.0.0.0");' "$stand_in_connector" >/dev/null || fail "$1's stand-in connector could not be started."
+  cf connect "{\"id\":\"$3\",\"connector\":\"${stand_in_connector}\"}" >/dev/null
+}
+
+# The owner, given on standard input; then, with the stand-in connected, publication. The recovery keys
+# need a terminal, so they stay pending.
+printf '%s' "$(openssl rand -hex 24)" >"$work/tunnel-owner-password"
+stand_in managed "$managed_prefix" "$managed_tunnel"
+managed_connector="$stand_in_connector"
+tunnel_input="$work/tunnel-owner-password"
+output="$(when_unlocked on_tunnel_host install --answers "$work/managed-token.answers")" && status=0 || status=$?
+tunnel_input=/dev/null
+[[ "$status" == 3 && "$output" == *"published: 2 of 2 host names"* &&
+  "$output" == *"Its backup-recovery step is pending: run the installer again at a terminal"* ]] ||
+  fail "M's run with its owner did not publish it, with the recovery keys pending (status ${status}): ${output}"
+[[ "$(cf_records | jq -r 'map(.content) | unique | join(",")')" == "${managed_tunnel}.cfargotunnel.com" &&
+  "$(cf_records | jq length)" == 2 ]] || fail "M's records at the fake do not name its tunnel: $(cf_records)"
+# The recovery keys at the stood-in terminal: each record shown, then typed back from each copy.
+printf '%s\n' "" "${values[0]}" "${values[1]}" "${values[0]}" "${values[1]}" \
+  "" "${values[2]}" "${values[3]}" "${values[2]}" "${values[3]}" >"$work/tunnel-typed"
+tunnel_input="$work/tunnel-typed"
+tunnel_attended=1
+output="$(when_unlocked on_tunnel_host install --answers "$work/managed-token.answers")" ||
+  fail "M's run at the terminal did not finish: ${output}"
+tunnel_input=/dev/null
+tunnel_attended=0
+[[ "$(grep -c 'BACKUP RECOVERY RECORD' "$work/tunnel-terminal")" == 2 ]] || fail "M's two records were not shown on the terminal."
+pass "with its owner and a connected connector, M is published, both records naming its tunnel; at a terminal, its recovery keys are made"
+
+# The off-host anchors hold a copy of M's checkpoint file before its run, as N's takeover restore checks
+# the run's audit history against them. A live backup copies none itself, and the timer's tick, every 5
+# minutes, may not have come since the audit worker wrote its first checkpoint: so a tick here, once the
+# file is there.
+managed_checkpoints="$managed_state/audit/checkpoints.json"
+for _ in $(seq 1 24); do
+  [[ -f "$managed_checkpoints" ]] && break
+  sleep 5
+done
+[[ -f "$managed_checkpoints" ]] || fail "M's audit worker wrote no checkpoint."
+output="$(when_unlocked on_tunnel_host maintenance anchors --answers "$work/managed.answers")" ||
+  fail "an anchors tick on M failed: ${output}"
+grep -qx 'result=succeeded' "$managed_state/anchors-status" ||
+  fail "M's anchors hold no copy of its checkpoint file: $(cat "$managed_state/anchors-status" 2>&1)"
+
+# Its backup: a whole run whose configuration holds the tunnel's journal and ledger, read back with R
+# from the share mounted read-only, and never its connector token, clearance, fence or gate.
+output="$(when_unlocked on_tunnel_host backup --answers "$work/managed.answers")" ||
+  fail "M's backup failed: ${output}"
+managed_run="$(sed -n 's/^run=//p' "$managed_state/backup-status")"
+[[ -n "$managed_run" && "$output" == *"Backed up: run ${managed_run}, complete and checked"* ]] || fail "M's backup did not complete: ${output}"
+mount -t cifs "$tunnel_share" "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/tunnel-share.credentials" ||
+  fail "the tunnel part's share could not be mounted read-only by hand."
+managed_files="$(read_directly "${values[0]}" tunnel-server/ekklesia snapshots --json --tag "ekklesia-run=${managed_run},ekklesia-part=files" | jq -r '.[0].id')"
+read_directly "${values[0]}" tunnel-server/ekklesia ls --json "$managed_files" | jq -r 'select(.type == "file") | .path' |
+  sort >"$work/managed-files"
+for path in /backup/configuration/etc/tunnel/journal /backup/configuration/etc/tunnel/cloudflare/ledger; do
+  grep -qxF -- "$path" "$work/managed-files" || fail "${path} is not in M's files snapshot."
+done
+! grep -E '^/backup/configuration/etc/(tunnel/(connector|state|gate|cloudflare/staging)|env/tunnel\.env)(/|$)' "$work/managed-files" ||
+  fail "M's connector token, clearance, fence or gate configuration was backed up."
+[[ "$(read_directly "${values[0]}" tunnel-server/ekklesia dump "$managed_files" /backup/configuration/etc/tunnel/journal)" == "$(cat "$managed_etc/tunnel/journal")" ]] ||
+  fail "the journal in M's backup is not M's."
+umount -- "$work/read-only"
+# As the run holds them: fence changes M's journal next, closing the tunnel.
+cp -p "$managed_etc/tunnel/journal" "$work/managed-backed-up-journal"
+cp -p "$managed_etc/tunnel/cloudflare/ledger" "$work/managed-backed-up-ledger"
+pass "M's backup is a whole run whose configuration holds its tunnel's journal and Cloudflare ledger, read back with R, and never its connector token, clearance, fence or gate"
+
+# 20. M taken over onto N, and its tunnel bound there (ADR 0123 §3 to §5). The real `fence` closes M's
+# tunnel and stops M for good; M's connector stops with it, as the old host's does, but Cloudflare still
+# lists it. The share's password is changed. On N, `restore --mode takeover` puts the run's journal and
+# ledger back, fenced, and checks the ledger; the `install` run that takes it over leaves isolation with
+# the tunnel closed and exits 4 naming tunnel-provision, with no call to Cloudflare. tunnel-provision then
+# takes M's generation down there and makes N's own, bound to N; an install run publishes it.
+output="$(when_unlocked on_tunnel_host fence --answers "$work/managed.answers" --confirm managed)" ||
+  fail "M could not be fenced: ${output}"
+[[ "$output" == *"Fenced: nothing of instance managed runs, ticks or holds the backup share on this host."* ]] ||
+  fail "fence did not say M is fenced: ${output}"
+[[ -z "$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-managed)" ]] || fail "M still runs a container."
+# M's stand-in goes with the host; Cloudflare lists it until it notices.
+docker rm --force ekklesia-test-connector-managed >/dev/null
+[[ "$(cf_get ".tunnels[] | select(.id == \"${managed_tunnel}\") | .status")" == healthy ]] ||
+  fail "the fake no longer lists M's connector."
+new_password="$(openssl rand -hex 24)"
+printf '%s\n%s\n' "$new_password" "$new_password" | docker exec -i "${servers[2]}" smbpasswd -s backup >/dev/null ||
+  fail "the share account's password could not be changed."
+printf 'username=backup\npassword=%s\n' "$new_password" >"$work/tunnel-share-new.credentials"
+chmod 600 "$work/tunnel-share-new.credentials"
+pass "fence closes M's tunnel and stops M; its connector is gone from the host, still listed at Cloudflare; the share's password is changed"
+
+# N's image, as an install run on N would label it: M's, for this installation and N's instance.
+rebound_image="ekklesia-rebound:development-${managed_install:0:8}"
+printf 'FROM %s\n' "$managed_image" | docker build --quiet --label "org.ekklesia.install.id=${managed_install}" \
+  --label org.ekklesia.install.instance=rebound --label org.ekklesia.install.project=ekklesia-rebound \
+  --tag "$rebound_image" - >/dev/null || fail "N's image could not be labelled."
+printf 'INSTANCE=rebound\nETC_ROOT=%s/etc\nSTATE_ROOT=%s/state\nRESTORE_SHARE=%s\nRESTORE_SHARE_CREDENTIALS=%s\nRESTORE_COMPUTER=tunnel-server\nHOSTNAME=ekklesia.example.org\nSTORAGE_HOSTNAME=storage.ekklesia.example.org\n' \
+  "$rebound_root" "$rebound_root" "$tunnel_share" "$work/tunnel-share-new.credentials" >"$work/rebound-restore.answers"
+audit_key_raw="$(openssl pkey -in "$managed_etc/audit-key/signing-key.pem" -pubout -outform DER | tail -c 32 | openssl base64 -A)"
+audit_key_line="ekklesia-audit-key-v1 $(printf '%s' "$audit_key_raw" | openssl base64 -d -A | sha256sum | cut -d ' ' -f 1) ${audit_key_raw}"
+printf '%s\n' "${values[0]}" "${values[1]}" "${values[3]}" "$audit_key_line" rebound >"$work/tunnel-typed"
+: >"$work/tunnel-terminal"
+requests="$(cf_get .requests)"
+tunnel_input="$work/tunnel-typed"
+tunnel_attended=1
+started="$(date +%s)"
+output="$(on_tunnel_host restore --mode takeover --answers "$work/rebound-restore.answers")" || fail "the takeover restore failed: ${output}"
+tunnel_input=/dev/null
+tunnel_attended=0
+for expected in "The tunnel's ledger, put back with its journal: " "Result: READY" "Verified: run ${managed_run}"; do
+  [[ "$output$(cat "$work/tunnel-terminal")" == *"$expected"* ]] || fail "the takeover restore did not say: ${expected}: ${output}"
+done
+cmp -s "$rebound_etc/tunnel/journal" "$work/managed-backed-up-journal" &&
+  cmp -s "$rebound_etc/tunnel/cloudflare/ledger" "$work/managed-backed-up-ledger" ||
+  fail "N's restore did not put back the journal and ledger M's run holds."
+[[ -f "$rebound_etc/tunnel/state/fence" && ! -e "$rebound_etc/tunnel/state/clear" && ! -e "$rebound_etc/tunnel/connector/token" ]] ||
+  fail "N's restored tunnel is not fenced alone: $(find "$rebound_etc/tunnel" -type f | sort | tr '\n' ' ')"
+grep -qx "run=${managed_run}" "$rebound_etc/tunnel/cloudflare/restored" ||
+  fail "N's restore did not record the run its tunnel came from: $(cat "$rebound_etc/tunnel/cloudflare/restored" 2>&1)"
+pass "a takeover restore puts back M's tunnel journal and ledger, fenced, with no token or clearance, checks the ledger, and ends verified ($(($(date +%s) - started)) s)"
+
+# The install run that takes it over: the operator's answers with the share and its new password. M's
+# R, R′ and K, typed as section 15's takeover types them; N's new keys REST password is the fifth value.
+tunnel_answers rebound "$rebound_root" "BACKUP_SHARE=${tunnel_share}
+BACKUP_SHARE_CREDENTIALS=${work}/tunnel-share-new.credentials
+" >"$work/rebound.answers"
+{ cat "$work/rebound.answers" && echo "CLOUDFLARE_API_TOKEN_FILE=${cf_files}/admin"; } >"$work/rebound-token.answers"
+printf '4\n' >"$work/tunnel-values.used"
+printf '%s\n' "${values[0]}" "${values[1]}" "${values[3]}" \
+  "" "${values[0]}" "${values[1]}" "${values[0]}" "${values[1]}" \
+  "" "${values[4]}" "${values[3]}" "${values[4]}" "${values[3]}" >"$work/tunnel-typed"
+: >"$work/tunnel-terminal"
+tunnel_input="$work/tunnel-typed"
+tunnel_attended=1
+started="$(date +%s)"
+output="$(when_unlocked on_tunnel_host install --answers "$work/rebound.answers")" && status=0 || status=$?
+tunnel_input=/dev/null
+tunnel_attended=0
+[[ "$status" == 4 ]] || fail "the install run that takes N over exited ${status}, not 4: ${output}"
+for expected in "Taking over: instance rebound, restored from run ${managed_run} and verified isolated" \
+  "Its tunnel came back with the takeover from run ${managed_run}, still bound to the host it ran on" \
+  "publish: nothing: the tunnel is closed here (ekklesia-install tunnel-provision reopens it)"; do
+  [[ "$output" == *"$expected"* ]] || fail "the install run that takes N over did not say: ${expected}: ${output}"
+done
+grep -qx 'result=taken-over' "$rebound_state/restore" || fail "N is not recorded as taken over: $(cat "$rebound_state/restore")"
+# How N is reached is the install run's, in place of the restore's PROXY=none and the PRIVATE recorded
+# with it: the restore's answers gave no PRIVATE, as an operator's need not.
+grep -qx 'proxy=tunnel' "$rebound_etc/network" && grep -qx 'private=no' "$rebound_etc/network" ||
+  fail "N's takeover did not record how it is reached: $(cat "$rebound_etc/network")"
+rebound_prefix="$(sed -n 's/^tunnel-subnet=\(.*\)\.0\/24$/\1/p' "$rebound_etc/network")"
+[[ -n "$rebound_prefix" ]] || fail "N has no tunnel subnet."
+[[ "$(cf_get .requests)" == "$requests" ]] || fail "N's restore or takeover reached Cloudflare."
+tunnel_refuses rebound "$rebound_prefix" "$rebound_image" && [[ "$(tunnel_token rebound)" == absent ]] ||
+  fail "N's path is open, or its connector has a token, while its tunnel is bound to M."
+# Running or restarting, by its labels: `docker inspect` of a container that is not there prints an empty
+# line before its error, so "not there" never reads as one word.
+[[ -z "$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-rebound --filter label=com.docker.compose.service=tunnel)" ]] ||
+  fail "N's connector runs while its tunnel is bound to M: $(docker ps --all --filter label=com.docker.compose.project=ekklesia-rebound --filter label=com.docker.compose.service=tunnel --format '{{.Names}} {{.Status}}')"
+output="$(on_tunnel_host status --answers "$work/rebound.answers")" || fail "status of N failed: ${output}"
+[[ "$output" == *"managed, generation 1: bound to another host (restored or cloned here), so closed; ekklesia-install tunnel-provision binds it here"* ]] ||
+  fail "status does not say N's tunnel is bound to another host: ${output}"
+pass "install takes N over and leaves isolation with its tunnel closed: no connector, no token, the gate refusing, no call to Cloudflare; it exits 4 naming tunnel-provision, as status says ($(($(date +%s) - started)) s)"
+
+# tunnel-provision on N, while Cloudflare still lists M's connector: the routes closed and the records
+# deleted, but no tunnel, and no new generation. Once it does not: M's generation taken down, N's made,
+# bound to N's state directory, and open through N's gate.
+output="$(when_unlocked on_tunnel_host tunnel-provision --answers "$work/rebound-token.answers" --confirm "$managed_tunnel_name")" &&
+  fail "tunnel-provision on N went on while M's connector was listed: ${output}"
+[[ "$output" == *"connectors are still connected (${managed_connector} on tunnel ${managed_tunnel} ${managed_tunnel_name})"* &&
+  "$output" == *"the earlier generation is not taken down at Cloudflare (see above), so no new one is made."* ]] ||
+  fail "tunnel-provision on N did not stop for M's listed connector: ${output}"
+[[ "$(cf_live)" == "$managed_tunnel" && "$(cf_records | jq length)" == 0 &&
+  "$(cf tunnel "{\"id\":\"${managed_tunnel}\"}" | jq -c .config)" == '{"ingress":[{"service":"http_status:404"}]}' ]] ||
+  fail "tunnel-provision on N deleted M's tunnel, or left its routes or records, while its connector was listed."
+cf disconnect "{\"id\":\"${managed_tunnel}\",\"connector\":\"${managed_connector}\"}" >/dev/null
+started="$(date +%s)"
+output="$(when_unlocked on_tunnel_host tunnel-provision --answers "$work/rebound-token.answers" --confirm "$managed_tunnel_name")" ||
+  fail "tunnel-provision on N failed once M's connector was gone: ${output}"
+[[ "$output" == *"Reprovisioned: generation 2 is open here."* ]] || fail "tunnel-provision on N did not make generation 2: ${output}"
+rebound_tunnel="$(cf_live)"
+[[ -n "$rebound_tunnel" && "$rebound_tunnel" != *" "* && "$rebound_tunnel" != "$managed_tunnel" ]] ||
+  fail "tunnel-provision did not replace M's tunnel with one of N's: $(cf state)"
+[[ "$(cf tunnel "{\"id\":\"${rebound_tunnel}\"}" | jq -r .token)" == "$(cat "$rebound_etc/tunnel/connector/token")" ]] ||
+  fail "N's stored connector token is not its new tunnel's."
+[[ "$(sed -n 's/^generation=//p;s/^exposure=//p;s/^binding-state=//p' "$rebound_etc/tunnel/journal" | paste -sd ' ' -)" == "2 $(stat -c %i "$rebound_state") cleared" ]] ||
+  fail "N's journal is not generation 2, cleared, bound to N's state directory: $(cat "$rebound_etc/tunnel/journal")"
+[[ ! -e "$rebound_etc/tunnel/cloudflare/restored" ]] || fail "N still records its tunnel as restored."
+for _ in $(seq 1 30); do
+  tunnel_ready rebound "$rebound_etc" "$rebound_prefix" "$rebound_image" && break
+  sleep 2
+done
+tunnel_ready rebound "$rebound_etc" "$rebound_prefix" "$rebound_image" || fail "N is not ready through its exposure gate."
+pass "tunnel-provision on N takes nothing down while M's connector is listed, then takes M's generation down and makes N's, bound to N's state directory and open through its gate ($(($(date +%s) - started)) s)"
+
+# Published from N with its own connector; and N's backups go on, with N's generation in them.
+stand_in rebound "$rebound_prefix" "$rebound_tunnel"
+output="$(when_unlocked on_tunnel_host install --answers "$work/rebound-token.answers")" ||
+  fail "the install run that publishes N failed: ${output}"
+[[ "$output" == *"published: 2 of 2 host names"* ]] || fail "N was not published: ${output}"
+[[ "$(cf_records | jq -r 'map(.content) | unique | join(",")')" == "${rebound_tunnel}.cfargotunnel.com" &&
+  "$(cf_records | jq length)" == 2 ]] || fail "N's records at the fake do not name its tunnel: $(cf_records)"
+output="$(when_unlocked on_tunnel_host backup --answers "$work/rebound.answers")" ||
+  fail "N's backup failed: ${output}"
+rebound_run="$(sed -n 's/^run=//p' "$rebound_state/backup-status")"
+[[ "$output" == *"Backed up: run ${rebound_run}, complete and checked"* ]] || fail "N's backup did not complete: ${output}"
+mount -t cifs "$tunnel_share" "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/tunnel-share-new.credentials" ||
+  fail "the tunnel part's share could not be mounted read-only with the new password."
+rebound_files="$(read_directly "${values[0]}" tunnel-server/ekklesia snapshots --json --tag "ekklesia-run=${rebound_run},ekklesia-part=files" | jq -r '.[0].id')"
+[[ "$(read_directly "${values[0]}" tunnel-server/ekklesia dump "$rebound_files" /backup/configuration/etc/tunnel/journal)" == "$(cat "$rebound_etc/tunnel/journal")" ]] ||
+  fail "N's backup does not hold N's journal."
+umount -- "$work/read-only"
+for leak_root in "$rebound_root" "$managed_root"; do
+  ! grep -rqF --exclude-dir=.backup -- "$cf_admin" "$leak_root" || fail "the administrative token was written under ${leak_root}."
+done
+pass "published from N with its own connector, every record naming N's tunnel; N's next backup holds generation 2's journal; the administrative token was written to neither host"
+fi # tunnel

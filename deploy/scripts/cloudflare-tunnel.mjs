@@ -9,13 +9,29 @@
 //   check       read only: the zone belongs to the account, and every host name is in the zone (§2).
 //   provision   check, then the generation's primary tunnel (§4, §7), its closed ingress, the catch-all
 //               rule alone (§6 step 3), and the connector's token, written to the staging directory
-//               (§3), for the installer to store.
+//               (§3), for the installer to store. A new generation only once every earlier one's
+//               tunnels and records are confirmed removed (§8, reprovisioning).
 //   publish     check, then the primary read back, the connections endpoint showing exactly the
 //               installation's connector (--connector, §9), the ingress opened, one rule per host name
 //               then the catch-all (§6 publish step 3), and one proxied CNAME per host name, each after
 //               the exposure checks (§6 publish step 4). Run again, it reads everything back.
 //   status      the ledger alone, with no token and no remote call: what is made and published, for a
 //               run without the token to report (§6, "Runs without the token").
+//   unpublish   check, then §8's removal steps 2 and 3 for every generation the ledger records: each
+//               primary's ingress closed to the catch-all rule, then every record the installation
+//               made deleted by id, after reading it back. Once the installer has closed the path
+//               locally (step 1); before it removes its connector (step 4).
+//   remove      check, then §8's steps 5 to 7: no connector listed for any tunnel made (a bounded
+//               wait; one that remains stops removal, and is never disconnected), every tunnel made
+//               deleted by id, and every unresolved attempt looked up again. Done only when the ledger
+//               holds nothing that is not confirmed removed.
+//   inventory   the ledger alone, with no token and no remote call: everything made and not removed,
+//               and every unresolved attempt, by id and name, with the latest primary's name, which
+//               tunnel-remove, tunnel-provision and discard take as their confirmation: what they list
+//               before it, and what discard's cleanup record holds (§8).
+//   verify      the ledger alone, with no token, no remote call and no host name: whether it is one
+//               tunnel-provision can work from with the journal's generation, for a backup to hold and
+//               a takeover to put back (ADR 0123 §2, §3).
 //
 // It prints one line per fact, in fixed words, and never a token, a response body or a header value.
 // Exit 0 when the phase is done, 1 when it stopped (a refusal, drift, an ambiguous or unresolved
@@ -152,6 +168,20 @@ function currentGeneration(ledger, number) {
   if (latest && latest.generation === number) return { generation: latest, added: false };
   if (latest && latest.generation > number) {
     throw new Stop("the ledger records a later generation than the journal.", "ledger");
+  }
+  // A new generation is made only once every earlier one is taken down (ADR 0109 §8, reprovisioning;
+  // Joey's C2-1): a tunnel or record made and not confirmed removed stops it. Unresolved attempts stay,
+  // and every removal looks them up again.
+  const left = ledger.generations.flatMap((earlier) =>
+    [...earlier.tunnels, ...earlier.records].filter(
+      (attempt) => attempt.state === "created" || attempt.state === "confirmed",
+    ),
+  );
+  if (left.length > 0) {
+    throw new Stop(
+      `an earlier generation still has ${left.length} resource(s) at Cloudflare that are not confirmed removed: a new generation is made only once they are (tunnel-provision takes them down first).`,
+      "earlier",
+    );
   }
   const generation = emptyGeneration(number);
   ledger.generations.push(generation);
@@ -858,9 +888,413 @@ export function ledgerStatus(ledger, { generation: number, hostnames }) {
   return lines;
 }
 
+// --- Removal (§8) -------------------------------------------------------------------------------------
+
+/** How long `remove` waits for Cloudflare to list no connector, after the installer stopped its own. */
+export const CONNECTORS_GONE_WAIT_MS = 30_000;
+export const CONNECTORS_POLL_MS = 2_000;
+
+/** What removal reports: confirmed removed, left (drift, refused), and still unresolved (§1, §8). */
+function removalReport() {
+  return { removed: [], remains: [], unresolved: [] };
+}
+
+function tunnelLabel(attempt) {
+  return `tunnel ${attempt.id ?? "(no id)"} ${attempt.name}`;
+}
+
+function recordLabel(attempt) {
+  return `record ${attempt.id ?? "(no id)"} at ${attempt.hostname}`;
+}
+
+/** The generation's primary attempt, when it has one. */
+function primaryOf(generation) {
+  if (generation.primary === null) return null;
+  return generation.tunnels.find((attempt) => attempt.nonce === generation.primary) ?? null;
+}
+
+/**
+ * deleteBounded: a deletion by id, of a resource just read back (`remote`). Every attempt is checked
+ * first, the retries after a lost answer included: `drift(resource)` names why the resource read last
+ * is no longer as the installation made it, or is null. Drift is never deleted (§8): the deletion stops
+ * there, and the resource stays. Gone (or, for a tunnel, marked deleted) is removed; an answer that was
+ * lost is read back, and the deletion retried within ATTEMPTS_PER_RUN (§8, "Ambiguous outcomes").
+ * `read` returns null when the resource is gone. The outcome: `removed`, `drift` with its reason, or
+ * `remains`, still there after every attempt.
+ */
+async function deleteBounded(store, attempt, { remote, read, remove, gone, drift, fault, point }) {
+  let current = remote;
+  for (let round = 0; round < ATTEMPTS_PER_RUN; round += 1) {
+    const reason = await drift(current);
+    if (reason !== null) return { outcome: "drift", reason };
+    if (round === 0) fault(`${point}:intended`);
+    try {
+      await remove();
+    } catch (error) {
+      if (!(error instanceof CloudflareError)) throw error;
+      if (error.notFound) {
+        // Already gone: read back below.
+      } else if (error.applied === "no") {
+        throw stopFrom(error);
+      }
+    }
+    fault(`${point}:answered`);
+    current = await read();
+    if (current === null || gone(current)) {
+      attempt.state = "removed";
+      await store.save();
+      fault(`${point}:removed`);
+      return { outcome: "removed" };
+    }
+  }
+  return { outcome: "remains" };
+}
+
+/** reportDeletion: deleteBounded's outcome, in the report and said. */
+function reportDeletion(report, say, label, { outcome, reason }) {
+  if (outcome === "removed") {
+    report.removed.push(label);
+    say(`${label}: deleted`);
+  } else if (outcome === "drift") {
+    report.remains.push(`${label}: ${reason}, so it was not deleted`);
+    say(`${label}: left as it is (drift)`);
+  } else {
+    report.remains.push(`${label}: still there after ${ATTEMPTS_PER_RUN} deletions`);
+    say(`${label}: still there`);
+  }
+}
+
+/** The reason a resource read back is not as the installation made it. */
+const CHANGED = "no longer as the installation made it (drift)";
+
+/**
+ * unpublish: §8 steps 2 and 3, for every generation the ledger records: each primary's ingress closed
+ * to the catch-all rule alone, read back; then every record the installation made deleted by id, each
+ * first read back with its expected properties. A record whose creation's outcome is unknown is looked
+ * up again by its comment, and deleted once bound. A resource no longer as the installation made it is
+ * never deleted: removal goes on with the others, and reports it. An ingress left as it is (drift)
+ * keeps its tunnel too: `remove` deletes a primary only once its ingress is confirmed closed (§8).
+ * Nothing is ever disconnected.
+ *
+ * A primary already removed took its ingress with it, so only its ingress is skipped: the records made
+ * for it can outlive it (one unresolved, or still there, when the tunnel was deleted), and every run
+ * reconciles them again, by the primary's id the ledger keeps.
+ */
+export async function unpublish(client, store, options, { say, fault = () => {} }) {
+  const { account, zone } = options;
+  const report = removalReport();
+  for (const generation of store.ledger.generations) {
+    const primary = primaryOf(generation);
+    // No primary, no record: a generation's records are made only for its primary (the ledger's check).
+    if (primary === null) continue;
+    // 2. The ingress closed, read back, while the primary is there.
+    const opened =
+      generation.ingress !== null && !sameRules(generation.ingress.rules, CLOSED_RULES);
+    if (primary.state !== "removed" && (opened || generation.ingress?.state !== "confirmed")) {
+      try {
+        await confirm(client, store, account, primary);
+        await writeIngress(client, store, {
+          account,
+          generation,
+          target: CLOSED_RULES,
+          fault,
+        });
+        say(`ingress of ${tunnelLabel(primary)}: closed, the catch-all rule alone`);
+      } catch (error) {
+        if (!(error instanceof Stop) || error.kind !== "drift") throw error;
+        report.remains.push(
+          `ingress of ${tunnelLabel(primary)}: ${error.message} The tunnel is kept, not deleted.`,
+        );
+        say(`ingress of ${tunnelLabel(primary)}: left as it is (drift)`);
+      }
+    }
+    // 3. The records, by id.
+    const target = recordTarget(primary.id);
+    for (const attempt of generation.records) {
+      if (attempt.state === "intended" || attempt.state === "unresolved") {
+        const bound = await bindRecordAttempt(client, store, { zone, generation, attempt, target });
+        if (!bound) {
+          report.unresolved.push(`${recordLabel(attempt)} (comment ${attempt.comment})`);
+          continue;
+        }
+      }
+      if (attempt.state !== "created" && attempt.state !== "confirmed") continue;
+      const remote = await readRecord(client, zone, attempt.id);
+      if (remote === null) {
+        attempt.state = "removed";
+        await store.save();
+        report.removed.push(`${recordLabel(attempt)} (already gone)`);
+        say(`${recordLabel(attempt)}: already gone`);
+        continue;
+      }
+      const outcome = await deleteBounded(store, attempt, {
+        remote,
+        read: () => readRecord(client, zone, attempt.id),
+        remove: () => client.deleteRecord(zone, attempt.id),
+        gone: () => false,
+        drift: (record) => (expectedRecord(record, attempt, target) ? null : CHANGED),
+        fault,
+        point: "record-delete",
+      });
+      reportDeletion(report, say, recordLabel(attempt), outcome);
+    }
+  }
+  return report;
+}
+
+/** bindRecordAttempt: an attempt whose outcome is unknown, looked up again by its exact marker. */
+async function bindRecordAttempt(client, store, { zone, generation, attempt, target }) {
+  const found = (await recordsAt(client, zone, attempt.hostname)).filter((record) =>
+    expectedRecord(record, attempt, target),
+  );
+  if (found.length > 1) {
+    throw new Stop(
+      `more than one record carries the attempt at ${attempt.hostname}'s marker: nothing is selected, adopted or deleted.`,
+      "ambiguous",
+    );
+  }
+  if (found.length === 0) {
+    if (attempt.state !== "unresolved") {
+      attempt.state = "unresolved";
+      await store.save();
+    }
+    return false;
+  }
+  const [record] = found;
+  if (generation.records.some((other) => other !== attempt && other.id === record.id)) {
+    throw new Stop(`the record ${record.id} is already recorded for another attempt.`, "ambiguous");
+  }
+  attempt.id = record.id;
+  attempt.state = "created";
+  await store.save();
+  return true;
+}
+
+/**
+ * ingressDrift: why a primary's ingress is not as `unpublish` leaves it, or null when it is: the
+ * ledger's confirmed closed ingress, and the tunnel's configuration read back equal to it (the closed
+ * rules, the version written, nothing else). A tunnel whose ingress drifted is kept, so the drift is
+ * never deleted with it (§8), and removal stays incomplete until a later run closes it.
+ */
+async function ingressDrift(client, account, generation) {
+  const recorded = generation.ingress;
+  if (recorded?.state !== "confirmed" || !sameRules(recorded.rules, CLOSED_RULES)) {
+    return "its ingress was not confirmed closed (drift, reported when the routes were closed)";
+  }
+  let remote;
+  try {
+    remote = await client.getConfiguration(account, primaryOf(generation).id);
+  } catch (error) {
+    throw stopFrom(error);
+  }
+  if (
+    remote.otherSettings ||
+    !sameRules(remote.rules, CLOSED_RULES) ||
+    (recorded.version !== null && remote.version !== null && remote.version !== recorded.version)
+  ) {
+    return "its ingress is no longer the closed one the installation wrote (drift)";
+  }
+  return null;
+}
+
+/**
+ * removeTunnels: §8 steps 5 to 7, once the installer stopped and removed its own connector. The
+ * connections endpoint must list no connector for any tunnel the installation made, within a bounded
+ * wait; one that remains, a replica the installation did not start included, stops removal before any
+ * tunnel is deleted, and is reported, never disconnected. Then every tunnel made, the primaries and the
+ * spares of every generation, deleted by id and read back, except one no longer as the installation
+ * made it, or a primary whose ingress drifted (ingressDrift): those are kept, and reported. Then every
+ * attempt still unresolved looked up again: found, it is removed too; otherwise it stays in the ledger,
+ * and is reported.
+ */
+export async function removeTunnels(client, store, options, hooks) {
+  const { account } = options;
+  const { say, fault = () => {} } = hooks;
+  const sleep = hooks.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
+  const now = hooks.now ?? (() => Date.now());
+  const report = removalReport();
+  // Attempts whose outcome is unknown, looked up first: a tunnel found is deleted with the others.
+  for (const generation of store.ledger.generations) {
+    for (const attempt of generation.tunnels) {
+      if (attempt.state !== "intended" && attempt.state !== "unresolved") continue;
+      const { found } = await lookUp(client, store, { account, generation }, attempt);
+      if (!found) report.unresolved.push(`tunnel attempt ${attempt.name}`);
+    }
+  }
+  const generationOf = new Map();
+  const made = store.ledger.generations.flatMap((generation) => {
+    const tunnels = generation.tunnels.filter(
+      (a) => a.state === "created" || a.state === "confirmed",
+    );
+    for (const attempt of tunnels) generationOf.set(attempt, generation);
+    return tunnels;
+  });
+  // 5. No connector, within the bound.
+  const deadline = now() + CONNECTORS_GONE_WAIT_MS;
+  for (;;) {
+    const connected = [];
+    for (const attempt of made) {
+      let listed;
+      try {
+        listed = await client.listConnections(account, attempt.id);
+      } catch (error) {
+        if (error instanceof CloudflareError && error.notFound) continue;
+        throw stopFrom(error);
+      }
+      for (const connector of listed) connected.push(`${connector.id} on ${tunnelLabel(attempt)}`);
+    }
+    if (connected.length === 0) break;
+    if (now() >= deadline) {
+      throw new Stop(
+        `connectors are still connected (${connected.join("; ")}): no tunnel is deleted while one is, and none is ever disconnected by the installation. Stop them where they run, then run tunnel-remove again.`,
+        "connectors",
+      );
+    }
+    await sleep(CONNECTORS_POLL_MS);
+  }
+  say("connectors: none connected");
+  // 6. The tunnels, by id.
+  for (const attempt of made) {
+    const remote = await readBack(client, account, attempt);
+    if (remote === null || remote.deletedAt !== null) {
+      attempt.state = "removed";
+      await store.save();
+      report.removed.push(`${tunnelLabel(attempt)} (already gone)`);
+      say(`${tunnelLabel(attempt)}: already gone`);
+      continue;
+    }
+    const generation = generationOf.get(attempt);
+    const primary = primaryOf(generation) === attempt;
+    const outcome = await deleteBounded(store, attempt, {
+      remote,
+      read: () => readBack(client, account, attempt),
+      remove: () => client.deleteTunnel(account, attempt.id),
+      gone: (back) => back.deletedAt !== null,
+      // The tunnel as made, and a primary's ingress as unpublish closed it, before every attempt.
+      drift: async (tunnel) => {
+        if (tunnel.id !== attempt.id || !expectedTunnel(tunnel, attempt)) return CHANGED;
+        return primary ? await ingressDrift(client, account, generation) : null;
+      },
+      fault,
+      point: "tunnel-delete",
+    });
+    reportDeletion(report, say, tunnelLabel(attempt), outcome);
+  }
+  return report;
+}
+
+/** sayFindings: what a removal phase left, and what is unresolved, each on its own line. */
+function sayFindings(say, report) {
+  for (const line of report.remains) say(`remains: ${line}`);
+  for (const line of report.unresolved)
+    say(`unresolved: ${line}, which may still exist or appear later`);
+}
+
+/**
+ * removalVerdict: complete only when the ledger holds nothing made that is not confirmed removed, no
+ * attempt whose outcome is unknown, and this run found nothing left as it is or unresolved (§8, "The
+ * report"), whatever earlier phases or runs did. A Stop otherwise, so the installer keeps the tunnel
+ * `closing`, and the next run with the token resumes.
+ */
+function removalVerdict(say, ledger, report) {
+  const left = inventory(ledger).filter((line) => line.startsWith("generation "));
+  const findings = report.remains.length + report.unresolved.length;
+  if (left.length > 0 || findings > 0) {
+    throw new Stop(
+      `removal is not complete: ${left.length} resource(s) or attempt(s) remain in the ledger, and this run left ${findings} as they are or unresolved (above). Nothing was disconnected or overwritten; run tunnel-remove again with the token.`,
+      "incomplete",
+    );
+  }
+  say("removal: complete, everything the installation made at Cloudflare is confirmed removed");
+}
+
+/**
+ * verify: whether the ledger is a recovery state the installation's commands can work from with the
+ * journal's generation (ADR 0123 §2, §3), with no token and no remote call: present (a missing ledger
+ * is lost state, not proof that nothing was made), exactly its format and this installation's in this
+ * account and zone (readLedger), and recording the journal's generation as its latest, or the one
+ * before it: tunnel-provision binds a new generation in the journal before it records it here, and
+ * records every creation before it is sent, so nothing of a generation the ledger does not record yet
+ * was made. Anything else stops (ledger).
+ */
+export function verifyLedger(ledger, { generation: number }) {
+  if (ledger === null) {
+    throw new Stop(
+      "the tunnel's Cloudflare ledger is missing: a missing ledger is lost state, not proof that nothing was made.",
+      "ledger",
+    );
+  }
+  const latest = ledger.generations.at(-1);
+  if (!latest || (latest.generation !== number && latest.generation !== number - 1)) {
+    const recorded = latest ? `generation ${latest.generation} last` : "no generation";
+    throw new Stop(
+      `the ledger records ${recorded}, not the journal's generation ${number} or the one before it.`,
+      "ledger",
+    );
+  }
+  return [
+    `ledger: this installation's, its latest generation ${latest.generation}, the journal's ${number}`,
+  ];
+}
+
+/**
+ * inventory: everything the ledger records that removal would delete, or that is unresolved, by id
+ * and name, with no token and no remote call: what `tunnel-remove` lists before its confirmation, and
+ * what discard's cleanup record holds (§8). Resources already removed are left out.
+ */
+export function inventory(ledger) {
+  if (ledger === null) return ["nothing recorded at Cloudflare"];
+  const lines = [`account ${ledger.account}`, `zone ${ledger.zone}`];
+  // The name the commands that delete at Cloudflare take as their confirmation: the latest primary's.
+  const latest = ledger.generations
+    .map(primaryOf)
+    .filter((primary) => primary !== null)
+    .at(-1);
+  if (latest !== undefined) lines.push(`tunnel name ${latest.name}`);
+  for (const generation of ledger.generations) {
+    const primary = primaryOf(generation);
+    for (const attempt of generation.tunnels) {
+      const role = attempt === primary ? "primary" : "spare";
+      if (attempt.state === "created" || attempt.state === "confirmed") {
+        lines.push(
+          `generation ${generation.generation}: tunnel ${attempt.id} ${attempt.name} (${role}, ${attempt.state === "confirmed" ? "confirmed" : "known"})`,
+        );
+      } else if (attempt.state === "intended" || attempt.state === "unresolved") {
+        lines.push(
+          `generation ${generation.generation}: tunnel attempt ${attempt.name} (unresolved: search for that name)`,
+        );
+      }
+    }
+    for (const attempt of generation.records) {
+      if (attempt.state === "created" || attempt.state === "confirmed") {
+        lines.push(
+          `generation ${generation.generation}: record ${attempt.id} ${attempt.hostname} (${attempt.state === "confirmed" ? "confirmed" : "known"})`,
+        );
+      } else if (attempt.state === "intended" || attempt.state === "unresolved") {
+        lines.push(
+          `generation ${generation.generation}: record attempt at ${attempt.hostname} (unresolved: search for the comment ${attempt.comment})`,
+        );
+      }
+    }
+  }
+  if (!lines.some((line) => line.startsWith("generation "))) {
+    lines.push("nothing left at Cloudflare that the installation made");
+  }
+  return lines;
+}
+
 // --- The phases --------------------------------------------------------------------------------------
 
-export const PHASES = Object.freeze(["check", "provision", "publish", "status"]);
+export const PHASES = Object.freeze([
+  "check",
+  "provision",
+  "publish",
+  "status",
+  "unpublish",
+  "remove",
+  "inventory",
+  "verify",
+]);
 
 /** parseArguments: the phase and its options, or null when they are not exactly valid. */
 export function parseArguments(argv) {
@@ -925,7 +1359,8 @@ export function parseArguments(argv) {
     Number.isInteger(options.generation) &&
     typeof options.ledger === "string" &&
     path.isAbsolute(options.ledger) &&
-    options.hostnames.length > 0 &&
+    // verify takes no host name: the ledger alone is read. Every other phase takes them.
+    (options.phase === "verify") === (options.hostnames.length === 0) &&
     options.hostnames.every(isHostName) &&
     new Set(options.hostnames).size === options.hostnames.length &&
     (options.phase !== "provision" ||
@@ -977,6 +1412,18 @@ export async function runPhase(options, client, { say, ...hooks }) {
   if (options.phase === "publish") {
     const store = await loadLedger({ ...options, fresh: false });
     await publish(client, store, { ...options, zoneName: zone.name }, { say, ...hooks });
+    return;
+  }
+  if (options.phase === "unpublish") {
+    const store = await loadLedger({ ...options, fresh: false });
+    sayFindings(say, await unpublish(client, store, options, { say, ...hooks }));
+    return;
+  }
+  if (options.phase === "remove") {
+    const store = await loadLedger({ ...options, fresh: false });
+    const report = await removeTunnels(client, store, options, { say, ...hooks });
+    sayFindings(say, report);
+    removalVerdict(say, store.ledger, report);
     return;
   }
 
@@ -1043,7 +1490,7 @@ async function main(argv) {
     say("refused: the arguments are not exactly what this client takes.");
     return 2;
   }
-  if (options.phase === "status") {
+  if (options.phase === "status" || options.phase === "inventory" || options.phase === "verify") {
     // The ledger alone: no token is read, and nothing is asked of Cloudflare.
     try {
       const ledger = await readLedger(options.ledger, {
@@ -1051,7 +1498,9 @@ async function main(argv) {
         account: options.account,
         zone: options.zone,
       });
-      for (const line of ledgerStatus(ledger, options)) say(line);
+      const read = { status: ledgerStatus, inventory, verify: verifyLedger }[options.phase];
+      const lines = read(ledger, options);
+      for (const line of lines) say(line);
       return 0;
     } catch (error) {
       if (error instanceof Stop) {

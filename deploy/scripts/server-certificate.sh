@@ -26,8 +26,10 @@
 # new-authority makes a CA, ca.key and ca.crt in <directory>, for 3650 days: a CA's first (init-tls.sh
 # for the installation CA), or the next one a rotation brings in. An existing ca.key is kept, and its
 # certificate made; an existing ca.crt is never replaced. With permitted host names, the certificate
-# carries a critical Name Constraints extension permitting exactly those names, so whoever trusts it
-# trusts it for them alone.
+# carries a critical Name Constraints extension permitting exactly those names and excluding every IP
+# address, IPv4 and IPv6, so whoever trusts it trusts it for them alone. The exclusion is needed: by
+# RFC 5280 a name form with no subtree of its own is not constrained at all, so a CA that permits only
+# host names could otherwise sign for any address (a router's or a NAS's admin page).
 #
 # authority prints one line, `<state> <reason> <not before> <not after> <certificates in ca.crt>`: the
 # state is `valid`, `keyless` (ca.key is not there: nothing can be issued) or `damaged`, the dates the
@@ -171,6 +173,8 @@ new_authority() {
 	[ ! -e "$directory/ca.crt" ] || fail "$directory/ca.crt exists; a CA's certificate is never replaced."
 	constraints=""
 	for host in "$@"; do constraints="${constraints:+$constraints,}permitted;DNS:$host"; done
+	# Every IPv4 and IPv6 address, written as OpenSSL reads an address and its mask.
+	if [ -n "$constraints" ]; then constraints="$constraints,excluded;IP:0.0.0.0/0.0.0.0,excluded;IP:::/::"; fi
 	set -- "$directory" "$common"
 	mkdir -p "$1"
 	if [ ! -e "$1/ca.key" ]; then
