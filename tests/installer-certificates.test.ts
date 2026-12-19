@@ -184,16 +184,21 @@ describe("server-certificate.sh: the CA", () => {
       openssl verify -CAfile ${q(work)}/ca.crt ${q(work)}/leaves/other.crt.next >/dev/null 2>&1 || echo "outside the constraint: refused"`,
     );
     const lines = output.trim().split("\n");
-    expect(lines.slice(0, 4)).toEqual([
+    // Every IP address is excluded: a name form with no subtree is not constrained at all (RFC 5280),
+    // so without it the CA could sign for any address (Ekklesia-Security #23).
+    expect(lines.slice(0, 7)).toEqual([
       "X509v3 Name Constraints: critical",
       "Permitted:",
       "DNS:church.example",
       "DNS:www.church.example",
+      "Excluded:",
+      "IP:0.0.0.0/0.0.0.0",
+      "IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0",
     ]);
-    const [state, , start, end] = (lines[4] as string).split(" ");
+    const [state, , start, end] = (lines[7] as string).split(" ");
     expect(state).toBe("valid");
     expect((Date.parse(end as string) - Date.parse(start as string)) / 86_400_000).toBe(397);
-    expect(lines[5]).toBe("outside the constraint: refused");
+    expect(lines[8]).toBe("outside the constraint: refused");
   });
 
   it("tells a CA that can sign from one whose key is elsewhere, and from damaged material", async () => {

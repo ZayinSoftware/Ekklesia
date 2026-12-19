@@ -185,10 +185,10 @@ describe("the site CA", () => {
     expect(result.output).toContain("made");
     const directory = path.join(result.work, "etc", "main", "routing", "site-ca");
     const text = await openssl("x509", "-noout", "-text", "-in", path.join(directory, "ca.crt"));
+    // Exactly the host names, and no IP address at all (Ekklesia-Security #23).
     expect(text).toMatch(
-      /X509v3 Name Constraints: critical\n\s+Permitted:\n\s+DNS:ekklesia\.example\.org\n\s+DNS:storage\.example\.org\n/u,
+      /X509v3 Name Constraints: critical\n\s+Permitted:\n\s+DNS:ekklesia\.example\.org\n\s+DNS:storage\.example\.org\n\s+Excluded:\n\s+IP:0\.0\.0\.0\/0\.0\.0\.0\n\s+IP:0:0:0:0:0:0:0:0\/0:0:0:0:0:0:0:0\n/u,
     );
-    expect(text).not.toContain("Excluded");
     expect(text).toMatch(/Subject: CN ?= ?Site CA for ekklesia\.example\.org\n/u);
     expect(text).toMatch(/X509v3 Basic Constraints: critical\n\s+CA:TRUE, pathlen:0/u);
     expect((await stat(path.join(directory, "ca.key"))).mode & 0o777).toBe(0o600);
@@ -335,6 +335,85 @@ describe("the site CA", () => {
     });
     server.close();
     expect(error).toBe("permitted subtree violation");
+  });
+
+  it("refuses, as OpenSSL and Node verify, a certificate it signs for any IP address (Ekklesia-Security #23)", async () => {
+    // RFC 5280: a name form with no subtree of its own is not constrained at all. A site CA that
+    // permitted only host names would therefore sign, for every device that trusts it, a certificate
+    // for any address: a router's or a NAS's admin page. Its constraint excludes every address.
+    const result = await withInstaller([base(), stubs, made].join("\n"));
+    const directory = path.join(result.work, "etc", "main", "routing", "site-ca");
+    const other = await temporary();
+    const file = (name: string) => path.join(other, name);
+    const signFor = async (name: string, alternativeName: string) => {
+      await writeFile(
+        file(`${name}.cnf`),
+        `subjectAltName = ${alternativeName}\nbasicConstraints = CA:FALSE\nextendedKeyUsage = serverAuth\n`,
+      );
+      await openssl(
+        "req",
+        "-new",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:P-256",
+        "-nodes",
+        "-keyout",
+        file(`${name}.key`),
+        "-out",
+        file(`${name}.csr`),
+        "-subj",
+        `/CN=${name}`,
+      );
+      await openssl(
+        "x509",
+        "-req",
+        "-in",
+        file(`${name}.csr`),
+        "-CA",
+        path.join(directory, "ca.crt"),
+        "-CAkey",
+        path.join(directory, "ca.key"),
+        "-CAcreateserial",
+        "-days",
+        "30",
+        "-extfile",
+        file(`${name}.cnf`),
+        "-out",
+        file(`${name}.crt`),
+      );
+      const verified = await execFileAsync("openssl", [
+        "verify",
+        "-CAfile",
+        path.join(directory, "ca.crt"),
+        file(`${name}.crt`),
+      ]).catch((error: { stdout?: string; stderr?: string }) => error);
+      return `${verified.stdout ?? ""}${verified.stderr ?? ""}`;
+    };
+    expect(await signFor("router", "IP:192.168.1.1")).toContain("excluded subtree violation");
+    expect(await signFor("loopback", "IP:127.0.0.1")).toContain("excluded subtree violation");
+    expect(await signFor("ipv6", "IP:fd00::1")).toContain("excluded subtree violation");
+    // Node's TLS, connecting to the address itself as a browser would: refused by the constraint.
+    const server = createServer({
+      cert: await readFile(file("loopback.crt")),
+      key: await readFile(file("loopback.key")),
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    const error = await new Promise<string>((resolve) => {
+      const socket = connect({
+        host: "127.0.0.1",
+        port,
+        ca: [readFileSync(path.join(directory, "ca.crt"))],
+      });
+      socket.once("secureConnect", () => {
+        socket.destroy();
+        resolve("connected");
+      });
+      socket.once("error", (failure: Error) => resolve(failure.message));
+    });
+    server.close();
+    expect(error).toBe("excluded subtree violation");
   });
 
   it("is made once: never again on a later run, and a recorded installation without it stops", async () => {
