@@ -355,6 +355,7 @@ answer_known() {
   PROXY | ORIGINS | DASHBOARD_HOSTNAME | PRIVATE | PUBLIC_HOSTNAMES | PROXY_CA_FILE | PROXY_GROUP | PROXY_PORTS) return 0 ;;
   PROXY_LISTEN | PROXY_CLIENTS) return 0 ;;
   CERTIFICATES | LISTEN_ADDRESS | DNS_PROVIDER | "$DNS_TOKEN_ANSWER" | DNS_CHALLENGE_DOMAIN) return 0 ;;
+  ADDRESS_ONLY | STORAGE_PORT) return 0 ;;
   TUNNEL | "$TUNNEL_TOKEN_ANSWER" | CLOUDFLARE_ACCOUNT_ID | CLOUDFLARE_ZONE_ID | "$CLOUDFLARE_TOKEN_ANSWER") return 0 ;;
   LEAVE_CLOUDFLARE_RESOURCES) return 0 ;;
   MODULE_[1-9]) return 0 ;;
@@ -392,9 +393,12 @@ load_answers() {
   done <"$file"
 }
 
+# valid_hostname <value>: a fully qualified host name in lower case. Its last label is never all digits
+# (RFC 3696 §2), so an IPv4 address is never read as one: an installation reached by its address alone
+# says so (ADDRESS_ONLY, ADR 0125).
 valid_hostname() {
   local value="$1" label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
-  ((${#value} <= 253)) && [[ "$value" =~ ^${label}(\.${label})+$ ]]
+  ((${#value} <= 253)) && [[ "$value" =~ ^${label}(\.${label})+$ && ! "${value##*.}" =~ ^[0-9]+$ ]]
 }
 
 valid_root() {
@@ -434,6 +438,10 @@ valid_answer() {
     }
     ;;
   HOSTNAME | STORAGE_HOSTNAME | DASHBOARD_HOSTNAME)
+    [[ ! "$value" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || {
+      echo "${key} must be a host name, not an address. To reach the installation by this server's address alone, as a trial, give ADDRESS_ONLY=yes and LISTEN_ADDRESS instead of host names (ADR 0125)."
+      return 1
+    }
     valid_hostname "$value" || {
       echo "${key} must be a fully qualified host name in lower case, such as ekklesia.example.org."
       return 1
@@ -458,7 +466,7 @@ valid_answer() {
       return 1
     }
     ;;
-  CONFIRM_MIGRATIONS | PRERELEASE | PRIVATE)
+  CONFIRM_MIGRATIONS | PRERELEASE | PRIVATE | ADDRESS_ONLY)
     [[ "$value" == yes || "$value" == no ]] || {
       echo "${key} must be yes or no."
       return 1
@@ -486,6 +494,14 @@ valid_answer() {
     [[ "$value" == *:* && "$listen_port" =~ ^[1-9][0-9]{0,4}$ ]] && ((listen_port <= 65535)) &&
       ipv4_valid "$listen_address" && [[ "$listen_address" != 0.0.0.0 ]] || {
       echo "PROXY_LISTEN must be one IPv4 address of this host and a port, such as 192.168.1.10:8443: never 0.0.0.0, and never a host name."
+      return 1
+    }
+    ;;
+  STORAGE_PORT)
+    # ADR 0125 §1: object storage's own port beside 80 and 443, never the routing service's health
+    # check (2020, on its own loopback).
+    [[ "$value" =~ ^[1-9][0-9]{3,4}$ ]] && ((value >= 1024 && value <= 65535 && value != 2020)) || {
+      echo "STORAGE_PORT must be a TCP port from 1024 to 65535, other than 2020, such as 8443."
       return 1
     }
     ;;
@@ -740,10 +756,13 @@ resolve_instance() {
 }
 
 resolve_install_answers() {
-  answer HOSTNAME "The Dashboard's host name (for example: ekklesia.example.org)"
-  answer STORAGE_HOSTNAME "Object storage's host name (for example: storage.ekklesia.example.org)"
-  [[ "${answers[HOSTNAME]}" != "${answers[STORAGE_HOSTNAME]}" ]] ||
-    die "HOSTNAME and STORAGE_HOSTNAME must differ: browsers reach object storage on its own host name."
+  resolve_address_only
+  if [[ "${answers[ADDRESS_ONLY]}" == no ]]; then
+    answer HOSTNAME "The Dashboard's host name (for example: ekklesia.example.org)"
+    answer STORAGE_HOSTNAME "Object storage's host name (for example: storage.ekklesia.example.org)"
+    [[ "${answers[HOSTNAME]}" != "${answers[STORAGE_HOSTNAME]}" ]] ||
+      die "HOSTNAME and STORAGE_HOSTNAME must differ: browsers reach object storage on its own host name."
+  fi
   local entry service cpus memory
   for entry in "${DEFAULT_LIMITS[@]}"; do
     read -r service cpus memory <<<"$entry"
@@ -751,6 +770,93 @@ resolve_install_answers() {
     answer "$(limit_key "$service" memory)" "" "$memory"
   done
   resolve_builder_answers
+}
+
+# --- Address-only trial installations (ADR 0125) ---------------------------------------------------
+# ADDRESS_ONLY=yes: the installation is reached by this host's address alone, LISTEN_ADDRESS, with no
+# host name: the Dashboard and the API at https://<address>, object storage at
+# https://<address>:<STORAGE_PORT>. It is for trying Ekklesia on one's own network, and is marked as a
+# trial wherever the installation is reported (§6); nothing is relaxed for it.
+#   - It chooses PROXY=caddy, CERTIFICATES=private-ca, PRIVATE=yes and ORIGINS=same, and refuses every
+#     host name answer (§1). It is recorded, with STORAGE_PORT, in the `network` file, and never changed.
+#   - The address stands where host names stand (§2): HOSTNAME is the address, and STORAGE_HOSTNAME the
+#     address and STORAGE_PORT, as the installer's own values. They are recorded as the installation's
+#     host names, and every check that reads host names reads them.
+#   - The site CA permits that one address and no host name, and the site certificate names the address
+#     (server-certificate.sh, §3); its common name is a fixed word, never the dotted address.
+#   - The managed proxy publishes STORAGE_PORT too (§4), and object storage's site there passes no
+#     cookie either way and serves nothing that runs as a page (§5).
+#   - A proof restore or a takeover of a trial's backup is refused (§6).
+
+readonly STORAGE_PORT_DEFAULT=8443
+readonly SITE_ADDRESS_COMMON_NAME="Site certificate"
+readonly TRIAL_WORDS="Trial installation, reached by its address only: for trying Ekklesia, not for a church's real data."
+
+# address_only: whether this installation is reached by its address alone, as resolved or recorded.
+address_only() { [[ "${answers[ADDRESS_ONLY]:-$(recorded_network address-only)}" == yes ]]; }
+# storage_port: object storage's port on that address, as resolved or recorded.
+storage_port() { printf '%s' "${answers[STORAGE_PORT]:-$(recorded_network storage-port)}"; }
+
+# resolve_address_only: ADDRESS_ONLY given, else as recorded (an installation recorded without it is not
+# one), else offered at a terminal when no host name was given, else no. An install run never changes it.
+# With yes, the answers it chooses and the host names its address stands for (resolve_address_answers).
+resolve_address_only() {
+  local recorded=""
+  if [[ -f "$(network_file)" || -f "$etc_directory/env/ekklesia.env" ]]; then
+    recorded="$(recorded_network address-only)"
+    recorded="${recorded:-no}"
+  fi
+  if [[ -n "${answers[ADDRESS_ONLY]+set}" ]]; then
+    answer ADDRESS_ONLY ""
+    [[ -z "$recorded" || "$recorded" == "${answers[ADDRESS_ONLY]}" ]] ||
+      die "ADDRESS_ONLY differs from what instance ${instance} was installed with (${recorded}); an install run never changes how it is reached. Nothing was changed."
+  elif [[ -n "$recorded" ]]; then
+    answers[ADDRESS_ONLY]="$recorded"
+  elif [[ -z "${answers[HOSTNAME]+set}" && -z "${answers[STORAGE_HOSTNAME]+set}" && -t "$operator_input" ]]; then
+    say "An installation is reached by two host names of your own, or, to try Ekklesia on your own network, by"
+    say "this server's address alone. Reached by its address, it is a trial: for trying Ekklesia, not for a"
+    say "church's real data. Its address cannot change later, so reserve it on your router first."
+    answer ADDRESS_ONLY "Reach it by this server's address alone, as a trial? (yes or no)"
+  else
+    answers[ADDRESS_ONLY]=no
+  fi
+  if [[ "${answers[ADDRESS_ONLY]}" == yes ]]; then
+    resolve_address_answers
+  else
+    [[ -z "${answers[STORAGE_PORT]+set}" ]] || die "STORAGE_PORT is only for ADDRESS_ONLY=yes (ADR 0125 §1). Nothing was changed."
+  fi
+}
+
+# resolve_address_answers: with ADDRESS_ONLY=yes, what it chooses, each refused if given otherwise; every
+# host name refused; LISTEN_ADDRESS (required) and STORAGE_PORT (8443 by default), each as given, else
+# as recorded, and never changed; then the host names the address stands for. LISTEN_ADDRESS is checked
+# fully with the managed proxy's other answers (resolve_managed_answers).
+resolve_address_answers() {
+  local key value pair recorded
+  for pair in PROXY=caddy CERTIFICATES=private-ca PRIVATE=yes ORIGINS=same; do
+    key="${pair%%=*}" value="${pair#*=}"
+    [[ -z "${answers[$key]+set}" || "${answers[$key]}" == "$value" ]] ||
+      die "ADDRESS_ONLY=yes means ${pair} (ADR 0125 §1), so ${key}=${answers[$key]} is refused. Nothing was changed."
+    answers["$key"]="$value"
+  done
+  for key in HOSTNAME STORAGE_HOSTNAME DASHBOARD_HOSTNAME PUBLIC_HOSTNAMES; do
+    [[ -z "${answers[$key]+set}" ]] ||
+      die "${key} is refused with ADDRESS_ONLY=yes: the installation is reached by its address alone, with no host name (ADR 0125 §1). Nothing was changed."
+  done
+  managed_answer LISTEN_ADDRESS listen-address "This server's own IPv4 address on your network, which its devices reach it by, reserved on your router (for example: 192.168.1.10)"
+  recorded="$(recorded_network storage-port)"
+  if [[ -n "${answers[STORAGE_PORT]+set}" ]]; then
+    answer STORAGE_PORT ""
+    [[ -z "$recorded" || "$recorded" == "${answers[STORAGE_PORT]}" ]] ||
+      die "STORAGE_PORT differs from what instance ${instance} was installed with (${recorded}); an install run never changes how it is reached. Nothing was changed."
+  elif [[ -n "$recorded" ]]; then
+    answers[STORAGE_PORT]="$recorded"
+  else
+    answer STORAGE_PORT "" "$STORAGE_PORT_DEFAULT"
+  fi
+  # The installer's own values, never answers the operator gave: they are not kept as given ones.
+  answers[HOSTNAME]="${answers[LISTEN_ADDRESS]}"
+  answers[STORAGE_HOSTNAME]="${answers[LISTEN_ADDRESS]}:${answers[STORAGE_PORT]}"
 }
 
 # The image build's own limits (owner decision B1): they constrain the builder that runs it.
@@ -1234,6 +1340,9 @@ write_network() {
   # Only one with the managed proxy its certificates, its address and its public network (ADR 0112).
   [[ "${answers[PROXY]}" != caddy ]] ||
     content+=$'\n'"certificates=${answers[CERTIFICATES]}"$'\n'"listen-address=${answers[LISTEN_ADDRESS]}"$'\n'"public-subnet=${4-}"
+  # Only one reached by its address alone that, and object storage's port (ADR 0125 §1).
+  [[ "${answers[ADDRESS_ONLY]:-no}" != yes ]] ||
+    content+=$'\n'"address-only=yes"$'\n'"storage-port=${answers[STORAGE_PORT]}"
   # With DNS-01, its provider and the zone its challenges are delegated to, if any (ADR 0112 §5).
   [[ "${answers[PROXY]}" != caddy || "${answers[CERTIFICATES]}" != dns-01 ]] ||
     content+=$'\n'"dns-provider=${answers[DNS_PROVIDER]}"$'\n'"dns-challenge-domain=${answers[DNS_CHALLENGE_DOMAIN]:-}"
@@ -5927,6 +6036,13 @@ managed_caddyfile_content() {
     printf '\t# serves the site certificate, from the site CA (CERTIFICATES=private-ca), and nothing is ever\n'
     printf '\t# obtained from any CA.\n'
     printf '\tadmin off\n\tpersist_config off\n\tauto_https disable_certs\n'
+    if address_only; then
+      # ADR 0125 §4: a client sends no server name for an address, and inside its container the routing
+      # service is reached on its own address, never the published one, so it is told which name such a
+      # handshake is for. Without it, every browser's handshake fails.
+      printf '\t# A handshake with no server name, as every client sends for an address, is for this one.\n'
+      printf '\tdefault_sni %s\n' "$(listen_address)"
+    fi
   else
     printf '\t# No administration endpoint, and the configuration is this file alone. One issuer, explicitly:\n'
     printf '\t# the ACME endpoint of this checkout (%s), with no fallback to another CA and no\n' "$ACME_ENDPOINT_FILE"
@@ -5961,6 +6077,8 @@ http://127.0.0.1:2020 {
 HEALTH
   if managed_dns; then
     caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | dns_site_issuers
+  elif managed_private_ca && address_only; then
+    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | site_certificate_lines | address_storage_lines
   elif managed_private_ca; then
     caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | site_certificate_lines
   else
@@ -5986,12 +6104,49 @@ managed_digest() {
   } | digest_of
 }
 
+# managed_ports: the TCP ports the routing service publishes on LISTEN_ADDRESS, one per line: 80 and 443,
+# and an address-only trial's object storage port (ADR 0125 §4).
+managed_ports() {
+  printf '%s\n' 80 443
+  ! address_only || printf '%s\n' "$(storage_port)"
+}
+
+# managed_ports_words: those ports, as every message says them.
+managed_ports_words() {
+  if address_only; then
+    printf 'ports 80, 443 and %s' "$(storage_port)"
+  else
+    printf 'ports 80 and 443'
+  fi
+}
+
+# managed_ports_or_words: the same, as "nothing answers on" says them.
+managed_ports_or_words() {
+  if address_only; then
+    printf 'port 80, 443 or %s' "$(storage_port)"
+  else
+    printf 'port 80 or 443'
+  fi
+}
+
 # managed_expected_bindings: the routing service's port bindings, as the publication check reads them
-# (Docker lists them by port, so 443 first).
+# (Docker lists them by port as a string, so 443 first).
 managed_expected_bindings() {
-  local address
+  local address port
   address="$(listen_address)"
-  printf '%s:443/443/tcp %s:80/80/tcp ' "$address" "$address"
+  while read -r port; do
+    printf '%s:%s/%s/tcp ' "$address" "$port" "$port"
+  done < <(managed_ports | sed 's#$#/tcp#' | LC_ALL=C sort | sed 's#/tcp$##')
+}
+
+# managed_port_lines: the overlay's `ports:` entries.
+managed_port_lines() {
+  local port first=1
+  while read -r port; do
+    ((first)) || printf '\n'
+    first=0
+    printf '      - target: %s\n        published: "%s"\n        host_ip: %s\n        protocol: tcp' "$port" "$port" "$(listen_address)"
+  done < <(managed_ports)
 }
 
 # managed_content: the Compose overlay of PROXY=caddy.
@@ -6003,7 +6158,7 @@ managed_content() {
   cat <<YAML
 # Written by ekklesia-install for instance ${instance}. Regenerated on every run; do not edit.
 # PROXY=caddy (ADR 0112, slice S3b-2): the installation's routing service terminates public TLS itself,
-# published on $(listen_address) ports 80 and 443 alone. Until publish it answers only certificate
+# published on $(listen_address) $(managed_ports_words) alone. Until publish it answers only certificate
 # challenges; the marker $(managed_published_file) opens the sites. It reaches api and
 # object-storage on the internal ingress network, at ${address}, the one address the API trusts to name
 # clients, and the CA through ${project}_public, which nothing else joins.
@@ -6049,14 +6204,7 @@ $(tunnel_bind "$(managed_directory)" "$MANAGED_CONTAINER_DIRECTORY")$(! managed_
       - ${etc_directory}/tls/ca.crt:/etc/caddy/ekklesia-ca.crt:ro
       - acme-data:/data
     ports:
-      - target: 80
-        published: "80"
-        host_ip: $(listen_address)
-        protocol: tcp
-      - target: 443
-        published: "443"
-        host_ip: $(listen_address)
-        protocol: tcp
+$(managed_port_lines)
     networks:
       ingress:
         ipv4_address: ${address}
@@ -6233,32 +6381,35 @@ listen_address_problem() {
 }
 
 # refuse_taken_listen_address: a first install, before anything is made: nothing on this host already
-# listens on LISTEN_ADDRESS, or on every address, on TCP port 80 or 443.
+# listens on LISTEN_ADDRESS, or on every address, on TCP port 80 or 443, or an address-only trial's
+# object storage port (ADR 0125 §4).
 refuse_taken_listen_address() {
   local listening taken
   command -v ss >/dev/null 2>&1 ||
     die "ss (iproute2) is required on this host for PROXY=caddy, to see that LISTEN_ADDRESS is free. Nothing was changed."
   listening="$(ss -Hltn 2>/dev/null)" ||
     die "this host's listening sockets could not be read (ss), so LISTEN_ADDRESS cannot be checked. Nothing was changed."
-  taken="$(ADDRESS="${answers[LISTEN_ADDRESS]}" awk '{
+  taken="$(ADDRESS="${answers[LISTEN_ADDRESS]}" PORTS=" $(managed_ports | tr '\n' ' ')" awk '{
     local = $4
     n = split(local, part, ":")
     port = part[n]
     host = substr(local, 1, length(local) - length(port) - 1)
     sub(/%.*$/, "", host)
     gsub(/[][]/, "", host)
-    if ((port == "80" || port == "443") && (host == ENVIRON["ADDRESS"] || host == "0.0.0.0" || host == "*" || host == "::"))
+    if (index(ENVIRON["PORTS"], " " port " ") && (host == ENVIRON["ADDRESS"] || host == "0.0.0.0" || host == "*" || host == "::"))
       print (host == ENVIRON["ADDRESS"] ? host : "every address") ":" port
   }' <<<"$listening" | sort -u | paste -sd, -)"
   [[ -z "$taken" ]] ||
-    die "something on this host already listens on ${taken//,/, }, which LISTEN_ADDRESS (${answers[LISTEN_ADDRESS]}) needs for ports 80 and 443 (ADR 0112 §2). Stop it, or choose another address. Nothing was changed."
+    die "something on this host already listens on ${taken//,/, }, which LISTEN_ADDRESS (${answers[LISTEN_ADDRESS]}) needs for $(managed_ports_words) (ADR 0112 §2). Stop it, or choose another address. Nothing was changed."
 }
 
 # known_listen_addresses: `<address> <installation>` for every installation under the root but this one
 # that holds an address's ports 80 and 443: a managed proxy's LISTEN_ADDRESS, or a proxy on another
-# machine's listener on one of those ports. Fails, so the caller stops, when one cannot be read.
+# machine's listener on one of the ports this one's managed proxy publishes (an address-only trial's
+# object storage port too, ADR 0125 §4). Fails, so the caller stops, when one cannot be read.
 known_listen_addresses() {
-  local entry name value
+  local entry name value ports
+  ports=" $(managed_ports | tr '\n' ' ')"
   for entry in "$etc_root"/*; do
     [[ -d "$entry" && ! -L "$entry" && -f "$entry/$MARKER_NAME" && "$entry" != "$etc_directory" ]] || continue
     [[ -f "$entry/network" ]] || continue
@@ -6270,7 +6421,7 @@ known_listen_addresses() {
     value="$(marker_get "$entry/network" listen-address)"
     [[ -z "$value" ]] || printf '%s %s\n' "$value" "$name"
     value="$(marker_get "$entry/network" proxy-listen)"
-    [[ "$value" != *:80 && "$value" != *:443 ]] || printf '%s %s\n' "${value%:*}" "$name"
+    [[ -z "$value" || "$ports" != *" ${value##*:} "* ]] || printf '%s %s\n' "${value%:*}" "$name"
   done
 }
 
@@ -6605,7 +6756,7 @@ act_managed_publish() {
   managed_check_served ||
     die "the listener did not serve the installation's certificates, or the installation, as it must (see above). Nothing was closed again; run the installer again, which checks again."
   managed_published_now=1
-  say "    The sites are open on $(listen_address), ports 80 and 443."
+  say "    The sites are open on $(listen_address), $(managed_ports_words)."
 }
 managed_published_now=0
 
@@ -6700,11 +6851,15 @@ managed_ca_words() {
 
 report_managed_readiness() {
   local output
-  say "The managed proxy serves the installation on $(listen_address), TCP ports 80 and 443 alone, with certificates"
+  if address_only; then
+    say "${TRIAL_WORDS}"
+    say "Reached at https://$(listen_address)/ alone, by each device that trusts its site CA (ADR 0125)."
+  fi
+  say "The managed proxy serves the installation on $(listen_address), TCP $(managed_ports_words) alone, with certificates"
   say "from $(managed_ca_words)."
   if ! managed_published; then
     if managed_private_ca; then
-      say "Closed until $( ((owner_pending)) && echo "the initial owner exists" || echo publish): nothing answers on port 80 or 443."
+      say "Closed until $( ((owner_pending)) && echo "the initial owner exists" || echo publish): nothing answers on $(managed_ports_or_words)."
     elif managed_dns; then
       say "Closed until $( ((owner_pending)) && echo "the initial owner exists" || echo publish): nothing answers on port 80 or 443; the certificates come through DNS-01."
     elif ((owner_pending)); then
@@ -6750,11 +6905,11 @@ report_managed_readiness() {
 
 managed_status_words() {
   if managed_published; then
-    printf 'on %s, TCP ports 80 and 443: published since %s' "$(listen_address)" "$(marker_get "$(managed_published_file)" published-at)"
+    printf 'on %s, TCP %s: published since %s' "$(listen_address)" "$(managed_ports_words)" "$(marker_get "$(managed_published_file)" published-at)"
   elif managed_dns; then
     printf 'on %s, TCP ports 80 and 443: closed until publish (DNS-01: nothing answers)' "$(listen_address)"
   elif managed_private_ca; then
-    printf 'on %s, TCP ports 80 and 443: closed until publish (private-ca: nothing answers)' "$(listen_address)"
+    printf 'on %s, TCP %s: closed until publish (private-ca: nothing answers)' "$(listen_address)" "$(managed_ports_words)"
   else
     printf 'on %s, TCP ports 80 and 443: closed until publish (certificate challenges only)' "$(listen_address)"
   fi
@@ -6953,8 +7108,8 @@ managed_report_section() {
   local lines="$1" host line state reason start end first=1 phase=challenge-only
   local moment_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
   ! managed_published || phase=published
-  printf '{"inspectedAt":"%s","phase":"%s","clientAddresses":"unverified","sites":[' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$phase"
+  printf '{"inspectedAt":"%s","phase":"%s","clientAddresses":"unverified",%s"sites":[' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$phase" "$(! address_only || printf '"trial":true,')"
   for host in $(leaf_hostnames); do
     ((first)) || printf ','
     first=0
@@ -7472,7 +7627,11 @@ ensure_site_authority() {
   certificate_script new-authority "$ca_directory" "$(fitted_common_name "$ca_common_name")" "${ca_permitted[@]}" \
     >>"$(certificate_log)" 2>&1 ||
     die "the site CA could not be made (see $(certificate_log)); nothing in service was changed."
-  say "    The site CA was made, for the installation's host names alone (ADR 0112 §3a). Each device trusts it"
+  if address_only; then
+    say "    The site CA was made, for this server's address alone (ADR 0125 §3). Each device trusts it"
+  else
+    say "    The site CA was made, for the installation's host names alone (ADR 0112 §3a). Each device trusts it"
+  fi
   say "    once, after checking its fingerprint: ekklesia-install site-ca export --instance ${instance} --out FILE."
 }
 
@@ -7504,14 +7663,42 @@ site_ca_to_trust() {
   fi
 }
 
-# site_certificate_lines: the published Caddyfile's sites, each serving the site certificate (§3a).
+# site_certificate_lines: the published Caddyfile's sites, each serving the site certificate (§3a): a
+# host name's, or an address-only trial's address and its address with object storage's port (ADR 0125).
 site_certificate_lines() {
   local line
   while IFS= read -r line; do
     printf '%s\n' "$line"
-    [[ ! "$line" =~ ^[a-z0-9][a-z0-9.-]*\ \{$ ]] ||
+    [[ ! "$line" =~ ^[a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?\ \{$ ]] ||
       printf '\ttls %s/site.crt %s/site.key\n' "$SITE_CONTAINER_DIRECTORY" "$SITE_CONTAINER_DIRECTORY"
   done
+}
+
+# address_storage_lines: an address-only trial's object storage site, on a port of the Dashboard's own
+# address (ADR 0125 §5). Cookies ignore ports, so the Dashboard's sign-in cookie would reach it: no
+# Cookie goes to storage and no Set-Cookie comes back, and every answer is sandboxed and never sniffed,
+# so nothing served there runs as a page with script. Host goes on with its port, as the browser sent
+# it, since the signature of a signed link covers it. Every other line is the example's, unchanged; the
+# lines it changes are the storage site's alone.
+address_storage_lines() {
+  awk '
+    /^\t*header >Vary Origin$/ {
+      print
+      indent = $0
+      sub(/header.*$/, "", indent)
+      print indent "header >Content-Security-Policy sandbox"
+      print indent "header >X-Content-Type-Options nosniff"
+      next
+    }
+    /^\t*header_up Host \{host\}$/ {
+      indent = $0
+      sub(/header.*$/, "", indent)
+      print indent "header_up Host {hostport}"
+      print indent "header_up -Cookie"
+      print indent "header_down -Set-Cookie"
+      next
+    }
+    { print }'
 }
 
 # site_words: the site CA as every report says it: its end, and the fingerprint devices check.
@@ -7599,7 +7786,7 @@ ingress_description() {
   elif [[ "${answers[PROXY]}" == caddy ]] && managed_dns; then
     printf "the managed proxy, published on %s ports 80 and 443 alone, answering nothing until publish (DNS-01)" "$(listen_address)"
   elif [[ "${answers[PROXY]}" == caddy ]] && managed_private_ca; then
-    printf "the managed proxy, published on %s ports 80 and 443 alone, answering nothing until publish (private-ca)" "$(listen_address)"
+    printf "the managed proxy, published on %s %s alone, answering nothing until publish (private-ca)" "$(listen_address)" "$(managed_ports_words)"
   elif [[ "${answers[PROXY]}" == caddy ]]; then
     printf "the managed proxy, published on %s ports 80 and 443 alone, answering only certificate challenges until publish" "$(listen_address)"
   else
@@ -7650,7 +7837,7 @@ publication_problems() {
     elif [[ "$service" == routing ]] && managed_proxy; then
       expected="$(managed_expected_bindings)"
       [[ "$configured" == "$expected" && ( -z "$published" || "$published" == "$expected" ) ]] ||
-        echo "${name} publishes something other than $(listen_address) TCP ports 80 and 443 alone"
+        echo "${name} publishes something other than $(listen_address) TCP $(managed_ports_words) alone"
     elif [[ ( "$bindings" != "{}" && "$bindings" != null ) || "$ports" == *HostPort* ]]; then
       echo "${name} publishes a port"
     fi
@@ -7683,6 +7870,7 @@ inputs_ingress() {
       recorded_network ingress-subnet
       recorded_network public-subnet
       printf 'managed %s %s\n' "${answers[CERTIFICATES]}" "$(listen_address)"
+      ! address_only || printf 'address-only %s\n' "$(storage_port)"
     fi
   } | digest_of
 }
@@ -7713,7 +7901,7 @@ verify_ingress() {
       close_remote enforcement publication
       note "PROXY=other publishes ${answers[PROXY_LISTEN]} alone, for proxies on other machines (ADR 0104 §13); the listener is closed, and held closed until ekklesia-install proxy-client reopen."
     elif managed_proxy; then
-      note "PROXY=caddy publishes TCP ports 80 and 443 on $(listen_address) alone, from the routing service (ADR 0112 §2), and the installation never publishes a database or infrastructure endpoint (ADR 0102 §7)."
+      note "PROXY=caddy publishes TCP $(managed_ports_words) on $(listen_address) alone, from the routing service (ADR 0112 §2$(! address_only || printf ', ADR 0125 §4')), and the installation never publishes a database or infrastructure endpoint (ADR 0102 §7)."
     else
       note "PROXY=${answers[PROXY]} publishes no port, and the installation never publishes a database or infrastructure endpoint (ADR 0102 §7)."
     fi
@@ -9792,8 +9980,11 @@ leaf_spec() {
     leaf_directory="$(site_directory)"
     leaf_service=routing
     mapfile -t leaf_names < <(leaf_hostnames)
-    # Browsers read its host names, never this: a name past a certificate's 64 characters is cut.
+    # Browsers read its host names, never this: a name past a certificate's 64 characters is cut. An
+    # address-only trial's is a fixed word: OpenSSL, and Node through it, read a dotted common name as a
+    # host name, which the site CA does not permit (ADR 0125 §3).
     leaf_common_name="$(fitted_common_name "${leaf_names[0]}")"
+    ! address_only || leaf_common_name="$SITE_ADDRESS_COMMON_NAME"
     leaf_owner=0
     ;;
   *) die "leaf_spec: no certificate named $1." ;;
@@ -17531,6 +17722,11 @@ restore_host_answers() {
   [[ "${answers[BACKUP_SHARE]:-later}" == later ]] ||
     die "a restore sets up no backups (BACKUP_SHARE=later): a proof restore never has any, and a takeover enrols a new backup service as it leaves isolation. Nothing was read."
   answers[BACKUP_SHARE]=later
+  # A trial's backup is never restored onto another installation, and a restore is never one (ADR 0125
+  # §6); not offered either.
+  [[ "${answers[ADDRESS_ONLY]:-no}" == no ]] ||
+    die "a restore is never reached by its address alone (ADDRESS_ONLY=yes): a trial is installed again, never restored onto another installation (ADR 0125 §6). Nothing was read."
+  answers[ADDRESS_ONLY]=no
   resolve_install_answers
 }
 
@@ -17637,6 +17833,8 @@ restore_prepare() {
     restore_answer OWNER_EMAIL "$(marker_get "$etc/first-use" owner-email)" "initial owner"
     restore_answer PASSWORD_BREACH_CHECK "$(marker_get "$etc/first-use" password-breach-check)" "password breach check"
   fi
+  [[ "$(marker_get "$etc/network" address-only)" != yes ]] ||
+    die "run ${restore_chosen[run]} is a trial installation's, reached by its address alone: a trial is not moved or restored onto another installation (ADR 0125 §6). Install a new one instead. Nothing was changed."
   restore_host_names "$etc"
   preflight
   resolve_composition
@@ -20185,6 +20383,7 @@ command_status() {
   done
   image_id="$(docker image inspect --format '{{.Id}}' "$image_tag" 2>/dev/null || echo "missing")"
   say "Instance:      ${instance} (installation ${install_id})"
+  [[ "$(recorded_network address-only)" != yes ]] || say "Trial:         ${TRIAL_WORDS}"
   say "Configuration: ${etc_directory}"
   say "State:         ${state_directory} (record: installation.json)"
   if [[ "$(recorded_composition kind)" == release ]]; then

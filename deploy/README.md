@@ -2305,6 +2305,10 @@ them; one that omits them uses the recorded ones.
 - **`PROXY=caddy`: the managed proxy.** The same routing service serves the installation itself, on
   `LISTEN_ADDRESS` ports 80 and 443, with certificates it obtains from Let's Encrypt. Until `publish`
   it answers only certificate challenges ([The managed proxy](#the-managed-proxy)).
+- **`ADDRESS_ONLY=yes`: a trial, reached by this server's address alone,** with no host name, no DNS
+  and no outside service: the managed proxy with the installation's own site CA, locked to that one
+  address. It is for trying Ekklesia on your own network, never for a church's real data
+  ([Trying it on your own network](#trying-it-on-your-own-network-reached-by-its-address-alone)).
 - **`ORIGINS=split`** serves the Dashboard on `DASHBOARD_HOSTNAME` and the API on `HOSTNAME`
   ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). The installer sets the
   identity settings ADR 0045 asks for.
@@ -4350,6 +4354,65 @@ every platform. The installer suite confirms that OpenSSL 3 and Node refuse a ce
 CA for any other name or for an IP address; each platform above is confirmed in the attended
 acceptance (S11). Until a platform is confirmed, treat the constraint as defence in depth: install the
 site CA only on devices the church manages, and keep its key where the installer keeps it.
+
+#### Trying it on your own network: reached by its address alone
+
+To look at Ekklesia on a spare machine at home or at church, you need no domain name, no DNS and no
+outside service: the installation can be reached by the server's own address on your network, such as
+`https://192.168.1.10` (ADR 0125). **Such an installation is a trial:** every install run, `status`
+and Doctor say so. It is for trying Ekklesia, never for a church's real data:
+- passkeys and security keys, which a church's governance keyholders will use, need a host name;
+- the address is its name for good, and an installation is never moved to another, so it cannot grow
+  into a church's real one. A church installs again, with host names;
+- its backups are never restored onto another installation: a proof restore or a takeover of one is
+  refused. An upgrade's own roll back works, as for any installation.
+
+Nothing else is relaxed: it has HTTPS, an initial owner, the password policy, Doctor's checks, the
+`publish` step and backups like any installation.
+
+**1. Reserve the server's address.** In your router's settings, give the server a fixed address (often
+called a *DHCP reservation* or *static lease*). If the router later gave it another address, the trial
+could no longer be reached.
+
+**2. Write the answers file,** outside the checkout:
+
+```text
+INSTANCE=trial
+COMPOSITION=release
+RELEASE=0.2.11
+ADDRESS_ONLY=yes
+LISTEN_ADDRESS=192.168.1.10
+OWNER_EMAIL=you@example.org
+```
+
+`ADDRESS_ONLY=yes` chooses everything else: `PROXY=caddy`, `CERTIFICATES=private-ca`, `PRIVATE=yes`
+and one origin. It refuses a host name answer, a tunnel's, a proxy's and DNS-01's. `LISTEN_ADDRESS` is
+the reserved address: one private IPv4 address of this server. Run at a terminal with no answers file
+and no host name, the installer offers this choice itself.
+
+**3. Install, then publish,** as [The installer](#the-installer) says. The installation answers on:
+- `https://<address>/`: the Dashboard and the API, on port 443 (port 80 redirects there);
+- `https://<address>:8443/`: object storage, where browsers fetch pictures and files with signed links.
+  `STORAGE_PORT` chooses another port, from 1024 to 65535 (not 2020), and is kept for good.
+
+Nothing else on the server may listen on that address, or on every address, on any of the three
+ports: the first install refuses, and says what it found.
+
+**4. Trust the site CA on each device you use,** after checking its fingerprint, as
+[Getting the site CA onto devices, securely](#getting-the-site-ca-onto-devices-securely) says. This
+site CA is locked to the one address: it permits that address alone, as an IP address, and the host
+name `invalid` alone, which can never exist (RFC 6761), so it can vouch for no other device on your
+network and for no website. Its site certificate names the address and lasts 397 days, renewed as
+every site certificate is. Then open `https://<address>/` and sign in as the initial owner.
+
+**Object storage on its own port.** To a browser a different port is a different origin, so a page on
+one cannot read the other. Cookies ignore ports, though, so the storage port's site removes the
+`Cookie` header before a request reaches object storage and any `Set-Cookie` from its answers, and
+sends every answer with `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`, so
+nothing there runs as a page.
+
+**Removing a trial.** [`discard`](#discard) removes one only until it has an initial owner, as for any
+installation (ADR 0102 §5). How to remove one after that is open in #289.
 
 ### DNS-01
 

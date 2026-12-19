@@ -15,6 +15,7 @@ import {
 import {
   managedProxyCheck,
   publicCertificatesCheck,
+  TRIAL_WORDS,
   unreadableManagedProxyChecks,
 } from "../src/diagnostics/managed-proxy-check.js";
 
@@ -235,6 +236,43 @@ describe("network.managed-proxy", () => {
   });
 });
 
+describe("an installation reached by its address alone (ADR 0125 §6)", () => {
+  it("is read as a trial only when the section says `trial: true`, and is unusable with any other value", () => {
+    const trial = reading(section([site("valid", 80)], { trial: true }));
+    expect(trial.kind === "read" && trial.report.managedProxy?.trial).toBe(true);
+    const other = reading(section([site("valid", 80)]));
+    expect(other.kind === "read" && other.report.managedProxy?.trial).toBeUndefined();
+    for (const value of [false, "yes", 1, null, {}]) {
+      expect(rule(section([site("valid", 80)], { trial: value }))).toBe("managed-proxy");
+    }
+  });
+
+  it("is said to be a trial first by network.managed-proxy, with nothing else judged differently", () => {
+    const value = section([site("valid", 80), site("valid", 80)], { trial: true });
+    const check = managedProxyCheck(reading(value));
+    expect(TRIAL_WORDS).toBe(
+      "Trial installation, reached by its address only: for trying Ekklesia, not for a church's real data.",
+    );
+    expect(check.status).toBe("warning");
+    expect(check.summary).toBe(
+      "Trial installation. Managed proxy published; client addresses unverified",
+    );
+    expect(check.details[0]).toBe(TRIAL_WORDS);
+    expect(check.details).toContain(
+      "Published: the sites are open on LISTEN_ADDRESS, TCP ports 80 and 443, and object storage on its own port, STORAGE_PORT.",
+    );
+    // The certificates are judged exactly as any installation's.
+    const { trial: _trial, ...plain } = value;
+    expect(publicCertificatesCheck(reading(value), NOW)).toEqual(
+      publicCertificatesCheck(reading(plain), NOW),
+    );
+    // An installation that is not a trial never says so.
+    const ordinary = managedProxyCheck(reading(plain));
+    expect(ordinary.details.join("\n")).not.toContain("Trial");
+    expect(ordinary.summary).not.toContain("Trial");
+  });
+});
+
 describe("both checks without the managed proxy", () => {
   it("are skipped with no report, an unusable one, or an installation without PROXY=caddy", () => {
     const none: InstallationReportReading = { kind: "not-configured" };
@@ -258,7 +296,7 @@ const installerFile = fileURLToPath(new URL("../../deploy/ekklesia-install", imp
 
 /** The installer's managed_report_section, with its readings stubbed: what it writes is what Doctor
  * reads. */
-async function installerSection(lines: string, failures: string, published: boolean) {
+async function installerSection(lines: string, failures: string, published: boolean, extra = "") {
   const work = await mkdtemp(path.join(tmpdir(), "ekklesia-managed-report-"));
   try {
     const source = (await readFile(installerFile, "utf8")).split("\n");
@@ -278,6 +316,7 @@ async function installerSection(lines: string, failures: string, published: bool
           'cp "$WORK/failures" "$state_directory/managed-proxy/failures"',
           "leaf_hostnames() { printf '%s\\n' www.example.org storage.example.org media.example.org; }",
           `managed_published() { ${published ? "return 0" : "return 1"}; }`,
+          extra,
           'managed_report_section "$(cat "$WORK/lines")"',
         ].join("\n"),
       ],
@@ -325,6 +364,23 @@ describe("the section the installer writes (managed_report_section in deploy/ekk
         lastFailure: { reason: "ca-unreachable", at: "2026-12-15T10:00:00Z" },
       },
     ]);
+  });
+
+  it("says a trial is one (ADR 0125 §6), and says nothing of it for any other installation", async () => {
+    const lines = "valid www.example.org 2026-12-01T00:00:00Z 2027-03-01T00:00:00Z\n";
+    const trial = await installerSection(lines, "", true, "address_only() { return 0; }");
+    const plain = await installerSection(lines, "", true, "address_only() { return 1; }");
+    expect(trial).toContain('"clientAddresses":"unverified","trial":true,"sites":[');
+    expect(plain).not.toContain("trial");
+    for (const written of [trial, plain]) {
+      expect(written.endsWith("]}")).toBe(true);
+      const result = parseInstallationReport({
+        format: "ekklesia-installation-report",
+        version: 1,
+        managedProxy: JSON.parse(written),
+      });
+      expect(result.kind).toBe("read");
+    }
   });
 
   it("says challenge-only before publish, and turns any reading it does not know into unchecked", async () => {

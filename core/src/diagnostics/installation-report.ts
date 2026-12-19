@@ -510,6 +510,8 @@ export interface ManagedProxySection {
   readonly phase: ManagedProxyPhase;
   /** ADR 0112 §2: unverified until the attended check against this listener has passed. */
   readonly clientAddresses: "unverified";
+  /** ADR 0125 §6: present, and true, only for an installation reached by its address alone. */
+  readonly trial?: true | undefined;
   /** One per name of `PUBLIC_HOSTNAMES`, in its order. */
   readonly sites: readonly ManagedProxySite[];
 }
@@ -939,10 +941,15 @@ function managedProxySite(value: unknown): ManagedProxySite {
 }
 
 function managedProxySection(value: unknown): ManagedProxySection {
-  const section = exactObject(value, ["inspectedAt", "phase", "clientAddresses", "sites"]);
+  const section = exactObject(
+    value,
+    ["inspectedAt", "phase", "clientAddresses", "sites"],
+    ["trial"],
+  );
   const inspectedAt = timestamp(section.inspectedAt);
   const phase = oneOf(section.phase, ["challenge-only", "published"] as const, "managed-proxy");
   const clientAddresses = oneOf(section.clientAddresses, ["unverified"] as const, "managed-proxy");
+  if (section.trial !== undefined && section.trial !== true) invalid("managed-proxy");
   if (
     !Array.isArray(section.sites) ||
     section.sites.length === 0 ||
@@ -951,7 +958,13 @@ function managedProxySection(value: unknown): ManagedProxySection {
     invalid("managed-proxy");
   }
   const sites = (section.sites as unknown[]).map(managedProxySite);
-  return Object.freeze({ inspectedAt, phase, clientAddresses, sites: Object.freeze(sites) });
+  return Object.freeze({
+    inspectedAt,
+    phase,
+    clientAddresses,
+    ...(section.trial === true ? { trial: true as const } : {}),
+    sites: Object.freeze(sites),
+  });
 }
 
 /**

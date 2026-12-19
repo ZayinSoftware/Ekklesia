@@ -27,3 +27,7 @@ export declare function judge(
   now: number,
   site?: { authorities: X509Certificate[]; hosts: string[] },
 ): string;
+export declare function addressHost(
+  name: string,
+): { address: string; port: number | undefined } | null;
+export declare function hostValid(name: string): boolean;
