@@ -4154,6 +4154,25 @@ expect_verified_again "V after its rotation" "doctor"
 [[ "$(v_served "${v}.installer.test" "${stage}/v-site-ca-new.crt")" == "200 2" ]] || fail "V's API is not served after its rotation."
 pass "ca-rotate --site: the new site CA beside the old and exported for the devices, the site certificate reissued from it once confirmed and served, then the new CA alone"
 
+# After a compromise (ADR 0112 §8, "Compromise"; ADR 0102 §15), rotate replaces the site CA at once, with
+# no overlap: the site certificate is issued again from a new site CA and served, a device that trusts
+# only the one from before is refused, and the run names every device, with the new CA's fingerprint.
+printf 'INSTANCE=%s\nETC_ROOT=%s\nSTATE_ROOT=%s\n' "$v" "$etc_root" "$state_root" | put "${stage}/answers/v-rotate.env"
+installer v-compromise-rotate 0 rotate --answers "${stage}/answers/v-rotate.env" --confirm "$v"
+expect_output "rotate on V" "The site CA is new, the site certificate is issued by it, and only it is trusted."
+expect_output "rotate on V" "The site CA is new: until a device trusts it, that device refuses the sites' certificate."
+[[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${v_site_ca}/ca.crt")" == 1 ]] || fail "V's site CA's trust is not one CA after rotate."
+v_rotated_fingerprint="$(hrun openssl x509 -noout -fingerprint -sha256 -in "${v_site_ca}/ca.crt" | sed 's/^[^=]*=//')"
+[[ "$v_rotated_fingerprint" != "$v_next_fingerprint" ]] || fail "rotate kept V's site CA."
+expect_output "rotate on V" "after checking its SHA-256 fingerprint ${v_rotated_fingerprint}"
+installer v-export-rotated 0 site-ca export --answers "${stage}/answers/v.env" --out "${stage}/v-site-ca-rotated.crt"
+hrun openssl verify -CAfile "${stage}/v-site-ca-rotated.crt" "${v_site}/site.crt" >/dev/null || fail "V's site certificate is not the rotated site CA's."
+[[ "$(v_served "${v}.installer.test" "${stage}/v-site-ca-rotated.crt")" == "200 2" ]] ||
+  fail "V's API answered $(v_served "${v}.installer.test" "${stage}/v-site-ca-rotated.crt") against the site CA rotate made."
+[[ "$(v_served "${v}.installer.test" "${stage}/v-site-ca-new.crt")" != "200 2" ]] ||
+  fail "a device trusting only the site CA from before rotate still reached V."
+pass "rotate on V replaces the site CA at once: the site certificate issued again from a new one and served, the one from before refused"
+
 # --- An address-only trial (ADDRESS_ONLY=yes; ADR 0125) ------------------------------------------
 
 step "An address-only trial (ADR 0125): reached by its address alone, its site CA locked to it, object storage on its own port"

@@ -7572,7 +7572,12 @@ dns_site_issuers() {
 #     the installer alone to issue the site certificate, never mounted into a container, never
 #     exported, never printed. Once made, it is never made again: missing or damaged, the run stops and
 #     names the backup to restore it from, because every device that trusts it would have to trust a
-#     new one (§8's rotation, slice S3b-4b, is the one way to replace it).
+#     new one. §8's rotation replaces it: attended (`ca-rotate --site`), or after a compromise, at once,
+#     by `rotate` (rotate_authority site) or by a compromise recovery's restore (restore_site_trust).
+#   - A takeover restore puts the run's site CA back, whole, as the run had it (restore_site_trust); a
+#     takeover whose run had none makes one as a first install does (site_ca_first_at_takeover). Its
+#     record says which (site-ca=), so a site CA lost before the takeover finishes stops it, as any
+#     missing one does, and is never made again.
 #   - The site certificate (routing/site/site.crt, .key) is for exactly the host names, for at most
 #     SITE_CERTIFICATE_DAYS days and never past the site CA's end: §8's leaf renewal (`site` in
 #     internal_leaves) issues it, renews it in the last third of its life, restarts the routing service
@@ -7617,22 +7622,61 @@ fitted_common_name() {
 
 # ensure_site_authority: the site CA, made by the first install's tls step; nothing when it exists.
 # Interrupted, the next run finishes it from the key already made (new-authority never replaces a
-# certificate). A recorded tls step with no site CA stopped earlier (damaged_material).
+# certificate). A recorded tls step with no site CA stopped earlier (damaged_material). A takeover's
+# record says once it holds one (restore_site_made).
 ensure_site_authority() {
   ensure_directory 700 root:root "$(routing_directory)"
   ensure_directory 700 root:root "$(site_directory)"
   ca_spec site
-  [[ ! -e "$ca_directory/ca.crt" ]] || return 0
-  ensure_directory 700 root:root "$ca_directory"
-  certificate_script new-authority "$ca_directory" "$(fitted_common_name "$ca_common_name")" "${ca_permitted[@]}" \
-    >>"$(certificate_log)" 2>&1 ||
-    die "the site CA could not be made (see $(certificate_log)); nothing in service was changed."
-  if address_only; then
-    say "    The site CA was made, for this server's address alone (ADR 0125 §3). Each device trusts it"
-  else
-    say "    The site CA was made, for the installation's host names alone (ADR 0112 §3a). Each device trusts it"
+  if [[ ! -e "$ca_directory/ca.crt" ]]; then
+    ensure_directory 700 root:root "$ca_directory"
+    certificate_script new-authority "$ca_directory" "$(fitted_common_name "$ca_common_name")" "${ca_permitted[@]}" \
+      >>"$(certificate_log)" 2>&1 ||
+      die "the site CA could not be made (see $(certificate_log)); nothing in service was changed."
+    if address_only; then
+      say "    The site CA was made, for this server's address alone (ADR 0125 §3). Each device trusts it"
+    else
+      say "    The site CA was made, for the installation's host names alone (ADR 0112 §3a). Each device trusts it"
+    fi
+    say "    once, after checking its fingerprint: ekklesia-install site-ca export --instance ${instance} --out FILE."
   fi
-  say "    once, after checking its fingerprint: ekklesia-install site-ca export --instance ${instance} --out FILE."
+  restore_site_made
+}
+
+# site_ca_first_at_takeover: the instance is a takeover being taken over whose run had no site CA, by
+# its record (site-ca=none, restore_site_kind), and the CA's certificate is not here: no device trusts a
+# site CA of this installation yet, so the install run taking it over with private-ca makes one, as a
+# first install does, where it would otherwise be missing material; or finishes one an interrupted run
+# began from the key it made. Only the record says so, never the directory being missing: whatever put
+# a site CA in place, the restore (restored, or new in a compromise recovery) or this install run
+# (made), a missing one afterwards is missing material, and the run stops. A record that names nothing
+# of the site CA (a restore verified before it was kept) never lets one be made.
+site_ca_first_at_takeover() {
+  [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover ]] || return 1
+  case "$(recorded_restore result)" in
+  verified | taking-over) ;;
+  *) return 1 ;;
+  esac
+  [[ "$(recorded_restore site-ca)" == none ]] || return 1
+  [[ ! -e "$(site_ca_directory)/ca.crt" && ! -L "$(site_ca_directory)/ca.crt" ]]
+}
+
+# restore_site_made: the install run taking over a takeover whose run had no site CA made one: its
+# record says so (site-ca=made) as soon as the CA's certificate is in place, and before anything can
+# give it to a device, so that from here a missing one stops every run as missing material
+# (site_ca_first_at_takeover).
+restore_site_made() {
+  [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover && "$(recorded_restore site-ca)" == none ]] ||
+    return 0
+  case "$(recorded_restore result)" in
+  verified | taking-over) ;;
+  *) return 0 ;;
+  esac
+  [[ -f "$(site_ca_directory)/ca.crt" ]] || return 0
+  restore_mode=takeover
+  restore_chosen[run]="$(recorded_restore run)"
+  restore_site_ca=made
+  write_restore_record "$(recorded_restore result)" $(restore_carried_lines)
 }
 
 # publish_site_trust, site_external_verifiers: the site CA's part in §8's rotation (slice S3b-4b). Nothing
@@ -10418,6 +10462,7 @@ damaged_material() {
   # The site CA (private-ca): every device that trusts it would have to trust a new one, so it is never
   # made again here either; only §8's rotation replaces it.
   managed_private_ca || return 0
+  ! site_ca_first_at_takeover || return 0
   line="$(authority_check site)" || line="damaged unreadable-certificate"
   read -r state reason _ <<<"$line"
   [[ "$state" != damaged ]] ||
@@ -16871,6 +16916,9 @@ restore_line_public=""
 # before T, the old signing key never restored but marked suspect, every session and password ended
 # (ADR 0102 §15, compromise recovery). Empty for any other restore.
 restore_compromised_from=""
+# What a takeover's record says of the site CA (site-ca=, restore_site_kind, restore_site_made): kept by
+# every later record of the restore, the install run's included, unless set again.
+restore_site_ca=""
 restore_problem=""
 restore_passed_over=()
 # 1 from the moment this run mounts the share where nothing was mounted, until it has unmounted it:
@@ -17460,7 +17508,7 @@ restore_show_plan() {
     ;;
   takeover)
     if [[ -n "$restore_compromised_from" ]]; then
-      say "A compromise recovery would rebuild it here as instance ${instance}, isolated, from before ${restore_compromised_from}: nothing on the share is recorded at or after then. It would make every credential the installer generated new, and a new installation CA, never the run's; check its audit history against every anchor, make a new signing key and record the old one as suspect from then, with these copies as the evidence of its checkpoints from before then, end every session and replace every password, before anything of it starts."
+      say "A compromise recovery would rebuild it here as instance ${instance}, isolated, from before ${restore_compromised_from}: nothing on the share is recorded at or after then. It would make every credential the installer generated new, and a new installation CA (and site CA, where the run has one), never the run's; check its audit history against every anchor, make a new signing key and record the old one as suspect from then, with these copies as the evidence of its checkpoints from before then, end every session and replace every password, before anything of it starts."
     else
       say "A takeover would rebuild it here as instance ${instance}, isolated, and leave isolation only once its audit history agrees with the anchors, Doctor reports READY, and the old host is fenced; it then backs up through a new backup service."
     fi
@@ -17579,11 +17627,13 @@ restore_staged_etc() { printf '%s/etc' "$(restore_staged configuration)"; }
 # what it set aside, and how it was checked, is kept from one result to the next unless given again.
 write_restore_record() {
   local computer="${answers[RESTORE_COMPUTER]:-}" repository identity repositories="" record key line carried=""
-  local compromised="$restore_compromised_from"
+  local compromised="$restore_compromised_from" site="$restore_site_ca"
   record="$(restore_own_record)"
   [[ -n "$computer" || ! -f "$record" ]] || computer="$(marker_get "$record" computer)"
   # A compromise recovery's T, kept by every later record of the restore, the install run's included.
   [[ -n "$compromised" || ! -f "$record" ]] || compromised="$(marker_get "$record" compromised-from)"
+  # So is what it says of the site CA, until the install run taking it over makes one (restore_site_made).
+  [[ -n "$site" || ! -f "$record" ]] || site="$(marker_get "$record" site-ca)"
   for repository in "${RESTORE_REPOSITORIES[@]}"; do
     identity="${restore_identities[$repository]-}"
     [[ -n "$identity" || ! -f "$record" ]] || identity="$(marker_get "$record" "${repository}-repository")"
@@ -17602,6 +17652,7 @@ write_restore_record() {
     printf 'mode=%s\nrun=%s\ninstallation=%s\ncomputer=%s\n%s' "$restore_mode" "${restore_chosen[run]}" \
       "$install_id" "$computer" "$repositories"
     [[ -z "$compromised" ]] || printf 'compromised-from=%s\n' "$compromised"
+    [[ -z "$site" ]] || printf 'site-ca=%s\n' "$site"
     printf 'result=%s\nat=%s\n%s' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$carried"
     shift
     (($# == 0)) || printf '%s\n' "$@"
@@ -17915,6 +17966,121 @@ restore_new_trust() {
   fi
 }
 
+# restore_site_trust: the site CA (CERTIFICATES=private-ca, ADR 0112 §3a), which every member's device
+# trusts, where the run had one (<etc>/routing/site-ca), in act_restore_configuration. Restored whole, as
+# the run had it, a rotation of it under way included (§7: backups keep it as trust state): a new one
+# would have to be trusted again by every device. In a compromise recovery it is made new instead, never
+# the run's (§8, "Compromise"; ADR 0102 §15): its key was on the compromised host. Made from nothing until
+# the credentials are committed, as the installation CA is; kept after. The site certificate is never
+# restored: the install run that takes the instance over issues it from the site CA in place. A run with
+# no site CA leaves none (site_ca_first_at_takeover). The record says which (restore_site_kind).
+restore_site_trust() {
+  local run_ca directory work
+  run_ca="$(restore_staged_etc)/routing/site-ca"
+  restore_site_complete
+  [[ -e "$run_ca" || -L "$run_ca" ]] || return 0
+  [[ -d "$run_ca" && ! -L "$run_ca" ]] ||
+    die "run ${restore_chosen[run]}'s routing/site-ca is not a directory, so its site CA cannot be restored. Nothing more was restored."
+  directory="$(site_ca_directory)"
+  ensure_directory 700 root:root "$(routing_directory)"
+  if [[ -n "$restore_compromised_from" ]]; then
+    if [[ ! -d "$etc_directory/env" ]]; then
+      rm -rf -- "${directory:?}"
+      ensure_site_authority >/dev/null
+    fi
+    restore_new_site_trust ||
+      die "instance ${instance}'s new site CA is not whole, is run ${restore_chosen[run]}'s own, or could not be told apart from the run's. A compromise recovery never restores the run's site CA: discard this instance and restore again. Nothing more was restored."
+    return 0
+  fi
+  # Copied whole beside it, then renamed into place: never a part of it.
+  work="$(routing_directory)/.site-ca.restoring"
+  rm -rf -- "${work:?}"
+  cp -a -- "$run_ca" "$work"
+  chown root:root -- "$work"
+  chmod 700 -- "$work"
+  sync -- "$work"
+  rm -rf -- "${directory:?}"
+  mv -T -- "$work" "$directory"
+  sync -- "$(routing_directory)"
+  restore_site_whole || {
+    rm -rf -- "${directory:?}"
+    die "run ${restore_chosen[run]}'s site CA is not whole (its key is missing or is not its certificate's, or is not root's alone). Every device trusts it, so a new one is never made silently: restore a run whose site CA is whole. Nothing more was restored."
+  }
+}
+
+# restore_site_kind: what a restore makes of the site CA, as its record keeps it (site-ca=): `restored`
+# where the run had one, `new` where a compromise recovery makes another in its place (restore_site_trust),
+# and `none` where the run had none (site_ca_first_at_takeover). Read from the run's files, staged, once
+# restore_site_complete has found them whole.
+restore_site_kind() {
+  local run_ca
+  run_ca="$(restore_staged_etc)/routing/site-ca"
+  if [[ ! -e "$run_ca" && ! -L "$run_ca" ]]; then
+    printf none
+  elif [[ -n "$restore_compromised_from" ]]; then
+    printf new
+  else
+    printf restored
+  fi
+}
+
+# restore_site_lacking: the run's files hold no site CA, though its network answers say
+# CERTIFICATES=private-ca: the first install's tls step makes it, before the run's backups can start, and
+# nothing removes it, so such a run's files are incomplete. A takeover from them would be recorded as from
+# a run that had none, and make a new site CA that no device trusts (site_ca_first_at_takeover).
+restore_site_lacking() {
+  local etc
+  etc="$(restore_staged_etc)"
+  [[ ! -e "$etc/routing/site-ca" && ! -L "$etc/routing/site-ca" ]] &&
+    [[ "$(marker_get "$etc/network" certificates)" == private-ca ]]
+}
+
+# restore_site_complete: the restore never goes on from a run whose files are incomplete that way.
+restore_site_complete() {
+  ! restore_site_lacking ||
+    die "run ${restore_chosen[run]}'s network answers say CERTIFICATES=private-ca, but its files hold no site CA (routing/site-ca/), which every member's device trusts: they are incomplete, and are never taken for a run that had none, from which a new site CA would be made. Nothing more was restored: restore a run whose files hold its site CA."
+}
+
+# restore_site_whole: the site CA in place is usable, its key its certificate's and root's alone.
+restore_site_whole() {
+  local state
+  read -r state _ <<<"$(authority_check site)" || return 1
+  [[ "$state" == valid ]] || return 1
+  [[ "$(stat -c '%u %a' -- "$(site_ca_directory)/ca.key" 2>/dev/null)" == "0 600" ]] &&
+    [[ "$(stat -c '%u %a' -- "$(site_ca_directory)" 2>/dev/null)" == "0 700" ]]
+}
+
+# restore_new_site_trust: a compromise recovery's site CA is whole and another than the run's: its public
+# key is neither the run's site CA certificate's nor, where the run kept one, its key's.
+restore_new_site_trust() {
+  local run_ca new old
+  run_ca="$(restore_staged_etc)/routing/site-ca"
+  restore_site_whole || return 1
+  new="$(public_key_identity "$(site_ca_directory)/ca.crt")" || return 1
+  old="$(public_key_identity "$run_ca/ca.crt")" || return 1
+  [[ "$new" != "$old" ]] || return 1
+  if [[ -e "$run_ca/ca.key" || -L "$run_ca/ca.key" ]]; then
+    old="$(public_key_identity "$run_ca/ca.key")" || return 1
+    [[ "$new" != "$old" ]] || return 1
+  fi
+}
+
+# restore_site_verified: the site CA as restore_site_trust leaves it, where the run had one: the run's,
+# byte for byte, or in a compromise recovery a new one. Never where the run's files lack the site CA
+# its network answers say it had (restore_site_lacking).
+restore_site_verified() {
+  local run_ca
+  run_ca="$(restore_staged_etc)/routing/site-ca"
+  ! restore_site_lacking || return 1
+  [[ -e "$run_ca" || -L "$run_ca" ]] || return 0
+  if [[ -n "$restore_compromised_from" ]]; then
+    restore_new_site_trust
+  else
+    restore_site_whole && cmp -s -- "$run_ca/ca.crt" "$(site_ca_directory)/ca.crt" &&
+      cmp -s -- "$run_ca/ca.key" "$(site_ca_directory)/ca.key"
+  fi
+}
+
 # --- Step: restore-configuration (§15 step 1) ---
 
 inputs_restore_configuration() { printf '%s %s' "${restore_chosen[run]}" "${restore_chosen[files]}" | digest_of; }
@@ -17950,6 +18116,7 @@ act_restore_configuration() {
       die "run ${restore_chosen[run]}'s installation CA and server certificates are not whole (a key is missing, or the CA does not verify them). Trust is never made again silently: regenerating it is a later slice's explicit option. Nothing more was restored."
     }
   fi
+  restore_site_trust
   # The credentials, restored, never generated: they match the dump's roles, the objects' identity and
   # each other. In a compromise recovery, each the installer generated is generated again instead, as
   # `rotate` replaces them (§15: "Rotate every installation secret"): the provision step gives the roles
@@ -18075,6 +18242,7 @@ verify_restore_configuration() {
   else
     restore_trust_whole || return 1
   fi
+  restore_site_verified || return 1
   [[ "$(stat -c '%U %a' -- "$etc_directory/env" 2>/dev/null)" == "root 700" ]] || return 1
   for name in "${ENV_FILES[@]}"; do
     [[ -f "$etc_directory/env/${name}.env" ]] || return 1
@@ -18955,6 +19123,10 @@ restore_now() {
     done
   fi
   restore_stage_files
+  # Read from the run's files as each run of the restore stages them, so that every record it writes
+  # from here, its first included, says it.
+  restore_site_complete
+  restore_site_ca="$(restore_site_kind)"
   restore_prepare
   if ((restore_resuming)); then
     say "Instance ${instance} (installation ${install_id}): continuing its ${restore_mode} restore from run ${restore_chosen[run]}, checking every step, and finishing any that is not done."
@@ -19077,7 +19249,7 @@ restore_isolated() {
   write_record
   say ""
   if [[ -n "$restore_compromised_from" ]]; then
-    say "Run ${restore_chosen[run]}, from before ${restore_compromised_from}, is restored whole as instance ${instance}, isolated: its audit history, checked against all $(marker_get "$(restore_check_file)" anchors) anchors copies: ${words}; every credential the installer generated made new, and a new installation CA, never the run's; a new signing key in place of the compromised host's, which is recorded as suspect from then; every session ended and every password replaced with one nobody knows; and Doctor reports READY."
+    say "Run ${restore_chosen[run]}, from before ${restore_compromised_from}, is restored whole as instance ${instance}, isolated: its audit history, checked against all $(marker_get "$(restore_check_file)" anchors) anchors copies: ${words}; every credential the installer generated made new, and a new installation CA$([[ ! -f "$(site_ca_directory)/ca.crt" ]] || printf ' and site CA'), never the run's; a new signing key in place of the compromised host's, which is recorded as suspect from then; every session ended and every password replaced with one nobody knows; and Doctor reports READY."
     restore_compromise_held_elsewhere
     say "It stays isolated until you take it over, at a terminal: ekklesia-install install --answers <file>, with the installation's own answers, BACKUP_SHARE and a NEW BACKUP_COMPUTER, has the owner set a new password before anything is published, and makes new backup repositories with new recovery keys (deploy/README.md, \"Recovering from a compromise\")."
     say "Verified: run ${restore_chosen[run]}"
@@ -19808,6 +19980,8 @@ restore_compromise_held_elsewhere() {
   say "  - Module secrets (EKKLESIA_MODULE_SECRET_*): with each module's own service."
   say "  - A tunnel's token, if the old host had one: rotate it in Cloudflare, and give the new one to the installation here."
   say "  - A DNS provider token, if a proxy's certificates use one: at the DNS provider."
+  [[ ! -f "$(site_ca_directory)/ca.crt" ]] ||
+    say "  - The site CA on every device that trusted the old host's: remove it, and trust the new one after checking its SHA-256 fingerprint $(site_fingerprint) (ekklesia-install site-ca export --instance ${instance} --out FILE gives it)."
 }
 
 # restore_cleanup: what the restore staged, removed whatever ended it: the run's files, and the storage
@@ -20781,9 +20955,12 @@ command_fence() {
 #     changed on the share's server first), the share account's credentials, mounted again with them;
 #   - the certificate authorities and every certificate they issued (ADR 0102 §15, "the private CA and
 #     its certificates"; ADR 0112 §8, "Compromise"): the installation CA, with ca-rotate's mechanism
-#     and none of its overlap (rotate_installation_ca); with backups, the backup service's own CA and
-#     its server's certificate; with a listener for proxies on other machines, its client CA, every
-#     certificate it issued revoked, so each proxy is paired again (rotate_client_ca).
+#     and none of its overlap (rotate_authority installation); with backups, the backup service's own
+#     CA and its server's certificate; with a listener for proxies on other machines, its client CA,
+#     every certificate it issued revoked, so each proxy is paired again (rotate_client_ca); and with
+#     CERTIFICATES=private-ca, the site CA, the same way, and the site certificate issued again from it
+#     (rotate_authority site): every member's device trusts the new one before it reaches the sites
+#     again, and the run's end says so.
 # Nothing held elsewhere is changed; the run ends with a list of each, and where it is changed: the
 # share account's password, the mail relay's, module secrets, the tunnel's token, a DNS token, and the
 # recovery keys; and the verifiers outside the installation that trust its CA are listed, to take the
@@ -20833,7 +21010,7 @@ rotate_staged_names() {
   printf 'backup/storage\n'
   for repository in "${BACKUP_REPOSITORIES[@]}"; do printf 'backup/%s\n' "$repository"; done
   printf 'backup/share.credentials\n'
-  for file in installation backup client; do printf 'trust/%s/ca.key\ntrust/%s/ca.crt\n' "$file" "$file"; done
+  for file in installation backup client site; do printf 'trust/%s/ca.key\ntrust/%s/ca.crt\n' "$file" "$file"; done
 }
 
 # rotate_staged_digest: each staged file's name and content, in rotate_staged_names's order.
@@ -20858,6 +21035,10 @@ rotation_backups() { backup_configured; }
 # rotation_remote: the instance has a listener for proxies on other machines, so its client CA is part
 # of the set.
 rotation_remote() { [[ -n "$(recorded_network proxy-listen)" ]]; }
+
+# rotation_site: the instance's sites are served with a certificate from its own site CA
+# (CERTIFICATES=private-ca), so the site CA is part of the set.
+rotation_site() { managed_private_ca; }
 
 # credential_shape <value>: a database URL with its password taken out; anything else, as it is.
 credential_shape() {
@@ -20916,12 +21097,14 @@ rotate_ready() {
   healthy api audit postgres object-storage ||
     die "instance ${instance}'s services are not all running and healthy (api, audit, postgres, object storage). A rotation starts only from an installation that works: run ekklesia-install install to bring it back first. Nothing was changed."
   # The certificates as a rotation of the CA needs them: none damaged, and no renewal waiting to be
-  # verified. A ca-rotate under way is no obstacle: rotate sets it aside (rotate_installation_ca).
+  # verified. A ca-rotate under way is no obstacle: rotate sets it aside (rotate_authority).
   problems="$(damaged_material)"
   [[ -z "$problems" ]] ||
     die "instance ${instance}'s TLS material is not as it must be (${problems//$'\n'/; }), so its CA cannot be rotated from it: see ekklesia-install maintenance certificates --instance ${instance}. Nothing was changed."
   [[ -z "$(pending_renewals installation)" ]] ||
     die "the renewal of $(pending_renewals installation | paste -sd ' ' -) is not verified yet, so the CA cannot be rotated: run ekklesia-install maintenance certificates --instance ${instance} once its service is running and healthy, then rotate. Nothing was changed."
+  ! rotation_site || [[ -z "$(pending_renewals site)" ]] ||
+    die "the renewal of the site certificate is not verified yet, so the site CA cannot be rotated: run ekklesia-install maintenance certificates --instance ${instance} once the routing service is running and healthy, then rotate. Nothing was changed."
   ! rotation_remote || client_ca_ready ||
     die "the client CA of the listener for proxies on other machines ($(client_ca_directory)) is not as it must be: run ekklesia-install install to finish it first. Nothing was changed."
   rotation_backups || return 0
@@ -20969,7 +21152,8 @@ rotate_stage() {
     [[ -z "${answers[BACKUP_SHARE_CREDENTIALS]-}" ]] ||
       cp -- "${answers[BACKUP_SHARE_CREDENTIALS]}" "$staging/backup/share.credentials"
   fi
-  # The new CAs, each made as its first was: the installation's, the backup service's, the client CA.
+  # The new CAs, each made as its first was: the installation's, the backup service's, the client CA,
+  # the site CA (constrained to the installation's host names, as recorded).
   ensure_directory 700 root:root "$staging/trust"
   ca_spec installation
   without_lock sh "$scripts_directory/server-certificate.sh" new-authority "$staging/trust/installation" \
@@ -20983,6 +21167,13 @@ rotate_stage() {
     ensure_directory 700 root:root "$staging/trust/client"
     without_lock sh "$scripts_directory/client-certificate.sh" ca "$staging/trust/client" "$instance" >>"$(certificate_log)" 2>&1 ||
       die "a new client CA for proxies on other machines could not be made (see $(certificate_log)); nothing in service was changed."
+  fi
+  if rotation_site; then
+    ca_spec site
+    ensure_directory 700 root:root "$staging/trust/site"
+    without_lock sh "$scripts_directory/server-certificate.sh" new-authority "$staging/trust/site" \
+      "$(fitted_common_name "$ca_common_name" " $(date -u +%Y-%m-%d)")" "${ca_permitted[@]}" >>"$(certificate_log)" 2>&1 ||
+      die "a new site CA could not be made (see $(certificate_log)); nothing in service was changed."
   fi
   rotate_staged_names | while IFS= read -r name; do
     [[ -f "$staging/$name" ]] || continue
@@ -21008,7 +21199,7 @@ rotate_htpasswd() {
 }
 
 # rotate_env_content <file>: the staged env file as it goes into service: as staged, but for the
-# database CA, which follows tls/ca.crt as it is now, since rotate_installation_ca changes it in the
+# database CA, which follows tls/ca.crt as it is now, since rotate_authority changes it in the
 # files in service, and this act may be repeated after it.
 rotate_env_content() {
   local staged
@@ -21020,13 +21211,13 @@ rotate_env_content() {
   fi
 }
 
-# rotation_supersede: a rotation of the installation CA that is not rotate's own staged one (a
-# ca-rotate under way, or one an earlier staged set began) set aside, archived root-only as it is: the
-# CA it was bringing in was on this host too. What is trusted and what signs stay as they are; rotate's
-# own rotation then begins beside whatever is trusted now.
+# rotation_supersede <ca>: a rotation of that CA that is not rotate's own staged one (a ca-rotate under
+# way, or one an earlier staged set began) set aside, archived root-only as it is: the CA it was
+# bringing in was on this host too. What is trusted and what signs stay as they are; rotate's own
+# rotation then begins beside whatever is trusted now.
 rotation_supersede() {
   local rotation archive destination
-  ca_spec installation
+  ca_spec "$1"
   rotation="$(rotation_directory)"
   archive="$ca_directory/archive"
   [[ -d "$archive" ]] || install -d -m 700 -o root -g root -- "$archive"
@@ -21035,28 +21226,63 @@ rotation_supersede() {
   chmod 700 "$rotation"
   mv -T -- "$rotation" "$destination"
   sync -- "$ca_directory" "$archive"
-  say "    The rotation of the installation CA that was under way is set aside, archived root-only in ${destination}: the CA it was bringing in was on this host too."
+  say "    The rotation of ${ca_title} that was under way is set aside, archived root-only in ${destination}: the CA it was bringing in was on this host too."
 }
 
-# rotate_installation_ca: the staged CA in the installation CA's place, with ca-rotate's mechanism and
-# none of its overlap (ADR 0112 §8, "Compromise"): begun (the staged CA trusted beside what is trusted
-# now, everywhere the installation controls), reissued (every server certificate issued again from the
-# staged CA, and verified against it alone), finished (the old CA out of every bundle, then archived
-# root-only), in one run and with no confirmation between: the old CA stays trusted only until the
-# certificates that replace its own are in service. The verifiers outside the installation are listed
-# at the end (rotate_held_elsewhere), to take the new CA.
-rotate_installation_ca() {
-  local staged directory rotation next work phase
-  staged="$(rotate_staging)/trust/installation"
+# site_trust_in_service <file>: of the site CA's trust as it is (<site-ca>/ca.crt: the site CA, or while a
+# ca-rotate --site is set aside, the old CA and the one it was bringing in), the CA that issued the site
+# certificate in service, else the one that signs, written to <file>. Rotate's rotation of the site CA
+# trusts it alone beside the new one: the site's trust is judged against no more than two CAs
+# (acme-check.mjs --site), and nothing the installation serves needs the other. Dates are not judged
+# here: which CA issued it is what counts.
+site_trust_in_service() {
+  local out="$1" split pem leaf key signer="" chosen=""
+  ca_spec site
+  leaf_spec site
+  leaf="$leaf_directory/site.crt"
+  key="$(openssl pkey -pubout -in "$ca_directory/ca.key" 2>/dev/null)" || key=""
+  split="${ca_directory}/.trust.split"
+  rm -rf -- "${split:?}"
+  install -d -m 700 -o root -g root -- "$split"
+  SPLIT="$split" awk '/-----BEGIN CERTIFICATE-----/ { n++ } n { print > (ENVIRON["SPLIT"] "/" n ".pem") } /-----END CERTIFICATE-----/ { if (n) close(ENVIRON["SPLIT"] "/" n ".pem") }' \
+    "$ca_directory/ca.crt"
+  for pem in "$split"/*.pem; do
+    [[ -f "$pem" ]] || continue
+    if [[ -z "$chosen" && -f "$leaf" ]] && openssl verify -no_check_time -CAfile "$pem" "$leaf" >/dev/null 2>&1; then
+      chosen="$pem"
+    fi
+    if [[ -z "$signer" && -n "$key" && "$(openssl x509 -noout -pubkey -in "$pem" 2>/dev/null)" == "$key" ]]; then
+      signer="$pem"
+    fi
+  done
+  chosen="${chosen:-$signer}"
+  if [[ -n "$chosen" ]]; then
+    cp -- "$chosen" "$out"
+  else
+    cp -- "$ca_directory/ca.crt" "$out"
+  fi
+  rm -rf -- "${split:?}"
+}
+
+# rotate_authority <ca>: the staged CA (trust/<ca>) in that CA's place, the installation CA's or the
+# site CA's, with ca-rotate's mechanism and none of its overlap (ADR 0112 §8, "Compromise"): begun (the
+# staged CA trusted beside what is trusted now, everywhere the installation controls), reissued (every
+# server certificate it signs issued again from the staged CA, and verified against it alone), finished
+# (the old CA out of every bundle, then archived root-only), in one run and with no confirmation
+# between: the old CA stays trusted only until the certificates that replace its own are in service.
+# The verifiers outside the installation are listed at the end (rotate_new_trust), to take the new CA.
+rotate_authority() {
+  local authority="$1" staged directory rotation next work phase
+  staged="$(rotate_staging)/trust/${authority}"
   tls_acted=1
   resume_certificate_replacements
-  ca_spec installation
+  ca_spec "$authority"
   directory="$ca_directory"
   rotation="$(rotation_directory)"
   next="$(certificate_fingerprint "$staged/ca.crt")"
-  [[ -n "$next" ]] || die "the staged installation CA cannot be read. The rotation is committed; run ekklesia-install rotate again to finish it."
-  [[ ! -d "$rotation" || "$(rotation_get next)" == "$next" ]] || rotation_supersede
-  ca_spec installation
+  [[ -n "$next" ]] || die "the staged ${ca_title#the } cannot be read. The rotation is committed; run ekklesia-install rotate again to finish it."
+  [[ ! -d "$rotation" || "$(rotation_get next)" == "$next" ]] || rotation_supersede "$authority"
+  ca_spec "$authority"
   if [[ ! -d "$rotation" ]]; then
     # Done already: the staged CA alone is trusted, and signs.
     if cmp -s -- "$staged/ca.crt" "$directory/ca.crt" && cmp -s -- "$staged/ca.key" "$directory/ca.key"; then
@@ -21070,23 +21296,27 @@ rotate_installation_ca() {
     install -d -m 700 -o root -g root -- "$work"
     write_file "$work/ca.key" 600 root:root <"$staged/ca.key"
     write_file "$work/ca.crt" 644 root:root <"$staged/ca.crt"
-    cp -- "$directory/ca.crt" "$work/previous.crt"
+    if [[ "$authority" == site ]]; then
+      site_trust_in_service "$work/previous.crt"
+    else
+      cp -- "$directory/ca.crt" "$work/previous.crt"
+    fi
     printf 'begun=%s\nprevious=%s\nnext=%s\nphase=begun\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
       "$(certificate_fingerprint "$work/previous.crt")" "$next" | write_file "$work/state" 600 root:root
     sync -- "$work"/*
     mv -T -- "$work" "$rotation"
     sync -- "$directory"
-    say "    The new installation CA is in place beside the one in use."
+    say "    The new ${ca_title#the } is in place beside the one in use."
   fi
   # Each phase called plainly, so errexit holds inside it.
-  phase="$(rotation_phase installation)"
+  phase="$(rotation_phase "$authority")"
   if [[ "$phase" == begun ]]; then
-    rotation_begin installation
+    rotation_begin "$authority"
   fi
   if [[ "$phase" == begun || "$phase" == confirmed ]]; then
-    rotation_reissue installation
+    rotation_reissue "$authority"
   fi
-  rotation_finish installation
+  rotation_finish "$authority"
 }
 
 # rotate_client_ca: the listener for proxies on other machines (ADR 0114) closed; every certificate its
@@ -21186,8 +21416,12 @@ rotate_apply() {
   say "    PostgreSQL, object storage, api and audit started again with them: every earlier session ended."
   fault_point rotate services
   # The certificate authorities, with the new credentials in service.
-  rotate_installation_ca
+  rotate_authority installation
   say "    The installation CA is new, every server certificate is issued by it, and only it is trusted."
+  if rotation_site; then
+    rotate_authority site
+    say "    The site CA is new, the site certificate is issued by it, and only it is trusted."
+  fi
   ! rotation_remote || rotate_client_ca
   fault_point rotate trust
   if rotation_backups; then
@@ -21293,6 +21527,11 @@ rotate_new_trust() {
     say "Every certificate of a proxy on another machine is revoked, and the listener for them stays closed until one is"
     say "paired again: for each, ekklesia-install proxy-client issue --name <name> --csr <request made on that machine>."
   fi
+  if rotation_site; then
+    say "The site CA is new: until a device trusts it, that device refuses the sites' certificate. On every device that"
+    say "trusted the old site CA, remove it and trust the new one, after checking its SHA-256 fingerprint $(site_fingerprint)"
+    say "(ekklesia-install site-ca export --instance ${instance} --out FILE gives it; deploy/README.md, \"Rotating the site CA\")."
+  fi
 }
 
 command_rotate() {
@@ -21335,7 +21574,7 @@ command_rotate() {
     fi
   else
     rotate_ready
-    confirm_instance "This replaces every credential instance ${instance}'s installer generated: the identity secret (everyone signs in again), the database roles' passwords, object storage's keys, the backup service's passwords, and its certificate authorities, with every certificate they issued (each proxy on another machine is paired again). Its services stop and start again, for a few minutes"
+    confirm_instance "This replaces every credential instance ${instance}'s installer generated: the identity secret (everyone signs in again), the database roles' passwords, object storage's keys, the backup service's passwords, and its certificate authorities, with every certificate they issued (each proxy on another machine is paired again$(! rotation_site || printf '; the site CA too, so every device trusts the new one before it reaches the sites again')). Its services stop and start again, for a few minutes"
     say "Replacing instance ${instance}'s credentials (installation ${install_id}):"
     rotate_stage
     fault_point rotate staged

@@ -1001,3 +1001,291 @@ describe("ca-rotate --site", () => {
     );
   });
 });
+
+// --- After a compromise (§8, "Compromise"; ADR 0102 §15) -------------------------------------------------
+
+describe("the site CA after a compromise", () => {
+  const command = [
+    "require_root() { :; }; take_lock() { :; }; owned_directory() { :; }",
+    'installation_id() { printf "%s" "$install_id"; }; set_installation_id() { :; }',
+    "step_recorded_inputs() { printf recorded; }; add_ingress_overlay() { :; }",
+    "write_certificates_report() { :; }",
+    // Unprivileged, as CI runs it: ownership is the host's, never what these tests prove.
+    'install() { local a=(); while (($#)); do case "$1" in -o | -g) shift 2 ;; *) a+=("$1"); shift ;; esac; done; command install "${a[@]}"; }',
+    "rotate_ca=site; rotate_confirm=''; rotate_finish=0",
+  ].join("\n");
+
+  /**
+   * Published, the routing service running: each restart logged, and what it serves (the site certificate
+   * on disk) judged by the real acme-check.mjs against the trust given, as the installer's check judges
+   * it, each judgment logged.
+   */
+  const serving = async (): Promise<string> => {
+    const directory = await temporary();
+    const endpoint = path.join(directory, "endpoint.conf");
+    await writeFile(
+      endpoint,
+      "directory=https://acme-v02.api.letsencrypt.org/directory\nissuer=O=Let's Encrypt\n",
+    );
+    return [
+      'mkdir -p "$(managed_directory)"; : >"$(managed_published_file)"',
+      "service_container() { [[ $1 == routing ]] && printf 'c0ffee\\n'; }",
+      'restart_service() { echo "restart $1" >>"$WORK/calls"; }',
+      `verify_served() {
+        [[ $1 == site ]] || return 0
+        local trust="\${2:-$(site_ca_directory)/ca.crt}" stored host
+        stored="$(mktemp -d)"
+        for host in ${HOSTS.join(" ")}; do cp "$(site_directory)/site.crt" "$stored/$host.crt"; done
+        # One line a host name: valid, or why not.
+        judged="$(node ${JSON.stringify(checkScript)} --site "$trust" ${JSON.stringify(endpoint)} stored "$stored" ${HOSTS.join(" ")} | cut -d ' ' -f 1 | sort -u | paste -sd , -)"
+        echo "judged against $(grep -c 'BEGIN CERTIFICATE' "$trust") CAs: $judged" >>"$WORK/calls"
+        rm -rf "$stored"
+        [[ "$judged" == valid ]]
+      }`,
+    ].join("\n");
+  };
+  /** The staged set's new site CA, and the journal that commits it, as command_rotate leaves them. */
+  const STAGED = [
+    'mkdir -p "$(rotate_staging)/trust"; ca_spec site',
+    'sh "$scripts_directory/server-certificate.sh" new-authority "$(rotate_staging)/trust/site" "Site CA staged" "${ca_permitted[@]}" >/dev/null',
+    "printf 'started=2026-12-16T17:00:00Z\\nstaged=sha256:x\\n' >\"$state_directory/rotate\"",
+  ].join("\n");
+  const fingerprint = async (file: string) =>
+    new X509Certificate(await readFile(file)).fingerprint256;
+
+  it("is replaced by rotate at once: the staged CA alone trusted, the site certificate issued from it and served, the old one archived", async () => {
+    const work = await temporary();
+    const site = path.join(work, "etc", "main", "routing", "site", "site.crt");
+    const ca = path.join(work, "etc", "main", "routing", "site-ca");
+    const run = async (script: string) =>
+      withInstaller([base(), stubs, command, await serving(), script].join("\n"), work);
+    expect((await withInstaller([base(), stubs, made].join("\n"), work)).code).toBe(0);
+    const old = await readFile(path.join(ca, "ca.crt"), "utf8");
+    expect((await run(STAGED)).code).toBe(0);
+    const staged = path.join(work, "etc", "main", "rotate", "trust", "site");
+
+    const rotated = await run("rotate_authority site\nrotation_phase site; echo");
+    expect(rotated.code, rotated.output).toBe(0);
+    expect(rotated.output).toContain("The new site CA is in place beside the one in use.");
+    expect(rotated.output).toMatch(/none\n$/u);
+    // Served from the new CA, judged against the old and the new, then the new alone; never more.
+    const calls = (await readFile(path.join(work, "calls"), "utf8")).trim().split("\n");
+    expect(calls).toEqual([
+      "judged against 2 CAs: valid",
+      "restart routing",
+      "judged against 2 CAs: valid",
+      "judged against 1 CAs: valid",
+      "judged against 1 CAs: valid",
+    ]);
+    expect(await readFile(path.join(ca, "ca.crt"), "utf8")).toBe(
+      await readFile(path.join(staged, "ca.crt"), "utf8"),
+    );
+    expect(await readFile(path.join(ca, "ca.key"), "utf8")).toBe(
+      await readFile(path.join(staged, "ca.key"), "utf8"),
+    );
+    await openssl("verify", "-CAfile", path.join(staged, "ca.crt"), site);
+    const oldFile = path.join(work, "old.crt");
+    await writeFile(oldFile, old);
+    await expect(openssl("verify", "-CAfile", oldFile, site)).rejects.toThrow();
+    const archived = await execFileAsync("find", [
+      path.join(ca, "archive"),
+      "-name",
+      "previous.crt",
+    ]);
+    expect(await readFile(archived.stdout.trim(), "utf8")).toBe(old);
+
+    // Done: run again, it changes nothing and restarts nothing.
+    await rm(path.join(work, "calls"));
+    const again = await run("rotate_authority site");
+    expect(again.code, again.output).toBe(0);
+    await expect(readFile(path.join(work, "calls"), "utf8")).rejects.toThrow();
+  });
+
+  it.each([
+    ["begun", ""],
+    ["reissued", "rotate_confirm=main"],
+  ])("sets a ca-rotate --site %s aside, and judges the sites against no more than two CAs", async (phase, confirm) => {
+    const work = await temporary();
+    const site = path.join(work, "etc", "main", "routing", "site", "site.crt");
+    const ca = path.join(work, "etc", "main", "routing", "site-ca");
+    const run = async (script: string) =>
+      withInstaller([base(), stubs, command, await serving(), script].join("\n"), work);
+    expect((await withInstaller([base(), stubs, made].join("\n"), work)).code).toBe(0);
+    // A ca-rotate --site under way, its overlap waiting for the devices, when the compromise is found.
+    expect((await run("command_ca_rotate")).code).toBe(0);
+    if (confirm) expect((await run(`${confirm}; command_ca_rotate`)).code).toBe(0);
+    expect((await run(`rotation_phase site; echo`)).output).toMatch(new RegExp(`${phase}\n$`, "u"));
+    // What the site serves now chains to one of the two: the old CA, or once reissued the new one.
+    const issuer = await fingerprint(
+      path.join(ca, phase === "begun" ? "ca.crt" : "rotation/ca.crt"),
+    );
+    expect((await run(STAGED)).code).toBe(0);
+    await rm(path.join(work, "calls"), { force: true });
+
+    const rotated = await run("rotate_authority site\nrotation_phase site; echo");
+    expect(rotated.code, rotated.output).toBe(0);
+    expect(rotated.output).toContain(
+      "The rotation of the site CA that was under way is set aside, archived root-only in",
+    );
+    expect(rotated.output).toMatch(/none\n$/u);
+    const calls = (await readFile(path.join(work, "calls"), "utf8")).trim().split("\n");
+    for (const call of calls.filter((line) => line.startsWith("judged"))) {
+      expect(call).toMatch(/^judged against [12] CAs: valid$/u);
+    }
+    // Beside the staged CA, only the CA the site certificate in service needed was trusted.
+    const archives = (
+      await execFileAsync("find", [path.join(ca, "archive"), "-name", "previous.crt"])
+    ).stdout
+      .trim()
+      .split("\n");
+    const previous = archives.find((file) => !file.includes("superseded")) ?? "";
+    expect(await fingerprint(previous)).toBe(issuer);
+    expect(await readFile(path.join(ca, "ca.crt"), "utf8")).toBe(
+      await readFile(path.join(work, "etc", "main", "rotate", "trust", "site", "ca.crt"), "utf8"),
+    );
+    await openssl("verify", "-CAfile", path.join(ca, "ca.crt"), site);
+  });
+
+  it("names every device in rotate's list of what to change elsewhere, with the new CA's fingerprint", async () => {
+    const work = await temporary();
+    expect((await withInstaller([base(), stubs, made].join("\n"), work)).code).toBe(0);
+    const listed = await withInstaller([base(), stubs, "rotate_new_trust"].join("\n"), work);
+    const ca = path.join(work, "etc", "main", "routing", "site-ca", "ca.crt");
+    expect(listed.output).toContain(
+      "The site CA is new: until a device trusts it, that device refuses the sites' certificate.",
+    );
+    expect(listed.output).toContain(`checking its SHA-256 fingerprint ${await fingerprint(ca)}`);
+    const other = await withInstaller(
+      [
+        base(RECORDED.replace("certificates=private-ca", "certificates=http-01")),
+        stubs,
+        "rotate_new_trust",
+      ].join("\n"),
+    );
+    expect(other.output).not.toContain("site CA");
+  });
+
+  it("stages a new site CA for the recorded host names, in the set rotate commits", async () => {
+    const result = await withInstaller(
+      [
+        base(),
+        stubs,
+        'mkdir -p "$(rotate_staging)/trust"; ca_spec site',
+        'rotation_site && sh "$scripts_directory/server-certificate.sh" new-authority "$(rotate_staging)/trust/site" "$(fitted_common_name "$ca_common_name" " 2026-12-16")" "${ca_permitted[@]}" >/dev/null',
+        "rotate_staged_names | grep site",
+        'openssl x509 -noout -subject -ext nameConstraints -in "$(rotate_staging)/trust/site/ca.crt"',
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("trust/site/ca.key\ntrust/site/ca.crt\n");
+    expect(result.output).toContain("Site CA for ekklesia.example.org 2026-12-16");
+    for (const host of HOSTS) expect(result.output).toContain(`DNS:${host}`);
+  });
+});
+
+describe("the site CA at a takeover", () => {
+  // A takeover's record, as the restore leaves it: `site` is what it says of the site CA (site-ca=,
+  // restore_site_kind); an empty one names nothing of it, as a restore verified before it was kept.
+  const record = (result: string, mode = "takeover", site = "none") =>
+    `printf 'mode=${mode}\\nrun=20261207T023005Z-3c3c3c3c\\n${site ? `site-ca=${site}\\n` : ""}result=${result}\\nat=2026-12-07T03:00:00Z\\nkey=x\\n' >"$(restore_record_file)"`;
+  const tls = 'sh "$scripts_directory/init-tls.sh" "$(tls_directory)" >/dev/null 2>&1 || true';
+
+  it("is made by the install run taking over a run that had none, as a first install makes it, and its record then says so", async () => {
+    const result = await withInstaller(
+      [
+        base(),
+        stubs,
+        // The restore's tls step is recorded, and the run it took over had no site CA.
+        record("taking-over"),
+        tls,
+        'damaged_material | grep "site CA" || echo no-site-damage',
+        made,
+        '[[ -f "$(site_ca_directory)/ca.crt" && -f "$(site_directory)/site.crt" ]] && echo made',
+        'cat "$(restore_record_file)"',
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("no-site-damage\nmade\n");
+    // The rest of the record as it was: only what it says of the site CA changes.
+    expect(result.output).toMatch(
+      new RegExp(
+        `\\nmode=takeover\\nrun=20261207T023005Z-3c3c3c3c\\ninstallation=${INSTALLATION}\\ncomputer=\\nsite-ca=made\\nresult=taking-over\\nat=\\S+\\nchecked=\\nanchors=\\nkey=x\\n$`,
+        "u",
+      ),
+    );
+  });
+
+  it("finishes a site CA an interrupted takeover run began, from the key it made", async () => {
+    const result = await withInstaller(
+      [
+        base(),
+        stubs,
+        record("taking-over"),
+        tls,
+        // Interrupted after new-authority wrote the key, before the certificate.
+        'ca_spec site; mkdir -p "$ca_directory"',
+        'certificate_script new-authority "$ca_directory" "Site CA" ekklesia.example.org storage.example.org >/dev/null 2>&1',
+        'rm -- "$ca_directory/ca.crt"; openssl pkey -in "$ca_directory/ca.key" -pubout >"$WORK/began.pub"',
+        'damaged_material | grep "site CA" || echo no-site-damage',
+        made,
+        'openssl x509 -in "$(site_ca_directory)/ca.crt" -noout -pubkey | cmp -s - "$WORK/began.pub" && echo same-key',
+        "recorded_restore site-ca",
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("no-site-damage\nsame-key\nmade\n");
+  });
+
+  it.each([
+    ["taken-over", "takeover"],
+    ["verified", "proof"],
+  ])("is never made again once lost from a %s %s", async (result, mode) => {
+    const lost = await withInstaller(
+      [base(), stubs, record(result, mode), tls, "damaged_material"].join("\n"),
+    );
+    expect(lost.output).toContain("the site CA (");
+  });
+
+  // Its whole directory gone, not only its files: the record, never the directory being missing, says
+  // whether a takeover may make one.
+  it.each([
+    ["verified", "restored", "restored by the restore"],
+    ["taking-over", "restored", "restored by the restore"],
+    ["verified", "new", "made new by a compromise recovery"],
+    ["taking-over", "new", "made new by a compromise recovery"],
+    ["taking-over", "made", "made by the install run taking it over"],
+    ["verified", "", "named nowhere in the record"],
+    ["taking-over", "", "named nowhere in the record"],
+  ])("is never made again when lost before a %s takeover finishes (site-ca=%s: %s)", async (result, site) => {
+    const lost = await withInstaller(
+      [
+        base(),
+        stubs,
+        record(result, "takeover", site),
+        tls,
+        'rm -rf -- "$(site_ca_directory)"',
+        "damaged_material",
+      ].join("\n"),
+    );
+    expect(lost.output).toContain("the site CA (");
+    expect(lost.output).toContain("Restore it from a backup of");
+  });
+
+  it("is never made again when the one the takeover made is lost before it finishes", async () => {
+    const result = await withInstaller(
+      [
+        base(),
+        stubs,
+        record("taking-over"),
+        tls,
+        made,
+        // The install run is interrupted, and the whole directory lost, before the takeover finishes.
+        'rm -rf -- "$(site_ca_directory)"',
+        'damaged_material | grep -c "the site CA (" || true',
+        "recorded_restore site-ca",
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("1\nmade\n");
+  });
+});
