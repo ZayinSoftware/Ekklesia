@@ -17779,6 +17779,7 @@ restore_new_trust() {
 restore_site_trust() {
   local run_ca directory work
   run_ca="$(restore_staged_etc)/routing/site-ca"
+  restore_site_complete
   [[ -e "$run_ca" || -L "$run_ca" ]] || return 0
   [[ -d "$run_ca" && ! -L "$run_ca" ]] ||
     die "run ${restore_chosen[run]}'s routing/site-ca is not a directory, so its site CA cannot be restored. Nothing more was restored."
@@ -17811,7 +17812,8 @@ restore_site_trust() {
 
 # restore_site_kind: what a restore makes of the site CA, as its record keeps it (site-ca=): `restored`
 # where the run had one, `new` where a compromise recovery makes another in its place (restore_site_trust),
-# and `none` where the run had none (site_ca_first_at_takeover). Read from the run's files, staged.
+# and `none` where the run had none (site_ca_first_at_takeover). Read from the run's files, staged, once
+# restore_site_complete has found them whole.
 restore_site_kind() {
   local run_ca
   run_ca="$(restore_staged_etc)/routing/site-ca"
@@ -17822,6 +17824,23 @@ restore_site_kind() {
   else
     printf restored
   fi
+}
+
+# restore_site_lacking: the run's files hold no site CA, though its network answers say
+# CERTIFICATES=private-ca: the first install's tls step makes it, before the run's backups can start, and
+# nothing removes it, so such a run's files are incomplete. A takeover from them would be recorded as from
+# a run that had none, and make a new site CA that no device trusts (site_ca_first_at_takeover).
+restore_site_lacking() {
+  local etc
+  etc="$(restore_staged_etc)"
+  [[ ! -e "$etc/routing/site-ca" && ! -L "$etc/routing/site-ca" ]] &&
+    [[ "$(marker_get "$etc/network" certificates)" == private-ca ]]
+}
+
+# restore_site_complete: the restore never goes on from a run whose files are incomplete that way.
+restore_site_complete() {
+  ! restore_site_lacking ||
+    die "run ${restore_chosen[run]}'s network answers say CERTIFICATES=private-ca, but its files hold no site CA (routing/site-ca/), which every member's device trusts: they are incomplete, and are never taken for a run that had none, from which a new site CA would be made. Nothing more was restored: restore a run whose files hold its site CA."
 }
 
 # restore_site_whole: the site CA in place is usable, its key its certificate's and root's alone.
@@ -17849,10 +17868,12 @@ restore_new_site_trust() {
 }
 
 # restore_site_verified: the site CA as restore_site_trust leaves it, where the run had one: the run's,
-# byte for byte, or in a compromise recovery a new one.
+# byte for byte, or in a compromise recovery a new one. Never where the run's files lack the site CA
+# its network answers say it had (restore_site_lacking).
 restore_site_verified() {
   local run_ca
   run_ca="$(restore_staged_etc)/routing/site-ca"
+  ! restore_site_lacking || return 1
   [[ -e "$run_ca" || -L "$run_ca" ]] || return 0
   if [[ -n "$restore_compromised_from" ]]; then
     restore_new_site_trust
@@ -18906,6 +18927,7 @@ restore_now() {
   restore_stage_files
   # Read from the run's files as each run of the restore stages them, so that every record it writes
   # from here, its first included, says it.
+  restore_site_complete
   restore_site_ca="$(restore_site_kind)"
   restore_prepare
   if ((restore_resuming)); then

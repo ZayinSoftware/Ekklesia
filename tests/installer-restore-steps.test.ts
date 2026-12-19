@@ -1532,6 +1532,60 @@ mkdir -p "$scripts_directory" && cp "$checkout/deploy/scripts/server-certificate
         "'s own, or could not be told apart from the run's",
     );
   });
+  it("stops at a run whose network answers say private-ca but whose files hold no site CA, never taking it for a run that had none", async () => {
+    const network = (certificates: string) =>
+      `printf 'proxy=caddy\\ncertificates=${certificates}\\n' >"$WORK/${STAGED}/configuration/etc/network"`;
+    // Incomplete: the run said private-ca, and its whole routing/site-ca/ is missing from its files.
+    const incomplete = await Installation.create();
+    await staged(incomplete);
+    const lacking = await incomplete.run(
+      [
+        TARGET,
+        TRUST,
+        OWNED,
+        network("private-ca"),
+        `restore_mode=takeover; install_id=${INSTALLATION}`,
+        // A run of the restore as it stages the run's files: it stops before anything is recorded.
+        '(restore_stage_files() { :; }; restore_prepare() { echo "kind: ${restore_site_ca}"; exit 0; }; restore_now) || echo STOPPED-AT-STAGING',
+        // The configuration step, and its verification, refuse it too.
+        "(act_restore_configuration) || echo STOPPED-AT-CONFIGURATION",
+        "verify_restore_configuration || echo NOT-VERIFIED",
+      ].join("\n"),
+      { answers },
+    );
+    expect(lacking.code, lacking.output).toBe(0);
+    expect(lacking.output).not.toContain("kind:");
+    expect(lacking.output).toContain("STOPPED-AT-STAGING\n");
+    expect(lacking.output).toContain("STOPPED-AT-CONFIGURATION\n");
+    expect(lacking.output).toContain("NOT-VERIFIED\n");
+    expect(lacking.output).toContain(
+      `run ${RUN}'s network answers say CERTIFICATES=private-ca, but its files hold no site CA (routing/site-ca/), which every member's device trusts: they are incomplete, and are never taken for a run that had none`,
+    );
+    expect(await incomplete.exists("new/etc/restored/routing/site-ca")).toBe(false);
+    expect(await incomplete.exists("new/etc/restored/env")).toBe(false);
+    expect(await incomplete.exists("new/state/restored/restore")).toBe(false);
+    // A run with no site CA whose network answers say another way to its certificates is one that had
+    // none, as before: restored, verified, and recorded so.
+    const other = await Installation.create();
+    await staged(other);
+    const none = await other.run(
+      [
+        TARGET,
+        TRUST,
+        OWNED,
+        network("dns-01"),
+        `restore_mode=takeover; install_id=${INSTALLATION}`,
+        '(restore_stage_files() { :; }; restore_prepare() { echo "kind: ${restore_site_ca}"; exit 0; }; restore_now)',
+        "act_restore_configuration && verify_restore_configuration && echo VERIFIED",
+      ].join("\n"),
+      { answers },
+    );
+    expect(none.code, none.output).toBe(0);
+    expect(none.output).toContain("kind: none\n");
+    expect(none.output).toContain("VERIFIED");
+    expect(await other.exists("new/etc/restored/routing/site-ca")).toBe(false);
+  });
+
   it("says in a takeover's record what it made of the site CA, read from the run's files by every run of it, and keeps that through every later result", async () => {
     const installation = await Installation.create();
     await staged(installation);

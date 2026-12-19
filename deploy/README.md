@@ -1293,7 +1293,9 @@ with `PROXY=none` and `BACKUP_SHARE=later`, which a restore takes and refuses to
   no site CA leaves none, and a takeover with `private-ca` then makes one, as a first install does.
   The restore's record says which (`site-ca=` in `<STATE_ROOT>/<instance>/restore`): a site CA that
   was restored, or made by the takeover, and is then lost before the takeover finishes stops it as any
-  missing site CA does, and is never made again.
+  missing site CA does, and is never made again. A run whose network answers say
+  `CERTIFICATES=private-ca` but whose files hold no site CA is incomplete: the restore stops, and never
+  takes it for a run that had none.
   Only what this host's answers
   decide is set again: its host names and the settings made from them, and a superuser password for the
   new cluster alone, removed by its own step as an install run removes it. The storage-encryption
