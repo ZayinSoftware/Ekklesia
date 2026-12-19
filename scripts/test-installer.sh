@@ -4195,10 +4195,12 @@ w_constraints="$(hrun openssl x509 -noout -text -in "${w_site_ca}/ca.crt" |
   sed -n '/X509v3 Name Constraints: critical/,/Signature Algorithm/p' | sed '1d;$d;s/^ *//' | paste -sd ' ' -)"
 [[ "$w_constraints" == "Permitted: DNS:invalid IP:${w_ip}/255.255.255.255" ]] ||
   fail "W's site CA is not constrained, critically, to its one address and no host name: ${w_constraints:-none}."
-# OpenSSL ends the extension's heading line with a space: trimmed, with each line's indent.
-[[ "$(hrun openssl x509 -noout -ext subjectAltName -subject -in "${w_site}/site.crt" | sed 's/^ *//;s/ *$//' | paste -sd ' ' -)" == \
-  "X509v3 Subject Alternative Name: IP Address:${w_ip} subject=CN = Site certificate" ]] ||
-  fail "W's site certificate does not name its address alone, under a fixed common name."
+# OpenSSL ends the extension's heading line with a space: trimmed, with each line's indent. The subject
+# in RFC 2253's form, which OpenSSL 3.0 and the harness's 3.5 print alike.
+w_names="$(hrun openssl x509 -noout -ext subjectAltName -subject -nameopt RFC2253 -in "${w_site}/site.crt" |
+  sed 's/^ *//;s/ *$//' | paste -sd ' ' -)"
+[[ "$w_names" == "X509v3 Subject Alternative Name: IP Address:${w_ip} subject=CN=Site certificate" ]] ||
+  fail "W's site certificate does not name its address alone, under a fixed common name: ${w_names:-none}."
 # TEST-ONLY: certificates the site CA signs for another address and for a host name, which a device that
 # trusts it refuses.
 for name in "IP:10.254.0.24" "DNS:bank.example.com" "DNS:${w}.installer.test"; do
