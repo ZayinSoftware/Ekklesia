@@ -1139,7 +1139,7 @@ describe("compromise recovery: the plan", () => {
       `A compromise recovery would rebuild it here as instance restored, isolated, from before ${T}`,
     );
     expect(result.output).toContain(
-      "It would make every credential the installer generated new, and a new installation CA, never the run's;",
+      "It would make every credential the installer generated new, and a new installation CA (and site CA, where the run has one), never the run's;",
     );
     expect(result.output).toContain(
       `Without --plan, the compromise recovery asks you to confirm the share is the storage server's snapshot from before ${T}`,

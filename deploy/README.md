@@ -1286,8 +1286,15 @@ with `PROXY=none` and `BACKUP_SHARE=later`, which a restore takes and refuses to
   continued later reads the recorded copy again with the K and the line typed then, and proves it
   again unless both still agree with it.
 - **Restored, never generated.** Every env file, so the credentials match the dump's roles, the
-  objects' identity and each other; and the installation CA with its server certificates, which must
-  be whole or the restore stops (trust is never made again silently). Only what this host's answers
+  objects' identity and each other; the installation CA with its server certificates; and, where the
+  run had one (`CERTIFICATES=private-ca`), the site CA, which every member's device trusts. Each must be
+  whole or the restore stops (trust is never made again silently). The site certificate is not
+  restored: the install run that takes the instance over issues it again from the site CA. A run with
+  no site CA leaves none, and a takeover with `private-ca` then makes one, as a first install does.
+  The restore's record says which (`site-ca=` in `<STATE_ROOT>/<instance>/restore`): a site CA that
+  was restored, or made by the takeover, and is then lost before the takeover finishes stops it as any
+  missing site CA does, and is never made again.
+  Only what this host's answers
   decide is set again: its host names and the settings made from them, and a superuser password for the
   new cluster alone, removed by its own step as an install run removes it. The storage-encryption
   verifications come back and are voided at once: what was attested of the old host's storage says
@@ -1587,7 +1594,11 @@ It replaces:
     proxy's certificate is revoked (and any key made here deleted), and the old CA is archived in
     `routing/client-ca.archive/`. The listener stays closed until a proxy is paired again with
     `proxy-client issue`, from a request made on that machine; it then opens as it does today, the
-    address check still holding.
+    address check still holding;
+  - with `CERTIFICATES=private-ca`, **the site CA**, the same way as the installation CA: the site
+    certificate is issued again from the new one and verified against it alone, then the old CA is
+    archived in `routing/site-ca/archive/`. A `ca-rotate --site` under way is set aside the same way;
+    the old CA that the site certificate in service needs stays trusted until it is reissued.
 
 What else the env files hold stays as it is: settings, the mail relay's password, module secrets.
 
@@ -1602,10 +1613,10 @@ What else the env files hold stays as it is: settings, the mail relay's password
   don't.
 - **Then, in order,** it stops api and audit, writes the new files, provisions the roles, starts
   PostgreSQL and object storage again, then api and audit, rotates the installation CA (restarting
-  each service as its certificate is issued again) and replaces the client CA, starts the backup
-  service again with its new CA, certificate and passwords (mounting the share again first when you
-  gave its new password), and runs Doctor. The services are down or restarting for a few minutes. It
-  holds the anchors' lock, so no anchors copy runs meanwhile.
+  each service as its certificate is issued again) and the site CA, replaces the client CA, starts
+  the backup service again with its new CA, certificate and passwords (mounting the share again first
+  when you gave its new password), and runs Doctor. The services are down or restarting for a few
+  minutes. It holds the anchors' lock, so no anchors copy runs meanwhile.
 - **The share is mounted again only through this installation's own mount unit,** as it wrote it, and
   only over its own share: that is checked before the new password is staged, and again before every
   restart. The rotation ends only when both repositories open with the new passwords **and** are the
@@ -1630,7 +1641,10 @@ that, after a compromise.
 **Then give the new installation CA to whatever outside the installation trusts it,** at once: until
 it has it, it cannot verify the installation. The run lists each: your proxy (`PROXY=existing` reads
 the copy in the routes directory, and `PROXY=other` the routing endpoint's; reload it), and each proxy
-on another machine, which also needs pairing again.
+on another machine, which also needs pairing again. With `private-ca`, **every device that trusted the
+old site CA** refuses the sites until it trusts the new one: remove the old one from each and trust
+the new one, after checking the fingerprint the run printed
+([Getting the site CA onto devices, securely](#getting-the-site-ca-onto-devices-securely)).
 
 #### Recovering from a compromise
 
@@ -1671,6 +1685,11 @@ What it does, beyond a takeover's steps:
 - **The installation CA and its server certificates are made new,** as an install makes them
   (`init-tls.sh`), never the run's: the CA's key was on the old host. A proxy of your own that
   verifies the installation (`PROXY=existing` or `other`) must trust the new `ca.crt` instead.
+- **The site CA is made new too,** where the run had one (`CERTIFICATES=private-ca`), never the run's,
+  for the same reason. The takeover issues the site certificate from it. Every device that trusted the
+  old one must remove it and trust the new one, after checking the fingerprint the restore prints
+  ([Getting the site CA onto devices, securely](#getting-the-site-ca-onto-devices-securely)); the
+  restore lists it with what is held elsewhere.
 - **The signing key is replaced, never restored.** The keys repository is not read and K is not asked
   for: K may have been typed on the old host. Instead you type the old key's
   `ekklesia-audit-key-v1` line (or its fingerprint), which names the key to distrust. A new key is
@@ -4230,7 +4249,9 @@ PRIVATE=yes
   certificate. It is never mounted into a container, never exported, and never printed.
 - It is made once. If it is ever missing or damaged, the installer stops and says to restore it from a
   backup: a new one would have to be trusted again by every device. Backups keep it, as trust state,
-  with the site certificate (`routing/` is backed up; only `routing/dns/` never is).
+  with the site certificate (`routing/` is backed up; only `routing/dns/` never is), and a takeover
+  restore puts it back as it was. Only a rotation replaces it (below), and, after a compromise,
+  `rotate` or a compromise recovery.
 
 **The site certificate** (`routing/site/`) is for exactly the installation's host names, for 397 days,
 never past the site CA's end. The installer renews it, as it renews the installation's own
@@ -4342,8 +4363,13 @@ new side by side until the site certificate comes from the new one.
    `routing/site-ca/archive/`. Then remove the old site CA from every device, as above.
 
 Each step can be interrupted and run again. A step run out of order is refused and changes nothing.
-Replacing the site CA after a compromise of the server, at once and without this overlap, is not part
-of the compromise recovery (`ekklesia-install rotate`) yet; it comes with a later part of the installer.
+
+**After a compromise of the server,** the site CA is replaced at once, without this overlap: by
+`rotate` on the same host ([Replacing credentials](#replacing-credentials)), or by a compromise
+recovery's restore on a clean one ([Recovering from a compromise](#recovering-from-a-compromise)). Its
+key was on the compromised host, so no device may keep trusting the old one. Until a device trusts the
+new one, it refuses the sites' certificate: on every device, remove the old site CA and trust the new
+one, after checking the fingerprint the run printed, as above.
 
 **Which clients enforce the Name Constraints** on a CA you installed yourself is not yet confirmed for
 every platform. The installer suite confirms that OpenSSL 3 and Node refuse a certificate from the site

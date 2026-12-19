@@ -1401,7 +1401,7 @@ staged_alone() {
     return installation;
   }
 
-  const ROTATE = "write_certificates_report() { :; }\nrotate_installation_ca";
+  const ROTATE = "write_certificates_report() { :; }\nrotate_authority installation";
 
   it("trusts the staged CA beside the old, reissues every server certificate from it, and leaves it alone trusted, in one run", async () => {
     const installation = await inUse();
