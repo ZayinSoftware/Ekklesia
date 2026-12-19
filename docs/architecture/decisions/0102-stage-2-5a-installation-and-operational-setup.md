@@ -222,6 +222,9 @@
   - **§15 amended by [0117](0117-owner-password-reset-at-the-terminal.md) (2026-12-11):** in
     recovery, the host operator can set a platform owner's new password at the server's terminal,
     without mail (slice S12-1b).
+  - **§3, §7 and the S3 row amended by [0125](0125-address-only-trial-installations.md)
+    (2026-12-19):** a trial reached by the server's address alone, a fifth way in beside the four
+    paths and private mode, accepted by CI and one attended check at S11.
 - Date: 2026-11-30
 - Implements:
   - the workspace ROADMAP's Stage 2.5a, and the Stage 2 implementation plan's 2.5a rows (§5);

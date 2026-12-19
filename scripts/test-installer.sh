@@ -95,7 +95,14 @@
 #     nothing on port 80 or 443 before publish; `site-ca export` writing the public certificate alone,
 #     with its fingerprint; the sites served with the site certificate, verified against the exported
 #     CA alone; a re-run changing nothing; the site certificate renewed and served again; and another
-#     mode refused.
+#     mode refused;
+#   - an address-only trial (ADDRESS_ONLY=yes, ADR 0125), reached by its address alone: a host name
+#     refused with it; the site CA permitting that one address and no host name, OpenSSL refusing a
+#     certificate from it for another address or a host name; the trial marked as one in the install
+#     run and status; exactly three ports published; the Dashboard and the API at https://<address>,
+#     verified by curl and Node against the exported site CA alone, port 80 redirecting; and a signed
+#     link to an object, from Core's own storage provider, fetched through the storage port, refused
+#     once edited, and served sandboxed.
 
 set -Eeuo pipefail
 
@@ -170,7 +177,9 @@ n="${base}-n"
 p="${base}-p"
 q="${base}-q"
 v="${base}-v"
-instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$n" "$p" "$q" "$r" "$t" "$u" "$v" "$x" "$y")
+# ADDRESS_ONLY=yes, a trial reached by its address alone (ADR 0125).
+w="${base}-w"
+instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$n" "$p" "$q" "$r" "$t" "$u" "$v" "$w" "$x" "$y")
 # The builders the installer creates (named, so a CI sweep finds them by this run's prefix): the shared
 # one, one too small to build with, and one a test plants without the installer's mark.
 builder="${project}-b"
@@ -4144,6 +4153,163 @@ installer v-after-rotation 0 install --answers "${stage}/answers/v.env"
 expect_verified_again "V after its rotation" "doctor"
 [[ "$(v_served "${v}.installer.test" "${stage}/v-site-ca-new.crt")" == "200 2" ]] || fail "V's API is not served after its rotation."
 pass "ca-rotate --site: the new site CA beside the old and exported for the devices, the site certificate reissued from it once confirmed and served, then the new CA alone"
+
+# --- An address-only trial (ADDRESS_ONLY=yes; ADR 0125) ------------------------------------------
+
+step "An address-only trial (ADR 0125): reached by its address alone, its site CA locked to it, object storage on its own port"
+# W has no host name at all: every request below names its address, as a newcomer's browser does.
+w_ip=10.254.0.23
+add_listen_address "$w_ip"
+w_site_ca="${etc_root}/${w}/routing/site-ca"
+w_site="${etc_root}/${w}/routing/site"
+w_routing="ekklesia-${w}-routing-1"
+w_answers() { # w_answers [extra lines]: answers_for's without its host names, then the extra lines
+  answers_for "$w" | sed '/^HOSTNAME=/d;/^STORAGE_HOSTNAME=/d'
+  printf 'ADDRESS_ONLY=yes\nLISTEN_ADDRESS=%s\n%s' "$w_ip" "${1:-}"
+}
+w_answers | put "${stage}/answers/w.env"
+w_answers "HOSTNAME=${w}.installer.test"$'\n' | put "${stage}/answers/w-named.env"
+w_answers "PROXY=tunnel"$'\n' | put "${stage}/answers/w-tunnel.env"
+
+installer w-named 1 install --answers "${stage}/answers/w-named.env"
+expect_output "a host name with ADDRESS_ONLY" "HOSTNAME is refused with ADDRESS_ONLY=yes: the installation is reached by its address alone, with no host name (ADR 0125 §1)."
+installer w-tunnel 1 install --answers "${stage}/answers/w-tunnel.env"
+expect_output "a tunnel with ADDRESS_ONLY" "ADDRESS_ONLY=yes means PROXY=caddy (ADR 0125 §1), so PROXY=tunnel is refused."
+hrun test ! -e "${etc_root}/${w}" || fail "a refused address-only install made a directory."
+pass "ADDRESS_ONLY=yes refuses a host name and a tunnel, before anything is made"
+
+installer w-install 3 install --answers "${stage}/answers/w.env"
+expect_output "W" "Trial installation, reached by its address only: for trying Ekklesia, not for a church's real data."
+expect_output "W" "Reached at https://${w_ip}/ alone, by each device that trusts its site CA (ADR 0125)."
+expect_output "W" "ingress: the managed proxy, published on ${w_ip} ports 80, 443 and 8443 alone, answering nothing until publish (private-ca)"
+expect_output "W" "The site CA was made, for this server's address alone (ADR 0125 §3)."
+expect_output "W" "Closed until the initial owner exists: nothing answers on port 80, 443 or 8443."
+for name in "$w_ip" "${w_ip}:8443"; do expect_output "W" " ${name}: valid until"; done
+[[ "$(hrun sed -n 's/^\(hostnames\|address-only\|storage-port\)=//p' "${etc_root}/${w}/network")" == "${w_ip} ${w_ip}:8443"$'\n'"yes"$'\n'"8443" ]] ||
+  fail "W's network record does not hold its address, as its host names, and its storage port."
+w_setting() { hrun sed -n "s/^$1=//p" "${etc_root}/${w}/env/ekklesia.env" | tr -d '"'; }
+[[ "$(w_setting EKKLESIA_IDENTITY_BASE_URL) $(w_setting S3_DELIVERY_ENDPOINT)" == "https://${w_ip} https://${w_ip}:8443" ]] ||
+  fail "W's API is not told its origin and its delivery origin by address."
+# The site CA: permitting W's address alone and no host name; the site certificate naming the address.
+w_constraints="$(hrun openssl x509 -noout -text -in "${w_site_ca}/ca.crt" |
+  sed -n '/X509v3 Name Constraints: critical/,/Signature Algorithm/p' | sed '1d;$d;s/^ *//' | paste -sd ' ' -)"
+[[ "$w_constraints" == "Permitted: DNS:invalid IP:${w_ip}/255.255.255.255" ]] ||
+  fail "W's site CA is not constrained, critically, to its one address and no host name: ${w_constraints:-none}."
+# OpenSSL ends the extension's heading line with a space: trimmed, with each line's indent. The subject
+# in RFC 2253's form, which OpenSSL 3.0 and the harness's 3.5 print alike.
+w_names="$(hrun openssl x509 -noout -ext subjectAltName -subject -nameopt RFC2253 -in "${w_site}/site.crt" |
+  sed 's/^ *//;s/ *$//' | paste -sd ' ' -)"
+[[ "$w_names" == "X509v3 Subject Alternative Name: IP Address:${w_ip} subject=CN=Site certificate" ]] ||
+  fail "W's site certificate does not name its address alone, under a fixed common name: ${w_names:-none}."
+# TEST-ONLY: certificates the site CA signs for another address and for a host name, which a device that
+# trusts it refuses.
+for name in "IP:10.254.0.24" "DNS:bank.example.com" "DNS:${w}.installer.test"; do
+  hrun sh -c 'set -e; cd "$(mktemp -d)"
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout other.key -subj /CN=other -out other.csr 2>/dev/null
+    printf "subjectAltName = %s\nbasicConstraints = CA:FALSE\nextendedKeyUsage = serverAuth\n" "$2" >ext
+    openssl x509 -req -in other.csr -CA "$1/ca.crt" -CAkey "$1/ca.key" -set_serial 4244 -days 2 -extfile ext -out other.crt 2>/dev/null
+    if openssl verify -CAfile "$1/ca.crt" other.crt >result 2>&1; then exit 1; fi
+    grep -q "permitted subtree violation" result' constraint "$w_site_ca" "$name" ||
+    fail "OpenSSL did not refuse a certificate from W's site CA for ${name}."
+done
+# Before publish: nothing answers on any of the three ports; the routing service alone publishes them.
+for port in 80 443 8443; do
+  if hrun curl -sk --noproxy '*' -o /dev/null --max-time 5 "https://${w_ip}:${port}/" ||
+    hrun curl -s --noproxy '*' -o /dev/null --max-time 5 "http://${w_ip}:${port}/"; then
+    fail "before publish, something answered on ${w_ip}:${port}."
+  fi
+done
+w_binding() { printf '"%s/tcp":[{"HostIp":"%s","HostPort":"%s"}]' "$1" "$w_ip" "$1"; }
+[[ "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$w_routing")" == "{$(w_binding 443),$(w_binding 80),$(w_binding 8443)}" ]] ||
+  fail "W's routing service publishes $(docker inspect --format '{{json .HostConfig.PortBindings}}' "$w_routing")."
+for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${w}"); do
+  [[ "$(docker inspect --format '{{.Name}}' "$id")" == "/${w_routing}" ||
+    "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$id")" == '{}' ]] ||
+    fail "$(docker inspect --format '{{.Name}}' "$id") publishes a port."
+done
+pass "W, its owner pending, exits 3, marked as a trial; its site CA permits its one address and no host name, and OpenSSL refuses one it signs for another address or a host name; nothing answers before publish, and exactly its three ports are published"
+
+installer w-export 0 site-ca export --answers "${stage}/answers/w.env" --out "${stage}/w-site-ca.crt"
+w_password="$(openssl rand -hex 24)"
+installer_with_password w-publish 0 "$w_password" install --answers "${stage}/answers/w.env"
+expect_output "W published" "Through the listener, ${w_ip}:443:"
+expect_output "W published" "Local readiness: verified through the listener, by the installation's host names."
+expect_output "W published" "The sites are open on ${w_ip}, ports 80, 443 and 8443."
+w_served() { # w_served <port> <path>: `<status> <HTTP version>`, verified against the export alone, no SNI
+  hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{http_version}' --max-time 10 \
+    --cacert "${stage}/w-site-ca.crt" "https://${w_ip}:${1}${2}" || true
+}
+[[ "$(w_served 443 /api/v1/health/ready)" == "200 2" ]] || fail "W's API answered $(w_served 443 /api/v1/health/ready) at its address."
+redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 "http://${w_ip}/" || true)"
+[[ "$redirect" == "308 https://${w_ip}/" ]] || fail "port 80 answered W with ${redirect}, not a redirect to HTTPS."
+if hrun curl -s --noproxy '*' -o /dev/null --max-time 5 "https://${w_ip}/"; then
+  fail "W's certificate verified with the public roots alone."
+fi
+code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 "http://${w_ip}:8443/" || true)"
+[[ "$code" == 400 ]] || fail "W's storage port answered plain HTTP with ${code}."
+# TEST-ONLY: Core's own storage provider, as the API composes it, but reaching object storage through
+# W's storage port, as a browser reaches it; Node trusts the exported site CA alone besides its own.
+cat <<'SCRIPT' | put "${stage}/w-storage.mjs"
+const { createS3StorageProvider, createStorageProviderConfig } = await import(
+  "/opt/ekklesia/core/dist/storage/index.js"
+);
+const origin = process.env.W_STORAGE_ORIGIN;
+const provider = createS3StorageProvider(
+  createStorageProviderConfig(
+    {
+      accessKey: process.env.S3_ACCESS_KEY,
+      bucketPrefix: "ekklesia-trial",
+      deliveryEndpoint: origin,
+      endpoint: origin,
+      forcePathStyle: true,
+      region: "us-east-1",
+      secretKey: process.env.S3_SECRET_KEY,
+    },
+    { environment: "production" },
+  ),
+);
+const bucket = "ekklesia-trial-check";
+const body = new TextEncoder().encode("through the storage port\n");
+await provider.ensureBucket(bucket);
+await provider.put(bucket, "trial/object.txt", body, {
+  contentLength: body.byteLength,
+  contentType: "text/plain",
+});
+const url = new URL((await provider.createReadUrl(bucket, "trial/object.txt", { expiresInSeconds: 300 })).url);
+const read = await fetch(url, { headers: { origin: process.env.W_DASHBOARD_ORIGIN, cookie: "probe=1" } });
+const text = await read.text();
+const edited = await fetch(new URL(url.href.replace("object.txt", "object.txu")));
+await provider.delete(bucket, "trial/object.txt");
+console.log(`origin ${url.origin}`);
+console.log(`read ${read.status} ${text === "through the storage port\n"}`);
+console.log(`csp ${read.headers.get("content-security-policy")}`);
+console.log(`nosniff ${read.headers.get("x-content-type-options")}`);
+console.log(`cors ${read.headers.get("access-control-allow-origin")}`);
+console.log(`set-cookie ${read.headers.get("set-cookie") ?? "none"}`);
+console.log(`edited ${edited.status}`);
+SCRIPT
+hrun chmod 644 "${stage}/w-storage.mjs"
+w_storage="$(docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges "${label[@]}" \
+  -e "W_STORAGE_ORIGIN=https://${w_ip}:8443" -e "W_DASHBOARD_ORIGIN=https://${w_ip}" \
+  -e "S3_ACCESS_KEY=$(hrun sed -n 's/^S3_ACCESS_KEY=//p' "${etc_root}/${w}/env/ekklesia.env")" \
+  -e "S3_SECRET_KEY=$(hrun sed -n 's/^S3_SECRET_KEY=//p' "${etc_root}/${w}/env/ekklesia.env")" \
+  -e NODE_EXTRA_CA_CERTS=/check/ca.crt -v "${stage}/w-site-ca.crt:/check/ca.crt:ro" \
+  -v "${stage}/w-storage.mjs:/check/storage.mjs:ro" --entrypoint node "$(image_of "$w")" /check/storage.mjs 2>&1)" || {
+  printf '%s\n' "$w_storage" | tail -n 20 >&2
+  fail "Core's storage provider could not use W's object storage through its storage port."
+}
+[[ "$w_storage" == "origin https://${w_ip}:8443"$'\n'"read 200 true"$'\n'"csp sandbox"$'\n'"nosniff nosniff"$'\n'"cors https://${w_ip}"$'\n'"set-cookie none"$'\n'"edited 403" ]] ||
+  fail "W's object storage, through its storage port, answered: ${w_storage//$'\n'/; }."
+pass "publish opens W at https://${w_ip}, verified against the exported site CA alone over HTTP/2 with no host name, port 80 redirecting; a signed link from Core's own provider is read through the storage port, sandboxed, and refused once edited"
+
+installer w-status 0 status --answers "${stage}/answers/w.env"
+expect_output "W's status" "Trial:         Trial installation, reached by its address only: for trying Ekklesia, not for a church's real data."
+expect_output "W's status" "Managed proxy: on ${w_ip}, TCP ports 80, 443 and 8443: published since"
+w_before="$(instance_state "$w")"
+installer w-again 0 install --answers "${stage}/answers/w.env"
+expect_verified_again "W again" "doctor"
+diff <(printf '%s\n' "$w_before") <(printf '%s\n' "$(instance_state "$w")") >&2 || fail "W's re-run changed something."
+pass "W's status says it is a trial; a re-run of W verifies every step again and changes nothing"
 
 fi # remote
 if runs_part lifecycle; then
