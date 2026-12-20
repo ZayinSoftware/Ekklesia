@@ -1856,6 +1856,7 @@ Unless a release-blocking requirement changes:
 - Advanced accounting.
 - Automatic module updates. (Managed-device software updates are a separate model; see §5.6.)
 - Large third-party module ecosystem.
+- **Sign in with Ekklesia** (#312, maintainer decision 2026-12-20). An installation becomes the sign-in for other apps through OpenID Connect, for example the church's own Google Workspace, so staff sign in to church email with their Ekklesia account. Each installation is its own provider with its own signing key; nothing is shared between churches. It needs dependable hosting (Stage 3) and two-step sign-in first: while an installation is down nobody can sign in to the apps that rely on it, and one stolen sign-in would open all of them. Its own ADR decides the design before any code. Apps a church sets up itself come first; letting any platform register itself is a later decision. (Signing in *to* Ekklesia with Google or Apple is separate, #314, and comes right after Stage 2's public registration.)
 - Features that do not contribute to the pilot church's successful cutover or platform stability.
 
 ---
