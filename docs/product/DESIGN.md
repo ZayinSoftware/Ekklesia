@@ -868,6 +868,8 @@ The UI uses clear action language such as:
 
 Permissions are grouped by module/domain and capability.
 
+A role is edited as a matrix: one row per area, with a short name, and a **Read** and a **Write** box. Write includes Read, so ticking Write ticks Read, and unticking Read unticks Write. Each permission keeps its own box. Each tick takes effect at once, with Undo. A permission's longer description shows only when asked for.
+
 The exact simplification into combined levels (for example View vs View & Edit) may vary by domain, but the system must not collapse distinct risk boundaries merely for visual simplicity.
 
 Example: a church may need someone who can create/edit livestream schedules but cannot delete media.
