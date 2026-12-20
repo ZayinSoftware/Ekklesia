@@ -1008,6 +1008,33 @@ export const SHELL_STYLESHEET = `
   margin: 0;
 }
 
+/* Settings → System's modules (ADR 0130): one row each, its name, version and state. */
+.ek-shell-system-modules {
+  display: grid;
+  gap: ${designToken("spacing.xs")};
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ek-shell-system-modules > li {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: ${designToken("spacing.xs")} ${designToken("spacing.sm")};
+}
+
+.ek-shell-system-modules__name {
+  font-weight: ${designToken("typography.weight-medium")};
+  overflow-wrap: anywhere;
+}
+
+.ek-shell-system-modules__version {
+  color: ${designToken("text.secondary")};
+  font-size: ${designToken("typography.size-sm")};
+  font-variant-numeric: tabular-nums;
+}
+
 .ek-shell-summary__links {
   display: flex;
   flex-wrap: wrap;

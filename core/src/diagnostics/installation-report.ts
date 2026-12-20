@@ -6,8 +6,9 @@ import path from "node:path";
  * The installation report (ADR 0102 §3, §16; slice S10b): the small, versioned, credential-free copy
  * of what the installer knows that Doctor may read. The installer writes it on the host, atomically,
  * beside its root-only installation record, and mounts it read-only into the container Doctor runs
- * in. `EKKLESIA_INSTALLATION_REPORT_FILE` names it. A manual deployment has none, and every check that
- * reads it is then skipped.
+ * in and into the API, whose Settings → System shows the platform owner states and dates derived from
+ * it (ADR 0130). `EKKLESIA_INSTALLATION_REPORT_FILE` names it. A manual deployment has none, and
+ * every check that reads it is then skipped.
  *
  * **One format.** Each part of the installation the installer reports on is one optional section of
  * this report, validated here: `storageEncryption` (S10), `backups` (S6, ADR 0103 §3),

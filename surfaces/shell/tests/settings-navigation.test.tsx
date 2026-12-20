@@ -139,6 +139,17 @@ async function settle(): Promise<void> {
   });
 }
 
+/** What `GET /api/v1/installation/system` answers the owner: a release, with nothing to worry about. */
+const SYSTEM = {
+  backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "ok" },
+  certificates: { state: "ok", validUntil: "2027-03-01T00:00:00Z" },
+  channel: "release",
+  modules: [
+    { id: "signage", name: "Signage", restartRequired: false, state: "running", version: "0.3.0" },
+  ],
+  version: "0.2.11",
+};
+
 interface Rendered {
   readonly history: MemoryHostHistory;
   readonly calls: string[];
@@ -224,6 +235,12 @@ async function render(
           })
         : Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
     }
+    // Settings → System (ADR 0130): the owner's alone, as the platform-owner gate decides.
+    if (url.endsWith("/api/v1/installation/system")) {
+      return sections.includes("system")
+        ? Response.json(SYSTEM)
+        : Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
+    }
     // Settings → Email (ADR 0107): the owner's alone, as the platform-owner gate decides.
     if (url.endsWith("/api/v1/installation/mail")) {
       return sections.includes("email")
@@ -301,7 +318,9 @@ describe("the Settings landing page", () => {
     expect(required("settings-summary-branding-status").textContent).toBe(
       "No logo yet · Sidebar: name only",
     );
+    expect(required("settings-summary-system-status").textContent).toBe("Version 0.2.11");
     expect(calls.filter((call) => call === "/api/v1/installation/settings")).toHaveLength(1);
+    expect(calls.filter((call) => call === "/api/v1/installation/system")).toHaveLength(1);
     expect(calls).toContain("/api/v1/devices");
     expect(calls).toContain("/api/v1/module-lifecycle");
     // The one link that changes each area, rather than the sidebar's list again.
@@ -344,6 +363,7 @@ describe("the Settings landing page", () => {
     expect(required("settings-summary-modules-status").textContent).toBe("Module settings");
     expect(calls).not.toContain("/api/v1/devices");
     expect(calls).not.toContain("/api/v1/module-lifecycle");
+    expect(calls).not.toContain("/api/v1/installation/system");
   });
 
   it("says plainly when nothing is paired yet, and when a summary cannot be read", async () => {
@@ -365,25 +385,21 @@ describe("the Settings landing page", () => {
 });
 
 describe("the platform sections", () => {
-  it("gives System a page of its own, with Back to Settings and an honest placeholder", async () => {
-    for (const section of ["system"] as const) {
-      await act(async () => {
-        root.unmount();
-      });
-      root = createRoot(container);
-      const { titles } = await render(`/settings/${section}`);
+  it("gives System a page of its own, with Back to Settings and what the installation runs", async () => {
+    const { titles } = await render("/settings/system");
+    await settle();
 
-      const page = required(`settings-section-${section}`);
-      expect(page.querySelector("h1")?.textContent, section).toBeTruthy();
-      expect(page.textContent, section).toContain("Not available yet");
-      // No fake controls.
-      expect(page.querySelector("input, select, textarea, form"), section).toBeNull();
-      const back = page.querySelector(".ek-page-header__back");
-      expect(back?.getAttribute("href"), section).toBe("/settings");
-      expect(back?.textContent, section).toContain("Back to Settings");
-      expect(current(), section).toEqual([`select-settings-${section}`]);
-      expect(titles.at(-1), section).toMatch(/ settings$/u);
-    }
+    const page = required("settings-section-system");
+    expect(page.querySelector("h1")?.textContent).toBe("System");
+    expect(required("system-version-status").textContent).toContain("0.2.11");
+    expect(required("system-module-signage").textContent).toContain("Signage");
+    // Read-only: no controls.
+    expect(page.querySelector("input, select, textarea, form")).toBeNull();
+    const back = page.querySelector(".ek-page-header__back");
+    expect(back?.getAttribute("href")).toBe("/settings");
+    expect(back?.textContent).toContain("Back to Settings");
+    expect(current()).toEqual(["select-settings-system"]);
+    expect(titles.at(-1)).toMatch(/ settings$/u);
   });
 
   it("opens Discover itself at /settings/discover, as the place modules are found", async () => {

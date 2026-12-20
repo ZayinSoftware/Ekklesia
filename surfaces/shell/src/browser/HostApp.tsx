@@ -98,11 +98,11 @@ import {
   SettingsHomePage,
   SettingsLoadFailedPage,
   type SettingsReturn,
-  SettingsSectionPage,
   SettingsUnavailablePage,
   settingsBack,
 } from "./SettingsPages.js";
 import { ShellLayout } from "./ShellLayout.js";
+import { SystemSettingsPage } from "./SystemSettingsPage.js";
 import {
   isAccessRoute,
   resolveSettingsPage,
@@ -435,19 +435,19 @@ function SettingsPageView(props: {
         />
       ) : page.section === "access" || page.section === "accounts" ? (
         <NotFoundPage history={history} />
-      ) : page.section === "system" && props.settings !== undefined ? (
-        // System is still a placeholder; it gains only the review card (design §3.15).
-        <SettingsSectionPage history={history} returnTo={returnTo} section="system">
-          {showsSystemReviewCard(props.settings) ? (
+      ) : page.section === "system" ? (
+        // What the installation runs (ADR 0130), under Permission review's card (design §3.15).
+        <SystemSettingsPage back={settingsBack(history, returnTo)} config={config}>
+          {props.settings !== undefined && showsSystemReviewCard(props.settings) ? (
             <SystemReviewCard
               config={config}
               history={history}
               key={props.access(props.settings).viewerId}
             />
           ) : undefined}
-        </SettingsSectionPage>
+        </SystemSettingsPage>
       ) : (
-        <SettingsSectionPage history={history} returnTo={returnTo} section={page.section} />
+        <NotFoundPage history={history} />
       );
     case "discover":
       return <DiscoverPage history={history} returnTo={returnTo} view={page.view} />;
