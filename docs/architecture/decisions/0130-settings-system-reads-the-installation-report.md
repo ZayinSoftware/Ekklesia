@@ -86,9 +86,10 @@ writes `resources.yaml` without the mount, and that release's API does not read 
 ## Consequences
 
 - DESIGN.md §9.5 is met in part: the platform version, the installed modules and their versions, and
-  two health facts. Doctor in the browser, storage encryption, operating-system details and platform
-  updates are not on System; they stay with ROADMAP's Stage 1 completion milestone (platform updates
-  with Discover, ADR 0127).
+  two health facts. Doctor in the browser, storage encryption, operating-system details and the
+  platform's own update are not on System yet; they stay with ROADMAP's Stage 1 completion milestone
+  (the update beside the version, as [0127](0127-installed-modules-and-their-updates-are-one-page.md)
+  decides).
 - A church's owner sees a backup or certificate problem in the Dashboard, not only at the terminal.
 - The report reaches one more process. Its no-secrets rule, already tested on every installer run,
   now protects the API as well.

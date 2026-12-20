@@ -383,12 +383,11 @@ Initial settings categories should include room for:
 
 The canonical module-management structure is:
 
-- `/settings/discover/browse` — discover/install modules.
-- `/settings/discover/installed` — inspect and manage installed modules.
-- `/settings/discover/updates` — platform/module software updates.
+- `/settings/discover` — discover/install modules.
+- `/settings/discover/installed` — inspect, manage and update installed modules.
 - `/settings/<module-id>` — that module's own configuration.
 
-There is no normal `/settings/modules` route. User-facing module lifecycle belongs under **Discover**.
+There is no normal `/settings/modules` route. User-facing module lifecycle belongs under **Discover**. There is no separate Updates page: a module is updated where it is listed, and the platform's own update is in Settings → System ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)).
 
 Not every category needs full functionality immediately, but the navigation and ownership model should be established.
 
@@ -443,7 +442,7 @@ The first module installer does **not** require a Marketplace.
 
 Initial workflow:
 
-> **Settings → Discover → Browse → Install from repository → Paste repository URL**
+> **Settings → Discover → Install from repository → Paste repository URL**
 
 ### Inspection phase
 
@@ -507,7 +506,7 @@ The administrator should be able to use the module immediately after successful 
 
 ## 5.6 Module updates
 
-**Settings → Discover → Updates** should show for installed modules:
+**Settings → Discover → Installed** shows each installed module's update on its card, with its own **Update** action. The update's review shows:
 
 - Installed version.
 - Available version.
@@ -519,6 +518,8 @@ The administrator should be able to use the module immediately after successful 
 - Release notes/source link.
 
 Updates that request additional access must explicitly call out the new access before approval.
+
+The platform's own update is shown in Settings → System, beside its version, and a managed device's on that device's own page ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)).
 
 Automatic updates are deferred until update/rollback behavior is proven.
 
@@ -582,7 +583,7 @@ there, and nothing here interrupts it. **Owner** is the repository that implemen
 | Exit criterion | State | What remains | Owner | Intended stage |
 | --- | --- | --- | --- | --- |
 | A responsive Dashboard design system exists | Met | — | — | — |
-| Settings is a real platform surface | Partly met: Settings, its hierarchy, Displays, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)), and so do General and Branding (Stage 2.5a slice S4, [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)) and Email (slice S5, [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)); Settings → System shows the version, the modules, and whether backups and certificates are fine ([ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)) | The rest of Settings → System, and Discover's Installed and Updates pages | Core | Stage 1 completion milestone, in Track A (below) |
+| Settings is a real platform surface | Partly met: Settings, its hierarchy, Displays, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)), and so do General and Branding (Stage 2.5a slice S4, [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)) and Email (slice S5, [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)); Settings → System shows the version, the modules, and whether backups and certificates are fine ([ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)) | The rest of Settings → System, and Discover's Installed page with module updates ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)) | Core | Stage 1 completion milestone, in Track A (below) |
 | Displays are globally owned and paired in Settings | Met: Settings → Displays and `/display/setup` ([ADR 0064](../architecture/decisions/0064-stage-1-shell-review-corrections.md), [ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)) | — | — | — |
 | Signage consumes displays instead of owning pairing identity | Partly met: pairing is in Settings → Displays, but Signage keeps its own roster and labels | Modules can read a display's platform identity and name ([#12](https://github.com/ZayinSoftware/Ekklesia/issues/12)) | Core | A shared Core capability for Track B's Signage work, delivered in a Core release first (§23) |
 | | | Signage selects existing platform displays and stops naming its own | Signage | Track B, Signage, once Stage 2.5a is complete and released (§23) |
@@ -601,9 +602,10 @@ milestone of Stage 1, not a new numbered stage. It runs in **Track A, after Stag
 - Repository-based module discovery, inspection and staging (§5.5).
 - Human-readable access approval and update review (§5.5, §5.6).
 - Safe installation, activation, updates and rollback (§5.5–§5.7).
-- Settings → Discover → Installed and Updates.
-- The rest of Settings → System: its first, read-only page came before 0.2.11 (the maintainer's
-  decision of 2026-12-20, [ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)).
+- Settings → Discover → Installed, with each module's update on its card ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)).
+- The rest of Settings → System, with the platform's own update beside its version. Its first,
+  read-only page came before 0.2.11 (the maintainer's decision of 2026-12-20,
+  [ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)).
 - Signage's acceptance against the completed module installation lifecycle, coordinated with Track B.
 
 It reuses Core's verified release, artifact-validation and migration infrastructure. All existing
