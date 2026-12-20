@@ -61,6 +61,7 @@ Use exactly one `stage/` label per issue, with the same label set in every first
 - `stage/2.5-installer-bootstrap` (covers both 2.5a and 2.5b)
 - `stage/2.6-operations-production` (proposed with #303)
 - `stage/3-azure`
+- `stage/3a-text-messaging`
 - `stage/4-people`
 - `stage/5-scheduling`
 - `stage/6-media-podcast`
@@ -187,6 +188,7 @@ Modules must not independently recreate global resources.
 | Branding | Platform |
 | Mail delivery | Platform |
 | Push delivery | Platform |
+| Text message delivery | Platform |
 | Storage providers | Platform |
 | Module installation/lifecycle | Platform |
 
@@ -207,6 +209,7 @@ Examples:
 - Signage assigns content to a platform-owned display.
 - Scheduling references People records through approved public contracts rather than treating login accounts as volunteers.
 - Modules request mail delivery through the platform instead of configuring SMTP themselves.
+- Modules request text messages through the platform instead of connecting to a texting provider themselves.
 
 ## 3.4 Module ownership
 
@@ -1110,6 +1113,35 @@ Future installation-experience work, associated with this stage and with hosted 
 
 ---
 
+# 8A. Stage 3A — Text Messaging
+
+Added 2026-12-20 by the maintainer, to follow Stage 3 ([#307](https://github.com/ZayinSoftware/Ekklesia/issues/307)). Whether 1.0 needs it (§24) is not decided yet.
+
+## Goal
+
+Let a church send text messages through its own Twilio account: SMS, and RCS where the phone supports it. Texting is a platform channel beside email and push.
+
+## Scope
+
+- **Platform-owned.** Text delivery is a shared resource, like mail and push delivery (§3.3). A module asks the platform to send a text and never connects to Twilio itself.
+- **The church's own account.** The church connects its Twilio account in Settings. Its credentials stay on its own installation, as the mail settings do, and no shared service sits between the church and Twilio.
+- **Twilio first.** Other providers may follow later, as with email.
+- **Recipients come from People.** Phone numbers belong to People (§3.3), so texting needs Stage 4's records.
+- **Opting out.** Once a person replies STOP, no module texts them again.
+- **Registration.** US carriers block texts from unregistered numbers. Settings explains the church's Twilio registration in plain language.
+- **Replies and delivery status.** Twilio sends these to a web address that has to stay reachable, one reason this follows Stage 3.
+- **Deterministic.** A text goes out only when a person sends it, or when a rule the church set sends it (PRINCIPLES §17A).
+- Stage 10's notifications may then offer texts as a channel, under each person's preferences.
+
+## Exit criteria
+
+- An administrator can connect the church's Twilio account and send a test text.
+- A module can send a text through the platform with no Twilio code of its own.
+- Every module honors opt-outs.
+- Failed and pending texts are shown honestly.
+
+---
+
 # 9. Stage 4 — People
 
 ## Goal
@@ -1865,6 +1897,7 @@ Unless a release-blocking requirement changes:
 4. **Stage 2.5 — Installer and Bootstrap** (carried out as 2.5a and 2.5b) — 2.5a in progress
    - **Stage 2.6 — Operational deployment, Devices and Production** (#303; runs in Track B once 2.5a is complete and released, in parallel with Stage 2's M4 onward)
 5. **Stage 3 — Azure Production Foundation**
+   - **Stage 3A — Text Messaging** (added 2026-12-20; follows Stage 3, §8A)
 6. **Stage 4 — People**
 7. **Stage 5 — Roster and Scheduling**
 8. **Stage 6 — Media and Podcast Phase 1**
