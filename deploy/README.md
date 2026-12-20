@@ -4169,6 +4169,8 @@ The sites keep serving throughout; the routing service restarts twice, for a mom
 1. It adds a **one-time check address** to the main site, `https://<HOSTNAME>/.well-known/ekklesia-client-address/<token>`,
    with a token made for this run alone. It answers `peer <the address the listener saw>`, and it is
    the one address whose requests the routing service writes in its output, without their headers.
+   It answers for an hour at most: the routing service itself stops answering it then, whatever
+   becomes of the command, and the command waits no longer for you.
 2. It asks for it itself, from this host, which must be seen as this host's own address or Docker's.
 3. It prints the request to make **from the second machine**, for example:
 
@@ -4195,8 +4197,10 @@ The sites keep serving throughout; the routing service restarts twice, for a mom
 7. It removes the check address, restarts the routing service without it, and says the result.
 
 A failed check removes the check address and records nothing, and an earlier result stands (except
-as step 4 says). An interrupted one leaves its check address for the next `verify-client-addresses`,
-install run or hourly task to remove.
+as step 4 says). An interrupted one leaves its check address, which still answers nothing past its
+hour, for the next `verify-client-addresses`, install run or hourly task to remove. Each says so if
+it cannot confirm the routing service is running without it, or stopped, and the next one tries
+again.
 
 **What the result says afterwards.** Every install run, `status`, the hourly task and Doctor compare
 the record with the configuration now:

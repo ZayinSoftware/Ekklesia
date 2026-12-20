@@ -73,6 +73,8 @@ async function withInstaller(
 const INSTALLATION = "0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
 const TOKEN = "0123456789abcdef0123456789abcdef";
 const CHECK = `/.well-known/ekklesia-client-address/${TOKEN}`;
+// The moment, in seconds since the epoch, past which the check's route answers nothing.
+const UNTIL = 1797733600;
 
 // This host, as the stubs show it: a LAN address, loopback, and Docker's bridge. Docker's networks: the
 // default bridge, the installation's ingress network and its public network.
@@ -328,7 +330,7 @@ describe("the check's route, beside the live sites", () => {
       [
         setup(),
         'managed_caddyfile_content >"$(managed_directory)/Caddyfile"',
-        `address_check_route ${TOKEN} >"$WORK/check"`,
+        `address_check_route ${TOKEN} ${UNTIL} >"$WORK/check"`,
         '{ diff "$(managed_directory)/Caddyfile" "$WORK/check" || true; } | sed -n "s/^> //p"',
         '{ diff "$(managed_directory)/Caddyfile" "$WORK/check" || true; } | { grep -c "^<" || true; }',
         // Where it is: right after the main site's line.
@@ -337,15 +339,19 @@ describe("the check's route, beside the live sites", () => {
     );
     expect(result.code).toBe(0);
     const [added, removed, after] = [
-      result.output.split("\n").slice(0, 16).join("\n"),
-      result.output.split("\n")[16],
-      result.output.split("\n")[17],
+      result.output.split("\n").slice(0, 20).join("\n"),
+      result.output.split("\n")[20],
+      result.output.split("\n")[21],
     ];
     expect(added).toBe(
       [
-        "\t# The attended client-address check (ADR 0126), only while it runs: the address this listener",
-        "\t# saw, to whoever asks for this one-time path, which alone is logged, without headers.",
-        `\t@ekklesiaClientAddressCheck path ${CHECK}`,
+        "\t# The attended client-address check (ADR 0126), only while it runs and never past its hour: the",
+        "\t# address this listener saw, to whoever asks for this one-time path, which alone is logged,",
+        "\t# without headers.",
+        "\t@ekklesiaClientAddressCheck {",
+        `\t\tpath ${CHECK}`,
+        `\t\texpression int({time.now.unix}) < ${UNTIL}`,
+        "\t}",
         "\thandle @ekklesiaClientAddressCheck {",
         '\t\trespond "peer {remote_host}" 200',
         "\t}",
@@ -371,7 +377,7 @@ describe("the check's route, beside the live sites", () => {
         setup(),
         "answers[ORIGINS]=split; answers[DASHBOARD_HOSTNAME]=dashboard.example.org",
         'managed_caddyfile_content >"$(managed_directory)/Caddyfile"',
-        `address_check_route ${TOKEN} | grep -B1 "^\t# The attended client-address check" | head -n 1`,
+        `address_check_route ${TOKEN} ${UNTIL} | grep -B1 "^\t# The attended client-address check" | head -n 1`,
       ].join("\n"),
     );
     expect(split.output).toBe("ekklesia.example.org {\n");
@@ -380,23 +386,27 @@ describe("the check's route, beside the live sites", () => {
         setup("", "certificates=private-ca address-only=yes storage-port=9443"),
         "answers[HOSTNAME]=192.168.1.10; answers[STORAGE_HOSTNAME]=192.168.1.10:9443",
         'managed_caddyfile_content >"$(managed_directory)/Caddyfile"',
-        `address_check_route ${TOKEN} | grep -B1 "^\t# The attended client-address check" | head -n 1`,
+        `address_check_route ${TOKEN} ${UNTIL} | grep -B1 "^\t# The attended client-address check" | head -n 1`,
       ].join("\n"),
     );
     expect(trial.output).toBe("192.168.1.10 {\n");
   });
 
-  it("is refused when the main site is not in the written configuration exactly once", async () => {
+  it("is refused when the main site is not in the written configuration exactly once, or without a moment to end", async () => {
     const result = await withInstaller(
       [
         setup(),
         "printf 'storage.example.org {\\n}\\n' >\"$(managed_directory)/Caddyfile\"",
-        `address_check_route ${TOKEN} >/dev/null || echo "status $?"`,
+        `address_check_route ${TOKEN} ${UNTIL} >/dev/null || echo "status $?"`,
         "printf 'ekklesia.example.org {\\n}\\nekklesia.example.org {\\n}\\n' >\"$(managed_directory)/Caddyfile\"",
+        `address_check_route ${TOKEN} ${UNTIL} >/dev/null || echo "status $?"`,
+        "printf 'ekklesia.example.org {\\n}\\n' >\"$(managed_directory)/Caddyfile\"",
+        `address_check_route ${TOKEN} ${UNTIL} >/dev/null && echo "one site: status $?"`,
         `address_check_route ${TOKEN} >/dev/null || echo "status $?"`,
+        `address_check_route ${TOKEN} soon >/dev/null || echo "status $?"`,
       ].join("\n"),
     );
-    expect(result.output).toBe("status 1\nstatus 1\n");
+    expect(result.output).toBe("status 1\nstatus 1\none site: status 0\nstatus 1\nstatus 1\n");
   });
 
   it("is served only once published, and only while its file exists: the routing service's command", async () => {
@@ -723,20 +733,30 @@ describe("verify-client-addresses (ADR 0126)", () => {
     expect(result.output).toMatch(/status 1\nrestarts: with without\nleft: \n$/u);
   });
 
-  it("serves its address an hour at most: an answer that does not come by then ends the check", async () => {
-    // The clock reads 1000 when the route is added, then the given moment at every later reading.
+  it("serves its address an hour at most: the route itself ends then, and an answer that does not come by then ends the check", async () => {
+    // The clock reads UNTIL - 3600 when the route is added, then the given moment at every later
+    // reading. The restart with the route keeps the route as the routing service reads it.
+    const start = UNTIL - 3600;
     const clock = (later: number) =>
-      `date() { if [[ "$*" == +%s ]]; then cat "$WORK/clock" 2>/dev/null || echo 1000; echo ${later} >"$WORK/clock"; else command date "$@"; fi; }`;
+      `date() { if [[ "$*" == +%s ]]; then cat "$WORK/clock" 2>/dev/null || echo ${start}; echo ${later} >"$WORK/clock"; else command date "$@"; fi; }`;
+    const kept =
+      'address_check_restart() { if [[ -e "$(address_check_route_file)" ]]; then echo with; cp "$(address_check_route_file)" "$WORK/served"; else echo without; fi >>"$WORK/restarts"; }';
     const late =
       "ekklesia-install: the check was not finished within 60 minutes, the longest its address may serve: run this command again when the second machine is at hand. Nothing was recorded;";
-    const over = await withInstaller(command({ record: RECORD, change: clock(4600) }));
+    const over = await withInstaller(
+      command({ record: RECORD, change: `${clock(UNTIL)}\n${kept}` }),
+    );
     expect(over.output).toContain(late);
     expect(over.output).not.toContain("The listener saw");
     expect(over.output).toMatch(/status 1\nrestarts: with without\nleft: client-addresses\n$/u);
+    // The routing service stops answering at that moment by its own clock, whatever becomes of the
+    // command: the route's matcher carries it.
+    const served = await readFile(path.join(over.work, "served"), "utf8");
+    expect(served).toContain(`\t\tpath ${CHECK}\n\t\texpression int({time.now.unix}) < ${UNTIL}\n`);
     // One second left, and nobody answers: the wait itself ends.
     const waiting = await withInstaller(
       command({
-        change: `${clock(4599)}\nmkfifo "$WORK/fifo"; exec {operator_input}<>"$WORK/fifo"`,
+        change: `${clock(UNTIL - 1)}\nmkfifo "$WORK/fifo"; exec {operator_input}<>"$WORK/fifo"`,
       }),
     );
     expect(waiting.output).toContain(late);
@@ -786,7 +806,7 @@ describe("verify-client-addresses (ADR 0126)", () => {
       }),
     );
     expect(result.output).toContain(
-      "Nothing was recorded, and the routing service did not start again without the check address within 90 seconds: check it (docker logs ekklesia-main-routing-1), then run the installer, which removes it.",
+      "Nothing was recorded, and the routing service was not confirmed running without the check address (it did not come back healthy within 90 seconds, or Docker could not say its state): check it (docker logs ekklesia-main-routing-1), then run the installer, which removes it. The check address answers nothing past its hour in any case.",
     );
     expect(result.output).toMatch(
       /status 1\nrestarts: with without\nleft: client-check-under-way\n$/u,
@@ -823,6 +843,46 @@ describe("verify-client-addresses (ADR 0126)", () => {
         "",
       ].join("\n"),
     );
+  });
+
+  it("keeps the marker, and says so, unless Docker says the routing service is stopped or it came back without the route", async () => {
+    for (const inspect of ["return 1", "echo", "echo restarting"]) {
+      const result = await withInstaller(
+        [
+          setup(),
+          'touch "$(address_check_marker)" "$(address_check_route_file)"',
+          "managed_service_id() { echo routing; }",
+          `docker() { [[ "$1" == inspect ]] && { ${inspect}; }; }`,
+          'address_check_restart() { echo restarted >>"$WORK/restarts"; }',
+          "status=0; end_address_check || status=$?",
+          'echo "status $status restarts: $(cat "$WORK/restarts" 2>/dev/null)"',
+          'echo "left: $(cd "$(managed_directory)" && ls -A | paste -sd " " -)"',
+          "status=0; (address_check_failed 'the address typed is not one the listener saw') 2>&1 || status=$?",
+          'echo "failed $status"',
+        ].join("\n"),
+      );
+      expect(result.output, inspect).toBe(
+        [
+          "status 1 restarts: ",
+          "left: client-check-under-way",
+          "ekklesia-install: the address typed is not one the listener saw. Nothing was recorded, and the routing service was not confirmed running without the check address (it did not come back healthy within 90 seconds, or Docker could not say its state): check it (docker logs ekklesia-main-routing-1), then run the installer, which removes it. The check address answers nothing past its hour in any case.",
+          "failed 1",
+          "",
+        ].join("\n"),
+      );
+    }
+    // No container at all: nothing serves the route.
+    const none = await withInstaller(
+      [
+        setup(),
+        'touch "$(address_check_marker)" "$(address_check_route_file)"',
+        "managed_service_id() { :; }",
+        "docker() { return 1; }",
+        'end_address_check; echo "status $?"',
+        'echo "left: $(cd "$(managed_directory)" && ls -A | paste -sd " " -)"',
+      ].join("\n"),
+    );
+    expect(none.output).toBe("status 0\nleft: \n");
   });
 
   it("a stopped routing service is not started by the removal; it starts without the route", async () => {

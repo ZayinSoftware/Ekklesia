@@ -6962,7 +6962,9 @@ status_managed() {
 #   - Only once published, beside the live sites, for an hour at most (ADDRESS_CHECK_MOST_SECONDS). The
 #     routing service starts again with one more route in the main site, a one-time path
 #     (/.well-known/ekklesia-client-address/<128-bit token>) that answers `peer <the address it saw>`;
-#     that path alone is logged, without headers, to the routing service's own output. Everything else
+#     that path alone is logged, without headers, to the routing service's own output. The route's
+#     matcher carries the end of its hour, so the routing service itself stops answering it then,
+#     whatever becomes of the command. Everything else
 #     is the published configuration as written: the file <ETC_ROOT>/<instance>/managed-proxy/client-check
 #     is that Caddyfile with the route added, and the routing service's command chooses it while it
 #     exists (managed_start).
@@ -6978,7 +6980,8 @@ status_managed() {
 #     closes the listener, nothing trusts a forwarding header, and rate limiting is never changed.
 #   - The route is removed when the command ends, pass or fail, or when its hour is up. One cut off
 #     leaves the marker <ETC_ROOT>/<instance>/managed-proxy/client-check-under-way, and the next
-#     command, install run or hourly task removes the route (end_address_check).
+#     command, install run or hourly task removes the route (end_address_check). The marker goes only
+#     once Docker says the routing service is stopped, or it came back healthy without the route.
 
 readonly ADDRESS_CHECK_PATH_PREFIX=/.well-known/ekklesia-client-address/
 # What the result depends on: the fields address_check_assessment compares. The others in a snapshot
@@ -7155,17 +7158,23 @@ address_check_report_fields() {
   [[ "$state" == verified ]] || printf ',"clientAddressesReason":"%s"' "$detail"
 }
 
-# address_check_route <token>: the Caddyfile as written (the one the routing service runs once
-# published), with the check's route first in the main site, HOSTNAME's. Fails unless that site is
-# there exactly once.
+# address_check_route <token> <until>: the Caddyfile as written (the one the routing service runs once
+# published), with the check's route first in the main site, HOSTNAME's. The route answers only before
+# <until> (seconds since the epoch): the routing service itself stops answering then, whether or not
+# the command still runs or anything removes the route. Fails unless that site is there exactly once.
 address_check_route() {
-  HOST="${answers[HOSTNAME]}" CHECK="${ADDRESS_CHECK_PATH_PREFIX}$1" awk '
+  [[ "${2:-}" =~ ^[0-9]{10,12}$ ]] || return 1
+  HOST="${answers[HOSTNAME]}" CHECK="${ADDRESS_CHECK_PATH_PREFIX}$1" UNTIL="$2" awk '
     $0 == ENVIRON["HOST"] " {" {
       found++
       print
-      print "\t# The attended client-address check (ADR 0126), only while it runs: the address this listener"
-      print "\t# saw, to whoever asks for this one-time path, which alone is logged, without headers."
-      print "\t@ekklesiaClientAddressCheck path " ENVIRON["CHECK"]
+      print "\t# The attended client-address check (ADR 0126), only while it runs and never past its hour: the"
+      print "\t# address this listener saw, to whoever asks for this one-time path, which alone is logged,"
+      print "\t# without headers."
+      print "\t@ekklesiaClientAddressCheck {"
+      print "\t\tpath " ENVIRON["CHECK"]
+      print "\t\texpression int({time.now.unix}) < " ENVIRON["UNTIL"]
+      print "\t}"
       print "\thandle @ekklesiaClientAddressCheck {"
       print "\t\trespond \"peer {remote_host}\" 200"
       print "\t}"
@@ -7207,17 +7216,29 @@ address_check_restart() {
 }
 
 # end_address_check: the check's route removed: its configuration deleted, the routing service, when it
-# runs, started again without it, and only then the marker. Fails, the marker kept for the next command
-# or run, when the routing service did not come back healthy.
+# runs, started again without it, and only then the marker. A stopped one starts without it whenever
+# it starts. Fails, the marker kept for the next command, run or hourly task, unless Docker says the
+# routing service is stopped (or has no container), or it came back healthy without the route.
 end_address_check() {
-  local id
+  local id running
   address_check_under_way || return 0
   rm -f -- "$(address_check_route_file)"
   id="$(managed_service_id)" || return 1
-  if [[ -n "$id" && "$(docker inspect --format '{{.State.Running}}' "$id" 2>/dev/null)" == true ]]; then
-    address_check_restart || return 1
+  if [[ -n "$id" ]]; then
+    running="$(docker inspect --format '{{.State.Running}}' "$id" 2>/dev/null)" || return 1
+    case "$running" in
+    true) address_check_restart || return 1 ;;
+    false) ;;
+    *) return 1 ;;
+    esac
   fi
   rm -f -- "$(address_check_marker)"
+}
+
+# address_check_unconfirmed_words: why end_address_check failed, said for the operator.
+address_check_unconfirmed_words() {
+  printf 'the routing service was not confirmed running without the check address (it did not come back healthy within %s seconds, or Docker could not say its state): check it (docker logs %s-routing-1)' \
+    "$MANAGED_READY_WAIT_SECONDS" "$project"
 }
 
 # address_check_leftover: before any step of an install run, and in the hourly task: an interrupted
@@ -7321,7 +7342,7 @@ address_check_late_words() {
 # address_check_failed <why>: the route removed, nothing recorded, and why said.
 address_check_failed() {
   end_address_check ||
-    die "${1}. Nothing was recorded, and the routing service did not start again without the check address within ${MANAGED_READY_WAIT_SECONDS} seconds: check it (docker logs ${project}-routing-1), then run the installer, which removes it."
+    die "${1}. Nothing was recorded, and $(address_check_unconfirmed_words), then run the installer, which removes it. The check address answers nothing past its hour in any case."
   die "${1}. Nothing was recorded; the check address is removed, and the routing service serves the sites as before."
 }
 
@@ -7347,7 +7368,7 @@ address_check_setup() {
   add_ingress_overlay
   address_check_under_way || return 0
   end_address_check ||
-    die "an interrupted check's address is still in the routing service, which did not start again without it within ${MANAGED_READY_WAIT_SECONDS} seconds: check it (docker logs ${project}-routing-1). Nothing else was changed."
+    die "an interrupted check's address was not removed: $(address_check_unconfirmed_words). Nothing else was changed."
   say "An interrupted check's address was removed, and the routing service started again without it."
 }
 
@@ -7368,10 +7389,11 @@ command_verify_client_addresses() {
   path="${ADDRESS_CHECK_PATH_PREFIX}${token}"
   say "Checking, from another machine, the client addresses instance ${instance}'s managed proxy sees (ADR 0112 §2, ADR 0126)."
   # 1. The check's route, beside the live sites: the routing service started again with it. It serves
-  # for ADDRESS_CHECK_MOST_SECONDS at most: the operator's answers are waited for no longer.
+  # for ADDRESS_CHECK_MOST_SECONDS at most: its matcher ends then, and the operator's answers are waited
+  # for no longer.
   address_check_until=$(($(date +%s) + ADDRESS_CHECK_MOST_SECONDS))
   printf 'started=%s\n' "$(now_moment)" | write_file "$(address_check_marker)" 600 root:root
-  record="$(address_check_route "$token")" ||
+  record="$(address_check_route "$token" "$address_check_until")" ||
     address_check_failed "the main site, ${host}, was not found once in the routing service's configuration"
   printf '%s\n' "$record" | write_file "$(address_check_route_file)" 644 root:root
   fault_point client-check written
@@ -7436,7 +7458,7 @@ command_verify_client_addresses() {
   fault_point client-check recorded
   # 7. The route removed.
   end_address_check ||
-    die "the check passed and is recorded, but the routing service did not start again without the check address within ${MANAGED_READY_WAIT_SECONDS} seconds: check it (docker logs ${project}-routing-1), then run the installer, which removes it."
+    die "the check passed and is recorded, but $(address_check_unconfirmed_words), then run the installer, which removes it. The check address answers nothing past its hour in any case."
   refresh_managed_report "$(managed_check_lines)"
   say "Recorded in $(address_check_record_file): the addresses seen, Docker $(marker_get "$(address_check_record_file)" docker-version), and the"
   say "networking configuration the result depends on. The check address is removed, and the routing service serves the sites as before."
@@ -7653,7 +7675,7 @@ maintenance_public_certificates() {
   managed_proxy || return 0
   say "Public certificates of instance ${instance} (the managed proxy, ADR 0112 §6), $(date -u +%Y-%m-%dT%H:%M:%SZ):"
   if ! address_check_leftover; then
-    note "an interrupted client-address check's address is still in the routing service, which did not start again without it: check it (docker logs ${project}-routing-1)."
+    note "an interrupted client-address check's address was not removed: $(address_check_unconfirmed_words)."
     public_certificate_problems=1
   fi
   if ! managed_record_events; then
@@ -20888,7 +20910,7 @@ install_run() {
   tunnel_preflight
   remote_preflight
   address_check_leftover ||
-    die "an interrupted client-address check's address is still in the routing service, which did not start again without it within ${MANAGED_READY_WAIT_SECONDS} seconds: check it (docker logs ${project}-routing-1), then run the installer again. Nothing else was changed."
+    die "an interrupted client-address check's address was not removed: $(address_check_unconfirmed_words), then run the installer again. Nothing else was changed."
   # Held from here to just after the directories step, where the host names are recorded.
   take_hostnames_lock
   # Only once every check that can refuse this run has passed, the host name claim's under the lock

@@ -62,8 +62,11 @@ server's terminal, with a second machine on the server's network at hand.
   while it exists. No other route, certificate, header rule, rate limit or listener setting differs.
 - **Only the check is logged.** That path alone is written to the routing service's output, with no
   request headers, no TLS details and no response headers. Nothing else of any visitor is logged.
-- **For an hour at most.** The operator's answers are waited for no longer than an hour from when the
-  route is added; then the check fails (§5).
+- **For an hour at most, enforced by the routing service itself.** The route's matcher carries the
+  moment its hour ends (Caddy's `expression` matcher on `{time.now.unix}`), so from then on the path
+  answers 404, as any unknown path does, whether or not the command still runs and whether or not
+  anything has removed the route. The operator's answers are waited for no longer either; then the
+  check fails (§5).
 - **Two restarts.** The routing service restarts once to add the route and once to remove it, each
   waited for until healthy. The sites are otherwise up throughout, and a connection open at a
   restart (a display's, say) reconnects.
@@ -122,9 +125,13 @@ server's terminal, with a second machine on the server's network at hand.
   healthy with the route) removes the route, records nothing, and keeps an earlier result, except as
   §3 step 4 says.
 - **An interrupted check** leaves a marker, `<ETC_ROOT>/<instance>/managed-proxy/client-check-under-way`,
-  written before the route. The next `verify-client-addresses`, install run (before any step) or
-  hourly task removes the route and restarts the routing service without it, and only then the
-  marker. While the routing service is stopped, the route is removed without starting it.
+  written before the route. Its route already answers nothing past its hour (§2). The next
+  `verify-client-addresses`, install run (before any step) or hourly task removes the route and
+  restarts the routing service without it, and only then the marker. While the routing service is
+  stopped, the route is removed without starting it, so it starts without it.
+- **The marker goes only on confirmation:** Docker says the routing service is stopped (or it has no
+  container), or it came back healthy without the route. When Docker cannot say its state, or it does
+  not come back, the marker stays, the run says so, and the next one tries again.
 
 ### 6. What a passed check changes, and what it never changes
 
@@ -163,7 +170,8 @@ It never changes:
 - **The installer suite,** against a published installation whose certificates come from Pebble: its
   "second machine" is a container holding a TEST-ONLY documentation address that reaches the routing
   service directly, as 0114's suite does, never through the publication. It runs the check passing,
-  seeing only this host, with a mistyped address, and cut off, then a restart and the changes of §4.
+  seeing only this host, with a mistyped address, and cut off, its route then shown to stop
+  answering at its end with nothing removing it; then a restart and the changes of §4.
 - **Acceptance:** CI cannot show Docker's publication keeping a remote visitor's address. The
   maintainer's run from a real second machine against the real installation, at S11, is the evidence
   0112 §2 asks for, as 0114's check was for the remote proxy.
@@ -174,7 +182,8 @@ It never changes:
   check passes from another machine.
 - The check can be repeated after every Docker upgrade without taking the sites down.
 - For up to an hour, the live listener answers one extra path, behind a token nobody else knows, that
-  tells whoever asks only their own address as the server saw it.
+  tells whoever asks only their own address as the server saw it. Its end does not depend on the
+  installer: the routing service stops answering it on its own.
 - A router in front of the server is not checked. Port forwarding usually keeps a visitor's address,
   but a router's loopback path (people inside the building using the public name) may show them all as
   the router. The guide says so; the installer cannot see the router.

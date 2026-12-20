@@ -84,7 +84,8 @@
 #     from storage and through the listener; a re-run changing nothing; the attended client-address
 #     check (ADR 0126) against a stand-in second machine with a TEST-ONLY documentation address, passing
 #     and holding through a restart, failing when it saw only this host or on a mistyped address, cut
-#     off and removed by the next install run, and made stale by Docker's version and an interface;
+#     off (its route ending on its own at its end, then removed by the next install run), and made
+#     stale by Docker's version and an interface;
 #     renewal without a restart; and an expired certificate kept in service as it is;
 #   - its DNS-01 (CERTIFICATES=dns-01), in private mode with a delegated challenge zone, through the
 #     suite's TEST-ONLY DNS provider and a test DNS server (BIND) on this runner, never Cloudflare: the
@@ -3675,6 +3676,24 @@ hrun test -e "$p_check_route" -a -e "$p_check_marker" || fail "the cut-off check
 check_path="$(hrun grep -o '/\.well-known/ekklesia-client-address/[0-9a-f]\{32\}' "$p_check_route" | sed -n 1p)"
 seen="$(check_from_source "$check_path")"
 [[ "$seen" == "peer ${check_source}" ]] || fail "the cut-off check's address answered '${seen}', so was not serving."
+# Its hour ends in the routing service itself, with nothing removing it. TEST-ONLY: the end the route
+# carries is brought forward to 45 seconds from now, as if its hour had nearly passed, and the routing
+# service started with it, as the cut-off command had done.
+check_until=$(($(date +%s) + 45))
+hrun sed -i "/expression int({time.now.unix}) < /s/< [0-9][0-9]*\$/< ${check_until}/" "$p_check_route"
+hrun grep -qF "expression int({time.now.unix}) < ${check_until}" "$p_check_route" || fail "the cut-off check's end could not be brought forward."
+docker restart --time 10 "$p_routing" >/dev/null || fail "P's routing service could not be restarted."
+for _ in $(seq 1 30); do
+  [[ "$(docker inspect --format '{{.State.Health.Status}}' "$p_routing")" == healthy ]] && break
+  sleep 1
+done
+seen="$(check_from_source "$check_path")"
+(($(date +%s) < check_until)) || fail "the routing service took the cut-off check's whole remaining time to start."
+[[ "$seen" == "peer ${check_source}" ]] || fail "before its end, the cut-off check's address answered '${seen}'."
+while (($(date +%s) <= check_until)); do sleep 1; done
+seen="$(check_from_source "$check_path")"
+[[ "$seen" == "failed status 404" ]] || fail "past its end, with nothing removing it, the check address answered '${seen}', not 404."
+hrun test -e "$p_check_route" -a -e "$p_check_marker" || fail "something removed the cut-off check before its end was shown."
 installer p-check-cleanup 0 install --answers "${stage}/answers/p.env"
 expect_output "an install run after a cut-off check" "An interrupted client-address check's address was removed, and the routing service started again without it."
 expect_output "an install run after a cut-off check" "Client addresses: client addresses verified on"
@@ -3682,7 +3701,7 @@ hrun test ! -e "$p_check_route" -a ! -e "$p_check_marker" || fail "the install r
 seen="$(check_from_source "$check_path")"
 [[ "$seen" == "failed status 404" ]] || fail "the cut-off check's address answered '${seen}' after the install run, not 404."
 [[ "$(hrun cat "$p_record")" == "$record" ]] || fail "a cut-off check changed the earlier record."
-pass "a check that saw only this host, or whose typed address the listener did not see, records nothing and keeps the earlier result; one cut off while serving is removed by the next install run, which still reads it verified"
+pass "a check that saw only this host, or whose typed address the listener did not see, records nothing and keeps the earlier result; one cut off while serving stops answering at its end with nothing removing it, and the next install run removes it and still reads it verified"
 
 # What makes the result stale (ADR 0126). TEST-ONLY: the record is edited as such a change would leave
 # it. Docker's version alone asks for the check again; a networking change makes it unverified.
