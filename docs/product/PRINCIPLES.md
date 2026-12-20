@@ -237,7 +237,7 @@ Ownership must remain explicit:
 
 A Person may exist without an Account. Scheduling uses People and can contact volunteers without requiring logins. Household membership does not imply guardianship. One physical display has one platform identity and globally unique name across modules.
 
-Module configuration lives at `/settings/<module-id>`. Lifecycle management lives at `/settings/discover/browse`, `/settings/discover/installed`, and `/settings/discover/updates`; there is no normal `/settings/modules` destination. Personal preferences belong under the user/profile area. Contextual item settings are distinct from module-wide configuration.
+Module configuration lives at `/settings/<module-id>`. Lifecycle management lives at `/settings/discover` and `/settings/discover/installed`, where each module is also updated (ADR 0127); there is no normal `/settings/modules` destination. Personal preferences belong under the user/profile area. Contextual item settings are distinct from module-wide configuration.
 
 Cross-module and provider interaction must use supported public contracts. Shared UX gaps should become shared component work rather than permanent module-specific workarounds. Until resolved, document the limitation and use the safest conforming path.
 

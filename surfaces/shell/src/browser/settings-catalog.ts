@@ -26,7 +26,7 @@ export const SETTINGS_SECTION_COPY: Readonly<
     label: "Roles & Access",
   },
   accounts: {
-    description: "Everyone who can sign in, and whether they can.",
+    description: "Who can sign in.",
     icon: "settingsAccounts",
     label: "Accounts",
   },
@@ -36,12 +36,12 @@ export const SETTINGS_SECTION_COPY: Readonly<
     label: "Branding",
   },
   email: {
-    description: "How this installation sends email, and a test message to check it.",
+    description: "How email is sent.",
     icon: "settingsEmail",
     label: "Email",
   },
   displays: {
-    description: "Screens paired with this installation.",
+    description: "Paired screens.",
     icon: "settingsDisplays",
     label: "Displays",
   },
@@ -51,12 +51,12 @@ export const SETTINGS_SECTION_COPY: Readonly<
     label: "General",
   },
   navigation: {
-    description: "Organize how modules appear in the Dashboard.",
+    description: "How modules are grouped in the sidebar.",
     icon: "settingsNavigation",
     label: "Navigation",
   },
   discover: {
-    description: "Find, install, and manage the modules your church uses.",
+    description: "Find and install modules.",
     icon: "settingsDiscover",
     label: "Discover",
   },
@@ -85,8 +85,7 @@ export const DISCOVER_VIEW_COPY: Readonly<
   >
 > = Object.freeze({
   browse: {
-    description:
-      "Modules add capabilities to your church's Dashboard. Install and manage the modules your church uses.",
+    description: "Find and install modules.",
     notYet: "Finding and installing modules will happen here.",
     title: "Discover modules",
   },

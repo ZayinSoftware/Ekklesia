@@ -239,9 +239,7 @@ function AddDisplayDialog(props: {
       }
       data-testid="add-display-dialog"
       description={
-        naming
-          ? "Give it the name everyone will know it by. Every module that uses this screen shows the same name."
-          : "Enter the six-digit code the new screen shows."
+        naming ? "Give it a name everyone will know." : "Enter the code the screen shows."
       }
       dismissible={!busy}
       initialFocusRef={codeRef}
@@ -296,10 +294,7 @@ function AddDisplayDialog(props: {
               )}
             </Field>
             {asked === undefined && modules !== undefined && modules.length > 0 ? (
-              <Field
-                hint="You can change this later from the display's Change action."
-                label="Show on this screen"
-              >
+              <Field hint="You can change this later." label="Show on this screen">
                 {(control) => (
                   <SelectMenu
                     {...control}
@@ -314,8 +309,7 @@ function AddDisplayDialog(props: {
             ) : undefined}
             {asked === undefined && modules !== undefined && modules.length === 0 ? (
               <p className="ek-shell-display-card__facts" data-testid="device-pairing-no-modules">
-                No installed module shows content on screens yet. The display is paired now and
-                waits, showing its name, until one is.
+                Nothing can show on screens yet. It shows its name until something can.
               </p>
             ) : undefined}
           </>
@@ -540,7 +534,7 @@ function ChangeTargetDialog(props: {
         </>
       }
       data-testid="device-change-dialog"
-      description="The screen switches on its own within a minute. It stays the same display, with the same name."
+      description="The screen switches within a minute."
       dismissible={!saving}
       initialFocusRef={initialFocusRef}
       onDismiss={props.onDismiss}
@@ -741,11 +735,7 @@ export function DisplaysSettingsPage(props: DisplaysSettingsPageProps): ReactEle
       data-testid="settings-section-displays"
       style={{ display: "grid", gap: designToken("spacing.xl") }}
     >
-      <PageHeader
-        back={props.back}
-        description="The screens paired with this installation. Each has one name, used by every module that shows content on it."
-        title="Displays"
-      />
+      <PageHeader back={props.back} title="Displays" />
 
       {outcome === undefined ? undefined : (
         <div data-testid="device-outcome" ref={outcomeRef} tabIndex={-1}>
@@ -753,7 +743,7 @@ export function DisplaysSettingsPage(props: DisplaysSettingsPageProps): ReactEle
             <InlineNotice title="Display paired" tone="success">
               <span data-testid="device-pairing-success">
                 {outcome.shows === undefined
-                  ? `${outcome.name} is paired. It shows its name until a module is set to show on it.`
+                  ? `${outcome.name} is paired. It shows its name for now.`
                   : `${outcome.name} is paired and shows ${moduleLabel(outcome.shows)}.`}
               </span>
             </InlineNotice>
@@ -761,7 +751,7 @@ export function DisplaysSettingsPage(props: DisplaysSettingsPageProps): ReactEle
             <InlineNotice title="Display changed" tone="success">
               <span data-testid="device-change-success">
                 {outcome.shows === undefined
-                  ? `${outcome.name} now shows nothing. It shows its name until a module is set.`
+                  ? `${outcome.name} now shows its name only.`
                   : `${outcome.name} now shows ${moduleLabel(outcome.shows)}.`}
               </span>
             </InlineNotice>
@@ -788,7 +778,7 @@ export function DisplaysSettingsPage(props: DisplaysSettingsPageProps): ReactEle
       {list.kind === "loading" ? <LoadingState label="Loading displays…" /> : undefined}
       {list.kind === "denied" ? (
         <EmptyState
-          description="If you need to add or remove displays, ask an administrator."
+          description="Ask an administrator if you need access."
           title="Displays aren't available to you"
         />
       ) : undefined}
@@ -812,10 +802,7 @@ export function DisplaysSettingsPage(props: DisplaysSettingsPageProps): ReactEle
         <Panel title="Paired displays">
           {active.length === 0 && awaiting === undefined ? (
             <div data-testid="device-list-empty">
-              <EmptyState
-                description="Set up a screen above, and it appears here once it's approved."
-                title="No displays are paired yet"
-              />
+              <EmptyState description="Set up a screen above." title="No displays are paired yet" />
             </div>
           ) : (
             <ul className="ek-shell-display-list" data-testid="device-list">

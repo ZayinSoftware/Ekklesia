@@ -6,6 +6,8 @@
   in the sidebar and drawer; "no application top bar" on phones),
   [0061](0061-settings-hierarchy-and-module-settings-routes.md) (Discover entered at
   `/settings/discover/browse`; the landing page as an index)
+- Installed and Updates as Discover's two children superseded by:
+  [0127](0127-installed-modules-and-their-updates-are-one-page.md)
 - Extends: [0036](0036-managed-device-identity-and-pairing.md),
   [0039](0039-shared-design-tokens-and-elements.md),
   [0057](0057-dashboard-urls-are-host-owned-routes.md),

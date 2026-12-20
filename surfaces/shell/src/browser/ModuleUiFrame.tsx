@@ -133,8 +133,7 @@ export function ModuleUiFrame(props: ModuleUiFrameProps): ReactElement {
       ) : undefined}
       {status === "failed" ? (
         <p data-testid="module-error" style={{ color: designToken("text.danger"), margin: 0 }}>
-          This module’s interface could not be loaded. Try another module, or ask an administrator
-          to check the installation.
+          This module couldn’t be loaded. Try again later, or ask an administrator.
         </p>
       ) : undefined}
       <div
