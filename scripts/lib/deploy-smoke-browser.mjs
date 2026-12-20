@@ -911,7 +911,7 @@ check(
   );
   check(
     await waitFor(
-      `${selector("branding-logo-removed")} && ${selector("branding-logo-none")}`,
+      `${selector("branding-logo-removed")} && !${selector("branding-logo-preview")}`,
       "the logo removed",
     ),
     "removing the logo asks first, in the page, then removes it",

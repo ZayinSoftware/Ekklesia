@@ -13,6 +13,7 @@ import {
   FolderPlus,
   FolderTree,
   GripVertical,
+  ImageUp,
   KeyRound,
   LayoutDashboard,
   LogOut,
@@ -69,6 +70,8 @@ export const SHELL_ICONS = Object.freeze({
   groupDelete: Trash2,
   groupEdit: Pencil,
   groupNew: FolderPlus,
+  /** The box a church's logo is dropped on or chosen through (Settings → Branding). */
+  logoUpload: ImageUp,
   module: Blocks,
   moveDown: ArrowDown,
   moveIntoGroup: FolderInput,

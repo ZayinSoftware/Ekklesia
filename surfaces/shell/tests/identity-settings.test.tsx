@@ -162,6 +162,38 @@ async function chooseFile(file: File): Promise<void> {
   });
 }
 
+/** Drags a file over the logo box and drops it there, as a browser does; answers whether the page
+ * took the drop from the browser (so the browser never opens the file in its place). */
+async function dropFile(file: File | undefined, options: { readonly drop?: boolean } = {}) {
+  const box = required("branding-logo-choose");
+  const dataTransfer = {
+    dropEffect: "none",
+    files: file === undefined ? [] : [file],
+    types: ["Files"],
+  };
+  const fire = (type: string): Event => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+    box.dispatchEvent(event);
+    return event;
+  };
+  let taken = false;
+  await act(async () => {
+    fire("dragenter");
+    fire("dragover");
+    await settle();
+  });
+  const highlighted = box.dataset.dragging === "true";
+  const label = required("branding-logo-choose-label").textContent;
+  if (options.drop !== false) {
+    await act(async () => {
+      taken = fire("drop").defaultPrevented;
+      await settle();
+    });
+  }
+  return { dropEffect: dataTransfer.dropEffect, highlighted, label, taken };
+}
+
 /** Whether Branding offers the sidebar choice: shown, and not held while something else is saved. */
 function sidebarChoiceOffered(): boolean {
   const group = query("branding-sidebar") as HTMLFieldSetElement | null;
@@ -382,8 +414,10 @@ describe("Settings → Branding", () => {
   it("uploads a logo, typed as its file, and the sidebar shows it at once", async () => {
     const { platform } = await render("/settings/branding", { name: NAME, sidebar: "both" });
 
-    expect(required("branding-logo-none").textContent).toBe("No logo yet.");
-    expect(required("branding-logo-choose").textContent).toBe("Upload a logo");
+    expect(query("branding-logo-preview")).toBeNull();
+    expect(required("branding-logo-choose-label").textContent).toBe(
+      "Drop your logo here or choose a file",
+    );
     expect(sidebarCard()).toEqual({ name: NAME });
 
     await chooseFile(png());
@@ -400,11 +434,86 @@ describe("Settings → Branding", () => {
     expect(required("branding-logo-preview").getAttribute("src")).toBe(logo);
     expect(required("branding-logo-preview").tagName).toBe("IMG");
     expect(required("branding-logo-saved")).not.toBeNull();
-    expect(required("branding-logo-choose").textContent).toBe("Replace logo");
+    expect(required("branding-logo-choose-label").textContent).toBe(
+      "Drop a new logo here or choose a file",
+    );
     expect(sidebarCard()).toEqual({ logo, name: NAME });
     expect(
       required("settings-section-branding").querySelector("svg img, object, iframe"),
     ).toBeNull();
+  });
+
+  it("uploads a logo dropped on the logo box, which says so while the file is held over it", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "both" });
+
+    const dropped = await dropFile(png());
+
+    expect(dropped).toMatchObject({
+      dropEffect: "copy",
+      highlighted: true,
+      label: "Drop to upload",
+      taken: true,
+    });
+    expect(writes(platform)).toEqual([
+      expect.objectContaining({ method: "PUT", path: "/api/v1/installation/settings/logo" }),
+    ]);
+    expect(required("branding-logo-preview").getAttribute("src")).toBe(
+      `${apiBaseUrl}${platform.logoPath()}`,
+    );
+    expect(required("branding-logo-choose").dataset.dragging).toBeUndefined();
+  });
+
+  it("checks a dropped file as it checks a chosen one", async () => {
+    const { platform } = await render("/settings/branding");
+
+    await dropFile(new File(["GIF89a"], "logo.gif", { type: "image/gif" }));
+
+    expect(required("branding-logo-error").textContent).toBe(
+      "The logo must be a PNG or SVG image.",
+    );
+    expect(writes(platform)).toEqual([]);
+  });
+
+  it("takes a drop from the browser but ignores it while a change is on its way", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    let release: () => void = () => undefined;
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      hold: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+      status: 200,
+    });
+    await chooseSidebar("hidden");
+    expect(required("branding-logo-choose").getAttribute("aria-disabled")).toBe("true");
+
+    const dropped = await dropFile(png());
+
+    // Still taken from the browser, so it never opens the file in place of the Dashboard.
+    expect(dropped).toMatchObject({ dropEffect: "none", highlighted: false, taken: true });
+    expect(writes(platform)).toHaveLength(1);
+    // Pressing the box while it waits opens nothing either.
+    const picker = vi.spyOn(required("branding-logo-file") as HTMLInputElement, "click");
+    await click("branding-logo-choose");
+    expect(picker).not.toHaveBeenCalled();
+
+    await act(async () => {
+      release();
+      await settle();
+    });
+    expect(required("branding-logo-choose").getAttribute("aria-disabled")).toBeNull();
+    await click("branding-logo-choose");
+    expect(picker).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the logo's hint and the sidebar's choices short", async () => {
+    await render("/settings/branding", { logo: true, name: NAME });
+
+    expect(required("branding-logo").textContent).toContain("PNG or SVG, up to 256 KB");
+    expect(required("branding-logo").textContent).not.toMatch(/script|animation/iu);
+    // The panel is titled Sidebar: no choice says it again.
+    for (const option of required("branding-sidebar").querySelectorAll("label")) {
+      expect(option.textContent).not.toMatch(/sidebar/iu);
+    }
   });
 
   it("refuses a file that can't be a logo before sending it", async () => {
@@ -441,7 +550,7 @@ describe("Settings → Branding", () => {
       [
         { code: "INSTALLATION_LOGO_INVALID", refusal: "INSTALLATION_LOGO_UNSAFE" },
         400,
-        "such as a script, a link to another file, or animation",
+        "Save it again as a plain SVG, or use a PNG",
       ],
       [
         { code: "INSTALLATION_LOGO_INVALID", refusal: "INSTALLATION_LOGO_TOO_COMPLEX" },
@@ -636,7 +745,7 @@ describe("Settings → Branding saves the sidebar choice as it is picked (issue 
     await chooseSidebar("logo");
     // The choice stays usable while its save is on its way; the logo's controls wait.
     expect(sidebarChoiceOffered()).toBe(true);
-    expect((required("branding-logo-choose") as HTMLButtonElement).disabled).toBe(true);
+    expect(required("branding-logo-choose").getAttribute("aria-disabled")).toBe("true");
     await chooseSidebar("both");
     await chooseSidebar("hidden");
     expect(sidebarChecked()).toBe("hidden");
@@ -652,7 +761,7 @@ describe("Settings → Branding saves the sidebar choice as it is picked (issue 
     expect(sidebarChecked()).toBe("hidden");
     expect(sidebarCard()).toBeUndefined();
     expect(required("branding-sidebar-saved").textContent).toBe("Saved");
-    expect((required("branding-logo-choose") as HTMLButtonElement).disabled).toBe(false);
+    expect(required("branding-logo-choose").getAttribute("aria-disabled")).toBeNull();
 
     // Undo goes back to what was stored before the picks, not to a choice passed on the way.
     await click("branding-sidebar-undo");

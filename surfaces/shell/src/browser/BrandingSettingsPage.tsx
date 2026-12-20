@@ -9,7 +9,15 @@ import {
   type PageHeaderBack,
   Panel,
 } from "@ekklesia/ui";
-import { type ChangeEvent, type ReactElement, useEffect, useId, useRef, useState } from "react";
+import {
+  type ChangeEvent,
+  type DragEvent,
+  type ReactElement,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import type { EkklesiaHostConfig } from "../host-protocol.js";
 import {
   INSTALLATION_LOGO_MAX_BYTES,
@@ -34,15 +42,17 @@ import {
   useIdentitySettings,
 } from "./identity-settings.js";
 import { SETTINGS_SECTION_COPY, settingsSectionDestination } from "./settings-catalog.js";
+import { ShellIcon } from "./shell-icons.js";
 
 /**
  * Settings → Branding (ADR 0102 §9, slice S4c): the church's logo, and what the top of the sidebar
  * shows. The platform owner's alone: Settings lists it for nobody else, and every route behind it
  * refuses anyone else.
  *
- * - **The logo** is one PNG or SVG file of at most 256 KB. The server checks every file, and refuses
- *   an SVG that could run a script, load another file, or animate; the page names why in words. It
- *   is only ever shown as an image, never placed in the page. Removing it asks first.
+ * - **The logo** is one PNG or SVG file of at most 256 KB, dropped on the logo box or chosen through
+ *   it. The server checks every file, and refuses an SVG that could run a script, load another
+ *   file, or animate; the page says so only when that happens. It is only ever shown as an image,
+ *   never placed in the page. Removing it asks first.
  * - **The sidebar** shows the name only (the default), the logo only, the name and the logo, or
  *   nothing at all (DESIGN.md §4.2). The choice is the sidebar's alone: sign-in still shows the name
  *   and the logo. It saves for everyone as soon as it is picked, with no Save button, and shows
@@ -59,32 +69,35 @@ const LOGO_REFUSAL = Object.freeze({
     "This image is too large or too detailed to use as a logo. Try a smaller image.",
   INSTALLATION_LOGO_TOO_LARGE: "The logo must be a file of at most 256 KB.",
   INSTALLATION_LOGO_UNSAFE:
-    "This SVG contains something a logo can't include, such as a script, a link to another file, or animation. Export it as a plain SVG, or use a PNG.",
+    "This SVG can't be used as a logo. Save it again as a plain SVG, or use a PNG.",
   INSTALLATION_LOGO_UNSUPPORTED_TYPE: "The logo must be a PNG or SVG image.",
 } as const satisfies Readonly<Record<string, string>>);
 
+/** The panel is titled Sidebar, so no option says "sidebar" again; a choice whose label says it
+ * all has no description. */
 const SIDEBAR_OPTIONS: readonly ChoiceOption<SidebarChoice>[] = [
+  { label: SIDEBAR_CHOICE_LABEL.name, value: "name" },
   {
-    description: "Your church's name at the top of the sidebar.",
-    label: SIDEBAR_CHOICE_LABEL.name,
-    value: "name",
-  },
-  {
-    description: "Your logo at the top of the sidebar. Until there is a logo, the name shows.",
+    description: "The name shows until there is a logo.",
     label: SIDEBAR_CHOICE_LABEL.logo,
     value: "logo",
   },
   {
-    description: "Your logo with the name beside it. On the narrow sidebar, the logo alone.",
+    description: "The logo alone when collapsed.",
     label: SIDEBAR_CHOICE_LABEL.both,
     value: "both",
   },
   {
-    description: "Nothing at the top of the sidebar. Sign-in still shows the name and the logo.",
+    description: "Sign-in still shows the name and logo.",
     label: SIDEBAR_CHOICE_LABEL.hidden,
     value: "hidden",
   },
 ];
+
+/** Whether a drag carries files, the only thing the logo box takes. */
+function carriesFiles(event: DragEvent<HTMLElement>): boolean {
+  return [...event.dataTransfer.types].includes("Files");
+}
 
 export interface BrandingSettingsPageProps {
   readonly config: EkklesiaHostConfig;
@@ -172,7 +185,7 @@ function SidebarForm(props: {
   return (
     <div className="ek-shell-identity-form" ref={form}>
       <ChoiceGroup
-        description="What the top of the sidebar shows, for everyone."
+        description="Shown to everyone."
         disabled={props.disabled}
         legend="What the sidebar shows"
         legendHidden
@@ -233,6 +246,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
   const [busy, setBusy] = useState<Busy | undefined>(undefined);
   const [logoError, setLogoError] = useState<string | undefined>(undefined);
   const [removing, setRemoving] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const fileHintId = useId();
   const outcomeRef = useRef<HTMLDivElement>(null);
@@ -299,11 +313,52 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
     }
   };
 
+  const sidebar = useAutosavedField<SidebarChoice>({
+    action: "sidebar",
+    adopt,
+    field: (settings) => ({ revision: settings.sidebarRevision, value: settings.sidebar }),
+    notify: (failure) =>
+      show(
+        failure.uncertain
+          ? { copy: failure, kind: "uncertain" }
+          : { copy: failure, kind: "failed" },
+      ),
+    recover,
+    save: (revision, choice) => saveInstallationSidebar(config, revision, choice),
+    view,
+  });
+  const sidebarSaving = sidebar.status.kind === "saving";
+
+  // The logo waits while any change is on its way, the sidebar choice's included.
+  const logoLocked = busy !== undefined || sidebarSaving;
+
   const upload = (event: ChangeEvent<HTMLInputElement>): void => {
     const file = event.target.files?.[0];
     // Cleared at once, so choosing the same file again is a new choice.
     event.target.value = "";
-    if (file === undefined || view === undefined || busy !== undefined) {
+    take(file);
+  };
+
+  /** A file dropped on the logo box. Always taken from the browser, so a drop while the logo waits
+   * never opens the file in place of the Dashboard; then ignored. */
+  const drop = (event: DragEvent<HTMLButtonElement>): void => {
+    event.preventDefault();
+    setDragging(false);
+    if (!logoLocked) {
+      take(event.dataTransfer.files[0]);
+    }
+  };
+  const dragOver = (event: DragEvent<HTMLButtonElement>): void => {
+    if (!carriesFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = logoLocked ? "none" : "copy";
+    setDragging(!logoLocked);
+  };
+
+  const take = (file: File | undefined): void => {
+    if (file === undefined || view === undefined || logoLocked) {
       return;
     }
     const mediaType = logoMediaType(file);
@@ -345,22 +400,6 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
       (next) => ({ kind: "logo-removed", revision: next.logoRevision }),
     );
   };
-
-  const sidebar = useAutosavedField<SidebarChoice>({
-    action: "sidebar",
-    adopt,
-    field: (settings) => ({ revision: settings.sidebarRevision, value: settings.sidebar }),
-    notify: (failure) =>
-      show(
-        failure.uncertain
-          ? { copy: failure, kind: "uncertain" }
-          : { copy: failure, kind: "failed" },
-      ),
-    recover,
-    save: (revision, choice) => saveInstallationSidebar(config, revision, choice),
-    view,
-  });
-  const sidebarSaving = sidebar.status.kind === "saving";
 
   const chooseSidebar = (choice: SidebarChoice): void => {
     setOutcome(undefined);
@@ -427,63 +466,81 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
         <>
           <Panel title="Logo">
             <div className="ek-shell-identity-section" data-testid="branding-logo">
-              {view.logo === null ? (
-                <p data-testid="branding-logo-none">No logo yet.</p>
-              ) : (
-                <div className="ek-shell-identity-logo">
-                  <img
-                    alt="Your church's logo"
-                    data-testid="branding-logo-preview"
-                    decoding="async"
-                    src={view.logo.url}
-                  />
-                </div>
-              )}
-              <p className="ek-shell-identity-hint" id={fileHintId}>
-                A PNG or SVG file of at most 256 KB. An SVG can't contain scripts, links to other
-                files, or animation.
-              </p>
-              {logoError === undefined ? undefined : (
-                <InlineNotice title="This file can't be used" tone="danger">
-                  <span data-testid="branding-logo-error">{logoError}</span>
-                </InlineNotice>
-              )}
               <input
                 accept="image/png,image/svg+xml,.png,.svg"
                 aria-describedby={fileHintId}
                 className="ek-shell-visually-hidden"
                 data-testid="branding-logo-file"
-                disabled={busy !== undefined || sidebarSaving}
+                disabled={logoLocked}
                 onChange={upload}
                 ref={fileInput}
                 tabIndex={-1}
                 type="file"
               />
-              <div className="ek-shell-identity-actions">
-                <Button
-                  aria-describedby={fileHintId}
-                  data-testid="branding-logo-choose"
-                  disabled={busy !== undefined || sidebarSaving}
-                  onClick={() => fileInput.current?.click()}
-                  variant={view.logo === null ? "primary" : "secondary"}
+              {/* One box: it shows the logo, and takes a new one dropped on it or chosen through it.
+                  Never `disabled`, so a file dropped while the logo waits is still caught here (see
+                  `drop`). */}
+              <button
+                aria-describedby={fileHintId}
+                aria-disabled={logoLocked ? "true" : undefined}
+                className="ek-shell-logo-drop ek-focusable"
+                data-dragging={dragging ? "true" : undefined}
+                data-testid="branding-logo-choose"
+                onClick={() => {
+                  if (!logoLocked) {
+                    fileInput.current?.click();
+                  }
+                }}
+                onDragEnter={dragOver}
+                onDragLeave={() => setDragging(false)}
+                onDragOver={dragOver}
+                onDrop={drop}
+                type="button"
+              >
+                {view.logo === null ? (
+                  <ShellIcon name="logoUpload" size={28} />
+                ) : (
+                  <img
+                    alt="Your church's logo"
+                    className="ek-shell-logo-drop__preview"
+                    data-testid="branding-logo-preview"
+                    decoding="async"
+                    src={view.logo.url}
+                  />
+                )}
+                <span
+                  className="ek-shell-logo-drop__title"
+                  data-testid="branding-logo-choose-label"
                 >
                   {busy === "upload"
                     ? "Uploading…"
-                    : view.logo === null
-                      ? "Upload a logo"
-                      : "Replace logo"}
-                </Button>
-                {view.logo === null ? undefined : (
+                    : dragging
+                      ? "Drop to upload"
+                      : view.logo === null
+                        ? "Drop your logo here or choose a file"
+                        : "Drop a new logo here or choose a file"}
+                </span>
+                <span className="ek-shell-logo-drop__hint" id={fileHintId}>
+                  PNG or SVG, up to 256 KB
+                </span>
+              </button>
+              {logoError === undefined ? undefined : (
+                <InlineNotice title="This file can't be used" tone="danger">
+                  <span data-testid="branding-logo-error">{logoError}</span>
+                </InlineNotice>
+              )}
+              {view.logo === null ? undefined : (
+                <div className="ek-shell-identity-actions">
                   <Button
                     data-testid="branding-logo-remove"
-                    disabled={busy !== undefined || sidebarSaving}
+                    disabled={logoLocked}
                     onClick={() => setRemoving(true)}
                     variant="danger"
                   >
                     Remove logo
                   </Button>
-                )}
-              </div>
+                </div>
+              )}
             </div>
           </Panel>
 
