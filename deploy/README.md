@@ -258,6 +258,7 @@ sudo deploy/ekklesia-install tunnel-provision --answers provision.env  # PROXY=t
 sudo deploy/ekklesia-install tunnel-remove --answers remove.env        # TUNNEL=managed: at Cloudflare too
 sudo deploy/ekklesia-install proxy-client issue --instance main --name edge1 --csr edge1.csr  # PROXY_LISTEN
 sudo deploy/ekklesia-install proxy-client verify-source --instance main  # attended, from other machines
+sudo deploy/ekklesia-install verify-client-addresses --instance main     # PROXY=caddy: attended, likewise
 ```
 
 An install that leaves the installation healthy but its initial owner pending, because no password
@@ -4113,8 +4114,9 @@ they read into the installation report, and Doctor reads it there:
   failed, at once, until one succeeds. Once published, a **failure** (`NOT READY`) under 7 days, once
   expired, or when the listener does not serve it as it must. Before `publish` nothing is served, so
   what would fail is a warning, and `publish` is the gate.
-- `network.managed-proxy`: before `publish` or published, and *client addresses unverified* (a
-  warning, below).
+- `network.managed-proxy`: before `publish` or published, and what the client addresses are (below).
+  It passes once published with client addresses *verified*; *to check again* and *unverified* are
+  warnings, and so is a trial whatever its check says.
 
 **The hourly task** reads the routing service's certificate events (its own log, in its ACME volume,
 from where it last read) and reports each failed attempt **once, as it occurs**, not when a threshold is
@@ -4147,9 +4149,70 @@ it also does the installation's own certificates' daily work, and exits 1 when s
 **Client addresses.** Every visitor reaches the routing service through Docker's publication, and it
 trusts no forwarding header from anyone: the client address is the connection's own. Docker may
 replace that with a gateway's address for some paths (ADR 0114 found local connections arrive that
-way). Until the attended check from another machine has passed for this listener, which a later part
-of the installer adds, every run and `status` say *client addresses unverified: audit attribution
-reduced*. Rate limiting stays on all the while, never loosened because addresses may be shared.
+way). Until the attended check from another machine has passed for this listener
+([Checking client addresses](#checking-client-addresses)), every run and `status` say *client
+addresses unverified: audit attribution reduced*. Rate limiting stays on all the while, never loosened
+because addresses may be shared, and nothing about the listener changes with the check's result.
+
+#### Checking client addresses
+
+Only a request from another machine can show that the listener sees each visitor's own address (ADR
+0112 §2, ADR 0126). Run the check once the sites are published, on this host, at a terminal, with a
+second machine on the server's network at hand (a laptop is enough):
+
+```sh
+sudo deploy/ekklesia-install verify-client-addresses --instance main
+```
+
+The sites keep serving throughout; the routing service restarts twice, for a moment each time.
+
+1. It adds a **one-time check address** to the main site, `https://<HOSTNAME>/.well-known/ekklesia-client-address/<token>`,
+   with a token made for this run alone. It answers `peer <the address the listener saw>`, and it is
+   the one address whose requests the routing service writes in its output, without their headers.
+   It answers for an hour at most: the routing service itself stops answering it then, whatever
+   becomes of the command, and the command waits no longer for you.
+2. It asks for it itself, from this host, which must be seen as this host's own address or Docker's.
+3. It prints the request to make **from the second machine**, for example:
+
+   ```sh
+   curl --resolve ekklesia.example.org:443:192.168.1.10 \
+     https://ekklesia.example.org/.well-known/ekklesia-client-address/<token>
+   ```
+
+   `--resolve` sends it to `LISTEN_ADDRESS` directly, so a router that cannot loop a request back to
+   its own public address does not get in the way. With `CERTIFICATES=private-ca`, add
+   `--cacert <file>` with the site CA from `site-ca export`. It must answer `peer <that machine's own
+   address>`; read that machine's address on it (`ip -4 addr`, or `ipconfig` on Windows).
+4. When you press Enter, it shows every address that asked for the check address since its own
+   request. It fails, recording nothing, when none did, and also when one is this host's or Docker's:
+   then the request was made on this server, or Docker's publication replaces visitors' addresses on
+   this host, and any earlier result is removed too.
+5. You confirm by **typing the second machine's own address**, which must be one of those shown.
+6. It reads the configuration the result depends on before and after, and records nothing if they
+   differ. Otherwise it records, in `<ETC_ROOT>/<instance>/managed-proxy/client-addresses` (root's,
+   mode 600): the date, the addresses seen and the one you typed, the Docker engine's version, the
+   daemon's rootless and user-namespace state, `LISTEN_ADDRESS` and the interface holding it, this
+   host's addresses, every Docker network's subnet and gateway, and the routing service's published
+   ports.
+7. It removes the check address, restarts the routing service without it, and says the result.
+
+A failed check removes the check address and records nothing, and an earlier result stands (except
+as step 4 says). An interrupted one leaves its check address, which still answers nothing past its
+hour, for the next `verify-client-addresses`, install run or hourly task to remove. Each says so if
+it cannot confirm the routing service is running without it, or stopped, and the next one tries
+again.
+
+**What the result says afterwards.** Every install run, `status`, the hourly task and Doctor compare
+the record with the configuration now:
+- **verified**: nothing it depends on changed. Doctor's `network.managed-proxy` passes.
+- **to check again**: only Docker's version changed. The result is not counted under the new version;
+  run the check again.
+- **unverified**, saying what changed: `LISTEN_ADDRESS`, the interface holding it, the published
+  ports, or the daemon becoming rootless or remapping user ids. Run the check again.
+
+The record is in a directory no backup holds, so a restored installation, or a takeover, starts
+unverified: run the check again once it is published. Removing the record by hand makes the
+installation unverified, never the other way round.
 
 #### Certificates through DNS-01
 

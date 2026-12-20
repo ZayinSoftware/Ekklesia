@@ -504,12 +504,57 @@ export type ManagedProxySite = (
   readonly lastFailure?: PublicCertificateFailure | undefined;
 };
 
+/**
+ * ADR 0112 §2 and ADR 0126: the installer's last comparison of the attended client-address check
+ * (`ekklesia-install verify-client-addresses`, from a second machine) with the configuration as it now
+ * is. No state closes the listener or changes rate limiting; each changes only what is reported.
+ */
+export type ManagedProxyClientAddresses =
+  /** No check recorded, or one the configuration no longer matches (`clientAddressesReason`). */
+  | "unverified"
+  /** Docker's version changed since the check: due again, and never verified under the new one. */
+  | "revalidate"
+  | "verified";
+
+export const MANAGED_PROXY_CLIENT_ADDRESSES: readonly ManagedProxyClientAddresses[] = Object.freeze(
+  ["unverified", "revalidate", "verified"],
+);
+
+/** Why a recorded check no longer holds: what changed since it passed. */
+export type ManagedProxyClientAddressChange =
+  | "listen-address"
+  | "daemon"
+  | "listen-interface"
+  | "binding"
+  | "unreadable"
+  | "docker-version";
+
+export const MANAGED_PROXY_CLIENT_ADDRESS_CHANGES: readonly ManagedProxyClientAddressChange[] =
+  Object.freeze([
+    "listen-address",
+    "daemon",
+    "listen-interface",
+    "binding",
+    "unreadable",
+    "docker-version",
+  ]);
+
 export interface ManagedProxySection {
   /** When the installer last read the certificates, RFC 3339 in UTC. */
   readonly inspectedAt: string;
   readonly phase: ManagedProxyPhase;
-  /** ADR 0112 §2: unverified until the attended check against this listener has passed. */
-  readonly clientAddresses: "unverified";
+  /** ADR 0112 §2, ADR 0126: unverified until the attended check against this listener has passed. */
+  readonly clientAddresses: ManagedProxyClientAddresses;
+  /**
+   * When the recorded check passed, RFC 3339 in UTC: with `verified` and `revalidate`, and with
+   * `unverified` when a recorded check no longer holds. Absent when none was recorded.
+   */
+  readonly clientAddressesCheckedAt?: string | undefined;
+  /**
+   * What changed since the recorded check: `docker-version` with `revalidate`, another with
+   * `unverified`. Absent with `verified`, and when none was recorded.
+   */
+  readonly clientAddressesReason?: ManagedProxyClientAddressChange | undefined;
   /** ADR 0125 §6: present, and true, only for an installation reached by its address alone. */
   readonly trial?: true | undefined;
   /** One per name of `PUBLIC_HOSTNAMES`, in its order. */
@@ -944,11 +989,33 @@ function managedProxySection(value: unknown): ManagedProxySection {
   const section = exactObject(
     value,
     ["inspectedAt", "phase", "clientAddresses", "sites"],
-    ["trial"],
+    ["trial", "clientAddressesCheckedAt", "clientAddressesReason"],
   );
   const inspectedAt = timestamp(section.inspectedAt);
   const phase = oneOf(section.phase, ["challenge-only", "published"] as const, "managed-proxy");
-  const clientAddresses = oneOf(section.clientAddresses, ["unverified"] as const, "managed-proxy");
+  const clientAddresses = oneOf(
+    section.clientAddresses,
+    MANAGED_PROXY_CLIENT_ADDRESSES,
+    "managed-proxy",
+  );
+  const checkedAt =
+    section.clientAddressesCheckedAt === undefined
+      ? undefined
+      : timestamp(section.clientAddressesCheckedAt);
+  const reason =
+    section.clientAddressesReason === undefined
+      ? undefined
+      : oneOf(section.clientAddressesReason, MANAGED_PROXY_CLIENT_ADDRESS_CHANGES, "managed-proxy");
+  // ADR 0126: a check holds, is due again after Docker's version changed, or no longer holds for a
+  // named change; a report without a recorded check carries neither field. Anything else was not
+  // written by these rules.
+  const consistent =
+    clientAddresses === "verified"
+      ? checkedAt !== undefined && reason === undefined
+      : clientAddresses === "revalidate"
+        ? checkedAt !== undefined && reason === "docker-version"
+        : (checkedAt === undefined) === (reason === undefined) && reason !== "docker-version";
+  if (!consistent) invalid("managed-proxy");
   if (section.trial !== undefined && section.trial !== true) invalid("managed-proxy");
   if (
     !Array.isArray(section.sites) ||
@@ -962,6 +1029,8 @@ function managedProxySection(value: unknown): ManagedProxySection {
     inspectedAt,
     phase,
     clientAddresses,
+    ...(checkedAt === undefined ? {} : { clientAddressesCheckedAt: checkedAt }),
+    ...(reason === undefined ? {} : { clientAddressesReason: reason }),
     ...(section.trial === true ? { trial: true as const } : {}),
     sites: Object.freeze(sites),
   });

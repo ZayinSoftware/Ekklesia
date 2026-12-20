@@ -12,6 +12,7 @@
 #   sudo deploy/ekklesia-install maintenance certificates [--instance NAME] [--reissue NAME]
 #   sudo deploy/ekklesia-install ca-rotate [--instance NAME] [--confirm NAME] [--finish]
 #   sudo deploy/ekklesia-install site-ca export --out FILE [--instance NAME]
+#   sudo deploy/ekklesia-install verify-client-addresses [--instance NAME]
 #   sudo deploy/ekklesia-install rotate [--answers FILE] [--instance NAME] [--confirm NAME]
 #   sudo deploy/ekklesia-install tunnel-remove    [--answers FILE] [--instance NAME] [--confirm NAME]
 #   sudo deploy/ekklesia-install tunnel-provision --answers FILE [--instance NAME] [--confirm NAME]
@@ -203,6 +204,7 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --confirm NAME
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --finish --confirm NAME
        ekklesia-install site-ca export --out FILE [--answers FILE] [--instance NAME]
+       ekklesia-install verify-client-addresses [--answers FILE] [--instance NAME]
        ekklesia-install tunnel-remove    [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install tunnel-provision --answers FILE [--instance NAME] [--confirm NAME]
        ekklesia-install proxy-client issue|renew --name PROXY (--csr FILE | --generate-key)
@@ -6089,8 +6091,9 @@ HEALTH
 # managed_start: the routing service's command. The marker, read when it starts, chooses the
 # configuration; a restart is what puts a new choice in service.
 managed_start() {
-  printf 'if [ -e %s/published ]; then exec caddy run --config %s/Caddyfile --adapter caddyfile; fi; exec caddy run --config %s/challenge.json' \
-    "$MANAGED_CONTAINER_DIRECTORY" "$MANAGED_CONTAINER_DIRECTORY" "$MANAGED_CONTAINER_DIRECTORY"
+  local d="$MANAGED_CONTAINER_DIRECTORY"
+  printf 'if [ -e %s/published ]; then if [ -e %s/client-check ]; then exec caddy run --config %s/client-check --adapter caddyfile; fi; exec caddy run --config %s/Caddyfile --adapter caddyfile; fi; exec caddy run --config %s/challenge.json' \
+    "$d" "$d" "$d" "$d" "$d"
 }
 
 # managed_digest: what the routing service runs with, whichever configuration the marker chooses. Its
@@ -6833,12 +6836,6 @@ verify_managed_publish() {
 
 # --- Readiness and status ---------------------------------------------------------------------------
 
-# managed_client_address_words: §2's line, on every run and in status, until the attended check of this
-# listener (its own slice) has passed.
-managed_client_address_words() {
-  printf 'client addresses unverified: audit attribution reduced. The listener trusts no forwarding header, and rate limiting stays on (ADR 0112 §2)'
-}
-
 managed_ca_words() {
   if managed_private_ca; then
     printf "the installation's own site CA (CERTIFICATES=private-ca), which each device trusts once its fingerprint is checked"
@@ -6956,6 +6953,516 @@ status_managed() {
   ! managed_dns || say "               $(dns_words)"
   ! managed_private_ca || say "               $(site_words)"
   say "               $(managed_client_address_words)."
+}
+
+# --- The attended client-address check (ADR 0112 §2, ADR 0126) --------------------------------------
+# ADR 0112 §2 keeps the managed proxy's listener open while its client addresses are unverified, and
+# every run, `status` and Doctor say so. `ekklesia-install verify-client-addresses` is the attended check
+# from a second machine that ADR 0112 §2 asks for, as ADR 0126 decides it:
+#   - Only once published, beside the live sites, for an hour at most (ADDRESS_CHECK_MOST_SECONDS). The
+#     routing service starts again with one more route in the main site, a one-time path
+#     (/.well-known/ekklesia-client-address/<128-bit token>) that answers `peer <the address it saw>`;
+#     that path alone is logged, without headers, to the routing service's own output. The route's
+#     matcher carries the end of its hour, so the routing service itself stops answering it then,
+#     whatever becomes of the command. Everything else
+#     is the published configuration as written: the file <ETC_ROOT>/<instance>/managed-proxy/client-check
+#     is that Caddyfile with the route added, and the routing service's command chooses it while it
+#     exists (managed_start).
+#   - This host asks first, and must be seen as its own address or Docker's. The operator then asks
+#     from a second machine, at LISTEN_ADDRESS directly, and types that machine's own address, which
+#     must be one the listener saw. Any address seen that is this host's or Docker's fails the check,
+#     and removes an earlier result: the publication replaces visitors' addresses here.
+#   - What the result depends on is read before the route and after the confirmation, and the two must
+#     agree. <ETC_ROOT>/<instance>/managed-proxy/client-addresses, which no backup holds (a restore starts
+#     unverified), records it: the addresses seen, Docker's version, and the networking configuration.
+#   - Every run, `status` and the report compare it with now (address_check_assessment): verified;
+#     revalidate when only Docker's version changed (ADR 0114's V1); unverified otherwise. No state
+#     closes the listener, nothing trusts a forwarding header, and rate limiting is never changed.
+#   - The route is removed when the command ends, pass or fail, or when its hour is up. One cut off
+#     leaves the marker <ETC_ROOT>/<instance>/managed-proxy/client-check-under-way, and the next
+#     command, install run or hourly task removes the route (end_address_check). The marker goes only
+#     once Docker says the routing service is stopped, or it came back healthy without the route.
+
+readonly ADDRESS_CHECK_PATH_PREFIX=/.well-known/ekklesia-client-address/
+# What the result depends on: the fields address_check_assessment compares. The others in a snapshot
+# (host-addresses, docker-networks) are recorded, never compared.
+readonly ADDRESS_CHECK_FIELDS=(docker-version rootless userns listen listen-interface binding)
+# The longest the check address serves: the operator has this long, from when it is added, to make the
+# second machine's request and answer.
+readonly ADDRESS_CHECK_MOST_SECONDS=3600
+address_check_until=0
+
+address_check_record_file() { printf '%s/client-addresses' "$(managed_directory)"; }
+address_check_route_file() { printf '%s/client-check' "$(managed_directory)"; }
+address_check_marker() { printf '%s/client-check-under-way' "$(managed_directory)"; }
+address_check_under_way() { [[ -e "$(address_check_marker)" || -e "$(address_check_route_file)" ]]; }
+
+# address_check_recorded_at: when the recorded check passed, or nothing for a record without that.
+address_check_recorded_at() {
+  local at
+  at="$(marker_get "$(address_check_record_file)" verified-at)"
+  [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && printf '%s' "$at"
+  return 0
+}
+
+# managed_service_id: the routing service's container, running or not, by its Compose labels alone.
+managed_service_id() {
+  docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" \
+    --filter "label=com.docker.compose.service=routing" | sed -n 1p
+}
+
+# managed_published_binding: the routing service's port bindings, as the publication check reads them,
+# or nothing when it has no container.
+managed_published_binding() {
+  local id
+  id="$(managed_service_id)" || return 1
+  [[ -n "$id" ]] || return 0
+  docker inspect --format '{{range $port, $bindings := .HostConfig.PortBindings}}{{range $bindings}}{{.HostIp}}:{{.HostPort}}/{{$port}} {{end}}{{end}}' "$id" |
+    sed 's/ *$//'
+}
+
+address_check_expected_binding() { managed_expected_bindings | sed 's/ *$//'; }
+
+# address_check_snapshot: what the check's result depends on, as it is now: Docker's version and mode,
+# LISTEN_ADDRESS and its interface, the routing service's bindings, and (recorded only) this host's
+# addresses and Docker's networks. Fails when any of it cannot be read.
+address_check_snapshot() {
+  local hosts networks security version interface binding address
+  address="$(listen_address)"
+  version="$(docker_engine_version)" && [[ -n "$version" ]] || return 1
+  security="$(docker_security)" || return 1
+  hosts="$(host_ipv4_addresses)" || return 1
+  networks="$(docker_ipv4_networks)" || return 1
+  interface="$(listen_interface "$address" "$hosts")"
+  binding="$(managed_published_binding)" || return 1
+  printf 'docker-version=%s\n' "$version"
+  printf 'rootless=%s\nuserns=%s\n' "$(sed 's/.*rootless=\([a-z]*\).*/\1/' <<<"$security")" "$(sed 's/.*userns=\([a-z]*\).*/\1/' <<<"$security")"
+  printf 'listen=%s\n' "$address"
+  printf 'listen-interface=%s\n' "${interface:--}"
+  printf 'host-addresses=%s\n' "$(awk '{ print $2 }' <<<"$hosts" | sort -u | paste -sd ' ' -)"
+  printf 'docker-networks=%s\n' "$(awk '{ print $1 ">" $2 }' <<<"$networks" | paste -sd ' ' -)"
+  printf 'binding=%s\n' "${binding:-none}"
+}
+
+# address_check_configuration: the snapshot, with everything the result depends on known: LISTEN_ADDRESS'
+# interface found, and the routing service published on exactly its bindings. Fails otherwise, so a
+# check never records evidence that is missing or unreadable.
+address_check_configuration() {
+  local snapshot
+  snapshot="$(address_check_snapshot)" || return 1
+  [[ "$(snapshot_get "$snapshot" listen-interface)" != - &&
+    "$(snapshot_get "$snapshot" binding)" == "$(address_check_expected_binding)" ]] || return 1
+  printf '%s\n' "$snapshot"
+}
+
+# address_check_unchanged <before> <after>: what the result depends on is the same in both.
+address_check_unchanged() {
+  local field
+  for field in "${ADDRESS_CHECK_FIELDS[@]}"; do
+    [[ "$(snapshot_get "$1" "$field")" == "$(snapshot_get "$2" "$field")" ]] || return 1
+  done
+}
+
+# address_check_assessment: one line, `<state> <detail>`, comparing the recorded check with now:
+#   unverified -                 no record (or one without the moment it passed)
+#   unverified <what>            the configuration no longer matches the record: listen-address, daemon,
+#                                listen-interface or binding; unreadable when it could not be read
+#   revalidate docker-version    only Docker's version changed: never counted as verified under the new one
+#   verified -                   the record holds
+address_check_assessment() {
+  local record now field
+  record="$(address_check_record_file)"
+  [[ -f "$record" && ! -L "$record" && -n "$(address_check_recorded_at)" ]] || {
+    echo "unverified -"
+    return 0
+  }
+  [[ "$(marker_get "$record" listen)" == "$(listen_address)" ]] || {
+    echo "unverified listen-address"
+    return 0
+  }
+  now="$(address_check_snapshot)" || {
+    echo "unverified unreadable"
+    return 0
+  }
+  [[ "$(snapshot_get "$now" rootless)" == no && "$(snapshot_get "$now" userns)" == no &&
+    "$(marker_get "$record" rootless)" == no && "$(marker_get "$record" userns)" == no ]] || {
+    echo "unverified daemon"
+    return 0
+  }
+  field="$(snapshot_get "$now" listen-interface)"
+  [[ "$field" != - && "$field" == "$(marker_get "$record" listen-interface)" ]] || {
+    echo "unverified listen-interface"
+    return 0
+  }
+  # The record holds exactly the expected bindings (the check records nothing else); now, a routing
+  # service with no container (made again by the next run) has none.
+  field="$(snapshot_get "$now" binding)"
+  [[ "$(marker_get "$record" binding)" == "$(address_check_expected_binding)" &&
+    ("$field" == none || "$field" == "$(marker_get "$record" binding)") ]] || {
+    echo "unverified binding"
+    return 0
+  }
+  [[ "$(snapshot_get "$now" docker-version)" == "$(marker_get "$record" docker-version)" ]] || {
+    echo "revalidate docker-version"
+    return 0
+  }
+  echo "verified -"
+}
+
+# address_check_change_words <what>: why a recorded check no longer holds, as every report says it.
+address_check_change_words() {
+  case "$1" in
+  listen-address) printf 'LISTEN_ADDRESS is not the address it checked' ;;
+  daemon) printf 'the Docker daemon is rootless or remaps user ids' ;;
+  listen-interface) printf "LISTEN_ADDRESS is on another interface, or no longer this host's" ;;
+  binding) printf "the routing service's published ports are not the ones it checked" ;;
+  *) printf 'the configuration it depends on could not be read' ;;
+  esac
+}
+
+# address_check_words <assessment>: §2's line, as every run and `status` say it.
+address_check_words() {
+  local state detail record at
+  read -r state detail <<<"$1"
+  record="$(address_check_record_file)"
+  at="$(address_check_recorded_at)"
+  case "$state" in
+  verified)
+    printf 'client addresses verified on %s, from %s, by the attended check from another machine (ADR 0126). The listener trusts no forwarding header, and rate limiting is unchanged' \
+      "$at" "$(marker_get "$record" confirmed)"
+    ;;
+  revalidate)
+    printf 'client addresses verified on %s under Docker %s, which has since changed to %s, so not verified under it: repeat the attended check, ekklesia-install verify-client-addresses (ADR 0126). The listener trusts no forwarding header, and rate limiting is unchanged' \
+      "$at" "$(marker_get "$record" docker-version)" "$(docker_engine_version || true)"
+    ;;
+  *)
+    printf 'client addresses unverified: audit attribution reduced'
+    [[ "$detail" == - || -z "$detail" ]] || printf '; the check of %s no longer holds, as %s' "$at" "$(address_check_change_words "$detail")"
+    printf '. The listener trusts no forwarding header, and rate limiting stays on (ADR 0112 §2). %s from another machine: ekklesia-install verify-client-addresses (ADR 0126)' \
+      "$(managed_published && printf 'Check them' || printf 'Once published, check them')"
+    ;;
+  esac
+}
+
+# managed_client_address_words: §2's line, on every run and in status.
+managed_client_address_words() { address_check_words "$(address_check_assessment)"; }
+
+# address_check_report_fields <assessment>: the report's fields after `clientAddresses`, for a record:
+# when its check passed, and, unless it holds, why not. Nothing without a record.
+address_check_report_fields() {
+  local state detail at
+  read -r state detail <<<"$1"
+  at="$(address_check_recorded_at)"
+  [[ -n "$at" ]] && ! [[ "$state" == unverified && "$detail" == - ]] || return 0
+  printf ',"clientAddressesCheckedAt":"%s"' "$at"
+  [[ "$state" == verified ]] || printf ',"clientAddressesReason":"%s"' "$detail"
+}
+
+# address_check_route <token> <until>: the Caddyfile as written (the one the routing service runs once
+# published), with the check's route first in the main site, HOSTNAME's. The route answers only before
+# <until> (seconds since the epoch): the routing service itself stops answering then, whether or not
+# the command still runs or anything removes the route. Fails unless that site is there exactly once.
+address_check_route() {
+  [[ "${2:-}" =~ ^[0-9]{10,12}$ ]] || return 1
+  HOST="${answers[HOSTNAME]}" CHECK="${ADDRESS_CHECK_PATH_PREFIX}$1" UNTIL="$2" awk '
+    $0 == ENVIRON["HOST"] " {" {
+      found++
+      print
+      print "\t# The attended client-address check (ADR 0126), only while it runs and never past its hour: the"
+      print "\t# address this listener saw, to whoever asks for this one-time path, which alone is logged,"
+      print "\t# without headers."
+      print "\t@ekklesiaClientAddressCheck {"
+      print "\t\tpath " ENVIRON["CHECK"]
+      print "\t\texpression int({time.now.unix}) < " ENVIRON["UNTIL"]
+      print "\t}"
+      print "\thandle @ekklesiaClientAddressCheck {"
+      print "\t\trespond \"peer {remote_host}\" 200"
+      print "\t}"
+      print "\t@ekklesiaNotClientAddressCheck not path " ENVIRON["CHECK"]
+      print "\tlog_skip @ekklesiaNotClientAddressCheck"
+      print "\tlog ekklesia-client-address {"
+      print "\t\toutput stdout"
+      print "\t\tformat filter {"
+      print "\t\t\trequest>headers delete"
+      print "\t\t\trequest>tls delete"
+      print "\t\t\tresp_headers delete"
+      print "\t\t}"
+      print "\t}"
+      next
+    }
+    { print }
+    END { exit found != 1 }' "$(managed_directory)/Caddyfile"
+}
+
+# managed_runs_current_start: the routing service runs this installer's command, which serves the
+# check's configuration while it exists; one an earlier installer started would not.
+managed_runs_current_start() {
+  local id
+  id="$(managed_service_id)" && [[ -n "$id" ]] || return 1
+  [[ "$(docker inspect --format '{{index .Config.Entrypoint 2}}' "$id" 2>/dev/null)" == "$(managed_start)" ]]
+}
+
+# address_check_restart: the routing service started again, reading the configuration the files in
+# managed-proxy/ choose now, and waited for until healthy (MANAGED_READY_WAIT_SECONDS).
+address_check_restart() {
+  local id deadline
+  id="$(managed_service_id)" && [[ -n "$id" ]] || return 1
+  docker restart --time 30 "$id" >/dev/null || return 1
+  deadline="$(deadline_now "$MANAGED_READY_WAIT_SECONDS")"
+  until [[ "$(docker_deadline="$deadline" docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id" 2>/dev/null)" == "running healthy" ]]; do
+    deadline_left "$deadline" 2 || return 1
+    without_lock sleep 2
+  done
+}
+
+# end_address_check: the check's route removed: its configuration deleted, the routing service, when it
+# runs, started again without it, and only then the marker. A stopped one starts without it whenever
+# it starts. Fails, the marker kept for the next command, run or hourly task, unless Docker says the
+# routing service is stopped (or has no container), or it came back healthy without the route.
+end_address_check() {
+  local id running
+  address_check_under_way || return 0
+  rm -f -- "$(address_check_route_file)"
+  id="$(managed_service_id)" || return 1
+  if [[ -n "$id" ]]; then
+    running="$(docker inspect --format '{{.State.Running}}' "$id" 2>/dev/null)" || return 1
+    case "$running" in
+    true) address_check_restart || return 1 ;;
+    false) ;;
+    *) return 1 ;;
+    esac
+  fi
+  rm -f -- "$(address_check_marker)"
+}
+
+# address_check_unconfirmed_words: why end_address_check failed, said for the operator.
+address_check_unconfirmed_words() {
+  printf 'the routing service was not confirmed running without the check address (it did not come back healthy within %s seconds, or Docker could not say its state): check it (docker logs %s-routing-1)' \
+    "$MANAGED_READY_WAIT_SECONDS" "$project"
+}
+
+# address_check_leftover: before any step of an install run, and in the hourly task: an interrupted
+# check's route removed.
+address_check_leftover() {
+  managed_proxy && address_check_under_way || return 0
+  end_address_check || return 1
+  say "    An interrupted client-address check's address was removed, and the routing service started again without it."
+}
+
+# address_check_kind <address>: `local` (this host's own, or loopback), `docker` (a Docker network's
+# gateway, or inside one), `visitor` (neither), or `unknown` when either list cannot be read.
+address_check_kind() {
+  local hosts networks subnet gateway
+  if [[ "$1" == 127.* ]]; then
+    echo local
+    return 0
+  fi
+  hosts="$(host_ipv4_addresses)" || {
+    echo unknown
+    return 0
+  }
+  if A="$1" awk '{ split($2, p, "/"); if (p[1] == ENVIRON["A"]) found = 1 } END { exit !found }' <<<"$hosts"; then
+    echo local
+    return 0
+  fi
+  networks="$(docker_ipv4_networks)" || {
+    echo unknown
+    return 0
+  }
+  while read -r subnet gateway; do
+    [[ -n "$subnet" ]] || continue
+    if [[ "$gateway" == "$1" ]] || address_in "$1" "$subnet"; then
+      echo docker
+      return 0
+    fi
+  done <<<"$networks"
+  echo visitor
+}
+
+address_check_kind_words() {
+  case "$1" in
+  local) printf "this host's own address" ;;
+  docker) printf "an address of Docker's" ;;
+  visitor) printf "another machine's address" ;;
+  *) printf "not known: this host's addresses or Docker's networks could not be read" ;;
+  esac
+}
+
+# address_check_probe <host> <address> <path>: the check route's answer from this host, `peer <address>`,
+# through the listener and verified as a visitor's browser would (with the site CA, or the endpoint's
+# test roots, as every check through the listener is); `failed <reason>` otherwise.
+address_check_probe() {
+  local roots ca="" mounts=(-v "$scripts_directory/client-address-check.mjs:/check/client-address-check.mjs:ro")
+  roots="$(managed_test_roots)"
+  if [[ -n "$roots" ]]; then
+    mounts+=(-v "${roots}:/check/roots.pem:ro")
+    ca=/check/roots.pem
+  fi
+  docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" "${mounts[@]}" \
+    -e "CHECK_CA_FILE=${ca}" --entrypoint node "$image_tag" /check/client-address-check.mjs probe "$1" "$2" "$3" 2>/dev/null
+}
+
+# address_check_seen <path>: every address the routing service's output (standard input) shows asking
+# for the check's path, one per line.
+address_check_seen() {
+  docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+    -v "$scripts_directory/client-address-check.mjs:/check/client-address-check.mjs:ro" \
+    --entrypoint node "$image_tag" /check/client-address-check.mjs seen "$1"
+}
+
+# address_check_ca_words: the CA file the second machine's request trusts, said for the operator, or
+# nothing when the certificates are publicly trusted.
+address_check_ca_words() {
+  if managed_private_ca; then
+    printf 'the site CA, as ekklesia-install site-ca export --instance %s --out FILE writes it' "$instance"
+  elif [[ -n "$(acme_endpoint public-roots)" ]]; then
+    printf "the test ACME endpoint's roots, %s/%s" "$checkout" "$(acme_endpoint public-roots)"
+  fi
+}
+
+# address_check_read <prompt> <variable>: one line from the operator, who runs this command attended,
+# within the time left for the check address (ADDRESS_CHECK_MOST_SECONDS from when it was added).
+address_check_read() {
+  local reply="" left status=0
+  left=$((address_check_until - $(date +%s)))
+  ((left > 0)) || address_check_failed "$(address_check_late_words)"
+  read -r -t "$left" -u "$operator_input" -p "${1}: " reply || status=$?
+  ((status <= 128)) || address_check_failed "$(address_check_late_words)"
+  ((status == 0)) || address_check_failed "the command needs a person to answer it"
+  printf -v "$2" '%s' "$reply"
+}
+
+address_check_late_words() {
+  printf 'the check was not finished within %s minutes, the longest its address may serve: run this command again when the second machine is at hand' \
+    "$((ADDRESS_CHECK_MOST_SECONDS / 60))"
+}
+
+# address_check_failed <why>: the route removed, nothing recorded, and why said.
+address_check_failed() {
+  end_address_check ||
+    die "${1}. Nothing was recorded, and $(address_check_unconfirmed_words), then run the installer, which removes it. The check address answers nothing past its hour in any case."
+  die "${1}. Nothing was recorded; the check address is removed, and the routing service serves the sites as before."
+}
+
+# address_check_setup: this installation, with the managed proxy, its answers as recorded, and an
+# interrupted check's route removed.
+address_check_setup() {
+  require_root
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  refuse_fenced_instance
+  refuse_upgrading_instance
+  refuse_rotating_instance
+  [[ "$(recorded_network proxy)" == caddy ]] ||
+    die "instance ${instance} does not use the managed proxy (PROXY=caddy), whose client addresses this checks (ADR 0112 §2). Nothing was changed."
+  answers[PROXY]=caddy
+  answers[ORIGINS]="$(recorded_network origins)"
+  answers[PRIVATE]="$(recorded_network private)"
+  recorded_hostname_answers
+  [[ -n "${answers[HOSTNAME]:-}" ]] ||
+    die "instance ${instance} is not installed yet: run the installer (install) first. Nothing was changed."
+  add_ingress_overlay
+  address_check_under_way || return 0
+  end_address_check ||
+    die "an interrupted check's address was not removed: $(address_check_unconfirmed_words). Nothing else was changed."
+  say "An interrupted check's address was removed, and the routing service started again without it."
+}
+
+# verify-client-addresses (ADR 0126): the attended check, from another machine, that the managed proxy's
+# listener sees each visitor's own address (ADR 0112 §2), beside the live sites.
+command_verify_client_addresses() {
+  local token path before after seen own kind line typed record started address host ca reason
+  address_check_setup
+  managed_published ||
+    die "instance ${instance} is not published yet: the check runs beside the live sites, so it comes after publish, the install run's last step. Nothing was changed."
+  healthy routing && managed_runs_current_start ||
+    die "instance ${instance}'s routing service is not running healthy with this installer's configuration: run the installer (install) first. Nothing was changed."
+  before="$(address_check_configuration)" ||
+    die "the configuration the result depends on could not be read, or the routing service is not published on exactly $(listen_address) TCP $(managed_ports_words). Nothing was changed."
+  token="$(openssl rand -hex 16)" && [[ "$token" =~ ^[0-9a-f]{32}$ ]] || die "a one-time token could not be made. Nothing was changed."
+  host="${answers[HOSTNAME]}"
+  address="$(listen_address)"
+  path="${ADDRESS_CHECK_PATH_PREFIX}${token}"
+  say "Checking, from another machine, the client addresses instance ${instance}'s managed proxy sees (ADR 0112 §2, ADR 0126)."
+  # 1. The check's route, beside the live sites: the routing service started again with it. It serves
+  # for ADDRESS_CHECK_MOST_SECONDS at most: its matcher ends then, and the operator's answers are waited
+  # for no longer.
+  address_check_until=$(($(date +%s) + ADDRESS_CHECK_MOST_SECONDS))
+  printf 'started=%s\n' "$(now_moment)" | write_file "$(address_check_marker)" 600 root:root
+  record="$(address_check_route "$token" "$address_check_until")" ||
+    address_check_failed "the main site, ${host}, was not found once in the routing service's configuration"
+  printf '%s\n' "$record" | write_file "$(address_check_route_file)" 644 root:root
+  fault_point client-check written
+  address_check_restart ||
+    address_check_failed "the routing service did not become healthy with the check address within ${MANAGED_READY_WAIT_SECONDS} seconds"
+  fault_point client-check serving
+  # 2. This host's own request, seen as this host's address or Docker's.
+  if ! own="$(address_check_probe "$host" "$address" "$path")"; then
+    reason="${own#failed }"
+    address_check_failed "from this host, the check address did not answer as it must (${reason:-no answer})"
+  fi
+  own="${own#peer }"
+  kind="$(address_check_kind "$own")"
+  [[ "$kind" == local || "$kind" == docker ]] ||
+    address_check_failed "from this host, the listener saw ${own}, $(address_check_kind_words "$kind"), so the check cannot tell this host from a visitor"
+  say "From this host, the listener sees ${own}, $(address_check_kind_words "$kind"). Another machine must be seen with its own."
+  started="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+  # 3. The request from the second machine.
+  ca="$(address_check_ca_words)"
+  say ""
+  say "From a second machine on this server's network, run:"
+  say "  curl${ca:+ --cacert <CA file>} --resolve ${host}:443:${address} https://${host}${path}"
+  [[ -z "$ca" ]] || say "  where <CA file> is ${ca}."
+  say "It must answer \"peer <that machine's own address>\". --resolve sends it to ${address} directly, so"
+  say "a router cannot answer in Docker's place. Read that machine's own address on it (ip -4 addr, or ipconfig)."
+  say "The check address works only until this command ends."
+  say ""
+  address_check_read "Once it has answered, press Enter" typed
+  # 4. What the listener saw since this host's own request.
+  seen="$(docker logs --since "$started" "$(managed_service_id)" 2>/dev/null | address_check_seen "$path")" ||
+    address_check_failed "the routing service's output could not be read"
+  say "The listener saw the check address asked for from:"
+  [[ -n "$seen" ]] || say "  nothing."
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && say "  ${line}, $(address_check_kind_words "$(address_check_kind "$line")")"
+  done <<<"$seen"
+  [[ -n "$seen" ]] ||
+    address_check_failed "no request from another machine was seen: run the request above on the second machine, then this command again"
+  while IFS= read -r line; do
+    case "$(address_check_kind "$line")" in
+    visitor) ;;
+    local | docker)
+      # The publication replaced a visitor's address, or the request was made on this server: an
+      # earlier result no longer stands.
+      rm -f -- "$(address_check_record_file)"
+      address_check_failed "the listener saw ${line}, which is this host's address or Docker's: the request was made on this server, or Docker's publication replaces visitors' addresses here. Any earlier result is removed. Make the request on another machine; if this happens again, visitors cannot be told apart on this host"
+      ;;
+    *) address_check_failed "this host's addresses or Docker's networks could not be read, so ${line} cannot be judged" ;;
+    esac
+  done <<<"$seen"
+  # 5. Confirmed, by typing the second machine's address, never a bare yes.
+  address_check_read "Type the second machine's own IPv4 address, as that machine reports it" typed
+  [[ "$typed" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && grep -qxF -- "$typed" <<<"$seen" ||
+    address_check_failed "the address typed is not one the listener saw"
+  # 6. The same configuration as the requests went through, then recorded.
+  after="$(address_check_configuration)" ||
+    address_check_failed "the configuration the result depends on could not be read, or the routing service is no longer published on exactly $(listen_address) TCP $(managed_ports_words)"
+  address_check_unchanged "$before" "$after" ||
+    address_check_failed "the configuration the result depends on changed during the check (LISTEN_ADDRESS' interface, the published ports, or Docker): run this command again"
+  record="$(printf 'verified-at=%s\nseen=%s\nconfirmed=%s\n%s' "$(now_moment)" "$(paste -sd ' ' - <<<"$seen")" "$typed" "$before")"
+  write_if_changed "$(address_check_record_file)" 600 root:root "$record"
+  fault_point client-check recorded
+  # 7. The route removed.
+  end_address_check ||
+    die "the check passed and is recorded, but $(address_check_unconfirmed_words), then run the installer, which removes it. The check address answers nothing past its hour in any case."
+  refresh_managed_report "$(managed_check_lines)"
+  say "Recorded in $(address_check_record_file): the addresses seen, Docker $(marker_get "$(address_check_record_file)" docker-version), and the"
+  say "networking configuration the result depends on. The check address is removed, and the routing service serves the sites as before."
+  say "Client addresses: $(managed_client_address_words)."
 }
 
 # --- The managed proxy in the report, and its renewal failures (ADR 0112 §6; slice S3b-2b) ----------
@@ -7105,11 +7612,13 @@ managed_recorded_failure() {
 # phase, and each host name's certificate in PUBLIC_HOSTNAMES' order, by its place. Dates and fixed
 # words only.
 managed_report_section() {
-  local lines="$1" host line state reason start end first=1 phase=challenge-only
+  local lines="$1" host line state reason start end first=1 phase=challenge-only assessment
   local moment_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
   ! managed_published || phase=published
-  printf '{"inspectedAt":"%s","phase":"%s","clientAddresses":"unverified",%s"sites":[' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$phase" "$(! address_only || printf '"trial":true,')"
+  assessment="$(address_check_assessment)"
+  printf '{"inspectedAt":"%s","phase":"%s","clientAddresses":"%s"%s,%s"sites":[' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$phase" "${assessment%% *}" "$(address_check_report_fields "$assessment")" \
+    "$(! address_only || printf '"trial":true,')"
   for host in $(leaf_hostnames); do
     ((first)) || printf ','
     first=0
@@ -7165,6 +7674,10 @@ maintenance_public_certificates() {
   public_certificate_problems=0
   managed_proxy || return 0
   say "Public certificates of instance ${instance} (the managed proxy, ADR 0112 §6), $(date -u +%Y-%m-%dT%H:%M:%SZ):"
+  if ! address_check_leftover; then
+    note "an interrupted client-address check's address was not removed: $(address_check_unconfirmed_words)."
+    public_certificate_problems=1
+  fi
   if ! managed_record_events; then
     note "the routing service's certificate events could not be read."
     public_certificate_problems=1
@@ -20396,6 +20909,8 @@ install_run() {
   fi
   tunnel_preflight
   remote_preflight
+  address_check_leftover ||
+    die "an interrupted client-address check's address was not removed: $(address_check_unconfirmed_words), then run the installer again. Nothing else was changed."
   # Held from here to just after the directories step, where the host names are recorded.
   take_hostnames_lock
   # Only once every check that can refuse this run has passed, the host name claim's under the lock
@@ -23059,7 +23574,7 @@ main() {
   [[ -n "$command" ]] || usage
   shift
   case "$command" in
-  install | status | discard | configure | tunnel-remove | tunnel-provision | verify-release | ca-rotate) ;;
+  install | status | discard | configure | tunnel-remove | tunnel-provision | verify-release | ca-rotate | verify-client-addresses) ;;
   site-ca)
     [[ "${1-}" == export ]] || usage
     shift
@@ -23312,6 +23827,7 @@ main() {
     command_site_ca_export
     ;;
   tunnel-remove) command_tunnel_remove ;;
+  verify-client-addresses) command_verify_client_addresses ;;
   tunnel-provision)
     [[ -n "$answers_file" ]] || usage
     command_tunnel_provision
