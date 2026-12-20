@@ -842,6 +842,47 @@ describe("Settings → Branding saves the sidebar choice as it is picked (issue 
     expect(document.activeElement).toBe(required("branding-sidebar-hidden").querySelector("input"));
   });
 
+  it("a refusal of one pick still sends the newer pick made meanwhile, after leaving too", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    const answer = later();
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      body: { code: "INVALID_REQUEST" },
+      hold: answer.promise,
+      status: 400,
+    });
+    await chooseSidebar("logo");
+    await chooseSidebar("hidden");
+
+    await click("select-overview");
+    await answer.release();
+
+    expect(sidebarWrites(platform)).toEqual([
+      { revision: 0, sidebar: "logo" },
+      { revision: 0, sidebar: "hidden" },
+    ]);
+    expect(platform.state().sidebar).toBe("hidden");
+    expect(sidebarCard()).toBeUndefined();
+  });
+
+  it("a refusal of one pick, then a newer pick back to the stored choice, says nothing was saved", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    const answer = later();
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      body: { code: "INVALID_REQUEST" },
+      hold: answer.promise,
+      status: 400,
+    });
+    await chooseSidebar("hidden");
+    await chooseSidebar("name");
+
+    await answer.release();
+
+    expect(writes(platform)).toHaveLength(1);
+    expect(sidebarChecked()).toBe("name");
+    expect(query("branding-sidebar-failed")).toBeNull();
+    expect(query("branding-sidebar-saved")).toBeNull();
+  });
+
   it("after a refusal, picking the stored choice again clears it without a request", async () => {
     const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
     platform.answerNext("PUT /api/v1/installation/settings/sidebar", {

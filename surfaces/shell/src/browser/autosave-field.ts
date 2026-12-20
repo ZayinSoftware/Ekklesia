@@ -21,7 +21,8 @@ import {
  * - **The state shows beside the choice:** Saving, then Saved with Undo, which puts back what was
  *   stored before. A Saved is shown only while the settings are still at the revision it made.
  * - **A refusal keeps the pick on screen** with Retry, as DESIGN §7.6 asks: the server said nothing
- *   changed. Any other failure follows the page's existing rules: when the outcome isn't known, or
+ *   changed. A pick made while the refused one was on its way is still sent after it.
+ * - **Any other failure** follows the page's existing rules: when the outcome isn't known, or
  *   someone else changed the settings first, the pick is dropped and `recover` reads the settings
  *   again (once the page is gone too), and `notify` tells the owner while the page shows.
  */
@@ -89,39 +90,51 @@ export function useAutosavedField<Value>(
     sending.current = true;
     let { revision, value: stored } = current.field(start);
     const before = stored;
-    let sent = 0;
+    // Saves the server made in this run: none, and there is nothing to call Saved.
+    let made = 0;
     try {
       while (wanted.current !== undefined && wanted.current !== stored) {
         const value = wanted.current;
         if (alive.current) {
           setStatus({ kind: "saving" });
         }
-        sent += 1;
-        const next = await current.save(revision, value);
-        current.adopt(next);
-        ({ revision, value: stored } = current.field(next));
+        try {
+          const next = await current.save(revision, value);
+          made += 1;
+          current.adopt(next);
+          ({ revision, value: stored } = current.field(next));
+        } catch (caught) {
+          const failure = actionFailure(failureOf(caught), current.action);
+          if (failure.uncertain || failure.reload) {
+            wanted.current = undefined;
+            if (alive.current) {
+              setPick(undefined);
+              setStatus({ kind: "idle" });
+              current.notify(failure);
+            }
+            current.recover(failure);
+            return;
+          }
+          // The server refused this value and changed nothing. A newer pick made meanwhile is
+          // still sent, at the same revision, even once the page is gone; only the newest pick's
+          // own refusal stops here, with Retry.
+          if (wanted.current !== value) {
+            continue;
+          }
+          if (alive.current) {
+            setStatus({ copy: failure, kind: "failed" });
+          }
+          return;
+        }
       }
       wanted.current = undefined;
       if (alive.current) {
         setPick(undefined);
         setStatus(
-          sent === 0
+          made === 0
             ? { kind: "idle" }
             : { kind: "saved", revision, undo: stored === before ? undefined : before },
         );
-      }
-    } catch (caught) {
-      const failure = actionFailure(failureOf(caught), current.action);
-      if (failure.uncertain || failure.reload) {
-        wanted.current = undefined;
-        if (alive.current) {
-          setPick(undefined);
-          setStatus({ kind: "idle" });
-          current.notify(failure);
-        }
-        current.recover(failure);
-      } else if (alive.current) {
-        setStatus({ copy: failure, kind: "failed" });
       }
     } finally {
       sending.current = false;
