@@ -209,7 +209,16 @@ Examples:
 - Signage assigns content to a platform-owned display.
 - Scheduling references People records through approved public contracts rather than treating login accounts as volunteers.
 - Modules request mail delivery through the platform instead of configuring SMTP themselves.
-- Modules request text messages through the platform instead of connecting to a texting provider themselves.
+- Modules send text messages through the platform instead of connecting to a texting provider themselves.
+
+### Delivery providers are modules
+
+Decided by the maintainer on 2026-12-20. The platform owns each delivery channel's contract, such as `email.send` for email and `sms.send` for text messages. The channels share most of their shape, but each keeps its own contract. A feature module calls the contract, and the platform passes the message to the provider module the church installed, for example a Google SMTP relay module or a Twilio module. A church installs only the providers it uses. A provider module reaches its service as a **Direct external connection** (§3.5).
+
+- When no provider is installed for a channel, the call fails with a clear error code.
+- The platform keeps what must outlast a change of provider, such as who has opted out of texts.
+- Core keeps its built-in plain SMTP, so a new installation can still send sign-in, invitation and password-reset email with no provider module.
+- The contract gets an ADR, amending ADR 0037, before it is built.
 
 ## 3.4 Module ownership
 
@@ -1637,24 +1646,26 @@ Added 2026-12-20 by the maintainer ([#307](https://github.com/ZayinSoftware/Ekkl
 
 ## Goal
 
-Let a church send text messages through its own Twilio account: SMS, and RCS where the phone supports it. Texting is a platform channel beside email and push.
+Let a church send text messages through its own Twilio account: SMS, and RCS where the phone supports it. Texting is a platform channel beside email and push, and Twilio connects through a provider module (§3.3).
 
 ## Scope
 
-- **Platform-owned.** Text delivery is a shared resource, like mail and push delivery (§3.3). A module asks the platform to send a text and never connects to Twilio itself.
-- **The church's own account.** The church connects its Twilio account in Settings. Its credentials stay on its own installation, as the mail settings do, and no shared service sits between the church and Twilio.
-- **Twilio first.** Other providers may follow later, as with email.
+- **A Twilio provider module.** A feature module calls the platform's `sms.send`, and the platform passes the text to the installed provider (§3.3). Twilio's module is the first provider. With none installed, sending fails with a clear error code.
+- **Needs first:** the delivery provider contract (§3.3) and modules' Direct external connections (§3.5).
+- **The church's own account.** The church connects its Twilio account in the Twilio module's settings. Its credentials stay on its own installation, and no shared service sits between the church and Twilio.
+- **Twilio first.** Other providers can follow later as their own modules.
 - **Recipients come from People.** Phone numbers belong to People (§3.3), and texting keeps no phone list of its own.
-- **Opting out.** Once a person replies STOP, no module texts them again.
-- **Registration.** US carriers block texts from unregistered numbers. Settings explains the church's Twilio registration in plain language.
+- **Opting out.** Once a person replies STOP, no module texts them again. The platform keeps that record, so it survives a change of provider.
+- **Registration.** US carriers block texts from unregistered numbers. The Twilio module explains the church's Twilio registration in plain language.
 - **Replies and delivery status.** Twilio sends these to a web address that has to stay reachable, which Stage 3's central services provide.
 - **Deterministic.** A text goes out only when a person sends it, or when a rule the church set sends it (PRINCIPLES §17A).
 - **Notifications.** Stage 10's notifications can then offer texts as a channel, under each person's preferences.
 
 ## Exit criteria
 
-- An administrator can connect the church's Twilio account and send a test text.
-- A module can text a person in People through the platform, with no Twilio code of its own.
+- An administrator can install the Twilio module, connect the church's Twilio account and send a test text.
+- A module can text a person in People through `sms.send`, with no Twilio code of its own.
+- With no provider installed, sending fails with a clear error code.
 - Every module honors opt-outs.
 - Failed and pending texts are shown honestly.
 
