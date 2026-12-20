@@ -582,7 +582,7 @@ there, and nothing here interrupts it. **Owner** is the repository that implemen
 | Exit criterion | State | What remains | Owner | Intended stage |
 | --- | --- | --- | --- | --- |
 | A responsive Dashboard design system exists | Met | — | — | — |
-| Settings is a real platform surface | Partly met: Settings, its hierarchy, Displays, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)), and so do General and Branding (Stage 2.5a slice S4, [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)) and Email (slice S5, [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)) | Settings → System, and Discover's Installed and Updates pages | Core | Stage 1 completion milestone, in Track A (below) |
+| Settings is a real platform surface | Partly met: Settings, its hierarchy, Displays, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)), and so do General and Branding (Stage 2.5a slice S4, [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)) and Email (slice S5, [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)); Settings → System shows the version, the modules, and whether backups and certificates are fine ([ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)) | The rest of Settings → System, and Discover's Installed and Updates pages | Core | Stage 1 completion milestone, in Track A (below) |
 | Displays are globally owned and paired in Settings | Met: Settings → Displays and `/display/setup` ([ADR 0064](../architecture/decisions/0064-stage-1-shell-review-corrections.md), [ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)) | — | — | — |
 | Signage consumes displays instead of owning pairing identity | Partly met: pairing is in Settings → Displays, but Signage keeps its own roster and labels | Modules can read a display's platform identity and name ([#12](https://github.com/ZayinSoftware/Ekklesia/issues/12)) | Core | A shared Core capability for Track B's Signage work, delivered in a Core release first (§23) |
 | | | Signage selects existing platform displays and stops naming its own | Signage | Track B, Signage, once Stage 2.5a is complete and released (§23) |
@@ -602,7 +602,8 @@ milestone of Stage 1, not a new numbered stage. It runs in **Track A, after Stag
 - Human-readable access approval and update review (§5.5, §5.6).
 - Safe installation, activation, updates and rollback (§5.5–§5.7).
 - Settings → Discover → Installed and Updates.
-- Settings → System.
+- The rest of Settings → System: its first, read-only page came before 0.2.11 (the maintainer's
+  decision of 2026-12-20, [ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)).
 - Signage's acceptance against the completed module installation lifecycle, coordinated with Track B.
 
 It reuses Core's verified release, artifact-validation and migration infrastructure. All existing

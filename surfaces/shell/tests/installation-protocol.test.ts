@@ -3,12 +3,15 @@ import {
   HostInstallationError,
   INSTALLATION_PRESENTATION_PATH,
   INSTALLATION_SETTINGS_PATHS,
+  INSTALLATION_SYSTEM_PATH,
   NEUTRAL_PRESENTATION,
   parseInstallationPresentation,
   parseInstallationSettings,
+  parseInstallationSystem,
   presentationOf,
   readInstallationPresentation,
   readInstallationSettings,
+  readInstallationSystem,
   removeInstallationLogo,
   SIDEBAR_CHOICES,
   saveInstallationName,
@@ -344,6 +347,84 @@ describe("a failure", () => {
 
     await expect(readInstallationPresentation(faked, controller.signal)).rejects.toMatchObject({
       name: "AbortError",
+    });
+  });
+});
+
+describe("Settings → System (ADR 0130)", () => {
+  const SYSTEM = {
+    backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "ok" },
+    certificates: { state: "ok", validUntil: "2027-03-01T00:00:00Z" },
+    channel: "release",
+    modules: [
+      { id: "signage", name: "Signage", restartRequired: false, state: "running", version: "0.3.0" },
+    ],
+    version: "0.2.11",
+  };
+
+  function refusedSystem(value: unknown): unknown {
+    try {
+      parseInstallationSystem(value);
+    } catch (error) {
+      return error instanceof HostInstallationError ? error.failure.code : error;
+    }
+    return "accepted";
+  }
+
+  it("accepts the owner's view, and each fact without its date", () => {
+    expect(parseInstallationSystem(SYSTEM)).toEqual(SYSTEM);
+    for (const [backups, certificates] of [
+      [{ state: "not-reported" }, { state: "not-reported" }],
+      [{ state: "not-set-up" }, { state: "attention" }],
+      [{ state: "attention" }, { state: "attention", validUntil: "2026-12-21T00:00:00Z" }],
+    ] as const) {
+      expect(refusedSystem({ ...SYSTEM, backups, certificates })).toBe("accepted");
+    }
+    expect(refusedSystem({ ...SYSTEM, channel: "development", modules: [] })).toBe("accepted");
+  });
+
+  it("refuses an answer of any other shape", () => {
+    const module = SYSTEM.modules[0];
+    for (const value of [
+      null,
+      [],
+      { ...SYSTEM, extra: true },
+      { ...SYSTEM, channel: "nightly" },
+      { ...SYSTEM, version: "" },
+      { ...SYSTEM, version: "x".repeat(201) },
+      { ...SYSTEM, modules: {} },
+      { ...SYSTEM, modules: [{ ...module, state: "starting" }] },
+      { ...SYSTEM, modules: [{ ...module, restartRequired: "no" }] },
+      { ...SYSTEM, modules: [{ ...module, path: "/srv/modules/signage" }] },
+      { ...SYSTEM, backups: { state: "fine" } },
+      { ...SYSTEM, backups: { state: "ok", run: "20261220T031500Z" } },
+      { ...SYSTEM, backups: { lastSuccessAt: "2026-12-20 03:15", state: "ok" } },
+      { ...SYSTEM, certificates: { state: "not-set-up" } },
+      { ...SYSTEM, certificates: { state: "ok", validUntil: "2027-03-01T00:00:00+01:00" } },
+    ]) {
+      expect(refusedSystem(value), JSON.stringify(value)).toBe("HOST_RESPONSE_INVALID");
+    }
+  });
+
+  it("is read with credentials, no cache and no redirect", async () => {
+    const { calls, config: faked } = fake(() => Response.json(SYSTEM));
+    await expect(readInstallationSystem(faked)).resolves.toEqual(SYSTEM);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe(`${apiBaseUrl}${INSTALLATION_SYSTEM_PATH}`);
+    expect(calls[0]?.init).toMatchObject({
+      cache: "no-store",
+      credentials: "include",
+      method: "GET",
+      redirect: "error",
+    });
+  });
+
+  it("carries a refusal as its status alone", async () => {
+    const { config: faked } = fake(() =>
+      Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 }),
+    );
+    await expect(readInstallationSystem(faked)).rejects.toMatchObject({
+      failure: { code: "AUTHORIZATION_DENIED", status: 403 },
     });
   });
 });

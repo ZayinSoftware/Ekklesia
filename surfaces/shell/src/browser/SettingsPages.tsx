@@ -4,7 +4,6 @@ import { type ReactElement, type ReactNode, useCallback, useEffect, useId, useSt
 import type {
   DashboardDestination,
   DiscoverView,
-  SettingsPageSection,
   SettingsSection,
 } from "../dashboard-routes.js";
 import {
@@ -15,7 +14,11 @@ import {
   listHostModuleLifecycle,
   loadNavigationLayout,
 } from "../host-protocol.js";
-import { type InstallationSettings, readInstallationSettings } from "../installation-protocol.js";
+import {
+  type InstallationSettings,
+  readInstallationSettings,
+  readInstallationSystem,
+} from "../installation-protocol.js";
 import { type InstallationMail, readInstallationMail } from "../mail-protocol.js";
 import { SIDEBAR_CHOICE_LABEL } from "./branding.js";
 import { DashboardLink } from "./DashboardLink.js";
@@ -31,13 +34,14 @@ import {
   settingsSectionDestination,
 } from "./settings-catalog.js";
 import { ShellIcon, type ShellIconName } from "./shell-icons.js";
+import { systemLandingLine } from "./system-copy.js";
 
 /**
  * The Dashboard's Settings pages (ADR 0061).
  *
- * The landing page is an overview of the installation, and Displays, General, Branding, and Email
- * are real pages of their own. Every other section's controls do not exist yet, so each says so
- * plainly rather than showing fake fields; the work that builds a section replaces its placeholder.
+ * The landing page is an overview of the installation, and each section is a real page of its own.
+ * Discover's views and a module's own settings are not built yet, so each says so plainly rather
+ * than showing fake fields; the work that builds one replaces its placeholder.
  */
 
 const BACK_TO_SETTINGS: DashboardDestination = { kind: "settings" };
@@ -378,9 +382,39 @@ function EmailSummary(props: {
   );
 }
 
-/** What System can honestly say today: it is not built yet, so its card is one restrained line
- * rather than a "Not available yet" box (ADR 0064). */
-const SYSTEM_STATE = "Details aren't shown here yet";
+/** System's card (ADR 0130): the version, and whether backups or certificates need attention. */
+function SystemSummary(props: {
+  readonly config: EkklesiaHostConfig;
+  readonly history: HostHistory;
+}): ReactElement {
+  const { config } = props;
+  const load = useCallback((signal: AbortSignal) => readInstallationSystem(config, signal), [config]);
+  const system = useSummary(true, load);
+  return (
+    <SummaryCard
+      compact
+      history={props.history}
+      icon={SETTINGS_SECTION_COPY.system.icon}
+      links={[
+        {
+          key: "system",
+          label: `Open ${SETTINGS_SECTION_COPY.system.label}`,
+          testId: "settings-home-system",
+          to: settingsSectionDestination("system"),
+        },
+      ]}
+      status={
+        system.kind === "loading"
+          ? "Checking…"
+          : system.kind === "failed"
+            ? "Couldn't check the system"
+            : systemLandingLine(system.value)
+      }
+      testId="settings-summary-system"
+      title={SETTINGS_SECTION_COPY.system.label}
+    />
+  );
+}
 
 /** General's line: the church's name, or that there is none yet. */
 function generalLine(settings: InstallationSettings): string {
@@ -556,23 +590,7 @@ export function SettingsHomePage(props: {
                 settings={identity}
               />
             ) : (
-              <SummaryCard
-                compact
-                history={props.history}
-                icon={SETTINGS_SECTION_COPY[section].icon}
-                key={section}
-                links={[
-                  {
-                    key: section,
-                    label: `Open ${SETTINGS_SECTION_COPY[section].label}`,
-                    testId: `settings-home-${section}`,
-                    to: settingsSectionDestination(section),
-                  },
-                ]}
-                status={SYSTEM_STATE}
-                testId={`settings-summary-${section}`}
-                title={SETTINGS_SECTION_COPY[section].label}
-              />
+              <SystemSummary config={props.config} history={props.history} key={section} />
             ),
           )}
         </div>
@@ -580,19 +598,6 @@ export function SettingsHomePage(props: {
     </div>
   );
 }
-
-/** The sections that are still placeholders. Displays (`DisplaysSettingsPage`), General
- * (`GeneralSettingsPage`) and Branding (`BrandingSettingsPage`, ADR 0102 §9), Email
- * (`EmailSettingsPage`, ADR 0107), Navigation (`NavigationSettingsPage`, ADR 0067), Accounts, and
- * Roles & Access (ADR 0097) are real pages. */
-export type PlaceholderSettingsSection = Exclude<
-  SettingsPageSection,
-  "displays" | "email" | "general" | "branding" | "navigation" | "accounts" | "access"
->;
-
-const SECTION_NOT_YET: Readonly<Record<PlaceholderSettingsSection, string>> = Object.freeze({
-  system: "Version, health, and diagnostics for this installation will appear here.",
-});
 
 /** `/settings/discover/<view>`: one of Discover's views, not built yet. Module lifecycle lives
  * here; configuring a module is its own `/settings/<module-id>`. */
@@ -614,31 +619,6 @@ export function DiscoverPage(props: {
         title={copy.title}
       />
       <EmptyState description={copy.notYet} title="Not available yet" />
-    </div>
-  );
-}
-
-/** `/settings/<section>`: a platform section the person may see, not built yet. */
-export function SettingsSectionPage(props: {
-  readonly history: HostHistory;
-  readonly section: PlaceholderSettingsSection;
-  readonly returnTo?: SettingsReturn;
-  /** What a placeholder already shows above its notice: System's review card (design §3.15). */
-  readonly children?: ReactNode;
-}): ReactElement {
-  const copy = SETTINGS_SECTION_COPY[props.section];
-  return (
-    <div
-      data-testid={`settings-section-${props.section}`}
-      style={{ display: "grid", gap: designToken("spacing.xl") }}
-    >
-      <PageHeader
-        back={settingsBack(props.history, props.returnTo)}
-        description={copy.description}
-        title={copy.label}
-      />
-      {props.children}
-      <EmptyState description={SECTION_NOT_YET[props.section]} title="Not available yet" />
     </div>
   );
 }

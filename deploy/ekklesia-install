@@ -12037,7 +12037,7 @@ resources_content() {
     printf '  %s:\n    labels:\n%s\n' "$service" "$labels"
     printf '    deploy:\n      resources:\n        limits:\n          cpus: "%s"\n          memory: %s\n' \
       "${answers[$(limit_key "$service" cpus)]}" "${answers[$(limit_key "$service" memory)]}"
-    [[ "$service" != migrate ]] || report_mount_content
+    [[ "$service" != migrate && "$service" != api ]] || report_mount_content
   done
   printf 'volumes:\n'
   for service in postgres-data object-storage-data; do
@@ -12097,7 +12097,7 @@ act_compose() {
   # The managed proxy's configurations first: the overlay that starts it comes after.
   [[ "${answers[PROXY]}" != caddy ]] || act_managed_compose
   # Before resources.yaml too: Compose never creates the report's directory, and refuses to start
-  # `migrate` without it.
+  # `migrate` or `api` without it.
   ensure_installation_report
   write_if_changed "$etc_directory/resources.yaml" 600 root:root "$(resources_content)"
 }
@@ -12351,9 +12351,9 @@ verify_services() {
 #
 # The installation report (ADR 0102 §3) is rebuilt from that inspection and the independent
 # verifications the operator recorded (`confirm storage-encryption`), by storage-encryption-report.sh,
-# and replaced in one rename. It is mounted read-only into `migrate` alone, through resources.yaml,
-# where Doctor reads it (`storage.encryption`, the last recorded inspection). It holds no path, device
-# or storage identifier, and no secret.
+# and replaced in one rename. It is mounted read-only into `migrate`, through resources.yaml, where
+# Doctor reads it (`storage.encryption`, the last recorded inspection), and into `api`, where
+# Settings → System reads it (ADR 0130). It holds no path, device or storage identifier, and no secret.
 #
 # A verification is the operator's attestation, bound to this installation, this host (by its
 # machine-id) and the identity of the storage it was recorded against. Once an inspection finds another
@@ -12381,12 +12381,14 @@ readonly CONFIRMATION_HOW_MAX=500
 storage_inspection_file() { printf '%s/storage-encryption.inspection' "$state_directory"; }
 storage_verifications_file() { printf '%s/storage-encryption.verifications' "$etc_directory"; }
 storage_pending_file() { printf '%s/storage-encryption.pending' "$state_directory"; }
-# Holds the report and nothing else: the directory is what `migrate` mounts, so a replaced report is
-# always seen whole.
+# Holds the report and nothing else: the directory is what `migrate` and `api` mount, so a replaced
+# report is always seen whole.
 report_directory() { printf '%s/report' "$state_directory"; }
 
-# Doctor's view of the report, in `migrate` alone: it loads module code, so it is given this file and
-# no other part of the installer's state. `migrate` never runs as a service; nothing restarts for it.
+# The report, read-only, where it is read: in `migrate` for Doctor, and in `api` for Settings → System
+# (ADR 0130), which shows the platform owner its backups' and certificates' states. Both load module
+# code, so each is given this credential-free file and no other part of the installer's state. A
+# changed report needs no restart: the directory is mounted, and the API reads the file afresh.
 report_mount_content() {
   printf '    environment:\n      EKKLESIA_INSTALLATION_REPORT_FILE: %s/%s\n' "$REPORT_TARGET" "$REPORT_NAME"
   printf '    volumes:\n      - type: bind\n        source: %s\n        target: %s\n' "$(report_directory)" "$REPORT_TARGET"

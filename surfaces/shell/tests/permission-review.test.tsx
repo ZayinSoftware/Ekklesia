@@ -723,8 +723,8 @@ describe("the counts", () => {
     await settle();
     expect(dom.required("system-review-count").textContent).toBe("2 permissions wait for review");
     expect(dom.required("system-open-review").getAttribute("href")).toBe("/settings/access/review");
-    // System is otherwise still its placeholder.
-    expect(dom.text()).toContain("Not available yet");
+    // The card sits on System's own page (ADR 0130).
+    expect(dom.query("settings-section-system")).not.toBeNull();
     // One read per card, never polled.
     await settle(30);
     expect(reviewCalls(server)).toHaveLength(3);

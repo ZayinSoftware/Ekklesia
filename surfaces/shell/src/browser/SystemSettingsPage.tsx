@@ -1,0 +1,208 @@
+import { designToken } from "@ekklesia/design-tokens";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  ErrorState,
+  LoadingState,
+  PageHeader,
+  type PageHeaderBack,
+} from "@ekklesia/ui";
+import { type ReactElement, type ReactNode, useCallback, useEffect, useId, useState } from "react";
+import type { EkklesiaHostConfig } from "../host-protocol.js";
+import {
+  HostInstallationError,
+  type InstallationSystem,
+  readInstallationSystem,
+} from "../installation-protocol.js";
+import { ShellIcon, type ShellIconName } from "./shell-icons.js";
+import {
+  backupsFact,
+  certificatesFact,
+  moduleBadge,
+  SYSTEM_ATTENTION_HINT,
+  type SystemFact,
+} from "./system-copy.js";
+
+type SystemState =
+  | { readonly kind: "loading" }
+  | { readonly kind: "ready"; readonly value: InstallationSystem }
+  | { readonly kind: "denied" }
+  | { readonly kind: "failed" };
+
+/** One fact about the installation, as a Settings summary card: a heading, a badge, a line. */
+function FactCard(props: {
+  readonly testId: string;
+  readonly icon: ShellIconName;
+  readonly title: string;
+  readonly fact: SystemFact;
+}): ReactElement {
+  const headingId = useId();
+  const attention = props.fact.badge.tone === "warning";
+  return (
+    <section
+      aria-labelledby={headingId}
+      className="ek-shell-summary ek-shell-summary--compact"
+      data-testid={props.testId}
+    >
+      <h2 className="ek-shell-summary__heading" id={headingId}>
+        <ShellIcon name={props.icon} />
+        {props.title}
+      </h2>
+      <div style={{ display: "grid", gap: designToken("spacing.2xs") }}>
+        <p className="ek-shell-summary__status" data-testid={`${props.testId}-status`}>
+          <Badge tone={props.fact.badge.tone}>{props.fact.badge.label}</Badge>
+        </p>
+        {props.fact.detail === undefined ? undefined : (
+          <p className="ek-shell-summary__detail" data-testid={`${props.testId}-detail`}>
+            {props.fact.detail}
+          </p>
+        )}
+        {attention ? (
+          <p className="ek-shell-summary__detail" data-testid={`${props.testId}-hint`}>
+            {SYSTEM_ATTENTION_HINT}
+          </p>
+        ) : undefined}
+      </div>
+    </section>
+  );
+}
+
+function ModulesCard(props: { readonly system: InstallationSystem }): ReactElement {
+  const headingId = useId();
+  const { modules } = props.system;
+  return (
+    <section aria-labelledby={headingId} className="ek-shell-summary" data-testid="system-modules">
+      <h2 className="ek-shell-summary__heading" id={headingId}>
+        <ShellIcon name="module" />
+        Modules
+      </h2>
+      {modules.length === 0 ? (
+        <p className="ek-shell-summary__status" data-testid="system-modules-none">
+          No modules installed
+        </p>
+      ) : (
+        <ul className="ek-shell-system-modules">
+          {modules.map((module) => {
+            const badge = moduleBadge(module);
+            return (
+              <li data-testid={`system-module-${module.id}`} key={module.id}>
+                <span className="ek-shell-system-modules__name">
+                  <bdi dir="auto">{module.name}</bdi>
+                </span>
+                <span className="ek-shell-system-modules__version">{module.version}</span>
+                <Badge tone={badge.tone}>{badge.label}</Badge>
+                {module.restartRequired ? (
+                  <Badge tone="info">Restart needed</Badge>
+                ) : undefined}
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
+}
+
+/**
+ * `/settings/system` (ADR 0130): what this installation runs, and whether its backups and
+ * certificates are fine, as the installer last recorded them. Read-only: nothing here changes
+ * anything. Permission review's card stays on top when something waits (design §3.15).
+ */
+export function SystemSettingsPage(props: {
+  readonly back: PageHeaderBack;
+  readonly config: EkklesiaHostConfig;
+  /** Shown above the facts: Permission review's card. */
+  readonly children?: ReactNode;
+  /** For tests: the clock "last backup" is measured against. */
+  readonly now?: () => Date;
+}): ReactElement {
+  const { config } = props;
+  const [state, setState] = useState<SystemState>({ kind: "loading" });
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => {
+    setState({ kind: "loading" });
+    setAttempt((value) => value + 1);
+  }, []);
+
+  useEffect(() => {
+    void attempt;
+    const controller = new AbortController();
+    readInstallationSystem(config, controller.signal).then(
+      (value) => {
+        if (!controller.signal.aborted) setState({ kind: "ready", value });
+      },
+      (error: unknown) => {
+        if (controller.signal.aborted) return;
+        setState(
+          error instanceof HostInstallationError && error.failure.status === 403
+            ? { kind: "denied" }
+            : { kind: "failed" },
+        );
+      },
+    );
+    return () => controller.abort();
+  }, [config, attempt]);
+
+  const now = props.now?.() ?? new Date();
+  return (
+    <div
+      data-testid="settings-section-system"
+      style={{ display: "grid", gap: designToken("spacing.xl") }}
+    >
+      <PageHeader back={props.back} title="System" />
+      {props.children}
+      {state.kind === "loading" ? <LoadingState label="Loading…" /> : undefined}
+      {state.kind === "denied" ? (
+        <EmptyState
+          description="Ask an administrator if you need access."
+          title="System isn't available to you"
+        />
+      ) : undefined}
+      {state.kind === "failed" ? (
+        <div data-testid="system-load-failed">
+          <ErrorState
+            actions={
+              <Button data-testid="system-retry" onClick={retry}>
+                Retry
+              </Button>
+            }
+            description="Try again in a moment."
+            title="System details could not be loaded"
+          />
+        </div>
+      ) : undefined}
+      {state.kind === "ready" ? (
+        <>
+          <div className="ek-shell-overview ek-shell-overview--compact">
+            <FactCard
+              fact={{
+                badge:
+                  state.value.channel === "release"
+                    ? { label: state.value.version, tone: "neutral" }
+                    : { label: "Development build", tone: "info" },
+                ...(state.value.channel === "release" ? {} : { detail: state.value.version }),
+              }}
+              icon="systemVersion"
+              testId="system-version"
+              title="Version"
+            />
+            <FactCard
+              fact={backupsFact(state.value.backups, now)}
+              icon="systemBackups"
+              testId="system-backups"
+              title="Backups"
+            />
+            <FactCard
+              fact={certificatesFact(state.value.certificates)}
+              icon="systemCertificates"
+              testId="system-certificates"
+              title="Certificates"
+            />
+          </div>
+          <ModulesCard system={state.value} />
+        </>
+      ) : undefined}
+    </div>
+  );
+}

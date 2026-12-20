@@ -30,12 +30,12 @@
 #     under its limit (one overridden), and no generated secret appears in any output, the record, the
 #     answers, the logs or the settings. Memory peaks under the limits are printed;
 #   - storage encryption is inspected on every run and reported, never required (ADR 0102 §16): the
-#     record, status, Doctor and the report agree, and the report reaches migrate alone, read-only,
+#     record, status, Doctor and the report agree, and the report reaches migrate and api alone, read-only,
 #     with no path or storage identity in it; an operator's verification needs its command and a
 #     location this host could judge, is never applied over an inspection that failed or for another
 #     installation, is kept void once void, and is revoked only by its command; a transition killed
 #     part way leaves the report saying nothing of storage encryption until one completes; an
-#     installation from before the report gains it with no container recreated;
+#     installation from before the report gains it with only api recreated (ADR 0130);
 #   - discard refuses a mistyped name and a run without one, refuses when a credential is missing,
 #     works after an install interrupted at three points, leaves nothing behind and the other instance
 #     untouched, and refuses once an owner exists;
@@ -765,17 +765,26 @@ installer a-backup-confirm-revoke-words 64 "${backup_confirm[@]}" --protection r
 hrun test ! -e "${etc_root}/${a}/backup/protections" || fail "a refused record was kept."
 pass "without a destination the record, status and Doctor say so, and confirm backup-storage records nothing"
 
-step "An installation from before the report: the next run adds it, and recreates no container"
-# What an installation made before S10c holds: resources.yaml without the report's mount, the steps
-# whose inputs include that file recorded with its old inputs, and no inspection or report.
+step "An installation from before the report: the next run adds it, and recreates api alone"
+# What an installation made before S10c holds: resources.yaml without the report's mount, `api` made
+# from it, the steps whose inputs include that file recorded with its old inputs, and no inspection or
+# report. The run mounts the report into `api` (ADR 0130), so `api` is recreated, once; every other
+# container keeps running as it was.
+host before-the-report "${etc_root}/${a}" "${state_root}/${a}" "$a"
+a_api="^/ekklesia-${a}-api-1 "
 a_containers="$(instance_state "$a" | grep '^/')"
-host before-the-report "${etc_root}/${a}" "${state_root}/${a}"
 installer a-before-the-report 3 install --answers "${stage}/answers/a.env"
 expect_output "an installation from before the report" "==> [7/24] compose: Compose files"
 expect_output "an installation from before the report" "Storage encryption: 5 of 5 local locations not confirmed (last recorded inspection)"
-[[ "$(instance_state "$a" | grep '^/')" == "$a_containers" ]] || fail "adding the report recreated or restarted a container."
+a_containers_after="$(instance_state "$a" | grep '^/')"
+[[ "$(grep -v -- "$a_api" <<<"$a_containers_after")" == "$(grep -v -- "$a_api" <<<"$a_containers")" ]] ||
+  fail "adding the report recreated or restarted a container other than api."
+{ grep -q -- "$a_api" <<<"$a_containers" && grep -q -- "$a_api" <<<"$a_containers_after"; } ||
+  fail "A's api container is not named as expected."
+[[ "$(grep -- "$a_api" <<<"$a_containers_after")" != "$(grep -- "$a_api" <<<"$a_containers")" ]] ||
+  fail "api was not recreated to mount the report."
 host installation-report "${etc_root}/${a}" "${state_root}/${a}" "$a"
-pass "the next run writes the mount and the report, and every container keeps running as it was"
+pass "the next run writes the mounts and the report, recreates api once to mount it, and every other container keeps running as it was"
 
 # Dashboard mail's directory (ADR 0107, D8): prepared by the directories step, owned by the image's
 # user with mode 700; re-prepared while it is empty (as Compose creates it on an upgrade that skipped
