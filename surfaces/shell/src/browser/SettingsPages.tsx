@@ -1,11 +1,7 @@
 import { designToken } from "@ekklesia/design-tokens";
 import { Button, EmptyState, ErrorState, PageHeader } from "@ekklesia/ui";
 import { type ReactElement, type ReactNode, useCallback, useEffect, useId, useState } from "react";
-import type {
-  DashboardDestination,
-  DiscoverView,
-  SettingsSection,
-} from "../dashboard-routes.js";
+import type { DashboardDestination, DiscoverView, SettingsSection } from "../dashboard-routes.js";
 import {
   type DashboardSettings,
   type DashboardSettingsModule,
@@ -388,7 +384,10 @@ function SystemSummary(props: {
   readonly history: HostHistory;
 }): ReactElement {
   const { config } = props;
-  const load = useCallback((signal: AbortSignal) => readInstallationSystem(config, signal), [config]);
+  const load = useCallback(
+    (signal: AbortSignal) => readInstallationSystem(config, signal),
+    [config],
+  );
   const system = useSummary(true, load);
   return (
     <SummaryCard

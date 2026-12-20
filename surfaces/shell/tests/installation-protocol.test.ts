@@ -357,7 +357,13 @@ describe("Settings → System (ADR 0130)", () => {
     certificates: { state: "ok", validUntil: "2027-03-01T00:00:00Z" },
     channel: "release",
     modules: [
-      { id: "signage", name: "Signage", restartRequired: false, state: "running", version: "0.3.0" },
+      {
+        id: "signage",
+        name: "Signage",
+        restartRequired: false,
+        state: "running",
+        version: "0.3.0",
+      },
     ],
     version: "0.2.11",
   };
