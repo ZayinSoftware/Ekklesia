@@ -217,7 +217,7 @@ Decided by the maintainer on 2026-12-20. The platform owns each delivery channel
 
 - When no provider is installed for a channel, the call fails with a clear error code.
 - The platform keeps what must outlast a change of provider, such as who has opted out of texts.
-- Core keeps its built-in plain SMTP, so a new installation can still send sign-in, invitation and password-reset email with no provider module.
+- Core keeps its built-in plain SMTP for now, so sign-in, invitation and password-reset email keep working. Once an SMTP provider module exists, plain SMTP moves out of Core into it.
 - The contract gets an ADR, amending ADR 0037, before it is built.
 
 ## 3.4 Module ownership
