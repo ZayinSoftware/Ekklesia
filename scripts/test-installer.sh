@@ -81,8 +81,11 @@
 #     Let's Encrypt or a real domain, from a test source whose ACME endpoint names them: LISTEN_ADDRESS'
 #     refusals, a port already held among them; before publish only challenges on port 80 and nothing on
 #     443, a failed attempt named in plain words; publish waiting for the certificates and checking them
-#     from storage and through the listener; a re-run changing nothing; renewal without a restart; and
-#     an expired certificate kept in service as it is;
+#     from storage and through the listener; a re-run changing nothing; the attended client-address
+#     check (ADR 0126) against a stand-in second machine with a TEST-ONLY documentation address, passing
+#     and holding through a restart, failing when it saw only this host or on a mistyped address, cut
+#     off and removed by the next install run, and made stale by Docker's version and an interface;
+#     renewal without a restart; and an expired certificate kept in service as it is;
 #   - its DNS-01 (CERTIFICATES=dns-01), in private mode with a delegated challenge zone, through the
 #     suite's TEST-ONLY DNS provider and a test DNS server (BIND) on this runner, never Cloudflare: the
 #     token file's checks, an invalid replacement changing nothing, a token the provider refuses named
@@ -3526,6 +3529,175 @@ expect_verified_again "P again" "doctor"
 p_after="$(instance_state "$p")"
 diff <(printf '%s\n' "$p_before") <(printf '%s\n' "$p_after") >&2 || fail "P's re-run changed something."
 pass "a re-run of P verifies every step again, the published sites included, and changes nothing"
+
+# The attended client-address check (ADR 0112 §2, ADR 0126), run here against a stand-in for the second
+# machine. CI has no second machine: as for the proxy on another machine above, the stand-in is a
+# container on P's public network holding a TEST-ONLY documentation address (192.0.2.0/24) that exists
+# only inside its own network namespace. It connects to the routing service directly on that network,
+# and an on-link route to its address, added inside the routing service's network namespace (which
+# each restart makes afresh), carries the answers back: the listener sees exactly the stand-in's
+# address. Through the published port, which is what a real second machine's request crosses, only
+# the maintainer's attended check (S11) proves it; the command's own request from this host, seen as
+# Docker's or this host's, crosses it here.
+check_source=192.0.2.30
+p_public="ekklesia-${p}_public"
+p_record="${etc_root}/${p}/managed-proxy/client-addresses"
+p_check_route="${etc_root}/${p}/managed-proxy/client-check"
+p_check_marker="${etc_root}/${p}/managed-proxy/client-check-under-way"
+p_public_subnet="$(docker network inspect --format '{{(index .IPAM.Config 0).Subnet}}' "$p_public")"
+docker run --detach --name "${project}-check-source" "${label[@]}" --network "$p_public" \
+  --cap-drop ALL --cap-add NET_ADMIN --entrypoint sh "$postgres_image" \
+  -c "ip addr add ${check_source}/32 dev eth0 && ip route replace ${p_public_subnet} dev eth0 src ${check_source} && exec sleep 3600" >/dev/null ||
+  fail "the stand-in second machine could not start."
+# check_route_back: the routing service's address on its public network, and the route back to the
+# stand-in inside its network namespace.
+check_route_back() {
+  p_public_ip="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${p_public}\").IPAddress}}" "$p_routing")" || return 1
+  docker run --rm --network "container:${p_routing}" --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" --entrypoint sh "$postgres_image" -c '
+    device="$(ip -o -4 addr show | A="$1" awk "{ split(\$4, p, \"/\"); if (p[1] == ENVIRON[\"A\"]) print \$2 }")"
+    [ -n "$device" ] && ip route replace "$2/32" dev "$device"' route "$p_public_ip" "$check_source"
+}
+# check_from_source <path>: what the check address answers the stand-in, `peer <address>` or
+# `failed <why>`, by the command's own script, verifying P's certificate with Pebble's TEST-ONLY roots.
+check_from_source() {
+  check_route_back || {
+    echo "failed the route back to the stand-in could not be added"
+    return 0
+  }
+  docker run --rm --network "container:${project}-check-source" --read-only --cap-drop ALL "${label[@]}" \
+    -v "${managed_src}/deploy/scripts:/check/scripts:ro" \
+    -v "${managed_src}/deploy/acme-endpoint.test/public-roots.pem:/check/roots.pem:ro" -e CHECK_CA_FILE=/check/roots.pem \
+    --entrypoint node "$p_image" /check/scripts/client-address-check.mjs probe "${p}.installer.test" "$p_public_ip" "$1" || true
+}
+# The command's operator answers through a FIFO, as verify-source's above.
+hrun sh -c 'rm -f "$1" && mkfifo -m 600 "$1"' fifo "${stage}/check-input"
+check_command() { # check_command <name> <expected status>: in the background, its answers from the FIFO
+  runs=$((runs + 1))
+  run_log="${stage}/runs/$(printf '%03d' "$runs")-$1.log"
+  (
+    status=0
+    hrun bash -c 'deploy/ekklesia-install verify-client-addresses --answers "$1" 2>&1 <>"$2" | tee "$RUN_LOG"; exit "${PIPESTATUS[0]}"' \
+      check "${stage}/answers/p.env" "${stage}/check-input" >/dev/null </dev/null || status=$?
+    [[ "$status" == "$2" ]] || { echo "test-installer: verify-client-addresses exited ${status}, not $2." >&2; exit 1; }
+  ) &
+  check_pid=$!
+  check_log="$run_log"
+  run_log=""
+  for _ in $(seq 1 180); do
+    hrun grep -qF "The check address works only until this command ends." "$check_log" 2>/dev/null && break
+    kill -0 "$check_pid" 2>/dev/null || break
+    sleep 1
+  done
+  output="$(hrun cat "$check_log")"
+  check_path="$(grep -o '/\.well-known/ekklesia-client-address/[0-9a-f]\{32\}' <<<"$output" | sed -n 1p || true)"
+  [[ -n "$check_path" ]] || {
+    printf '%s\n' "$output" | tail -n 20 >&2
+    fail "$1: verify-client-addresses never named its check address."
+  }
+}
+check_answer() { printf '%s' "$1" | hrun sh -c 'cat >"$1"' answer "${stage}/check-input"; }
+check_finished() { # check_finished: its output, once it ended as expected
+  wait "$check_pid" || { hrun cat "$check_log" >&2 || true; fail "verify-client-addresses did not end as expected."; }
+  output="$(hrun cat "$check_log")"
+}
+
+# The check passes: this host is seen as Docker's or its own, the stand-in as itself, and its address
+# typed. The record is root's alone, the route gone once the command ends, and only the check's
+# requests are in the routing service's output, without their headers.
+check_command p-check 0
+expect_output "the check" "From a second machine on this server's network, run:"
+expect_output "the check" "  curl --cacert <CA file> --resolve ${p}.installer.test:443:${managed_ip} https://${p}.installer.test${check_path}"
+expect_output "the check" "where <CA file> is the test ACME endpoint's roots"
+hrun grep -qE "^From this host, the listener sees [0-9.]+, (this host's own address|an address of Docker's)\. Another machine must be seen with its own\.$" "$check_log" ||
+  fail "the check did not see this host's own request as this host's or Docker's."
+seen="$(check_from_source "$check_path")"
+[[ "$seen" == "peer ${check_source}" ]] || fail "the check address answered '${seen}' to the stand-in, not its own address."
+check_answer $'\n'"${check_source}"$'\n'
+check_finished
+expect_output "the check" "  ${check_source}, another machine's address"
+expect_output "the check" "The check address is removed, and the routing service serves the sites as before."
+expect_output "the check" "Client addresses: client addresses verified on"
+expect_output "the check" ", from ${check_source}, by the attended check from another machine (ADR 0126)."
+[[ "$(hrun stat -c '%u %a' "$p_record")" == "0 600" ]] || fail "P's client-address record is not root's alone."
+record="$(hrun cat "$p_record")"
+for field in "seen=${check_source}" "confirmed=${check_source}" "listen=${managed_ip}" "docker-version=$(docker version --format '{{.Server.Version}}')" \
+  "binding=${managed_ip}:443/443/tcp ${managed_ip}:80/80/tcp"; do
+  grep -qxF -- "$field" <<<"$record" || fail "P's client-address record does not hold ${field}: ${record}"
+done
+grep -qE '^verified-at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' <<<"$record" || fail "P's client-address record says no time."
+hrun test ! -e "$p_check_route" -a ! -e "$p_check_marker" || fail "the check's route or its marker outlived the command."
+seen="$(check_from_source "$check_path")"
+[[ "$seen" == "failed status 404" ]] || fail "the check address answered '${seen}' once the command ended, not 404."
+code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 10 \
+  --cacert "${managed_src}/deploy/acme-endpoint.test/public-roots.pem" --resolve "${p}.installer.test:443:${managed_ip}" \
+  "https://${p}.installer.test/api/v1/health/ready" || true)"
+[[ "$code" == 200 ]] || fail "P's sites answered ${code} after the check, not 200."
+check_output="$(docker logs "$p_routing" 2>/dev/null)"
+hrun jq -e -s --arg logger "http.log.access.ekklesia-client-address" '
+  length >= 2 and all(.[]; .logger == $logger and (.request.uri | test("^/\\.well-known/ekklesia-client-address/[0-9a-f]{32}$"))
+    and (.request | has("headers") or has("tls") | not) and (has("resp_headers") | not))' <<<"$check_output" >/dev/null ||
+  fail "the routing service's output holds more than the check's requests, or their headers."
+hrun jq -e '.managedProxy | .clientAddresses == "verified" and (.clientAddressesCheckedAt | type == "string") and
+  (has("clientAddressesReason") | not)' "$p_report" >/dev/null || fail "P's report does not say its client addresses are verified."
+! hrun grep -qF "$check_source" "$p_report" || fail "P's report names the second machine's address."
+# A restart, as an operator or Docker may make one, changes nothing it depends on.
+docker restart --time 10 "$p_routing" >/dev/null || fail "P's routing service could not be restarted."
+for _ in $(seq 1 60); do
+  [[ "$(docker inspect --format '{{.State.Health.Status}}' "$p_routing")" == healthy ]] && break
+  sleep 2
+done
+installer p-check-status 0 status --answers "${stage}/answers/p.env"
+expect_output "P's status, checked and restarted" "client addresses verified on"
+pass "verify-client-addresses: this host seen as itself or Docker, the stand-in as its own address and typed, recorded root's alone, the route gone after, only the check's requests logged, without headers; status (after a restart) and the report say verified"
+
+# A check that saw only this host's own request, or whose typed address is not one the listener saw,
+# records nothing and keeps the earlier result; one cut off while its route serves leaves it for the
+# next install run, which removes it and still reads the check as verified.
+check_command p-check-nothing 1
+check_answer $'\n'
+check_finished
+expect_output "a check that saw nothing" "no request from another machine was seen: run the request above on the second machine, then this command again. Nothing was recorded;"
+[[ "$(hrun cat "$p_record")" == "$record" ]] || fail "a check that saw nothing changed the earlier record."
+check_command p-check-mismatch 1
+seen="$(check_from_source "$check_path")"
+[[ "$seen" == "peer ${check_source}" ]] || fail "the second check's address answered '${seen}' to the stand-in."
+check_answer $'\n192.0.2.31\n'
+check_finished
+expect_output "a mismatched address" "the address typed is not one the listener saw. Nothing was recorded; the check address is removed"
+[[ "$(hrun cat "$p_record")" == "$record" ]] || fail "a failed check changed the earlier record."
+hrun test ! -e "$p_check_route" -a ! -e "$p_check_marker" || fail "a failed check left its route or its marker."
+seen="$(check_from_source "$check_path")"
+[[ "$seen" == "failed status 404" ]] || fail "a failed check's address answered '${seen}', not 404."
+fault=client-check:serving
+installer p-check-cut 137 verify-client-addresses --answers "${stage}/answers/p.env"
+fault=""
+hrun test -e "$p_check_route" -a -e "$p_check_marker" || fail "the cut-off check left no route or marker to remove."
+check_path="$(hrun grep -o '/\.well-known/ekklesia-client-address/[0-9a-f]\{32\}' "$p_check_route" | sed -n 1p)"
+seen="$(check_from_source "$check_path")"
+[[ "$seen" == "peer ${check_source}" ]] || fail "the cut-off check's address answered '${seen}', so was not serving."
+installer p-check-cleanup 0 install --answers "${stage}/answers/p.env"
+expect_output "an install run after a cut-off check" "An interrupted client-address check's address was removed, and the routing service started again without it."
+expect_output "an install run after a cut-off check" "Client addresses: client addresses verified on"
+hrun test ! -e "$p_check_route" -a ! -e "$p_check_marker" || fail "the install run left the cut-off check's route or marker."
+seen="$(check_from_source "$check_path")"
+[[ "$seen" == "failed status 404" ]] || fail "the cut-off check's address answered '${seen}' after the install run, not 404."
+[[ "$(hrun cat "$p_record")" == "$record" ]] || fail "a cut-off check changed the earlier record."
+pass "a check that saw only this host, or whose typed address the listener did not see, records nothing and keeps the earlier result; one cut off while serving is removed by the next install run, which still reads it verified"
+
+# What makes the result stale (ADR 0126). TEST-ONLY: the record is edited as such a change would leave
+# it. Docker's version alone asks for the check again; a networking change makes it unverified.
+hrun sed -i 's/^docker-version=.*/docker-version=0.0.0-test/' "$p_record"
+installer p-check-docker 0 status --answers "${stage}/answers/p.env"
+expect_output "Docker's version changed" "under Docker 0.0.0-test, which has since changed to"
+hrun jq -e '.managedProxy | .clientAddresses == "revalidate" and .clientAddressesReason == "docker-version"' "$p_report" >/dev/null ||
+  fail "P's report does not ask for the check again after Docker's version changed."
+hrun sed -i 's/^listen-interface=.*/listen-interface=test0/' "$p_record"
+installer p-check-interface 0 status --answers "${stage}/answers/p.env"
+expect_output "the interface changed" "no longer holds, as LISTEN_ADDRESS is on another interface, or no longer this host's"
+hrun jq -e '.managedProxy | .clientAddresses == "unverified" and .clientAddressesReason == "listen-interface"' "$p_report" >/dev/null ||
+  fail "P's report does not say the check no longer holds after the interface changed."
+docker rm --force "${project}-check-source" >/dev/null
+pass "Docker's version changing asks for the check again, and a networking change makes client addresses unverified, in status and the report"
 
 # Renewal, with no restart: the routing service replaces each certificate before it expires, and serves
 # the new one as it is.
