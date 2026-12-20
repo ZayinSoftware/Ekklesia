@@ -10,9 +10,9 @@
   - **Amended by [0125](0125-address-only-trial-installations.md)** (2026-12-19; §2, §3a: a trial's
     listener publishes a third port, for object storage, and its site CA and site certificate name
     an address instead of host names).
-  - **Amended by [0126](0126-attended-client-address-check-for-the-managed-proxy.md)** (Proposed
-    2026-12-20; §2: how the attended second-machine check runs against this listener, where its
-    result is kept, what makes it stale, and what a passed check changes).
+  - **Amended by [0126](0126-attended-client-address-check-for-the-managed-proxy.md)** (2026-12-20;
+    §2: how the attended second-machine check runs against this listener, where its result is kept,
+    what makes it stale, and what a passed check changes).
 - Date: 2026-12-06
 - **Amends [0104](0104-installer-networking-proxy-paths-and-exposure.md):**
   - §2, the answers for `PROXY=caddy`;

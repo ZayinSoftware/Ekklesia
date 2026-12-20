@@ -1,7 +1,7 @@
 # 0126: Attended client-address check for the managed proxy
 
-- Status: **Proposed** (2026-12-20), in the pull request that builds it. It records the maintainer's
-  decisions:
+- Status: **Accepted** (2026-12-20, 09:41 UTC, when the maintainer accepted this ADR). Proposed
+  2026-12-20 in the pull request that builds it (#293). It records the maintainer's decisions:
   - **2026-12-15, 14:27 UTC:** the attended client-address check for the managed proxy's listener
     is its own slice, before S11, with its design brought to the maintainer first.
   - **2026-12-20, 00:11 UTC:** of the design's three options, a one-time check address beside the
