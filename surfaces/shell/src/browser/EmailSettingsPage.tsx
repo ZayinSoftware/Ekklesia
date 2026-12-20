@@ -759,7 +759,7 @@ function MailTestPanel(props: {
   const sentCopy = state.kind === "sent" ? testOutcomeCopy(state.outcome) : undefined;
   return (
     <Panel
-      description="Sends a short message to your own email address, using the saved settings. Up to 3 an hour."
+      description="Sends a message to your own address. Up to 3 an hour."
       title="Send a test message"
     >
       <div className="ek-shell-mail-section">
@@ -981,11 +981,7 @@ export function EmailSettingsPage(props: EmailSettingsPageProps): ReactElement {
 
   return (
     <div className="ek-shell-mail-page" data-testid="settings-section-email">
-      <PageHeader
-        back={props.back}
-        description="How this installation sends email, such as address verification and password resets."
-        title="Email"
-      />
+      <PageHeader back={props.back} title="Email" />
 
       {outcome === undefined ? undefined : (
         <div data-testid="mail-outcome" ref={outcomeRef} tabIndex={-1}>
@@ -1036,7 +1032,7 @@ export function EmailSettingsPage(props: EmailSettingsPageProps): ReactElement {
       {state.kind === "loading" ? <LoadingState label="Loading email settings…" /> : undefined}
       {state.kind === "denied" ? (
         <EmptyState
-          description="If you need to change how email is sent, ask whoever owns this installation."
+          description="Ask the installation's owner if you need access."
           title="Email settings aren't available to you"
         />
       ) : undefined}
@@ -1061,7 +1057,7 @@ export function EmailSettingsPage(props: EmailSettingsPageProps): ReactElement {
       {view?.source === "none" ? (
         <div data-testid="mail-source-none">
           <EmptyState
-            description="This server isn't set up for email. Whoever manages the server can turn it on, and then it's set up here."
+            description="Whoever manages the server can turn it on."
             title="Email isn't available on this installation"
           />
         </div>
@@ -1070,10 +1066,7 @@ export function EmailSettingsPage(props: EmailSettingsPageProps): ReactElement {
       {view?.source === "host" && view.settings !== null ? (
         <Panel actions={<Badge tone="success">Sending email</Badge>} title="Set up on the server">
           <div className="ek-shell-mail-section" data-testid="mail-source-host">
-            <p>
-              Whoever manages the server set these, and they take the place of any set here. They
-              can only be changed on the server.
-            </p>
+            <p>Set by whoever manages the server, and changed only there.</p>
             <SettingsFacts settings={view.settings} />
           </div>
         </Panel>
@@ -1167,10 +1160,7 @@ export function EmailSettingsPage(props: EmailSettingsPageProps): ReactElement {
       {editable && view?.revision !== null && view?.revision !== undefined ? (
         <Panel title="Remove email settings">
           <div className="ek-shell-mail-section">
-            <p>
-              This installation stops sending email, including address verification and password
-              resets, until settings are saved again.
-            </p>
+            <p>Email stops until settings are saved again.</p>
             <div className="ek-shell-mail-actions">
               <Button
                 data-testid="mail-remove"

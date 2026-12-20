@@ -552,11 +552,7 @@ export function AccountsPage(props: {
   const denied = directory.kind === "failed" && directory.failure.code === "AUTHORIZATION_DENIED";
   return (
     <div className="ek-shell-access-page" data-testid="accounts-page">
-      <PageHeader
-        back={props.back}
-        description="Everyone who can sign in, and whether they can."
-        title="Accounts"
-      />
+      <PageHeader back={props.back} title="Accounts" />
       <div className="ek-shell-accounts-toolbar">
         <form className="ek-shell-access-find" data-testid="accounts-search" onSubmit={search}>
           <Field label="Search Accounts" {...(hint === undefined ? {} : { error: hint })}>

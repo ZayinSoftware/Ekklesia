@@ -409,9 +409,7 @@ describe("the platform sections", () => {
     expect(query("settings-discover-browse")?.querySelector("h1")?.textContent).toBe(
       "Discover modules",
     );
-    expect(query("settings-discover-browse")?.textContent).toContain(
-      "Modules add capabilities to your church's Dashboard. Install and manage the modules your church uses.",
-    );
+    expect(query("settings-discover-browse")?.textContent).toContain("Find and install modules.");
     expect(titles.at(-1)).toBe("Discover modules");
     // Discover is the current page; it is not a parent of some separate Browse page.
     expect(current()).toEqual(["select-settings-discover"]);

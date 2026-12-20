@@ -1044,9 +1044,7 @@ describe("the review's corrections (review of #293)", () => {
       expect(plain(card.textContent)).not.toMatch(/declared|kept|host operator/u);
     }
     // The page's introduction says what waits, without claiming what holds.
-    expect(dom.text()).toContain(
-      "Permissions that changed with the installed software, and wait for a decision.",
-    );
+    expect(dom.text()).toContain("Changes that wait for a decision.");
     expect(dom.text()).not.toContain("Nothing waiting here gives anyone access");
     history.push("/settings/access/review/example.boards.archive");
     await settle();

@@ -497,13 +497,10 @@ export function SettingsHomePage(props: {
   const identity = useSummary(visible("general") || visible("branding"), loadIdentity);
   return (
     <div data-testid="settings-home" style={{ display: "grid", gap: designToken("spacing.xl") }}>
-      <PageHeader
-        description="The state of this installation, and where to change it."
-        title="Settings"
-      />
+      <PageHeader title="Settings" />
       {empty ? (
         <EmptyState
-          description="Ask an administrator if you need to change how something works."
+          description="Ask an administrator if you need access."
           title="There are no settings for you to change"
         />
       ) : undefined}
@@ -635,7 +632,6 @@ export function ModuleSettingsPage(props: {
         {...(props.returnTo?.moduleNavigation === true
           ? {}
           : { back: settingsBack(props.history, props.returnTo) })}
-        description={`How ${props.module.name} works for your church.`}
         eyebrow="Settings"
         title={props.module.name}
       />
@@ -666,8 +662,8 @@ export function SettingsUnavailablePage(props: {
         back={settingsBack(props.history, props.returnTo)}
         description={
           disabled
-            ? "The module these settings belong to is turned off. Its settings come back when it is turned on again."
-            : "These settings aren't available to you. If you need to change them, ask an administrator."
+            ? "Its settings come back when it's turned on."
+            : "Ask an administrator if you need access."
         }
         title={disabled ? "This module is turned off" : "These settings aren't available"}
       />
@@ -681,7 +677,7 @@ export function SettingsLoadFailedPage(props: { readonly onRetry: () => void }):
     <div data-testid="settings-load-failed">
       <ErrorState
         actions={<Button onClick={props.onRetry}>Retry</Button>}
-        description="The rest of the Dashboard still works. Try again in a moment."
+        description="The rest of the Dashboard still works. Try again soon."
         title="Settings could not be loaded"
       />
     </div>
