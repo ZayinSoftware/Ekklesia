@@ -1,6 +1,8 @@
 # 0130: Settings → System reads the installation report
 
-- Status: **Proposed** (2026-12-20). It records the maintainer's decisions of 2026-12-20:
+- Status: **Accepted** (2026-12-20, 19:37 UTC, when the maintainer accepted this ADR). Proposed
+  2026-12-20 in the pull request that builds it (#306). It records the maintainer's decisions of
+  2026-12-20:
   - **16:41 UTC:** basic System information goes into 0.2.11 ("system does nothing. for the first
     github release it should have some basic information").
   - **16:51 UTC:** of the plan's two options, System also shows the last backup and the certificate
