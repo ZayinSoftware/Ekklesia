@@ -1020,11 +1020,7 @@ export function NewRolePage(props: { readonly back: PageHeaderBack }): ReactElem
   };
   return (
     <div className="ek-shell-access-page" data-testid="new-role-page">
-      <PageHeader
-        back={props.back}
-        description="Name the role, and say where it applies. You add its permissions next."
-        title="New role"
-      />
+      <PageHeader back={props.back} description="You add its permissions next." title="New role" />
       <form
         className="ek-shell-access-form ek-shell-access-form--page"
         onSubmit={(event) => void create(event)}
