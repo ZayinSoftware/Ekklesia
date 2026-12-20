@@ -13,10 +13,7 @@ export function OverviewPage(): ReactElement {
   return (
     <div data-testid="host-overview">
       <PageHeader title="Overview" />
-      <EmptyState
-        description="Summaries from your modules will appear here as they become available. Choose a module in the navigation to open it."
-        title="Nothing to show yet"
-      />
+      <EmptyState description="Module summaries will show here." title="Nothing to show yet" />
     </div>
   );
 }
@@ -32,7 +29,7 @@ export function ModuleUnavailablePage(props: { readonly history: HostHistory }):
     <div data-testid="host-module-unavailable">
       <PageHeader
         actions={<OverviewAction history={props.history} />}
-        description="The module it belongs to may have been turned off or removed. If you expected to see it, ask an administrator."
+        description="Its module may be turned off or removed."
         title="This page isn’t available"
       />
     </div>
@@ -45,7 +42,7 @@ export function NotFoundPage(props: { readonly history: HostHistory }): ReactEle
     <div data-testid="host-not-found">
       <PageHeader
         actions={<OverviewAction history={props.history} />}
-        description="There is nothing at this address. Check it, or start again from the Overview."
+        description="Check the address."
         title="Page not found"
       />
     </div>

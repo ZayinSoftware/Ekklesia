@@ -285,6 +285,7 @@ In practice:
 
 - Detail on demand stays complete and accurate. Progressive disclosure changes prominence, never meaning, safeguards, or security boundaries.
 - The same link or action appears on a page once.
+- A page's sub-header is one short sentence that fits on one line on a phone, or nothing. Most pages need none, because the title already says what the page is. *(The maintainer's wording review, 2026-12-20.)*
 - The Dashboard is not a manual: no repeated explanations, and no instructional copy for what the controls already make clear.
 - Modules follow the principle through the shared components and patterns (§2.5), so a module's pages read like the platform's own.
 
