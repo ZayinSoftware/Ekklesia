@@ -1993,6 +1993,18 @@ html:has(.ek-shell-mobile-bar) {
   gap: ${designToken("spacing.md")};
 }
 
+/* A choice's save state beside it: Saving, Saved with Undo, or Retry. Its buttons keep their own
+   width on a phone, unlike the page's main actions. */
+.ek-shell-identity-status {
+  align-items: center;
+  color: ${designToken("text.secondary")};
+  display: flex;
+  flex-wrap: wrap;
+  font-size: ${designToken("typography.size-sm")};
+  gap: ${designToken("spacing.sm")};
+  min-height: ${designToken("control.height-sm")};
+}
+
 /* The current logo, only ever as an image, on the page's own surface so a transparent logo reads as
    it will in the sidebar. */
 .ek-shell-identity-logo {

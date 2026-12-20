@@ -20,6 +20,7 @@ import {
   saveInstallationSidebar,
   uploadInstallationLogo,
 } from "../installation-protocol.js";
+import { type AutosaveStatus, useAutosavedField } from "./autosave-field.js";
 import { SIDEBAR_CHOICE_LABEL } from "./branding.js";
 import { ChoiceGroup, type ChoiceOption } from "./choice-group.js";
 import { DashboardLink } from "./DashboardLink.js";
@@ -44,7 +45,8 @@ import { SETTINGS_SECTION_COPY, settingsSectionDestination } from "./settings-ca
  *   is only ever shown as an image, never placed in the page. Removing it asks first.
  * - **The sidebar** shows the name only (the default), the logo only, the name and the logo, or
  *   nothing at all (DESIGN.md §4.2). The choice is the sidebar's alone: sign-in still shows the name
- *   and the logo.
+ *   and the logo. It saves for everyone as soon as it is picked, with no Save button, and shows
+ *   Saving, then Saved with Undo, beside it (`useAutosavedField`, issue #296).
  *
  * Each change names the revision of its own field that the page read, so two people can't overwrite
  * each other unseen, and the tab that saved it shows it at once.
@@ -94,14 +96,13 @@ export interface BrandingSettingsPageProps {
   readonly identity: SharedIdentity;
 }
 
-type Busy = "upload" | "remove" | "sidebar";
+type Busy = "upload" | "remove";
 
 /** What the page last told the owner, after an action of theirs. A saved change is shown only while
  * the page still shows the revision it was made at. */
 type Outcome =
   | { readonly kind: "logo-saved"; readonly revision: number }
   | { readonly kind: "logo-removed"; readonly revision: number }
-  | { readonly kind: "sidebar-saved"; readonly revision: number }
   | { readonly kind: "failed"; readonly copy: FailureCopy }
   | { readonly kind: "uncertain"; readonly copy: FailureCopy };
 
@@ -149,42 +150,77 @@ function saved(outcome: Outcome | undefined, view: InstallationSettings | undefi
     case "logo-saved":
     case "logo-removed":
       return view.logoRevision === outcome.revision;
-    case "sidebar-saved":
-      return view.sidebarRevision === outcome.revision;
     default:
       return true;
   }
 }
 
-/** The sidebar's choice. Mounted afresh for each revision of the choice (its `key`). */
+/** The sidebar's choice: each pick saves at once, and its state shows beside it. */
 function SidebarForm(props: {
-  readonly view: InstallationSettings;
-  readonly busy: Busy | undefined;
-  readonly onSave: (choice: SidebarChoice) => void;
+  readonly value: SidebarChoice;
+  readonly disabled: boolean;
+  readonly status: AutosaveStatus<SidebarChoice>;
+  readonly onChoose: (choice: SidebarChoice) => void;
+  readonly onRetry: () => void;
 }): ReactElement {
-  const [choice, setChoice] = useState<SidebarChoice>(props.view.sidebar);
+  const { status } = props;
+  const form = useRef<HTMLDivElement>(null);
+  // Undo and Retry go away once pressed: focus moves to the choice they save.
+  const focusChoice = (choice: SidebarChoice): void => {
+    form.current?.querySelector<HTMLInputElement>(`input[value="${choice}"]`)?.focus();
+  };
   return (
-    <div className="ek-shell-identity-form">
+    <div className="ek-shell-identity-form" ref={form}>
       <ChoiceGroup
         description="What the top of the sidebar shows, for everyone."
-        disabled={props.busy !== undefined}
+        disabled={props.disabled}
         legend="What the sidebar shows"
         legendHidden
         name="branding-sidebar"
-        onChange={setChoice}
+        onChange={props.onChoose}
         options={SIDEBAR_OPTIONS}
         testId="branding-sidebar"
-        value={choice}
+        value={props.value}
       />
-      <div className="ek-shell-identity-actions">
-        <Button
-          data-testid="branding-sidebar-save"
-          disabled={props.busy !== undefined || choice === props.view.sidebar}
-          onClick={() => props.onSave(choice)}
-          variant="primary"
-        >
-          {props.busy === "sidebar" ? "Saving…" : "Save"}
-        </Button>
+      {status.kind === "failed" ? (
+        <InlineNotice title="Failed to save" tone="danger">
+          <span data-testid="branding-sidebar-failed">{status.copy.text}</span>
+        </InlineNotice>
+      ) : undefined}
+      <div className="ek-shell-identity-status" data-testid="branding-sidebar-status">
+        <span aria-live="polite" role="status">
+          {status.kind === "saving" ? (
+            <span data-testid="branding-sidebar-saving">Saving…</span>
+          ) : status.kind === "saved" ? (
+            <span data-testid="branding-sidebar-saved">Saved</span>
+          ) : undefined}
+        </span>
+        {status.kind === "saved" && status.undo !== undefined ? (
+          <Button
+            data-testid="branding-sidebar-undo"
+            onClick={() => {
+              if (status.undo !== undefined) {
+                props.onChoose(status.undo);
+                focusChoice(status.undo);
+              }
+            }}
+            size="sm"
+            variant="quiet"
+          >
+            Undo
+          </Button>
+        ) : status.kind === "failed" ? (
+          <Button
+            data-testid="branding-sidebar-retry"
+            onClick={() => {
+              props.onRetry();
+              focusChoice(props.value);
+            }}
+            size="sm"
+          >
+            Retry
+          </Button>
+        ) : undefined}
       </div>
     </div>
   );
@@ -310,15 +346,26 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
     );
   };
 
-  const saveSidebar = (choice: SidebarChoice): void => {
-    if (view === undefined) {
-      return;
-    }
-    void run(
-      "sidebar",
-      () => saveInstallationSidebar(config, view.sidebarRevision, choice),
-      (next) => ({ kind: "sidebar-saved", revision: next.sidebarRevision }),
-    );
+  const sidebar = useAutosavedField<SidebarChoice>({
+    action: "sidebar",
+    adopt,
+    field: (settings) => ({ revision: settings.sidebarRevision, value: settings.sidebar }),
+    notify: (failure) =>
+      show(
+        failure.uncertain
+          ? { copy: failure, kind: "uncertain" }
+          : { copy: failure, kind: "failed" },
+      ),
+    recover,
+    save: (revision, choice) => saveInstallationSidebar(config, revision, choice),
+    view,
+  });
+  const sidebarSaving = sidebar.status.kind === "saving";
+
+  const chooseSidebar = (choice: SidebarChoice): void => {
+    setOutcome(undefined);
+    setLogoError(undefined);
+    sidebar.choose(choice);
   };
 
   const shown = saved(outcome, view) ? outcome : undefined;
@@ -343,12 +390,6 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
             <InlineNotice title="Logo removed" tone="info">
               <span data-testid="branding-logo-removed">
                 Screens that showed it show the name instead, or nothing when there is no name.
-              </span>
-            </InlineNotice>
-          ) : shown.kind === "sidebar-saved" ? (
-            <InlineNotice title="Sidebar choice saved" tone="success">
-              <span data-testid="branding-sidebar-saved">
-                Everyone sees it the next time a page loads.
               </span>
             </InlineNotice>
           ) : shown.kind === "uncertain" ? (
@@ -412,7 +453,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
                 aria-describedby={fileHintId}
                 className="ek-shell-visually-hidden"
                 data-testid="branding-logo-file"
-                disabled={busy !== undefined}
+                disabled={busy !== undefined || sidebarSaving}
                 onChange={upload}
                 ref={fileInput}
                 tabIndex={-1}
@@ -422,7 +463,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
                 <Button
                   aria-describedby={fileHintId}
                   data-testid="branding-logo-choose"
-                  disabled={busy !== undefined}
+                  disabled={busy !== undefined || sidebarSaving}
                   onClick={() => fileInput.current?.click()}
                   variant={view.logo === null ? "primary" : "secondary"}
                 >
@@ -435,7 +476,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
                 {view.logo === null ? undefined : (
                   <Button
                     data-testid="branding-logo-remove"
-                    disabled={busy !== undefined}
+                    disabled={busy !== undefined || sidebarSaving}
                     onClick={() => setRemoving(true)}
                     variant="danger"
                   >
@@ -462,10 +503,11 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
                 </p>
               ) : undefined}
               <SidebarForm
-                busy={busy}
-                key={view.sidebarRevision}
-                onSave={saveSidebar}
-                view={view}
+                disabled={busy !== undefined}
+                onChoose={chooseSidebar}
+                onRetry={sidebar.retry}
+                status={sidebar.status}
+                value={sidebar.value ?? view.sidebar}
               />
             </div>
           </Panel>
