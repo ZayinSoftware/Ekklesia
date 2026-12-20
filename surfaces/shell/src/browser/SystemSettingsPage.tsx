@@ -30,15 +30,17 @@ type SystemState =
   | { readonly kind: "denied" }
   | { readonly kind: "failed" };
 
-/** One fact about the installation, as a Settings summary card: a heading, a badge, a line. */
+/** One fact about the installation, as a Settings summary card: a heading, a badge or a plain
+ * value, and a line. */
 function FactCard(props: {
   readonly testId: string;
   readonly icon: ShellIconName;
   readonly title: string;
-  readonly fact: SystemFact;
+  readonly fact: SystemFact | { readonly value: string; readonly detail?: string };
 }): ReactElement {
   const headingId = useId();
-  const attention = props.fact.badge.tone === "warning";
+  const badge = "badge" in props.fact ? props.fact.badge : undefined;
+  const attention = badge?.tone === "warning";
   return (
     <section
       aria-labelledby={headingId}
@@ -49,9 +51,15 @@ function FactCard(props: {
         <ShellIcon name={props.icon} />
         {props.title}
       </h2>
-      <div style={{ display: "grid", gap: designToken("spacing.2xs") }}>
+      <div style={{ alignContent: "start", display: "grid", gap: designToken("spacing.2xs") }}>
         <p className="ek-shell-summary__status" data-testid={`${props.testId}-status`}>
-          <Badge tone={props.fact.badge.tone}>{props.fact.badge.label}</Badge>
+          {badge === undefined ? (
+            "value" in props.fact ? (
+              props.fact.value
+            ) : undefined
+          ) : (
+            <Badge tone={badge.tone}>{badge.label}</Badge>
+          )}
         </p>
         {props.fact.detail === undefined ? undefined : (
           <p className="ek-shell-summary__detail" data-testid={`${props.testId}-detail`}>
@@ -92,9 +100,7 @@ function ModulesCard(props: { readonly system: InstallationSystem }): ReactEleme
                 </span>
                 <span className="ek-shell-system-modules__version">{module.version}</span>
                 <Badge tone={badge.tone}>{badge.label}</Badge>
-                {module.restartRequired ? (
-                  <Badge tone="info">Restart needed</Badge>
-                ) : undefined}
+                {module.restartRequired ? <Badge tone="info">Restart needed</Badge> : undefined}
               </li>
             );
           })}
@@ -176,13 +182,14 @@ export function SystemSettingsPage(props: {
         <>
           <div className="ek-shell-overview ek-shell-overview--compact">
             <FactCard
-              fact={{
-                badge:
-                  state.value.channel === "release"
-                    ? { label: state.value.version, tone: "neutral" }
-                    : { label: "Development build", tone: "info" },
-                ...(state.value.channel === "release" ? {} : { detail: state.value.version }),
-              }}
+              fact={
+                state.value.channel === "release"
+                  ? { value: state.value.version }
+                  : {
+                      badge: { label: "Development build", tone: "info" },
+                      detail: state.value.version,
+                    }
+              }
               icon="systemVersion"
               testId="system-version"
               title="Version"
