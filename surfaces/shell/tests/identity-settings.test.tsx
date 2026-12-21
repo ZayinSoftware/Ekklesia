@@ -436,6 +436,56 @@ describe("Settings → Branding: the church's name (ADR 0129)", () => {
     expect(platform.state().name).toBe("Their Name");
   });
 
+  it("keeps reading the settings again after a name conflict when the sidebar's slower save answers meanwhile", async () => {
+    const { platform } = await render("/settings/branding", { name: "Old Name", sidebar: "name" });
+    let deliver: () => void = () => undefined;
+    const delivered = new Promise<void>((resolve) => {
+      deliver = resolve;
+    });
+    let release: () => void = () => undefined;
+    const read = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // The sidebar's save is made now, but its answer, carrying the name as it was then, is slow.
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      deliver: delivered,
+      status: 200,
+    });
+    platform.answerNext("GET /api/v1/installation/settings", { hold: read, status: 200 });
+
+    await chooseSidebar("both");
+    platform.changeElsewhere({ name: "Their Name" });
+    await typeName(NAME);
+    await leaveName();
+
+    // The name was refused as stale, and the page reads the settings again.
+    expect(query("branding-name-form")).toBeNull();
+
+    await act(async () => {
+      deliver();
+      await settle();
+    });
+    // The sidebar's answer neither ends that read nor stands in for it.
+    expect(query("branding-name-form")).toBeNull();
+
+    await act(async () => {
+      release();
+      await settle();
+    });
+    expect(required("branding-action-failure").textContent).toContain("Someone changed this");
+    expect((required("branding-name") as HTMLInputElement).value).toBe("Their Name");
+    expect(sidebarChecked()).toBe("both");
+    expect(sidebarCard()).toEqual({ name: "Their Name" });
+
+    // The next name names the revision the read gave, so it saves.
+    await typeName("Grace Fellowship");
+    await leaveName();
+
+    expect(writes(platform).at(-1)?.body).toEqual({ name: "Grace Fellowship", revision: 1 });
+    expect(platform.state().name).toBe("Grace Fellowship");
+    expect(required("branding-name-saved").textContent).toBe("Saved");
+  });
+
   it("says the outcome isn't known after a server error, hides the page's controls, and re-reads before another change", async () => {
     const { platform } = await render("/settings/branding");
     let release: () => void = () => undefined;
