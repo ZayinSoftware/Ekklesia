@@ -460,10 +460,10 @@ describe("host protocol — bootstrap", () => {
 
   it("parses the Settings view strictly", () => {
     // A response without `access`, as an API from before ADR 0097 sends: no view authorized.
-    expect(parseDashboardSettings({ modules: [], sections: ["general", "system"] })).toEqual({
+    expect(parseDashboardSettings({ modules: [], sections: ["branding", "system"] })).toEqual({
       access: NO_SETTINGS_ACCESS,
       modules: [],
-      sections: ["general", "system"],
+      sections: ["branding", "system"],
     });
     // The expanded response: every section name is known, and only the shipped ones are kept.
     const everything = {
@@ -480,7 +480,6 @@ describe("host protocol — bootstrap", () => {
         access: everything,
         modules: [],
         sections: [
-          "general",
           "branding",
           "email",
           "accounts",
@@ -496,7 +495,6 @@ describe("host protocol — bootstrap", () => {
       modules: [],
       // Every reserved section has its page now (Accounts shipped with task 19c), so none is dropped.
       sections: [
-        "general",
         "branding",
         "email",
         "accounts",
@@ -511,7 +509,9 @@ describe("host protocol — bootstrap", () => {
       null,
       { sections: [] },
       { modules: [], sections: ["billing"] },
-      { modules: [], sections: ["general", "general"] },
+      { modules: [], sections: ["branding", "branding"] },
+      // General joined Branding (ADR 0129): the server lists it no more.
+      { modules: [], sections: ["general"] },
       { modules: [], sections: ["accounts", "accounts"] },
       { extra: 1, modules: [], sections: [] },
       { access: null, modules: [], sections: [] },

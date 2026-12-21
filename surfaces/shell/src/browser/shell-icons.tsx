@@ -31,7 +31,6 @@ import {
   Server,
   Settings,
   ShieldCheck,
-  SlidersHorizontal,
   SunMoon,
   Tag,
   Trash2,
@@ -92,7 +91,6 @@ export const SHELL_ICONS = Object.freeze({
   settingsDiscover: Compass,
   /** Email, how the installation sends it (ADR 0107). */
   settingsEmail: Mail,
-  settingsGeneral: SlidersHorizontal,
   settingsNavigation: FolderTree,
   settingsSystem: Server,
   /** Settings → System's facts (ADR 0130): backups, certificates, and the version. */

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { InstallationSettings } from "../installation-protocol.js";
+import type { InstallationFailure, InstallationSettings } from "../installation-protocol.js";
 import {
   type ActionFailure,
   actionFailure,
@@ -21,7 +21,9 @@ import {
  * - **The state shows beside the choice:** Saving, then Saved with Undo, which puts back what was
  *   stored before. A Saved is shown only while the settings are still at the revision it made.
  * - **A refusal keeps the pick on screen** with Retry, as DESIGN §7.6 asks: the server said nothing
- *   changed. A pick made while the refused one was on its way is still sent after it.
+ *   changed. A pick made while the refused one was on its way is still sent after it. A refusal of
+ *   the value itself, which the server would make again, is `refused` instead, with the field's own
+ *   words for it (`refusal`) and no Retry: the owner changes the value.
  * - **Any other failure** follows the page's existing rules: when the outcome isn't known, or
  *   someone else changed the settings first, the pick is dropped and `recover` reads the settings
  *   again (once the page is gone too), and `notify` tells the owner while the page shows.
@@ -30,7 +32,8 @@ export type AutosaveStatus<Value> =
   | { readonly kind: "idle" }
   | { readonly kind: "saving" }
   | { readonly kind: "saved"; readonly revision: number; readonly undo: Value | undefined }
-  | { readonly kind: "failed"; readonly copy: FailureCopy };
+  | { readonly kind: "failed"; readonly copy: FailureCopy }
+  | { readonly kind: "refused"; readonly reason: string };
 
 export interface AutosavedField<Value> {
   /** What the control shows: the pick while it is on its way or was refused, else what is stored. */
@@ -54,6 +57,9 @@ export interface AutosaveFieldOptions<Value> {
   readonly save: (revision: number, value: Value) => Promise<InstallationSettings>;
   /** Which change this is, for the words of a failure (`actionFailure`). */
   readonly action: IdentityAction;
+  /** Words for the server's refusal of the value itself, or nothing for any other failure. Only
+   * for a field whose value the owner types, which can be refused for what it holds. */
+  readonly refusal?: (failure: InstallationFailure) => string | undefined;
   /** The page's `adopt` and `recover` from `useIdentitySettings`: both safe once the page is gone. */
   readonly adopt: (view: InstallationSettings) => void;
   readonly recover: (failure: ActionFailure) => void;
@@ -103,8 +109,13 @@ export function useAutosavedField<Value>(
           made += 1;
           current.adopt(next);
           ({ revision, value: stored } = current.field(next));
+          // Saved, even if the server keeps it spelled another way: never sent again.
+          if (wanted.current === value) {
+            wanted.current = undefined;
+          }
         } catch (caught) {
-          const failure = actionFailure(failureOf(caught), current.action);
+          const answer = failureOf(caught);
+          const failure = actionFailure(answer, current.action);
           if (failure.uncertain || failure.reload) {
             wanted.current = undefined;
             if (alive.current) {
@@ -121,8 +132,13 @@ export function useAutosavedField<Value>(
           if (wanted.current !== value) {
             continue;
           }
+          const reason = current.refusal?.(answer);
           if (alive.current) {
-            setStatus({ copy: failure, kind: "failed" });
+            setStatus(
+              reason === undefined
+                ? { copy: failure, kind: "failed" }
+                : { kind: "refused", reason },
+            );
           }
           return;
         }

@@ -1988,7 +1988,7 @@ html:has(.ek-shell-mobile-bar) {
 
 /* Settings → Email (ADR 0107): one column of fields, with security and port side by side where
    there is room, and the saved settings as a list of facts. */
-/* Settings → General and Branding (ADR 0102 §9). */
+/* Settings → Branding (ADR 0102 §9, ADR 0129). */
 .ek-shell-identity-page {
   display: grid;
   gap: ${designToken("spacing.xl")};
