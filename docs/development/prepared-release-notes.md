@@ -403,14 +403,17 @@ can't deliver a reset link, and in compromise recovery:
 
 No migration, no new route, and no module contract changes.
 
-## Settings → General and Branding: the church's name and logo (ADR 0102 §9, slices S4b and S4c)
+## Settings → Branding: the church's name and logo (ADR 0102 §9, slices S4b and S4c; ADR 0129)
 
 **For operators:** nothing to do beyond applying S4a's migration `0025` (below). The platform owner
-now finds **Settings → General**, which sets the church's name, and **Settings → Branding**, which
-uploads a logo (a PNG or an SVG of at most 256 KiB, checked by the server and only ever served as an
-image) and chooses what the top of the sidebar shows: the name, the logo, both, or nothing. Each
+now finds **Settings → Branding**, which sets the church's name, uploads a logo (a PNG or an SVG of
+at most 256 KiB, dropped on the logo box or chosen through it, checked by the server and only ever
+served as an image), and chooses what the top of the sidebar shows: the name, the logo, both, or
+nothing. There is no Save button: the name saves once the owner leaves its field or presses Enter,
+and the sidebar choice as it is picked, each with Saved and Undo beside it (#296, ADR 0129). Each
 change takes effect without a restart, is saved against the version it was read at, and writes one
-`settings.identity.update` record; removing the logo asks first.
+`settings.identity.update` record; removing the logo asks first. The name had a page of its own,
+Settings → General, while this was built; a link to `/settings/general` opens Branding.
 - **Where the church's identity appears.** Sign-in, password recovery, and verification show the
   name and the logo whenever they are set, whatever the sidebar's choice; the sidebar follows the
   choice; the browser tab names the church after the page; and a display's pairing screen shows the
@@ -479,7 +482,7 @@ permission or module contract changes.
 migrations:apply`** (the reference deployment's `migrations` service), as every migration is. It adds
 two tables, each with one row: the church's name, which starts empty, and its branding, which starts
 with no logo and the name in the sidebar. Nothing existing changes, and nothing is migrated.
-- **The owner sets them** in Settings → General and Branding (slices S4b and S4c, above). Until
+- **The owner sets them** in Settings → Branding (slices S4b and S4c, above). Until
   then they stay empty, and everything below behaves as if no name were set.
 - **Emails no longer name the product.** Verifying an address and resetting a password say "Verify
   your email address" and "Reset your password". Once a name is set, they name the church.

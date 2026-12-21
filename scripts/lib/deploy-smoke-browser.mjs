@@ -763,7 +763,7 @@ await waitFor(`!${selector("add-display-dialog")}`, "the Add display dialog clos
 // the page reads that state through the API, in this topology, and offers no form ---------------
 check(
   await evaluate(
-    `[...document.querySelectorAll('[data-testid^="select-settings-"]')].map((item) => item.dataset.testid).filter((id) => id !== "select-settings-disclosure").slice(0, 3).join() === "select-settings-general,select-settings-branding,select-settings-email"`,
+    `[...document.querySelectorAll('[data-testid^="select-settings-"]')].map((item) => item.dataset.testid).filter((id) => id !== "select-settings-disclosure").slice(0, 2).join() === "select-settings-branding,select-settings-email"`,
   ),
   "the owner's Settings lists Email right after Branding",
 );
@@ -776,8 +776,8 @@ check(
   "Settings → Email says email can't be set up until the server's mail folder is prepared",
 );
 
-// --- Settings → General and Branding (ADR 0102 §9, slice S4c): the owner sets the church's name and
-// logo through the pages, across origins in this topology, and the sidebar and the tab show them at
+// --- Settings → Branding (ADR 0102 §9, slice S4c; ADR 0129): the owner sets the church's name and
+// logo through the page, across origins in this topology, and the sidebar and the tab show them at
 // once, the logo an image from the API's origin. The sidebar's choice is the sidebar's alone: with it
 // Hidden, sign-in in a browser with no session still names the church and shows its logo. Everything
 // is put back as it was, so the rest of the run sees an installation with no name and no logo -----
@@ -789,11 +789,14 @@ check(
   const brand = selector("shell-brand");
   const loaded = (image) =>
     `(() => { const image = ${image}; return Boolean(image?.complete && image.naturalWidth > 0); })()`;
+  // Types the name and leaves the field, which saves it: there is no Save button (ADR 0129).
   const setName = (value) =>
     evaluate(`(() => {
-      const input = ${selector("general-name")};
+      const input = ${selector("branding-name")};
+      input.focus();
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
       input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.blur();
     })()`);
   // Picking a choice saves it: there is no Save button (issue #296).
   const chooseSidebar = async (choice, shown, description) => {
@@ -807,27 +810,21 @@ check(
     );
   };
 
-  await evaluate(`${selector("select-settings-general")}.click()`);
-  await waitFor(
-    `location.pathname === "/settings/general" && ${selector("general-name")}?.disabled === false`,
-    "Settings → General",
-  );
-  await setName(churchName);
-  await waitFor(`${selector("general-name-save")}?.disabled === false`, "Save for the name");
-  await evaluate(`${selector("general-name-save")}.click()`);
-  check(
-    await waitFor(
-      `${selector("general-name-saved")} && ${selector("shell-brand-name")}?.textContent === ${JSON.stringify(churchName)} && document.title.endsWith(${JSON.stringify(` · ${churchName}`)})`,
-      "the saved name in the sidebar and the tab",
-    ),
-    "Settings → General saves the church's name, and the sidebar and the tab show it at once",
-  );
-
   await evaluate(`${selector("select-settings-branding")}.click()`);
   await waitFor(
-    `location.pathname === "/settings/branding" && ${selector("branding-logo-file")}?.disabled === false`,
+    `location.pathname === "/settings/branding" && ${selector("branding-name")}?.disabled === false`,
     "Settings → Branding",
   );
+  await setName(churchName);
+  check(
+    await waitFor(
+      `${selector("branding-name-saved")} && ${selector("shell-brand-name")}?.textContent === ${JSON.stringify(churchName)} && document.title.endsWith(${JSON.stringify(` · ${churchName}`)})`,
+      "the saved name in the sidebar and the tab",
+    ),
+    "Settings → Branding saves the church's name once its field is left, and the sidebar and the tab show it at once",
+  );
+
+  await waitFor(`${selector("branding-logo-file")}?.disabled === false`, "the logo box");
   await evaluate(`(() => {
     const bytes = Uint8Array.from(atob(${JSON.stringify(logoPng)}), (character) => character.charCodeAt(0));
     const transfer = new DataTransfer();
@@ -916,14 +913,11 @@ check(
     ),
     "removing the logo asks first, in the page, then removes it",
   );
-  await evaluate(`${selector("select-settings-general")}.click()`);
-  await waitFor(`${selector("general-name")}?.disabled === false`, "Settings → General again");
+  await waitFor(`${selector("branding-name")}?.disabled === false`, "the name's field again");
   await setName("");
-  await waitFor(`${selector("general-name-save")}?.disabled === false`, "Save for no name");
-  await evaluate(`${selector("general-name-save")}.click()`);
   check(
     await waitFor(
-      `${selector("general-name-cleared")} && !${brand} && !document.title.includes(" · ")`,
+      `${selector("branding-name-saved")} && ${selector("branding-name")}?.value === "" && !${brand} && !document.title.includes(" · ")`,
       "no name anywhere",
     ),
     "clearing the name leaves the sidebar with no card and the tab with no name",

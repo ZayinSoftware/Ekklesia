@@ -24,8 +24,9 @@ declare global {
 }
 
 /**
- * Settings → General and Branding (ADR 0102 §9, slice S4c), driven through the real `HostApp` so a
- * save is seen where it matters: the page, the sidebar, and the browser tab, all at once.
+ * Settings → Branding (ADR 0102 §9, slice S4c; ADR 0129): the church's name, logo and sidebar, driven
+ * through the real `HostApp` so a save is seen where it matters: the page, the sidebar, and the
+ * browser tab, all at once.
  *
  * The rules they hold, the maintainer's:
  * - only the server's own refusal, with its code, says nothing changed. No answer, an unreadable
@@ -38,7 +39,7 @@ declare global {
 
 const apiBaseUrl = "https://api.example.test";
 const NAME = "Grace Church";
-const OWNER_SECTIONS = ["general", "branding", "email", "displays", "system"];
+const OWNER_SECTIONS = ["branding", "email", "displays", "system"];
 
 let container: HTMLDivElement;
 let root: Root;
@@ -137,20 +138,45 @@ async function click(target: string | HTMLElement): Promise<void> {
   });
 }
 
+/** Types into the church's name, as the owner does: the field has focus, and nothing is sent. */
 async function typeName(value: string): Promise<void> {
-  const field = required("general-name") as HTMLInputElement;
+  const field = required("branding-name") as HTMLInputElement;
   await act(async () => {
+    field.focus();
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
     setter?.call(field, value);
     field.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
 
-async function saveName(): Promise<void> {
+/** Leaves the name's field, which completes the name. */
+async function leaveName(): Promise<void> {
   await act(async () => {
-    (required("general-name-save") as HTMLButtonElement).form?.requestSubmit();
+    (required("branding-name") as HTMLInputElement).blur();
     await settle();
   });
+}
+
+/** Presses Enter in the name's field: its form's implicit submission. */
+async function enterName(): Promise<void> {
+  await act(async () => {
+    (required("branding-name") as HTMLInputElement).form?.requestSubmit();
+    await settle();
+  });
+}
+
+async function escapeName(): Promise<void> {
+  await act(async () => {
+    required("branding-name").dispatchEvent(
+      new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Escape" }),
+    );
+    await settle();
+  });
+}
+
+/** The buttons inside an element, by their words. */
+function buttonsIn(testId: string): (string | null)[] {
+  return [...required(testId).querySelectorAll("button")].map((button) => button.textContent);
 }
 
 async function chooseFile(file: File): Promise<void> {
@@ -243,18 +269,21 @@ function sidebarCard(): { readonly name?: string; readonly logo?: string } | und
   return { ...(name ? { name } : {}), ...(logo ? { logo } : {}) };
 }
 
-describe("Settings → General", () => {
-  it("saves the church's name, and the sidebar and the tab show it at once", async () => {
-    const { platform, titles } = await render("/settings/general");
+describe("Settings → Branding: the church's name (ADR 0129)", () => {
+  it("saves the name once the owner leaves the field, never while they type, and the sidebar and the tab show it at once", async () => {
+    const { platform, titles } = await render("/settings/branding");
 
-    expect(required("settings-section-general").querySelector("h1")?.textContent).toBe("General");
-    expect((required("general-name") as HTMLInputElement).value).toBe("");
-    expect((required("general-name-save") as HTMLButtonElement).disabled).toBe(true);
+    expect(required("settings-section-branding").querySelector("h1")?.textContent).toBe("Branding");
+    expect((required("branding-name") as HTMLInputElement).value).toBe("");
     expect(sidebarCard()).toBeUndefined();
-    expect(titles.at(-1)).toBe("General settings");
+    expect(titles.at(-1)).toBe("Branding settings");
 
     await typeName(`  ${NAME}  `);
-    await saveName();
+    // Half a name is never applied for everyone (DESIGN §2.8).
+    expect(writes(platform)).toEqual([]);
+    expect(query("branding-name-saving")).toBeNull();
+
+    await leaveName();
 
     expect(writes(platform)).toEqual([
       expect.objectContaining({
@@ -263,40 +292,72 @@ describe("Settings → General", () => {
         path: "/api/v1/installation/settings/name",
       }),
     ]);
-    expect(required("general-name-saved").textContent).toContain("shows here now");
-    expect((required("general-name") as HTMLInputElement).value).toBe(NAME);
+    expect(required("branding-name-saved").textContent).toBe("Saved");
+    expect((required("branding-name") as HTMLInputElement).value).toBe(NAME);
     expect(sidebarCard()).toEqual({ name: NAME });
-    expect(titles.at(-1)).toBe(`General settings · ${NAME}`);
-    expect(document.activeElement).toBe(required("general-outcome"));
+    expect(titles.at(-1)).toBe(`Branding settings · ${NAME}`);
+    // No Save button: only Undo, which puts back no name.
+    expect(buttonsIn("branding-name-form")).toEqual(["Undo"]);
+  });
+
+  it("saves it on Enter too, and leaving the field afterwards sends nothing more", async () => {
+    const { platform } = await render("/settings/branding", { name: "Old Name" });
+
+    await typeName(NAME);
+    await enterName();
+    expect(writes(platform).map((call) => call.body)).toEqual([{ name: NAME, revision: 0 }]);
+
+    await leaveName();
+    expect(writes(platform)).toHaveLength(1);
+    expect(platform.state().name).toBe(NAME);
+  });
+
+  it("Undo puts back the name from before, for everyone, and focus goes back to the field", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME });
+    await typeName("Grace Fellowship");
+    await leaveName();
+    expect(sidebarCard()).toEqual({ name: "Grace Fellowship" });
+
+    await click("branding-name-undo");
+
+    expect(writes(platform).map((call) => call.body)).toEqual([
+      { name: "Grace Fellowship", revision: 0 },
+      { name: NAME, revision: 1 },
+    ]);
+    expect((required("branding-name") as HTMLInputElement).value).toBe(NAME);
+    expect(sidebarCard()).toEqual({ name: NAME });
+    expect(required("branding-name-saved").textContent).toBe("Saved");
+    expect(document.activeElement).toBe(required("branding-name"));
   });
 
   it("clears the name with an empty field, and every screen goes back to neutral wording", async () => {
-    const { platform, titles } = await render("/settings/general", { name: NAME });
+    const { platform, titles } = await render("/settings/branding", { name: NAME });
     expect(sidebarCard()).toEqual({ name: NAME });
 
     await typeName("   ");
-    await saveName();
+    await leaveName();
 
     expect(writes(platform)[0]?.body).toEqual({ name: null, revision: 0 });
-    expect(required("general-name-cleared").textContent).toContain("Sign in");
+    expect((required("branding-name") as HTMLInputElement).value).toBe("");
     expect(sidebarCard()).toBeUndefined();
-    expect(titles.at(-1)).toBe("General settings");
+    expect(titles.at(-1)).toBe("Branding settings");
   });
 
-  it("refuses a name that is too long before sending it", async () => {
-    const { platform } = await render("/settings/general");
+  it("says a name is too long while it is typed, and never sends it", async () => {
+    const { platform } = await render("/settings/branding");
 
     await typeName("x".repeat(121));
-    await saveName();
-
-    expect(writes(platform)).toEqual([]);
-    expect(required("settings-section-general").textContent).toContain(
+    expect(required("branding-name-form").textContent).toContain(
       "The name can be at most 120 characters.",
     );
+    await leaveName();
+
+    expect(writes(platform)).toEqual([]);
+    expect((required("branding-name") as HTMLInputElement).value).toBe("x".repeat(121));
   });
 
-  it("names the server's refusal on the field, in words, and changes nothing else", async () => {
-    const { platform } = await render("/settings/general");
+  it("names the server's refusal on the field, keeps what was typed, and sends the name once it is changed", async () => {
+    const { platform } = await render("/settings/branding");
     platform.answerNext("PUT /api/v1/installation/settings/name", {
       body: {
         code: "INSTALLATION_NAME_INVALID",
@@ -305,35 +366,78 @@ describe("Settings → General", () => {
       status: 400,
     });
 
-    await typeName("Grace‮Church");
-    await saveName();
+    await typeName("Grace\u202eChurch");
+    await leaveName();
 
-    expect(required("settings-section-general").textContent).toContain(
-      "a character that can't be shown",
-    );
-    expect(required("settings-section-general").textContent).not.toContain(
-      "INSTALLATION_NAME_INVALID",
-    );
-    expect(query("general-outcome")).toBeNull();
+    const form = required("branding-name-form");
+    expect(form.textContent).toContain("a character that can't be shown");
+    expect(form.textContent).not.toContain("INSTALLATION_NAME_INVALID");
+    expect((required("branding-name") as HTMLInputElement).value).toBe("Grace\u202eChurch");
+    // The server would refuse it again, so there is no Retry: the owner changes the name.
+    expect(buttonsIn("branding-name-form")).toEqual([]);
+    expect(query("branding-outcome")).toBeNull();
     // Not read again: the server said nothing changed.
     expect(platform.calls.filter((call) => call.path.endsWith("/settings"))).toHaveLength(1);
+
+    await typeName(NAME);
+    expect(form.textContent).not.toContain("a character that can't be shown");
+    await leaveName();
+
+    expect(writes(platform).map((call) => call.body)).toEqual([
+      { name: "Grace\u202eChurch", revision: 0 },
+      { name: NAME, revision: 0 },
+    ]);
+    expect(required("branding-name-saved").textContent).toBe("Saved");
+  });
+
+  it("Escape puts back the stored name, and nothing is sent", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME });
+
+    await typeName("Grace Fellowsh");
+    await escapeName();
+    expect((required("branding-name") as HTMLInputElement).value).toBe(NAME);
+    await leaveName();
+
+    expect(writes(platform)).toEqual([]);
+  });
+
+  it("sends a name once, even when the server keeps it spelled another way", async () => {
+    const { platform } = await render("/settings/branding");
+    platform.answerNext("PUT /api/v1/installation/settings/name", {
+      body: {
+        logo: null,
+        logoRevision: 0,
+        name: "GRACE CHURCH",
+        nameRevision: 1,
+        sidebar: "name",
+        sidebarRevision: 0,
+      },
+      status: 200,
+    });
+
+    await typeName(NAME);
+    await leaveName();
+
+    expect(writes(platform)).toHaveLength(1);
+    expect((required("branding-name") as HTMLInputElement).value).toBe("GRACE CHURCH");
+    expect(required("branding-name-saved").textContent).toBe("Saved");
   });
 
   it("reads the settings again when someone else changed the name first", async () => {
-    const { platform } = await render("/settings/general", { name: "Old Name" });
+    const { platform } = await render("/settings/branding", { name: "Old Name" });
     platform.changeElsewhere({ name: "Their Name" });
 
     await typeName(NAME);
-    await saveName();
+    await leaveName();
 
-    expect(required("general-action-failure").textContent).toContain("Someone changed this");
-    expect((required("general-name") as HTMLInputElement).value).toBe("Their Name");
+    expect(required("branding-action-failure").textContent).toContain("Someone changed this");
+    expect((required("branding-name") as HTMLInputElement).value).toBe("Their Name");
     expect(sidebarCard()).toEqual({ name: "Their Name" });
     expect(platform.state().name).toBe("Their Name");
   });
 
-  it("says the outcome isn't known after a server error, hides the form, and re-reads before another change", async () => {
-    const { platform } = await render("/settings/general");
+  it("says the outcome isn't known after a server error, hides the page's controls, and re-reads before another change", async () => {
+    const { platform } = await render("/settings/branding");
     let release: () => void = () => undefined;
     const held = new Promise<void>((resolve) => {
       release = resolve;
@@ -346,25 +450,28 @@ describe("Settings → General", () => {
     platform.answerNext("GET /api/v1/installation/settings", { hold: held, status: 200 });
 
     await typeName(NAME);
-    await saveName();
+    await leaveName();
 
-    expect(required("general-action-uncertain").textContent).toContain("may have been made");
-    expect(required("general-outcome").textContent).toContain(
-      "It isn't known whether the name was saved",
-    );
     // Nothing that could change anything until the settings are read again.
-    expect(query("general-name-form")).toBeNull();
+    expect(query("branding-name-form")).toBeNull();
+    expect(query("branding-sidebar")).toBeNull();
+    expect(query("branding-logo-choose")).toBeNull();
 
     await act(async () => {
       release();
       await settle();
     });
-    expect((required("general-name") as HTMLInputElement).value).toBe(NAME);
+    expect(required("branding-action-uncertain").textContent).toContain("may have been made");
+    expect(required("branding-outcome").textContent).toContain(
+      "It isn't known whether the name was saved",
+    );
+    expect((required("branding-name") as HTMLInputElement).value).toBe(NAME);
+    expect(query("branding-name-saved")).toBeNull();
     expect(sidebarCard()).toEqual({ name: NAME });
   });
 
-  it("offers only Retry when that read fails too, and the form again once it works", async () => {
-    const { platform } = await render("/settings/general");
+  it("offers only Retry when that read fails too, and the page again once it works", async () => {
+    const { platform } = await render("/settings/branding");
     platform.answerNext("PUT /api/v1/installation/settings/name", { reject: true, status: 0 });
     platform.answerNext("GET /api/v1/installation/settings", {
       body: { code: "INSTALLATION_READ_FAILED" },
@@ -372,41 +479,25 @@ describe("Settings → General", () => {
     });
 
     await typeName(NAME);
-    await saveName();
+    await leaveName();
 
-    expect(required("general-action-uncertain")).not.toBeNull();
-    expect(query("general-name-form")).toBeNull();
-    const page = required("settings-section-general");
-    expect([...page.querySelectorAll("button")].map((button) => button.textContent)).toEqual([
-      "Retry",
-    ]);
+    expect(required("settings-section-branding").textContent).toContain(
+      "Branding could not be loaded",
+    );
+    expect(query("branding-name-form")).toBeNull();
+    expect(buttonsIn("settings-section-branding")).toEqual(["Retry"]);
 
-    await click("general-retry");
-    expect(query("general-name-form")).not.toBeNull();
-  });
-
-  it("shows a saved notice only while the page shows the name it was about", async () => {
-    const { platform } = await render("/settings/general");
-    await typeName(NAME);
-    await saveName();
-    expect(query("general-name-saved")).not.toBeNull();
-
-    // Someone else changes it; this page learns of it when its next save is refused as stale.
-    platform.changeElsewhere({ name: "Their Name" });
-    await typeName("Another Name");
-    await saveName();
-
-    expect(query("general-name-saved")).toBeNull();
-    expect((required("general-name") as HTMLInputElement).value).toBe("Their Name");
+    await click("branding-retry");
+    expect(query("branding-name-form")).not.toBeNull();
   });
 
   it("isn't available to anyone but the owner", async () => {
-    await render("/settings/general", {}, { owner: false });
+    await render("/settings/branding", {}, { owner: false });
 
-    expect(required("settings-section-general").textContent).toContain(
+    expect(required("settings-section-branding").textContent).toContain(
       "These settings aren't available to you",
     );
-    expect(query("general-name-form")).toBeNull();
+    expect(query("branding-name-form")).toBeNull();
   });
 });
 
@@ -686,13 +777,6 @@ describe("Settings → Branding", () => {
     ).toBe(true);
     expect(sidebarCard()).toBeUndefined();
   });
-
-  it("points to General when there's no name to show", async () => {
-    await render("/settings/branding");
-
-    expect(required("branding-no-name").textContent).toContain("no church name yet");
-    expect(required("branding-set-name").getAttribute("href")).toBe("/settings/general");
-  });
 });
 
 describe("Settings → Branding saves the sidebar choice as it is picked (issue #296)", () => {
@@ -927,20 +1011,18 @@ describe("Settings → Branding saves the sidebar choice as it is picked (issue 
   });
 
   it("a Saved is dropped once the choice changes elsewhere and the page shows that", async () => {
-    const { platform } = await render("/settings/general", { name: NAME, sidebar: "name" });
-    await click("select-settings-branding");
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
     await chooseSidebar("hidden");
     expect(query("branding-sidebar-saved")).not.toBeNull();
 
-    // Another tab changes the choice; General's save answers with it, and the shell shows it.
+    // Another tab changes the choice; the name's save answers with it, and the page shows it.
     platform.changeElsewhere({ sidebar: "logo" });
-    await click("select-settings-general");
     await typeName("Grace Fellowship");
-    await saveName();
-    await click("select-settings-branding");
+    await leaveName();
 
     expect(sidebarChecked()).toBe("logo");
     expect(query("branding-sidebar-saved")).toBeNull();
+    expect(required("branding-name-saved").textContent).toBe("Saved");
   });
 });
 
@@ -1008,7 +1090,7 @@ describe("which answers say that nothing changed", () => {
   }
 
   it("treats a 4xx with a code it doesn't know as an unknown outcome on the page, and re-reads", async () => {
-    const { platform } = await render("/settings/general");
+    const { platform } = await render("/settings/branding");
     // A refusal this shell has no record of, after the server had saved the name.
     platform.answerNext("PUT /api/v1/installation/settings/name", {
       afterChange: true,
@@ -1017,15 +1099,15 @@ describe("which answers say that nothing changed", () => {
     });
 
     await typeName(NAME);
-    await saveName();
+    await leaveName();
 
-    expect(required("general-action-uncertain").textContent).toContain("may have been made");
-    expect(query("general-action-failure")).toBeNull();
+    expect(required("branding-action-uncertain").textContent).toContain("may have been made");
+    expect(query("branding-action-failure")).toBeNull();
     // Read again: the page and the sidebar show the name the server did save.
     expect(
       platform.calls.filter((call) => call.path === "/api/v1/installation/settings"),
     ).toHaveLength(2);
-    expect((required("general-name") as HTMLInputElement).value).toBe(NAME);
+    expect((required("branding-name") as HTMLInputElement).value).toBe(NAME);
     expect(sidebarCard()).toEqual({ name: NAME });
   });
 
@@ -1063,36 +1145,34 @@ describe("leaving a page while its change is on its way", () => {
     };
   }
 
-  it("a name saved on General, answered after Branding changed the sidebar, can't put back the old choice", async () => {
-    const { platform, titles } = await render("/settings/general", { name: NAME, sidebar: "name" });
+  it("a name answered after the sidebar choice was saved can't put back the old choice", async () => {
+    const { platform, titles } = await render("/settings/branding", {
+      name: NAME,
+      sidebar: "name",
+    });
     const answer = later();
     platform.answerNext("PUT /api/v1/installation/settings/name", {
       deliver: answer.promise,
       status: 200,
     });
     await typeName("Grace Fellowship");
-    await saveName();
-    expect(required("general-name-save").textContent).toBe("Saving…");
+    await leaveName();
+    expect(required("branding-name-saving").textContent).toBe("Saving…");
 
-    // Off to Branding while the answer is on its way. The save was made, so Branding reads it.
-    await click("select-settings-branding");
-    expect(query("settings-section-branding")).not.toBeNull();
-    expect(sidebarCard()).toEqual({ name: "Grace Fellowship" });
+    // The sidebar choice is saved while the name's answer is on its way.
     await chooseSidebar("hidden");
     expect(sidebarCard()).toBeUndefined();
 
-    // General's answer arrives now, carrying the sidebar choice from before Branding's change.
+    // The name's answer arrives now, carrying the sidebar choice from before.
     await answer.release();
 
     expect(sidebarCard()).toBeUndefined();
     expect(titles.at(-1)).toBe("Branding settings · Grace Fellowship");
-    expect(
-      (required("branding-sidebar-hidden").querySelector("input") as HTMLInputElement).checked,
-    ).toBe(true);
+    expect(sidebarChecked()).toBe("hidden");
     expect(platform.state()).toMatchObject({ name: "Grace Fellowship", sidebar: "hidden" });
   });
 
-  it("a choice saved on Branding, answered after General changed the name, can't put back the old name", async () => {
+  it("a sidebar choice answered after the name was saved can't put back the old name", async () => {
     const { platform, titles } = await render("/settings/branding", {
       name: NAME,
       sidebar: "name",
@@ -1105,35 +1185,34 @@ describe("leaving a page while its change is on its way", () => {
     await chooseSidebar("hidden");
     expect(required("branding-sidebar-saving").textContent).toBe("Saving…");
 
-    // Off to General while the answer is on its way. The choice was made, so General reads it.
-    await click("select-settings-general");
-    expect(query("settings-section-general")).not.toBeNull();
-    expect(sidebarCard()).toBeUndefined();
     await typeName("Grace Fellowship");
-    await saveName();
-    expect(titles.at(-1)).toBe("General settings · Grace Fellowship");
+    await leaveName();
+    expect(titles.at(-1)).toBe("Branding settings · Grace Fellowship");
 
-    // Branding's answer arrives now, carrying the name from before General's change.
+    // The choice's answer arrives now, carrying the name from before.
     await answer.release();
 
-    expect(titles.at(-1)).toBe("General settings · Grace Fellowship");
-    expect((required("general-name") as HTMLInputElement).value).toBe("Grace Fellowship");
+    expect(titles.at(-1)).toBe("Branding settings · Grace Fellowship");
+    expect((required("branding-name") as HTMLInputElement).value).toBe("Grace Fellowship");
     expect(sidebarCard()).toBeUndefined();
     expect(platform.state()).toMatchObject({ name: "Grace Fellowship", sidebar: "hidden" });
   });
 
-  it("still shows a change answered after leaving, when nothing newer has been seen", async () => {
-    const { platform, titles } = await render("/settings/general", { name: NAME, sidebar: "name" });
+  it("still shows a name answered after leaving, when nothing newer has been seen", async () => {
+    const { platform, titles } = await render("/settings/branding", {
+      name: NAME,
+      sidebar: "name",
+    });
     const answer = later();
     platform.answerNext("PUT /api/v1/installation/settings/name", {
       deliver: answer.promise,
       status: 200,
     });
     await typeName("Grace Fellowship");
-    await saveName();
+    await leaveName();
 
     await click("select-overview");
-    expect(query("settings-section-general")).toBeNull();
+    expect(query("settings-section-branding")).toBeNull();
     expect(sidebarCard()).toEqual({ name: NAME });
 
     await answer.release();
@@ -1148,20 +1227,18 @@ describe("leaving a page while its change is on its way", () => {
 });
 
 describe("the Settings landing page", () => {
-  it("says what the church's name and branding are, from one read", async () => {
+  it("says what the church's name and logo are, on Branding's card, from one read", async () => {
     const { platform } = await render("/settings", { logo: true, name: NAME, sidebar: "both" });
 
-    expect(required("settings-summary-general-status").textContent).toBe(`Church name: ${NAME}`);
-    expect(required("settings-summary-branding-status").textContent).toBe(
-      "Logo added · Sidebar: name and logo",
-    );
+    expect(required("settings-summary-branding-status").textContent).toBe(`${NAME} · Logo added`);
+    expect(query("settings-summary-general")).toBeNull();
     expect(platform.calls.filter((call) => call.path.endsWith("/settings"))).toHaveLength(1);
   });
 
   it("doesn't read them for someone who can't open them", async () => {
     const { platform } = await render("/settings", { name: NAME }, { sections: ["displays"] });
 
-    expect(query("settings-summary-general")).toBeNull();
+    expect(query("settings-summary-branding")).toBeNull();
     expect(platform.calls.filter((call) => call.path.endsWith("/settings"))).toHaveLength(0);
   });
 });
@@ -1183,20 +1260,16 @@ describe("a change whose answer is lost after the owner left its page", () => {
     };
   }
 
-  /** The buttons on a page, by their words. */
-  function buttons(page: string): (string | null)[] {
-    return [...required(page).querySelectorAll("button")].map((button) => button.textContent);
-  }
-
   function settingsReads(platform: InstallationPlatform): number {
     return platform.calls.filter((call) => call.path === "/api/v1/installation/settings").length;
   }
 
   /**
-   * Saves a name on General that the server makes only once `commit` is released, and whose answer
-   * is then lost; and goes to Branding while it is on its way.
+   * Saves a name that the server makes only once `commit` is released, and whose answer is then
+   * lost; leaves Branding while it is on its way, and opens it again, which reads the settings as
+   * they were before the name was made.
    */
-  async function saveNameThenOpenBranding(platform: InstallationPlatform) {
+  async function saveNameLeaveAndReturn(platform: InstallationPlatform) {
     const commit = later();
     platform.answerNext("PUT /api/v1/installation/settings/name", {
       afterChange: true,
@@ -1205,20 +1278,20 @@ describe("a change whose answer is lost after the owner left its page", () => {
       status: 0,
     });
     await typeName(NAME);
-    await saveName();
-    expect(required("general-name-save").textContent).toBe("Saving…");
+    await leaveName();
+    expect(required("branding-name-saving").textContent).toBe("Saving…");
 
+    await click("select-settings-system");
     await click("select-settings-branding");
-    // Branding read the settings before the name was made: no name yet, and every control.
-    expect(required("branding-no-name")).not.toBeNull();
+    expect((required("branding-name") as HTMLInputElement).value).toBe("");
     expect(sidebarChoiceOffered()).toBe(true);
     expect(sidebarCard()).toBeUndefined();
     return commit;
   }
 
-  it("General's name: Branding offers no change until a new read, and then shows it, as the shell does", async () => {
-    const { platform, titles } = await render("/settings/general", { sidebar: "name" });
-    const commit = await saveNameThenOpenBranding(platform);
+  it("the name: Branding, opened again, offers no change until a new read, and then shows it, as the shell does", async () => {
+    const { platform, titles } = await render("/settings/branding", { sidebar: "name" });
+    const commit = await saveNameLeaveAndReturn(platform);
     const read = later();
     platform.answerNext("GET /api/v1/installation/settings", { hold: read.promise, status: 200 });
 
@@ -1226,27 +1299,27 @@ describe("a change whose answer is lost after the owner left its page", () => {
 
     expect(platform.state().name).toBe(NAME);
     // The outcome isn't known: Branding hides every control until the settings are read again.
+    expect(query("branding-name-form")).toBeNull();
     expect(query("branding-sidebar")).toBeNull();
     expect(query("branding-logo-choose")).toBeNull();
-    expect(buttons("settings-section-branding")).toEqual([]);
-    // General isn't brought back to say so.
-    expect(query("settings-section-general")).toBeNull();
-    expect(query("general-action-uncertain")).toBeNull();
+    expect(buttonsIn("settings-section-branding")).toEqual([]);
+    // This Branding didn't make the change, and says nothing about it.
+    expect(query("branding-action-uncertain")).toBeNull();
 
     await read.release();
 
-    expect(query("branding-no-name")).toBeNull();
+    expect((required("branding-name") as HTMLInputElement).value).toBe(NAME);
     expect(sidebarChoiceOffered()).toBe(true);
     expect(sidebarCard()).toEqual({ name: NAME });
     expect(titles.at(-1)).toBe(`Branding settings · ${NAME}`);
-    // General's read, Branding's, and the one after the lost answer.
+    // Branding's two reads, and the one after the lost answer.
     expect(settingsReads(platform)).toBe(3);
     expect(writes(platform)).toHaveLength(1);
   });
 
-  it("General's name: when that read fails, Branding offers only Retry, which shows the name", async () => {
-    const { platform, titles } = await render("/settings/general", { sidebar: "name" });
-    const commit = await saveNameThenOpenBranding(platform);
+  it("the name: when that read fails, Branding offers only Retry, which shows the name", async () => {
+    const { platform, titles } = await render("/settings/branding", { sidebar: "name" });
+    const commit = await saveNameLeaveAndReturn(platform);
     platform.answerNext("GET /api/v1/installation/settings", {
       body: { code: "INSTALLATION_READ_FAILED" },
       status: 503,
@@ -1257,18 +1330,18 @@ describe("a change whose answer is lost after the owner left its page", () => {
     expect(required("settings-section-branding").textContent).toContain(
       "Branding could not be loaded",
     );
-    expect(buttons("settings-section-branding")).toEqual(["Retry"]);
+    expect(buttonsIn("settings-section-branding")).toEqual(["Retry"]);
     expect(sidebarCard()).toBeUndefined();
 
     await click("branding-retry");
 
-    expect(query("branding-no-name")).toBeNull();
+    expect((required("branding-name") as HTMLInputElement).value).toBe(NAME);
     expect(sidebarChoiceOffered()).toBe(true);
     expect(sidebarCard()).toEqual({ name: NAME });
     expect(titles.at(-1)).toBe(`Branding settings · ${NAME}`);
   });
 
-  it("Branding's sidebar choice: General offers no change until a new read, and the shell then hides the card", async () => {
+  it("the sidebar choice: Branding, opened again, offers no change until a new read, and the shell then hides the card", async () => {
     const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
     const commit = later();
     platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
@@ -1280,8 +1353,9 @@ describe("a change whose answer is lost after the owner left its page", () => {
     await chooseSidebar("hidden");
     expect(required("branding-sidebar-saving").textContent).toBe("Saving…");
 
-    await click("select-settings-general");
-    expect(query("general-name-form")).not.toBeNull();
+    await click("select-settings-system");
+    await click("select-settings-branding");
+    expect(sidebarChecked()).toBe("name");
     expect(sidebarCard()).toEqual({ name: NAME });
     const read = later();
     platform.answerNext("GET /api/v1/installation/settings", { hold: read.promise, status: 200 });
@@ -1289,19 +1363,19 @@ describe("a change whose answer is lost after the owner left its page", () => {
     await commit.release();
 
     expect(platform.state().sidebar).toBe("hidden");
-    expect(query("general-name-form")).toBeNull();
-    expect(buttons("settings-section-general")).toEqual([]);
-    expect(query("settings-section-branding")).toBeNull();
+    expect(query("branding-name-form")).toBeNull();
+    expect(buttonsIn("settings-section-branding")).toEqual([]);
 
     await read.release();
 
-    expect(query("general-name-form")).not.toBeNull();
+    expect(sidebarChecked()).toBe("hidden");
+    expect(query("branding-name-form")).not.toBeNull();
     expect(sidebarCard()).toBeUndefined();
     expect(query("shell-brand")).toBeNull();
   });
 
   it("the shell still reads for it once the owner has left Settings, and the sidebar shows the name", async () => {
-    const { platform, titles } = await render("/settings/general", { sidebar: "name" });
+    const { platform, titles } = await render("/settings/branding", { sidebar: "name" });
     const commit = later();
     platform.answerNext("PUT /api/v1/installation/settings/name", {
       afterChange: true,
@@ -1310,7 +1384,7 @@ describe("a change whose answer is lost after the owner left its page", () => {
       status: 0,
     });
     await typeName(NAME);
-    await saveName();
+    await leaveName();
     await click("select-overview");
     expect(sidebarCard()).toBeUndefined();
 
@@ -1322,7 +1396,7 @@ describe("a change whose answer is lost after the owner left its page", () => {
   });
 
   it("a page opened after that read failed reads again before it offers a change", async () => {
-    const { history, platform } = await render("/settings/general", { sidebar: "name" });
+    const { history, platform } = await render("/settings/branding", { sidebar: "name" });
     const commit = later();
     platform.answerNext("PUT /api/v1/installation/settings/name", {
       afterChange: true,
@@ -1335,7 +1409,7 @@ describe("a change whose answer is lost after the owner left its page", () => {
       status: 503,
     });
     await typeName(NAME);
-    await saveName();
+    await leaveName();
     await click("select-overview");
 
     await commit.release();
@@ -1346,7 +1420,7 @@ describe("a change whose answer is lost after the owner left its page", () => {
       await settle();
     });
 
-    expect(query("branding-no-name")).toBeNull();
+    expect((required("branding-name") as HTMLInputElement).value).toBe(NAME);
     expect(sidebarChoiceOffered()).toBe(true);
     expect(sidebarCard()).toEqual({ name: NAME });
   });

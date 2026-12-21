@@ -136,7 +136,7 @@ const reviewer = (reviews: WireReviewItem[] | "fails", more = {}) =>
     access: REVIEWER,
     catalog: CATALOG,
     reviews,
-    sections: ["general", "system"],
+    sections: ["branding", "system"],
     ...more,
   });
 

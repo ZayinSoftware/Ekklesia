@@ -74,7 +74,6 @@ import { DisplaysSettingsPage } from "./DisplaysSettingsPage.js";
 import { dashboardBack } from "./dashboard-back.js";
 import { EmailSettingsPage } from "./EmailSettingsPage.js";
 import { ForgotPasswordForm } from "./ForgotPasswordForm.js";
-import { GeneralSettingsPage } from "./GeneralSettingsPage.js";
 import { ModuleUnavailablePage, NotFoundPage, OverviewPage } from "./HostPages.js";
 import type { HostHistory } from "./host-history.js";
 import { createBrowserHostViewport, type HostViewport } from "./host-viewport.js";
@@ -270,8 +269,8 @@ function SettingsPageView(props: {
   readonly history: HostHistory;
   readonly onRetry: () => void;
   readonly onNavigationChanged: () => void;
-  /** What General and Branding share with the shell: what they read or save, and the shell's own
-   * read after a change whose outcome isn't known. */
+  /** What Branding shares with the shell: what it reads or saves, and the shell's own read after a
+   * change whose outcome isn't known. */
   readonly identity: SharedIdentity;
   readonly returnTo: SettingsReturn;
   readonly access: (settings: DashboardSettings) => AccessEnvironment;
@@ -414,17 +413,10 @@ function SettingsPageView(props: {
         />
       ) : page.section === "email" ? (
         <EmailSettingsPage back={settingsBack(history, returnTo)} config={config} />
-      ) : page.section === "general" ? (
-        <GeneralSettingsPage
-          back={settingsBack(history, returnTo)}
-          config={config}
-          identity={props.identity}
-        />
       ) : page.section === "branding" ? (
         <BrandingSettingsPage
           back={settingsBack(history, returnTo)}
           config={config}
-          history={history}
           identity={props.identity}
         />
       ) : page.section === "navigation" ? (

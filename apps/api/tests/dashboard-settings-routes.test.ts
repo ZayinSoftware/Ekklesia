@@ -283,7 +283,6 @@ describe("GET /api/v1/dashboard/settings", () => {
         roles: true,
       },
       sections: [
-        "general",
         "branding",
         "email",
         "accounts",
@@ -360,8 +359,9 @@ describe("GET /api/v1/dashboard/settings", () => {
     expect(manager?.sections).not.toContain("email");
 
     const { body: owner } = await settings({ owner: true });
-    // After Branding, as ADR 0107 §1 orders it.
-    expect(owner?.sections.slice(0, 3)).toEqual(["general", "branding", "email"]);
+    // After Branding, as ADR 0107 §1 orders it; General joined Branding (ADR 0129).
+    expect(owner?.sections.slice(0, 2)).toEqual(["branding", "email"]);
+    expect(owner?.sections).not.toContain("general");
   });
 
   describe("Roles & Access and Accounts (ADR 0097 §9): each view by its route's own check", () => {

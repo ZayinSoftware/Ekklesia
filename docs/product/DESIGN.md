@@ -759,8 +759,7 @@ Settings is the canonical home for shared/global administration.
 
 The current platform Settings destinations are:
 
-- General.
-- Branding.
+- Branding: the church's name, logo, and sidebar (General joined it, ADR 0129).
 - Displays.
 - Discover.
 - System.

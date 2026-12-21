@@ -45,6 +45,7 @@ import { DISPLAY_SETUP_PATH as SHELL_DISPLAY_SETUP_PATH } from "@ekklesia/shell"
 import {
   DASHBOARD_PLATFORM_PAGES,
   HOST_NAMESPACES,
+  SETTINGS_SECTION_ALIASES,
   SETTINGS_SECTION_NAMES,
   SETTINGS_SECTIONS,
 } from "@ekklesia/shell/dashboard-routes";
@@ -455,8 +456,15 @@ describe("the platform's reserved top-level names (ADR 0057)", () => {
 
   it("include exactly the Settings sections the shell interprets, so /settings/<module-id> never collides (ADR 0061)", () => {
     // Every platform section name, shipped or not (ADR 0097 §1, §15): `accounts` and `access` are
-    // reserved before their pages ship, and the shipped sections are among them.
-    expect([...SETTINGS_SECTION_NAMES].sort()).toEqual([...RESERVED_SETTINGS_NAMES]);
+    // reserved before their pages ship, and the shipped sections are among them. An earlier
+    // section's address stays reserved, so no module takes a link people already have (ADR 0129).
+    expect([...SETTINGS_SECTION_NAMES, ...Object.keys(SETTINGS_SECTION_ALIASES)].sort()).toEqual([
+      ...RESERVED_SETTINGS_NAMES,
+    ]);
+    for (const [alias, section] of Object.entries(SETTINGS_SECTION_ALIASES)) {
+      expect(isReservedModuleId(alias), alias).toBe(true);
+      expect(SETTINGS_SECTIONS as readonly string[], alias).toContain(section);
+    }
     for (const section of SETTINGS_SECTION_NAMES) {
       expect(isReservedModuleId(section), section).toBe(true);
     }

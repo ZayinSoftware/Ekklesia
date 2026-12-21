@@ -8,10 +8,10 @@ import {
 } from "../installation-protocol.js";
 
 /**
- * What Settings → General and Branding share (ADR 0102 §9): reading the settings, adopting the
- * settings an answer carries, and how a failed change reads.
+ * What Settings → Branding uses for the church's name, logo and sidebar (ADR 0102 §9, ADR 0129):
+ * reading the settings, adopting the settings an answer carries, and how a failed change reads.
  *
- * The rule both follow (the maintainer's, from Settings → Email's review): only the server's own
+ * The rule every change follows (the maintainer's, from Settings → Email's review): only the server's own
  * refusal, with a status and code it is known to send before writing anything, says that nothing
  * changed. No answer, an answer that can't be read, a server error, a page a proxy made up, or a code
  * this shell doesn't know can follow a change the server already committed, so the page says it
@@ -19,8 +19,8 @@ import {
  * offering another change. If that read fails, it offers only Retry.
  *
  * That read is the shell's (`useSharedIdentity`), not the page's: the owner may have left the page
- * before the answer was lost, and whichever of the two pages shows by then, or is opened next, waits
- * for it before offering a change. The page that made the change is never brought back.
+ * before the answer was lost, and the page, when it shows again, waits for it before offering a
+ * change.
  */
 
 export type IdentitySettingsState =
@@ -176,7 +176,7 @@ export interface IdentityCheck {
   readonly state: IdentitySettingsState | undefined;
 }
 
-/** What the shell shares with Settings → General and Branding, whichever of them is showing. */
+/** What the shell shares with Settings → Branding, whenever it shows. */
 export interface SharedIdentity {
   /** Every settings a page read or a change answered with: the shell shows what is newer, field by
    * field (`reconcileIdentity`). */
@@ -329,12 +329,18 @@ export function useIdentitySettings(
     };
   }, []);
 
+  // Field by field: the name and the sidebar choice can each be on their way at once, and an older
+  // answer about one never puts back an older value of the other.
   const adopt = useCallback(
     (view: InstallationSettings): void => {
       seen(view);
       if (alive.current) {
         generation.current += 1;
-        setState({ kind: "ready", view });
+        setState((current) =>
+          current.kind === "ready"
+            ? { kind: "ready", view: newestSettings(current.view, view) }
+            : { kind: "ready", view },
+        );
       }
     },
     [seen],

@@ -16,7 +16,6 @@ import {
   readInstallationSystem,
 } from "../installation-protocol.js";
 import { type InstallationMail, readInstallationMail } from "../mail-protocol.js";
-import { SIDEBAR_CHOICE_LABEL } from "./branding.js";
 import { DashboardLink } from "./DashboardLink.js";
 import { dashboardBack } from "./dashboard-back.js";
 import { lastSeenPhrase } from "./display-time.js";
@@ -415,51 +414,39 @@ function SystemSummary(props: {
   );
 }
 
-/** General's line: the church's name, or that there is none yet. */
-function generalLine(settings: InstallationSettings): string {
-  return settings.name === null ? "No church name yet" : `Church name: ${settings.name}`;
-}
-
-/** Branding's line: whether there is a logo, and what the sidebar shows. */
+/** Branding's line: the church's name, or that there is none yet, and whether there is a logo. */
 function brandingLine(settings: InstallationSettings): string {
-  return `${settings.logo === null ? "No logo yet" : "Logo added"} · Sidebar: ${SIDEBAR_CHOICE_LABEL[
-    settings.sidebar
-  ].toLowerCase()}`;
+  return `${settings.name ?? "No church name yet"} · ${settings.logo === null ? "No logo yet" : "Logo added"}`;
 }
 
-/** General's or Branding's card. Both read the one settings view the landing page asked for. */
-function IdentitySummary(props: {
-  readonly section: "general" | "branding";
+/** Branding's card, from the one settings view the landing page asked for. */
+function BrandingSummary(props: {
   readonly settings: Loaded<InstallationSettings>;
   readonly history: HostHistory;
 }): ReactElement {
-  const { section, settings } = props;
+  const { settings } = props;
   return (
     <SummaryCard
       compact
       history={props.history}
-      icon={SETTINGS_SECTION_COPY[section].icon}
+      icon={SETTINGS_SECTION_COPY.branding.icon}
       links={[
         {
-          key: section,
-          label: `Open ${SETTINGS_SECTION_COPY[section].label}`,
-          testId: `settings-home-${section}`,
-          to: settingsSectionDestination(section),
+          key: "branding",
+          label: `Open ${SETTINGS_SECTION_COPY.branding.label}`,
+          testId: "settings-home-branding",
+          to: settingsSectionDestination("branding"),
         },
       ]}
       status={
         settings.kind === "loading"
           ? "Checking…"
           : settings.kind === "failed"
-            ? section === "general"
-              ? "Couldn't check the name"
-              : "Couldn't check branding"
-            : section === "general"
-              ? generalLine(settings.value)
-              : brandingLine(settings.value)
+            ? "Couldn't check branding"
+            : brandingLine(settings.value)
       }
-      testId={`settings-summary-${section}`}
-      title={SETTINGS_SECTION_COPY[section].label}
+      testId="settings-summary-branding"
+      title={SETTINGS_SECTION_COPY.branding.label}
     />
   );
 }
@@ -486,15 +473,15 @@ export function SettingsHomePage(props: {
   const modules = navigableModuleSettings(settings);
   const empty = settings.sections.length === 0 && modules.length === 0;
   const visible = (section: SettingsSection) => settings.sections.includes(section);
-  const others = (["general", "branding", "email", "system"] as const).filter(visible);
+  const others = (["branding", "email", "system"] as const).filter(visible);
   const showModules = visible("discover") || modules.length > 0;
   const { config } = props;
   const loadIdentity = useCallback(
     (signal: AbortSignal) => readInstallationSettings(config, signal),
     [config],
   );
-  // One read for both General's and Branding's lines, and only for someone who may open them.
-  const identity = useSummary(visible("general") || visible("branding"), loadIdentity);
+  // Branding's line, read only for someone who may open it.
+  const identity = useSummary(visible("branding"), loadIdentity);
   return (
     <div data-testid="settings-home" style={{ display: "grid", gap: designToken("spacing.xl") }}>
       <PageHeader title="Settings" />
@@ -578,13 +565,8 @@ export function SettingsHomePage(props: {
           {others.map((section) =>
             section === "email" ? (
               <EmailSummary config={props.config} history={props.history} key={section} />
-            ) : section === "general" || section === "branding" ? (
-              <IdentitySummary
-                history={props.history}
-                key={section}
-                section={section}
-                settings={identity}
-              />
+            ) : section === "branding" ? (
+              <BrandingSummary history={props.history} key={section} settings={identity} />
             ) : (
               <SystemSummary config={props.config} history={props.history} key={section} />
             ),

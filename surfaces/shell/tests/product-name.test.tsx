@@ -6,7 +6,6 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrandingSettingsPage } from "../src/browser/BrandingSettingsPage.js";
 import { ForgotPasswordForm } from "../src/browser/ForgotPasswordForm.js";
-import { GeneralSettingsPage } from "../src/browser/GeneralSettingsPage.js";
 import { HostApp } from "../src/browser/HostApp.js";
 import { createMemoryHostHistory } from "../src/browser/host-history.js";
 import type { SharedIdentity } from "../src/browser/identity-settings.js";
@@ -319,7 +318,7 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
     expect(titles.filter((title) => NAME_AS_A_WORD.test(title))).toEqual([]);
   });
 
-  it("Settings → General and Branding, before a name or a logo is set", async () => {
+  it("Settings → Branding, before a name or a logo is set", async () => {
     const config = {
       apiBaseUrl,
       fetch: (async () =>
@@ -333,21 +332,12 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
         })) as unknown as typeof fetch,
     };
     const back = { href: "/settings", label: "Back to Settings", onBack: nothing };
-    const history = createMemoryHostHistory("/settings/branding");
 
-    await show(<GeneralSettingsPage back={back} config={config} identity={standalone} />);
+    await show(<BrandingSettingsPage back={back} config={config} identity={standalone} />);
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(container.querySelector('[data-testid="general-name"]')).not.toBeNull();
-    expectNeutral(container.textContent ?? "");
-
-    await show(
-      <BrandingSettingsPage back={back} config={config} history={history} identity={standalone} />,
-    );
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
+    expect(container.querySelector('[data-testid="branding-name"]')).not.toBeNull();
     expect(container.querySelector('[data-testid="branding-sidebar"]')).not.toBeNull();
     expectNeutral(container.textContent ?? "");
   });

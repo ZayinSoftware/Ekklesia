@@ -3,15 +3,18 @@ import {
   ConfirmationDialog,
   EmptyState,
   ErrorState,
+  Field,
   InlineNotice,
   LoadingState,
   PageHeader,
   type PageHeaderBack,
   Panel,
+  TextInput,
 } from "@ekklesia/ui";
 import {
   type ChangeEvent,
   type DragEvent,
+  type FormEvent,
   type ReactElement,
   useEffect,
   useId,
@@ -25,14 +28,13 @@ import {
   type InstallationSettings,
   removeInstallationLogo,
   type SidebarChoice,
+  saveInstallationName,
   saveInstallationSidebar,
   uploadInstallationLogo,
 } from "../installation-protocol.js";
-import { type AutosaveStatus, useAutosavedField } from "./autosave-field.js";
+import { type AutosavedField, type AutosaveStatus, useAutosavedField } from "./autosave-field.js";
 import { SIDEBAR_CHOICE_LABEL } from "./branding.js";
 import { ChoiceGroup, type ChoiceOption } from "./choice-group.js";
-import { DashboardLink } from "./DashboardLink.js";
-import type { HostHistory } from "./host-history.js";
 import {
   type ActionFailure,
   actionFailure,
@@ -41,14 +43,21 @@ import {
   type SharedIdentity,
   useIdentitySettings,
 } from "./identity-settings.js";
-import { SETTINGS_SECTION_COPY, settingsSectionDestination } from "./settings-catalog.js";
+import { SETTINGS_SECTION_COPY } from "./settings-catalog.js";
 import { ShellIcon } from "./shell-icons.js";
 
 /**
- * Settings → Branding (ADR 0102 §9, slice S4c): the church's logo, and what the top of the sidebar
- * shows. The platform owner's alone: Settings lists it for nobody else, and every route behind it
- * refuses anyone else.
+ * Settings → Branding (ADR 0102 §9, slice S4c; ADR 0129): the church's name, its logo, and what the
+ * top of the sidebar shows. The platform owner's alone: Settings lists it for nobody else, and every
+ * route behind it refuses anyone else. `/settings/general`, where the name had a page of its own,
+ * opens this page.
  *
+ * - **The name** shows when people sign in, in the sidebar and the browser tab, on a display being
+ *   set up, and in emails. Without one, every screen uses neutral wording, and the product's own
+ *   name never takes its place (ADR 0046). It saves for everyone once it is complete: when the owner
+ *   leaves the field or presses Enter, never while they type, since autosave never applies part of a
+ *   church-wide change (DESIGN.md §2.8). Escape puts back what is stored. Saving, then Saved with
+ *   Undo, show beside it; a name the server refuses stays in the field with the reason.
  * - **The logo** is one PNG or SVG file of at most 256 KB, dropped on the logo box or chosen through
  *   it. The server checks every file, and refuses an SVG that could run a script, load another
  *   file, or animate; the page says so only when that happens. It is only ever shown as an image,
@@ -61,6 +70,22 @@ import { ShellIcon } from "./shell-icons.js";
  * Each change names the revision of its own field that the page read, so two people can't overwrite
  * each other unseen, and the tab that saved it shows it at once.
  */
+
+/** Core keeps names to 120 characters (`INSTALLATION_NAME_MAX_CODE_POINTS`). */
+const NAME_MAX_CHARACTERS = 120;
+
+/** Why the server refused a name, in words. The server sends the code; the shell owns the words. */
+const NAME_REFUSAL: Readonly<Record<string, string>> = Object.freeze({
+  INSTALLATION_NAME_EMPTY: "Enter a name, or leave the field empty to show no name.",
+  INSTALLATION_NAME_INVALID_CHARACTER:
+    "The name contains a character that can't be shown, such as a line break or a hidden text-direction control.",
+  INSTALLATION_NAME_TOO_LONG: `The name can be at most ${NAME_MAX_CHARACTERS} characters.`,
+});
+
+/** The name as Core stores it: normalized and trimmed (`parseInstallationName`). Empty is none. */
+function normalizedName(value: string): string {
+  return value.normalize("NFC").trim();
+}
 
 /** Why the server refused a logo, in words. The server sends the code; the shell owns the words. */
 const LOGO_REFUSAL = Object.freeze({
@@ -102,10 +127,9 @@ function carriesFiles(event: DragEvent<HTMLElement>): boolean {
 export interface BrandingSettingsPageProps {
   readonly config: EkklesiaHostConfig;
   readonly back: PageHeaderBack;
-  readonly history: HostHistory;
   /** The shell's identity: every settings the page reads or saves goes to it, so it shows the newer
-   * logo and sidebar choice at once, and it reads the settings after a change whose outcome isn't
-   * known, even once the owner has left this page. */
+   * name, logo and sidebar choice at once, and it reads the settings after a change whose outcome
+   * isn't known, even once the owner has left this page. */
   readonly identity: SharedIdentity;
 }
 
@@ -166,6 +190,117 @@ function saved(outcome: Outcome | undefined, view: InstallationSettings | undefi
     default:
       return true;
   }
+}
+
+/** The name's field. What it holds is the owner's own until it is complete (see above); the
+ * field then shows what is saved, or on its way. */
+function NameForm(props: {
+  readonly name: AutosavedField<string>;
+  /** What is stored, which Escape puts back. */
+  readonly stored: string;
+  readonly disabled: boolean;
+  readonly onChoose: (name: string) => void;
+}): ReactElement {
+  const { name } = props;
+  const { status } = name;
+  const [draft, setDraft] = useState<string | undefined>(undefined);
+  const field = useRef<HTMLInputElement>(null);
+  const tooLong = draft !== undefined && [...normalizedName(draft)].length > NAME_MAX_CHARACTERS;
+  const error = tooLong
+    ? NAME_REFUSAL.INSTALLATION_NAME_TOO_LONG
+    : draft === undefined && status.kind === "refused"
+      ? status.reason
+      : undefined;
+
+  const commit = (): void => {
+    if (draft === undefined || tooLong) {
+      return;
+    }
+    setDraft(undefined);
+    const next = normalizedName(draft);
+    if (next !== name.value) {
+      props.onChoose(next);
+    }
+  };
+  const submit = (event: FormEvent<HTMLFormElement>): void => {
+    event.preventDefault();
+    commit();
+  };
+
+  return (
+    <form
+      className="ek-shell-identity-form"
+      data-testid="branding-name-form"
+      noValidate
+      onSubmit={submit}
+    >
+      <Field error={error} label={<span className="ek-shell-visually-hidden">Church name</span>}>
+        {(control) => (
+          <TextInput
+            {...control}
+            autoComplete="organization"
+            data-testid="branding-name"
+            disabled={props.disabled}
+            onBlur={commit}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && (draft !== undefined || status.kind === "refused")) {
+                event.preventDefault();
+                setDraft(undefined);
+                if (status.kind === "refused") {
+                  props.onChoose(props.stored);
+                }
+              }
+            }}
+            placeholder="Your church's name"
+            ref={field}
+            value={draft ?? name.value ?? ""}
+          />
+        )}
+      </Field>
+      {status.kind === "failed" ? (
+        <InlineNotice title="Failed to save" tone="danger">
+          <span data-testid="branding-name-failed">{status.copy.text}</span>
+        </InlineNotice>
+      ) : undefined}
+      <div className="ek-shell-identity-status" data-testid="branding-name-status">
+        <span aria-live="polite" role="status">
+          {status.kind === "saving" ? (
+            <span data-testid="branding-name-saving">Saving…</span>
+          ) : status.kind === "saved" ? (
+            <span data-testid="branding-name-saved">Saved</span>
+          ) : undefined}
+        </span>
+        {status.kind === "saved" && status.undo !== undefined ? (
+          <Button
+            data-testid="branding-name-undo"
+            onClick={() => {
+              if (status.undo !== undefined) {
+                setDraft(undefined);
+                props.onChoose(status.undo);
+                field.current?.focus();
+              }
+            }}
+            size="sm"
+            variant="quiet"
+          >
+            Undo
+          </Button>
+        ) : status.kind === "failed" ? (
+          <Button
+            data-testid="branding-name-retry"
+            onClick={() => {
+              name.retry();
+              field.current?.focus();
+            }}
+            size="sm"
+          >
+            Retry
+          </Button>
+        ) : undefined}
+      </div>
+    </form>
+  );
 }
 
 /** The sidebar's choice: each pick saves at once, and its state shows beside it. */
@@ -329,8 +464,29 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
   });
   const sidebarSaving = sidebar.status.kind === "saving";
 
-  // The logo waits while any change is on its way, the sidebar choice's included.
-  const logoLocked = busy !== undefined || sidebarSaving;
+  const name = useAutosavedField<string>({
+    action: "name",
+    adopt,
+    // No name is an empty field.
+    field: (settings) => ({ revision: settings.nameRevision, value: settings.name ?? "" }),
+    notify: (failure) =>
+      show(
+        failure.uncertain
+          ? { copy: failure, kind: "uncertain" }
+          : { copy: failure, kind: "failed" },
+      ),
+    recover,
+    refusal: (failure) =>
+      failure.status === 400 && failure.code === "INSTALLATION_NAME_INVALID"
+        ? (NAME_REFUSAL[failure.refusal ?? ""] ?? NAME_REFUSAL.INSTALLATION_NAME_INVALID_CHARACTER)
+        : undefined,
+    save: (revision, value) => saveInstallationName(config, revision, value === "" ? null : value),
+    view,
+  });
+  const nameSaving = name.status.kind === "saving";
+
+  // The logo waits while any change is on its way, the name's and the sidebar choice's included.
+  const logoLocked = busy !== undefined || sidebarSaving || nameSaving;
 
   const upload = (event: ChangeEvent<HTMLInputElement>): void => {
     const file = event.target.files?.[0];
@@ -401,6 +557,12 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
     );
   };
 
+  const chooseName = (next: string): void => {
+    setOutcome(undefined);
+    setLogoError(undefined);
+    name.choose(next);
+  };
+
   const chooseSidebar = (choice: SidebarChoice): void => {
     setOutcome(undefined);
     setLogoError(undefined);
@@ -446,7 +608,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
       {state.kind === "loading" ? <LoadingState label="Loading branding…" /> : undefined}
       {state.kind === "denied" ? (
         <EmptyState
-          description="If the logo or the sidebar needs to change, ask whoever owns this installation."
+          description="If the church's name or logo needs to change, ask whoever owns this installation."
           title="These settings aren't available to you"
         />
       ) : undefined}
@@ -464,6 +626,15 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
 
       {view === undefined ? undefined : (
         <>
+          <Panel title="Church name">
+            <NameForm
+              disabled={busy !== undefined}
+              name={name}
+              onChoose={chooseName}
+              stored={view.name ?? ""}
+            />
+          </Panel>
+
           <Panel title="Logo">
             <div className="ek-shell-identity-section" data-testid="branding-logo">
               <input
@@ -546,19 +717,6 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
 
           <Panel title="Sidebar">
             <div className="ek-shell-identity-section">
-              {view.name === null ? (
-                <p className="ek-shell-identity-hint" data-testid="branding-no-name">
-                  There's no church name yet, so only a logo can show.{" "}
-                  <DashboardLink
-                    data-testid="branding-set-name"
-                    history={props.history}
-                    to={settingsSectionDestination("general")}
-                    variant="text"
-                  >
-                    Set the name in General
-                  </DashboardLink>
-                </p>
-              ) : undefined}
               <SidebarForm
                 disabled={busy !== undefined}
                 onChoose={chooseSidebar}

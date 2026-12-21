@@ -1,7 +1,7 @@
 import { type EkklesiaHostConfig, resolveApiUrl } from "./host-protocol.js";
 
 /**
- * How the shell reads the church's name and logo, how Settings → General and Branding change them
+ * How the shell reads the church's name and logo, how Settings → Branding changes them
  * (ADR 0102 §9, ADR 0046; the routes are slice S4b's, `apps/api/src/installation-routes.ts` and
  * `apps/api/src/installation-settings-routes.ts`), and what Settings → System shows (ADR 0130).
  *
@@ -66,7 +66,7 @@ export const NEUTRAL_PRESENTATION: InstallationPresentation = Object.freeze({
   sidebar: "name",
 });
 
-/** Settings → General and Branding's view: the presentation, with each field's revision. */
+/** Settings → Branding's view: the presentation, with each field's revision. */
 export interface InstallationSettings extends InstallationPresentation {
   readonly nameRevision: number;
   readonly logoRevision: number;
@@ -261,7 +261,7 @@ export function parseInstallationPresentation(
   });
 }
 
-/** Strict, total validation of Settings → General and Branding's view. */
+/** Strict, total validation of Settings → Branding's view. */
 export function parseInstallationSettings(
   config: EkklesiaHostConfig,
   value: unknown,
@@ -310,7 +310,7 @@ export async function readInstallationPresentation(
   );
 }
 
-/** `GET`: what Settings → General and Branding show. The platform owner's alone (`403` otherwise). */
+/** `GET`: what Settings → Branding shows. The platform owner's alone (`403` otherwise). */
 export async function readInstallationSettings(
   config: EkklesiaHostConfig,
   signal?: AbortSignal,
