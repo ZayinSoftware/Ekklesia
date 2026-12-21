@@ -52,6 +52,10 @@ export function controlHeight(presentation: NavigationPresentation): string {
   return designToken(presentation.compact ? "control.height-lg" : "control.height-md");
 }
 
+/** A logo at least this many times as wide as it is tall is a wordmark: beside the name it would
+ * shrink to a sliver, so the two stack instead (see `ShellBrand`). */
+export const WIDE_LOGO_RATIO = 2;
+
 /**
  * The church's identity card at the top of the navigation (ADR 0058, ADR 0102 §9, DESIGN.md §4.2):
  * its name, its logo, or both, as Settings → Branding chooses.
@@ -61,41 +65,70 @@ export function controlHeight(presentation: NavigationPresentation): string {
  * its own in its place (ADR 0046). On the collapsed rail only a logo fits. The logo is only ever an
  * image (ADR 0102 §9), and one that fails to load, because it was replaced since this page read it,
  * is dropped rather than shown broken. It is not a heading; each page's own title is.
+ *
+ * A logo keeps its own shape: never cropped or stretched. Beside the name it shares the row, unless it
+ * is a wordmark (`WIDE_LOGO_RATIO`), which goes above the name at the full width of the card.
+ *
+ * Settings → Branding draws its previews with this same card (`decorative`), so a preview can never
+ * show something the sidebar wouldn't.
  */
 export function ShellBrand(props: {
   readonly presentation: InstallationPresentation;
   readonly collapsed: boolean;
+  /** A miniature inside a preview: its container is hidden from assistive technology, and it has no
+   * test ids of its own, so a test of the real sidebar never finds it. */
+  readonly decorative?: boolean;
 }): ReactElement | null {
   const [brokenLogo, setBrokenLogo] = useState<string | undefined>(undefined);
+  const [wideLogo, setWideLogo] = useState<string | undefined>(undefined);
   const brand = sidebarBrand(props.presentation, props.collapsed);
   const logoUrl = brand?.logoUrl !== brokenLogo ? brand?.logoUrl : undefined;
   const name = brand?.name;
   if (logoUrl === undefined && name === undefined) {
     return null;
   }
+  const testId = (id: string): string | undefined => (props.decorative === true ? undefined : id);
+  const stacked = logoUrl !== undefined && name !== undefined && wideLogo === logoUrl;
+  // A preview sits inside a form control's label, which may hold only phrasing content.
+  const Card = props.decorative === true ? "span" : "div";
   return (
-    <div
+    <Card
       className="ek-shell-brand"
       data-brand={logoUrl === undefined ? "name" : name === undefined ? "logo" : "both"}
-      data-testid="shell-brand"
+      data-stacked={stacked ? "true" : undefined}
+      data-testid={testId("shell-brand")}
     >
       {logoUrl === undefined ? undefined : (
         <img
           // Beside the name, the logo repeats it; alone, it stands for it.
-          alt={name === undefined ? (props.presentation.name ?? "") : ""}
+          alt={
+            props.decorative === true || name !== undefined ? "" : (props.presentation.name ?? "")
+          }
           className="ek-shell-brand__logo"
-          data-testid="shell-brand-logo"
+          data-testid={testId("shell-brand-logo")}
           decoding="async"
           onError={() => setBrokenLogo(logoUrl)}
+          onLoad={(event) => {
+            const { naturalHeight, naturalWidth } = event.currentTarget;
+            setWideLogo(
+              naturalHeight > 0 && naturalWidth >= WIDE_LOGO_RATIO * naturalHeight
+                ? logoUrl
+                : undefined,
+            );
+          }}
           src={logoUrl}
         />
       )}
       {name === undefined ? undefined : (
-        <span className="ek-shell-brand__name" data-testid="shell-brand-name" title={name}>
+        <span
+          className="ek-shell-brand__name"
+          data-testid={testId("shell-brand-name")}
+          title={props.decorative === true ? undefined : name}
+        >
           {name}
         </span>
       )}
-    </div>
+    </Card>
   );
 }
 
@@ -1040,6 +1073,10 @@ function FocusedHeader(props: {
  *
  * Collapsed, each group is one icon in the rail that opens a menu of its modules; every other item
  * is its own icon, centred.
+ *
+ * With no module in it, the list is the Overview and Settings and nothing else. It says nothing about
+ * the missing modules: a module can be installed and still have no page of its own, and the sidebar
+ * is for going places. The Overview offers Discover to whoever may open it (`OverviewPage`).
  */
 export function NavigationList(props: NavigationListProps): ReactElement {
   const { context } = props;
@@ -1244,7 +1281,6 @@ export function NavigationList(props: NavigationListProps): ReactElement {
   // The server sends no empty group; if one ever arrived, it would still be a heading leading
   // nowhere, so it is not drawn.
   const groups = props.navigation.groups.filter((group) => group.modules.length > 0);
-  const empty = groups.length === 0 && ungrouped.length === 0;
   return (
     <>
       <nav
@@ -1266,11 +1302,6 @@ export function NavigationList(props: NavigationListProps): ReactElement {
             testId="select-overview"
           />
         </ul>
-        {empty && !collapsed ? (
-          <p data-testid="host-empty" style={{ color: designToken("text.secondary"), margin: 0 }}>
-            No installed module provides a user interface.
-          </p>
-        ) : undefined}
         {groups.length > 0 || ungrouped.length > 0 ? (
           <ul className="ek-shell-nav__group" data-testid="module-navigation" style={listStyle}>
             {groups.map((group) =>

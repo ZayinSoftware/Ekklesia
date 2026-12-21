@@ -5,7 +5,8 @@ import { IDENTITY_WAIT_MS, sidebarBrand, titleWithName } from "../src/browser/br
 import { HostApp } from "../src/browser/HostApp.js";
 import { createMemoryHostHistory } from "../src/browser/host-history.js";
 import { createMemoryHostViewport } from "../src/browser/host-viewport.js";
-import { ShellBrand } from "../src/browser/ShellNavigation.js";
+import { ShellBrand, WIDE_LOGO_RATIO } from "../src/browser/ShellNavigation.js";
+import { SidebarPreview, sidebarChoiceNote } from "../src/browser/sidebar-preview.js";
 import { createMemorySidebarPreference } from "../src/browser/sidebar-preference.js";
 import { PairingScreen } from "../src/display/PairingScreen.js";
 import { NO_SETTINGS_ACCESS } from "../src/host-protocol.js";
@@ -542,5 +543,97 @@ describe("a display's pairing screen", () => {
       expect(required("display-pairing-code").textContent).toBe("482913");
       expect(readable()).not.toMatch(/ekklesia/iu);
     }
+  });
+});
+
+describe("a logo keeps its own shape beside the name", () => {
+  /** The logo finishes loading at its own size, as a browser reports it. */
+  async function loaded(width: number, height: number): Promise<void> {
+    const image = required("shell-brand-logo") as HTMLImageElement;
+    Object.defineProperty(image, "naturalWidth", { configurable: true, value: width });
+    Object.defineProperty(image, "naturalHeight", { configurable: true, value: height });
+    await act(async () => {
+      image.dispatchEvent(new Event("load"));
+    });
+  }
+
+  it("puts a wordmark above the name, and leaves a square logo beside it", async () => {
+    await show(<ShellBrand collapsed={false} presentation={presentation("both")} />);
+    await loaded(64, 64);
+    expect(required("shell-brand").dataset.stacked).toBeUndefined();
+
+    await show(<ShellBrand collapsed={false} key="wide" presentation={presentation("both")} />);
+    await loaded(64 * WIDE_LOGO_RATIO, 64);
+    expect(required("shell-brand").dataset.stacked).toBe("true");
+    expect(required("shell-brand-name").textContent).toBe(NAME);
+  });
+
+  it("stacks only when the name is there too", async () => {
+    await show(<ShellBrand collapsed={false} presentation={presentation("logo")} />);
+    await loaded(400, 40);
+    expect(required("shell-brand").dataset.stacked).toBeUndefined();
+  });
+});
+
+describe("Settings → Branding's previews draw the sidebar's own card", () => {
+  it("draws it as a picture: no test ids, no alt text, nothing that a block can't sit in", async () => {
+    await show(<SidebarPreview choice="logo" presentation={presentation("name")} />);
+
+    const brand = container.querySelector(".ek-shell-brand");
+    expect(brand?.tagName).toBe("SPAN");
+    expect(brand?.getAttribute("data-brand")).toBe("logo");
+    expect(container.querySelector("[data-testid]")).toBeNull();
+    expect(container.querySelector("img")?.getAttribute("alt")).toBe("");
+    expect(container.querySelector("div")).toBeNull();
+    // The collapse button's icon is the shell's own; the church's logo is only ever an image.
+    expectImageOnly(brand as Element);
+  });
+
+  it("draws each choice from the presentation it is given, not the one saved", async () => {
+    for (const choice of SIDEBAR_CHOICES) {
+      await show(<SidebarPreview choice={choice} presentation={presentation("hidden")} />);
+      const expected = sidebarBrand(presentation(choice), false);
+      const brand = container.querySelector(".ek-shell-brand");
+      expect(brand?.getAttribute("data-brand") ?? undefined).toBe(
+        expected === undefined
+          ? undefined
+          : expected.logoUrl === undefined
+            ? "name"
+            : expected.name === undefined
+              ? "logo"
+              : "both",
+      );
+    }
+  });
+
+  it("notes only what is missing for the choice", () => {
+    const full = presentation("name");
+    const bare = presentation("name", { logo: false, name: false });
+    const nameOnly = presentation("name", { logo: false, name: true });
+    const logoOnly = presentation("name", { logo: true, name: false });
+    expect(SIDEBAR_CHOICES.map((choice) => sidebarChoiceNote(full, choice))).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    expect(SIDEBAR_CHOICES.map((choice) => sidebarChoiceNote(bare, choice))).toEqual([
+      "No name yet",
+      "No logo yet",
+      "No name or logo yet",
+      undefined,
+    ]);
+    expect(SIDEBAR_CHOICES.map((choice) => sidebarChoiceNote(nameOnly, choice))).toEqual([
+      undefined,
+      "Shows the name until there's a logo",
+      "No logo yet",
+      undefined,
+    ]);
+    expect(SIDEBAR_CHOICES.map((choice) => sidebarChoiceNote(logoOnly, choice))).toEqual([
+      "No name yet",
+      undefined,
+      "No name yet",
+      undefined,
+    ]);
   });
 });

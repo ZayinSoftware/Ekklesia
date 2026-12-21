@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowUp,
   Blocks,
+  Check,
   ChevronRight,
   CircleUserRound,
   Compass,
@@ -81,6 +82,8 @@ export const SHELL_ICONS = Object.freeze({
   moveUp: ArrowUp,
   openNavigation: Menu,
   overview: LayoutDashboard,
+  /** A change stored on the server: beside the word Saved, never instead of it. */
+  saved: Check,
   settings: Settings,
   /** Accounts, the directory of everyone who can sign in (ADR 0097 design §3.2). */
   settingsAccounts: UsersRound,

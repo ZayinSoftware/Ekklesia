@@ -1,6 +1,17 @@
 import { designToken } from "@ekklesia/design-tokens";
 import { SHELL_ICON_SIZE } from "./shell-icons.js";
 
+/** The desktop sidebar's widths: expanded, with labels, and collapsed to a rail of icons. */
+export const SIDEBAR_WIDTH = Object.freeze({ collapsed: "4.5rem", expanded: "16rem" } as const);
+const SIDEBAR_EXPANDED_WIDTH = SIDEBAR_WIDTH.expanded;
+
+/** The height of a sidebar preview's frame before it is shrunk (SidebarPreview): the sidebar's top row
+ * and the first three navigation items, with the sidebar's own padding and gaps. */
+const PREVIEW_FRAME_HEIGHT = "11.75rem";
+
+/** A save status line's height (SaveStatus): one line of small text, and a text-sized button. */
+const SAVE_STATUS_HEIGHT = "1.5rem";
+
 /** The phone header's own height: one large control plus a little room above and below it. */
 const MOBILE_BAR_HEIGHT = `calc(${designToken("control.height-lg")} + 2 * ${designToken("spacing.xs")})`;
 
@@ -160,6 +171,23 @@ export const SHELL_STYLESHEET = `
   overflow-wrap: anywhere;
 }
 
+/* A wordmark (WIDE_LOGO_RATIO) beside the name would shrink to a sliver: it goes above the name
+   instead, as wide as the card allows, and the row's button stays level with its top. */
+.ek-shell-brand[data-stacked="true"] {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: ${designToken("spacing.xs")};
+}
+
+.ek-shell-brand[data-stacked="true"] .ek-shell-brand__logo {
+  height: ${designToken("control.height-sm")};
+  max-width: 100%;
+}
+
+.ek-shell-sidebar__top:has(> .ek-shell-brand[data-stacked="true"]) {
+  align-items: flex-start;
+}
+
 .ek-shell-sidebar[data-sidebar="collapsed"] .ek-shell-brand {
   flex: 0 0 auto;
   justify-content: center;
@@ -177,17 +205,22 @@ export const SHELL_STYLESHEET = `
 }
 
 .ek-shell-nav {
-  gap: ${designToken("spacing.lg")};
+  gap: ${designToken("spacing.md")};
 }
 
+/* A heading over part of Settings (Platform, Modules): a quiet caption, smaller and lighter than the
+   items beneath it, so the destinations lead and the heading only sorts them. */
 .ek-shell-nav__group-label {
   color: ${designToken("text.muted")};
   font-size: ${designToken("typography.size-xs")};
   font-weight: ${designToken("typography.weight-medium")};
-  letter-spacing: 0.05em;
-  margin: 0 0 ${designToken("spacing.2xs")};
+  line-height: ${designToken("typography.line-height-tight")};
+  margin: ${designToken("spacing.sm")} 0 ${designToken("spacing.xs")};
   padding-inline: ${designToken("control.padding-inline")};
-  text-transform: uppercase;
+}
+
+.ek-shell-nav__group-label:first-child {
+  margin-top: ${designToken("spacing.xs")};
 }
 
 .ek-shell-nav__nested {
@@ -1986,56 +2019,148 @@ html:has(.ek-shell-mobile-bar) {
   }
 }
 
-/* Settings → Email (ADR 0107): one column of fields, with security and port side by side where
-   there is room, and the saved settings as a list of facts. */
-/* Settings → Branding (ADR 0102 §9, ADR 0129). */
-.ek-shell-identity-page {
+/* A page's content and how far it reaches (ShellPage). Aligned to the start of the page region at
+   every width, so a page's title is where the last page's was. */
+.ek-shell-page {
+  align-content: start;
   display: grid;
   gap: ${designToken("spacing.xl")};
   min-width: 0;
 }
 
-.ek-shell-identity-form,
-.ek-shell-identity-section {
+.ek-shell-page[data-page-width="form"] {
+  max-width: 48rem;
+}
+
+/* A group of settings (SettingsSection): a divider above, a heading the page's title outranks, and
+   no card of its own. */
+.ek-shell-settings-section {
+  border-top: ${designToken("border.width")} solid ${designToken("border.divider")};
   display: grid;
   gap: ${designToken("spacing.lg")};
-  max-width: 36rem;
+  min-width: 0;
+  padding-top: ${designToken("spacing.xl")};
+}
+
+.ek-shell-settings-section__header {
+  display: grid;
+  gap: ${designToken("spacing.2xs")};
+}
+
+.ek-shell-settings-section__title {
+  font-size: ${designToken("typography.size-lg")};
+  font-weight: ${designToken("typography.weight-bold")};
+  line-height: ${designToken("typography.line-height-tight")};
+  margin: 0;
+}
+
+.ek-shell-settings-section__description {
+  color: ${designToken("text.secondary")};
+  font-size: ${designToken("typography.size-sm")};
+  margin: 0;
+}
+
+/* How a change that saves itself went (SaveStatus), beneath it, like a field's hint. The line keeps
+   its height when it is empty, so nothing below it moves as its words come and go, and its buttons
+   are text-sized to fit it: 24px, the pointer target WCAG 2.2 asks for, and the small control's
+   height wherever the pointer is a finger. */
+.ek-shell-save-status {
+  align-items: center;
+  color: ${designToken("text.secondary")};
+  display: flex;
+  flex-wrap: wrap;
+  font-size: ${designToken("typography.size-sm")};
+  gap: ${designToken("spacing.2xs")} ${designToken("spacing.sm")};
+  min-height: ${SAVE_STATUS_HEIGHT};
+}
+
+/* Undo, Retry and Remove are words in the line, the same size as the words beside them. */
+.ek-shell-save-status .ek-button {
+  font-size: inherit;
+  height: ${SAVE_STATUS_HEIGHT};
+  padding-inline: ${designToken("spacing.xs")};
+}
+
+.ek-shell-save-status .ek-button:first-child {
+  margin-inline-start: calc(-1 * ${designToken("spacing.xs")});
+}
+
+/* A finger gets the small control's height; the line itself stays as it is, so it doesn't grow on a
+   touch screen, and the button reaches past it into the space around it. */
+@media (pointer: coarse) {
+  .ek-shell-save-status .ek-button {
+    height: ${designToken("control.height-sm")};
+    margin-block: calc((${SAVE_STATUS_HEIGHT} - ${designToken("control.height-sm")}) / 2);
+  }
+}
+
+.ek-shell-save-status__saved {
+  align-items: center;
+  display: inline-flex;
+  gap: ${designToken("spacing.xs")};
+}
+
+.ek-shell-save-status__saved > svg {
+  color: ${designToken("text.success")};
+}
+
+.ek-shell-save-status__failed {
+  color: ${designToken("text.danger")};
+}
+
+.ek-shell-save-status__failed strong {
+  font-weight: ${designToken("typography.weight-bold")};
+}
+
+/* Settings → Branding (ADR 0102 §9, ADR 0129): the name and the logo side by side where the page
+   has room for both at a useful width, one above the other where it hasn't. The page's own width
+   decides, not the window's, so an open or collapsed sidebar changes it too. */
+.ek-shell-identity {
+  container-type: inline-size;
   min-width: 0;
 }
 
-.ek-shell-identity-section p {
-  margin: 0;
-  overflow-wrap: anywhere;
+/* Stacked, the name's status line already sits between the two fields and is their gap. */
+.ek-shell-identity__grid {
+  display: grid;
+  gap: 0;
+  grid-template-columns: minmax(0, 1fr);
+  max-width: 28rem;
 }
 
-.ek-shell-identity-hint {
-  color: ${designToken("text.secondary")};
-  font-size: ${designToken("typography.size-sm")};
+@container (min-width: 38rem) {
+  .ek-shell-identity__grid {
+    column-gap: ${designToken("spacing.xl")};
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    max-width: none;
+  }
 }
 
-.ek-shell-identity-actions {
-  align-items: center;
-  display: flex;
-  flex-wrap: wrap;
-  gap: ${designToken("spacing.md")};
+.ek-shell-identity__field {
+  align-content: start;
+  display: grid;
+  gap: ${designToken("spacing.xs")};
+  min-width: 0;
 }
 
-/* A choice's save state beside it: Saving, Saved with Undo, or Retry. Its buttons keep their own
-   width on a phone, unlike the page's main actions. */
-.ek-shell-identity-status {
-  align-items: center;
-  color: ${designToken("text.secondary")};
-  display: flex;
-  flex-wrap: wrap;
-  font-size: ${designToken("typography.size-sm")};
+/* A fieldset's legend sits outside its grid, so it keeps the field's label gap itself. */
+.ek-shell-identity__legend {
+  margin-block-end: ${designToken("spacing.xs")};
+  padding: 0;
+}
+
+.ek-shell-identity__choices {
+  display: grid;
   gap: ${designToken("spacing.sm")};
+  min-width: 0;
 }
 
-/* The logo box: a file is dropped on it, or it is pressed to choose one. A dashed edge says it
-   takes a drop; while a file is held over it, the accent marks it, and the words say so too. */
+/* The logo box: a file is dropped on it, or it is pressed to choose one. The logo, or an upload
+   glyph, sits at its start, and one line of words beside it says what it takes. A dashed edge says
+   it takes a drop; while a file is held over it, the accent marks it, and the words say so too. */
 .ek-shell-logo-drop {
   align-items: center;
-  background: ${designToken("background.inset")};
+  background: ${designToken("background.surface")};
   border: ${designToken("border.width")} dashed ${designToken("border.control")};
   border-radius: ${designToken("radius.md")};
   box-sizing: border-box;
@@ -2043,11 +2168,11 @@ html:has(.ek-shell-mobile-bar) {
   cursor: pointer;
   display: grid;
   font: inherit;
-  gap: ${designToken("spacing.xs")};
-  justify-items: center;
-  min-height: 8rem;
-  padding: ${designToken("spacing.lg")};
-  text-align: center;
+  gap: ${designToken("spacing.md")};
+  grid-template-columns: auto minmax(0, 1fr);
+  min-height: 5rem;
+  padding: ${designToken("spacing.sm")};
+  text-align: start;
   width: 100%;
 }
 
@@ -2066,31 +2191,260 @@ html:has(.ek-shell-mobile-bar) {
   opacity: ${designToken("state.disabled-opacity")};
 }
 
-/* The current logo, only ever as an image, at the size the sidebar gives it room for. */
+/* Where the logo shows: wide enough for a wordmark, tall enough for a square mark, and the logo in
+   it whole, at its own shape. */
+.ek-shell-logo-drop__thumb {
+  align-items: center;
+  background: ${designToken("background.inset")};
+  border-radius: ${designToken("radius.sm")};
+  box-sizing: border-box;
+  color: ${designToken("text.secondary")};
+  display: flex;
+  height: 4rem;
+  justify-content: center;
+  padding: ${designToken("spacing.xs")};
+  width: 6.5rem;
+}
+
+/* Only ever as an image. */
 .ek-shell-logo-drop__preview {
   display: block;
-  height: 4rem;
+  height: auto;
+  max-height: 100%;
   max-width: 100%;
   object-fit: contain;
   width: auto;
 }
 
+.ek-shell-logo-drop__copy {
+  display: grid;
+  gap: ${designToken("spacing.2xs")};
+  min-width: 0;
+}
+
 .ek-shell-logo-drop__title {
+  font-size: ${designToken("typography.size-sm")};
   font-weight: ${designToken("typography.weight-medium")};
+  line-height: ${designToken("typography.line-height-tight")};
+  text-wrap: balance;
 }
 
 .ek-shell-logo-drop__hint {
   color: ${designToken("text.secondary")};
-  font-size: ${designToken("typography.size-sm")};
+  font-size: ${designToken("typography.size-xs")};
 }
 
+/* A choice shown as pictures (VisualChoiceGroup): four cards to a row where there's room, two where
+   there's less, one under another where two would squeeze them. The group's own width decides. Each
+   card's picture is a miniature drawn at full size and shrunk (--ek-shell-preview-scale), so the
+   breakpoints are where a card is still as wide as its picture. */
+.ek-shell-visual-choices {
+  container-type: inline-size;
+  min-width: 0;
+}
 
-@media (max-width: 47.999em) {
-  .ek-shell-identity-actions > button {
-    flex: 1 1 100%;
+.ek-shell-visual-choices__options {
+  --ek-shell-preview-scale: 0.6;
+  display: grid;
+  gap: ${designToken("spacing.md")};
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@container (min-width: 18.75rem) {
+  .ek-shell-visual-choices__options {
+    --ek-shell-preview-scale: 0.55;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
+@container (min-width: 20.5rem) {
+  .ek-shell-visual-choices__options {
+    --ek-shell-preview-scale: 0.6;
+  }
+}
+
+@container (min-width: 41.5rem) {
+  .ek-shell-visual-choices__options {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* One option: the whole card is its label, so the whole card is the target. Chosen, it is marked by
+   its radio, its label's weight, and an accent edge, never by colour alone. */
+.ek-shell-visual-choice {
+  align-content: start;
+  background: ${designToken("background.surface")};
+  border: ${designToken("border.width")} solid ${designToken("border.base")};
+  border-radius: ${designToken("radius.md")};
+  box-sizing: border-box;
+  color: ${designToken("text.primary")};
+  cursor: pointer;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-width: 0;
+  overflow: hidden;
+  transition: border-color ${designToken("motion.duration-short")} ease;
+}
+
+.ek-shell-visual-choice:hover {
+  border-color: ${designToken("border.strong")};
+}
+
+.ek-shell-visual-choice[data-checked="true"] {
+  border-color: ${designToken("accent.strong")};
+  box-shadow: 0 0 0 ${designToken("border.width")} ${designToken("accent.strong")};
+}
+
+.ek-shell-visual-choice:has(.ek-shell-visual-choice__input:focus-visible) {
+  outline: ${designToken("state.focus-visible-width")} solid ${designToken("accent.focus")};
+  outline-offset: ${designToken("state.focus-visible-offset")};
+}
+
+.ek-shell-choice-group:disabled .ek-shell-visual-choice {
+  cursor: default;
+  opacity: ${designToken("state.disabled-opacity")};
+}
+
+.ek-shell-visual-choice__preview {
+  border-bottom: ${designToken("border.width")} solid ${designToken("border.divider")};
+  display: block;
+}
+
+.ek-shell-visual-choice__caption {
+  align-items: flex-start;
+  display: flex;
+  gap: ${designToken("spacing.sm")};
+  padding: ${designToken("spacing.sm")} ${designToken("spacing.md")};
+}
+
+.ek-shell-visual-choice__input {
+  flex: 0 0 auto;
+  margin: 0.125rem 0 0;
+}
+
+/* The card carries the focus ring (above), so the radio inside it draws none of its own. */
+.ek-shell-visual-choice__input:focus-visible {
+  outline: none;
+}
+
+.ek-shell-visual-choice__label {
+  font-size: ${designToken("typography.size-sm")};
+  font-weight: ${designToken("typography.weight-medium")};
+}
+
+.ek-shell-visual-choice[data-checked="true"] .ek-shell-visual-choice__label {
+  font-weight: ${designToken("typography.weight-bold")};
+}
+
+.ek-shell-visual-choice__note {
+  color: ${designToken("text.secondary")};
+  font-size: ${designToken("typography.size-xs")};
+}
+
+/* A miniature of the top of the sidebar (SidebarPreview): the sidebar's own parts at the sidebar's
+   own width, shrunk to fit a card, beside a strip of the page. Its height is the frame's, shrunk. */
+.ek-shell-sidebar-preview {
+  background: ${designToken("background.page")};
+  display: block;
+  height: calc(${PREVIEW_FRAME_HEIGHT} * var(--ek-shell-preview-scale));
+  overflow: hidden;
+  position: relative;
+}
+
+.ek-shell-sidebar-preview__frame {
+  background: ${designToken("background.canvas")};
+  border-right: ${designToken("border.width")} solid ${designToken("border.divider")};
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: ${designToken("spacing.md")};
+  height: ${PREVIEW_FRAME_HEIGHT};
+  left: 0;
+  overflow: hidden;
+  padding: ${designToken("spacing.md")};
+  position: absolute;
+  top: 0;
+  transform: scale(var(--ek-shell-preview-scale));
+  transform-origin: 0 0;
+  width: ${SIDEBAR_EXPANDED_WIDTH};
+}
+
+/* The frame is a fixed height: the top row keeps all it needs, and the navigation runs off the
+   bottom, as a longer sidebar's would. */
+.ek-shell-sidebar-preview__frame > * {
+  flex-shrink: 0;
+}
+
+.ek-shell-sidebar-preview__toggle {
+  align-items: center;
+  color: ${designToken("text.secondary")};
+  display: flex;
+  flex: 0 0 auto;
+  height: ${designToken("control.height-md")};
+  justify-content: center;
+  width: ${designToken("control.height-md")};
+}
+
+.ek-shell-sidebar-preview__nav {
+  display: grid;
+  gap: ${designToken("spacing.2xs")};
+}
+
+.ek-shell-sidebar-preview__item {
+  align-items: center;
+  border-radius: ${designToken("radius.md")};
+  box-sizing: border-box;
+  display: flex;
+  gap: ${designToken("spacing.sm")};
+  height: ${designToken("control.height-md")};
+  padding-inline: ${designToken("control.padding-inline")};
+}
+
+/* The open page's item, in grey: the picture shows where the navigation starts, and the only accent
+   in the group is the chosen card's. */
+.ek-shell-sidebar-preview__item[data-current="true"] {
+  background: ${designToken("state.hover-background")};
+}
+
+.ek-shell-sidebar-preview__icon,
+.ek-shell-sidebar-preview__bar {
+  background: ${designToken("background.placeholder")};
+  display: block;
+}
+
+.ek-shell-sidebar-preview__icon {
+  border-radius: ${designToken("radius.sm")};
+  flex: 0 0 auto;
+  height: ${SHELL_ICON_SIZE}px;
+  width: ${SHELL_ICON_SIZE}px;
+}
+
+.ek-shell-sidebar-preview__bar {
+  border-radius: ${designToken("radius.pill")};
+  height: 0.625rem;
+  width: 55%;
+}
+
+.ek-shell-sidebar-preview__item:nth-child(2) .ek-shell-sidebar-preview__bar {
+  width: 40%;
+}
+
+.ek-shell-sidebar-preview__item:nth-child(3) .ek-shell-sidebar-preview__bar {
+  width: 48%;
+}
+
+.ek-shell-sidebar-preview__item:nth-child(4) .ek-shell-sidebar-preview__bar {
+  width: 35%;
+}
+
+@media (forced-colors: active) {
+  .ek-shell-visual-choice[data-checked="true"] {
+    outline: ${designToken("state.focus-visible-width")} solid Highlight;
+  }
+}
+
+/* Settings → Email (ADR 0107): one column of fields, with security and port side by side where
+   there is room, and the saved settings as a list of facts. */
 .ek-shell-mail-page {
   display: grid;
   gap: ${designToken("spacing.xl")};

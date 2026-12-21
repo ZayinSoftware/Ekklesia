@@ -1170,7 +1170,14 @@ export function HostApp(props: HostAppProps): ReactElement {
             />
           )
         ) : route.kind === "overview" ? (
-          <OverviewPage />
+          <OverviewPage
+            history={history}
+            offerDiscover={
+              allEntries(bootstrap).length === 0 &&
+              bootstrap.settings !== "unavailable" &&
+              bootstrap.settings.sections.includes("discover")
+            }
+          />
         ) : route.kind === "module" ? (
           openEntry === undefined ? (
             // Installed but not running, or not known at all: never mounted, whatever the path.

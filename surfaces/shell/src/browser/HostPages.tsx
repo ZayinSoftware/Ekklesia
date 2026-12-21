@@ -2,19 +2,43 @@ import { EmptyState, PageHeader } from "@ekklesia/ui";
 import type { ReactElement } from "react";
 import { DashboardLink } from "./DashboardLink.js";
 import type { HostHistory } from "./host-history.js";
+import { ShellPage } from "./settings-layout.js";
 
 /**
  * The Dashboard's landing page (DESIGN.md §5, ADR 0057).
  *
  * The Overview is where the Dashboard opens. Its cards will come from modules through a contract
  * that does not exist yet, so for now it honestly says it is empty rather than inventing content.
+ *
+ * When the sidebar lists no module pages, someone who may open Discover is offered it here; the
+ * sidebar itself stays navigation only. The words don't say why the list is empty: modules may be
+ * installed without pages of their own, or this person may not be allowed to see them.
  */
-export function OverviewPage(): ReactElement {
+export function OverviewPage(props: {
+  readonly history: HostHistory;
+  /** Offer Discover: the sidebar lists no module pages, and this person may open Discover. */
+  readonly offerDiscover: boolean;
+}): ReactElement {
   return (
-    <div data-testid="host-overview">
+    <ShellPage testId="host-overview" width="full">
       <PageHeader title="Overview" />
-      <EmptyState description="Module summaries will show here." title="Nothing to show yet" />
-    </div>
+      <EmptyState
+        action={
+          props.offerDiscover ? (
+            <DashboardLink
+              data-testid="host-overview-discover"
+              history={props.history}
+              to={{ kind: "discover", view: "browse" }}
+              variant="action"
+            >
+              Open Discover
+            </DashboardLink>
+          ) : undefined
+        }
+        description="Module summaries will show here."
+        title="Nothing to show yet"
+      />
+    </ShellPage>
   );
 }
 
