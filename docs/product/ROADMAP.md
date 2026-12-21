@@ -173,7 +173,7 @@ Examples of workflows that should work well from a phone:
 - Review a notification.
 - Perform common module management tasks.
 
-Repeatedly-used mobile Dashboard workflows may later become native staff actions in the member app.
+Repeatedly-used mobile Dashboard workflows may later become native staff actions in the member app. DESIGN §19.4 names the first ones, and Stage 10 builds them.
 
 ## 3.3 Shared resources belong to the platform
 
@@ -1470,6 +1470,16 @@ Initial app should integrate:
 - Website/deep links where appropriate.
 - Media/live hooks ready for Phase 2.
 
+## Staff actions
+
+The app's first native staff actions (DESIGN §19.4, #317):
+
+- Create or edit a calendar event.
+- Write and publish an announcement.
+- Replace a volunteer in a schedule.
+
+Modules declare them in their manifests, and the app draws them natively. The same roles and two-step sign-in as the Dashboard decide who sees them. The declaration contract needs an accepted ADR before it is built. Everything else stays in the responsive Dashboard, which the app links to.
+
 ## Beta distribution
 
 ### iOS
@@ -1499,6 +1509,7 @@ The pilot church's existing store listings are retained. Public replacement is p
 - Deep links work.
 - Login/session behavior is stable.
 - Core module workflows feel complete on mobile.
+- Authorized staff can create or edit an event, publish an announcement, and replace a volunteer from the app, and nobody without the permission sees those actions.
 - Production listing identities can accept/test the replacement build.
 - No congregation-wide rollout has occurred.
 
@@ -1958,7 +1969,7 @@ At minimum, the production system includes:
 - E2EE Chat.
 - Website/Builder.
 - Notifications.
-- iOS and Android member app.
+- iOS and Android member app, with its first staff actions (DESIGN §19.4).
 - Cloud-hosted central services.
 - On-site node.
 - Ekklesia-hosted live/video media.
