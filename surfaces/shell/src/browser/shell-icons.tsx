@@ -5,6 +5,7 @@ import {
   Blocks,
   Check,
   ChevronRight,
+  CircleCheck,
   CircleUserRound,
   Compass,
   DatabaseBackup,
@@ -15,7 +16,7 @@ import {
   FolderPlus,
   FolderTree,
   GripVertical,
-  ImageUp,
+  ImagePlus,
   KeyRound,
   LayoutDashboard,
   LockKeyhole,
@@ -74,7 +75,7 @@ export const SHELL_ICONS = Object.freeze({
   groupEdit: Pencil,
   groupNew: FolderPlus,
   /** The box a church's logo is dropped on or chosen through (Settings → Branding). */
-  logoUpload: ImageUp,
+  logoUpload: ImagePlus,
   module: Blocks,
   moveDown: ArrowDown,
   moveIntoGroup: FolderInput,
@@ -84,6 +85,8 @@ export const SHELL_ICONS = Object.freeze({
   overview: LayoutDashboard,
   /** A change stored on the server: beside the word Saved, never instead of it. */
   saved: Check,
+  /** The picked card of a group of picture choices, beside its border (`VisualChoiceGroup`). */
+  selectedChoice: CircleCheck,
   settings: Settings,
   /** Accounts, the directory of everyone who can sign in (ADR 0097 design §3.2). */
   settingsAccounts: UsersRound,

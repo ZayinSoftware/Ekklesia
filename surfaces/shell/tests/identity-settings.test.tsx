@@ -1439,8 +1439,11 @@ describe("Settings → Branding draws each sidebar choice as the sidebar would s
       brand: brand?.getAttribute("data-brand") ?? undefined,
       logo: brand?.querySelector("img")?.getAttribute("src") ?? undefined,
       name: brand?.querySelector(".ek-shell-brand__name")?.textContent ?? undefined,
-      // The collapse button keeps its place in every choice, Hidden included.
-      toggle: frame.querySelector(".ek-shell-sidebar-preview__toggle") !== null,
+      // Without a card, the card's row holds nothing at all, so it isn't drawn (`:empty`): no line,
+      // no room kept for a card. The navigation's three rows are in every picture.
+      cardRow:
+        (frame.querySelector(".ek-shell-sidebar-preview__brand")?.childNodes.length ?? 0) > 0,
+      rows: frame.querySelectorAll(".ek-shell-sidebar-preview__item").length,
     };
   }
 
@@ -1459,14 +1462,16 @@ describe("Settings → Branding draws each sidebar choice as the sidebar would s
     });
     const logo = `${apiBaseUrl}${platform.logoPath()}`;
 
-    expect(preview("name")).toEqual({ brand: "name", logo: undefined, name: NAME, toggle: true });
-    expect(preview("logo")).toEqual({ brand: "logo", logo, name: undefined, toggle: true });
-    expect(preview("both")).toEqual({ brand: "both", logo, name: NAME, toggle: true });
+    const shown = { cardRow: true, rows: 3 };
+    expect(preview("name")).toEqual({ brand: "name", logo: undefined, name: NAME, ...shown });
+    expect(preview("logo")).toEqual({ brand: "logo", logo, name: undefined, ...shown });
+    expect(preview("both")).toEqual({ brand: "both", logo, name: NAME, ...shown });
     expect(preview("hidden")).toEqual({
       brand: undefined,
+      cardRow: false,
       logo: undefined,
       name: undefined,
-      toggle: true,
+      rows: 3,
     });
     expect(SIDEBAR_CHOICES.map(note)).toEqual([undefined, undefined, undefined, undefined]);
     // The real sidebar is still the only card a test (or anyone) finds by its own name.
@@ -1478,17 +1483,13 @@ describe("Settings → Branding draws each sidebar choice as the sidebar would s
     await render("/settings/branding", { name: NAME, sidebar: "both" });
 
     // Logo only falls back to the name, as the sidebar does (ADR 0102 §9).
-    expect(preview("logo")).toEqual({ brand: "name", logo: undefined, name: NAME, toggle: true });
-    expect(preview("both")).toEqual({ brand: "name", logo: undefined, name: NAME, toggle: true });
+    const shown = { cardRow: true, rows: 3 };
+    expect(preview("logo")).toEqual({ brand: "name", logo: undefined, name: NAME, ...shown });
+    expect(preview("both")).toEqual({ brand: "name", logo: undefined, name: NAME, ...shown });
     expect(
       required("branding-sidebar").querySelectorAll(".ek-shell-sidebar-preview img"),
     ).toHaveLength(0);
-    expect(SIDEBAR_CHOICES.map(note)).toEqual([
-      undefined,
-      "Shows the name until there's a logo",
-      "No logo yet",
-      undefined,
-    ]);
+    expect(SIDEBAR_CHOICES.map(note)).toEqual([undefined, "No logo yet", "No logo yet", undefined]);
   });
 
   it("shows no card at all while there is no name or logo, and never the product's name", async () => {
@@ -1496,6 +1497,7 @@ describe("Settings → Branding draws each sidebar choice as the sidebar would s
 
     for (const choice of SIDEBAR_CHOICES) {
       expect(preview(choice).brand).toBeUndefined();
+      expect(preview(choice).cardRow).toBe(false);
     }
     expect(SIDEBAR_CHOICES.map(note)).toEqual([
       "No name yet",
@@ -1523,11 +1525,12 @@ describe("Settings → Branding draws each sidebar choice as the sidebar would s
     const group = required("branding-sidebar");
     expect(group.tagName).toBe("FIELDSET");
     expect(group.querySelector("legend")?.textContent).toBe("What the sidebar shows");
-    const described = group.getAttribute("aria-describedby");
-    expect(described).toBeTruthy();
-    expect(document.getElementById(described ?? "")?.textContent).toBe(
-      "Shown to everyone; sign-in shows the name and logo.",
-    );
+    // Described by the section's sentence and by the line beneath the cards.
+    const described = (group.getAttribute("aria-describedby") ?? "").split(" ");
+    expect(described.map((id) => document.getElementById(id)?.textContent)).toEqual([
+      "Choose how your church appears in the navigation.",
+      "Applies to everyone. Sign-in always shows the name and logo.",
+    ]);
     const radios = [...group.querySelectorAll<HTMLInputElement>("input")];
     expect(radios.map((radio) => [radio.type, radio.name, radio.value])).toEqual(
       SIDEBAR_CHOICES.map((choice) => ["radio", "branding-sidebar", choice]),
@@ -1539,8 +1542,23 @@ describe("Settings → Branding draws each sidebar choice as the sidebar would s
         card.querySelector(".ek-shell-visual-choice__preview")?.getAttribute("aria-hidden"),
       ).toBe("true");
       expect(card.getAttribute("data-checked")).toBe(choice === "logo" ? "true" : null);
+      // The picked card carries a check beside its label, so the pick isn't told by colour alone.
+      expect(card.querySelectorAll(".ek-shell-visual-choice__check svg")).toHaveLength(
+        choice === "logo" ? 1 : 0,
+      );
     }
     expect(sidebarChecked()).toBe("logo");
+
+    await chooseSidebar("hidden");
+
+    expect(sidebarChecked()).toBe("hidden");
+    expect(
+      SIDEBAR_CHOICES.filter(
+        (choice) =>
+          required(`branding-sidebar-${choice}`).querySelector(".ek-shell-visual-choice__check") !==
+          null,
+      ),
+    ).toEqual(["hidden"]);
   });
 
   it("puts the name and logo under one heading, and the sidebar under its own", async () => {
@@ -1554,15 +1572,59 @@ describe("Settings → Branding draws each sidebar choice as the sidebar would s
     expect(headings).toEqual([
       ["H1", "Branding"],
       ["H2", "Church identity"],
-      ["H2", "Sidebar"],
+      ["H2", "Sidebar appearance"],
     ]);
+    // Both groups sit on one panel; the page's title stays above it, as on every Settings page.
+    const panel = required("branding-identity").closest(".ek-panel");
+    expect(panel).not.toBeNull();
+    expect(required("branding-sidebar-section").closest(".ek-panel")).toBe(panel);
+    expect(panel?.contains(required("settings-section-branding").querySelector("h1"))).toBe(false);
     const identity = required("branding-identity");
     expect(identity.contains(required("branding-name"))).toBe(true);
     expect(identity.contains(required("branding-logo"))).toBe(true);
-    expect(required("branding-logo").tagName).toBe("FIELDSET");
-    expect(required("branding-logo").querySelector("legend")?.textContent).toBe("Logo");
-    expect(required("branding-logo-choose-label").parentElement?.textContent).toContain(
-      "PNG or SVG, up to 256 KB",
+    expect(
+      identity.querySelector(`label[for="${required("branding-name").id}"]`)?.textContent,
+    ).toBe("Church name");
+    // The logo box says what it takes through its description: the logo's own line.
+    const box = required("branding-logo-choose");
+    expect(document.getElementById(box.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+      "Logo · PNG or SVG, up to 256 KB",
     );
+  });
+});
+
+describe("Settings → Branding: the name and logo as one identity", () => {
+  it("gives both one status line, which tells how the latest of the two changes went", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    const identity = required("branding-identity");
+    const lines = () => identity.querySelectorAll('[role="status"]');
+
+    expect(lines()).toHaveLength(1);
+
+    await typeName("Grace Community Church");
+    await enterName();
+
+    expect(required("branding-name-saved").textContent).toBe("Saved");
+    expect(query("branding-logo-saved")).toBeNull();
+
+    await chooseFile(png());
+
+    // The logo was changed last: the line tells of it, and the name's Undo goes with its news.
+    expect(writes(platform).map((call) => call.path)).toEqual([
+      "/api/v1/installation/settings/name",
+      "/api/v1/installation/settings/logo",
+    ]);
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]?.contains(required("branding-logo-saved"))).toBe(true);
+    expect(query("branding-name-saved")).toBeNull();
+    expect(query("branding-name-undo")).toBeNull();
+
+    await typeName("Grace Church");
+    await enterName();
+
+    expect(lines()).toHaveLength(1);
+    expect(lines()[0]?.contains(required("branding-name-saved"))).toBe(true);
+    expect(query("branding-logo-saved")).toBeNull();
+    expect(query("branding-name-undo")).not.toBeNull();
   });
 });

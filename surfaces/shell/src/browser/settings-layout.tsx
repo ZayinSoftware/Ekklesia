@@ -86,6 +86,9 @@ export function SaveStatus<Value>(props: {
   readonly testId: string;
   readonly onUndo: (value: Value) => void;
   readonly onRetry: () => void;
+  /** What the line says while this setting has nothing to report, such as how a setting that shares
+   * the line went. */
+  readonly idle?: ReactNode;
 }): ReactElement {
   const { status, testId } = props;
   return (
@@ -103,6 +106,8 @@ export function SaveStatus<Value>(props: {
             <strong>Failed to save.</strong>{" "}
             <span data-testid={`${testId}-failed`}>{status.copy.text}</span>
           </span>
+        ) : status.kind === "idle" ? (
+          props.idle
         ) : undefined}
       </span>
       {status.kind === "saved" && status.undo !== undefined ? (

@@ -78,7 +78,7 @@ describe("page sub-headers stay short (DESIGN.md §2.9)", () => {
     const sections = (await sourceFiles()).flatMap(({ source }) =>
       source.includes("<SettingsSection") ? pageHeaderDescriptions(source) : [],
     );
-    expect(sections).toContain("Shown to everyone; sign-in shows the name and logo.");
+    expect(sections).toContain("Choose how your church appears in the navigation.");
   });
 
   it("gives every page header's description one short sentence", async () => {

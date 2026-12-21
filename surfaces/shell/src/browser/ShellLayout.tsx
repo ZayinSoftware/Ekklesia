@@ -29,12 +29,13 @@ import {
 } from "./ShellNavigation.js";
 import { lockDocumentScroll } from "./scroll-lock.js";
 import { ShellIcon } from "./shell-icons.js";
-import { SHELL_STYLESHEET, SIDEBAR_WIDTH } from "./shell-styles.js";
+import { SHELL_STYLESHEET } from "./shell-styles.js";
 import type { SidebarMode, SidebarPreference } from "./sidebar-preference.js";
 
 const SIDEBAR_NAV_ID = "ekklesia-sidebar-navigation";
 const DRAWER_ID = "ekklesia-navigation-drawer";
 const DRAWER_NAV_ID = "ekklesia-drawer-navigation";
+const SIDEBAR_WIDTH: Record<SidebarMode, string> = { collapsed: "4.5rem", expanded: "16rem" };
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';

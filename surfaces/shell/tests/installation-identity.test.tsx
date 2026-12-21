@@ -625,7 +625,7 @@ describe("Settings → Branding's previews draw the sidebar's own card", () => {
     ]);
     expect(SIDEBAR_CHOICES.map((choice) => sidebarChoiceNote(nameOnly, choice))).toEqual([
       undefined,
-      "Shows the name until there's a logo",
+      "No logo yet",
       "No logo yet",
       undefined,
     ]);

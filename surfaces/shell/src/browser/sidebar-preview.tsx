@@ -2,20 +2,19 @@ import type { ReactElement } from "react";
 import type { InstallationPresentation, SidebarChoice } from "../installation-protocol.js";
 import { sidebarBrand } from "./branding.js";
 import { ShellBrand } from "./ShellNavigation.js";
-import { ShellIcon } from "./shell-icons.js";
 
 /**
- * A miniature of the top of the sidebar as it would be with one sidebar choice, for Settings →
- * Branding (ADR 0102 §9, DESIGN.md §4.2).
+ * A small picture of the sidebar with one sidebar choice, for Settings → Branding (ADR 0102 §9,
+ * DESIGN.md §4.2): the church's identity card at the top, set off by a line, and the navigation as
+ * plain rows beneath.
  *
- * It is drawn by the sidebar's own parts at the sidebar's own width, then shrunk by the stylesheet:
- * the same identity card (`ShellBrand`, which decides what shows through `sidebarBrand`), the same top
- * row with the collapse button at its end, and the navigation as plain bars beneath. So a long name
- * wraps where it would wrap, a logo keeps the shape and size it would have, and a choice that would
- * show nothing shows nothing: with no logo yet, the logo choices show the name, as the sidebar does,
- * never a stand-in logo. Hidden leaves the collapse button alone in its row, as the sidebar does.
+ * The card is the sidebar's own (`ShellBrand`, which decides what shows through `sidebarBrand`), with
+ * this church's name and logo, so the picture shows what the choice really does: a long name wraps
+ * and stops where it would, a wordmark goes above the name, and with no logo yet the logo choices
+ * show the name, as the sidebar does, never a stand-in logo. Hidden shows no card and keeps no room
+ * for one: the rows start at the top.
  *
- * Decorative: the option's label names it, and the whole miniature is hidden from assistive
+ * Decorative: the option's label names it, and the whole picture is hidden from assistive
  * technology by the card it sits in.
  */
 export function SidebarPreview(props: {
@@ -25,25 +24,17 @@ export function SidebarPreview(props: {
   const presentation: InstallationPresentation = { ...props.presentation, sidebar: props.choice };
   return (
     <span className="ek-shell-sidebar-preview" data-choice={props.choice}>
-      <span className="ek-shell-sidebar-preview__frame">
-        <span className="ek-shell-sidebar__top">
-          <ShellBrand collapsed={false} decorative presentation={presentation} />
-          <span className="ek-shell-sidebar__control ek-shell-sidebar-preview__toggle">
-            <ShellIcon name="collapseSidebar" />
+      {/* Empty when there is no card (Hidden, or nothing set yet), and then not drawn at all. */}
+      <span className="ek-shell-sidebar-preview__brand">
+        <ShellBrand collapsed={false} decorative presentation={presentation} />
+      </span>
+      <span className="ek-shell-sidebar-preview__nav">
+        {[0, 1, 2].map((row) => (
+          <span className="ek-shell-sidebar-preview__item" key={row}>
+            <span className="ek-shell-sidebar-preview__icon" />
+            <span className="ek-shell-sidebar-preview__bar" />
           </span>
-        </span>
-        <span className="ek-shell-sidebar-preview__nav">
-          {[0, 1, 2, 3].map((row) => (
-            <span
-              className="ek-shell-sidebar-preview__item"
-              data-current={row === 0 ? "true" : undefined}
-              key={row}
-            >
-              <span className="ek-shell-sidebar-preview__icon" />
-              <span className="ek-shell-sidebar-preview__bar" />
-            </span>
-          ))}
-        </span>
+        ))}
       </span>
     </span>
   );
@@ -52,6 +43,8 @@ export function SidebarPreview(props: {
 /**
  * What a sidebar choice's card says beneath its label, only when the choice can't show what it names
  * yet: it is the same `sidebarBrand` the sidebar uses that decides, so the words match the picture.
+ * The picture shows what stands in (Logo only shows the name until there is a logo), so the words
+ * only say what is missing, in a few words that fit one line beneath a narrow card's label.
  */
 export function sidebarChoiceNote(
   presentation: InstallationPresentation,
@@ -65,9 +58,6 @@ export function sidebarChoiceNote(
   const wantsLogo = choice === "logo" || choice === "both";
   const missingName = wantsName && shown?.name === undefined;
   const missingLogo = wantsLogo && shown?.logoUrl === undefined;
-  if (choice === "logo" && missingLogo) {
-    return shown?.name === undefined ? "No logo yet" : "Shows the name until there's a logo";
-  }
   if (missingName && missingLogo) {
     return "No name or logo yet";
   }

@@ -1,5 +1,6 @@
 import { designToken } from "@ekklesia/design-tokens";
 import { type ReactElement, type ReactNode, useId } from "react";
+import { ShellIcon } from "./shell-icons.js";
 
 export interface ChoiceOption<Value extends string> {
   readonly value: Value;
@@ -91,10 +92,10 @@ export interface VisualChoiceOption<Value extends string> extends ChoiceOption<V
 
 /**
  * One choice between options that are easier to see than to describe, such as what the sidebar
- * shows: the same native radio group as {@link ChoiceGroup}, with each option a card that shows a
- * picture of it above its radio and label. The arrow keys move between them as in any radio group.
- * The chosen card is marked by its radio, its label's weight and an accent edge, never by colour
- * alone, and the whole card is the target.
+ * shows: the same native radio group as {@link ChoiceGroup}, with each option a card holding a
+ * picture of it, inset on a surface of its own, and its label beneath. The arrow keys move between
+ * them as in any radio group; the radio itself is not drawn, and the whole card is the target. The
+ * chosen card is marked by an accent edge and a check beside its label, so never by colour alone.
  *
  * Its cards sit four to a row where there is room, two where there is less, and one under another
  * where even two would squeeze the pictures: the group measures its own width, not the window's, so
@@ -103,7 +104,7 @@ export interface VisualChoiceOption<Value extends string> extends ChoiceOption<V
 export function VisualChoiceGroup<Value extends string>(props: {
   readonly name: string;
   readonly legend: string;
-  /** The id of words already on screen that describe the group, such as its section's sentence. */
+  /** The ids of words already on screen that describe the group, such as its section's sentence. */
   readonly describedBy?: string;
   readonly options: readonly VisualChoiceOption<Value>[];
   readonly value: Value;
@@ -132,24 +133,27 @@ export function VisualChoiceGroup<Value extends string>(props: {
               data-testid={`${props.testId}-${option.value}`}
               key={option.value}
             >
+              <input
+                checked={checked}
+                className="ek-shell-visual-choice__input ek-shell-visually-hidden"
+                name={props.name}
+                onChange={() => props.onChange(option.value)}
+                type="radio"
+                value={option.value}
+              />
               <span aria-hidden="true" className="ek-shell-visual-choice__preview">
                 {option.preview}
               </span>
               <span className="ek-shell-visual-choice__caption">
-                <input
-                  checked={checked}
-                  className="ek-radio__input ek-shell-visual-choice__input ek-focusable"
-                  name={props.name}
-                  onChange={() => props.onChange(option.value)}
-                  type="radio"
-                  value={option.value}
-                />
-                <span className="ek-shell-choice__copy">
-                  <span className="ek-shell-visual-choice__label">{option.label}</span>
-                  {option.note === undefined ? undefined : (
-                    <span className="ek-shell-visual-choice__note">{option.note}</span>
-                  )}
-                </span>
+                <span className="ek-shell-visual-choice__label">{option.label}</span>
+                {checked ? (
+                  <span className="ek-shell-visual-choice__check">
+                    <ShellIcon name="selectedChoice" size={18} />
+                  </span>
+                ) : undefined}
+                {option.note === undefined ? undefined : (
+                  <span className="ek-shell-visual-choice__note">{option.note}</span>
+                )}
               </span>
             </label>
           );

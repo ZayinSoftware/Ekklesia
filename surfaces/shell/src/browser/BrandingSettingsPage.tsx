@@ -7,6 +7,7 @@ import {
   InlineNotice,
   LoadingState,
   PageHeader,
+  Panel,
   type PageHeaderBack,
   TextInput,
 } from "@ekklesia/ui";
@@ -15,6 +16,7 @@ import {
   type DragEvent,
   type FormEvent,
   type ReactElement,
+  type ReactNode,
   useEffect,
   useId,
   useRef,
@@ -189,9 +191,18 @@ function NameForm(props: {
   readonly stored: string;
   readonly disabled: boolean;
   readonly onChoose: (name: string) => void;
+  /** The identity's one status line is the logo's for now: it was changed last. A name that is on
+   * its way or failed still says so. */
+  readonly logoLast: boolean;
+  /** What the status line says when the name has nothing to report: the logo's news. */
+  readonly logoStatus: ReactNode;
 }): ReactElement {
   const { name } = props;
   const { status } = name;
+  const lineStatus: AutosaveStatus<string> =
+    props.logoLast && status.kind !== "saving" && status.kind !== "failed"
+      ? { kind: "idle" }
+      : status;
   const [draft, setDraft] = useState<string | undefined>(undefined);
   const field = useRef<HTMLInputElement>(null);
   const tooLong = draft !== undefined && [...normalizedName(draft)].length > NAME_MAX_CHARACTERS;
@@ -216,14 +227,16 @@ function NameForm(props: {
     commit();
   };
 
+  // The form lays out nothing itself: its field and its status line take their places in the
+  // identity's grid, beside the logo and beneath its hint.
   return (
     <form
-      className="ek-shell-identity__field"
+      className="ek-shell-identity__form"
       data-testid="branding-name-form"
       noValidate
       onSubmit={submit}
     >
-      <Field error={error} label="Name">
+      <Field className="ek-shell-identity__name" error={error} label="Church name">
         {(control) => (
           <TextInput
             {...control}
@@ -248,6 +261,7 @@ function NameForm(props: {
         )}
       </Field>
       <SaveStatus
+        idle={props.logoStatus}
         onRetry={() => {
           name.retry();
           field.current?.focus();
@@ -257,7 +271,7 @@ function NameForm(props: {
           props.onChoose(previous);
           field.current?.focus();
         }}
-        status={status}
+        status={lineStatus}
         testId="branding-name"
       />
     </form>
@@ -270,6 +284,8 @@ function SidebarForm(props: {
   /** The church's name and logo as the page shows them, for the pictures. */
   readonly presentation: InstallationPresentation;
   readonly describedBy: string;
+  /** The id of the line beneath the choices that says who sees them. */
+  readonly noteId: string;
   readonly disabled: boolean;
   readonly status: AutosaveStatus<SidebarChoice>;
   readonly onChoose: (choice: SidebarChoice) => void;
@@ -313,6 +329,10 @@ function SidebarForm(props: {
         status={props.status}
         testId="branding-sidebar"
       />
+      {/* The choice is the sidebar's alone (ADR 0102 §9): sign-in shows both whatever it is. */}
+      <p className="ek-shell-identity__footnote" id={props.noteId}>
+        Applies to everyone. Sign-in always shows the name and logo.
+      </p>
     </div>
   );
 }
@@ -325,6 +345,8 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
   const [logoError, setLogoError] = useState<string | undefined>(undefined);
   const [removing, setRemoving] = useState(false);
   const [dragging, setDragging] = useState(false);
+  /** Whether the logo was changed after the name: the identity's status line then speaks for it. */
+  const [logoLast, setLogoLast] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const fileHintId = useId();
   const outcomeRef = useRef<HTMLDivElement>(null);
@@ -480,6 +502,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
             ? LOGO_REFUSAL.INSTALLATION_LOGO_INVALID
             : undefined;
     setOutcome(undefined);
+    setLogoLast(true);
     if (problem !== undefined || mediaType === undefined) {
       setLogoError(problem);
       return;
@@ -503,6 +526,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
     if (view === undefined || view.logo === null) {
       return;
     }
+    setLogoLast(true);
     void run(
       "remove",
       () => removeInstallationLogo(config, view.logoRevision),
@@ -513,6 +537,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
   const chooseName = (next: string): void => {
     setOutcome(undefined);
     setLogoError(undefined);
+    setLogoLast(false);
     name.choose(next);
   };
 
@@ -527,6 +552,23 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
   const logoShown =
     shown?.kind === "logo-saved" || shown?.kind === "logo-removed" ? shown : undefined;
   const pageShown = logoShown === undefined ? shown : undefined;
+  // The logo's news, on the identity's status line while the logo was changed last.
+  const logoStatus: ReactNode =
+    busy === "upload" ? (
+      <span>Uploading…</span>
+    ) : busy === "remove" ? (
+      <span>Removing…</span>
+    ) : logoShown?.kind === "logo-saved" ? (
+      <span className="ek-shell-save-status__saved" data-testid="branding-logo-saved">
+        <ShellIcon name="saved" size={16} />
+        Saved
+      </span>
+    ) : logoShown?.kind === "logo-removed" ? (
+      <span className="ek-shell-save-status__saved" data-testid="branding-logo-removed">
+        <ShellIcon name="saved" size={16} />
+        Removed
+      </span>
+    ) : undefined;
 
   return (
     <ShellPage testId="settings-section-branding" width="form">
@@ -570,94 +612,87 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
       ) : undefined}
 
       {view === undefined ? undefined : (
-        <>
+        <Panel className="ek-shell-settings-panel">
           <SettingsSection id={identityId} testId="branding-identity" title="Church identity">
+            {/* One identity: the logo, a square at the start, beside the name and the logo's own
+                  line beneath the name. The two share one status line. */}
             <div className="ek-shell-identity">
-              <div className="ek-shell-identity__grid">
-                <NameForm
-                  disabled={busy !== undefined}
-                  name={name}
-                  onChoose={chooseName}
-                  stored={view.name ?? ""}
+              <NameForm
+                disabled={busy !== undefined}
+                logoLast={logoLast}
+                logoStatus={logoStatus}
+                name={name}
+                onChoose={chooseName}
+                stored={view.name ?? ""}
+              />
+              <div className="ek-shell-identity__logo" data-testid="branding-logo">
+                <input
+                  accept="image/png,image/svg+xml,.png,.svg"
+                  aria-describedby={fileHintId}
+                  className="ek-shell-visually-hidden"
+                  data-testid="branding-logo-file"
+                  disabled={logoLocked}
+                  onChange={upload}
+                  ref={fileInput}
+                  tabIndex={-1}
+                  type="file"
                 />
-
-                <fieldset
-                  className="ek-shell-choice-group ek-shell-identity__field"
-                  data-testid="branding-logo"
-                >
-                  <legend className="ek-field__label ek-shell-identity__legend">Logo</legend>
-                  <input
-                    accept="image/png,image/svg+xml,.png,.svg"
-                    aria-describedby={fileHintId}
-                    className="ek-shell-visually-hidden"
-                    data-testid="branding-logo-file"
-                    disabled={logoLocked}
-                    onChange={upload}
-                    ref={fileInput}
-                    tabIndex={-1}
-                    type="file"
-                  />
-                  {/* One box: it shows the logo, and takes a new one dropped on it or chosen through
+                {/* One box: it shows the logo, and takes a new one dropped on it or chosen through
                       it. Never `disabled`, so a file dropped while the logo waits is still caught
                       here (see `drop`). */}
-                  <button
-                    aria-describedby={fileHintId}
-                    aria-disabled={logoLocked ? "true" : undefined}
-                    className="ek-shell-logo-drop ek-focusable"
-                    data-dragging={dragging ? "true" : undefined}
-                    data-has-logo={view.logo === null ? undefined : "true"}
-                    data-testid="branding-logo-choose"
-                    onClick={() => {
-                      if (!logoLocked) {
-                        fileInput.current?.click();
-                      }
-                    }}
-                    onDragEnter={dragOver}
-                    onDragLeave={() => setDragging(false)}
-                    onDragOver={dragOver}
-                    onDrop={drop}
-                    ref={logoBox}
-                    type="button"
-                  >
-                    <span className="ek-shell-logo-drop__thumb">
-                      {view.logo === null ? (
-                        <ShellIcon name="logoUpload" size={24} />
-                      ) : (
-                        <img
-                          alt="Your church's logo"
-                          className="ek-shell-logo-drop__preview"
-                          data-testid="branding-logo-preview"
-                          decoding="async"
-                          src={view.logo.url}
-                        />
-                      )}
-                    </span>
-                    <span className="ek-shell-logo-drop__copy">
-                      <span
-                        className="ek-shell-logo-drop__title"
-                        data-testid="branding-logo-choose-label"
-                      >
-                        {busy === "upload"
-                          ? "Uploading…"
-                          : dragging
-                            ? "Drop to upload"
-                            : view.logo === null
-                              ? "Drop your logo here or choose a file"
-                              : "Drop a new logo here or choose a file"}
-                      </span>
-                      <span className="ek-shell-logo-drop__hint" id={fileHintId}>
-                        PNG or SVG, up to 256 KB
-                      </span>
-                    </span>
-                  </button>
-                  {logoError === undefined ? undefined : (
-                    <InlineNotice title="This file can't be used" tone="danger">
-                      <span data-testid="branding-logo-error">{logoError}</span>
-                    </InlineNotice>
+                <button
+                  aria-describedby={fileHintId}
+                  aria-disabled={logoLocked ? "true" : undefined}
+                  className="ek-shell-logo-drop ek-focusable"
+                  data-busy={busy === "upload" ? "true" : undefined}
+                  data-dragging={dragging ? "true" : undefined}
+                  data-has-logo={view.logo === null ? undefined : "true"}
+                  data-testid="branding-logo-choose"
+                  onClick={() => {
+                    if (!logoLocked) {
+                      fileInput.current?.click();
+                    }
+                  }}
+                  onDragEnter={dragOver}
+                  onDragLeave={() => setDragging(false)}
+                  onDragOver={dragOver}
+                  onDrop={drop}
+                  ref={logoBox}
+                  type="button"
+                >
+                  {view.logo === null ? (
+                    <ShellIcon name="logoUpload" size={32} />
+                  ) : (
+                    <img
+                      alt="Your church's logo"
+                      className="ek-shell-logo-drop__preview"
+                      data-testid="branding-logo-preview"
+                      decoding="async"
+                      src={view.logo.url}
+                    />
                   )}
-                  <div className="ek-shell-save-status" data-testid="branding-logo-status">
-                    {view.logo === null ? undefined : (
+                  <span
+                    className="ek-shell-visually-hidden"
+                    data-testid="branding-logo-choose-label"
+                  >
+                    {busy === "upload"
+                      ? "Uploading…"
+                      : dragging
+                        ? "Drop to upload"
+                        : view.logo === null
+                          ? "Drop your logo here or choose a file"
+                          : "Drop a new logo here or choose a file"}
+                  </span>
+                </button>
+                <p className="ek-shell-identity__meta">
+                  <span id={fileHintId}>Logo · PNG or SVG, up to 256 KB</span>
+                  {view.logo === null ? undefined : (
+                    <>
+                      <span aria-hidden="true" className="ek-shell-identity__separator">
+                        ·
+                      </span>
                       <Button
+                        className="ek-shell-identity__remove"
                         data-testid="branding-logo-remove"
                         disabled={logoLocked}
                         onClick={() => setRemoving(true)}
@@ -666,43 +701,30 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
                       >
                         Remove logo
                       </Button>
-                    )}
-                    <span aria-live="polite" className="ek-shell-save-status__words" role="status">
-                      {busy === "remove" ? (
-                        <span>Removing…</span>
-                      ) : logoShown?.kind === "logo-saved" ? (
-                        <span
-                          className="ek-shell-save-status__saved"
-                          data-testid="branding-logo-saved"
-                        >
-                          <ShellIcon name="saved" size={16} />
-                          Saved
-                        </span>
-                      ) : logoShown?.kind === "logo-removed" ? (
-                        <span
-                          className="ek-shell-save-status__saved"
-                          data-testid="branding-logo-removed"
-                        >
-                          <ShellIcon name="saved" size={16} />
-                          Removed
-                        </span>
-                      ) : undefined}
-                    </span>
+                    </>
+                  )}
+                </p>
+                {logoError === undefined ? undefined : (
+                  <div className="ek-shell-identity__error">
+                    <InlineNotice title="This file can't be used" tone="danger">
+                      <span data-testid="branding-logo-error">{logoError}</span>
+                    </InlineNotice>
                   </div>
-                </fieldset>
+                )}
               </div>
             </div>
           </SettingsSection>
 
           <SettingsSection
-            description="Shown to everyone; sign-in shows the name and logo."
+            description="Choose how your church appears in the navigation."
             id={sidebarId}
             testId="branding-sidebar-section"
-            title="Sidebar"
+            title="Sidebar appearance"
           >
             <SidebarForm
-              describedBy={`${sidebarId}-description`}
+              describedBy={`${sidebarId}-description ${sidebarId}-note`}
               disabled={busy !== undefined}
+              noteId={`${sidebarId}-note`}
               onChoose={chooseSidebar}
               onRetry={sidebar.retry}
               presentation={{ logo: view.logo, name: view.name, sidebar: view.sidebar }}
@@ -710,7 +732,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
               value={sidebar.value ?? view.sidebar}
             />
           </SettingsSection>
-        </>
+        </Panel>
       )}
 
       <ConfirmationDialog
