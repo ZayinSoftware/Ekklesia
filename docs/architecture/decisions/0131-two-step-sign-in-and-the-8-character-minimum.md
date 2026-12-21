@@ -199,10 +199,21 @@ complete without a second step.** Every path that ends two-step keeps this:
 
 ### 6. Passkeys
 
-- **Through `@better-auth/passkey`,** with user verification **required**
-  (`authenticatorSelection.userVerification: "required"`), so every use proves the device and the
-  person's fingerprint, face or device PIN. Hardware security keys work the same way: both are
-  WebAuthn.
+- **Through `@better-auth/passkey`.** Hardware security keys work the same way: both are WebAuthn.
+- **The server requires user verification on every passkey use,** so every use proves the device and
+  the person's fingerprint, face or device PIN:
+  - adding a passkey;
+  - a passkey sign-in on its own;
+  - a passkey as the second step after a password (§1);
+  - a passkey answering a step-up (§10).
+
+  The server refuses any registration or assertion whose authenticator data lacks the user-verified
+  flag. Asking the browser for user verification is not enough on its own. In 1.7.19 one option,
+  `authenticatorSelection.userVerification: "required"`, sets both what the browser is asked for and
+  the server's `requireUserVerification`, at registration and at sign-in. Core's own checks for the
+  second step (§1) and step-up (§10) require the flag themselves.
+- **A test for each of those four uses** presents a response without the user-verified flag and
+  expects a refusal, so a library default or an upgrade can't weaken the requirement unnoticed.
 - **The relying party** is the installation's public host name. An address-only trial has none, so it
   offers no passkeys.
 - **A passkey sign-in on its own,** without a password, is allowed for any Account that has one,
@@ -236,10 +247,25 @@ complete without a second step.** Every path that ends two-step keeps this:
   confirming who the person is outside Ekklesia, for example in person.
   - A new administrative action, under the permission that manages Accounts (task 21). For a protected
     Account it is a protected operation, whose approval task 21a decides.
-  - It removes every second step and recovery code, ends every session, and invalidates the password
-    (§3).
-  - The person then sets a new password, of 15 or more, through a password reset.
+  - **Only where the person can then set a password.** The removal needs a **recovery route** for that
+    Account: a password reset it can receive without the administrator. That is either:
+    - mail (Core's own, ADR 0107, or an installed email provider module) to the Account's verified
+      address; or
+    - the reset that works without any delivery provider, which the delivery-provider decision is to
+      add (#307, ROADMAP §3.3 in pull request #308).
+
+    Without a route, the removal is refused before anything changes, and the administrator is told
+    why. It never removes a person's second steps and leaves them unable to set a password.
+  - **One operation.** It checks the route, removes every second step and recovery code, ends every
+    session, invalidates the password (§3), and sends the reset. If the reset can't be sent, nothing
+    changes. If it is lost after sending, the person or the administrator asks for another reset, like
+    any other.
+  - The person then sets a new password, of 15 or more, through that reset.
   - The administrator never sees or sets the person's password or second step.
+- **This is a dependency.** On an installation with neither mail nor the provider-independent reset, a
+  person other than a platform owner who has lost both their device and their recovery codes can't be
+  recovered in the product until one exists. Turning two-step on there says so, and asks the person to
+  keep their recovery codes safe.
 - **A platform owner** can also be recovered at the server's terminal (§9).
 
 ### 9. ADR 0117's terminal reset
@@ -315,8 +341,14 @@ Through the paths that really run:
 - an emailed reset leaves two-step on, and the next sign-in asks for it;
 - the terminal reset keeps the second step, and the explicit option removes it and needs 15;
 - an administrator's removal ends every session and invalidates the password;
+- on an installation with no recovery route, the administrator's removal is refused and changes
+  nothing; with mail and a verified address, it sends a reset, and the person sets a password of 15 or
+  more and signs in; and once the provider-independent reset exists, its decision adds the same test
+  without mail;
+- the server refuses a passkey response without the user-verified flag, for adding a passkey, a
+  passkey sign-in, a passkey as the second step, and a step-up;
 - the sign-in path tripwire (§7);
-- passkeys require user verification, and an address-only trial offers none;
+- an address-only trial offers no passkeys;
 - a rotation keeps app codes working, and compromise recovery removes every second step;
 - the audit records, without any secret.
 
@@ -330,8 +362,9 @@ Through the paths that really run:
 - 0101's single policy holds: the minimums are fixed in code, and only the Account's state chooses.
 - Once built, emergency access (0078 §5) needs two-step on.
 - A domain change costs everyone their passkeys.
-- Losing both the device and the recovery codes needs an administrator, and a password reset that
-  works without a mail provider (ROADMAP §3.3 in pull request #308).
+- Losing both the device and the recovery codes needs an administrator and a recovery route (§8).
+  Until the provider-independent reset exists, an installation without mail can't recover a non-owner
+  that way, and says so when two-step is turned on.
 - Core takes on what Better Auth 1.7.19 lacks: single-use app codes, hashed recovery codes, a passkey
   as a second step, and the sign-in path tripwire. Each has a test that fails when a Better Auth
   upgrade changes what it relies on.

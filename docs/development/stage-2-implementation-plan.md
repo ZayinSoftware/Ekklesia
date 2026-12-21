@@ -1617,7 +1617,8 @@ enrollable through `admin:enroll-initial`.
 - **Areas:** `core/src/identity/`, `core/src/audit/`, `core/src/cli/`, `apps/api/src/`, the shell's
   Your account, `core/src/diagnostics/` (the clock check).
 - **Needs:** tasks 21 (the permission that manages Accounts), 21a (the WebAuthn library and protected
-  Accounts), 24a, and 26a (step-up).
+  Accounts), 24a, and 26a (step-up). The administrator's removal also needs a recovery route (ADR 0131
+  §8): mail, or the reset that works without a delivery provider, and is refused without one.
 - **Database:** additive Core identity tables and columns for the second steps, by migration.
 - **Tests:** ADR 0131 §14.
 - **Ships separately:** yes, each pull request. Tasks 29–34 (enrollment) come after it, so they can
