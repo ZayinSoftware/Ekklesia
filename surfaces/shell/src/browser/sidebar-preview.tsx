@@ -9,11 +9,12 @@ import { ShellBrand } from "./ShellNavigation.js";
  * plain rows beneath.
  *
  * The card is the sidebar's own (`ShellBrand`, which decides what shows through `sidebarBrand`), with
- * this church's name and logos, so the picture shows what the choice really does: Logo only shows the
- * primary logo and Name and logo the compact one, each standing in for the other when it is the only
- * one (ADR 0133); a long name wraps and stops where it would, a wordmark goes above the name, and
- * with no logo yet the logo choices show the name, as the sidebar does, never a stand-in logo. Hidden
- * shows no card and keeps no room for one: the rows start at the top.
+ * this church's name and logos, so the picture shows what the choice really does: Compact logo only
+ * and Full logo only show that logo, Name and logo the compact one beside the name, each logo standing
+ * in for the other when it is the only one (ADR 0133); a long name wraps and stops where it would, a
+ * wordmark goes above the name, and with no logo yet the logo choices show the name, as the sidebar
+ * does, never a stand-in logo. Hidden shows no card and keeps no room for one: the rows start at the
+ * top.
  *
  * Decorative: the option's label names it, and the whole picture is hidden from assistive
  * technology by the card it sits in.
@@ -44,7 +45,7 @@ export function SidebarPreview(props: {
 /**
  * What a sidebar choice's card says beneath its label, only when the choice can't show what it names
  * yet: it is the same `sidebarBrand` the sidebar uses that decides, so the words match the picture.
- * The picture shows what stands in (Logo only shows the name until there is a logo), so the words
+ * The picture shows what stands in (the other logo, or the name until there is a logo), so the words
  * only say what is missing, in a few words that fit one line beneath a narrow card's label.
  */
 export function sidebarChoiceNote(
@@ -56,17 +57,21 @@ export function sidebarChoiceNote(
   }
   const shown = sidebarBrand({ ...presentation, sidebar: choice }, false);
   const wantsName = choice === "name" || choice === "both";
-  const wantsLogo = choice === "logo" || choice === "both";
+  /** The logo this choice names; `both` names the compact one, beside the name. */
+  const wanted = choice === "logo" ? "full" : choice === "name" ? undefined : "compact";
   const missingName = wantsName && shown?.name === undefined;
-  const missingLogo = wantsLogo && shown?.logoUrl === undefined;
+  const missingLogo = wanted !== undefined && shown?.logo === undefined;
   if (missingName && missingLogo) {
     return "No name or logo yet";
+  }
+  if (missingName) {
+    return "No name yet";
   }
   if (missingLogo) {
     return "No logo yet";
   }
-  if (missingName) {
-    return "No name yet";
+  if (wanted !== undefined && shown?.logo !== wanted) {
+    return wanted === "full" ? "No full logo yet" : "No compact logo yet";
   }
   return undefined;
 }

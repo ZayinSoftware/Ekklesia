@@ -2283,21 +2283,27 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
   bash scripts/test-migrations-integration.sh core/tests/earlier-release-0025.integration.ts
 ```
 
-### The church's name and branding (migration 0025)
+### The church's name and branding (migrations 0025 and 0028)
 
 - **`core/tests/installation-store.integration.ts`**: the seeded rows, which the runtime role can
   change but not add to or remove; the database's own checks on the logo's type, size, and digest
   and on the name's length; each field's revision, a stale change refused, an unchanged save
   recording nothing, and one of two concurrent changes committed; one audit record per changed field,
   never a value; and a row written outside the store (an unsafe SVG, a name with a direction
-  override) neither shown nor delivered.
+  override) neither shown nor delivered. Each of the five sidebar choices is taken and stored as
+  chosen, and a value outside them is refused by the store and by the database's own check (ADR
+  0133); the compact logo has the full logo's checks, revision and audit record, on its own.
+- **`core/tests/installation-sidebar.test.ts`** reads migrations 0025 and 0028 and their snapshots:
+  0025 allows the four choices it shipped with, and 0028 replaces that check with the five, without
+  changing a stored row.
 - **The checks themselves** are unit tests: `installation-name.test.ts`,
   `installation-logo-png.test.ts`, and `installation-logo-svg.test.ts`. The PNG and SVG suites also
   accept every file in `core/tests/fixtures/installation-logo/`: PNGs written by ImageMagick and
   Pillow, and SVGs in the style of common editors' exports.
 - **`apps/api/tests/installation-http.integration.ts`** (slice S4b): one running API, the real store
   and real sessions. The owner sets the name and the presentation returns it, uploads a logo and its
-  URL serves it with ADR 0102's delivery headers, hides the sidebar's card, and removes the logo; a
+  URL serves it with ADR 0102's delivery headers, hides the sidebar's card, saves *Compact logo only*,
+  uploads and removes the compact logo, and removes the logo; a
   member and an anonymous caller are refused every change and change nothing; each change writes one
   record with the owner's session and the request's id, never a value; and a hostile SVG written
   straight into the database is never served. `apps/api/tests/installation-routes.test.ts` covers
@@ -2308,19 +2314,25 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
   answer, after or without making the change.
   - `installation-protocol.test.ts`: every route's request, the strict parsing of both answers, a
     logo URL that isn't the API's own logo path refused, and failures that carry no cause.
-  - `installation-identity.test.tsx`: each of the four sidebar choices against each combination of
-    a name and a logo, on the full sidebar, the collapsed rail, and the phone drawer, with no card
+  - `installation-identity.test.tsx`: each of the five sidebar choices against each combination of
+    a name, a full logo and a compact logo (ADR 0133), on the full sidebar, the collapsed rail, and the phone drawer, with no card
     and no space for one when nothing is shown; sign-in, recovery, and verification with the name
     and the logo for **every** choice, `name` and `hidden` included; neutral wording when nothing is
     set or the presentation can't be read; a presentation request that stalls, which neither keeps
     sign-in or the Dashboard from starting nor is waited on past its bound, and one that answers
-    late but within it; the tab title; a logo that fails to load; and the pairing screen.
+    late but within it; no choice but Hidden leaving the sidebar blank, and Hidden leaving no top
+    row, with the collapse button above the account area instead; an installation with one logo
+    shown as it was for each of the four earlier choices; the tab title; a logo that fails to load; and the pairing screen.
   - `identity-settings.test.tsx`: Settings → Branding through the real `HostApp`: the church's name
     saved once it is complete, when its field is left or Enter is pressed, never while it is typed,
     with Undo, Escape, a too-long name said while typed, a refused name kept in the field with no
     Retry, and a name the server keeps spelled another way sent once (ADR 0129); each
-    of the four choices saved as it is picked, with no Save button, and shown in the sidebar at
-    once; Undo, which puts back what was stored before; picks made while one is on its way, of which
+    of the five choices saved as it is picked, with no Save button, and shown in the sidebar at
+    once, its picture drawing the logo it would use, or the one that stands in, with a note that
+    says so; the name above the two logos, the full logo first, with one shared line on the files
+    they take and one status line that names the logo changed; Upload, Replace and Remove for each
+    logo as buttons always shown, Replace opening the file chooser; a removal's confirmation that
+    says which logo takes its place; Undo, which puts back what was stored before; picks made while one is on its way, of which
     only the newest is sent next; a pick that still saves when the owner leaves straight after it; a
     refusal that keeps the pick on screen with Retry (issue #296); a logo dropped on the logo box,
     checked as a chosen one is, and a drop while a change is on its way taken from the browser but

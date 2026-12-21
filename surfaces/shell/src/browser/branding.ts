@@ -12,40 +12,44 @@ import {
  * §9, ADR 0133, DESIGN.md §2.1, §4.2). The platform has no name or mark of its own to put in their
  * place (ADR 0046): with nothing set, every screen uses neutral wording and shows no logo.
  *
- * The church has up to two logos (ADR 0133): the primary one, its full logo or wordmark, and an
- * optional compact one, a square or icon-like mark. Each place prefers the one that fits its shape,
- * and uses the other when only that one is set, so an installation with one logo shows it everywhere
- * it did before.
+ * The church has up to two logos (ADR 0133), neither ranked above the other: its full logo or
+ * wordmark, and a compact one, a smaller emblem or icon. The sidebar shows the one its choice names;
+ * every place uses the other when only that one is set, so an installation with one logo shows it
+ * everywhere it did before, and removing a logo never leaves a place blank that the name or the other
+ * logo can fill.
  *
  * The sidebar choice applies to the sidebar alone. Sign-in, password recovery, verification, the
  * browser tab, and a display's pairing screen show the name and a logo whenever they are set, for
  * every choice, `name` and `hidden` included (the maintainer's decision, 2026-12-05).
  */
 
+/** Which of the church's two logos (ADR 0133). */
+export type LogoKind = "full" | "compact";
+
 /** What the sidebar's identity card shows. Absent: no card at all, and no space kept for one. */
 export interface SidebarBrand {
   readonly name?: string;
   readonly logoUrl?: string;
   /** Which of the two logos `logoUrl` is. */
-  readonly logo?: "primary" | "compact";
+  readonly logo?: LogoKind;
 }
 
-/** A logo, the one preferred first: the URL and which one it is, or `undefined` when neither is set. */
+/** A logo, the one wanted first: its URL and which one it is, or `undefined` when neither is set. */
 function preferred(
   presentation: InstallationPresentation,
-  first: "primary" | "compact",
+  first: LogoKind,
 ): Pick<SidebarBrand, "logo" | "logoUrl"> | undefined {
-  const primary = presentation.logo?.url;
+  const full = presentation.logo?.url;
   const compact = presentation.compactLogo?.url;
   const order =
-    first === "primary"
+    first === "full"
       ? ([
-          ["primary", primary],
+          ["full", full],
           ["compact", compact],
         ] as const)
       : ([
           ["compact", compact],
-          ["primary", primary],
+          ["full", full],
         ] as const);
   for (const [logo, logoUrl] of order) {
     if (logoUrl !== undefined) {
@@ -56,16 +60,20 @@ function preferred(
 }
 
 /**
- * The sidebar's identity card for this presentation (ADR 0133 §2).
+ * The sidebar's identity card for this presentation (ADR 0133 §3).
  *
+ * Expanded:
  * - `name`: the name.
- * - `logo`: the primary logo, which has room to show in full; the compact logo when it is the only
- *   one; the name until there is a logo.
- * - `both`: the compact logo beside the name, as it fits a row; the primary logo when it is the only
- *   one; whichever of a logo and the name are set.
+ * - `compact-logo`: the compact logo alone; the full logo when it is the only one; the name until
+ *   there is a logo.
+ * - `logo` (Full logo only): the full logo alone, with room to show in full; the compact logo when it
+ *   is the only one; the name until there is a logo.
+ * - `both`: the compact logo beside the name; the full logo when it is the only one; whichever of a
+ *   logo and the name are set.
  * - `hidden`: nothing, and no space kept for it.
- * - On the collapsed rail only a small square fits: the compact logo, or the primary logo when it is
- *   the only one, for `logo` and `both`. Nothing for `name` and `hidden`.
+ *
+ * Collapsed, only a small square fits: the compact logo, or the full logo when it is the only one,
+ * for both logo choices and `both`. Nothing for `name` and `hidden`.
  */
 export function sidebarBrand(
   presentation: InstallationPresentation,
@@ -81,7 +89,7 @@ export function sidebarBrand(
   if (sidebar === "name") {
     return name === null ? undefined : { name };
   }
-  const logo = preferred(presentation, sidebar === "logo" ? "primary" : "compact");
+  const logo = preferred(presentation, sidebar === "logo" ? "full" : "compact");
   const showsName = name !== null && (sidebar === "both" || logo === undefined);
   if (logo === undefined && !showsName) {
     return undefined;
@@ -90,11 +98,11 @@ export function sidebarBrand(
 }
 
 /**
- * The logo on sign-in, password recovery and verification: the primary logo, the church's full
- * identity above the heading, or the compact logo when it is the only one (ADR 0133 §2).
+ * The logo on sign-in, password recovery and verification: the full logo, the church's whole
+ * identity above the heading, or the compact logo when it is the only one (ADR 0133 §3).
  */
 export function identityLogoUrl(presentation: InstallationPresentation): string | null {
-  return preferred(presentation, "primary")?.logoUrl ?? null;
+  return preferred(presentation, "full")?.logoUrl ?? null;
 }
 
 /** The browser tab: "page · name", or the page alone when no name is set. */
@@ -105,8 +113,9 @@ export function titleWithName(title: string, presentation: InstallationPresentat
 /** How each sidebar choice is named in Settings → Branding. */
 export const SIDEBAR_CHOICE_LABEL: Readonly<Record<SidebarChoice, string>> = Object.freeze({
   both: "Name and logo",
+  "compact-logo": "Compact logo only",
   hidden: "Hidden",
-  logo: "Logo only",
+  logo: "Full logo only",
   name: "Name only",
 });
 

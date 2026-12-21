@@ -25,7 +25,7 @@ import { serviceAuditContext } from "./request-audit-context.js";
 
 /**
  * Settings → Branding's API (ADR 0102 §9, ADR 0129, ADR 0133): the platform owner reads and changes
- * the church's name, its two logos (the primary logo and the compact logo), and the sidebar's choice,
+ * the church's name, its two logos (the full logo and the compact logo), and the sidebar's choice,
  * without a restart.
  *
  * - Every route is the platform owner's alone (`requirePlatformOwner`, the one owner gate), behind
@@ -35,7 +35,7 @@ import { serviceAuditContext } from "./request-audit-context.js";
  *   piece the platform's limiter may hold (#111).
  * - Each field changes on its own, against the revision the owner read: the name and the sidebar's
  *   choice with `{ revision, ... }` in a JSON body, each logo with `?revision=N` and the file itself
- *   as the body, typed `image/png` or `image/svg+xml`, at its own path (`/logo` for the primary
+ *   as the body, typed `image/png` or `image/svg+xml`, at its own path (`/logo` for the full
  *   logo, `/compact-logo` for the compact one). A stale revision is `409 INSTALLATION_CHANGED`, and a
  *   change to one field never refuses or overwrites another.
  * - Core's store checks every value, commits the change and its `settings.identity.update` audit
@@ -231,7 +231,7 @@ export function createInstallationSettingsRoutes(
       if (!isRevision(expectedRevision) || typeof sidebar !== "string") {
         return invalidRequest(c);
       }
-      // The store refuses anything but the four choices: `INSTALLATION_SIDEBAR_INVALID`.
+      // The store refuses anything but the five choices: `INSTALLATION_SIDEBAR_INVALID`.
       const context = await changeContext(c);
       return answer(c, () => store.setSidebar({ ...context, expectedRevision, sidebar }));
     },

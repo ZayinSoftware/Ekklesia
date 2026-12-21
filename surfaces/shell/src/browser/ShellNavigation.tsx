@@ -59,8 +59,9 @@ export const WIDE_LOGO_RATIO = 2;
 /**
  * The church's identity card at the top of the navigation (ADR 0058, ADR 0102 §9, DESIGN.md §4.2):
  * its name, a logo, or both, as Settings → Branding chooses. Which of the church's two logos shows
- * is `sidebarBrand`'s choice (ADR 0133): the primary logo alone, the compact logo beside the name or
- * on the collapsed rail, each standing in for the other when it is the only one.
+ * is `sidebarBrand`'s choice (ADR 0133): the one a logo-only choice names, the compact logo beside the
+ * name or on the collapsed rail, each standing in for the other when it is the only one. The full
+ * logo alone may use the row's whole width.
  *
  * When there is nothing to show — the choice is `hidden`, or nothing it would show is set — there is
  * no card at all: nothing is rendered, so it takes no space, and the platform puts no mark or name of
@@ -68,8 +69,9 @@ export const WIDE_LOGO_RATIO = 2;
  * image (ADR 0102 §9), and one that fails to load, because it was replaced since this page read it,
  * is dropped rather than shown broken. It is not a heading; each page's own title is.
  *
- * A logo keeps its own shape: never cropped or stretched. Beside the name it shares the row, unless it
- * is a wordmark (`WIDE_LOGO_RATIO`), which goes above the name at the full width of the card.
+ * A logo keeps its own shape: never cropped, stretched, or enlarged past the file's own size. Beside
+ * the name it shares the row, unless it is a wordmark (`WIDE_LOGO_RATIO`), which goes above the name
+ * at the full width of the card.
  *
  * Settings → Branding draws its previews with this same card (`decorative`), so a preview can never
  * show something the sidebar wouldn't.

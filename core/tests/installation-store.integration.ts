@@ -35,7 +35,7 @@ import {
  * field's revision stops a stale change without blocking another field's; concurrent changes from
  * the same revision commit one; each change and its audit record commit together and never carry a
  * value; and a row written outside the store is checked before it is shown or delivered. The compact
- * logo (ADR 0133, migration 0028) sits beside the primary one with its own revision and record.
+ * logo (ADR 0133, migration 0028) sits beside the full one with its own revision and record.
  */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -250,10 +250,10 @@ describe.sequential("live installation store", () => {
   });
 
   it("keeps the compact logo its own: its own revision and record, delivered by its own digest", async () => {
-    const primary = await svg();
+    const full = await svg();
     const compact = await png();
     const recorded = (await identityRecords(database.runtimeUrl)).length;
-    // The primary logo's revision is 2 by now; the compact logo's own is still 0.
+    // The full logo's revision is 2 by now; the compact logo's own is still 0.
     expect(
       await refusal(
         store.setCompactLogo({
@@ -273,7 +273,7 @@ describe.sequential("live installation store", () => {
     expect(settings).toMatchObject({
       compactLogo: { digest: installationLogoDigest(compact), mediaType: "image/png" },
       compactLogoRevision: 1,
-      logo: { digest: installationLogoDigest(primary), mediaType: "image/svg+xml" },
+      logo: { digest: installationLogoDigest(full), mediaType: "image/svg+xml" },
       logoRevision: 2,
     });
     expect(await newStore().readPresentation()).toMatchObject({
@@ -283,9 +283,7 @@ describe.sequential("live installation store", () => {
     expect((await store.readLogo(installationLogoDigest(compact)))?.bytes.equals(compact)).toBe(
       true,
     );
-    expect((await store.readLogo(installationLogoDigest(primary)))?.bytes.equals(primary)).toBe(
-      true,
-    );
+    expect((await store.readLogo(installationLogoDigest(full)))?.bytes.equals(full)).toBe(true);
     // Saving the same file again records nothing; the record names the field, never the file.
     settings = await store.setCompactLogo({
       actor,
@@ -374,9 +372,28 @@ describe.sequential("live installation store", () => {
     });
   });
 
-  it("refuses a sidebar choice other than the four, in the store and in the database", async () => {
+  it("takes each of the five sidebar choices (ADR 0133): the compact logo alone among them", async () => {
+    const before = await store.readSettings();
+    let revision = before.sidebarRevision;
+    for (const sidebar of ["compact-logo", "logo", "name", "hidden", "both"] as const) {
+      const settings = await store.setSidebar({ actor, expectedRevision: revision, sidebar });
+      expect(settings).toMatchObject({ sidebar, sidebarRevision: revision + 1 });
+      expect((await store.readPresentation()).sidebar).toBe(sidebar);
+      revision += 1;
+    }
+    // Stored as it is written, which the database's own check now allows.
+    expect(
+      await query<{ sidebar: string }>(
+        database.runtimeUrl,
+        "SELECT sidebar FROM ekklesia_core_installation_branding",
+      ),
+    ).toEqual([{ sidebar: "both" }]);
+    await store.setSidebar({ actor, expectedRevision: revision, sidebar: before.sidebar });
+  });
+
+  it("refuses a sidebar choice other than the five, in the store and in the database", async () => {
     const current = await store.readSettings();
-    for (const sidebar of ["neither", "none", "Hidden", "", null]) {
+    for (const sidebar of ["neither", "none", "Hidden", "compact", "full-logo", "", null]) {
       expect(
         await refusal(
           store.setSidebar({
@@ -387,7 +404,7 @@ describe.sequential("live installation store", () => {
         ),
       ).toBe("INSTALLATION_SIDEBAR_INVALID");
     }
-    for (const sidebar of ["none", "Hidden"]) {
+    for (const sidebar of ["none", "Hidden", "compact", "full-logo"]) {
       expect(
         await attempt(
           database.runtimeUrl,

@@ -97,9 +97,10 @@ export interface VisualChoiceOption<Value extends string> extends ChoiceOption<V
  * them as in any radio group; the radio itself is not drawn, and the whole card is the target. The
  * chosen card is marked by an accent edge and a check beside its label, so never by colour alone.
  *
- * Its cards sit four to a row where there is room, two where there is less, and one under another
- * where even two would squeeze the pictures: the group measures its own width, not the window's, so
- * it fits a page beside an open or collapsed sidebar alike.
+ * Its cards sit all in one row where there is room for each to be read, and otherwise in even rows
+ * (four as two and two, five as three and two, then two to a row), and one under another where even
+ * two would squeeze the pictures: the group measures its own width, not the window's, so it fits a
+ * page beside an open or collapsed sidebar alike.
  */
 export function VisualChoiceGroup<Value extends string>(props: {
   readonly name: string;
@@ -123,7 +124,7 @@ export function VisualChoiceGroup<Value extends string>(props: {
       <legend className="ek-shell-choice-group__legend ek-shell-visually-hidden">
         {props.legend}
       </legend>
-      <div className="ek-shell-visual-choices__options">
+      <div className="ek-shell-visual-choices__options" data-count={props.options.length}>
         {props.options.map((option) => {
           const checked = option.value === props.value;
           return (

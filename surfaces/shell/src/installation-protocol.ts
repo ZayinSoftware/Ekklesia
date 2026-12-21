@@ -28,19 +28,25 @@ export const INSTALLATION_SETTINGS_PATHS = Object.freeze({
   sidebar: "/api/v1/installation/settings/sidebar",
 });
 
-/** What the sidebar shows (ADR 0102 §9, DESIGN.md §4.2): `hidden` is a sidebar preference only. */
-export type SidebarChoice = "name" | "logo" | "both" | "hidden";
+/**
+ * What the sidebar shows (ADR 0102 §9, ADR 0133, DESIGN.md §4.2), in the order Settings → Branding
+ * offers it: the name, the compact logo alone, the full logo alone (`logo`, the value an installation
+ * chose as "the logo" before it had two), the name with a logo (`both`), or nothing (`hidden`, a
+ * sidebar preference only).
+ */
+export type SidebarChoice = "name" | "compact-logo" | "logo" | "both" | "hidden";
 export const SIDEBAR_CHOICES: readonly SidebarChoice[] = Object.freeze([
   "name",
+  "compact-logo",
   "logo",
   "both",
   "hidden",
 ]);
 
 /**
- * The church's two logos (ADR 0133): `logo` is the primary one, the full logo or wordmark, and the
- * only one an installation had before; `compactLogo` is the optional square or icon one. Each has its
- * own upload, removal and revision.
+ * The church's two logos (ADR 0133), each optional and neither ranked above the other: `logo` is the
+ * full logo or wordmark, and the only one an installation had before; `compactLogo` is a smaller
+ * emblem or icon. Each has its own upload, removal and revision.
  */
 export type InstallationLogoSlot = "logo" | "compactLogo";
 
@@ -64,9 +70,9 @@ export interface InstallationLogo {
 export interface InstallationPresentation {
   readonly name: string | null;
   readonly sidebar: SidebarChoice;
-  /** The primary logo: the church's full logo, wordmark, or horizontal branding. */
+  /** The full logo: the church's full logo or wordmark. */
   readonly logo: InstallationLogo | null;
-  /** The compact logo: a square or icon-like mark, for small spaces (ADR 0133). */
+  /** The compact logo: a smaller emblem or icon, for constrained spaces (ADR 0133). */
   readonly compactLogo: InstallationLogo | null;
 }
 

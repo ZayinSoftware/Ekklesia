@@ -39,9 +39,9 @@ export const ekklesiaCoreInstallationIdentity = pgTable(
  * The installation's logos and how the sidebar shows the church (ADR 0102 §9, ADR 0133): one row,
  * seeded by migration 0025 with no logo and the name in the sidebar.
  *
- * Two logos, each optional: the primary logo (`logo_*`, the church's full logo, wordmark or
- * horizontal branding, and the one logo installations had before ADR 0133) and the compact logo
- * (`compact_logo_*`, square or icon-like, added by migration 0028). Each is its bytes, its media
+ * Two logos, each optional and neither ranked above the other: the full logo (`logo_*`, the church's
+ * full logo or wordmark, and the one logo installations had before ADR 0133) and the compact logo
+ * (`compact_logo_*`, a smaller emblem or icon, added by migration 0028). Each is its bytes, its media
  * type, and the SHA-256 of its bytes, all present or all absent; the digest names the logo in its URL
  * (`/api/v1/installation/logo/<digest>`), so a changed logo is a new URL and an unchanged one stays
  * cached. The database itself holds each digest to its bytes, and each size to ADR 0102's 256 KiB.
@@ -76,7 +76,7 @@ export const ekklesiaCoreInstallationBranding = pgTable(
     ),
     check(
       "ekklesia_core_installation_branding_sidebar_check",
-      sql`${table.sidebar} in ('name', 'logo', 'both', 'hidden')`,
+      sql`${table.sidebar} in ('name', 'compact-logo', 'logo', 'both', 'hidden')`,
     ),
     check(
       "ekklesia_core_installation_branding_revision_check",
@@ -84,7 +84,7 @@ export const ekklesiaCoreInstallationBranding = pgTable(
     ),
     check(
       "ekklesia_core_installation_branding_compact_logo_check",
-      // As the primary logo's check: each branch is written so it is never NULL.
+      // As the full logo's check: each branch is written so it is never NULL.
       sql`(${table.compactLogoMediaType} is null and ${table.compactLogoBytes} is null and ${table.compactLogoDigest} is null) or (${table.compactLogoMediaType} is not null and ${table.compactLogoBytes} is not null and ${table.compactLogoDigest} is not null and ${table.compactLogoMediaType} in ('image/png', 'image/svg+xml') and octet_length(${table.compactLogoBytes}) between 1 and 262144 and ${table.compactLogoDigest} = encode(sha256(${table.compactLogoBytes}), 'hex'))`,
     ),
     check(

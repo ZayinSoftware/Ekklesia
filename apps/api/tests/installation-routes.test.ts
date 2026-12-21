@@ -848,7 +848,8 @@ describe("the church's name", () => {
 });
 
 describe("the sidebar's choice", () => {
-  it.each(["name", "logo", "both", "hidden"])("accepts %s", async (sidebar) => {
+  // ADR 0133: the compact logo alone joined the four; `logo` is the full logo alone.
+  it.each(["name", "compact-logo", "logo", "both", "hidden"])("accepts %s", async (sidebar) => {
     const h = harness();
     const response = await h.call("PUT", INSTALLATION_SETTINGS_SIDEBAR_PATH, {
       body: { revision: 0, sidebar },
@@ -865,6 +866,12 @@ describe("the sidebar's choice", () => {
     });
     expect(other.status).toBe(400);
     expect(other.body).toEqual({ code: "INSTALLATION_SIDEBAR_INVALID" });
+    for (const sidebar of ["compact", "full-logo", "compactLogo"]) {
+      const near = await h.call("PUT", INSTALLATION_SETTINGS_SIDEBAR_PATH, {
+        body: { revision: 0, sidebar },
+      });
+      expect(near.body).toEqual({ code: "INSTALLATION_SIDEBAR_INVALID" });
+    }
     await h.call("PUT", INSTALLATION_SETTINGS_SIDEBAR_PATH, {
       body: { revision: 0, sidebar: "both" },
     });
@@ -1110,7 +1117,7 @@ describe("removing the logo", () => {
   });
 });
 
-describe("the compact logo, beside the primary one (ADR 0133)", () => {
+describe("the compact logo, beside the full one (ADR 0133)", () => {
   const putCompact = (
     h: ReturnType<typeof harness>,
     bytes: Uint8Array,
@@ -1148,7 +1155,7 @@ describe("the compact logo, beside the primary one (ADR 0133)", () => {
     expect(h.records).toEqual([{ change: "set", field: "compact-logo" }]);
   });
 
-  it("leaves the primary logo alone, and the presentation shows both", async () => {
+  it("leaves the full logo alone, and the presentation shows both", async () => {
     const h = harness();
     await h.call("PUT", logoPath(0), {
       body: new Uint8Array(SVG),
@@ -1188,7 +1195,7 @@ describe("the compact logo, beside the primary one (ADR 0133)", () => {
       expect(delivered.headers.get("cache-control")).toBe(INSTALLATION_LOGO_CACHE_CONTROL);
     }
 
-    // Removing the compact logo keeps the primary one, and its URL.
+    // Removing the compact logo keeps the full one, and its URL.
     const removed = await h.call("DELETE", INSTALLATION_SETTINGS_COMPACT_LOGO_PATH, {
       body: { revision: 1 },
     });
@@ -1221,13 +1228,13 @@ describe("the compact logo, beside the primary one (ADR 0133)", () => {
     expect(delivered.status).toBe(200);
   });
 
-  it("is refused for a stale revision of its own, whatever the primary logo's revision", async () => {
+  it("is refused for a stale revision of its own, whatever the full logo's revision", async () => {
     const h = harness();
     await h.call("PUT", logoPath(0), {
       body: new Uint8Array(SVG),
       headers: { "content-type": "image/svg+xml" },
     });
-    // The primary logo's revision is now 1; the compact logo's is still 0.
+    // The full logo's revision is now 1; the compact logo's is still 0.
     const stale = await putCompact(h, new Uint8Array(png()), "image/png", 1);
     expect(stale.status).toBe(409);
     expect(stale.body).toEqual({ code: "INSTALLATION_CHANGED" });
@@ -1239,7 +1246,7 @@ describe("the compact logo, beside the primary one (ADR 0133)", () => {
     expect(h.settings().compactLogo).not.toBeNull();
   });
 
-  it("has the primary logo's rules: type, safety and size", async () => {
+  it("has the full logo's rules: type, safety and size", async () => {
     const h = harness();
     const wrongType = await putCompact(h, new Uint8Array(SVG), "image/gif");
     expect(wrongType.status).toBe(415);

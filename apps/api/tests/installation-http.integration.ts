@@ -351,7 +351,7 @@ describe.sequential("the church's name and branding over HTTP, without a restart
     expect(revalidated.status).toBe(304);
   });
 
-  it("uploads a compact logo beside it, served at its own URL, leaving the primary logo alone", async () => {
+  it("uploads a compact logo beside it, served at its own URL, leaving the full logo alone", async () => {
     const before = await settings();
     const saved = await send(
       "PUT",
@@ -486,6 +486,22 @@ describe.sequential("the church's name and branding over HTTP, without a restart
     expect((await records()).length).toBe(recorded);
   });
 
+  it("saves the compact logo alone as the sidebar's choice, on PostgreSQL (ADR 0133)", async () => {
+    const before = await settings();
+    const saved = await send("PUT", "/api/v1/installation/settings/sidebar", {
+      cookie: ownerCookie,
+      json: { revision: before.sidebarRevision, sidebar: "compact-logo" },
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.body).toMatchObject({
+      sidebar: "compact-logo",
+      sidebarRevision: before.sidebarRevision + 1,
+    });
+    expect((await send("GET", "/api/v1/installation/presentation")).body).toMatchObject({
+      sidebar: "compact-logo",
+    });
+  });
+
   it("keeps the name and the logo in the presentation when the sidebar hides them", async () => {
     const before = await settings();
     const saved = await send("PUT", "/api/v1/installation/settings/sidebar", {
@@ -537,6 +553,7 @@ describe.sequential("the church's name and branding over HTTP, without a restart
       { change: "set", field: "name" },
       { change: "set", field: "logo" },
       { change: "set", field: "compact-logo" },
+      { change: "set", field: "sidebar" },
       { change: "set", field: "sidebar" },
       { change: "cleared", field: "logo" },
       { change: "cleared", field: "compact-logo" },

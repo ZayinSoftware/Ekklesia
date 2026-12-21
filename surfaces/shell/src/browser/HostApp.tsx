@@ -962,7 +962,7 @@ export function HostApp(props: HostAppProps): ReactElement {
   const documentTitle =
     shownTitle === undefined ? undefined : titleWithName(shownTitle, presentation);
   // Sign-in and recovery show the name and a logo whenever they are set, whatever the sidebar's
-  // choice (ADR 0102 §9; the maintainer's decision, 2026-12-05): the primary logo, or the compact
+  // choice (ADR 0102 §9; the maintainer's decision, 2026-12-05): the full logo, or the compact
   // one when it is the only one (ADR 0133).
   const identity: AuthIdentity = {
     logoUrl: identityLogoUrl(presentation),

@@ -21,13 +21,16 @@ import {
 import { ekklesiaCoreInstallationBranding, ekklesiaCoreInstallationIdentity } from "./schema.js";
 
 /**
- * How the sidebar shows the church (ADR 0102 §9): its name (the default), its logo, both, or
- * `hidden`, which leaves the sidebar with no branding card and no space for one, and never the
- * product's branding in its place. It is the sidebar's choice only: a hidden name and logo stay
- * stored and are still shown everywhere else they are used.
+ * How the sidebar shows the church (ADR 0102 §9, ADR 0133): its name (the default), its compact logo
+ * alone (`compact-logo`), its full logo alone (`logo`, the value an installation chose as "the logo"
+ * before it had two), the name with a logo (`both`), or `hidden`, which leaves the sidebar with no
+ * branding card and no space for one, and never the product's branding in its place. It is the
+ * sidebar's choice only: a hidden name and logos stay stored and are still shown everywhere else
+ * they are used. In the order Settings → Branding offers them.
  */
 export const INSTALLATION_SIDEBAR_CHOICES = Object.freeze([
   "name",
+  "compact-logo",
   "logo",
   "both",
   "hidden",
@@ -39,10 +42,10 @@ export function isInstallationSidebar(value: unknown): value is InstallationSide
 }
 
 /**
- * The church's two logos (ADR 0133), each optional: the primary logo, its full logo, wordmark or
- * horizontal branding (the one logo every installation had before ADR 0133, kept as it was), and the
- * compact logo, a square or icon-like mark for small places such as the collapsed sidebar. Each has
- * its own bytes, digest, and revision, and the same rules.
+ * The church's two logos (ADR 0133), each optional and neither ranked above the other: `logo`, the
+ * full logo or wordmark (the one logo every installation had before ADR 0133, kept as it was), and
+ * `compactLogo`, a smaller emblem or icon for constrained places such as the collapsed sidebar. Each
+ * has its own bytes, digest, and revision, and the same rules.
  */
 export type InstallationLogoSlot = "logo" | "compactLogo";
 
@@ -55,7 +58,7 @@ export interface InstallationLogoReference {
 /**
  * What every person-facing screen and email may show about the installation (ADR 0102 §9). Public:
  * it is served before sign-in. `name` is `null` when none is set, and the shell then uses neutral
- * wording (ADR 0046). `logo` (the primary logo) and `compactLogo` (ADR 0133) are each present only
+ * wording (ADR 0046). `logo` (the full logo) and `compactLogo` (ADR 0133) are each present only
  * when that stored logo passed its check. `sidebar` is the owner's stored choice, as chosen: which
  * logo a choice shows, and what stands in for a missing one, is the shell's (ADR 0133 §3). `hidden`
  * hides them in the sidebar only, so the name and both logos are still given here.
@@ -102,7 +105,8 @@ const installationStoreMessages: Readonly<Record<InstallationStoreErrorCode, str
     INSTALLATION_READ_FAILED: "The church's settings could not be read.",
     INSTALLATION_REVISION_INVALID:
       "The change could not be matched to the settings it was made from.",
-    INSTALLATION_SIDEBAR_INVALID: "Choose name only, logo only, name and logo, or hidden.",
+    INSTALLATION_SIDEBAR_INVALID:
+      "Choose name only, compact logo only, full logo only, name and logo, or hidden.",
     INSTALLATION_WRITE_FAILED: "The church's settings could not be saved.",
   });
 
@@ -171,13 +175,13 @@ export interface InstallationStore {
   /** The presentation with its revisions, for the owner's settings. */
   readSettings(): Promise<InstallationSettings>;
   /**
-   * A current logo, the primary or the compact one, if `digest` names it and it passes its check
+   * A current logo, the full or the compact one, if `digest` names it and it passes its check
    * now. A digest that is neither current logo's is `undefined`: an old logo's URL stops working
    * when that logo changes.
    */
   readLogo(digest: string): Promise<InstallationLogo | undefined>;
   setName(input: SetInstallationNameInput): Promise<InstallationSettings>;
-  /** The primary logo, against `logoRevision`. */
+  /** The full logo, against `logoRevision`. */
   setLogo(input: SetInstallationLogoInput): Promise<InstallationSettings>;
   removeLogo(input: RemoveInstallationLogoInput): Promise<InstallationSettings>;
   /** The compact logo (ADR 0133), against `compactLogoRevision`. */

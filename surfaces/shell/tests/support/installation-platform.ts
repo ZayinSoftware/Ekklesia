@@ -10,11 +10,11 @@
  * proven against the real API and PostgreSQL (`apps/api/tests/installation-http.integration.ts`).
  */
 
-export type FakeSidebar = "name" | "logo" | "both" | "hidden";
+export type FakeSidebar = "name" | "compact-logo" | "logo" | "both" | "hidden";
 
 export interface FakeIdentity {
   readonly name?: string | null;
-  /** The primary logo. */
+  /** The full logo. */
   readonly logo?: boolean;
   /** The compact logo (ADR 0133). */
   readonly compactLogo?: boolean;
@@ -71,7 +71,7 @@ export interface InstallationPlatform {
     readonly compactLogoRevision: number;
     readonly sidebarRevision: number;
   };
-  /** The primary logo's root-relative address, as the server builds it, or `null`. */
+  /** The full logo's root-relative address, as the server builds it, or `null`. */
   logoPath(): string | null;
   /** The compact logo's root-relative address, or `null`. */
   compactLogoPath(): string | null;

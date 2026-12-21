@@ -17,9 +17,12 @@ import { ShellIcon } from "./shell-icons.js";
  *
  * - `form`: a page of settings, fields and choices. Wide enough for two fields side by side, never so
  *   wide that a field or a card stretches past what it holds.
+ * - `wide`: a page of settings whose choices are pictures side by side, such as Branding's five
+ *   sidebar choices: as wide as five can be read in one row, where the window has the room. Its
+ *   fields keep a form's width of their own.
  * - `full`: the whole page region, for lists, tables and anything laid out by its own content.
  */
-export type ShellPageWidth = "form" | "full";
+export type ShellPageWidth = "form" | "wide" | "full";
 
 export function ShellPage(props: {
   readonly width?: ShellPageWidth;

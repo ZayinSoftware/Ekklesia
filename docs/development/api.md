@@ -1075,17 +1075,18 @@ The church's name, its two logos, and how the sidebar shows them are stored in C
 and 0028 for the compact logo, `@ekklesia/core/installation`) and delivered at run time: a change in
 Settings appears without a restart, and the Dashboard page's own bytes and `ETag` never change with it
 ([ADR 0046](../architecture/decisions/0046-installation-owned-branding.md) as revised). The church
-has a **primary logo**, its full logo or wordmark, and an optional **compact logo**, a square or
-icon-like mark ([ADR 0133](../architecture/decisions/0133-a-compact-logo-beside-the-primary-logo.md)).
-The two have the same rules, and each its own upload, removal and revision; an installation from
-before 0133 has its one logo as the primary logo.
+has a **full logo**, its full logo or wordmark, and a **compact logo**, a smaller emblem or icon,
+both optional and neither ranked above the other
+([ADR 0133](../architecture/decisions/0133-full-and-compact-logos-and-five-sidebar-choices.md)). The
+two have the same rules, and each its own upload, removal and revision; the full logo is the stored
+`logo`, so an installation from before 0133 has its one logo as its full logo.
 
 **Public, for every screen** (`apps/api/src/installation-routes.ts`). Neither route reads a session.
 
 | Route | Answers |
 | --- | --- |
-| `GET /api/v1/installation/presentation` | `{compactLogo, logo, name, sidebar}`: the name or `null` (the shell then uses neutral wording), the sidebar's choice (`name`, `logo`, `both` or `hidden`), and `{url, mediaType}` for the primary logo (`logo`) and for the compact logo (`compactLogo`), each or `null`. `url` is root-relative, resolved against the API's origin as a module UI's is. `hidden` hides both in the sidebar only, so the name and the logos are still given. `Cache-Control: no-cache` with a strong `ETag` over the exact bytes sent: an unchanged presentation answers `If-None-Match` with `304`. A failed read is `503 INSTALLATION_READ_FAILED`, `no-store`. |
-| `GET /api/v1/installation/logo/<digest>` | A current logo's bytes, primary or compact, when `<digest>` (the lowercase hex SHA-256 of its bytes) is one of the current ones' and the bytes pass their check again: `Content-Type` `image/png` or `image/svg+xml`, `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`, `X-Content-Type-Options: nosniff`, `Cache-Control: public, max-age=31536000, immutable`, and `ETag: "<digest>"` (`304` on a match, with the same headers). Any other digest, an old logo's included, is the ordinary `404 {"code":"NOT_FOUND"}`, `no-store`. The shell shows it only as an image, never inline. |
+| `GET /api/v1/installation/presentation` | `{compactLogo, logo, name, sidebar}`: the name or `null` (the shell then uses neutral wording), the sidebar's choice (`name`, `compact-logo`, `logo`, `both` or `hidden`: Name only, Compact logo only, Full logo only, Name and logo, Hidden), and `{url, mediaType}` for the full logo (`logo`) and for the compact logo (`compactLogo`), each or `null`. `url` is root-relative, resolved against the API's origin as a module UI's is. `hidden` hides both in the sidebar only, so the name and the logos are still given. `Cache-Control: no-cache` with a strong `ETag` over the exact bytes sent: an unchanged presentation answers `If-None-Match` with `304`. A failed read is `503 INSTALLATION_READ_FAILED`, `no-store`. |
+| `GET /api/v1/installation/logo/<digest>` | A current logo's bytes, full or compact, when `<digest>` (the lowercase hex SHA-256 of its bytes) is one of the current ones' and the bytes pass their check again: `Content-Type` `image/png` or `image/svg+xml`, `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox`, `X-Content-Type-Options: nosniff`, `Cache-Control: public, max-age=31536000, immutable`, and `ETag: "<digest>"` (`304` on a match, with the same headers). Any other digest, an old logo's included, is the ordinary `404 {"code":"NOT_FOUND"}`, `no-store`. The shell shows it only as an image, never inline. |
 
 In the split-origin topology a trusted Dashboard origin reads the presentation through the platform's
 CORS policy ([Origin, CORS, and cookies](#origin-cors-and-cookies)), and loads the logo as an
@@ -1102,11 +1103,11 @@ and every success is the settings as they now are.
 | --- | --- |
 | `GET /api/v1/installation/settings` | `{name, nameRevision, logo, logoRevision, compactLogo, compactLogoRevision, sidebar, sidebarRevision}`. |
 | `PUT /api/v1/installation/settings/name` | `{revision, name}`: sets the name, or clears it with `null`. Core's rules trim it and refuse what they must; an empty string is refused, never taken as `null`. |
-| `PUT /api/v1/installation/settings/sidebar` | `{revision, sidebar}`: one of the four choices. |
+| `PUT /api/v1/installation/settings/sidebar` | `{revision, sidebar}`: one of the five choices, above. |
 | `PUT /api/v1/installation/settings/logo?revision=N` | The file itself is the body, typed `image/png` or `image/svg+xml` (parameters ignored). At most 256 KiB, counted as it is read, so only the handler, after the owner gate, reads it (beyond the one piece the limiter may hold, [#111](https://github.com/ZayinSoftware/Ekklesia/issues/111)). |
-| `DELETE /api/v1/installation/settings/logo` | `{revision}`: removes the primary logo. Its URL stops working. |
-| `PUT /api/v1/installation/settings/compact-logo?revision=N` | The compact logo's upload, as the primary logo's, against the compact logo's own revision (ADR 0133). |
-| `DELETE /api/v1/installation/settings/compact-logo` | `{revision}`: removes the compact logo. Its URL stops working, unless the primary logo is the same file. |
+| `DELETE /api/v1/installation/settings/logo` | `{revision}`: removes the full logo. Its URL stops working, unless the compact logo is the same file. |
+| `PUT /api/v1/installation/settings/compact-logo?revision=N` | The compact logo's upload, as the full logo's, against the compact logo's own revision (ADR 0133). |
+| `DELETE /api/v1/installation/settings/compact-logo` | `{revision}`: removes the compact logo. Its URL stops working, unless the full logo is the same file. |
 
 Each field changes alone, against the revision the owner read: a stale one is
 `409 INSTALLATION_CHANGED`, and a change to one field never refuses or overwrites another. Core's
@@ -1131,12 +1132,13 @@ at its own path on the API, and resolves it there. Signing in never depends on i
 principal is known, the first screen waits at most `IDENTITY_WAIT_MS` (one second) more, then
 abandons the read and uses neutral wording, as it does when the read fails. It shows the identity
 without a restart:
-- the sidebar's identity card, as the sidebar choice says: no card at all, and no space for one, for
-  `hidden` or when nothing it would show is set, and a logo alone on the collapsed rail. Which logo
-  is `sidebarBrand`'s choice (ADR 0133): Logo only shows the primary logo, Name and logo the compact
-  logo beside the name, and the collapsed rail the compact logo, each using the other logo when it
-  is the only one;
-- sign-in as "Sign in to *name*" with the primary logo above it (the compact logo when it is the
+- the sidebar's identity card, as the sidebar choice says (`sidebarBrand`, ADR 0133): the name; the
+  compact logo alone; the full logo alone, as wide as the sidebar allows; or the compact logo beside
+  the name. A choice whose logo isn't set uses the other logo, then the name, so the card is never
+  blank. `hidden` has no card and no row for one, and the collapse button sits above the account
+  area instead. The collapsed rail shows the compact logo (else the full one) for every choice that
+  shows a logo, and nothing for Name only and Hidden;
+- sign-in as "Sign in to *name*" with the full logo above it (the compact logo when it is the
   only one), and recovery and verification with both above their headings, **for every sidebar
   choice**: the choice is the sidebar's alone;
 - the browser tab as "*page* · *name*", and a display's pairing screen with the name as its heading.

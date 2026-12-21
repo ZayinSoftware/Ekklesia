@@ -1,11 +1,16 @@
 import { designToken } from "@ekklesia/design-tokens";
 import { SHELL_ICON_SIZE } from "./shell-icons.js";
 
-/** The logo box's side in Settings → Branding: about as tall as the name's label, field and hint. */
-const LOGO_BOX_SIZE = "5.75rem";
+/** How tall both logo boxes are in Settings → Branding: room for a wordmark to be read, and for a
+ * compact logo about as tall as its box is wide. */
+const LOGO_BOX_HEIGHT = "6rem";
 
 /** A logo's height in a sidebar choice's picture (SidebarPreview), beside a name in small type. */
 const PREVIEW_LOGO_HEIGHT = "1.75rem";
+
+/** How tall the full logo may be alone at the top of the sidebar (ADR 0133): a wordmark is held by the
+ * row's width first, so this only lets a less wide full logo grow past a control's height. */
+const FULL_LOGO_HEIGHT = "3.5rem";
 
 /** A navigation row's icon in that picture, and so the row's height: a small square. */
 const PREVIEW_ROW_ICON = "0.75rem";
@@ -122,6 +127,17 @@ export const SHELL_STYLESHEET = `
   position: relative;
 }
 
+/* With the church's branding hidden there is no identity row: the toggle sits just above the account
+   area instead, at the row's end, or centred on the rail. */
+.ek-shell-sidebar__toggle-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ek-shell-sidebar[data-sidebar="collapsed"] .ek-shell-sidebar__toggle-row {
+  justify-content: center;
+}
+
 /* The church's identity card (ADR 0102 §9). When there is none — hidden, or nothing set — it isn't
    rendered at all, and the toggle or close button keeps its place at the end of the row. */
 .ek-shell-sidebar__control {
@@ -144,12 +160,14 @@ export const SHELL_STYLESHEET = `
   min-width: 0;
 }
 
-/* Only ever an image (ADR 0102 §9): as tall as a control, as wide as its own shape needs, and never
-   wider than the card. */
+/* Only ever an image (ADR 0102 §9), in its own shape: never cropped, stretched, or made larger than
+   the file itself is (a small PNG stays its size). At most as tall as a control and never wider than
+   the card. */
 .ek-shell-brand__logo {
   display: block;
   flex: 0 1 auto;
-  height: ${designToken("control.height-md")};
+  height: auto;
+  max-height: ${designToken("control.height-md")};
   max-width: 100%;
   min-width: 0;
   object-fit: contain;
@@ -159,6 +177,16 @@ export const SHELL_STYLESHEET = `
 
 .ek-shell-brand[data-brand="both"] .ek-shell-brand__logo {
   max-width: 40%;
+}
+
+/* A logo alone (ADR 0133): the compact logo a little larger than beside the name, and the full logo
+   free to use the row's whole width, taller still where its shape leaves room for it. */
+.ek-shell-brand[data-brand="logo"][data-logo="compact"] .ek-shell-brand__logo {
+  max-height: ${designToken("control.height-lg")};
+}
+
+.ek-shell-brand[data-brand="logo"][data-logo="full"] .ek-shell-brand__logo {
+  max-height: ${FULL_LOGO_HEIGHT};
 }
 
 /* A long name wraps onto a second line and stops there; the whole name is its tooltip. */
@@ -181,7 +209,7 @@ export const SHELL_STYLESHEET = `
 }
 
 .ek-shell-brand[data-stacked="true"] .ek-shell-brand__logo {
-  height: ${designToken("control.height-sm")};
+  max-height: ${designToken("control.height-sm")};
   max-width: 100%;
 }
 
@@ -196,6 +224,7 @@ export const SHELL_STYLESHEET = `
 }
 
 .ek-shell-sidebar[data-sidebar="collapsed"] .ek-shell-brand__logo {
+  max-height: ${designToken("control.height-md")};
   object-position: center;
 }
 
@@ -2033,6 +2062,10 @@ html:has(.ek-shell-mobile-bar) {
   max-width: 56rem;
 }
 
+.ek-shell-page[data-page-width="wide"] {
+  max-width: 72rem;
+}
+
 /* A page's settings, together on one surface (a Panel), lifted a little off the page: one
    container, not a card per group. Its groups are set apart by a line. A group ends in its status
    line, which keeps its height while empty, so that line is most of the room above the next
@@ -2129,106 +2162,93 @@ html:has(.ek-shell-mobile-bar) {
   font-weight: ${designToken("typography.weight-bold")};
 }
 
-/* Settings → Branding (ADR 0102 §9, ADR 0129, ADR 0133): the church's identity as one piece, the
-   compact logo's square box at the start beside the name, with that logo's own line beneath the name
-   and one status line for both; the primary logo's wide box beneath them, with its own line and
-   status. The name's form and the compact logo's group lay nothing out themselves (display:
-   contents): their parts take their places in this grid. */
+/* Settings → Branding (ADR 0102 §9, ADR 0129, ADR 0133): the church's identity, at a form's width
+   of its own inside the wider page: the name, then the two logos side by side. */
 .ek-shell-identity {
-  align-items: start;
-  column-gap: ${designToken("spacing.lg")};
-  display: grid;
-  grid-template-areas:
-    "logo name"
-    "logo meta"
-    ". status"
-    "error error"
-    "primary primary";
-  grid-template-columns: ${LOGO_BOX_SIZE} minmax(0, 1fr);
-  max-width: 36rem;
   container-type: inline-size;
-}
-
-.ek-shell-identity__form,
-.ek-shell-identity__logo[data-slot="compactLogo"] {
-  display: contents;
-}
-
-/* The primary logo: its title, its wide box, its line, its status and any refusal, one under the
-   other across the identity's whole width. */
-.ek-shell-identity__logo[data-slot="logo"] {
   display: grid;
-  grid-area: primary;
-  margin-top: ${designToken("spacing.sm")};
+  gap: ${designToken("spacing.lg")};
+  max-width: 40rem;
   min-width: 0;
 }
 
-.ek-shell-identity > .ek-shell-identity__logo[data-slot="logo"] > * {
-  grid-area: auto;
+.ek-shell-identity__form {
+  display: grid;
+  gap: ${designToken("spacing.2xs")};
+  min-width: 0;
 }
 
-.ek-shell-identity__logo-title {
+/* The two logos: the full logo's column about twice as wide as the compact logo's. Each logo's
+   parts are rows of this grid (subgrid), so the boxes and the buttons line up across; one line
+   beneath both says which files they take, the next how a change to either went, and a refused file
+   is named beneath them. Where even a compact box would be squeezed, one logo goes under the other. */
+.ek-shell-logos {
+  column-gap: ${designToken("spacing.lg")};
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  row-gap: ${designToken("spacing.xs")};
+}
+
+@container (min-width: 18rem) {
+  .ek-shell-logos {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
+}
+
+.ek-shell-logo {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  min-width: 0;
+}
+
+/* One under the other, the second logo starts a little apart from the first one's buttons. */
+@container (max-width: 17.99rem) {
+  .ek-shell-logo + .ek-shell-logo {
+    margin-top: ${designToken("spacing.sm")};
+  }
+}
+
+.ek-shell-logo__title {
   color: ${designToken("text.primary")};
   font-size: ${designToken("typography.size-sm")};
   font-weight: ${designToken("typography.weight-medium")};
-  margin-bottom: ${designToken("spacing.xs")};
+  line-height: ${designToken("typography.line-height-tight")};
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.ek-shell-identity__name {
-  grid-area: name;
-}
-
-.ek-shell-identity .ek-shell-save-status {
-  grid-area: status;
-  margin-top: ${designToken("spacing.2xs")};
-}
-
-.ek-shell-identity__meta {
+/* Upload, or Replace and Remove: words, always shown, never waiting for a hover. */
+.ek-shell-logo__actions {
   align-items: center;
-  color: ${designToken("text.muted")};
+  align-self: start;
   display: flex;
   flex-wrap: wrap;
-  font-size: ${designToken("typography.size-sm")};
   gap: 0 ${designToken("spacing.xs")};
-  grid-area: meta;
+  margin-inline-start: calc(-1 * ${designToken("spacing.xs")});
+}
+
+.ek-shell-logo__actions .ek-button {
+  font-size: ${designToken("typography.size-sm")};
+  padding-inline: ${designToken("spacing.xs")};
+}
+
+.ek-shell-logos__hint {
+  color: ${designToken("text.muted")};
+  font-size: ${designToken("typography.size-sm")};
+  grid-column: 1 / -1;
   line-height: ${designToken("typography.line-height-tight")};
-  margin: ${designToken("spacing.sm")} 0 0;
+  margin: 0;
 }
 
-/* Remove logo reads as part of the logo's line: a word, not a box. */
-.ek-shell-identity__meta .ek-shell-identity__remove {
-  font-size: inherit;
-  height: auto;
-  min-height: ${SAVE_STATUS_HEIGHT};
-  padding-inline: ${designToken("spacing.2xs")};
+.ek-shell-logos__status {
+  grid-column: 1 / -1;
 }
 
-/* Where the hint and Remove logo don't fit on one line, Remove logo starts its own, so no
-   separator is left hanging at a line's end. */
-@container (max-width: 28rem) {
-  .ek-shell-identity__separator {
-    display: none;
-  }
-
-  .ek-shell-identity__meta .ek-shell-identity__remove {
-    margin-inline-start: calc(-1 * ${designToken("spacing.2xs")});
-  }
-
-  .ek-shell-identity__meta > span:first-child {
-    flex-basis: 100%;
-  }
-}
-
-@media (pointer: coarse) {
-  .ek-shell-identity__meta .ek-shell-identity__remove {
-    min-height: ${designToken("control.height-sm")};
-    margin-block: calc((${SAVE_STATUS_HEIGHT} - ${designToken("control.height-sm")}) / 2);
-  }
-}
-
-.ek-shell-identity__error {
-  grid-area: error;
-  margin-top: ${designToken("spacing.sm")};
+.ek-shell-logos__error {
+  grid-column: 1 / -1;
+  margin-top: ${designToken("spacing.xs")};
 }
 
 .ek-shell-identity__footnote {
@@ -2243,11 +2263,11 @@ html:has(.ek-shell-mobile-bar) {
   min-width: 0;
 }
 
-/* The logo box: a square, the logo inside it whole, or an add-image glyph. A file is dropped on it,
-   or it is pressed to choose one. While a file is held over it, the accent marks it. */
+/* A logo's box: the logo inside it whole, or an add-image glyph and what the box takes. A file is
+   dropped on it, or it is pressed to choose one. While a file is held over it, the accent marks it.
+   Both boxes are as tall; each is as wide as its column. */
 .ek-shell-logo-drop {
   align-items: center;
-  align-self: start;
   background: ${designToken("background.surface")};
   border: 1.5px solid ${designToken("border.control")};
   border-radius: ${designToken("radius.lg")};
@@ -2255,15 +2275,20 @@ html:has(.ek-shell-mobile-bar) {
   color: ${designToken("text.secondary")};
   cursor: pointer;
   display: flex;
-  grid-area: logo;
-  height: ${LOGO_BOX_SIZE};
+  height: ${LOGO_BOX_HEIGHT};
   justify-content: center;
+  margin-top: ${designToken("spacing.2xs")};
+  min-width: 0;
   overflow: hidden;
-  padding: ${designToken("spacing.sm")};
+  padding: ${designToken("spacing.md")};
   transition:
     background-color ${designToken("motion.duration-short")} ease,
     border-color ${designToken("motion.duration-short")} ease;
-  width: ${LOGO_BOX_SIZE};
+  width: 100%;
+}
+
+.ek-shell-logo-drop[data-shape="compact"] {
+  padding: ${designToken("spacing.sm")};
 }
 
 .ek-shell-logo-drop:hover {
@@ -2282,24 +2307,37 @@ html:has(.ek-shell-mobile-bar) {
   opacity: ${designToken("state.disabled-opacity")};
 }
 
+/* The logo as it is: never cropped, stretched, or made larger than the file itself is. */
 .ek-shell-logo-drop__preview {
   display: block;
+  height: auto;
   max-height: 100%;
   max-width: 100%;
+  min-width: 0;
   object-fit: contain;
+  width: auto;
 }
 
-/* The primary logo's box: as tall as the square one, as wide as the identity, so a wordmark shows
-   whole at a size that can be read. */
-.ek-shell-logo-drop[data-shape="wide"] {
-  padding: ${designToken("spacing.md")};
-  width: 100%;
+.ek-shell-logo-drop__empty {
+  align-items: center;
+  display: flex;
+  flex-direction: column;
+  gap: ${designToken("spacing.xs")};
+  min-width: 0;
+}
+
+.ek-shell-logo-drop__empty-words {
+  color: ${designToken("text.muted")};
+  font-size: ${designToken("typography.size-xs")};
+  line-height: ${designToken("typography.line-height-tight")};
+  text-align: center;
 }
 
 /* Picture choices (VisualChoiceGroup). Each card is the surface it sits on with an edge of its own,
    its picture inset on a slightly different surface, and its label beneath; the picked card has an
-   accent edge and a check. They sit two to a row in a narrow column and four where there is room;
-   below two only one fits. A card's picture and caption are rows of the group's own grid
+   accent edge and a check. They sit two to a row in a narrow column, and all in one row where there
+   is room for each label beside its check (five go three and two before that); below two only one
+   fits. A card's picture and caption are rows of the group's own grid
    (subgrid), so the pictures in a row are as tall as each other and every label starts on the same
    line, whether or not a card has a note beneath its label. */
 .ek-shell-visual-choices {
@@ -2320,8 +2358,22 @@ html:has(.ek-shell-mobile-bar) {
 }
 
 @container (min-width: 40rem) {
-  .ek-shell-visual-choices__options {
+  .ek-shell-visual-choices__options:not([data-count="5"]) {
     grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* Five choices: three and two where three can each be read, and all five in one row only where each
+   card is as wide as three would be on a smaller page. */
+@container (min-width: 38rem) {
+  .ek-shell-visual-choices__options[data-count="5"] {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@container (min-width: 63rem) {
+  .ek-shell-visual-choices__options[data-count="5"] {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 }
 
@@ -2374,7 +2426,7 @@ html:has(.ek-shell-mobile-bar) {
 .ek-shell-visual-choice__caption {
   align-content: start;
   align-items: center;
-  column-gap: ${designToken("spacing.sm")};
+  column-gap: ${designToken("spacing.xs")};
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   grid-template-rows: minmax(${designToken("control.height-sm")}, auto);
@@ -2429,12 +2481,21 @@ html:has(.ek-shell-mobile-bar) {
   gap: ${designToken("spacing.xs")};
 }
 
+/* The sidebar's logo sizes, scaled to the picture. */
 .ek-shell-sidebar-preview .ek-shell-brand__logo {
-  height: ${PREVIEW_LOGO_HEIGHT};
+  max-height: ${PREVIEW_LOGO_HEIGHT};
+}
+
+.ek-shell-sidebar-preview .ek-shell-brand[data-brand="logo"][data-logo="compact"] .ek-shell-brand__logo {
+  max-height: calc(${PREVIEW_LOGO_HEIGHT} * 1.2);
+}
+
+.ek-shell-sidebar-preview .ek-shell-brand[data-brand="logo"][data-logo="full"] .ek-shell-brand__logo {
+  max-height: calc(${PREVIEW_LOGO_HEIGHT} * 1.4);
 }
 
 .ek-shell-sidebar-preview .ek-shell-brand[data-stacked="true"] .ek-shell-brand__logo {
-  height: calc(${PREVIEW_LOGO_HEIGHT} * 0.75);
+  max-height: calc(${PREVIEW_LOGO_HEIGHT} * 0.75);
 }
 
 .ek-shell-sidebar-preview__nav {

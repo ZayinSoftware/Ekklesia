@@ -16,7 +16,7 @@ import { etagMatches } from "./conditional-request.js";
  *
  * - `GET /api/v1/installation/presentation` answers before sign-in, because the sign-in and
  *   recovery pages and the display's pairing screen show the name. It carries the name or `null`,
- *   the sidebar's choice, and each logo's URL by its digest (the primary logo and, ADR 0133, the
+ *   the sidebar's choice, and each logo's URL by its digest (the full logo and, ADR 0133, the
  *   compact logo), never anything else: no revision, no time, no account. Its strong `ETag` is computed from the exact bytes it sends, so a browser
  *   revalidates it with `If-None-Match` and an unchanged presentation costs a `304`.
  * - `GET /api/v1/installation/logo/<digest>` serves a current logo only, either one: a digest names
@@ -43,7 +43,7 @@ export function installationLogoUrl(digest: string): string {
 /** A logo as an answer names it. `url` is root-relative. */
 export type InstallationLogoView = { readonly url: string; readonly mediaType: string } | null;
 
-/** The presentation's answer: the primary logo is `logo`, the compact logo `compactLogo`. */
+/** The presentation's answer: the full logo is `logo`, the compact logo `compactLogo`. */
 export interface InstallationPresentationResponse {
   readonly name: string | null;
   readonly sidebar: InstallationSidebar;

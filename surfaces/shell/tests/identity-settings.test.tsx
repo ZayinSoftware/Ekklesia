@@ -179,7 +179,7 @@ function buttonsIn(testId: string): (string | null)[] {
   return [...required(testId).querySelectorAll("button")].map((button) => button.textContent);
 }
 
-/** Which logo's box: the primary logo's, or the compact logo's (ADR 0133). */
+/** Which logo's box: the full logo's, or the compact logo's (ADR 0133). */
 type LogoStem = "branding-logo" | "branding-compact-logo";
 
 async function chooseFile(file: File, stem: LogoStem = "branding-logo"): Promise<void> {
@@ -566,7 +566,7 @@ describe("Settings → Branding", () => {
 
     expect(query("branding-logo-preview")).toBeNull();
     expect(required("branding-logo-choose-label").textContent).toBe(
-      "Drop your primary logo here or choose a file",
+      "Drop your full logo here or choose a file",
     );
     expect(sidebarCard()).toEqual({ name: NAME });
 
@@ -585,7 +585,7 @@ describe("Settings → Branding", () => {
     expect(required("branding-logo-preview").tagName).toBe("IMG");
     expect(required("branding-logo-saved")).not.toBeNull();
     expect(required("branding-logo-choose-label").textContent).toBe(
-      "Drop a new primary logo here or choose a file",
+      "Drop a new full logo here or choose a file",
     );
     expect(sidebarCard()).toEqual({ logo, name: NAME });
     expect(
@@ -655,11 +655,14 @@ describe("Settings → Branding", () => {
     expect(picker).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps the logo's hint and the sidebar's choices short", async () => {
+  it("keeps the logos' hint and the sidebar's choices short", async () => {
     await render("/settings/branding", { logo: true, name: NAME });
 
-    expect(required("branding-logo").textContent).toContain("PNG or SVG, up to 256 KB");
-    expect(required("branding-logo").textContent).not.toMatch(/script|animation/iu);
+    // One line for both logos (ADR 0133), not one each.
+    const logos = required("branding-logos");
+    expect(logos.textContent).toContain("PNG or SVG, up to 256 KB each.");
+    expect(logos.textContent?.match(/PNG or SVG/gu)).toHaveLength(1);
+    expect(logos.textContent).not.toMatch(/script|animation/iu);
     // The panel is titled Sidebar: no choice says it again.
     for (const option of required("branding-sidebar").querySelectorAll("label")) {
       expect(option.textContent).not.toMatch(/sidebar/iu);
@@ -739,7 +742,7 @@ describe("Settings → Branding", () => {
     expect(sidebarCard()?.logo).toBeDefined();
 
     await click("branding-logo-remove");
-    expect(required("branding-remove-dialog").textContent).toContain("Remove the primary logo?");
+    expect(required("branding-remove-dialog").textContent).toContain("Remove the full logo?");
     await confirm("branding-remove-dialog", "Cancel");
     expect(writes(platform)).toEqual([]);
 
@@ -755,7 +758,7 @@ describe("Settings → Branding", () => {
     ]);
     expect(required("branding-logo-removed")).not.toBeNull();
     expect(query("branding-logo-preview")).toBeNull();
-    // "Logo only" shows the name until there is a logo again.
+    // "Full logo only" shows the name until there is a logo again.
     expect(sidebarCard()).toEqual({ name: NAME });
     for (const stub of Object.values(native)) {
       expect(stub).not.toHaveBeenCalled();
@@ -788,19 +791,20 @@ describe("Settings → Branding", () => {
         (required(`branding-sidebar-${choice}`).querySelector("input") as HTMLInputElement).checked,
       ).toBe(true);
       const logo = `${apiBaseUrl}${platform.logoPath()}`;
+      // With only the full logo, Compact logo only shows it in the compact logo's place.
       expect(sidebarCard()).toEqual(
         choice === "name"
           ? { name: NAME }
-          : choice === "logo"
+          : choice === "logo" || choice === "compact-logo"
             ? { logo }
             : choice === "both"
               ? { logo, name: NAME }
               : undefined,
       );
       if (choice === "hidden") {
-        // The whole card and its space are gone; the toggle keeps the row to itself.
-        const top = required("host-sidebar").querySelector(".ek-shell-sidebar__top");
-        expect(top?.children).toHaveLength(1);
+        // The whole identity row and its space are gone; the toggle moves above the account.
+        expect(required("host-sidebar").querySelector(".ek-shell-sidebar__top")).toBeNull();
+        expect(required("sidebar-toggle-row").contains(required("sidebar-toggle"))).toBe(true);
       }
     });
   }
@@ -816,7 +820,7 @@ describe("Settings → Branding", () => {
 
     expect(required("branding-action-uncertain").textContent).toContain("may have been made");
     expect(required("branding-outcome").textContent).toContain(
-      "It isn't known whether the primary logo was saved",
+      "It isn't known whether the full logo was saved",
     );
     // Read again: the page now shows the logo the server did save.
     const logo = `${apiBaseUrl}${platform.logoPath()}`;
@@ -1541,6 +1545,8 @@ describe("Settings → Branding draws each sidebar choice as the sidebar would s
 
     const shown = { cardRow: true, rows: 3 };
     expect(preview("name")).toEqual({ brand: "name", logo: undefined, name: NAME, ...shown });
+    // With only the full logo, Compact logo only shows it, and says the compact one isn't there.
+    expect(preview("compact-logo")).toEqual({ brand: "logo", logo, name: undefined, ...shown });
     expect(preview("logo")).toEqual({ brand: "logo", logo, name: undefined, ...shown });
     expect(preview("both")).toEqual({ brand: "both", logo, name: NAME, ...shown });
     expect(preview("hidden")).toEqual({
@@ -1550,7 +1556,13 @@ describe("Settings → Branding draws each sidebar choice as the sidebar would s
       name: undefined,
       rows: 3,
     });
-    expect(SIDEBAR_CHOICES.map(note)).toEqual([undefined, undefined, undefined, undefined]);
+    expect(SIDEBAR_CHOICES.map(note)).toEqual([
+      undefined,
+      "No compact logo yet",
+      undefined,
+      "No compact logo yet",
+      undefined,
+    ]);
     // The real sidebar is still the only card a test (or anyone) finds by its own name.
     expect(container.querySelectorAll('[data-testid="shell-brand"]')).toHaveLength(1);
     expect(sidebarCard()).toEqual({ name: NAME });
@@ -1559,14 +1571,26 @@ describe("Settings → Branding draws each sidebar choice as the sidebar would s
   it("shows the real fallback without a logo, never a stand-in, and says what is missing", async () => {
     await render("/settings/branding", { name: NAME, sidebar: "both" });
 
-    // Logo only falls back to the name, as the sidebar does (ADR 0102 §9).
+    // Each logo-only choice falls back to the name, as the sidebar does (ADR 0102 §9, ADR 0133).
     const shown = { cardRow: true, rows: 3 };
+    expect(preview("compact-logo")).toEqual({
+      brand: "name",
+      logo: undefined,
+      name: NAME,
+      ...shown,
+    });
     expect(preview("logo")).toEqual({ brand: "name", logo: undefined, name: NAME, ...shown });
     expect(preview("both")).toEqual({ brand: "name", logo: undefined, name: NAME, ...shown });
     expect(
       required("branding-sidebar").querySelectorAll(".ek-shell-sidebar-preview img"),
     ).toHaveLength(0);
-    expect(SIDEBAR_CHOICES.map(note)).toEqual([undefined, "No logo yet", "No logo yet", undefined]);
+    expect(SIDEBAR_CHOICES.map(note)).toEqual([
+      undefined,
+      "No logo yet",
+      "No logo yet",
+      "No logo yet",
+      undefined,
+    ]);
   });
 
   it("shows no card at all while there is no name or logo, and never the product's name", async () => {
@@ -1578,6 +1602,7 @@ describe("Settings → Branding draws each sidebar choice as the sidebar would s
     }
     expect(SIDEBAR_CHOICES.map(note)).toEqual([
       "No name yet",
+      "No logo yet",
       "No logo yet",
       "No name or logo yet",
       undefined,
@@ -1638,11 +1663,12 @@ describe("Settings → Branding draws each sidebar choice as the sidebar would s
     ).toEqual(["hidden"]);
   });
 
-  it("puts the name and logo under one heading, and the sidebar under its own", async () => {
+  it("puts the name and logos under one heading, and the sidebar under its own", async () => {
     await render("/settings/branding", { name: NAME, sidebar: "name" });
 
-    // A form-width page: its title starts where every Settings page's does, its fields stop short.
-    expect(required("settings-section-branding").dataset.pageWidth).toBe("form");
+    // A page wide enough for five picture choices in a row: its title starts where every Settings
+    // page's does.
+    expect(required("settings-section-branding").dataset.pageWidth).toBe("wide");
     const headings = [...required("settings-section-branding").querySelectorAll("h1, h2")].map(
       (heading) => [heading.tagName, heading.textContent],
     );
@@ -1657,90 +1683,173 @@ describe("Settings → Branding draws each sidebar choice as the sidebar would s
     expect(required("branding-sidebar-section").closest(".ek-panel")).toBe(panel);
     expect(panel?.contains(required("settings-section-branding").querySelector("h1"))).toBe(false);
     const identity = required("branding-identity");
-    expect(identity.contains(required("branding-name"))).toBe(true);
-    expect(identity.contains(required("branding-logo"))).toBe(true);
-    expect(identity.contains(required("branding-compact-logo"))).toBe(true);
     expect(
       identity.querySelector(`label[for="${required("branding-name").id}"]`)?.textContent,
     ).toBe("Church name");
-    // Each logo box says what it takes through its description: that logo's own line.
-    const described = (testId: string) =>
-      document.getElementById(required(testId).getAttribute("aria-describedby") ?? "")?.textContent;
-    expect(described("branding-compact-logo-choose")).toBe("Compact logo · PNG or SVG");
-    expect(described("branding-logo-choose")).toBe(
-      "Full logo or wordmark · PNG or SVG, up to 256 KB",
+  });
+});
+
+describe("Settings → Branding: the name above two logos side by side (ADR 0133)", () => {
+  it("puts the name first, then the full logo and the compact logo, in that order", async () => {
+    await render("/settings/branding", { name: NAME, sidebar: "name" });
+
+    const identity = required("branding-identity");
+    const name = required("branding-name");
+    const full = required("branding-logo");
+    const compact = required("branding-compact-logo");
+    const follows = (first: Node, then: Node) =>
+      Boolean(first.compareDocumentPosition(then) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(name, full)).toBe(true);
+    expect(follows(full, compact)).toBe(true);
+    expect(required("branding-logos").contains(full)).toBe(true);
+    expect(required("branding-logos").contains(compact)).toBe(true);
+    expect(identity.contains(required("branding-logos"))).toBe(true);
+    // Neither is "primary": each is titled for what it is, and its box is shaped for it.
+    expect(full.querySelector(".ek-shell-logo__title")?.textContent).toBe("Full logo");
+    expect(compact.querySelector(".ek-shell-logo__title")?.textContent).toBe("Compact logo");
+    expect(identity.textContent).not.toMatch(/primary/iu);
+    expect(required("branding-logo-choose").dataset.shape).toBe("full");
+    expect(required("branding-compact-logo-choose").dataset.shape).toBe("compact");
+    // An empty box says what it takes.
+    expect(required("branding-logo-choose").textContent).toContain("Your logo or wordmark");
+    expect(required("branding-compact-logo-choose").textContent).toContain("An emblem or icon");
+  });
+
+  it("says once, for both, which files they take, and every control of each logo is described by it", async () => {
+    await render("/settings/branding", { logo: true, name: NAME, sidebar: "name" });
+
+    const described = (element: Element) =>
+      document.getElementById(element.getAttribute("aria-describedby") ?? "")?.textContent;
+    for (const testId of ["branding-logo-choose", "branding-compact-logo-choose"]) {
+      expect(described(required(testId))).toBe("PNG or SVG, up to 256 KB each.");
+    }
+    expect(described(required("branding-logo-replace"))).toBe("PNG or SVG, up to 256 KB each.");
+    expect(described(required("branding-compact-logo-upload"))).toBe(
+      "PNG or SVG, up to 256 KB each.",
     );
-    // The compact logo's box is the square beside the name; the primary logo's is wide, beneath.
-    expect(required("branding-compact-logo-choose").dataset.shape).toBe("square");
-    expect(required("branding-logo-choose").dataset.shape).toBe("wide");
-    expect(required("branding-logo").textContent).toContain("Primary logo");
+  });
+
+  it("offers Upload, or Replace and Remove, as buttons that are always there, never on a hover", async () => {
+    const { platform } = await render("/settings/branding", {
+      logo: true,
+      name: NAME,
+      sidebar: "name",
+    });
+
+    // The full logo is set: Replace and Remove. The compact logo isn't: Upload.
+    expect(required("branding-logo-replace").textContent).toBe("Replace");
+    expect(required("branding-logo-replace").getAttribute("aria-label")).toBe("Replace full logo");
+    expect(required("branding-logo-remove").getAttribute("aria-label")).toBe("Remove full logo");
+    expect(query("branding-logo-upload")).toBeNull();
+    expect(required("branding-compact-logo-upload").textContent).toBe("Upload");
+    expect(required("branding-compact-logo-upload").getAttribute("aria-label")).toBe(
+      "Upload compact logo",
+    );
+    expect(query("branding-compact-logo-replace")).toBeNull();
+    expect(query("branding-compact-logo-remove")).toBeNull();
+    // Nothing about them waits for a pointer: they are plain buttons, shown from the start.
+    for (const testId of ["branding-logo-replace", "branding-logo-remove"]) {
+      expect(required(testId).tagName).toBe("BUTTON");
+      expect(required(testId).closest("[hidden]")).toBeNull();
+    }
+
+    // Replace opens the file chooser for that logo, and replaces it against its revision.
+    const pick = vi.spyOn(
+      required("branding-logo-file") as HTMLInputElement,
+      "click",
+    ) as unknown as ReturnType<typeof vi.fn>;
+    await click("branding-logo-replace");
+    expect(pick).toHaveBeenCalledTimes(1);
+    await chooseFile(png());
+    expect(writes(platform)).toEqual([
+      expect.objectContaining({
+        method: "PUT",
+        path: "/api/v1/installation/settings/logo",
+        search: "?revision=1",
+      }),
+    ]);
+    expect(required("branding-logo-saved").textContent).toBe("Full logo saved");
   });
 });
 
 describe("Settings → Branding: the name and logos as one identity", () => {
-  it("gives the name and the compact logo beside it one status line, which tells how the latest of the two changes went", async () => {
+  function later(): { readonly promise: Promise<void>; readonly release: () => Promise<void> } {
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((settled) => {
+      resolve = settled;
+    });
+    return {
+      promise,
+      release: () =>
+        act(async () => {
+          resolve();
+          await settle();
+        }),
+    };
+  }
+
+  it("gives the name its own status line, and the two logos one line that names which changed", async () => {
     const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
     const identity = required("branding-identity");
     const lines = () => identity.querySelectorAll('[role="status"]');
-    // The first line is the name's and the compact logo's; the second the primary logo's own.
+    // The name's line, beneath it, and the logos' line, beneath both logos.
     expect(lines()).toHaveLength(2);
-    expect(required("branding-logo-status").contains(lines()[1] ?? null)).toBe(true);
+    expect(required("branding-name-status").contains(lines()[0] ?? null)).toBe(true);
+    expect(required("branding-logos-status").contains(lines()[1] ?? null)).toBe(true);
 
     await typeName("Grace Community Church");
     await enterName();
 
     expect(required("branding-name-saved").textContent).toBe("Saved");
-    expect(query("branding-compact-logo-saved")).toBeNull();
+    expect(lines()[1]?.textContent).toBe("");
 
     await chooseFile(png(), "branding-compact-logo");
 
-    // The compact logo was changed last: the line tells of it, and the name's Undo goes with its news.
+    // The compact logo's news is on the logos' line, by name; the name keeps its own, with Undo.
     expect(writes(platform).map((call) => call.path)).toEqual([
       "/api/v1/installation/settings/name",
       "/api/v1/installation/settings/compact-logo",
     ]);
-    expect(lines()[0]?.contains(required("branding-compact-logo-saved"))).toBe(true);
-    expect(query("branding-name-saved")).toBeNull();
-    expect(query("branding-name-undo")).toBeNull();
-    expect(lines()[1]?.textContent).toBe("");
-
-    await typeName("Grace Church");
-    await enterName();
-
+    expect(lines()[1]?.contains(required("branding-compact-logo-saved"))).toBe(true);
+    expect(required("branding-compact-logo-saved").textContent).toBe("Compact logo saved");
     expect(lines()[0]?.contains(required("branding-name-saved"))).toBe(true);
-    expect(query("branding-compact-logo-saved")).toBeNull();
     expect(query("branding-name-undo")).not.toBeNull();
-  });
 
-  it("tells of the primary logo on its own line, beneath its box, and leaves the name's news alone", async () => {
-    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
-    const lines = () => required("branding-identity").querySelectorAll('[role="status"]');
-
-    await typeName("Grace Community Church");
-    await enterName();
     await chooseFile(png());
 
-    expect(writes(platform).map((call) => call.path)).toEqual([
-      "/api/v1/installation/settings/name",
-      "/api/v1/installation/settings/logo",
-    ]);
-    expect(lines()[1]?.contains(required("branding-logo-saved"))).toBe(true);
-    // The name's line still tells of the name, with its Undo.
-    expect(lines()[0]?.contains(required("branding-name-saved"))).toBe(true);
-    expect(query("branding-name-undo")).not.toBeNull();
+    // The latest logo change is the one the line tells of.
+    expect(required("branding-logo-saved").textContent).toBe("Full logo saved");
+    expect(query("branding-compact-logo-saved")).toBeNull();
+  });
+
+  it("says which logo is on its way while it uploads", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    const answer = later();
+    platform.answerNext("PUT /api/v1/installation/settings/compact-logo", {
+      hold: answer.promise,
+      status: 200,
+    });
+
+    await chooseFile(png(), "branding-compact-logo");
+
+    expect(required("branding-compact-logo-uploading").textContent).toBe(
+      "Uploading the compact logo…",
+    );
+    await answer.release();
+    expect(required("branding-compact-logo-saved").textContent).toBe("Compact logo saved");
   });
 });
 
-describe("Settings → Branding: the compact logo beside the primary one (ADR 0133)", () => {
+describe("Settings → Branding: the compact logo beside the full one (ADR 0133)", () => {
   it("uploads the compact logo on its own, against its own revision, and the sidebar and previews use it at once", async () => {
     const { platform } = await render("/settings/branding", {
       logo: true,
       name: NAME,
       sidebar: "both",
     });
-    const primary = `${apiBaseUrl}${platform.logoPath()}`;
-    // With only the primary logo, Name and logo shows it beside the name, as before.
-    expect(sidebarCard()).toEqual({ logo: primary, name: NAME });
+    const full = `${apiBaseUrl}${platform.logoPath()}`;
+    // With only the full logo, Name and logo shows it beside the name, as before.
+    expect(sidebarCard()).toEqual({ logo: full, name: NAME });
     expect(query("branding-compact-logo-preview")).toBeNull();
     expect(required("branding-compact-logo-choose-label").textContent).toBe(
       "Drop your compact logo here or choose a file",
@@ -1759,16 +1868,17 @@ describe("Settings → Branding: the compact logo beside the primary one (ADR 01
     const compact = `${apiBaseUrl}${platform.compactLogoPath()}`;
     expect(required("branding-compact-logo-preview").getAttribute("src")).toBe(compact);
     expect(required("branding-compact-logo-saved")).not.toBeNull();
-    // The primary logo is untouched, and still in its own box.
-    expect(required("branding-logo-preview").getAttribute("src")).toBe(primary);
+    // The full logo is untouched, and still in its own box.
+    expect(required("branding-logo-preview").getAttribute("src")).toBe(full);
     expect(platform.state().logoRevision).toBe(1);
-    // Name and logo now shows the compact logo beside the name, in the sidebar and in its picture;
-    // Logo only still shows the primary logo.
+    // Name and logo and Compact logo only now show the compact logo, in the sidebar and in their
+    // pictures; Full logo only still shows the full logo.
     expect(sidebarCard()).toEqual({ logo: compact, name: NAME });
     const previewLogo = (choice: string) =>
       required(`branding-sidebar-${choice}`).querySelector("img")?.getAttribute("src");
     expect(previewLogo("both")).toBe(compact);
-    expect(previewLogo("logo")).toBe(primary);
+    expect(previewLogo("compact-logo")).toBe(compact);
+    expect(previewLogo("logo")).toBe(full);
   });
 
   it("takes a compact logo dropped on its own box, and checks it as it checks a chosen one", async () => {
@@ -1810,20 +1920,22 @@ describe("Settings → Branding: the compact logo beside the primary one (ADR 01
     expect(platform.state().compactLogoDigest).toBeNull();
   });
 
-  it("removes the compact logo after a confirmation that says the primary logo takes its place", async () => {
+  it("removes the compact logo after a confirmation that says the full logo takes its place", async () => {
     const { platform } = await render("/settings/branding", {
       compactLogo: true,
       logo: true,
       name: NAME,
       sidebar: "both",
     });
-    const primary = `${apiBaseUrl}${platform.logoPath()}`;
+    const full = `${apiBaseUrl}${platform.logoPath()}`;
     expect(sidebarCard()?.logo).toBe(`${apiBaseUrl}${platform.compactLogoPath()}`);
 
     await click("branding-compact-logo-remove");
     const dialog = required("branding-remove-dialog").textContent;
     expect(dialog).toContain("Remove the compact logo?");
-    expect(dialog).toContain("The primary logo shows in its place in the sidebar.");
+    expect(dialog).toContain(
+      "The full logo shows in its place, wherever the sidebar showed the compact logo.",
+    );
     await confirm("branding-remove-dialog", "Remove logo");
 
     expect(writes(platform)).toEqual([
@@ -1835,18 +1947,20 @@ describe("Settings → Branding: the compact logo beside the primary one (ADR 01
     ]);
     expect(required("branding-compact-logo-removed")).not.toBeNull();
     expect(query("branding-compact-logo-preview")).toBeNull();
-    expect(required("branding-logo-preview").getAttribute("src")).toBe(primary);
-    // The primary logo stands in beside the name.
-    expect(sidebarCard()).toEqual({ logo: primary, name: NAME });
+    expect(required("branding-logo-preview").getAttribute("src")).toBe(full);
+    // The full logo stands in beside the name.
+    expect(sidebarCard()).toEqual({ logo: full, name: NAME });
     expect(document.activeElement).toBe(required("branding-compact-logo-choose"));
   });
 
-  it("says, before removing the primary logo, that the compact logo takes its place", async () => {
+  it("says, before removing the full logo, that the compact logo takes its place", async () => {
     await render("/settings/branding", { compactLogo: true, logo: true, name: NAME });
     await click("branding-logo-remove");
     const dialog = required("branding-remove-dialog").textContent;
-    expect(dialog).toContain("Remove the primary logo?");
-    expect(dialog).toContain("The compact logo shows in its place");
+    expect(dialog).toContain("Remove the full logo?");
+    expect(dialog).toContain(
+      "The compact logo shows in its place, on the sign-in page and wherever the sidebar showed the full logo.",
+    );
     await confirm("branding-remove-dialog", "Cancel");
 
     // With no compact logo, the logo comes off everywhere.
