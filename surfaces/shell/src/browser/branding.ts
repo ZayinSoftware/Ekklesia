@@ -8,12 +8,17 @@ import {
 } from "../installation-protocol.js";
 
 /**
- * Where the church's name and logo appear in the shell, and what shows when none is set (ADR 0102
- * §9, DESIGN.md §2.1, §4.2). The platform has no name or mark of its own to put in their place
- * (ADR 0046): with nothing set, every screen uses neutral wording and shows no logo.
+ * Where the church's name and logos appear in the shell, and what shows when none is set (ADR 0102
+ * §9, ADR 0133, DESIGN.md §2.1, §4.2). The platform has no name or mark of its own to put in their
+ * place (ADR 0046): with nothing set, every screen uses neutral wording and shows no logo.
+ *
+ * The church has up to two logos (ADR 0133): the primary one, its full logo or wordmark, and an
+ * optional compact one, a square or icon-like mark. Each place prefers the one that fits its shape,
+ * and uses the other when only that one is set, so an installation with one logo shows it everywhere
+ * it did before.
  *
  * The sidebar choice applies to the sidebar alone. Sign-in, password recovery, verification, the
- * browser tab, and a display's pairing screen show the name and the logo whenever they are set, for
+ * browser tab, and a display's pairing screen show the name and a logo whenever they are set, for
  * every choice, `name` and `hidden` included (the maintainer's decision, 2026-12-05).
  */
 
@@ -21,35 +26,75 @@ import {
 export interface SidebarBrand {
   readonly name?: string;
   readonly logoUrl?: string;
+  /** Which of the two logos `logoUrl` is. */
+  readonly logo?: "primary" | "compact";
+}
+
+/** A logo, the one preferred first: the URL and which one it is, or `undefined` when neither is set. */
+function preferred(
+  presentation: InstallationPresentation,
+  first: "primary" | "compact",
+): Pick<SidebarBrand, "logo" | "logoUrl"> | undefined {
+  const primary = presentation.logo?.url;
+  const compact = presentation.compactLogo?.url;
+  const order =
+    first === "primary"
+      ? ([
+          ["primary", primary],
+          ["compact", compact],
+        ] as const)
+      : ([
+          ["compact", compact],
+          ["primary", primary],
+        ] as const);
+  for (const [logo, logoUrl] of order) {
+    if (logoUrl !== undefined) {
+      return { logo, logoUrl };
+    }
+  }
+  return undefined;
 }
 
 /**
- * The sidebar's identity card for this presentation.
+ * The sidebar's identity card for this presentation (ADR 0133 §2).
  *
- * - `name`: the name. `logo`: the logo, or the name until there is a logo. `both`: whichever of the
- *   two are set. `hidden`: nothing.
- * - On the collapsed rail only a logo fits: the logo when the choice shows it, otherwise nothing.
+ * - `name`: the name.
+ * - `logo`: the primary logo, which has room to show in full; the compact logo when it is the only
+ *   one; the name until there is a logo.
+ * - `both`: the compact logo beside the name, as it fits a row; the primary logo when it is the only
+ *   one; whichever of a logo and the name are set.
+ * - `hidden`: nothing, and no space kept for it.
+ * - On the collapsed rail only a small square fits: the compact logo, or the primary logo when it is
+ *   the only one, for `logo` and `both`. Nothing for `name` and `hidden`.
  */
 export function sidebarBrand(
   presentation: InstallationPresentation,
   collapsed: boolean,
 ): SidebarBrand | undefined {
   const { name, sidebar } = presentation;
-  const logoUrl = presentation.logo?.url ?? null;
-  const showsLogo = (sidebar === "logo" || sidebar === "both") && logoUrl !== null;
-  if (collapsed) {
-    return showsLogo ? { logoUrl } : undefined;
-  }
-  const showsName =
-    name !== null &&
-    (sidebar === "name" || sidebar === "both" || (sidebar === "logo" && !showsLogo));
-  if (!showsLogo && !showsName) {
+  if (sidebar === "hidden") {
     return undefined;
   }
-  return {
-    ...(showsLogo ? { logoUrl } : {}),
-    ...(showsName ? { name } : {}),
-  };
+  if (collapsed) {
+    return sidebar === "name" ? undefined : preferred(presentation, "compact");
+  }
+  if (sidebar === "name") {
+    return name === null ? undefined : { name };
+  }
+  const logo = preferred(presentation, sidebar === "logo" ? "primary" : "compact");
+  const showsName = name !== null && (sidebar === "both" || logo === undefined);
+  if (logo === undefined && !showsName) {
+    return undefined;
+  }
+  return { ...logo, ...(showsName ? { name } : {}) };
+}
+
+/**
+ * The logo on sign-in, password recovery and verification: the primary logo, the church's full
+ * identity above the heading, or the compact logo when it is the only one (ADR 0133 §2).
+ */
+export function identityLogoUrl(presentation: InstallationPresentation): string | null {
+  return preferred(presentation, "primary")?.logoUrl ?? null;
 }
 
 /** The browser tab: "page · name", or the page alone when no name is set. */
@@ -114,11 +159,18 @@ export interface ShellIdentity {
   readonly presentation: InstallationPresentation;
   readonly nameRevision: number;
   readonly logoRevision: number;
+  readonly compactLogoRevision: number;
   readonly sidebarRevision: number;
 }
 
 export function shellIdentity(presentation: InstallationPresentation): ShellIdentity {
-  return { logoRevision: -1, nameRevision: -1, presentation, sidebarRevision: -1 };
+  return {
+    compactLogoRevision: -1,
+    logoRevision: -1,
+    nameRevision: -1,
+    presentation,
+    sidebarRevision: -1,
+  };
 }
 
 /**
@@ -126,6 +178,7 @@ export function shellIdentity(presentation: InstallationPresentation): ShellIden
  * takes the settings' value only when its revision is at least the one shown. An answer that arrives
  * late, such as a save on a page the owner has since left, or a read that began before another
  * change, never puts back an older name, logo, or sidebar choice; a field it is newer for still shows.
+ * Each logo is a field of its own.
  */
 export function reconcileIdentity(
   shown: ShellIdentity,
@@ -133,11 +186,14 @@ export function reconcileIdentity(
 ): ShellIdentity {
   const name = settings.nameRevision >= shown.nameRevision;
   const logo = settings.logoRevision >= shown.logoRevision;
+  const compactLogo = settings.compactLogoRevision >= shown.compactLogoRevision;
   const sidebar = settings.sidebarRevision >= shown.sidebarRevision;
   return {
+    compactLogoRevision: compactLogo ? settings.compactLogoRevision : shown.compactLogoRevision,
     logoRevision: logo ? settings.logoRevision : shown.logoRevision,
     nameRevision: name ? settings.nameRevision : shown.nameRevision,
     presentation: {
+      compactLogo: compactLogo ? settings.compactLogo : shown.presentation.compactLogo,
       logo: logo ? settings.logo : shown.presentation.logo,
       name: name ? settings.name : shown.presentation.name,
       sidebar: sidebar ? settings.sidebar : shown.presentation.sidebar,

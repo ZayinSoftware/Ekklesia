@@ -2129,10 +2129,11 @@ html:has(.ek-shell-mobile-bar) {
   font-weight: ${designToken("typography.weight-bold")};
 }
 
-/* Settings → Branding (ADR 0102 §9, ADR 0129): the church's identity as one piece, a square logo
-   box at the start beside the name, with the logo's own line beneath the name and one status line
-   for both. The name's form and the logo's group lay nothing out themselves (display: contents):
-   their parts take their places in this grid. */
+/* Settings → Branding (ADR 0102 §9, ADR 0129, ADR 0133): the church's identity as one piece, the
+   compact logo's square box at the start beside the name, with that logo's own line beneath the name
+   and one status line for both; the primary logo's wide box beneath them, with its own line and
+   status. The name's form and the compact logo's group lay nothing out themselves (display:
+   contents): their parts take their places in this grid. */
 .ek-shell-identity {
   align-items: start;
   column-gap: ${designToken("spacing.lg")};
@@ -2141,15 +2142,36 @@ html:has(.ek-shell-mobile-bar) {
     "logo name"
     "logo meta"
     ". status"
-    "error error";
+    "error error"
+    "primary primary";
   grid-template-columns: ${LOGO_BOX_SIZE} minmax(0, 1fr);
   max-width: 36rem;
   container-type: inline-size;
 }
 
 .ek-shell-identity__form,
-.ek-shell-identity__logo {
+.ek-shell-identity__logo[data-slot="compactLogo"] {
   display: contents;
+}
+
+/* The primary logo: its title, its wide box, its line, its status and any refusal, one under the
+   other across the identity's whole width. */
+.ek-shell-identity__logo[data-slot="logo"] {
+  display: grid;
+  grid-area: primary;
+  margin-top: ${designToken("spacing.sm")};
+  min-width: 0;
+}
+
+.ek-shell-identity > .ek-shell-identity__logo[data-slot="logo"] > * {
+  grid-area: auto;
+}
+
+.ek-shell-identity__logo-title {
+  color: ${designToken("text.primary")};
+  font-size: ${designToken("typography.size-sm")};
+  font-weight: ${designToken("typography.weight-medium")};
+  margin-bottom: ${designToken("spacing.xs")};
 }
 
 .ek-shell-identity__name {
@@ -2265,6 +2287,13 @@ html:has(.ek-shell-mobile-bar) {
   max-height: 100%;
   max-width: 100%;
   object-fit: contain;
+}
+
+/* The primary logo's box: as tall as the square one, as wide as the identity, so a wordmark shows
+   whole at a size that can be read. */
+.ek-shell-logo-drop[data-shape="wide"] {
+  padding: ${designToken("spacing.md")};
+  width: 100%;
 }
 
 /* Picture choices (VisualChoiceGroup). Each card is the surface it sits on with an edge of its own,

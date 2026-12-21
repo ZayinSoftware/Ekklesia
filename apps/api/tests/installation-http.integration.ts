@@ -35,8 +35,8 @@ import {
  * who isn't one.
  *
  * - **No restart:** against one running API, the owner sets the name and the public presentation
- *   returns it; uploads a logo and its URL serves it, with ADR 0102's delivery headers; removes it
- *   and the URL stops working.
+ *   returns it; uploads a logo and its URL serves it, with ADR 0102's delivery headers; uploads a
+ *   compact logo beside it (ADR 0133), served at its own URL; removes each and its URL stops working.
  * - **The owner's alone:** a signed-in member and an anonymous caller are refused every change, and
  *   nothing they send changes a setting or writes a record.
  * - **Audited:** each change writes exactly one `settings.identity.update` record, attributed to the
@@ -61,6 +61,9 @@ const CHURCH = "Grace Fellowship of Example";
 const SVG = Buffer.from(
   '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><title>Logo</title>' +
     '<circle cx="12" cy="12" r="10" fill="#336699"/></svg>',
+);
+const COMPACT_SVG = Buffer.from(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>',
 );
 const HOSTILE_SVG = Buffer.from(
   '<svg xmlns="http://www.w3.org/2000/svg"><rect width="1" height="1" onload="alert(1)"/></svg>',
@@ -210,6 +213,8 @@ describe.sequential("the church's name and branding over HTTP, without a restart
     const read = await send("GET", "/api/v1/installation/settings", { cookie: ownerCookie });
     expect(read.status).toBe(200);
     return read.body as {
+      compactLogo: { url: string; mediaType: string } | null;
+      compactLogoRevision: number;
       name: string | null;
       nameRevision: number;
       logo: { url: string; mediaType: string } | null;
@@ -284,7 +289,7 @@ describe.sequential("the church's name and branding over HTTP, without a restart
   it("starts neutral: no name, no logo, and the sidebar's default", async () => {
     const shown = await send("GET", "/api/v1/installation/presentation");
     expect(shown.status).toBe(200);
-    expect(shown.body).toEqual({ logo: null, name: null, sidebar: "name" });
+    expect(shown.body).toEqual({ compactLogo: null, logo: null, name: null, sidebar: "name" });
     expect(shown.headers.get("cache-control")).toBe("no-cache");
     expect(shown.headers.get("etag")).toMatch(/^"[A-Za-z0-9_-]{43}"$/u);
     expect(await records()).toEqual([]);
@@ -305,7 +310,7 @@ describe.sequential("the church's name and branding over HTTP, without a restart
       headers: { "if-none-match": etag },
     });
     expect(shown.status).toBe(200);
-    expect(shown.body).toEqual({ logo: null, name: CHURCH, sidebar: "name" });
+    expect(shown.body).toEqual({ compactLogo: null, logo: null, name: CHURCH, sidebar: "name" });
     const unchanged = await send("GET", "/api/v1/installation/presentation", {
       headers: { "if-none-match": shown.headers.get("etag") ?? "" },
     });
@@ -326,6 +331,7 @@ describe.sequential("the church's name and branding over HTTP, without a restart
       logoRevision: 1,
     });
     expect((await send("GET", "/api/v1/installation/presentation")).body).toEqual({
+      compactLogo: null,
       logo: { mediaType: "image/svg+xml", url: logoUrl },
       name: CHURCH,
       sidebar: "name",
@@ -345,6 +351,38 @@ describe.sequential("the church's name and branding over HTTP, without a restart
     expect(revalidated.status).toBe(304);
   });
 
+  it("uploads a compact logo beside it, served at its own URL, leaving the primary logo alone", async () => {
+    const before = await settings();
+    const saved = await send(
+      "PUT",
+      `/api/v1/installation/settings/compact-logo?revision=${before.compactLogoRevision}`,
+      { bytes: COMPACT_SVG, cookie: ownerCookie, headers: { "content-type": "image/svg+xml" } },
+    );
+    expect(saved.status).toBe(200);
+    const digest = createHash("sha256").update(COMPACT_SVG).digest("hex");
+    const compactUrl = `/api/v1/installation/logo/${digest}`;
+    expect(saved.body).toMatchObject({
+      compactLogo: { mediaType: "image/svg+xml", url: compactUrl },
+      compactLogoRevision: before.compactLogoRevision + 1,
+      logo: before.logo,
+      logoRevision: before.logoRevision,
+    });
+    expect((await send("GET", "/api/v1/installation/presentation")).body).toEqual({
+      compactLogo: { mediaType: "image/svg+xml", url: compactUrl },
+      logo: before.logo,
+      name: CHURCH,
+      sidebar: "name",
+    });
+    const served = await send("GET", compactUrl);
+    expect(served.status).toBe(200);
+    expect(served.bytes.equals(COMPACT_SVG)).toBe(true);
+    expect(served.headers.get("content-security-policy")).toBe(
+      "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    );
+    expect(served.headers.get("x-content-type-options")).toBe("nosniff");
+    expect((await send("GET", before.logo?.url ?? "")).status).toBe(200);
+  });
+
   it("refuses a member and an anonymous caller every change, and nothing changes", async () => {
     const before = await settings();
     const recorded = (await records()).length;
@@ -356,6 +394,11 @@ describe.sequential("the church's name and branding over HTTP, without a restart
         route: "sidebar",
       },
       { json: { revision: before.logoRevision }, method: "DELETE", route: "logo" },
+      {
+        json: { revision: before.compactLogoRevision },
+        method: "DELETE",
+        route: "compact-logo",
+      },
     ] as const;
     for (const cookie of [memberCookie, undefined]) {
       for (const attempt of attempts) {
@@ -380,6 +423,16 @@ describe.sequential("the church's name and branding over HTTP, without a restart
         },
       );
       expect(upload.status).toBe(403);
+      const compactUpload = await send(
+        "PUT",
+        `/api/v1/installation/settings/compact-logo?revision=${before.compactLogoRevision}`,
+        {
+          bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>'),
+          ...(cookie === undefined ? {} : { cookie }),
+          headers: { "content-type": "image/svg+xml" },
+        },
+      );
+      expect(compactUpload.status).toBe(403);
       const read = await send("GET", "/api/v1/installation/settings", {
         ...(cookie === undefined ? {} : { cookie }),
       });
@@ -447,7 +500,7 @@ describe.sequential("the church's name and branding over HTTP, without a restart
     });
   });
 
-  it("removes the logo, and its URL stops working", async () => {
+  it("removes each logo on its own, and its URL stops working", async () => {
     const before = await settings();
     const logoUrl = before.logo?.url ?? "";
     const removed = await send("DELETE", "/api/v1/installation/settings/logo", {
@@ -462,6 +515,20 @@ describe.sequential("the church's name and branding over HTTP, without a restart
     const gone = await send("GET", logoUrl);
     expect(gone.status).toBe(404);
     expect(gone.body).toEqual({ code: "NOT_FOUND" });
+
+    // The compact logo stays until it is removed on its own.
+    const compactUrl = before.compactLogo?.url ?? "";
+    expect((await send("GET", compactUrl)).status).toBe(200);
+    const removedCompact = await send("DELETE", "/api/v1/installation/settings/compact-logo", {
+      cookie: ownerCookie,
+      json: { revision: before.compactLogoRevision },
+    });
+    expect(removedCompact.status).toBe(200);
+    expect(removedCompact.body).toMatchObject({
+      compactLogo: null,
+      compactLogoRevision: before.compactLogoRevision + 1,
+    });
+    expect((await send("GET", compactUrl)).status).toBe(404);
   });
 
   it("wrote one record per change, the owner's, with the request's id and never a value", async () => {
@@ -469,8 +536,10 @@ describe.sequential("the church's name and branding over HTTP, without a restart
     expect(written.map((record) => record.metadata)).toEqual([
       { change: "set", field: "name" },
       { change: "set", field: "logo" },
+      { change: "set", field: "compact-logo" },
       { change: "set", field: "sidebar" },
       { change: "cleared", field: "logo" },
+      { change: "cleared", field: "compact-logo" },
     ]);
     for (const record of written) {
       expect(record.actor_id).toBe(ownerId);

@@ -1,0 +1,9 @@
+-- The compact logo (ADR 0133): optional, beside the primary logo, which keeps the `logo_*` columns and
+-- every installation's existing logo. It starts empty, so an upgraded installation shows exactly what
+-- it showed before until its owner adds one. Its rules are the primary logo's.
+ALTER TABLE "ekklesia_core_installation_branding" ADD COLUMN "compact_logo_media_type" text;--> statement-breakpoint
+ALTER TABLE "ekklesia_core_installation_branding" ADD COLUMN "compact_logo_bytes" "bytea";--> statement-breakpoint
+ALTER TABLE "ekklesia_core_installation_branding" ADD COLUMN "compact_logo_digest" text;--> statement-breakpoint
+ALTER TABLE "ekklesia_core_installation_branding" ADD COLUMN "compact_logo_revision" bigint DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE "ekklesia_core_installation_branding" ADD CONSTRAINT "ekklesia_core_installation_branding_compact_logo_check" CHECK (("ekklesia_core_installation_branding"."compact_logo_media_type" is null and "ekklesia_core_installation_branding"."compact_logo_bytes" is null and "ekklesia_core_installation_branding"."compact_logo_digest" is null) or ("ekklesia_core_installation_branding"."compact_logo_media_type" is not null and "ekklesia_core_installation_branding"."compact_logo_bytes" is not null and "ekklesia_core_installation_branding"."compact_logo_digest" is not null and "ekklesia_core_installation_branding"."compact_logo_media_type" in ('image/png', 'image/svg+xml') and octet_length("ekklesia_core_installation_branding"."compact_logo_bytes") between 1 and 262144 and "ekklesia_core_installation_branding"."compact_logo_digest" = encode(sha256("ekklesia_core_installation_branding"."compact_logo_bytes"), 'hex')));--> statement-breakpoint
+ALTER TABLE "ekklesia_core_installation_branding" ADD CONSTRAINT "ekklesia_core_installation_branding_compact_logo_revision_check" CHECK ("ekklesia_core_installation_branding"."compact_logo_revision" >= 0);

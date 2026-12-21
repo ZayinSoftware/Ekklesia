@@ -64,6 +64,7 @@ import {
 } from "./appearance-preference.js";
 import { BrandingSettingsPage } from "./BrandingSettingsPage.js";
 import {
+  identityLogoUrl,
   reconcileIdentity,
   type ShellIdentity,
   shellIdentity,
@@ -960,10 +961,11 @@ export function HostApp(props: HostAppProps): ReactElement {
   const shownTitle = state.status === "anonymous" ? "Sign in" : pageTitle;
   const documentTitle =
     shownTitle === undefined ? undefined : titleWithName(shownTitle, presentation);
-  // Sign-in and recovery show the name and the logo whenever they are set, whatever the sidebar's
-  // choice (ADR 0102 §9; the maintainer's decision, 2026-12-05).
+  // Sign-in and recovery show the name and a logo whenever they are set, whatever the sidebar's
+  // choice (ADR 0102 §9; the maintainer's decision, 2026-12-05): the primary logo, or the compact
+  // one when it is the only one (ADR 0133).
   const identity: AuthIdentity = {
-    logoUrl: presentation.logo?.url ?? null,
+    logoUrl: identityLogoUrl(presentation),
     name: presentation.name,
   };
 

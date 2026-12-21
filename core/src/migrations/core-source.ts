@@ -22,7 +22,7 @@ export const CORE_MIGRATION_SOURCE_ID: ModuleId = "core";
  * as a test reaching an earlier release's state does, has nothing those checks describe. A unit test
  * keeps it equal to the last migration in `core/drizzle`.
  */
-export const NEWEST_CORE_MIGRATION_TAG = "0027_password_reset_stored_hashed";
+export const NEWEST_CORE_MIGRATION_TAG = "0028_installation_compact_logo";
 
 export interface CoreMigrationDiscoveryOptions {
   readonly coreMigrationsDirectory: string;

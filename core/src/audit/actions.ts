@@ -1296,10 +1296,12 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     targetKind: "installation",
     subjectAccount: "none",
     permission: "none",
-    // Which of the church's name, its logo, or the sidebar's choice changed, and whether it was set
-    // or cleared. One record per changed field. The sidebar's choice is always set, never cleared.
+    // Which of the church's name, its logo, its compact logo, or the sidebar's choice changed, and
+    // whether it was set or cleared. One record per changed field. The sidebar's choice is always
+    // set, never cleared. `compact-logo` joined the enumeration within `actionVersion` 1 (ADR 0133):
+    // no existing value changes meaning, and every earlier record still validates.
     metadata: {
-      field: { kind: "enum", values: ["name", "logo", "sidebar"] },
+      field: { kind: "enum", values: ["name", "logo", "compact-logo", "sidebar"] },
       change: { kind: "enum", values: ["set", "cleared"] },
     },
   }),

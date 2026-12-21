@@ -226,6 +226,8 @@ async function render(
     if (url.endsWith("/api/v1/installation/settings")) {
       return sections.includes("branding")
         ? Response.json({
+            compactLogo: null,
+            compactLogoRevision: 0,
             logo: null,
             logoRevision: 0,
             name: null,

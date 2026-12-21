@@ -5,6 +5,33 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Settings → Branding: a compact logo beside the primary logo (ADR 0133)
+
+**For operators. Migration `core:0028_installation_compact_logo` is applied by
+`pnpm migrations:apply`** (and so by an install or upgrade run). It is additive: four columns on the
+branding table, empty, and their checks. No new table, privilege, trigger or audit action.
+
+- **What changes for the church.** Settings → Branding takes two logos: the **primary logo**, the
+  church's full logo or wordmark (the logo an installation already has becomes this one, with nothing
+  to do), and an optional **compact logo**, a square or icon-like mark. Each is uploaded, replaced and
+  removed on its own, with the same rules as before (PNG or SVG, at most 256 KiB, checked by the
+  server, only ever shown as an image).
+- **Where each shows.** *Logo only* shows the primary logo; *Name and logo* shows the compact logo
+  beside the name; the collapsed sidebar shows the compact logo. Each uses the other logo when it is
+  the only one, so an installation with one logo looks exactly as it did. Sign-in shows the primary
+  logo, or the compact logo when it is the only one. *Hidden* still shows nothing and keeps no space.
+- **The API.** The presentation and the owner's settings gain `compactLogo` (and the settings
+  `compactLogoRevision`); the compact logo's routes are `PUT` and `DELETE`
+  `/api/v1/installation/settings/compact-logo`, and it is delivered at
+  `/api/v1/installation/logo/<digest>` as the primary logo is. `settings.identity.update` records
+  name the compact logo's changes `compact-logo`.
+- **A Dashboard tab left open across the upgrade** reads the new presentation as one it doesn't
+  know, and shows neutral wording until it is reloaded.
+- **Rolling back the Core release after applying it:** the earlier release's code reads and writes
+  only the columns it knows, so the compact logo isn't shown and the primary logo is, as before. Its
+  `migrations:apply` refuses a migration it doesn't know (`MIGRATION_UNKNOWN_APPLIED`), as after any
+  rollback across a migration. Roll forward to clear it: nothing is applied again.
+
 ## A quiesced backup no longer refuses when a stopped service is found running (#231)
 
 **For operators:** a quiesced backup (`backup --quiesced`, and every upgrade's restore point) could,

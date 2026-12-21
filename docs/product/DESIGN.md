@@ -40,8 +40,8 @@ There must be no hard-coded **Ekklesia** branding in normal user-facing UI.
 Visible identity comes from instance configuration:
 
 - Church/product name.
-- Church logo.
-- Optional compact/icon logo.
+- Church logo (the primary logo: the full logo, wordmark, or horizontal branding).
+- Optional compact/icon logo (a square or icon-like mark; ADR 0133).
 - Theme colors.
 - Website identity.
 - Email presentation.
@@ -352,6 +352,7 @@ Dashboard branding should support:
 
 - Church name.
 - SVG logo.
+- A primary logo, the church's full logo or wordmark, and an optional compact logo, a square or icon-like mark for small spaces. Each place uses the one that fits its shape, and the other when it is the only one, so a church that sets one logo sees it everywhere a logo shows (ADR 0133).
 - Optional separate light/dark logo treatment if needed.
 - Optional app/favicon override.
 
@@ -411,7 +412,7 @@ Desktop uses a **collapsible left sidebar**.
 
 Expanded state:
 
-- Church logo and church name if enabled.
+- Church logo and church name if enabled: the primary logo for logo only, the compact logo beside the name for name and logo.
 - Group/folder hierarchy.
 - Module icons + labels.
 - Module sub-navigation.
@@ -420,11 +421,13 @@ Expanded state:
 
 Collapsed state:
 
-- Logo only if branding is enabled.
+- Logo only if branding is enabled: the compact logo, or the primary logo when it is the only one.
 - Navigation icons only.
 - Clear accessible tooltips/labels for icon-only controls.
 
 Sidebar branding has four settings: the church's name only (the default), logo only, name and logo, or hidden. Hidden removes the whole branding card and the space it takes, and never substitutes product branding. It is a sidebar presentation preference only: the configured church name and logo stay stored and available for their other uses. Decided by the maintainer on 2026-12-04 (Stage 2.5a slice S4; ADR 0102 §9).
+
+Which logo shows follows its space (the maintainer's request of 2026-12-21, ADR 0133): logo only shows the primary logo, name and logo shows the compact logo beside the name, and the collapsed sidebar shows the compact logo. Each uses the other logo when it is the only one, and with no logo, logo only and name and logo show the name. A logo always keeps its own shape.
 
 No persistent top navigation bar is required for ordinary application navigation.
 

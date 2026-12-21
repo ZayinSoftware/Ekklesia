@@ -36,17 +36,20 @@ export const ekklesiaCoreInstallationIdentity = pgTable(
 );
 
 /**
- * The installation's logo and how the sidebar shows the church (ADR 0102 §9): one row, seeded by
- * migration 0025 with no logo and the name in the sidebar.
+ * The installation's logos and how the sidebar shows the church (ADR 0102 §9, ADR 0133): one row,
+ * seeded by migration 0025 with no logo and the name in the sidebar.
  *
- * The logo is its bytes, its media type, and the SHA-256 of its bytes, all present or all absent;
- * the digest names the logo in its URL (`/api/v1/installation/logo/<digest>`), so a changed logo is a
- * new URL and an unchanged one stays cached. The database itself holds the digest to its bytes, and
- * the size to ADR 0102's 256 KiB. The bytes are checked again before every delivery, so a row
- * written outside the API is never served unchecked.
+ * Two logos, each optional: the primary logo (`logo_*`, the church's full logo, wordmark or
+ * horizontal branding, and the one logo installations had before ADR 0133) and the compact logo
+ * (`compact_logo_*`, square or icon-like, added by migration 0028). Each is its bytes, its media
+ * type, and the SHA-256 of its bytes, all present or all absent; the digest names the logo in its URL
+ * (`/api/v1/installation/logo/<digest>`), so a changed logo is a new URL and an unchanged one stays
+ * cached. The database itself holds each digest to its bytes, and each size to ADR 0102's 256 KiB.
+ * The bytes are checked again before every delivery, so a row written outside the API is never
+ * served unchecked.
  *
- * The logo and the sidebar choice each have their own revision, so changing one never overwrites a
- * concurrent change to the other.
+ * Each logo and the sidebar choice have their own revision, so changing one never overwrites a
+ * concurrent change to another.
  */
 export const ekklesiaCoreInstallationBranding = pgTable(
   "ekklesia_core_installation_branding",
@@ -56,6 +59,10 @@ export const ekklesiaCoreInstallationBranding = pgTable(
     logoBytes: bytea("logo_bytes"),
     logoDigest: text("logo_digest"),
     logoRevision: bigint("logo_revision", { mode: "number" }).notNull().default(0),
+    compactLogoMediaType: text("compact_logo_media_type"),
+    compactLogoBytes: bytea("compact_logo_bytes"),
+    compactLogoDigest: text("compact_logo_digest"),
+    compactLogoRevision: bigint("compact_logo_revision", { mode: "number" }).notNull().default(0),
     sidebar: text("sidebar").notNull().default("name"),
     sidebarRevision: bigint("sidebar_revision", { mode: "number" }).notNull().default(0),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
@@ -74,6 +81,15 @@ export const ekklesiaCoreInstallationBranding = pgTable(
     check(
       "ekklesia_core_installation_branding_revision_check",
       sql`${table.logoRevision} >= 0 and ${table.sidebarRevision} >= 0`,
+    ),
+    check(
+      "ekklesia_core_installation_branding_compact_logo_check",
+      // As the primary logo's check: each branch is written so it is never NULL.
+      sql`(${table.compactLogoMediaType} is null and ${table.compactLogoBytes} is null and ${table.compactLogoDigest} is null) or (${table.compactLogoMediaType} is not null and ${table.compactLogoBytes} is not null and ${table.compactLogoDigest} is not null and ${table.compactLogoMediaType} in ('image/png', 'image/svg+xml') and octet_length(${table.compactLogoBytes}) between 1 and 262144 and ${table.compactLogoDigest} = encode(sha256(${table.compactLogoBytes}), 'hex'))`,
+    ),
+    check(
+      "ekklesia_core_installation_branding_compact_logo_revision_check",
+      sql`${table.compactLogoRevision} >= 0`,
     ),
   ],
 );

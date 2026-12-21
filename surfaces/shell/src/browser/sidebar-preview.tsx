@@ -9,10 +9,11 @@ import { ShellBrand } from "./ShellNavigation.js";
  * plain rows beneath.
  *
  * The card is the sidebar's own (`ShellBrand`, which decides what shows through `sidebarBrand`), with
- * this church's name and logo, so the picture shows what the choice really does: a long name wraps
- * and stops where it would, a wordmark goes above the name, and with no logo yet the logo choices
- * show the name, as the sidebar does, never a stand-in logo. Hidden shows no card and keeps no room
- * for one: the rows start at the top.
+ * this church's name and logos, so the picture shows what the choice really does: Logo only shows the
+ * primary logo and Name and logo the compact one, each standing in for the other when it is the only
+ * one (ADR 0133); a long name wraps and stops where it would, a wordmark goes above the name, and
+ * with no logo yet the logo choices show the name, as the sidebar does, never a stand-in logo. Hidden
+ * shows no card and keeps no room for one: the rows start at the top.
  *
  * Decorative: the option's label names it, and the whole picture is hidden from assistive
  * technology by the card it sits in.

@@ -34,7 +34,8 @@ import {
  * can neither add nor remove one; the database refuses a logo whose digest is not its bytes'; each
  * field's revision stops a stale change without blocking another field's; concurrent changes from
  * the same revision commit one; each change and its audit record commit together and never carry a
- * value; and a row written outside the store is checked before it is shown or delivered.
+ * value; and a row written outside the store is checked before it is shown or delivered. The compact
+ * logo (ADR 0133, migration 0028) sits beside the primary one with its own revision and record.
  */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -163,6 +164,8 @@ describe.sequential("live installation store", () => {
   it("starts with no name, no logo, and the name in the sidebar", async () => {
     settings = await store.readSettings();
     expect(settings).toEqual({
+      compactLogo: null,
+      compactLogoRevision: 0,
       logo: null,
       logoRevision: 0,
       name: null,
@@ -170,7 +173,12 @@ describe.sequential("live installation store", () => {
       sidebar: "name",
       sidebarRevision: 0,
     });
-    expect(await store.readPresentation()).toEqual({ logo: null, name: null, sidebar: "name" });
+    expect(await store.readPresentation()).toEqual({
+      compactLogo: null,
+      logo: null,
+      name: null,
+      sidebar: "name",
+    });
     expect(await readName()).toEqual({ state: "not-configured" });
   });
 
@@ -241,6 +249,66 @@ describe.sequential("live installation store", () => {
     expect(await store.readLogo("not-a-digest")).toBeUndefined();
   });
 
+  it("keeps the compact logo its own: its own revision and record, delivered by its own digest", async () => {
+    const primary = await svg();
+    const compact = await png();
+    const recorded = (await identityRecords(database.runtimeUrl)).length;
+    // The primary logo's revision is 2 by now; the compact logo's own is still 0.
+    expect(
+      await refusal(
+        store.setCompactLogo({
+          actor,
+          bytes: compact,
+          expectedRevision: 2,
+          mediaType: "image/png",
+        }),
+      ),
+    ).toBe("INSTALLATION_CHANGED");
+    settings = await store.setCompactLogo({
+      actor,
+      bytes: compact,
+      expectedRevision: 0,
+      mediaType: "image/png",
+    });
+    expect(settings).toMatchObject({
+      compactLogo: { digest: installationLogoDigest(compact), mediaType: "image/png" },
+      compactLogoRevision: 1,
+      logo: { digest: installationLogoDigest(primary), mediaType: "image/svg+xml" },
+      logoRevision: 2,
+    });
+    expect(await newStore().readPresentation()).toMatchObject({
+      compactLogo: settings.compactLogo,
+      logo: settings.logo,
+    });
+    expect((await store.readLogo(installationLogoDigest(compact)))?.bytes.equals(compact)).toBe(
+      true,
+    );
+    expect((await store.readLogo(installationLogoDigest(primary)))?.bytes.equals(primary)).toBe(
+      true,
+    );
+    // Saving the same file again records nothing; the record names the field, never the file.
+    settings = await store.setCompactLogo({
+      actor,
+      bytes: compact,
+      expectedRevision: 0,
+      mediaType: "image/png",
+    });
+    expect(settings.compactLogoRevision).toBe(1);
+    expect(
+      (await identityRecords(database.runtimeUrl)).slice(recorded).map((record) => record.metadata),
+    ).toEqual([{ change: "set", field: "compact-logo" }]);
+    expect(
+      await refusal(
+        store.setCompactLogo({
+          actor,
+          bytes: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>1</script></svg>'),
+          expectedRevision: 1,
+          mediaType: "image/svg+xml",
+        }),
+      ),
+    ).toBe("INSTALLATION_LOGO_INVALID INSTALLATION_LOGO_UNSAFE");
+  });
+
   it("hides the sidebar's branding, and keeps the name and logo for everything else", async () => {
     const before = await store.readSettings();
     expect(before.sidebar).toBe("both");
@@ -261,6 +329,7 @@ describe.sequential("live installation store", () => {
     });
     // Stored: another store reads it from the database, and so does the runtime role.
     expect(await newStore().readPresentation()).toEqual({
+      compactLogo: before.compactLogo,
       logo,
       name: before.name,
       sidebar: "hidden",
@@ -374,17 +443,29 @@ describe.sequential("live installation store", () => {
     expect((await store.readSettings()).nameRevision).toBe(current.nameRevision + 1);
   });
 
-  it("removes the logo and clears the name, recording each as cleared", async () => {
+  it("removes each logo on its own and clears the name, recording each as cleared", async () => {
     const current = await store.readSettings();
+    const compact = current.compactLogo;
+    expect(compact).not.toBeNull();
     settings = await store.removeLogo({ actor, expectedRevision: current.logoRevision });
     expect(settings.logo).toBeNull();
+    // The compact logo stays, and is still delivered.
+    expect(settings.compactLogo).toEqual(compact);
+    expect((await store.readLogo(compact?.digest ?? ""))?.mediaType).toBe("image/png");
+    settings = await store.removeCompactLogo({
+      actor,
+      expectedRevision: current.compactLogoRevision,
+    });
+    expect(settings.compactLogo).toBeNull();
+    expect(await store.readLogo(compact?.digest ?? "")).toBeUndefined();
     settings = await store.setName({ actor, expectedRevision: current.nameRevision, name: null });
     expect(settings.name).toBeNull();
     expect(await readName()).toEqual({ state: "not-configured" });
     expect(
-      (await identityRecords(database.runtimeUrl)).slice(-2).map((record) => record.metadata),
+      (await identityRecords(database.runtimeUrl)).slice(-3).map((record) => record.metadata),
     ).toEqual([
       { change: "cleared", field: "logo" },
+      { change: "cleared", field: "compact-logo" },
       { change: "cleared", field: "name" },
     ]);
   });
@@ -392,19 +473,28 @@ describe.sequential("live installation store", () => {
   it("holds the logo's bytes, type, digest and size in the database itself", async () => {
     const runtime = database.runtimeUrl;
     const bytes = await png();
-    const update = (mediaType: string | null, value: Buffer | null, digest: string | null) =>
-      attempt(
-        runtime,
-        `UPDATE ekklesia_core_installation_branding
-            SET logo_media_type = $1, logo_bytes = $2, logo_digest = $3`,
-        [mediaType, value, digest],
-      );
-    expect(await update("image/png", bytes, "0".repeat(64))).toBe("23514");
-    expect(await update("image/gif", bytes, installationLogoDigest(bytes))).toBe("23514");
-    expect(await update(null, bytes, installationLogoDigest(bytes))).toBe("23514");
-    expect(await update("image/png", null, null)).toBe("23514");
-    const large = Buffer.alloc(256 * 1024 + 1);
-    expect(await update("image/png", large, installationLogoDigest(large))).toBe("23514");
+    for (const prefix of ["logo", "compact_logo"]) {
+      const update = (mediaType: string | null, value: Buffer | null, digest: string | null) =>
+        attempt(
+          runtime,
+          `UPDATE ekklesia_core_installation_branding
+              SET ${prefix}_media_type = $1, ${prefix}_bytes = $2, ${prefix}_digest = $3`,
+          [mediaType, value, digest],
+        );
+      expect(await update("image/png", bytes, "0".repeat(64)), prefix).toBe("23514");
+      expect(await update("image/gif", bytes, installationLogoDigest(bytes)), prefix).toBe("23514");
+      expect(await update(null, bytes, installationLogoDigest(bytes)), prefix).toBe("23514");
+      expect(await update("image/png", null, null), prefix).toBe("23514");
+      const large = Buffer.alloc(256 * 1024 + 1);
+      expect(await update("image/png", large, installationLogoDigest(large)), prefix).toBe("23514");
+      expect(
+        await attempt(
+          runtime,
+          `UPDATE ekklesia_core_installation_branding SET ${prefix}_revision = -1`,
+        ),
+        prefix,
+      ).toBe("23514");
+    }
     expect(
       await attempt(runtime, "UPDATE ekklesia_core_installation_identity SET name = ' padded '"),
     ).toBe("23514");
@@ -428,7 +518,9 @@ describe.sequential("live installation store", () => {
       await attempt(
         database.ownerUrl,
         `UPDATE ekklesia_core_installation_branding
-            SET logo_media_type = 'image/svg+xml', logo_bytes = $1, logo_digest = $2`,
+            SET logo_media_type = 'image/svg+xml', logo_bytes = $1, logo_digest = $2,
+                compact_logo_media_type = 'image/svg+xml', compact_logo_bytes = $1,
+                compact_logo_digest = $2`,
         [unsafe, digest],
       ),
     ).toBe("ok");
@@ -438,7 +530,12 @@ describe.sequential("live installation store", () => {
       ]),
     ).toBe("ok");
     for (const reader of [store, newStore()]) {
-      expect(await reader.readPresentation()).toEqual({ logo: null, name: null, sidebar: "both" });
+      expect(await reader.readPresentation()).toEqual({
+        compactLogo: null,
+        logo: null,
+        name: null,
+        sidebar: "both",
+      });
       expect(await reader.readLogo(digest)).toBeUndefined();
     }
     expect(await readName()).toEqual({ state: "not-configured" });

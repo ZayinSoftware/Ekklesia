@@ -8,7 +8,8 @@ import {
 } from "../installation-protocol.js";
 
 /**
- * What Settings → Branding uses for the church's name, logo and sidebar (ADR 0102 §9, ADR 0129):
+ * What Settings → Branding uses for the church's name, logos and sidebar (ADR 0102 §9, ADR 0129,
+ * ADR 0133):
  * reading the settings, adopting the settings an answer carries, and how a failed change reads.
  *
  * The rule every change follows (the maintainer's, from Settings → Email's review): only the server's own
@@ -42,7 +43,13 @@ export interface ActionFailure extends FailureCopy {
   readonly uncertain: boolean;
 }
 
-export type IdentityAction = "name" | "sidebar" | "upload" | "remove-logo";
+export type IdentityAction =
+  | "name"
+  | "sidebar"
+  | "upload"
+  | "remove-logo"
+  | "upload-compact-logo"
+  | "remove-compact-logo";
 
 export function failureOf(error: unknown): InstallationFailure {
   return error instanceof HostInstallationError
@@ -69,9 +76,11 @@ const REFUSED_BEFORE_ANY_CHANGE: readonly string[] = [
 /** Each change's own refusals of the value it was given, also made before anything is written. */
 const REFUSED_VALUE: Readonly<Record<IdentityAction, readonly string[]>> = Object.freeze({
   name: ["400 INSTALLATION_NAME_INVALID"],
+  "remove-compact-logo": [],
   "remove-logo": [],
   sidebar: ["400 INSTALLATION_SIDEBAR_INVALID"],
   upload: ["400 INSTALLATION_LOGO_INVALID", "415 INSTALLATION_LOGO_INVALID"],
+  "upload-compact-logo": ["400 INSTALLATION_LOGO_INVALID", "415 INSTALLATION_LOGO_INVALID"],
 });
 
 /**
@@ -86,16 +95,22 @@ export function isServerRefusal(failure: InstallationFailure, action: IdentityAc
 
 const UNKNOWN_TITLE: Readonly<Record<IdentityAction, string>> = Object.freeze({
   name: "It isn't known whether the name was saved",
-  "remove-logo": "It isn't known whether the logo was removed",
+  "remove-compact-logo": "It isn't known whether the compact logo was removed",
+  "remove-logo": "It isn't known whether the primary logo was removed",
   sidebar: "It isn't known whether the sidebar choice was saved",
-  upload: "It isn't known whether the logo was saved",
+  upload: "It isn't known whether the primary logo was saved",
+  "upload-compact-logo": "It isn't known whether the compact logo was saved",
 });
 
 const NOT_DONE: Readonly<Record<IdentityAction, string>> = Object.freeze({
   name: "The name couldn't be saved, so nothing changed. Try again in a moment.",
-  "remove-logo": "The logo couldn't be removed, so nothing changed. Try again in a moment.",
+  "remove-compact-logo":
+    "The compact logo couldn't be removed, so nothing changed. Try again in a moment.",
+  "remove-logo": "The primary logo couldn't be removed, so nothing changed. Try again in a moment.",
   sidebar: "The sidebar choice couldn't be saved, so nothing changed. Try again in a moment.",
-  upload: "The logo couldn't be saved, so nothing changed. Try again in a moment.",
+  upload: "The primary logo couldn't be saved, so nothing changed. Try again in a moment.",
+  "upload-compact-logo":
+    "The compact logo couldn't be saved, so nothing changed. Try again in a moment.",
 });
 
 /**
@@ -154,8 +169,11 @@ export function newestSettings(
 ): InstallationSettings {
   const name = theirs.nameRevision >= mine.nameRevision ? theirs : mine;
   const logo = theirs.logoRevision >= mine.logoRevision ? theirs : mine;
+  const compactLogo = theirs.compactLogoRevision >= mine.compactLogoRevision ? theirs : mine;
   const sidebar = theirs.sidebarRevision >= mine.sidebarRevision ? theirs : mine;
   return {
+    compactLogo: compactLogo.compactLogo,
+    compactLogoRevision: compactLogo.compactLogoRevision,
     logo: logo.logo,
     logoRevision: logo.logoRevision,
     name: name.name,

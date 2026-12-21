@@ -24,8 +24,9 @@ import { requirePlatformOwner } from "./platform-owner-gate.js";
 import { serviceAuditContext } from "./request-audit-context.js";
 
 /**
- * Settings → General and Settings → Branding's API (ADR 0102 §9): the platform owner reads and
- * changes the church's name, its logo, and the sidebar's choice, without a restart.
+ * Settings → Branding's API (ADR 0102 §9, ADR 0129, ADR 0133): the platform owner reads and changes
+ * the church's name, its two logos (the primary logo and the compact logo), and the sidebar's choice,
+ * without a restart.
  *
  * - Every route is the platform owner's alone (`requirePlatformOwner`, the one owner gate), behind
  *   the cross-site refusal. A change also needs a trusted `Origin` and fits its body limit: the
@@ -33,9 +34,10 @@ import { serviceAuditContext } from "./request-audit-context.js";
  *   which runs after the owner gate, reads the file. A refused upload goes no further than the one
  *   piece the platform's limiter may hold (#111).
  * - Each field changes on its own, against the revision the owner read: the name and the sidebar's
- *   choice with `{ revision, ... }` in a JSON body, the logo with `?revision=N` and the file itself as
- *   the body, typed `image/png` or `image/svg+xml`. A stale revision is `409
- *   INSTALLATION_CHANGED`, and a change to one field never refuses or overwrites another.
+ *   choice with `{ revision, ... }` in a JSON body, each logo with `?revision=N` and the file itself
+ *   as the body, typed `image/png` or `image/svg+xml`, at its own path (`/logo` for the primary
+ *   logo, `/compact-logo` for the compact one). A stale revision is `409 INSTALLATION_CHANGED`, and a
+ *   change to one field never refuses or overwrites another.
  * - Core's store checks every value, commits the change and its `settings.identity.update` audit
  *   record together, and records nothing when the value is already stored. Every success answers
  *   with the settings as they now are.
@@ -50,12 +52,14 @@ import { serviceAuditContext } from "./request-audit-context.js";
 export const INSTALLATION_SETTINGS_PATH = "/api/v1/installation/settings";
 export const INSTALLATION_SETTINGS_NAME_PATH = `${INSTALLATION_SETTINGS_PATH}/name`;
 export const INSTALLATION_SETTINGS_LOGO_PATH = `${INSTALLATION_SETTINGS_PATH}/logo`;
+export const INSTALLATION_SETTINGS_COMPACT_LOGO_PATH = `${INSTALLATION_SETTINGS_PATH}/compact-logo`;
 export const INSTALLATION_SETTINGS_SIDEBAR_PATH = `${INSTALLATION_SETTINGS_PATH}/sidebar`;
 
 /** What Settings → General and Branding show: the presentation with each field's revision. */
 export interface InstallationSettingsResponse extends InstallationPresentationResponse {
   readonly nameRevision: number;
   readonly logoRevision: number;
+  readonly compactLogoRevision: number;
   readonly sidebarRevision: number;
 }
 
@@ -70,6 +74,8 @@ type Failure = { readonly status: 400 | 409 | 415 | 500 | 503; readonly body: ob
 
 function settingsView(settings: InstallationSettings): InstallationSettingsResponse {
   return {
+    compactLogo: installationLogoView(settings.compactLogo),
+    compactLogoRevision: settings.compactLogoRevision,
     logo: installationLogoView(settings.logo),
     logoRevision: settings.logoRevision,
     name: settings.name,
@@ -231,13 +237,19 @@ export function createInstallationSettingsRoutes(
     },
   );
 
-  routes.put(
-    INSTALLATION_SETTINGS_LOGO_PATH,
-    refuseCrossSite,
-    requireOrigin,
-    logoLimit,
-    requireOwner,
-    async (c) => {
+  // The two logos' routes are one shape (ADR 0133): each logo has its own path and revision, and
+  // the same checks, limits and answers.
+  const logoRoutes = [
+    { path: INSTALLATION_SETTINGS_LOGO_PATH, remove: store.removeLogo, set: store.setLogo },
+    {
+      path: INSTALLATION_SETTINGS_COMPACT_LOGO_PATH,
+      remove: store.removeCompactLogo,
+      set: store.setCompactLogo,
+    },
+  ] as const;
+
+  for (const logo of logoRoutes) {
+    routes.put(logo.path, refuseCrossSite, requireOrigin, logoLimit, requireOwner, async (c) => {
       noStore(c);
       const expectedRevision = queryRevision(c);
       if (expectedRevision === undefined) {
@@ -265,26 +277,19 @@ export function createInstallationSettingsRoutes(
         );
       }
       const context = await changeContext(c);
-      return answer(c, () => store.setLogo({ ...context, bytes, expectedRevision, mediaType }));
-    },
-  );
+      return answer(c, () => logo.set({ ...context, bytes, expectedRevision, mediaType }));
+    });
 
-  routes.delete(
-    INSTALLATION_SETTINGS_LOGO_PATH,
-    refuseCrossSite,
-    requireOrigin,
-    jsonLimit,
-    requireOwner,
-    async (c) => {
+    routes.delete(logo.path, refuseCrossSite, requireOrigin, jsonLimit, requireOwner, async (c) => {
       noStore(c);
       const expectedRevision = (await readExactObject(c, ["revision"]))?.revision;
       if (!isRevision(expectedRevision)) {
         return invalidRequest(c);
       }
       const context = await changeContext(c);
-      return answer(c, () => store.removeLogo({ ...context, expectedRevision }));
-    },
-  );
+      return answer(c, () => logo.remove({ ...context, expectedRevision }));
+    });
+  }
 
   return routes;
 }

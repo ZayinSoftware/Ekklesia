@@ -48,6 +48,7 @@ export {
   INSTALLATION_SIDEBAR_CHOICES,
   type InstallationLogo,
   type InstallationLogoReference,
+  type InstallationLogoSlot,
   type InstallationNameSource,
   type InstallationPresentation,
   type InstallationSettings,

@@ -1,8 +1,8 @@
 import { type EkklesiaHostConfig, resolveApiUrl } from "./host-protocol.js";
 
 /**
- * How the shell reads the church's name and logo, how Settings → Branding changes them
- * (ADR 0102 §9, ADR 0046; the routes are slice S4b's, `apps/api/src/installation-routes.ts` and
+ * How the shell reads the church's name and logos, how Settings → Branding changes them
+ * (ADR 0102 §9, ADR 0046, ADR 0133; the routes are slice S4b's, `apps/api/src/installation-routes.ts` and
  * `apps/api/src/installation-settings-routes.ts`), and what Settings → System shows (ADR 0130).
  *
  * Part of the shell's protocol boundary, beside `host-protocol.ts` and `mail-protocol.ts`: framework
@@ -12,8 +12,8 @@ import { type EkklesiaHostConfig, resolveApiUrl } from "./host-protocol.js";
  *
  * - **The presentation** is public: sign-in shows the name before anyone signs in. It is asked for
  *   with `cache: "no-cache"`, so the browser revalidates it with its `ETag` on every load and a
- *   change in Settings is seen on the next one. Its logo URL is resolved here, so a page only ever
- *   puts it in an image's `src`.
+ *   change in Settings is seen on the next one. Its logo URLs are resolved here, so a page only ever
+ *   puts one in an image's `src`.
  * - **The settings** are the platform owner's alone. Each change names the revision of its own field
  *   that the page read, and every other request is `no-store`. Every request carries credentials and
  *   follows no redirect, as the host protocol's do.
@@ -21,6 +21,7 @@ import { type EkklesiaHostConfig, resolveApiUrl } from "./host-protocol.js";
 
 export const INSTALLATION_PRESENTATION_PATH = "/api/v1/installation/presentation";
 export const INSTALLATION_SETTINGS_PATHS = Object.freeze({
+  compactLogo: "/api/v1/installation/settings/compact-logo",
   logo: "/api/v1/installation/settings/logo",
   name: "/api/v1/installation/settings/name",
   settings: "/api/v1/installation/settings",
@@ -35,6 +36,13 @@ export const SIDEBAR_CHOICES: readonly SidebarChoice[] = Object.freeze([
   "both",
   "hidden",
 ]);
+
+/**
+ * The church's two logos (ADR 0133): `logo` is the primary one, the full logo or wordmark, and the
+ * only one an installation had before; `compactLogo` is the optional square or icon one. Each has its
+ * own upload, removal and revision.
+ */
+export type InstallationLogoSlot = "logo" | "compactLogo";
 
 /** The logo types the server accepts. */
 export type InstallationLogoMediaType = "image/png" | "image/svg+xml";
@@ -52,15 +60,19 @@ export interface InstallationLogo {
   readonly mediaType: InstallationLogoMediaType;
 }
 
-/** How the installation presents itself. `name` and `logo` are `null` when none is set. */
+/** How the installation presents itself. `name` and each logo are `null` when none is set. */
 export interface InstallationPresentation {
   readonly name: string | null;
   readonly sidebar: SidebarChoice;
+  /** The primary logo: the church's full logo, wordmark, or horizontal branding. */
   readonly logo: InstallationLogo | null;
+  /** The compact logo: a square or icon-like mark, for small spaces (ADR 0133). */
+  readonly compactLogo: InstallationLogo | null;
 }
 
 /** Nothing configured: neutral wording, no logo, and the default sidebar choice. */
 export const NEUTRAL_PRESENTATION: InstallationPresentation = Object.freeze({
+  compactLogo: null,
   logo: null,
   name: null,
   sidebar: "name",
@@ -70,6 +82,7 @@ export const NEUTRAL_PRESENTATION: InstallationPresentation = Object.freeze({
 export interface InstallationSettings extends InstallationPresentation {
   readonly nameRevision: number;
   readonly logoRevision: number;
+  readonly compactLogoRevision: number;
   readonly sidebarRevision: number;
 }
 
@@ -253,8 +266,9 @@ export function parseInstallationPresentation(
   config: EkklesiaHostConfig,
   value: unknown,
 ): InstallationPresentation {
-  const presentation = exact(value, ["logo", "name", "sidebar"]);
+  const presentation = exact(value, ["compactLogo", "logo", "name", "sidebar"]);
   return Object.freeze({
+    compactLogo: parseLogo(config, presentation.compactLogo),
     logo: parseLogo(config, presentation.logo),
     name: parseName(presentation.name),
     sidebar: parseSidebar(presentation.sidebar),
@@ -267,6 +281,8 @@ export function parseInstallationSettings(
   value: unknown,
 ): InstallationSettings {
   const settings = exact(value, [
+    "compactLogo",
+    "compactLogoRevision",
     "logo",
     "logoRevision",
     "name",
@@ -275,6 +291,8 @@ export function parseInstallationSettings(
     "sidebarRevision",
   ]);
   return Object.freeze({
+    compactLogo: parseLogo(config, settings.compactLogo),
+    compactLogoRevision: parseRevision(settings.compactLogoRevision),
     logo: parseLogo(config, settings.logo),
     logoRevision: parseRevision(settings.logoRevision),
     name: parseName(settings.name),
@@ -286,11 +304,16 @@ export function parseInstallationSettings(
 
 /** The presentation part of the settings, for the shell to show at once after a change. */
 export function presentationOf(settings: InstallationSettings): InstallationPresentation {
-  return Object.freeze({ logo: settings.logo, name: settings.name, sidebar: settings.sidebar });
+  return Object.freeze({
+    compactLogo: settings.compactLogo,
+    logo: settings.logo,
+    name: settings.name,
+    sidebar: settings.sidebar,
+  });
 }
 
 /**
- * `GET`, public: the name, the sidebar choice, and the logo. Revalidated with its `ETag` on every
+ * `GET`, public: the name, the sidebar choice, and the logos. Revalidated with its `ETag` on every
  * load, so an unchanged presentation costs a `304`.
  */
 export async function readInstallationPresentation(
@@ -372,11 +395,13 @@ export async function saveInstallationSidebar(
 }
 
 /**
- * `PUT`: the logo file itself is the body, typed as the file is. It replaces any logo already set,
- * whose address then stops working. The server checks the file again, whatever its type says.
+ * `PUT`: the logo file itself is the body, typed as the file is. It replaces that logo, whose address
+ * then stops working, and never touches the other one. The server checks the file again, whatever
+ * its type says. `revision` is that logo's own.
  */
 export async function uploadInstallationLogo(
   config: EkklesiaHostConfig,
+  slot: InstallationLogoSlot,
   revision: number,
   file: Blob,
   mediaType: InstallationLogoMediaType,
@@ -387,7 +412,7 @@ export async function uploadInstallationLogo(
     await request(
       config,
       "PUT",
-      `${INSTALLATION_SETTINGS_PATHS.logo}?revision=${encodeURIComponent(String(revision))}`,
+      `${INSTALLATION_SETTINGS_PATHS[slot]}?revision=${encodeURIComponent(String(revision))}`,
       { kind: "file", mediaType, value: file },
       "no-store",
       signal,
@@ -395,9 +420,10 @@ export async function uploadInstallationLogo(
   );
 }
 
-/** `DELETE`: removes the logo, against the logo's revision the page read. */
+/** `DELETE`: removes one logo, against that logo's revision the page read. */
 export async function removeInstallationLogo(
   config: EkklesiaHostConfig,
+  slot: InstallationLogoSlot,
   revision: number,
   signal?: AbortSignal,
 ): Promise<InstallationSettings> {
@@ -406,7 +432,7 @@ export async function removeInstallationLogo(
     await request(
       config,
       "DELETE",
-      INSTALLATION_SETTINGS_PATHS.logo,
+      INSTALLATION_SETTINGS_PATHS[slot],
       { kind: "json", value: { revision } },
       "no-store",
       signal,

@@ -323,6 +323,8 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
       apiBaseUrl,
       fetch: (async () =>
         Response.json({
+          compactLogo: null,
+          compactLogoRevision: 0,
           logo: null,
           logoRevision: 0,
           name: null,

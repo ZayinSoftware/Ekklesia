@@ -58,7 +58,9 @@ export const WIDE_LOGO_RATIO = 2;
 
 /**
  * The church's identity card at the top of the navigation (ADR 0058, ADR 0102 §9, DESIGN.md §4.2):
- * its name, its logo, or both, as Settings → Branding chooses.
+ * its name, a logo, or both, as Settings → Branding chooses. Which of the church's two logos shows
+ * is `sidebarBrand`'s choice (ADR 0133): the primary logo alone, the compact logo beside the name or
+ * on the collapsed rail, each standing in for the other when it is the only one.
  *
  * When there is nothing to show — the choice is `hidden`, or nothing it would show is set — there is
  * no card at all: nothing is rendered, so it takes no space, and the platform puts no mark or name of
@@ -95,6 +97,7 @@ export function ShellBrand(props: {
     <Card
       className="ek-shell-brand"
       data-brand={logoUrl === undefined ? "name" : name === undefined ? "logo" : "both"}
+      data-logo={logoUrl === undefined ? undefined : brand?.logo}
       data-stacked={stacked ? "true" : undefined}
       data-testid={testId("shell-brand")}
     >

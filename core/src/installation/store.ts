@@ -38,6 +38,14 @@ export function isInstallationSidebar(value: unknown): value is InstallationSide
   return (INSTALLATION_SIDEBAR_CHOICES as readonly unknown[]).includes(value);
 }
 
+/**
+ * The church's two logos (ADR 0133), each optional: the primary logo, its full logo, wordmark or
+ * horizontal branding (the one logo every installation had before ADR 0133, kept as it was), and the
+ * compact logo, a square or icon-like mark for small places such as the collapsed sidebar. Each has
+ * its own bytes, digest, and revision, and the same rules.
+ */
+export type InstallationLogoSlot = "logo" | "compactLogo";
+
 /** A logo as the presentation names it: by digest, never by its bytes. */
 export interface InstallationLogoReference {
   readonly digest: string;
@@ -47,13 +55,15 @@ export interface InstallationLogoReference {
 /**
  * What every person-facing screen and email may show about the installation (ADR 0102 §9). Public:
  * it is served before sign-in. `name` is `null` when none is set, and the shell then uses neutral
- * wording (ADR 0046). `logo` is present only when the stored logo passed its check. `sidebar` is the
- * owner's stored choice, as chosen: a choice that needs a logo shows the name while there is none.
- * `hidden` hides both in the sidebar only, so the name and the logo are still given here.
+ * wording (ADR 0046). `logo` (the primary logo) and `compactLogo` (ADR 0133) are each present only
+ * when that stored logo passed its check. `sidebar` is the owner's stored choice, as chosen: which
+ * logo a choice shows, and what stands in for a missing one, is the shell's (ADR 0133 §3). `hidden`
+ * hides them in the sidebar only, so the name and both logos are still given here.
  */
 export interface InstallationPresentation {
   readonly name: string | null;
   readonly logo: InstallationLogoReference | null;
+  readonly compactLogo: InstallationLogoReference | null;
   readonly sidebar: InstallationSidebar;
 }
 
@@ -65,6 +75,7 @@ export interface InstallationPresentation {
 export interface InstallationSettings extends InstallationPresentation {
   readonly nameRevision: number;
   readonly logoRevision: number;
+  readonly compactLogoRevision: number;
   readonly sidebarRevision: number;
 }
 
@@ -160,13 +171,18 @@ export interface InstallationStore {
   /** The presentation with its revisions, for the owner's settings. */
   readSettings(): Promise<InstallationSettings>;
   /**
-   * The current logo, if `digest` names it and it passes its check now. A digest that is not the
-   * current logo's is `undefined`: an old logo's URL stops working when the logo changes.
+   * A current logo, the primary or the compact one, if `digest` names it and it passes its check
+   * now. A digest that is neither current logo's is `undefined`: an old logo's URL stops working
+   * when that logo changes.
    */
   readLogo(digest: string): Promise<InstallationLogo | undefined>;
   setName(input: SetInstallationNameInput): Promise<InstallationSettings>;
+  /** The primary logo, against `logoRevision`. */
   setLogo(input: SetInstallationLogoInput): Promise<InstallationSettings>;
   removeLogo(input: RemoveInstallationLogoInput): Promise<InstallationSettings>;
+  /** The compact logo (ADR 0133), against `compactLogoRevision`. */
+  setCompactLogo(input: SetInstallationLogoInput): Promise<InstallationSettings>;
+  removeCompactLogo(input: RemoveInstallationLogoInput): Promise<InstallationSettings>;
   setSidebar(input: SetInstallationSidebarInput): Promise<InstallationSettings>;
 }
 
@@ -174,15 +190,48 @@ export interface InstallationStore {
  * SHA-256 of the bytes it was reached for, so a verdict never outlives the bytes it describes. */
 const LOGO_VERDICTS_KEPT = 16;
 
+/** One logo as its row holds it: the media type and digest, never the bytes. */
+interface StoredLogo {
+  readonly mediaType: string | null;
+  readonly digest: string | null;
+  readonly revision: number;
+}
+
 interface StoredState {
   readonly name: string | null;
   readonly nameRevision: number;
-  readonly logoMediaType: string | null;
-  readonly logoDigest: string | null;
-  readonly logoRevision: number;
+  readonly logo: StoredLogo;
+  readonly compactLogo: StoredLogo;
   readonly sidebar: string;
   readonly sidebarRevision: number;
 }
+
+/** A logo's bytes as its row holds them, all present or all absent. */
+interface StoredLogoBytes {
+  readonly mediaType: string | null;
+  readonly digest: string | null;
+  readonly bytes: Buffer | null;
+}
+
+/** Each logo's columns, and the name its changes are audited by (`settings.identity.update`). */
+const LOGO_COLUMNS = Object.freeze({
+  compactLogo: Object.freeze({
+    audit: "compact-logo",
+    bytes: ekklesiaCoreInstallationBranding.compactLogoBytes,
+    digest: ekklesiaCoreInstallationBranding.compactLogoDigest,
+    mediaType: ekklesiaCoreInstallationBranding.compactLogoMediaType,
+    revision: ekklesiaCoreInstallationBranding.compactLogoRevision,
+  }),
+  logo: Object.freeze({
+    audit: "logo",
+    bytes: ekklesiaCoreInstallationBranding.logoBytes,
+    digest: ekklesiaCoreInstallationBranding.logoDigest,
+    mediaType: ekklesiaCoreInstallationBranding.logoMediaType,
+    revision: ekklesiaCoreInstallationBranding.logoRevision,
+  }),
+} as const);
+
+const LOGO_SLOTS: readonly InstallationLogoSlot[] = Object.freeze(["logo", "compactLogo"]);
 
 /** A stored name as it may be shown: one the parser accepts as it is, or none. A name written
  * outside the API that the parser would refuse or change is never shown. */
@@ -203,15 +252,15 @@ function assertRevision(value: unknown): asserts value is number {
 /**
  * Core's persistence for the church's name and branding (ADR 0102 §9).
  *
- * Each change is field-specific: the name, the logo, and the sidebar's choice are each changed by
+ * Each change is field-specific: the name, each logo, and the sidebar's choice are each changed by
  * their own method, against their own revision, so one Settings tab never overwrites a change
  * another made to a different field, and a change made from a stale view of the same field is
  * refused (`INSTALLATION_CHANGED`). The temporary platform-owner model does not mean only one
  * session edits at a time. A change and its audit record commit together; saving what is already
  * stored changes nothing and records nothing.
  *
- * A logo is checked when it is set and again before it is shown or delivered, so a row written
- * outside this store is never served unchecked (the S4 approval).
+ * A logo, either one, is checked when it is set and again before it is shown or delivered, so a row
+ * written outside this store is never served unchecked (the S4 approval).
  */
 export function createInstallationStore(db: InstallationDrizzleDatabase): InstallationStore {
   const verdicts = new Map<string, boolean>();
@@ -242,6 +291,8 @@ export function createInstallationStore(db: InstallationDrizzleDatabase): Instal
     const result = await executor.execute(
       sql`SELECT i.name, i.name_revision::text AS name_revision,
                  b.logo_media_type, b.logo_digest, b.logo_revision::text AS logo_revision,
+                 b.compact_logo_media_type, b.compact_logo_digest,
+                 b.compact_logo_revision::text AS compact_logo_revision,
                  b.sidebar, b.sidebar_revision::text AS sidebar_revision
             FROM "ekklesia_core_installation_identity" AS i, "ekklesia_core_installation_branding" AS b
            WHERE i.id = 'singleton' AND b.id = 'singleton'
@@ -252,11 +303,19 @@ export function createInstallationStore(db: InstallationDrizzleDatabase): Instal
       // The migration seeds both rows; without them the database is not one this release made.
       throw new InstallationStoreError("INSTALLATION_READ_FAILED");
     }
+    const text = (value: unknown): string | null => (typeof value === "string" ? value : null);
     const state: StoredState = {
-      logoDigest: typeof row.logo_digest === "string" ? row.logo_digest : null,
-      logoMediaType: typeof row.logo_media_type === "string" ? row.logo_media_type : null,
-      logoRevision: Number(row.logo_revision),
-      name: typeof row.name === "string" ? row.name : null,
+      compactLogo: {
+        digest: text(row.compact_logo_digest),
+        mediaType: text(row.compact_logo_media_type),
+        revision: Number(row.compact_logo_revision),
+      },
+      logo: {
+        digest: text(row.logo_digest),
+        mediaType: text(row.logo_media_type),
+        revision: Number(row.logo_revision),
+      },
+      name: text(row.name),
       nameRevision: Number(row.name_revision),
       sidebar: String(row.sidebar),
       sidebarRevision: Number(row.sidebar_revision),
@@ -264,17 +323,10 @@ export function createInstallationStore(db: InstallationDrizzleDatabase): Instal
     return state;
   }
 
-  async function readLogoBytes(): Promise<{
-    readonly mediaType: string | null;
-    readonly digest: string | null;
-    readonly bytes: Buffer | null;
-  }> {
+  async function readLogoBytes(slot: InstallationLogoSlot): Promise<StoredLogoBytes> {
+    const columns = LOGO_COLUMNS[slot];
     const rows = await db
-      .select({
-        bytes: ekklesiaCoreInstallationBranding.logoBytes,
-        digest: ekklesiaCoreInstallationBranding.logoDigest,
-        mediaType: ekklesiaCoreInstallationBranding.logoMediaType,
-      })
+      .select({ bytes: columns.bytes, digest: columns.digest, mediaType: columns.mediaType })
       .from(ekklesiaCoreInstallationBranding)
       .where(eq(ekklesiaCoreInstallationBranding.id, "singleton"));
     const row = rows[0];
@@ -284,15 +336,18 @@ export function createInstallationStore(db: InstallationDrizzleDatabase): Instal
     return row;
   }
 
-  /** The stored logo, if it passes its check. Reads its bytes only when no verdict is known. */
-  async function shownLogo(state: StoredState): Promise<InstallationLogoReference | null> {
-    const { logoDigest: digest, logoMediaType: mediaType } = state;
+  /** A stored logo, if it passes its check. Reads its bytes only when no verdict is known. */
+  async function shownLogo(
+    state: StoredState,
+    slot: InstallationLogoSlot,
+  ): Promise<InstallationLogoReference | null> {
+    const { digest, mediaType } = state[slot];
     if (digest === null || mediaType === null || !isInstallationLogoMediaType(mediaType)) {
       return null;
     }
     const known = verdicts.get(`${mediaType} ${digest}`);
     if (known === undefined) {
-      const stored = await readLogoBytes();
+      const stored = await readLogoBytes(slot);
       if (
         stored.bytes === null ||
         stored.digest !== digest ||
@@ -309,8 +364,10 @@ export function createInstallationStore(db: InstallationDrizzleDatabase): Instal
 
   async function settingsOf(state: StoredState): Promise<InstallationSettings> {
     return Object.freeze({
-      logo: await shownLogo(state),
-      logoRevision: state.logoRevision,
+      compactLogo: await shownLogo(state, "compactLogo"),
+      compactLogoRevision: state.compactLogo.revision,
+      logo: await shownLogo(state, "logo"),
+      logoRevision: state.logo.revision,
       name: shownName(state.name),
       nameRevision: state.nameRevision,
       sidebar: isInstallationSidebar(state.sidebar) ? state.sidebar : "name",
@@ -325,7 +382,7 @@ export function createInstallationStore(db: InstallationDrizzleDatabase): Instal
    */
   async function change(
     input: ChangeInput,
-    field: "name" | "logo" | "sidebar",
+    field: "name" | "logo" | "compact-logo" | "sidebar",
     revisionOf: (state: StoredState) => number,
     unchanged: (state: StoredState) => boolean,
     write: (tx: Pick<InstallationDrizzleDatabase, "update">) => Promise<unknown>,
@@ -356,11 +413,93 @@ export function createInstallationStore(db: InstallationDrizzleDatabase): Instal
     }
   }
 
+  /** Sets one logo, against that logo's own revision: the other logo is never touched. */
+  async function setLogoIn(
+    slot: InstallationLogoSlot,
+    input: SetInstallationLogoInput,
+  ): Promise<InstallationSettings> {
+    const check = checkInstallationLogo(input.mediaType, input.bytes);
+    if (!check.ok) {
+      throw new InstallationStoreError("INSTALLATION_LOGO_INVALID", check.code);
+    }
+    const bytes = Buffer.from(input.bytes);
+    const digest = installationLogoDigest(bytes);
+    const mediaType = input.mediaType;
+    const columns = LOGO_COLUMNS[slot];
+    // Checked as these bytes; delivery reaches the same verdict without checking them again.
+    remember(`${mediaType} ${digest}`, true);
+    return change(
+      input,
+      columns.audit,
+      (state) => state[slot].revision,
+      (state) => state[slot].digest === digest && state[slot].mediaType === mediaType,
+      (tx) =>
+        tx
+          .update(ekklesiaCoreInstallationBranding)
+          .set(
+            slot === "logo"
+              ? {
+                  logoBytes: bytes,
+                  logoDigest: digest,
+                  logoMediaType: mediaType,
+                  logoRevision: sql`${columns.revision} + 1`,
+                  updatedAt: sql`now()`,
+                }
+              : {
+                  compactLogoBytes: bytes,
+                  compactLogoDigest: digest,
+                  compactLogoMediaType: mediaType,
+                  compactLogoRevision: sql`${columns.revision} + 1`,
+                  updatedAt: sql`now()`,
+                },
+          )
+          .where(eq(ekklesiaCoreInstallationBranding.id, "singleton")),
+      "set",
+    );
+  }
+
+  /** Removes one logo, against that logo's own revision: the other logo is never touched. */
+  async function removeLogoFrom(
+    slot: InstallationLogoSlot,
+    input: RemoveInstallationLogoInput,
+  ): Promise<InstallationSettings> {
+    const columns = LOGO_COLUMNS[slot];
+    return change(
+      input,
+      columns.audit,
+      (state) => state[slot].revision,
+      (state) => state[slot].digest === null,
+      (tx) =>
+        tx
+          .update(ekklesiaCoreInstallationBranding)
+          .set(
+            slot === "logo"
+              ? {
+                  logoBytes: null,
+                  logoDigest: null,
+                  logoMediaType: null,
+                  logoRevision: sql`${columns.revision} + 1`,
+                  updatedAt: sql`now()`,
+                }
+              : {
+                  compactLogoBytes: null,
+                  compactLogoDigest: null,
+                  compactLogoMediaType: null,
+                  compactLogoRevision: sql`${columns.revision} + 1`,
+                  updatedAt: sql`now()`,
+                },
+          )
+          .where(eq(ekklesiaCoreInstallationBranding.id, "singleton")),
+      "cleared",
+    );
+  }
+
   return Object.freeze({
     async readPresentation(): Promise<InstallationPresentation> {
       try {
         const settings = await settingsOf(await readState(db, false));
         return Object.freeze({
+          compactLogo: settings.compactLogo,
           logo: settings.logo,
           name: settings.name,
           sidebar: settings.sidebar,
@@ -383,7 +522,14 @@ export function createInstallationStore(db: InstallationDrizzleDatabase): Instal
         return undefined;
       }
       try {
-        const stored = await readLogoBytes();
+        // The two logos share one address space: a digest names its bytes, whichever logo holds
+        // them. Only the logo the digest names is read whole.
+        const state = await readState(db, false);
+        const slot = LOGO_SLOTS.find((candidate) => state[candidate].digest === digest);
+        if (slot === undefined) {
+          return undefined;
+        }
+        const stored = await readLogoBytes(slot);
         if (
           stored.bytes === null ||
           stored.digest !== digest ||
@@ -426,56 +572,10 @@ export function createInstallationStore(db: InstallationDrizzleDatabase): Instal
       );
     },
 
-    async setLogo(input: SetInstallationLogoInput): Promise<InstallationSettings> {
-      const check = checkInstallationLogo(input.mediaType, input.bytes);
-      if (!check.ok) {
-        throw new InstallationStoreError("INSTALLATION_LOGO_INVALID", check.code);
-      }
-      const bytes = Buffer.from(input.bytes);
-      const digest = installationLogoDigest(bytes);
-      const mediaType = input.mediaType;
-      // Checked as these bytes; delivery reaches the same verdict without checking them again.
-      remember(`${mediaType} ${digest}`, true);
-      return change(
-        input,
-        "logo",
-        (state) => state.logoRevision,
-        (state) => state.logoDigest === digest && state.logoMediaType === mediaType,
-        (tx) =>
-          tx
-            .update(ekklesiaCoreInstallationBranding)
-            .set({
-              logoBytes: bytes,
-              logoDigest: digest,
-              logoMediaType: mediaType,
-              logoRevision: sql`${ekklesiaCoreInstallationBranding.logoRevision} + 1`,
-              updatedAt: sql`now()`,
-            })
-            .where(eq(ekklesiaCoreInstallationBranding.id, "singleton")),
-        "set",
-      );
-    },
-
-    async removeLogo(input: RemoveInstallationLogoInput): Promise<InstallationSettings> {
-      return change(
-        input,
-        "logo",
-        (state) => state.logoRevision,
-        (state) => state.logoDigest === null,
-        (tx) =>
-          tx
-            .update(ekklesiaCoreInstallationBranding)
-            .set({
-              logoBytes: null,
-              logoDigest: null,
-              logoMediaType: null,
-              logoRevision: sql`${ekklesiaCoreInstallationBranding.logoRevision} + 1`,
-              updatedAt: sql`now()`,
-            })
-            .where(eq(ekklesiaCoreInstallationBranding.id, "singleton")),
-        "cleared",
-      );
-    },
+    setLogo: (input: SetInstallationLogoInput) => setLogoIn("logo", input),
+    removeLogo: (input: RemoveInstallationLogoInput) => removeLogoFrom("logo", input),
+    setCompactLogo: (input: SetInstallationLogoInput) => setLogoIn("compactLogo", input),
+    removeCompactLogo: (input: RemoveInstallationLogoInput) => removeLogoFrom("compactLogo", input),
 
     async setSidebar(input: SetInstallationSidebarInput): Promise<InstallationSettings> {
       const sidebar = input.sidebar;
