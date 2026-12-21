@@ -162,6 +162,50 @@ async function chooseFile(file: File): Promise<void> {
   });
 }
 
+/** Drags a file over the logo box and drops it there, as a browser does; answers whether the page
+ * took the drop from the browser (so the browser never opens the file in its place). */
+async function dropFile(file: File | undefined, options: { readonly drop?: boolean } = {}) {
+  const box = required("branding-logo-choose");
+  const dataTransfer = {
+    dropEffect: "none",
+    files: file === undefined ? [] : [file],
+    types: ["Files"],
+  };
+  const fire = (type: string): Event => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", { value: dataTransfer });
+    box.dispatchEvent(event);
+    return event;
+  };
+  let taken = false;
+  await act(async () => {
+    fire("dragenter");
+    fire("dragover");
+    await settle();
+  });
+  const highlighted = box.dataset.dragging === "true";
+  const label = required("branding-logo-choose-label").textContent;
+  if (options.drop !== false) {
+    await act(async () => {
+      taken = fire("drop").defaultPrevented;
+      await settle();
+    });
+  }
+  return { dropEffect: dataTransfer.dropEffect, highlighted, label, taken };
+}
+
+/** Whether Branding offers the sidebar choice: shown, and not held while something else is saved. */
+function sidebarChoiceOffered(): boolean {
+  const group = query("branding-sidebar") as HTMLFieldSetElement | null;
+  return group !== null && !group.disabled;
+}
+
+function sidebarChecked(): string | undefined {
+  return (
+    query("branding-sidebar")?.querySelector<HTMLInputElement>("input:checked")?.value ?? undefined
+  );
+}
+
 async function chooseSidebar(value: string): Promise<void> {
   const radio = required(`branding-sidebar-${value}`).querySelector("input") as HTMLInputElement;
   await click(radio);
@@ -370,8 +414,10 @@ describe("Settings → Branding", () => {
   it("uploads a logo, typed as its file, and the sidebar shows it at once", async () => {
     const { platform } = await render("/settings/branding", { name: NAME, sidebar: "both" });
 
-    expect(required("branding-logo-none").textContent).toBe("No logo yet.");
-    expect(required("branding-logo-choose").textContent).toBe("Upload a logo");
+    expect(query("branding-logo-preview")).toBeNull();
+    expect(required("branding-logo-choose-label").textContent).toBe(
+      "Drop your logo here or choose a file",
+    );
     expect(sidebarCard()).toEqual({ name: NAME });
 
     await chooseFile(png());
@@ -388,11 +434,86 @@ describe("Settings → Branding", () => {
     expect(required("branding-logo-preview").getAttribute("src")).toBe(logo);
     expect(required("branding-logo-preview").tagName).toBe("IMG");
     expect(required("branding-logo-saved")).not.toBeNull();
-    expect(required("branding-logo-choose").textContent).toBe("Replace logo");
+    expect(required("branding-logo-choose-label").textContent).toBe(
+      "Drop a new logo here or choose a file",
+    );
     expect(sidebarCard()).toEqual({ logo, name: NAME });
     expect(
       required("settings-section-branding").querySelector("svg img, object, iframe"),
     ).toBeNull();
+  });
+
+  it("uploads a logo dropped on the logo box, which says so while the file is held over it", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "both" });
+
+    const dropped = await dropFile(png());
+
+    expect(dropped).toMatchObject({
+      dropEffect: "copy",
+      highlighted: true,
+      label: "Drop to upload",
+      taken: true,
+    });
+    expect(writes(platform)).toEqual([
+      expect.objectContaining({ method: "PUT", path: "/api/v1/installation/settings/logo" }),
+    ]);
+    expect(required("branding-logo-preview").getAttribute("src")).toBe(
+      `${apiBaseUrl}${platform.logoPath()}`,
+    );
+    expect(required("branding-logo-choose").dataset.dragging).toBeUndefined();
+  });
+
+  it("checks a dropped file as it checks a chosen one", async () => {
+    const { platform } = await render("/settings/branding");
+
+    await dropFile(new File(["GIF89a"], "logo.gif", { type: "image/gif" }));
+
+    expect(required("branding-logo-error").textContent).toBe(
+      "The logo must be a PNG or SVG image.",
+    );
+    expect(writes(platform)).toEqual([]);
+  });
+
+  it("takes a drop from the browser but ignores it while a change is on its way", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    let release: () => void = () => undefined;
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      hold: new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+      status: 200,
+    });
+    await chooseSidebar("hidden");
+    expect(required("branding-logo-choose").getAttribute("aria-disabled")).toBe("true");
+
+    const dropped = await dropFile(png());
+
+    // Still taken from the browser, so it never opens the file in place of the Dashboard.
+    expect(dropped).toMatchObject({ dropEffect: "none", highlighted: false, taken: true });
+    expect(writes(platform)).toHaveLength(1);
+    // Pressing the box while it waits opens nothing either.
+    const picker = vi.spyOn(required("branding-logo-file") as HTMLInputElement, "click");
+    await click("branding-logo-choose");
+    expect(picker).not.toHaveBeenCalled();
+
+    await act(async () => {
+      release();
+      await settle();
+    });
+    expect(required("branding-logo-choose").getAttribute("aria-disabled")).toBeNull();
+    await click("branding-logo-choose");
+    expect(picker).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the logo's hint and the sidebar's choices short", async () => {
+    await render("/settings/branding", { logo: true, name: NAME });
+
+    expect(required("branding-logo").textContent).toContain("PNG or SVG, up to 256 KB");
+    expect(required("branding-logo").textContent).not.toMatch(/script|animation/iu);
+    // The panel is titled Sidebar: no choice says it again.
+    for (const option of required("branding-sidebar").querySelectorAll("label")) {
+      expect(option.textContent).not.toMatch(/sidebar/iu);
+    }
   });
 
   it("refuses a file that can't be a logo before sending it", async () => {
@@ -429,7 +550,7 @@ describe("Settings → Branding", () => {
       [
         { code: "INSTALLATION_LOGO_INVALID", refusal: "INSTALLATION_LOGO_UNSAFE" },
         400,
-        "such as a script, a link to another file, or animation",
+        "Save it again as a plain SVG, or use a PNG",
       ],
       [
         { code: "INSTALLATION_LOGO_INVALID", refusal: "INSTALLATION_LOGO_TOO_COMPLEX" },
@@ -492,19 +613,17 @@ describe("Settings → Branding", () => {
   });
 
   for (const choice of SIDEBAR_CHOICES) {
-    it(`saves the sidebar choice "${choice}", and the sidebar follows it at once`, async () => {
+    it(`saves the sidebar choice "${choice}" as it is picked, and the sidebar follows it at once`, async () => {
       const start = choice === "name" ? "hidden" : "name";
       const { platform } = await render("/settings/branding", {
         logo: true,
         name: NAME,
         sidebar: start,
       });
-      const save = required("branding-sidebar-save") as HTMLButtonElement;
-      expect(save.disabled).toBe(true);
+      // No Save button: picking is the change (issue #296).
+      expect(query("branding-sidebar-save")).toBeNull();
 
       await chooseSidebar(choice);
-      expect(save.disabled).toBe(false);
-      await click(save);
 
       expect(writes(platform)).toEqual([
         expect.objectContaining({
@@ -513,7 +632,8 @@ describe("Settings → Branding", () => {
           path: "/api/v1/installation/settings/sidebar",
         }),
       ]);
-      expect(required("branding-sidebar-saved")).not.toBeNull();
+      expect(required("branding-sidebar-saved").textContent).toBe("Saved");
+      expect(query("branding-sidebar-undo")).not.toBeNull();
       expect(
         (required(`branding-sidebar-${choice}`).querySelector("input") as HTMLInputElement).checked,
       ).toBe(true);
@@ -559,7 +679,6 @@ describe("Settings → Branding", () => {
     platform.changeElsewhere({ sidebar: "hidden" });
 
     await chooseSidebar("both");
-    await click("branding-sidebar-save");
 
     expect(required("branding-action-failure").textContent).toContain("Someone changed this");
     expect(
@@ -573,6 +692,255 @@ describe("Settings → Branding", () => {
 
     expect(required("branding-no-name").textContent).toContain("no church name yet");
     expect(required("branding-set-name").getAttribute("href")).toBe("/settings/general");
+  });
+});
+
+describe("Settings → Branding saves the sidebar choice as it is picked (issue #296)", () => {
+  /** A promise the test settles, to let a held answer reach the page. */
+  function later(): { readonly promise: Promise<void>; readonly release: () => Promise<void> } {
+    let resolve: () => void = () => undefined;
+    const promise = new Promise<void>((settled) => {
+      resolve = settled;
+    });
+    return {
+      promise,
+      release: () =>
+        act(async () => {
+          resolve();
+          await settle();
+        }),
+    };
+  }
+
+  function sidebarWrites(platform: InstallationPlatform) {
+    return writes(platform).map((call) => call.body);
+  }
+
+  it("Undo puts back the choice from before, for everyone, and focus stays on the choice", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    await chooseSidebar("hidden");
+    expect(sidebarCard()).toBeUndefined();
+
+    await click("branding-sidebar-undo");
+
+    expect(sidebarWrites(platform)).toEqual([
+      { revision: 0, sidebar: "hidden" },
+      { revision: 1, sidebar: "name" },
+    ]);
+    expect(platform.state().sidebar).toBe("name");
+    expect(sidebarChecked()).toBe("name");
+    expect(sidebarCard()).toEqual({ name: NAME });
+    expect(required("branding-sidebar-saved").textContent).toBe("Saved");
+    expect(document.activeElement).toBe(required("branding-sidebar-name").querySelector("input"));
+  });
+
+  it("sends only the newest pick after the one on its way, so the arrow keys don't send one each", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    const answer = later();
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      hold: answer.promise,
+      status: 200,
+    });
+
+    await chooseSidebar("logo");
+    // The choice stays usable while its save is on its way; the logo's controls wait.
+    expect(sidebarChoiceOffered()).toBe(true);
+    expect(required("branding-logo-choose").getAttribute("aria-disabled")).toBe("true");
+    await chooseSidebar("both");
+    await chooseSidebar("hidden");
+    expect(sidebarChecked()).toBe("hidden");
+    expect(sidebarWrites(platform)).toHaveLength(1);
+
+    await answer.release();
+
+    expect(sidebarWrites(platform)).toEqual([
+      { revision: 0, sidebar: "logo" },
+      { revision: 1, sidebar: "hidden" },
+    ]);
+    expect(platform.state().sidebar).toBe("hidden");
+    expect(sidebarChecked()).toBe("hidden");
+    expect(sidebarCard()).toBeUndefined();
+    expect(required("branding-sidebar-saved").textContent).toBe("Saved");
+    expect(required("branding-logo-choose").getAttribute("aria-disabled")).toBeNull();
+
+    // Undo goes back to what was stored before the picks, not to a choice passed on the way.
+    await click("branding-sidebar-undo");
+    expect(platform.state().sidebar).toBe("name");
+  });
+
+  it("picking the stored choice again while one is on its way puts it back, and says Saved", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    const answer = later();
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      hold: answer.promise,
+      status: 200,
+    });
+    await chooseSidebar("hidden");
+    await chooseSidebar("name");
+
+    await answer.release();
+
+    expect(sidebarWrites(platform)).toEqual([
+      { revision: 0, sidebar: "hidden" },
+      { revision: 1, sidebar: "name" },
+    ]);
+    expect(platform.state().sidebar).toBe("name");
+    expect(required("branding-sidebar-saved").textContent).toBe("Saved");
+    // Nothing to undo: it is as it was.
+    expect(query("branding-sidebar-undo")).toBeNull();
+  });
+
+  it("leaving straight after a pick still saves it, and the newest pick after it", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    const answer = later();
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      hold: answer.promise,
+      status: 200,
+    });
+    await chooseSidebar("logo");
+    await chooseSidebar("hidden");
+
+    await click("select-overview");
+    expect(query("settings-section-branding")).toBeNull();
+    await answer.release();
+
+    expect(sidebarWrites(platform)).toEqual([
+      { revision: 0, sidebar: "logo" },
+      { revision: 1, sidebar: "hidden" },
+    ]);
+    expect(platform.state().sidebar).toBe("hidden");
+    expect(sidebarCard()).toBeUndefined();
+  });
+
+  it("a refusal keeps the pick on screen with Retry, and Retry saves it", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      body: { code: "INVALID_REQUEST" },
+      status: 400,
+    });
+
+    await chooseSidebar("hidden");
+
+    expect(required("branding-sidebar-failed").textContent).toContain("nothing changed");
+    expect(sidebarChecked()).toBe("hidden");
+    expect(platform.state().sidebar).toBe("name");
+    expect(sidebarCard()).toEqual({ name: NAME });
+    expect(query("branding-sidebar-saved")).toBeNull();
+    // Named beside the choice, not at the top of the page.
+    expect(query("branding-outcome")).toBeNull();
+
+    await click("branding-sidebar-retry");
+
+    expect(sidebarWrites(platform)).toEqual([
+      { revision: 0, sidebar: "hidden" },
+      { revision: 0, sidebar: "hidden" },
+    ]);
+    expect(platform.state().sidebar).toBe("hidden");
+    expect(query("branding-sidebar-failed")).toBeNull();
+    expect(required("branding-sidebar-saved").textContent).toBe("Saved");
+    expect(sidebarCard()).toBeUndefined();
+    expect(document.activeElement).toBe(required("branding-sidebar-hidden").querySelector("input"));
+  });
+
+  it("a refusal of one pick still sends the newer pick made meanwhile, after leaving too", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    const answer = later();
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      body: { code: "INVALID_REQUEST" },
+      hold: answer.promise,
+      status: 400,
+    });
+    await chooseSidebar("logo");
+    await chooseSidebar("hidden");
+
+    await click("select-overview");
+    await answer.release();
+
+    expect(sidebarWrites(platform)).toEqual([
+      { revision: 0, sidebar: "logo" },
+      { revision: 0, sidebar: "hidden" },
+    ]);
+    expect(platform.state().sidebar).toBe("hidden");
+    expect(sidebarCard()).toBeUndefined();
+  });
+
+  it("a refusal of one pick, then a newer pick back to the stored choice, says nothing was saved", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    const answer = later();
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      body: { code: "INVALID_REQUEST" },
+      hold: answer.promise,
+      status: 400,
+    });
+    await chooseSidebar("hidden");
+    await chooseSidebar("name");
+
+    await answer.release();
+
+    expect(writes(platform)).toHaveLength(1);
+    expect(sidebarChecked()).toBe("name");
+    expect(query("branding-sidebar-failed")).toBeNull();
+    expect(query("branding-sidebar-saved")).toBeNull();
+  });
+
+  it("after a refusal, picking the stored choice again clears it without a request", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      body: { code: "INVALID_REQUEST" },
+      status: 400,
+    });
+    await chooseSidebar("hidden");
+    expect(query("branding-sidebar-failed")).not.toBeNull();
+
+    await chooseSidebar("name");
+
+    expect(writes(platform)).toHaveLength(1);
+    expect(query("branding-sidebar-failed")).toBeNull();
+    expect(query("branding-sidebar-saved")).toBeNull();
+    expect(sidebarChecked()).toBe("name");
+  });
+
+  it("a lost answer hides the choice, says so at the top, and shows what the read finds", async () => {
+    const { platform } = await render("/settings/branding", { name: NAME, sidebar: "name" });
+    const read = later();
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      afterChange: true,
+      reject: true,
+      status: 0,
+    });
+    platform.answerNext("GET /api/v1/installation/settings", { hold: read.promise, status: 200 });
+
+    await chooseSidebar("both");
+
+    // No change is offered until the settings are read again.
+    expect(query("branding-sidebar")).toBeNull();
+
+    await read.release();
+
+    expect(required("branding-outcome").textContent).toContain(
+      "It isn't known whether the sidebar choice was saved",
+    );
+    expect(sidebarChecked()).toBe("both");
+    expect(query("branding-sidebar-saved")).toBeNull();
+    expect(query("branding-sidebar-failed")).toBeNull();
+    expect(writes(platform)).toHaveLength(1);
+  });
+
+  it("a Saved is dropped once the choice changes elsewhere and the page shows that", async () => {
+    const { platform } = await render("/settings/general", { name: NAME, sidebar: "name" });
+    await click("select-settings-branding");
+    await chooseSidebar("hidden");
+    expect(query("branding-sidebar-saved")).not.toBeNull();
+
+    // Another tab changes the choice; General's save answers with it, and the shell shows it.
+    platform.changeElsewhere({ sidebar: "logo" });
+    await click("select-settings-general");
+    await typeName("Grace Fellowship");
+    await saveName();
+    await click("select-settings-branding");
+
+    expect(sidebarChecked()).toBe("logo");
+    expect(query("branding-sidebar-saved")).toBeNull();
   });
 });
 
@@ -711,7 +1079,6 @@ describe("leaving a page while its change is on its way", () => {
     expect(query("settings-section-branding")).not.toBeNull();
     expect(sidebarCard()).toEqual({ name: "Grace Fellowship" });
     await chooseSidebar("hidden");
-    await click("branding-sidebar-save");
     expect(sidebarCard()).toBeUndefined();
 
     // General's answer arrives now, carrying the sidebar choice from before Branding's change.
@@ -736,8 +1103,7 @@ describe("leaving a page while its change is on its way", () => {
       status: 200,
     });
     await chooseSidebar("hidden");
-    await click("branding-sidebar-save");
-    expect(required("branding-sidebar-save").textContent).toBe("Saving…");
+    expect(required("branding-sidebar-saving").textContent).toBe("Saving…");
 
     // Off to General while the answer is on its way. The choice was made, so General reads it.
     await click("select-settings-general");
@@ -845,7 +1211,7 @@ describe("a change whose answer is lost after the owner left its page", () => {
     await click("select-settings-branding");
     // Branding read the settings before the name was made: no name yet, and every control.
     expect(required("branding-no-name")).not.toBeNull();
-    expect(query("branding-sidebar-save")).not.toBeNull();
+    expect(sidebarChoiceOffered()).toBe(true);
     expect(sidebarCard()).toBeUndefined();
     return commit;
   }
@@ -870,7 +1236,7 @@ describe("a change whose answer is lost after the owner left its page", () => {
     await read.release();
 
     expect(query("branding-no-name")).toBeNull();
-    expect(query("branding-sidebar-save")).not.toBeNull();
+    expect(sidebarChoiceOffered()).toBe(true);
     expect(sidebarCard()).toEqual({ name: NAME });
     expect(titles.at(-1)).toBe(`Branding settings · ${NAME}`);
     // General's read, Branding's, and the one after the lost answer.
@@ -897,7 +1263,7 @@ describe("a change whose answer is lost after the owner left its page", () => {
     await click("branding-retry");
 
     expect(query("branding-no-name")).toBeNull();
-    expect(query("branding-sidebar-save")).not.toBeNull();
+    expect(sidebarChoiceOffered()).toBe(true);
     expect(sidebarCard()).toEqual({ name: NAME });
     expect(titles.at(-1)).toBe(`Branding settings · ${NAME}`);
   });
@@ -912,8 +1278,7 @@ describe("a change whose answer is lost after the owner left its page", () => {
       status: 0,
     });
     await chooseSidebar("hidden");
-    await click("branding-sidebar-save");
-    expect(required("branding-sidebar-save").textContent).toBe("Saving…");
+    expect(required("branding-sidebar-saving").textContent).toBe("Saving…");
 
     await click("select-settings-general");
     expect(query("general-name-form")).not.toBeNull();
@@ -982,7 +1347,7 @@ describe("a change whose answer is lost after the owner left its page", () => {
     });
 
     expect(query("branding-no-name")).toBeNull();
-    expect(query("branding-sidebar-save")).not.toBeNull();
+    expect(sidebarChoiceOffered()).toBe(true);
     expect(sidebarCard()).toEqual({ name: NAME });
   });
 });

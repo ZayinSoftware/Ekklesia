@@ -3645,8 +3645,15 @@ code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 10 
 check_output="$(docker logs "$p_routing" 2>/dev/null)"
 hrun jq -e -s --arg logger "http.log.access.ekklesia-client-address" '
   length >= 2 and all(.[]; .logger == $logger and (.request.uri | test("^/\\.well-known/ekklesia-client-address/[0-9a-f]{32}$"))
-    and (.request | has("headers") or has("tls") | not) and (has("resp_headers") | not))' <<<"$check_output" >/dev/null ||
+    and (.request | has("headers") or has("tls") | not) and (has("resp_headers") | not))' <<<"$check_output" >/dev/null || {
+  # What it held instead (#319): each line's logger, path with the token masked, and field names, never
+  # a value a header or a certificate carried.
+  hrun jq -n -R -r '[inputs | select(length > 0)] | "  \(length) line(s) of output:", (.[] | try (fromjson |
+    "  \(.logger // "no logger") \(.request.uri // "no request" | sub("[0-9a-f]{32}"; "<token>")); request fields \(
+    .request | if type == "object" then keys | join(",") else "none" end); response headers \(has("resp_headers"))")
+    catch "  a line that is not a JSON object")' <<<"$check_output" >&2 || true
   fail "the routing service's output holds more than the check's requests, or their headers."
+}
 hrun jq -e '.managedProxy | .clientAddresses == "verified" and (.clientAddressesCheckedAt | type == "string") and
   (has("clientAddressesReason") | not)' "$p_report" >/dev/null || fail "P's report does not say its client addresses are verified."
 ! hrun grep -qF "$check_source" "$p_report" || fail "P's report names the second machine's address."

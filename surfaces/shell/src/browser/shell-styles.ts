@@ -2020,29 +2020,70 @@ html:has(.ek-shell-mobile-bar) {
   gap: ${designToken("spacing.md")};
 }
 
-/* The current logo, only ever as an image, on the page's own surface so a transparent logo reads as
-   it will in the sidebar. */
-.ek-shell-identity-logo {
+/* A choice's save state beside it: Saving, Saved with Undo, or Retry. Its buttons keep their own
+   width on a phone, unlike the page's main actions. */
+.ek-shell-identity-status {
   align-items: center;
-  background: ${designToken("background.page")};
-  border: ${designToken("border.width")} solid ${designToken("border.base")};
-  border-radius: ${designToken("radius.md")};
-  box-sizing: border-box;
+  color: ${designToken("text.secondary")};
   display: flex;
-  justify-content: flex-start;
-  max-width: 100%;
-  min-width: 0;
-  padding: ${designToken("spacing.md")};
+  flex-wrap: wrap;
+  font-size: ${designToken("typography.size-sm")};
+  gap: ${designToken("spacing.sm")};
 }
 
-.ek-shell-identity-logo img {
+/* The logo box: a file is dropped on it, or it is pressed to choose one. A dashed edge says it
+   takes a drop; while a file is held over it, the accent marks it, and the words say so too. */
+.ek-shell-logo-drop {
+  align-items: center;
+  background: ${designToken("background.inset")};
+  border: ${designToken("border.width")} dashed ${designToken("border.control")};
+  border-radius: ${designToken("radius.md")};
+  box-sizing: border-box;
+  color: ${designToken("text.primary")};
+  cursor: pointer;
+  display: grid;
+  font: inherit;
+  gap: ${designToken("spacing.xs")};
+  justify-items: center;
+  min-height: 8rem;
+  padding: ${designToken("spacing.lg")};
+  text-align: center;
+  width: 100%;
+}
+
+.ek-shell-logo-drop:hover:not([aria-disabled="true"]),
+.ek-shell-logo-drop[data-dragging="true"] {
+  border-color: ${designToken("accent.base")};
+}
+
+.ek-shell-logo-drop[data-dragging="true"] {
+  background: ${designToken("accent.subtle")};
+  border-style: solid;
+}
+
+.ek-shell-logo-drop[aria-disabled="true"] {
+  cursor: default;
+  opacity: ${designToken("state.disabled-opacity")};
+}
+
+/* The current logo, only ever as an image, at the size the sidebar gives it room for. */
+.ek-shell-logo-drop__preview {
   display: block;
   height: 4rem;
   max-width: 100%;
   object-fit: contain;
-  object-position: left center;
   width: auto;
 }
+
+.ek-shell-logo-drop__title {
+  font-weight: ${designToken("typography.weight-medium")};
+}
+
+.ek-shell-logo-drop__hint {
+  color: ${designToken("text.secondary")};
+  font-size: ${designToken("typography.size-sm")};
+}
+
 
 @media (max-width: 47.999em) {
   .ek-shell-identity-actions > button {

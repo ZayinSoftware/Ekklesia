@@ -795,13 +795,16 @@ check(
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ${JSON.stringify(value)});
       input.dispatchEvent(new Event("input", { bubbles: true }));
     })()`);
+  // Picking a choice saves it: there is no Save button (issue #296).
   const chooseSidebar = async (choice, shown, description) => {
+    await waitFor(`${selector("branding-sidebar")}?.disabled === false`, `the sidebar choice`);
     await evaluate(
       `document.querySelector('[data-testid="branding-sidebar-${choice}"] input').click()`,
     );
-    await waitFor(`!${selector("branding-sidebar-save")}?.disabled`, `Save for "${choice}"`);
-    await evaluate(`${selector("branding-sidebar-save")}.click()`);
-    return waitFor(`${selector("branding-sidebar-saved")} && ${shown}`, description);
+    return waitFor(
+      `${selector("branding-sidebar-saved")} && document.querySelector('[data-testid="branding-sidebar-${choice}"] input')?.checked && ${shown}`,
+      description,
+    );
   };
 
   await evaluate(`${selector("select-settings-general")}.click()`);
@@ -908,7 +911,7 @@ check(
   );
   check(
     await waitFor(
-      `${selector("branding-logo-removed")} && ${selector("branding-logo-none")}`,
+      `${selector("branding-logo-removed")} && !${selector("branding-logo-preview")}`,
       "the logo removed",
     ),
     "removing the logo asks first, in the page, then removes it",
