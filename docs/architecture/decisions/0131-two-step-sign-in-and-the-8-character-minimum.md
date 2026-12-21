@@ -256,10 +256,25 @@ complete without a second step.** Every path that ends two-step keeps this:
 
     Without a route, the removal is refused before anything changes, and the administrator is told
     why. It never removes a person's second steps and leaves them unable to set a password.
-  - **One operation.** It checks the route, removes every second step and recovery code, ends every
-    session, invalidates the password (§3), and sends the reset. If the reset can't be sent, nothing
-    changes. If it is lost after sending, the person or the administrator asks for another reset, like
-    any other.
+  - **The recovery path is committed with the change; delivering it comes after.** A credential
+    change and an outside mail server can't be committed together, so the two are kept apart:
+    - **One transaction** checks the route, removes every second step and recovery code, ends every
+      session, invalidates the password (§3), and creates the Account's password-reset token, through
+      the same reset path as ADR 0038's, stored as every reset token is. When it commits, a usable
+      reset already exists. If any part fails, nothing changes.
+    - **Delivery follows the commit.** The administrator sees whether the mail server accepted the
+      reset, and the audit record of the removal says so. A failure loses only the message, never the
+      path.
+    - **Retrying is explicit, never a silent loop.** Core has no durable mail outbox (0038 leaves one
+      to later), and this ADR adds none. While the Account has no usable password, the administrator's
+      view of it offers **Send reset again**, which issues a new link through the same path. The person
+      can also ask for a reset from the sign-in page at any time, as for a forgotten password, because
+      the route is mail to their own verified address. A link that was never delivered expires within
+      the hour, as every reset link does.
+    - **So nobody is stranded by a failed delivery.** The Account stays recoverable through either
+      retry for as long as the route exists, like any Account whose password is forgotten.
+    - **Through the provider-independent reset,** the same transaction commits that reset, and its
+      decision says how it reaches the person and how it is retried.
   - The person then sets a new password, of 15 or more, through that reset.
   - The administrator never sees or sets the person's password or second step.
 - **This is a dependency.** On an installation with neither mail nor the provider-independent reset, a
@@ -345,6 +360,11 @@ Through the paths that really run:
   nothing; with mail and a verified address, it sends a reset, and the person sets a password of 15 or
   more and signs in; and once the provider-independent reset exists, its decision adds the same test
   without mail;
+- the removal's transaction commits a usable reset token with the credential change, and a failure
+  inside it changes nothing;
+- delivery failing after the removal commits: the administrator is told it wasn't sent, the audit
+  record says so, and both **Send reset again** and the person's own reset request from the sign-in
+  page deliver a working link, through which the person sets a password of 15 or more;
 - the server refuses a passkey response without the user-verified flag, for adding a passkey, a
   passkey sign-in, a passkey as the second step, and a step-up;
 - the sign-in path tripwire (§7);
