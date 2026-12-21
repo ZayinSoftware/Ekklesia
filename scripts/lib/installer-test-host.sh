@@ -569,7 +569,8 @@ backup-credential-isolated)
 # §16, S10c). Root's, readable, replaced whole in a directory of its own; exactly the record's last
 # inspection, without the verifications' bookkeeping, and its backups section, without the share and
 # the unit; and the certificates as the installer last inspected them (ADR 0112 §8: a fresh
-# installation's, every one valid); no path, storage identity or secret in it. It reaches `migrate` alone, read-only, where Doctor is told where it is.
+# installation's, every one valid); no path, storage identity or secret in it. It reaches `migrate`
+# and `api` alone, read-only, where Doctor and Settings → System (ADR 0130) are told where it is.
 installation-report)
   etc="$1" state="$2" instance="$3" report="$2/report/installation-report.json"
   [[ "$(stat -c '%a %U:%G' -- "$state/report")" == "755 root:root" ]] || fail "the report's directory is not root's, 755."
@@ -590,16 +591,22 @@ installation-report)
   if grep -q -e "$etc" -e "$state" -e sha256 -e /dev/ -- "$report"; then
     fail "the report holds a path or a storage identity."
   fi
-  inside="$(compose_for "$etc" "$instance" run --rm --no-deps -T --entrypoint sh migrate -c '
+  # What a container sees: the report, where its variable says, on a read-only mount it cannot write.
+  look='
     cat "$EKKLESIA_INSTALLATION_REPORT_FILE"
     echo "variable=$EKKLESIA_INSTALLATION_REPORT_FILE"
     awk "\$2 == \"/run/ekklesia/report\" { print \"mount=\" substr(\$4, 1, 3) }" /proc/mounts
     if (: >>"$EKKLESIA_INSTALLATION_REPORT_FILE") 2>/dev/null || touch /run/ekklesia/report/other 2>/dev/null; then
       echo writable
-    fi')" || fail "migrate could not read the report."
-  [[ "$inside" == "$(cat -- "$report")"$'\n'"variable=/run/ekklesia/report/installation-report.json"$'\n'"mount=ro," ]] ||
-    fail "migrate does not see exactly the report, read-only, where its variable says."
-  for service in api audit postgres object-storage; do
+    fi'
+  expected="$(cat -- "$report")"$'\n'"variable=/run/ekklesia/report/installation-report.json"$'\n'"mount=ro,"
+  inside="$(compose_for "$etc" "$instance" run --rm --no-deps -T --entrypoint sh migrate -c "$look")" ||
+    fail "migrate could not read the report."
+  [[ "$inside" == "$expected" ]] || fail "migrate does not see exactly the report, read-only, where its variable says."
+  # Settings → System (ADR 0130): the running API reads the same report, read-only, as it is now.
+  inside="$(compose_for "$etc" "$instance" exec -T api sh -c "$look")" || fail "api could not read the report."
+  [[ "$inside" == "$expected" ]] || fail "api does not see exactly the report, read-only, where its variable says."
+  for service in audit postgres object-storage; do
     id="$(compose_for "$etc" "$instance" ps --quiet "$service")"
     [[ -n "$id" ]] || fail "${service} is not running."
     wiring="$(docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}{{range .Config.Env}}{{.}} {{end}}' "$id")" ||
@@ -608,18 +615,27 @@ installation-report)
       fail "${service} is given the installation report."
     fi
   done
-  echo "ok   the report is root's, the record's last inspection, backups section and certificates, holds no path or storage identity, and reaches migrate alone, read-only"
+  echo "ok   the report is root's, the record's last inspection, backups section and certificates, holds no path or storage identity, and reaches migrate and api alone, read-only"
   ;;
 
-# before-the-report <etc directory> <state directory>: makes an installation look as one made before
-# S10c does: resources.yaml without the report's mount, the steps whose inputs include that file
-# recorded with other inputs, and no storage-encryption inspection or report.
+# before-the-report <etc directory> <state directory> <instance>: makes an installation look as one made
+# before S10c does: resources.yaml without the report's mount, `api` running as it was made from that
+# file, the steps whose inputs include that file recorded with other inputs, and no storage-encryption
+# inspection or report. (An installation from between S10c and ADR 0130 differs only in `migrate`'s
+# mount, which nothing runs with, so `api` is all that changes for either.)
 before-the-report)
-  etc="${1:?}" state="${2:?}"
+  etc="${1:?}" state="${2:?}" instance="${3:?}"
   sed '/^    environment:$/,/^          create_host_path: false$/d' "$etc/resources.yaml" >"$etc/resources.yaml.next"
   chmod 600 "$etc/resources.yaml.next"
   mv -f "$etc/resources.yaml.next" "$etc/resources.yaml"
   ! grep -q EKKLESIA_INSTALLATION_REPORT_FILE "$etc/resources.yaml" || fail "the report's mount is still in resources.yaml."
+  compose_for "$etc" "$instance" up --detach --no-deps --wait --wait-timeout 300 api >/dev/null 2>&1 ||
+    fail "api did not start again without the report's mount."
+  id="$(compose_for "$etc" "$instance" ps --quiet api)"
+  wiring="$(docker inspect --format '{{range .Mounts}}{{.Source}} {{end}}{{range .Config.Env}}{{.}} {{end}}' "$id")" ||
+    fail "Docker could not inspect api."
+  [[ "$wiring" != *"$state/report"* && "$wiring" != *EKKLESIA_INSTALLATION_REPORT_FILE* ]] ||
+    fail "api still has the report's mount."
   for step in compose data-services services; do
     printf 'inputs=sha256:%s\n' "$(printf 'before the report: %s' "$step" | sha256sum | cut -d ' ' -f 1)" >"$state/steps/$step"
   done

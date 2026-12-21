@@ -61,7 +61,7 @@ export const SETTINGS_SECTION_COPY: Readonly<
     label: "Discover",
   },
   system: {
-    description: "Version, health, and diagnostics for this installation.",
+    description: "Version, modules, backups and certificates.",
     icon: "settingsSystem",
     label: "System",
   },

@@ -24,6 +24,7 @@ import {
 } from "@ekklesia/core/authorization";
 import { createDashboardStore } from "@ekklesia/core/dashboard";
 import { createDeviceStore } from "@ekklesia/core/devices";
+import { buildIdentity, readInstallationReportFile } from "@ekklesia/core/diagnostics";
 import {
   BACKUP_CREDENTIAL_IN_API_MESSAGE,
   type HostEnvironment,
@@ -95,7 +96,7 @@ import {
   modulePermissionScopeTypes,
 } from "./module-request-authorization.js";
 import { composeModuleServices } from "./module-services.js";
-import { prepareStartupModuleInventory } from "./platform-permissions.js";
+import { prepareStartupModuleInventory, readPlatformVersion } from "./platform-permissions.js";
 import {
   createScopeDirectoryAccess,
   declaredScopeTypesOf,
@@ -254,6 +255,14 @@ export interface StartApiOptions {
    * is reported `secret_missing` rather than silently starting without it.
    */
   readonly moduleSecrets?: ModuleSecretSource;
+  /**
+   * The deployment's raw `EKKLESIA_INSTALLATION_REPORT_FILE`: the installer's report, which Settings →
+   * System reads on each request (ADR 0130). Unset reads as no report, as in a manual deployment.
+   */
+  readonly installationReportFile?: string | undefined;
+  /** The image's own revision (`EKKLESIA_BUILD_REVISION`, ADR 0082), named beside a development
+   * build's version in Settings → System. */
+  readonly buildRevision?: string | undefined;
 }
 
 async function safeCloseDatabase(handle: ApiDatabaseHandle): Promise<void> {
@@ -513,6 +522,8 @@ export async function startApi(
   config: ApiRuntimeConfig,
   options: StartApiOptions = {},
 ): Promise<RunningApi> {
+  // Settings → System's version (ADR 0130), read once, beside the inventory.
+  const platformVersion = await readPlatformVersion();
   const inventory = await prepareStartupModuleInventory({
     configuredModulesDirectory: options.configuredModulesDirectory,
     ...(options.modulesDirectoryOverride === undefined
@@ -942,6 +953,11 @@ export async function startApi(
       account: createAccountStore(databaseHandle.account),
       // The church's name and branding (ADR 0102 §9), read and changed at run time.
       installation: createInstallationStore(databaseHandle.installation),
+      // Settings → System (ADR 0130): this build, and the installer's report read afresh each time.
+      system: {
+        build: buildIdentity(platformVersion, options.buildRevision),
+        readInstallationReport: () => readInstallationReportFile(options.installationReportFile),
+      },
       // Settings → Email (ADR 0107): the source this process resolved, the server's settings to show
       // read-only, Dashboard mail's store, and the provider for the owner's test message.
       installationMail: {
@@ -1159,6 +1175,8 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
   readonly environment: "development" | "production";
   readonly moduleSecrets: ModuleSecretSource;
   readonly modulesDirectory: string | undefined;
+  readonly installationReportFile: string | undefined;
+  readonly buildRevision: string | undefined;
 } {
   const host = loadHostConfiguration(processEnvironment);
   if (host.migrationCredentialPresent) {
@@ -1186,16 +1204,25 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
     },
     moduleSecrets: host.moduleSecrets,
     modulesDirectory: host.modulesDirectory,
+    installationReportFile: host.installationReportFile,
+    buildRevision: processEnvironment.EKKLESIA_BUILD_REVISION,
   };
 }
 
 export async function main(): Promise<void> {
-  const { environment, input, moduleSecrets, modulesDirectory } = readConfigFromEnvironment(
-    process.env,
-  );
+  const {
+    environment,
+    input,
+    moduleSecrets,
+    modulesDirectory,
+    installationReportFile,
+    buildRevision,
+  } = readConfigFromEnvironment(process.env);
   const config = createApiRuntimeConfig(input, { environment });
   const running = await startApi(config, {
+    buildRevision,
     configuredModulesDirectory: modulesDirectory,
+    installationReportFile,
     moduleSecrets,
   });
 

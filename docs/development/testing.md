@@ -1934,13 +1934,13 @@ These need Docker and build images locally; nothing is pushed or published.
   - **storage encryption (S10c), reported and never required:** inside the harness's container every
     location is inspected as cannot be confirmed, and every install still succeeds. The record,
     `status` and Doctor show each location and the inspection's time. The report is root's, holds no
-    path or storage identity, and reaches `migrate` alone, read-only. `confirm storage-encryption`
-    refuses words out of bounds, the backup share, a location this host could not judge, and a second
-    verification without `--replace`, void or not. A verification another installation recorded is
+    path or storage identity, and reaches `migrate` and `api` alone, read-only (ADR 0130).
+    `confirm storage-encryption` refuses words out of bounds, the backup share, a location this host
+    could not judge, and a second verification without `--replace`, void or not. A verification another installation recorded is
     voided by the next inspection, kept void, never applied, and removed only by `--revoke`. A
     `confirm` killed part way leaves the report with no storage-encryption section, and `status` and
     the record say a change was interrupted, until `--revoke` completes one. An installation from
-    before the report gains it on the next run, with no container recreated. That a verification
+    before the report gains it on the next run, with only `api` recreated, to mount it. That a verification
     applies only over the installation, host and storage it was recorded against, and stays void once
     void, is proved by `tests/storage-encryption-report.test.ts`. The installer's own handling, with
     Docker, the host and the check stubbed, is proved by `tests/installer-storage-encryption.test.ts`:

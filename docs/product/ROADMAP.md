@@ -583,7 +583,7 @@ there, and nothing here interrupts it. **Owner** is the repository that implemen
 | Exit criterion | State | What remains | Owner | Intended stage |
 | --- | --- | --- | --- | --- |
 | A responsive Dashboard design system exists | Met | — | — | — |
-| Settings is a real platform surface | Partly met: Settings, its hierarchy, Displays, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)), and so do General and Branding (Stage 2.5a slice S4, [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)) and Email (slice S5, [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)) | Settings → System, and Discover's Installed page with module updates ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)) | Core | Stage 1 completion milestone, in Track A (below) |
+| Settings is a real platform surface | Partly met: Settings, its hierarchy, Displays, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)), and so do General and Branding (Stage 2.5a slice S4, [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)) and Email (slice S5, [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)); Settings → System shows the version, the modules, and whether backups and certificates are fine ([ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)) | The rest of Settings → System, and Discover's Installed page with module updates ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)) | Core | Stage 1 completion milestone, in Track A (below) |
 | Displays are globally owned and paired in Settings | Met: Settings → Displays and `/display/setup` ([ADR 0064](../architecture/decisions/0064-stage-1-shell-review-corrections.md), [ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)) | — | — | — |
 | Signage consumes displays instead of owning pairing identity | Partly met: pairing is in Settings → Displays, but Signage keeps its own roster and labels | Modules can read a display's platform identity and name ([#12](https://github.com/ZayinSoftware/Ekklesia/issues/12)) | Core | A shared Core capability for Track B's Signage work, delivered in a Core release first (§23) |
 | | | Signage selects existing platform displays and stops naming its own | Signage | Track B, Signage, once Stage 2.5a is complete and released (§23) |
@@ -603,7 +603,9 @@ milestone of Stage 1, not a new numbered stage. It runs in **Track A, after Stag
 - Human-readable access approval and update review (§5.5, §5.6).
 - Safe installation, activation, updates and rollback (§5.5–§5.7).
 - Settings → Discover → Installed, with each module's update on its card ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)).
-- Settings → System, with the platform's own update beside its version.
+- The rest of Settings → System, with the platform's own update beside its version. Its first,
+  read-only page came before 0.2.11 (the maintainer's decision of 2026-12-20,
+  [ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)).
 - Signage's acceptance against the completed module installation lifecycle, coordinated with Track B.
 
 It reuses Core's verified release, artifact-validation and migration infrastructure. All existing
@@ -1854,6 +1856,7 @@ Unless a release-blocking requirement changes:
 - Advanced accounting.
 - Automatic module updates. (Managed-device software updates are a separate model; see §5.6.)
 - Large third-party module ecosystem.
+- **Sign in with Ekklesia** (#312, maintainer decision 2026-12-20). An installation becomes the sign-in for other apps through OpenID Connect, for example the church's own Google Workspace, so staff sign in to church email with their Ekklesia account. Each installation is its own provider with its own signing key; nothing is shared between churches. It needs dependable hosting (Stage 3) and two-step sign-in first: while an installation is down nobody can sign in to the apps that rely on it, and one stolen sign-in would open all of them. Its own ADR decides the design before any code. Apps a church sets up itself come first; letting any platform register itself is a later decision. (Signing in *to* Ekklesia with Google or Apple is separate, #314, and comes right after Stage 2's public registration.)
 - Features that do not contribute to the pilot church's successful cutover or platform stability.
 
 ---

@@ -550,7 +550,8 @@ use, with
                               history; no secret
   storage-encryption.inspection      the last inspection, and when, root, 600
   storage-encryption.pending         only while the report is being changed, root, 600
-  report/installation-report.json    what Doctor reads, root, 644; mounted read-only into migrate
+  report/installation-report.json    what Doctor and Settings → System read, root, 644; mounted
+                                     read-only into migrate and api (ADR 0130)
   steps/  logs/               what is done, and each step's output
   modules/  audit/            module storage, and the audit directory
   history                     each install and upgrade, and when, root, 600
