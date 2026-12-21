@@ -419,7 +419,7 @@ M0–M3 (complete)
 | **M1** Contracts | Manifest 10 in the public packages; Core reads it; Signage classifies its permissions | Nothing | **R1**: package train |
 | **M2** Event and audit foundations | The event log and dispatcher; the sealed, checkpointed audit store; authentication capture | `pnpm audit:verify`, doctor checks | Any |
 | **M3** Roles and effective access | Roles, assignments, expiry, effective access with explanations, account status, the operator's recovery of suspended permission records, the module authorization service | Settings → Accounts, Roles & Access | Any |
-| **M4** Administrative authority | The end of the permanent owner: permission-gated Settings, module-access authority, the **password security policy** (before recovery; done earlier, in Stage 2.5a, per #303), recovery, last-administrator safeguards, **Governance & Recovery** (protected Accounts, two-person authorization, a secure administrative boundary, step-up), then the conversion and the retirement of the owner path | Administrator role; Settings sections by permission; Settings → Governance & Recovery | **R2a** (conversion, both paths live), then **R2b** (owner path retired), with Signage's minimum version named |
+| **M4** Administrative authority | The end of the permanent owner: permission-gated Settings, module-access authority, the **password security policy** (before recovery; done earlier, in Stage 2.5a, per #303), recovery, last-administrator safeguards, **Governance & Recovery** (protected Accounts, two-person authorization, a secure administrative boundary, step-up), **two-step sign-in** (ADR 0131), then the conversion and the retirement of the owner path | Administrator role; Settings sections by permission; Settings → Governance & Recovery; Your account → Security (two-step sign-in) | **R2a** (conversion, both paths live), then **R2b** (owner path retired), with Signage's minimum version named |
 | **M5** Enrollment | Invitations, then email-first public registration, with a durable limiter, each under M4's password security policy from its first version; post-registration steps for modules | Invitations, registration pages, **in production only after activation** | Any (see [D5](#d5-encryption-dependent-workflows-and-production-activation)) |
 | **M6** Protected content | Access requests, emergency access, custodian appointment, protected delivery | Protected-access requests and reviews, **in production only after activation** | Any (see [D5](#d5-encryption-dependent-workflows-and-production-activation)) |
 | **M7** Audit operations | Retention, reading with redaction, alerts, the module audit API | Settings → Security → Activity; Your account → Security | Any |
@@ -1602,6 +1602,27 @@ enrollable through `admin:enroll-initial`.
   reasons only, as recovery does.
 - **Tests:** D7's governance acceptance criteria that apply to it.
 - **Ships separately:** yes, each pull request.
+
+#### 26d. Two-step sign-in (ADR 0131, #309)
+
+- **Objective:** build ADR 0131:
+  - optional two-step sign-in per Account, in Your account → Security, with authenticator-app codes
+    and passkeys, and ten hashed, single-use recovery codes; never an email or text-message code;
+  - the 8-code-point minimum for a password set while the Account has two-step on, through ADR 0101's
+    seam, and the rule that no password shorter than 15 ever stands without a second step;
+  - single-use app codes, the sign-in path tripwire, the administrator's removal, the terminal reset's
+    explicit option, the audit actions, and what rotation and compromise recovery do to second steps.
+- **Several pull requests,** for example: app codes, recovery codes, the minimum and the
+  short-password rule; passkeys; the administrator's removal and the terminal option.
+- **Areas:** `core/src/identity/`, `core/src/audit/`, `core/src/cli/`, `apps/api/src/`, the shell's
+  Your account, `core/src/diagnostics/` (the clock check).
+- **Needs:** tasks 21 (the permission that manages Accounts), 21a (the WebAuthn library and protected
+  Accounts), 24a, and 26a (step-up). The administrator's removal also needs a recovery route (ADR 0131
+  §8): mail, or the reset that works without a delivery provider, and is refused without one.
+- **Database:** additive Core identity tables and columns for the second steps, by migration.
+- **Tests:** ADR 0131 §14.
+- **Ships separately:** yes, each pull request. Tasks 29–34 (enrollment) come after it, so they can
+  offer two-step from their first version.
 
 #### 27. The cutover, in two pull requests
 

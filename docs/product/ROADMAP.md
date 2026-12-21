@@ -768,6 +768,17 @@ These safeguards are in place before the transitional platform-owner model is re
 
 *Complete 2026-11-30:* task 24a is done. Its ADR (Core ADR 0101) and its three implementation pull requests are merged: the policy on every current password path, the bundled offline common-password list, and the optional compromised-password check, which is off unless the operator turns it on. The Stage 2.5a installer must ask the operator whether to turn that check on.
 
+### Two-step sign-in
+
+*Product decision, 2026-12-20 (#309; Core ADR 0131, proposed).* Any Account can turn on two-step sign-in, with an authenticator-app code or a passkey, and one-time recovery codes for a lost device. It never uses email or text-message codes, so it works whether or not a church installs an email or text provider module (#301, #307).
+
+- While an Account has two-step on, its password needs only 8 characters instead of 15. Every other password check still applies.
+- A password shorter than 15 characters never protects an Account on its own: turning two-step off with one needs a new, longer password.
+- No sign-in method, such as a later Google or Apple sign-in, skips the second step.
+- Passkeys need the installation's domain name, so an address-only trial offers app codes only.
+
+It is built in Stage 2, Track A, after 0.2.11 (task 26d of the Stage 2 implementation plan), before invitations and registration, and before People stores member data.
+
 ## Implementation
 
 The architecture is decided in ADRs 0074–0081. The order of implementation, its milestones, and its release gates are in the [Stage 2 implementation plan](../development/stage-2-implementation-plan.md), tracked by the Stage 2 gate issue.
@@ -787,6 +798,7 @@ Milestones M0–M3 are complete. Stage 2 **pauses before task 20** while Stage 2
 - Roles/expiry/direct grants and effective authorization exist.
 - Protected Accounts and two-person (2-of-N keyholder) authorization protect governance operations, through a secure administrative execution boundary, before the platform-owner model is retired.
 - One server-side password security policy applies on every password path, offline, without disturbing existing Accounts.
+- Two-step sign-in, with authenticator-app codes, passkeys, and recovery codes, is available to every Account, and no password shorter than 15 characters protects an Account on its own.
 - Owner/content-access boundaries are defined.
 - Protection/encryption/deletion infrastructure is accepted.
 - Later modules have stable authorization/security contracts without depending on Core-owned Person data.
