@@ -3622,6 +3622,17 @@ hrun grep -qE "^From this host, the listener sees [0-9.]+, (this host's own addr
   fail "the check did not see this host's own request as this host's or Docker's."
 seen="$(check_from_source "$check_path")"
 [[ "$seen" == "peer ${check_source}" ]] || fail "the check address answered '${seen}' to the stand-in, not its own address."
+# While it serves, port 80 answers a visitor as it always does, on a server with no access log (#319):
+# neither this plain-HTTP request nor a CA's challenge may reach the check's logger (read below).
+redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 10 \
+  --resolve "${p}.installer.test:80:${managed_ip}" "http://${p}.installer.test/visitor/page?x=1" || true)"
+[[ "$redirect" == "308 https://${p}.installer.test/visitor/page?x=1" ]] ||
+  fail "while the check served, port 80 answered '${redirect}', not its redirect to HTTPS."
+adapted="$(docker exec "$p_routing" caddy adapt --config /etc/caddy/managed/client-check --adapter caddyfile 2>/dev/null)" ||
+  fail "the check's configuration could not be adapted."
+hrun jq -e '[.apps.http.servers[]] | ([.[] | select(.logs != null)] | length == 1 and all(.[]; any(.listen[]; endswith(":443"))))
+  and ([.[] | select(any(.listen[]; endswith(":80")))] | length == 1 and all(.[]; .logs == null))' <<<"$adapted" >/dev/null ||
+  fail "in the check's configuration, port 80 has an access log, or a server other than the main site's HTTPS one does (#319)."
 check_answer $'\n'"${check_source}"$'\n'
 check_finished
 expect_output "the check" "  ${check_source}, another machine's address"
@@ -3665,7 +3676,7 @@ for _ in $(seq 1 60); do
 done
 installer p-check-status 0 status --answers "${stage}/answers/p.env"
 expect_output "P's status, checked and restarted" "client addresses verified on"
-pass "verify-client-addresses: this host seen as itself or Docker, the stand-in as its own address and typed, recorded root's alone, the route gone after, only the check's requests logged, without headers; status (after a restart) and the report say verified"
+pass "verify-client-addresses: this host seen as itself or Docker, the stand-in as its own address and typed, recorded root's alone, the route gone after, only the check's requests logged, without headers, and port 80 redirecting unlogged meanwhile; status (after a restart) and the report say verified"
 
 # A check that saw only this host's own request, or whose typed address is not one the listener saw,
 # records nothing and keeps the earlier result; one cut off while its route serves leaves it for the
