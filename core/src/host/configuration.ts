@@ -70,8 +70,8 @@ export interface HostConfiguration {
   readonly identity: HostIdentityEnvironmentInput;
   /**
    * `EKKLESIA_INSTALLATION_REPORT_FILE`, raw and unvalidated: the installer's credential-free report
-   * on this host (ADR 0102 §3), mounted read-only where Doctor runs. `undefined` when unset, as in a
-   * manual deployment. Only Doctor reads it.
+   * on this host (ADR 0102 §3), mounted read-only where Doctor runs and into the API, where Settings →
+   * System reads it (ADR 0130). `undefined` when unset, as in a manual deployment.
    */
   readonly installationReportFile: string | undefined;
   readonly mail: MailProviderConfigInput;

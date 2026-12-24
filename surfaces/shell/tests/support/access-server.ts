@@ -515,7 +515,7 @@ export function createAccessServer(options: AccessServerOptions = {}): AccessSer
   // As the real response lists it: whenever any of its flags holds (`dashboard-settings-routes.ts`).
   const opensAccess = Object.values(access).some(Boolean);
   const sections = [
-    ...(options.sections ?? ["general"]),
+    ...(options.sections ?? ["branding"]),
     ...(opensAccess && !(options.sections ?? []).includes("access") ? ["access"] : []),
   ];
   const state = {

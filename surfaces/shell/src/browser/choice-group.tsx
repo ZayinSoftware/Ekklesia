@@ -4,7 +4,8 @@ import { type ReactElement, useId } from "react";
 export interface ChoiceOption<Value extends string> {
   readonly value: Value;
   readonly label: string;
-  readonly description: string;
+  /** Only where the label doesn't already say it all. */
+  readonly description?: string;
 }
 
 /**
@@ -69,7 +70,9 @@ export function ChoiceGroup<Value extends string>(props: {
               />
               <span className="ek-shell-choice__copy">
                 <span className="ek-shell-choice__label">{option.label}</span>
-                <span className="ek-shell-choice__description">{option.description}</span>
+                {option.description === undefined ? undefined : (
+                  <span className="ek-shell-choice__description">{option.description}</span>
+                )}
               </span>
             </label>
           );

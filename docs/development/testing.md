@@ -787,12 +787,13 @@ The Stage 1 review corrections
 
 - `surfaces/shell/tests/dashboard-routes.test.ts` reads Discover's own page at `/settings/discover`,
   Installed and Updates beneath it, and `/settings/discover/browse` only as an alias that respells to
-  `/settings/discover`.
+  `/settings/discover`; and `/settings/general` only as an alias for Branding, which respells to
+  `/settings/branding` (ADR 0129).
 - `surfaces/shell/tests/settings-navigation.test.tsx` covers:
   - the Settings overview's summaries, read only for what the person may see;
   - Discover with no Browse child, its parent and child marking, and the collapsed rail showing
     Discover alone;
-  - the alias respelled in place, keeping `?return=`;
+  - the aliases respelled in place, keeping `?return=`, and General listed nowhere (ADR 0129);
   - no display-pairing block in the sidebar or drawer, and no field focused on arrival;
   - the collapsed geometry left to the stylesheet;
   - the sticky phone header and the drawer opening from it.
@@ -1934,13 +1935,13 @@ These need Docker and build images locally; nothing is pushed or published.
   - **storage encryption (S10c), reported and never required:** inside the harness's container every
     location is inspected as cannot be confirmed, and every install still succeeds. The record,
     `status` and Doctor show each location and the inspection's time. The report is root's, holds no
-    path or storage identity, and reaches `migrate` alone, read-only. `confirm storage-encryption`
-    refuses words out of bounds, the backup share, a location this host could not judge, and a second
-    verification without `--replace`, void or not. A verification another installation recorded is
+    path or storage identity, and reaches `migrate` and `api` alone, read-only (ADR 0130).
+    `confirm storage-encryption` refuses words out of bounds, the backup share, a location this host
+    could not judge, and a second verification without `--replace`, void or not. A verification another installation recorded is
     voided by the next inspection, kept void, never applied, and removed only by `--revoke`. A
     `confirm` killed part way leaves the report with no storage-encryption section, and `status` and
     the record say a change was interrupted, until `--revoke` completes one. An installation from
-    before the report gains it on the next run, with no container recreated. That a verification
+    before the report gains it on the next run, with only `api` recreated, to mount it. That a verification
     applies only over the installation, host and storage it was recorded against, and stays void once
     void, is proved by `tests/storage-encryption-report.test.ts`. The installer's own handling, with
     Docker, the host and the check stubbed, is proved by `tests/installer-storage-encryption.test.ts`:
@@ -2314,15 +2315,23 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
     set or the presentation can't be read; a presentation request that stalls, which neither keeps
     sign-in or the Dashboard from starting nor is waited on past its bound, and one that answers
     late but within it; the tab title; a logo that fails to load; and the pairing screen.
-  - `identity-settings.test.tsx`: Settings → General and Branding through the real `HostApp`: each
-    of the four choices saved and shown in the sidebar at once; the name saved and cleared, and a
+  - `identity-settings.test.tsx`: Settings → Branding through the real `HostApp`: the church's name
+    saved once it is complete, when its field is left or Enter is pressed, never while it is typed,
+    with Undo, Escape, a too-long name said while typed, a refused name kept in the field with no
+    Retry, and a name the server keeps spelled another way sent once (ADR 0129); each
+    of the four choices saved as it is picked, with no Save button, and shown in the sidebar at
+    once; Undo, which puts back what was stored before; picks made while one is on its way, of which
+    only the newest is sent next; a pick that still saves when the owner leaves straight after it; a
+    refusal that keeps the pick on screen with Retry (issue #296); a logo dropped on the logo box,
+    checked as a chosen one is, and a drop while a change is on its way taken from the browser but
+    ignored; the name cleared, and a
     logo uploaded and removed, with each refusal in words; a stale revision; a change with an
     unknown outcome, which shows no control until the settings are read again and offers only Retry
     if that read fails; the explicit list of refusals that say nothing changed, for each change, with
-    every other answer, an unknown `4xx` code included, an unknown outcome; a save answered after
-    the owner moved between General and Branding, which never puts back an older name or choice;
-    and a change the server made whose answer is lost after the owner left its page, for the other
-    page (which shows no control until the shell's own read of the settings answers, then the
+    every other answer, an unknown `4xx` code included, an unknown outcome; a name and a sidebar
+    choice on their way at once, neither of whose answers puts back the other's older value; and a
+    change the server made whose answer is lost after the owner left the page, for Branding opened
+    again (which shows no control until the shell's own read of the settings answers, then the
     change, and only Retry if that read fails), for a page outside Settings (the sidebar still shows
     it), and for a page opened after that read failed (which reads again first).
 

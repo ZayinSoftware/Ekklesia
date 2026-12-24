@@ -74,7 +74,6 @@ import { DisplaysSettingsPage } from "./DisplaysSettingsPage.js";
 import { dashboardBack } from "./dashboard-back.js";
 import { EmailSettingsPage } from "./EmailSettingsPage.js";
 import { ForgotPasswordForm } from "./ForgotPasswordForm.js";
-import { GeneralSettingsPage } from "./GeneralSettingsPage.js";
 import { ModuleUnavailablePage, NotFoundPage, OverviewPage } from "./HostPages.js";
 import type { HostHistory } from "./host-history.js";
 import { createBrowserHostViewport, type HostViewport } from "./host-viewport.js";
@@ -98,11 +97,11 @@ import {
   SettingsHomePage,
   SettingsLoadFailedPage,
   type SettingsReturn,
-  SettingsSectionPage,
   SettingsUnavailablePage,
   settingsBack,
 } from "./SettingsPages.js";
 import { ShellLayout } from "./ShellLayout.js";
+import { SystemSettingsPage } from "./SystemSettingsPage.js";
 import {
   isAccessRoute,
   resolveSettingsPage,
@@ -270,8 +269,8 @@ function SettingsPageView(props: {
   readonly history: HostHistory;
   readonly onRetry: () => void;
   readonly onNavigationChanged: () => void;
-  /** What General and Branding share with the shell: what they read or save, and the shell's own
-   * read after a change whose outcome isn't known. */
+  /** What Branding shares with the shell: what it reads or saves, and the shell's own read after a
+   * change whose outcome isn't known. */
   readonly identity: SharedIdentity;
   readonly returnTo: SettingsReturn;
   readonly access: (settings: DashboardSettings) => AccessEnvironment;
@@ -414,17 +413,10 @@ function SettingsPageView(props: {
         />
       ) : page.section === "email" ? (
         <EmailSettingsPage back={settingsBack(history, returnTo)} config={config} />
-      ) : page.section === "general" ? (
-        <GeneralSettingsPage
-          back={settingsBack(history, returnTo)}
-          config={config}
-          identity={props.identity}
-        />
       ) : page.section === "branding" ? (
         <BrandingSettingsPage
           back={settingsBack(history, returnTo)}
           config={config}
-          history={history}
           identity={props.identity}
         />
       ) : page.section === "navigation" ? (
@@ -435,19 +427,19 @@ function SettingsPageView(props: {
         />
       ) : page.section === "access" || page.section === "accounts" ? (
         <NotFoundPage history={history} />
-      ) : page.section === "system" && props.settings !== undefined ? (
-        // System is still a placeholder; it gains only the review card (design §3.15).
-        <SettingsSectionPage history={history} returnTo={returnTo} section="system">
-          {showsSystemReviewCard(props.settings) ? (
+      ) : page.section === "system" ? (
+        // What the installation runs (ADR 0130), under Permission review's card (design §3.15).
+        <SystemSettingsPage back={settingsBack(history, returnTo)} config={config}>
+          {props.settings !== undefined && showsSystemReviewCard(props.settings) ? (
             <SystemReviewCard
               config={config}
               history={history}
               key={props.access(props.settings).viewerId}
             />
           ) : undefined}
-        </SettingsSectionPage>
+        </SystemSettingsPage>
       ) : (
-        <SettingsSectionPage history={history} returnTo={returnTo} section={page.section} />
+        <NotFoundPage history={history} />
       );
     case "discover":
       return <DiscoverPage history={history} returnTo={returnTo} view={page.view} />;

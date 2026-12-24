@@ -760,8 +760,7 @@ Settings is the canonical home for shared/global administration.
 
 The current platform Settings destinations are:
 
-- General.
-- Branding.
+- Branding: the church's name, logo, and sidebar (General joined it, ADR 0129).
 - Displays.
 - Discover.
 - System.
@@ -1575,6 +1574,28 @@ Examples:
 Contextual controls should appear naturally. Example: an authorized admin looking at Calendar in the app may get a floating `+` action to create an event rather than navigating to a separate “admin section.”
 
 The responsive web Dashboard may also be embedded/linked as an admin surface later if that creates a coherent experience, but it should not become a lazy substitute for native mobile workflows.
+
+*Updated 2026-12-20 by the maintainer's decision on staff actions in the app (#317).*
+
+**The first staff actions** in the app are:
+
+- Create or edit a calendar event.
+- Write and publish an announcement.
+- Replace a volunteer in a schedule.
+
+More follow one at a time, when a module proposes one and it passes design review.
+
+**What stays in the Dashboard:** Settings (accounts, roles, branding, email, devices, modules, backups); the large editors and bulk work, such as building schedules, the website builder, Signage timelines, imports and reports; and deleting anything other than the person's own draft. The app links to the responsive Dashboard for these, with the same sign-in.
+
+**Who sees them.** The app has no permissions of its own:
+
+- Members and staff use one account and one sign-in. A staff action appears only when the person's roles grant the permission the action declares (normally its module's Write, §10.1), within that permission's scope. The server checks the permission again on every request.
+- Staff actions need the same two-step sign-in as the Dashboard (#309).
+- A person without the permission sees no staff action and no sign that one exists.
+
+**Saving** follows §2.8. Whatever a person starts in the app is a draft saved with the church's data, so they can finish it on a computer. Publishing and sending are always a deliberate tap.
+
+**How modules offer them.** A module declares its app actions in its manifest: the label, the permission it needs, and its fields, from a fixed set of kinds the app can draw. The app draws them with its own native screens. A module never ships code into the app, because app stores do not let an app download code that changes it, and declared actions look and behave the same in every module. This contract needs an accepted ADR before Stage 10 builds it.
 
 ---
 

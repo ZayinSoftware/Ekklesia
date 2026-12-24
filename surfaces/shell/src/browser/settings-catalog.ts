@@ -31,7 +31,7 @@ export const SETTINGS_SECTION_COPY: Readonly<
     label: "Accounts",
   },
   branding: {
-    description: "Your church's logo, and what the top of the sidebar shows.",
+    description: "Your church's name, logo and sidebar.",
     icon: "settingsBranding",
     label: "Branding",
   },
@@ -45,11 +45,6 @@ export const SETTINGS_SECTION_COPY: Readonly<
     icon: "settingsDisplays",
     label: "Displays",
   },
-  general: {
-    description: "Your church's name, wherever this installation shows it.",
-    icon: "settingsGeneral",
-    label: "General",
-  },
   navigation: {
     description: "How modules are grouped in the sidebar.",
     icon: "settingsNavigation",
@@ -61,7 +56,7 @@ export const SETTINGS_SECTION_COPY: Readonly<
     label: "Discover",
   },
   system: {
-    description: "Version, health, and diagnostics for this installation.",
+    description: "Version, modules, backups and certificates.",
     icon: "settingsSystem",
     label: "System",
   },

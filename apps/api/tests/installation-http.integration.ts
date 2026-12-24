@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -515,5 +515,30 @@ describe.sequential("the church's name and branding over HTTP, without a restart
     const refused = await send("GET", `/api/v1/installation/logo/${digest}`);
     expect(refused.status).toBe(404);
     expect(refused.bytes.toString("utf8")).not.toContain("onload");
+  });
+
+  it("shows the owner Settings → System from the real composition, and nobody else (ADR 0130)", async () => {
+    const shown = await send("GET", "/api/v1/installation/system", { cookie: ownerCookie });
+    expect(shown.status).toBe(200);
+    expect(shown.headers.get("cache-control")).toBe("no-store");
+    const { version } = JSON.parse(
+      await readFile(path.join(repositoryRoot, "package.json"), "utf8"),
+    ) as { version: string };
+    // This process was given no installer's report, as in a manual deployment.
+    expect(shown.body).toMatchObject({
+      backups: { state: "not-reported" },
+      certificates: { state: "not-reported" },
+      channel: version.includes("-development") ? "development" : "release",
+    });
+    expect(String((shown.body as { version: unknown }).version).startsWith(version)).toBe(true);
+    expect(Array.isArray((shown.body as { modules: unknown }).modules)).toBe(true);
+    for (const cookie of [memberCookie, undefined]) {
+      const refused = await send(
+        "GET",
+        "/api/v1/installation/system",
+        cookie === undefined ? {} : { cookie },
+      );
+      expect(refused.status).toBe(403);
+    }
   });
 });

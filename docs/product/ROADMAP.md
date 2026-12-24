@@ -174,7 +174,7 @@ Examples of workflows that should work well from a phone:
 - Review a notification.
 - Perform common module management tasks.
 
-Repeatedly-used mobile Dashboard workflows may later become native staff actions in the member app.
+Repeatedly-used mobile Dashboard workflows may later become native staff actions in the member app. DESIGN §19.4 names the first ones, and Stage 10 builds them.
 
 ## 3.3 Shared resources belong to the platform
 
@@ -596,7 +596,7 @@ there, and nothing here interrupts it. **Owner** is the repository that implemen
 | Exit criterion | State | What remains | Owner | Intended stage |
 | --- | --- | --- | --- | --- |
 | A responsive Dashboard design system exists | Met | — | — | — |
-| Settings is a real platform surface | Partly met: Settings, its hierarchy, Displays, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)), and so do General and Branding (Stage 2.5a slice S4, [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)) and Email (slice S5, [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)) | Settings → System, and Discover's Installed page with module updates ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)) | Core | Stage 1 completion milestone, in Track A (below) |
+| Settings is a real platform surface | Partly met: Settings, its hierarchy, Displays, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)), and so does Branding, with the church's name since General joined it (Stage 2.5a slice S4, [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md); [ADR 0129](../architecture/decisions/0129-settings-general-joins-branding.md)) and Email (slice S5, [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)); Settings → System shows the version, the modules, and whether backups and certificates are fine ([ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)) | The rest of Settings → System, and Discover's Installed page with module updates ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)) | Core | Stage 1 completion milestone, in Track A (below) |
 | Displays are globally owned and paired in Settings | Met: Settings → Displays and `/display/setup` ([ADR 0064](../architecture/decisions/0064-stage-1-shell-review-corrections.md), [ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)) | — | — | — |
 | Signage consumes displays instead of owning pairing identity | Partly met: pairing is in Settings → Displays, but Signage keeps its own roster and labels | Modules can read a display's platform identity and name ([#12](https://github.com/ZayinSoftware/Ekklesia/issues/12)) | Core | A shared Core capability for Track B's Signage work, delivered in a Core release first (§23) |
 | | | Signage selects existing platform displays and stops naming its own | Signage | Track B, Signage, once Stage 2.5a is complete and released (§23) |
@@ -616,7 +616,9 @@ milestone of Stage 1, not a new numbered stage. It runs in **Track A, after Stag
 - Human-readable access approval and update review (§5.5, §5.6).
 - Safe installation, activation, updates and rollback (§5.5–§5.7).
 - Settings → Discover → Installed, with each module's update on its card ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)).
-- Settings → System, with the platform's own update beside its version.
+- The rest of Settings → System, with the platform's own update beside its version. Its first,
+  read-only page came before 0.2.11 (the maintainer's decision of 2026-12-20,
+  [ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)).
 - Signage's acceptance against the completed module installation lifecycle, coordinated with Track B.
 
 It reuses Core's verified release, artifact-validation and migration infrastructure. All existing
@@ -779,6 +781,17 @@ These safeguards are in place before the transitional platform-owner model is re
 
 *Complete 2026-11-30:* task 24a is done. Its ADR (Core ADR 0101) and its three implementation pull requests are merged: the policy on every current password path, the bundled offline common-password list, and the optional compromised-password check, which is off unless the operator turns it on. The Stage 2.5a installer must ask the operator whether to turn that check on.
 
+### Two-step sign-in
+
+*Product decision, 2026-12-20 (#309; Core ADR 0131, proposed).* Any Account can turn on two-step sign-in, with an authenticator-app code or a passkey, and one-time recovery codes for a lost device. It never uses email or text-message codes, so it works whether or not a church installs an email or text provider module (#301, #307).
+
+- While an Account has two-step on, its password needs only 8 characters instead of 15. Every other password check still applies.
+- A password shorter than 15 characters never protects an Account on its own: turning two-step off with one needs a new, longer password.
+- No sign-in method, such as a later Google or Apple sign-in, skips the second step.
+- Passkeys need the installation's domain name, so an address-only trial offers app codes only.
+
+It is built in Stage 2, Track A, after 0.2.11 (task 26d of the Stage 2 implementation plan), before invitations and registration, and before People stores member data.
+
 ## Implementation
 
 The architecture is decided in ADRs 0074–0081. The order of implementation, its milestones, and its release gates are in the [Stage 2 implementation plan](../development/stage-2-implementation-plan.md), tracked by the Stage 2 gate issue.
@@ -798,6 +811,7 @@ Milestones M0–M3 are complete. Stage 2 **pauses before task 20** while Stage 2
 - Roles/expiry/direct grants and effective authorization exist.
 - Protected Accounts and two-person (2-of-N keyholder) authorization protect governance operations, through a secure administrative execution boundary, before the platform-owner model is retired.
 - One server-side password security policy applies on every password path, offline, without disturbing existing Accounts.
+- Two-step sign-in, with authenticator-app codes, passkeys, and recovery codes, is available to every Account, and no password shorter than 15 characters protects an Account on its own.
 - Owner/content-access boundaries are defined.
 - Protection/encryption/deletion infrastructure is accepted.
 - Later modules have stable authorization/security contracts without depending on Core-owned Person data.
@@ -1481,6 +1495,16 @@ Initial app should integrate:
 - Website/deep links where appropriate.
 - Media/live hooks ready for Phase 2.
 
+## Staff actions
+
+The app's first native staff actions (DESIGN §19.4, #317):
+
+- Create or edit a calendar event.
+- Write and publish an announcement.
+- Replace a volunteer in a schedule.
+
+Modules declare them in their manifests, and the app draws them natively. The same roles and two-step sign-in as the Dashboard decide who sees them. The declaration contract needs an accepted ADR before it is built. Everything else stays in the responsive Dashboard, which the app links to.
+
 ## Beta distribution
 
 ### iOS
@@ -1510,6 +1534,7 @@ The pilot church's existing store listings are retained. Public replacement is p
 - Deep links work.
 - Login/session behavior is stable.
 - Core module workflows feel complete on mobile.
+- Authorized staff can create or edit an event, publish an announcement, and replace a volunteer from the app, and nobody without the permission sees those actions.
 - Production listing identities can accept/test the replacement build.
 - No congregation-wide rollout has occurred.
 
@@ -1898,6 +1923,7 @@ Unless a release-blocking requirement changes:
 - Advanced accounting.
 - Automatic module updates. (Managed-device software updates are a separate model; see §5.6.)
 - Large third-party module ecosystem.
+- **Sign in with Ekklesia** (#312, maintainer decision 2026-12-20). An installation becomes the sign-in for other apps through OpenID Connect, for example the church's own Google Workspace, so staff sign in to church email with their Ekklesia account. Each installation is its own provider with its own signing key; nothing is shared between churches. It needs dependable hosting (Stage 3) and two-step sign-in first: while an installation is down nobody can sign in to the apps that rely on it, and one stolen sign-in would open all of them. Its own ADR decides the design before any code. Apps a church sets up itself come first; letting any platform register itself is a later decision. (Signing in *to* Ekklesia with Google or Apple is separate, #314, and comes right after Stage 2's public registration.)
 - Features that do not contribute to the pilot church's successful cutover or platform stability.
 
 ---
@@ -2000,7 +2026,7 @@ At minimum, the production system includes:
 - E2EE Chat.
 - Website/Builder.
 - Notifications.
-- iOS and Android member app.
+- iOS and Android member app, with its first staff actions (DESIGN §19.4).
 - Cloud-hosted central services.
 - On-site node.
 - Ekklesia-hosted live/video media.
