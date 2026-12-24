@@ -231,7 +231,7 @@ Ownership must remain explicit:
 
 | Owner | Responsibility |
 | --- | --- |
-| Platform | Accounts/security, authorization framework, shell, Settings, global devices/displays, rooms/locations, branding, mail/push delivery, storage-provider configuration, and module lifecycle. |
+| Platform | Accounts/security, authorization framework, shell, Settings, global devices/displays, rooms/locations, branding, mail/push/text message delivery, storage-provider configuration, and module lifecycle. |
 | People | Canonical Person/profile/contact records, households, relationships, imports, matching/merges, and Account–Person linking. |
 | Domain modules | Their content, workflows, assignments, and relationships to shared resources. |
 

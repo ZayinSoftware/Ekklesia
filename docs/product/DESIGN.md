@@ -187,6 +187,7 @@ The platform owns shared administration and shared physical/system resources.
 - Branding/theme configuration.
 - Mail delivery.
 - Push delivery.
+- Text message delivery.
 - Storage-provider configuration.
 - Module installation/update/lifecycle.
 - Global security/system configuration.
