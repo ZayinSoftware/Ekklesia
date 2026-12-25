@@ -69,11 +69,17 @@ known, reads the settings again before anything else can change. The name, the l
 keep their own revisions, so an answer about one never puts back an older value of another, across
 the two pages as on one.
 
-### 4. Nothing else changes
+### 4. Nothing else changes, but Hidden's empty row
 
-The sidebar, the collapsed rail and the phone drawer draw the choice as before. Sign-in, the tab
-title and the pairing screen are unchanged. No route, stored value, migration or response changes.
-`/settings/branding` and `/settings/navigation` keep their addresses.
+The sidebar, the collapsed rail and the phone drawer draw the choice as before, with one fix that the
+maintainer's hands-on test of this change found. Hidden left a row at the top of the sidebar that
+held only the collapse button, though Hidden "removes the whole branding card and the space it
+takes" (DESIGN.md §4.2). Now, with Hidden, there is no such row: the collapse button moves to a row of
+its own just above the account area, in the expanded and the collapsed sidebar. Every other choice
+keeps the button where it was, and the phone drawer has its own close button, unchanged.
+
+Sign-in, the tab title and the pairing screen are unchanged. No route, stored value, migration or
+response changes. `/settings/branding` and `/settings/navigation` keep their addresses.
 
 ## Consequences
 

@@ -74,7 +74,6 @@ export const SHELL_STYLESHEET = `
   padding-left: calc(${designToken("spacing.md")} + env(safe-area-inset-left, 0px));
   position: sticky;
   top: 0;
-  transition: width ${designToken("motion.duration-short")} ease;
   /* Sticky makes the sidebar a stacking context: its flyouts, tooltips and menus rise above page
      content only as far as the sidebar does, so the sidebar itself is on the navigation layer
      (ADR 0072). */
@@ -117,6 +116,17 @@ export const SHELL_STYLESHEET = `
   border-top: ${designToken("border.width")} solid ${designToken("border.divider")};
   padding-top: ${designToken("spacing.sm")};
   position: relative;
+}
+
+/* With the church's branding hidden there is no identity row: the toggle sits just above the account
+   area instead, at the row's end, or centred on the rail. */
+.ek-shell-sidebar__toggle-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ek-shell-sidebar[data-sidebar="collapsed"] .ek-shell-sidebar__toggle-row {
+  justify-content: center;
 }
 
 /* The church's identity card (ADR 0102 §9). When there is none — hidden, or nothing set — it isn't
@@ -2121,6 +2131,12 @@ html:has(.ek-shell-mobile-bar) {
   min-width: 0;
 }
 
+/* Edited, the name's field keeps one width: the row's, beside the status where there is room. It
+   never grows key by key, so the browser never scrolls the words out of view as they are typed. */
+.ek-shell-name-field:focus-within {
+  flex: 1 1 min(100%, 20rem);
+}
+
 .ek-shell-name-field .ek-field__label {
   block-size: 1px;
   clip-path: inset(50%);
@@ -2170,6 +2186,13 @@ html:has(.ek-shell-mobile-bar) {
   background: ${designToken("background.canvas")};
   border-color: ${designToken("accent.strong")};
   box-shadow: 0 0 0 3px ${designToken("accent.subtle")};
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  width: calc(100% + ${designToken("spacing.md")});
+}
+
+.ek-shell-name-edit:focus-within::after {
+  content: none;
 }
 
 .ek-shell-name-edit .ek-shell-name-edit__input {
@@ -2710,5 +2733,5 @@ html:has(.ek-shell-mobile-bar) {
     padding-inline-end: ${designToken("spacing.xs")};
   }
 }
-/* The sidebar's transition lasts a motion token, which is zero when motion is reduced (ADR 0060). */
+/* The sidebar changes width at once, with no slide (ShellLayout's Sidebar). */
 `;

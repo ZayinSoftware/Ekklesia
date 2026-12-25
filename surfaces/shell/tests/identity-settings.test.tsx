@@ -8,6 +8,7 @@ import {
   type IdentityAction,
   isServerRefusal,
 } from "../src/browser/identity-settings.js";
+import { SHELL_STYLESHEET } from "../src/browser/shell-styles.js";
 import { createMemorySidebarPreference } from "../src/browser/sidebar-preference.js";
 import { NO_SETTINGS_ACCESS } from "../src/host-protocol.js";
 import { SIDEBAR_CHOICES } from "../src/installation-protocol.js";
@@ -306,6 +307,26 @@ function sidebarCard(): { readonly name?: string; readonly logo?: string } | und
 }
 
 describe("Settings → Branding: the church's name (ADR 0129)", () => {
+  it("keeps one width while the name is typed, and offers no earlier entries over it", async () => {
+    await render("/settings/branding", { name: NAME });
+    const input = required("branding-name") as HTMLInputElement;
+    // The church's name, not the owner's own details: the browser lists no earlier entries.
+    expect(input.getAttribute("autocomplete")).toBe("off");
+
+    /** The stylesheet's own rule for a selector. */
+    const rule = (selector: string): string => {
+      const start = SHELL_STYLESHEET.indexOf(`\n${selector} {`);
+      expect(start).toBeGreaterThanOrEqual(0);
+      return SHELL_STYLESHEET.slice(start, SHELL_STYLESHEET.indexOf("\n}", start + 1));
+    };
+    // Shown, the field is as wide as the name (its unseen sizer); edited, it has the row's width
+    // and no sizer, so it never grows key by key and the browser never scrolls the words away.
+    expect(rule(".ek-shell-name-edit::after")).toContain("content: attr(data-value)");
+    expect(rule(".ek-shell-name-field:focus-within")).toMatch(/flex: 1 1 /u);
+    expect(rule(".ek-shell-name-edit:focus-within")).toMatch(/width: calc\(100% \+ /u);
+    expect(rule(".ek-shell-name-edit:focus-within::after")).toContain("content: none");
+  });
+
   it("saves the name once the owner leaves the field, never while they type, and the sidebar and the tab show it at once", async () => {
     const { platform, titles } = await render("/settings/branding");
 
@@ -633,6 +654,25 @@ describe("Settings → Branding: the logo", () => {
     ).toBeNull();
   });
 
+  it("draws no tag beside the round buttons, on hover or focus: one would cover the other", async () => {
+    await render("/settings/branding", { logo: true, name: NAME });
+
+    for (const testId of ["branding-logo-choose", "branding-logo-remove"]) {
+      const button = required(testId);
+      await act(async () => {
+        button.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+        button.dispatchEvent(new MouseEvent("mouseenter"));
+        button.focus();
+        await settle();
+      });
+      expect(document.activeElement).toBe(button);
+      expect(document.querySelector(".ek-shell-tooltip, [role='tooltip']")).toBeNull();
+      expect(button.getAttribute("aria-label")).toBe(
+        testId === "branding-logo-choose" ? "Upload logo" : "Remove logo",
+      );
+    }
+  });
+
   it("puts round upload and remove buttons over the logo, named but never spelled out", async () => {
     await render("/settings/branding", { logo: true, name: NAME });
 
@@ -919,9 +959,9 @@ describe("Settings → Navigation: what the top of the sidebar shows (ADR 0134)"
               : undefined,
       );
       if (choice === "hidden") {
-        // The whole card and its space are gone; the toggle keeps the row to itself.
-        const top = required("host-sidebar").querySelector(".ek-shell-sidebar__top");
-        expect(top?.children).toHaveLength(1);
+        // The whole identity row and its space are gone; the toggle moves above the account.
+        expect(required("host-sidebar").querySelector(".ek-shell-sidebar__top")).toBeNull();
+        expect(required("sidebar-toggle-row").contains(required("sidebar-toggle"))).toBe(true);
       }
     });
   }
