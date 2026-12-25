@@ -1,4 +1,5 @@
-import { mkdir, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { INSTALLATION, Installation, removeScratch } from "./backup-test-support.js";
@@ -226,6 +227,33 @@ describe("the keys a recovery kit gives", () => {
     );
     expect(result.output).toBe(`${R}\nWRONGI\nkit:\n`);
   });
+
+  it("are asked for by name once a record's key is typed where a kit's code was expected", async () => {
+    const installation = await Installation.create();
+    const R = "AAAAABBBBBCCCCCDDDDDEEEEEFFFFFGGGGGHHHHH";
+    const result = await installation.run(
+      `${TERMINAL}\nkit_expected=1\nrecovery_key_ask data "Type R: "; recovery_key_ask anchors "Type R′: "; echo "$recovery_value kit:$kit_code"`,
+      { typed: [R, R] },
+    );
+    expect(result.output).toBe(`${R} kit:\n`);
+    expect(await installation.read("terminal")).toBe(
+      "Type the code from the recovery kit (8 groups of 4): Type R′: ",
+    );
+  });
+
+  it("come out of the guide's own command, which needs no Ekklesia", async () => {
+    const guide = await readFile(new URL("../deploy/README.md", import.meta.url), "utf8");
+    const command = /```sh\n(python3 -c '\nimport base64[^`]*)```/u.exec(guide)?.[1] ?? "";
+    expect(command).toContain("ekklesia-recovery-kit-v1");
+    const keys = kitKeys(KIT);
+    for (const typed of [kitGrouped(KIT), KIT.toLowerCase().replace(/(.{4})/gu, "$1 ")]) {
+      const output = execFileSync("bash", ["-c", command], {
+        input: `${typed}\n`,
+        encoding: "utf8",
+      });
+      expect(output).toBe(`Code: R ${keys.data}\nR′ ${keys.anchors}\nK ${keys.keys}\n`);
+    }
+  });
 });
 
 describe("the recovery kit's record", () => {
@@ -266,6 +294,22 @@ describe("the recovery kit's record", () => {
       ["kit-1", "kit-2", "kit-3"].map((name) => path.join(installation.work, "kits", name)),
     );
     expect((await installation.run(`kit_code=${other}\n${READ}`)).output).toContain("KIT 1 ");
+  });
+
+  it("is never taken for missing when the share could not be listed", async () => {
+    const installation = await Installation.create();
+    const { output } = await installation.run(
+      [
+        'mkdir -p "$WORK/kits"; : >"$WORK/kits/kit-2"; : >"$WORK/kits/kit-10"; : >"$WORK/kits/kit-2.part"',
+        'kit_records "$WORK/kits"; echo "listed $?"',
+        'kit_records "$WORK/none"; echo "no directory $?"',
+        "find() { return 1; }",
+        'kit_records "$WORK/kits" || echo "not listed $?"',
+      ].join("\n"),
+    );
+    expect(output.replaceAll(/^.*\/kits\//gmu, "")).toBe(
+      "kit-2\nkit-10\nlisted 0\nno directory 0\nnot listed 1\n",
+    );
   });
 
   it("counts for nothing once anything of it was changed, cut off or added to", async () => {

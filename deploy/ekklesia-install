@@ -13995,7 +13995,7 @@ compromise_takeover_due() { compromise_takeover && [[ "$(recorded_restore result
 
 # compromise_takeover_whole: what a compromise recovery's takeover must have made before anything is
 # published, or the takeover recorded: the owner's new password, new data and anchors repositories under
-# this host's BACKUP_COMPUTER, and the recovery keys and records with the new signing key backed up, each
+# this host's BACKUP_COMPUTER, and its recovery kit with the new signing key backed up, each
 # verified as its own step verifies it (ADR 0102 §15). Whatever is missing is printed, one a line.
 compromise_takeover_whole() {
   local whole=0
@@ -14100,16 +14100,18 @@ backup_adopted_key() {
 # the same R, R′ and K (this host's share password and keys REST password are new), and finds R and R′
 # already in their repositories. The values stay in this run's memory alone, for that step.
 backup_adopt() {
-  local repository run
+  local repository run kits source="in record 1"
   run="$(backup_takeover_run)"
   recovery_attended ||
     die "instance ${instance} is a takeover of run ${run}: its backups continue in the repositories that run came from, and this host's keys are added to them with the recovery kit (or R and R′ from record 1), typed at a terminal. Run the installer at a terminal; nothing was added."
   [[ "$-" != *x* ]] ||
     die "the recovery keys are never typed with shell tracing on (it would write them to its trace); run the installer again without it."
+  kits="$(kit_records "$(kit_records_directory)")" ||
+    die "the recovery kits' records on the backup share could not be read ($(kit_records_directory)). Check the share, then run the installer again; nothing was added."
+  [[ -z "$kits" ]] || { kit_expected=1 && source="the recovery kit gives"; }
   exec {recovery_terminal}>>"$recovery_terminal_path"
   recovery_show "" "Instance ${instance} is a takeover of run ${run}: its backups continue in the repositories that run came" \
-    "from. This host's new keys are added to them with the recovery keys$([[ -n "$(kit_records "$(kit_records_directory)")" ]] && printf ' the recovery kit gives' || printf ' in record 1')."
-  [[ -z "$(kit_records "$(kit_records_directory)")" ]] || kit_expected=1
+    "from. This host's new keys are added to them with the recovery keys ${source}."
   for repository in "$@"; do
     backup_adopted_key "$repository"
     case "$repository" in
@@ -14965,7 +14967,7 @@ maintenance_backup() {
   # of a night that is due.
   maintenance_record backup-slot "$slot"
   if ! backups_set_up; then
-    say "The nightly backup of ${slot} waits for the installer to finish setting backups up (the recovery keys are enrolled at a terminal); nothing was backed up."
+    say "The nightly backup of ${slot} waits for the installer to finish setting backups up (the recovery kit is made at a terminal); nothing was backed up."
     return 0
   fi
   if ((first)); then
@@ -15530,7 +15532,11 @@ recovery_key_ask() {
     typed="$(recovery_ask "$prompt")"
     recovery_value="$(recovery_typed "$typed")"
     length="${#recovery_value}"
-    ((length <= 36 && (kit_expected || length >= 28))) || return 0
+    if ((length > 36 || (!kit_expected && length < 28))); then
+      # A record's key, so the next one is asked for by its name.
+      kit_expected=0
+      return 0
+    fi
     kit_accept "$typed"
   fi
   recovery_value="$(kit_key "$1")"
@@ -15592,10 +15598,13 @@ kit_records_directory() { printf '%s/%s-keys/kits' "$(backup_data_directory)" "$
 restore_kit_records_directory() {
   printf '%s/ekklesia-backups/%s-keys/kits' "$(restore_mount_point)" "$(restore_computer)"
 }
-# kit_records <directory>: the files there that are named as a kit's record is, one a line.
+# kit_records <directory>: the files there that are named as a kit's record is, one a line. It fails on
+# a directory that could not be listed whole, which is never one without records.
 kit_records() {
+  local found
   [[ -d "$1" && ! -L "$1" ]] || return 0
-  find "$1" -mindepth 1 -maxdepth 1 -type f -regextype posix-extended -regex '.*/kit-[1-9][0-9]{0,3}' 2>/dev/null | sort -V
+  found="$(find "$1" -mindepth 1 -maxdepth 1 -type f -print 2>/dev/null)" || return 1
+  grep -E '/kit-[1-9][0-9]{0,3}$' <<<"$found" | sort -V || true
 }
 
 # kit_record_body <number> <made> <computer> <data> <anchors> <keys> <fingerprint>: a record but its last
@@ -15624,11 +15633,12 @@ kit_record_read() {
 
 # kit_record_find <directory>: kit_record, from the record there this kit's key authenticates.
 kit_record_find() {
-  local file
+  local file files
+  files="$(kit_records "$1")" || return 1
   while IFS= read -r file; do
     [[ -n "$file" ]] || continue
     ! kit_record_read "$file" || return 0
-  done <<<"$(kit_records "$1")"
+  done <<<"$files"
   kit_record=()
   return 1
 }
@@ -16050,10 +16060,10 @@ recovery_record_whole() {
 finish_recovery_record() {
   local field
   recovery_record_whole "$(backup_recovery_file)" ||
-    die "the recovery record ($(backup_recovery_file)) is incomplete; nothing was changed. See deploy/README.md (Recovery keys and records)."
+    die "the recovery record ($(backup_recovery_file)) is incomplete; nothing was changed. See deploy/README.md (The recovery kit)."
   for field in "${RECOVERY_RECORD_FIELDS[@]}" "${RECOVERY_KIT_FIELDS[@]}" adopted; do
     [[ "$(recorded_recovery "$field")" == "$(recovery_progress "$field")" ]] ||
-      die "the recovery record and an interrupted run's progress ($(backup_recovery_progress_file)) disagree; nothing was changed. See deploy/README.md (Recovery keys and records)."
+      die "the recovery record and an interrupted run's progress ($(backup_recovery_progress_file)) disagree; nothing was changed. See deploy/README.md (The recovery kit)."
   done
   first_backup_wanted
   rm -f -- "$(backup_recovery_progress_file)"
@@ -16084,7 +16094,7 @@ act_backup_recovery() {
       kit_record_again
       return 0
     fi
-    die "the recovery keys recorded for this installation are not all in their repositories (see status). A key is never replaced here; see deploy/README.md (Recovery keys and records)."
+    die "the recovery keys recorded for this installation are not all in their repositories (see status). A key is never replaced here; see deploy/README.md (The recovery kit)."
   fi
   [[ -f "$(signing_key_file)" ]] || die "the audit signing key is missing, so it cannot be backed up."
   if ! recovery_attended; then
@@ -16720,7 +16730,7 @@ backup_ready() {
   [[ -n "$(step_recorded_inputs backup-job 2>/dev/null || true)" && -f "$(backup_overlay_file)" ]] ||
     die "the backup job is not set up yet: run the installer first."
   backup_recovery_enrolled ||
-    die "the recovery keys are not enrolled yet, so a backup could not be read without this host: run the installer at a terminal first."
+    die "the recovery kit is not made yet, so a backup could not be read without this host: run the installer at a terminal first."
   add_ingress_overlay
   add_backup_overlay
   [[ "$(check_backup_transport)" == encrypted ]] || {
@@ -17725,7 +17735,7 @@ keys_now() {
   local -a data=(${remove[data]-}) anchors=(${remove[anchors]-})
   printf 'removed=%s\ndata=%s\nanchors=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${#data[@]}" "${#anchors[@]}" |
     write_file "$(backup_keys_status_file)" 600 root:root
-  say "Removed ${total} key(s) the record did not name: ${#data[@]} from the data repository and ${#anchors[@]} from the anchors repository. R, R′ and this host's own keys remain."
+  say "Removed ${total} key(s) the record did not name: ${#data[@]} from the data repository and ${#anchors[@]} from the anchors repository. $([[ -n "$kit_code" ]] && echo "The recovery kit's keys" || echo "R, R′") and this host's own keys remain."
 }
 
 # --- Command: maintenance anchors (ADR 0102 §14; decision B4; slice S7) ---------------------------
@@ -21212,11 +21222,14 @@ restore_kit_repositories() {
 
 # restore_mounted: inside command_restore's subshell, errexit on, the share mounted.
 restore_mounted() {
+  local kits
   fault_point restore mounted
   pinned_restic_image >/dev/null || die "compose.backup.yaml names no single pinned restic image."
   pinned_node_image >/dev/null || die "deploy/Dockerfile names no pinned Node image."
   require_local_docker "A restore" - "$(restore_mount_point)"
-  [[ -z "$(kit_records "$(restore_kit_records_directory)")" ]] || kit_expected=1
+  kits="$(kit_records "$(restore_kit_records_directory)")" ||
+    die "the recovery kits' records on the share could not be read ($(restore_kit_records_directory)). Check the share, then run the restore again. Nothing was changed."
+  [[ -z "$kits" ]] || kit_expected=1
   restore_key R "the data repository's recovery key" 1
   restore_r="$restore_key_value"
   restore_kit_known
@@ -21590,10 +21603,10 @@ install_run() {
     die "instance ${instance} is a takeover of run $(backup_takeover_run): its backups continue in the repositories that run came from, and this host's keys are added to them with the recovery kit (or R and R′ from record 1), typed at a terminal. Run the installer at a terminal (or with BACKUP_SHARE=later, to set backups up later); nothing was changed."
   fi
   # A compromise recovery's takeover has the owner set a new password (compromise_owner_reset), and makes
-  # the new repositories' recovery keys and records, at a terminal: without one, nothing is changed,
+  # the new repositories' recovery kit, at a terminal: without one, nothing is changed,
   # isolation included, until it is taken over.
   if compromise_takeover_due && ! recovery_attended; then
-    die "instance ${instance} is a compromise recovery of run $(recorded_restore run): its takeover has the owner set a new password, and makes new backup repositories' recovery keys and records, at a terminal before anything is published. Run the installer at a terminal; nothing was changed."
+    die "instance ${instance} is a compromise recovery of run $(recorded_restore run): its takeover has the owner set a new password, and makes new backup repositories with a recovery kit of their own, at a terminal before anything is published. Run the installer at a terminal; nothing was changed."
   fi
   tunnel_preflight
   remote_preflight
@@ -21711,14 +21724,14 @@ install_finish() {
     say "Its owner step is pending. Run the installer again with the owner's password at a terminal, or on"
     say "standard input (deploy/README.md, \"The initial owner\"); a later run resumes from here."
     ((!backup_recovery_pending)) ||
-      say "Its backup-recovery step is pending too: it needs a run at a terminal (deploy/README.md, \"Recovery keys and records\")."
+      say "Its backup-recovery step is pending too: it needs a run at a terminal (deploy/README.md, \"The recovery kit\")."
     report_readiness
     exit "$OWNER_PENDING_STATUS"
   fi
   if ((backup_recovery_pending)); then
-    say "Instance ${instance} is installed and healthy, with its initial owner, but its backups have no recovery keys yet: $(composition_description)."
+    say "Instance ${instance} is installed and healthy, with its initial owner, but its backups have no recovery kit yet: $(composition_description)."
     say "Its backup-recovery step is pending: run the installer again at a terminal to make the recovery"
-    say "records (deploy/README.md, \"Recovery keys and records\"); a later run resumes from here."
+    say "kit (deploy/README.md, \"The recovery kit\"); a later run resumes from here."
     report_readiness
     exit "$OWNER_PENDING_STATUS"
   fi

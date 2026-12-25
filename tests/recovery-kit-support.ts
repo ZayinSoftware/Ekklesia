@@ -45,7 +45,7 @@ export function kitCode(random: string): string {
 }
 
 export const kitGrouped = (code: string) => code.replace(/(.{4})(?!$)/gu, "$1-");
-export const kitGroups = (code: string) => code.match(/.{4}/gu) ?? [];
+export const kitGroups = (code: string): string[] => code.match(/.{4}/gu) ?? [];
 
 function derive(code: string, label: string, length: number): Buffer {
   return Buffer.from(hkdfSync("sha256", code, SALT, label, length));
