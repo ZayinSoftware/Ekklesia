@@ -289,9 +289,9 @@ anything.
   finds every single wrong character and every two swapped ones in a group. It depends on the group's
   place, so two swapped groups are found as well. The page names the group.
 - **R, R′, K, the keys repository's password and the kit record's key are derived from it**
-  (HKDF-SHA-256, one label each), in the format 0102 §12's keys have today. The repositories, their
-  formats and what each key opens do not change. 120 random bits need no slow derivation, and restic
-  applies its own.
+  (HKDF-SHA-256 of the code's 32 characters, one label each), in the format 0102 §12's keys have
+  today. The repositories, their formats and what each key opens do not change. 120 random bits need no
+  slow derivation, and restic applies its own.
 - 0081 §4's root key is never derived from it, and it is never derived from that key.
 
 **Making it:**
@@ -303,13 +303,24 @@ anything.
    worthless, and a new one is made.
 5. The server keeps the keys' identifiers and the kit's number, never the code or a derived key.
 
-**The kit record.** Beside the repositories on the backup place, one small file per kit holds its
-number and date, the installation's name, which repositories it opens, and the audit signing key's
+**At the terminal** nothing can be downloaded, so the kit is shown there, alone, and written down
+twice. The whole code is then typed back once. A group that is wrong is named, and only that one is
+typed again. The code is never written to the output, a file or a log.
+
+**The kit record.** Beside the keys repository on the backup place
+(`ekklesia-backups/<computer>-keys/kits/kit-<number>`), one small file per kit holds its number and
+date, the installation's identifier, which repositories it opens, and the audit signing key's
 fingerprint. It is authenticated with a key only the kit gives, so a restore can trust the
-fingerprint without anyone typing it. It holds no secret.
+fingerprint without anyone typing it. It holds no secret. If it is lost, the kit still opens the
+backups: a restore then asks for the key's line, as today, and a server that still runs writes the
+record again once the code is typed.
 
 **Using it:** upload the PDF, which carries the same values in a line the page reads, or type the
-code and the place's login from paper.
+code and the place's login from paper. Anything that asks for a key takes the code instead, once a run.
+
+**A move or a restore keeps the kit.** The new server opens the same repositories, so the code stays
+the same. Cutting the old server off changed the backup place's password, so the page offers the same
+kit again with the new one, and at the terminal the new one is shown to be written on both copies.
 
 **A new kit:**
 - **While the server works, it can always make one,** from the page, after §8's check. The server's
@@ -321,11 +332,12 @@ code and the place's login from paper.
 - **Removing a key does not undo knowledge** (0102 §12's stated limit). If someone else may have the
   old kit, the page offers new repositories and asks for a new password on the backup place. The old
   repositories stay, readable with the old kit, until the person removes them.
-- **Another backup place, or another login for it,** makes the printed kit wrong, so the change ends
-  with a new kit, and the old one keeps opening what is at the old place. The page lists which kit
-  opens which backups, from the kit records, and never drops an old backup silently.
+- **Another login for the same place** changes only that line of the kit, so it is offered again
+  with the same code. **Another backup place** ends with a new kit, and the old one keeps opening
+  what is at the old place. The page lists which kit opens which backups, from the kit records, and
+  never drops an old backup silently.
 - **An installation with the two records of 0.2.11** makes a kit the same way. Its records keep
-  working until then.
+  working until then: every command that takes the code takes a record's key as well.
 
 **A QR code on the kit** would hold the same line as the file, be read inside the page from a photo,
 and never lead anywhere. It is left for later: it saves the typing for someone who has only paper,

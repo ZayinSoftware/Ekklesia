@@ -47,7 +47,7 @@ The maintainer's nine sections of 2026-12-25, numbered. The second column is wha
 | 2.5 | Download or print | **Conflict** with the decision that it is shown only on the terminal | 0135 §7 | A3, A5 |
 | 2.6 | Confirm it is kept | **Change.** Every key typed back from two copies | The last group from the copy | A3 |
 | 2.7 | Make a new one, after signing in again | **New.** Keys can be added to the repositories; nothing makes a new record | 0135 §7 and §8 | A3, C3 |
-| 2.8 | Changing place, login or keys never strands old backups | **New** | The change ends with a new kit, and the old place keeps opening with the old one | C3 |
+| 2.8 | Changing place, login or keys never strands old backups | **New** | A new login keeps the kit's code. Another place ends with a new kit, and the old place keeps opening with the old one | C3 |
 | 2.9 | Say which backups need which kit | **New** | Kit numbers, and a record of what each opens | A3, C3 |
 | 2.10 | QR on the kit, offline | **New** | Possible without any service. Later, as its own piece | Later |
 
