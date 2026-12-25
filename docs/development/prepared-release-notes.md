@@ -9,6 +9,8 @@ here is a version number: which release carries a change is decided when it is r
 
 This entry stays, shortened, until each check below is recorded on #50.
 
+- **Installing from the documentation alone has not been proven.** In the hands-on test, the server and
+  the settings files were prepared for the person installing it, and most checks were run for them.
 - **Moving to a new server is hard.** The restore works, but the whole move asks for long recovery keys
   14 times. In a hands-on test, a person with step-by-step help could not finish it. Once the old
   server is shut down for the move with `fence`, it can't be started again, so have both recovery

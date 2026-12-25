@@ -908,7 +908,7 @@ These checks are still open. Each is due **before the first real church installa
 - backups to that installation's real storage, with each storage protection confirmed;
 - an upgrade and a rollback between two published releases;
 - recovery after a break-in, carried out by hand;
-- Doctor's exact `READY` on an installed, verified release.
+- a fresh installation of a verified release by someone who follows **only the documentation and the installer**, reaching Doctor's exact `READY` (Core ADR 0102, criterion 1). The test of 2026-12-25 does not count for this: the server, the settings files and most checks were prepared for the maintainer, and it was a development build. Reaching `READY` on an assisted installation doesn't meet it either.
 
 A check that can only be done on that installation's own server is done there, before the church relies on it.
 
