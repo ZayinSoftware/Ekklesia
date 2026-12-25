@@ -138,7 +138,7 @@ could not be downloaded, finishes nothing either, until a run can check it.
 | | Publish the release | Reads the kept copy, checks every package and asset again, attaches exactly the files the authorization covers and its bundle, publishes the release, and reads it back, anonymously, until it is public, immutable and complete |
 
 The version is set in the root and every platform package, and in the standalone fixture's
-`@ekklesia/*` ranges and exact `module-pack` pin: fifteen files, the release commit's only change.
+`@ekklesia/*` ranges and exact `module-pack` pin: eighteen files, the release commit's only change.
 Nothing is written to `main`, and nothing follows the release.
 
 ### What becomes public, and when
