@@ -10,11 +10,13 @@
 # The installer's own functions are run, not a copy of them (tests/installer-backup-destination.test.ts
 # runs the same functions with systemd stubbed, for every rule):
 #   1. a share whose server encrypts is mounted by the installer's unit, over SMB 3 with `seal` as
-#      the kernel reports it, enabled for boot after the network; what is written there reaches the
-#      server; a re-run verifies it again without remounting; and removing it unmounts the share,
+#      the kernel reports it, enabled for boot after the network; the installer writes a file of its
+#      own there, reads it back and removes it, and says how much room there is (ADR 0135 §9); what is
+#      written there reaches the server; a re-run verifies it again without remounting; and removing it unmounts the share,
 #      removes the unit and leaves the server's files as they were;
 #   2. a share whose server offers no encryption is refused: the mount fails, nothing is recorded,
-#      and BACKUP_SHARE=later then leaves no unit behind;
+#      and BACKUP_SHARE=later then leaves no unit behind; and one that can't be written to is refused
+#      and unmounted, and nothing is recorded;
 #   3. the transport is read from the live mount: the same server mounted by hand without `seal` is
 #      judged not encrypted, and with `seal`, encrypted;
 #   4. nothing the installation did not make is taken over: a share mounted by hand where the
@@ -400,6 +402,8 @@ options="$(findmnt -rn -o FSTYPE,OPTIONS --mountpoint "$point")" || fail "nothin
 systemctl is-enabled --quiet "$unit" || fail "the share's unit is not enabled."
 [[ "$(systemctl show -p After --value "$unit")" == *network-online.target* ]] || fail "the share's mount does not wait for the network."
 [[ "$(systemctl show -p WantedBy --value "$unit")" == *remote-fs.target* ]] || fail "the share is not mounted at boot with the remote file systems."
+[[ "$output" == *"the backup share can be written to, and has "*" free"* ]] || fail "the installer does not say that the share can be written to, and its room: ${output}"
+[[ -z "$(docker exec "${servers[0]}" find /srv/backups -name '.ekklesia-check-*')" ]] || fail "the installer left its check's file on the share."
 printf 'written through the mount\n' >"$point/proof"
 [[ "$(docker exec "${servers[0]}" cat /srv/backups/proof)" == "written through the mount" ]] ||
   fail "what was written at the mount point did not reach the server."
@@ -409,7 +413,7 @@ mount_id() { awk -v point="$1" '$5 == point { id = $1 } END { print id }' /proc/
 before="$(mount_id "$point")"
 installer sealed //127.0.0.1/backups "$step" >/dev/null 2>&1 || fail "a re-run did not verify the mounted share again."
 [[ -n "$before" && "$(mount_id "$point")" == "$before" ]] || fail "a re-run remounted a share that was mounted and verified."
-pass "a share whose server encrypts is mounted by the installer's unit over SMB 3 with seal, enabled for boot after the network, written through, and verified again without remounting"
+pass "a share whose server encrypts is mounted by the installer's unit over SMB 3 with seal, enabled for boot after the network, checked with a file of its own and for room, written through, and verified again without remounting"
 installer sealed //127.0.0.1/backups 'remove_backup_mount "$(recorded_backup unit)"' >/dev/null ||
   fail "the share's mount could not be removed."
 ! findmnt -rn --mountpoint "$point" >/dev/null || fail "the share is still mounted after its removal."
@@ -428,6 +432,15 @@ fi
 installer refused later "$step" >/dev/null 2>&1 || fail "BACKUP_SHARE=later did not clean up the refused share."
 [[ -z "$(ls /etc/systemd/system | grep -F 'refused' || true)" ]] || fail "the refused share's unit is left behind."
 pass "a share whose server offers no encryption is refused, recorded nowhere, and BACKUP_SHARE=later leaves no unit behind"
+if output="$(installer unwritable //127.0.0.1/snapshot "$step" 2>&1)"; then
+  fail "a share that can't be written to was taken as a backup destination."
+fi
+[[ "$output" == *"a file could not be written to the backup share and read back, so it was refused and unmounted."* ]] ||
+  fail "the refusal does not say why: ${output}"
+[[ ! -e "$work/etc/unwritable/backup/destination" ]] || fail "a share that can't be written to was recorded."
+! findmnt -rn --mountpoint "$work/ekklesia-backup-share/.backup/unwritable" >/dev/null || fail "a share that can't be written to is still mounted."
+installer unwritable later "$step" >/dev/null 2>&1 || fail "BACKUP_SHARE=later did not clean up the share that can't be written to."
+pass "a share that can't be written to is refused and unmounted, and recorded nowhere"
 
 # 3. The transport, read from the live mount: without seal, not encrypted; with it, encrypted.
 manual="$work/ekklesia-backup-share/.backup/manual"
