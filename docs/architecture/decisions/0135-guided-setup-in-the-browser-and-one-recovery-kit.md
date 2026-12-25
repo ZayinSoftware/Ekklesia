@@ -198,8 +198,11 @@ a reviewed library, never code of our own. The pairing code is the password.
 - With a prototype on GitHub's machines, the right code paired, a wrong one was refused by the page
   before it sent anything, and the browser came back: in Chromium 161, Firefox 162 and WebKit 27.2, in
   Safari 27.2 on macOS 15 and 26, and in Safari on simulated iPhones with iOS 18.5, 26.2 and 26.5.
-- The slice's own page and connector, in its locked-down image behind one published UDP port, pass 26
+- The slice's own page and connector, in its locked-down image behind one published UDP port, pass 27
   checks in each of Chromium 161, Firefox 162 and WebKit 27.2. CI repeats them on every change.
+- **A page that came over IPv6 reaches a server on IPv4.** GitHub Pages answers on both. Firefox sends
+  only from the kind of address its page came over, so there the page connects from an empty frame,
+  which came over neither. Without that it does not get there.
 - **Not shown yet:** a real phone, over a church's Wi-Fi, with the page from GitHub Pages. That needs
   Pages switched on, and is part of the acceptance.
 
@@ -351,7 +354,9 @@ and adds a camera library to the page.
   removed, and **the free space** against what the installation needs. Only files the check made are
   touched, and only free space is read. Snapshots, redundancy, a second copy and keeping enough room
   over time stay the operator's, and are never tested (0103 §2 and §3). A place that reports no free
-  space at all is taken as unknown, and named so.
+  space at all is taken as unknown, and named so. A place that fails is refused and never recorded, so
+  another can be named at once. A place already in use is not checked again. **A recovery is never
+  stopped by a full place,** since the old backups are what filled it: that is said, and it goes on.
 - **The first backup runs right after the kit is confirmed, and is checked by restoring it** into a
   database of its own, as the weekly check does. It runs in the background, and a person can begin to
   use the installation meanwhile.
@@ -372,7 +377,12 @@ and adds a camera library to the page.
   for good. It has one action, and it leaves by itself, because it is worked out from the state each
   time and never stored.
 - **The words come from one function** that Doctor's checks feed (0130 §3), so System, the Overview and
-  Doctor can't disagree. An installation without the installer's report still says "Not reported".
+  Doctor can't disagree. An installation without the installer's report still says "Not reported", and
+  one whose report can't be read says "Not known", with what to do. Neither is one of the six states,
+  because neither says anything about the backups.
+- **"Backup failed" and "Backups overdue" say which of the two it is:** the backup, or the check of one.
+  What a stopped run left on the server stays a warning of Doctor's alone, because the next run removes
+  it and the backups are as good as before.
 
 ### 10. Restoring
 
