@@ -23,7 +23,10 @@
     input);
   - [0130](0130-settings-system-reads-the-installation-report.md) **§1 and §3** (System's Backups card
     says "Backed up", "Needs attention", "Not set up" or "Not reported": §9's five states take the
-    place of the first three, in the card and in the route's `state`).
+    place of the first three, in the card and in the route's `state`);
+  - [0103](0103-ekklesia-and-operator-storage-responsibilities.md) **§1 and §3** (capacity is the
+    operator's, and Ekklesia adds no probe into the storage: §9 also reads the free space, as the
+    server's own mount reports it, when a backup place is set up).
 - **Builds on:** [0112](0112-certificate-management-managed-proxy-and-dns-01.md),
   [0109](0109-api-managed-cloudflare-tunnel.md), [0123](0123-managed-tunnel-ledger-backups-and-takeover-rebind.md),
   [0125](0125-address-only-trial-installations.md) (the networking paths, unchanged),
@@ -232,7 +235,10 @@ and adds a camera library to the page.
   container, for ten seconds at most. This is §9 of 0104's second exception. It can always be typed
   instead.
 - **Checking it:** the login, SMB 3 with encryption (0103), that a file can be made, read back and
-  removed, and **the free space** against what the installation needs.
+  removed, and **the free space** against what the installation needs. Only files the check made are
+  touched, and only free space is read. Snapshots, redundancy, a second copy and keeping enough room
+  over time stay the operator's, and are never tested (0103 §2 and §3). A place that reports no free
+  space at all is taken as unknown, and named so.
 - **The first backup runs right after the kit is confirmed, and is checked by restoring it** into a
   database of its own, as the weekly check does. A person need not wait on the page.
 - **The Dashboard shows the state in words,** on System (0130) and, until setup is finished, on the
