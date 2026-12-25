@@ -110,8 +110,9 @@ your own memory of a prior session** — treat stale assumptions as a bug to cat
   commit, or reuses a pull request run that passed it on exactly the same files (ADR 0106 rule 5, as
   ADR 0110 §3 and ADR 0120 meet it). How many tasks run at once follows CI, resource,
   and review capacity. This governs scheduling only: it authorizes no work (Stage 2.6's module implementation
-  still waits for Stage 2.5a to be complete and released), and every security, review,
-  verification, and release requirement here still applies.
+  waits until Core 0.2.11 is published, and a real church installation waits for Stage 2.5a to be
+  complete, ADR 0137), and every security, review, verification, and release requirement here still
+  applies.
 - Never create or push a release tag, and never start the `Release Ekklesia` workflow. A release is
   made only by that workflow, started by hand by a maintainer listed in
   `.github/release-maintainers.txt` (ADR 0070): there is no version-bump pull request and no manual
