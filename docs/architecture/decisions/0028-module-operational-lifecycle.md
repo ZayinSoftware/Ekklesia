@@ -343,7 +343,7 @@ or restricts a module that does run, and nothing here should be described as if 
 
 ## Validated against a real product
 
-The Announcements repository (`The_River/Announcements`, commit `9aab486`) was walked against this
+The Announcements repository (commit `9aab486`) was walked against this
 model as a reference consumer. It was not modified, and nothing about it entered Core.
 
 It is a small Express + Socket.IO server that polls an S3-compatible bucket listing every 30
