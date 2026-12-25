@@ -176,11 +176,19 @@ export interface IdentityCheck {
   readonly state: IdentitySettingsState | undefined;
 }
 
-/** What the shell shares with Settings → Branding, whenever it shows. */
+/** What the shell shares with the pages that change the church's identity (Settings → Branding,
+ * and the sidebar choice on Settings → Navigation), whenever one shows. */
 export interface SharedIdentity {
   /** Every settings a page read or a change answered with: the shell shows what is newer, field by
-   * field (`reconcileIdentity`). */
+   * field (`reconcileIdentity`), and so does whichever page shows (`latest`). */
   readonly seen: (settings: InstallationSettings) => void;
+  /**
+   * The newest of each field of every settings seen so far, by its revision, or `undefined` before
+   * any. A page that shows takes from it what is newer than its own, so a change answered after the
+   * owner left the page that made it (a name saved on Branding while Navigation is open) shows on
+   * the page open now, as it does in the sidebar, without another read.
+   */
+  readonly latest: InstallationSettings | undefined;
   readonly check: IdentityCheck;
   /** Reads the settings for the shell, replacing any such read still on its way: after a change
    * whose outcome isn't known, and for Retry once that read failed. */
@@ -194,11 +202,20 @@ export interface SharedIdentity {
  */
 export function useSharedIdentity(
   config: EkklesiaHostConfig,
-  seen: (settings: InstallationSettings) => void,
+  show: (settings: InstallationSettings) => void,
 ): SharedIdentity & { readonly clear: () => void } {
   const [check, setCheck] = useState<IdentityCheck>({ id: 0, state: undefined });
+  const [latest, setLatest] = useState<InstallationSettings | undefined>(undefined);
   const reads = useRef(0);
   const current = useRef<AbortController | undefined>(undefined);
+
+  const seen = useCallback(
+    (settings: InstallationSettings): void => {
+      show(settings);
+      setLatest((shown) => (shown === undefined ? settings : newestSettings(shown, settings)));
+    },
+    [show],
+  );
 
   const reconcile = useCallback((): void => {
     current.current?.abort();
@@ -232,11 +249,15 @@ export function useSharedIdentity(
     current.current?.abort();
     current.current = undefined;
     setCheck({ id: reads.current, state: undefined });
+    setLatest(undefined);
   }, []);
 
   useEffect(() => () => current.current?.abort(), []);
 
-  return useMemo(() => ({ check, clear, reconcile, seen }), [check, clear, reconcile, seen]);
+  return useMemo(
+    () => ({ check, clear, latest, reconcile, seen }),
+    [check, clear, latest, reconcile, seen],
+  );
 }
 
 /** Whether the shell's read after an unknown outcome hasn't yet given the settings. */
@@ -245,8 +266,9 @@ function unresolved(check: IdentityCheck): boolean {
 }
 
 export interface IdentitySettings {
-  /** What the page shows: its own settings, the newer of each field once the shell's read has them
-   * too, and nothing that could change anything while that read is under way or has failed. */
+  /** What the page shows: its own settings, with the newer of each field of every settings the
+   * shell has seen since (`SharedIdentity.latest`, its own read after an unknown outcome included),
+   * and nothing that could change anything while that read is under way or has failed. */
   readonly state: IdentitySettingsState;
   /** Shows the settings an answer carried, and passes them to the shell, which shows what is newer.
    * Once the page is gone, only the shell is told: it never takes an older field. */
@@ -273,12 +295,17 @@ export interface IdentitySettings {
  * After a change whose outcome isn't known, from this page or one the owner has since left, the page
  * waits for the shell's read (`SharedIdentity.check`), and offers only Retry if it fails. Opening a
  * page while that read has failed tries it again.
+ *
+ * A change another page made, answered while this page shows, reaches it too (`SharedIdentity.latest`),
+ * field by field by revision, so the two pages never disagree with each other or with the sidebar.
+ * It is added only to settings this page has read: never while the page waits to read them again
+ * after someone else changed them, and never instead of the shell's read after an unknown outcome.
  */
 export function useIdentitySettings(
   config: EkklesiaHostConfig,
   identity: SharedIdentity,
 ): IdentitySettings {
-  const { check, reconcile, seen } = identity;
+  const { check, latest, reconcile, seen } = identity;
   const [state, setState] = useState<IdentitySettingsState>({ kind: "loading" });
   const generation = useRef(0);
   const reads = useRef(new Set<AbortController>());
@@ -389,7 +416,7 @@ export function useIdentitySettings(
   );
 
   const theirs = check.state;
-  const shown: IdentitySettingsState =
+  const read: IdentitySettingsState =
     theirs === undefined
       ? state
       : theirs.kind !== "ready"
@@ -397,6 +424,12 @@ export function useIdentitySettings(
         : state.kind === "ready"
           ? { kind: "ready", view: newestSettings(state.view, theirs.view) }
           : state;
+  // What every page and change has given since, newer field by field, only once the page shows
+  // settings it has read (and the shell's read, when there is one, has given them).
+  const shown: IdentitySettingsState =
+    read.kind === "ready" && latest !== undefined
+      ? { kind: "ready", view: newestSettings(read.view, latest) }
+      : read;
 
   return { adopt, recover, retry: unresolved(check) ? reconcile : reload, state: shown };
 }

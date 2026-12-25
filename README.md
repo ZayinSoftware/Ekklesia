@@ -1029,7 +1029,7 @@ schemes, and corners scale from one `radius.scale` token. Displays stay light.
 ([ADR 0061](docs/architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)): a
 landing page at `/settings` that summarises the installation — paired displays, installed modules,
 how the navigation is organized, whether email is being sent — and links to where each is changed;
-the platform's General, Branding, Email, Displays, Navigation, Discover, and System; and
+the platform's Branding, Email, Displays, Navigation, Discover, and System; and
 each module's settings at `/settings/<module-id>`. Discover is where modules are found and installed
 (`/settings/discover`), with Installed and Updates beneath it (`/settings/discover/installed`,
 `/updates`); configuring a module is its own Settings page. **Settings → Displays** sets up, pairs, and revokes
@@ -1055,11 +1055,14 @@ read-only. A change that couldn't be finished, or settings restored without thei
 off until the owner discards or confirms them. **Send test message** sends a fixed message to the
 owner's own address, at most 3 an hour, and says whether the mail server **accepted** it, never that
 it arrived.
-**Settings → General** and **Branding** ([ADR 0102](docs/architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)),
-the platform owner's alone, set the church's name and logo without a restart. Branding takes a PNG
-or an SVG of at most 256 KiB, which the server checks and only ever serves as an image, and chooses
-what the top of the sidebar shows: the name, the logo, both, or nothing at all, with no space kept
-for it. That choice is the sidebar's alone: sign-in, recovery, and verification show the name and the
+**Settings → Branding** ([ADR 0102](docs/architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md),
+[ADR 0129](docs/architecture/decisions/0129-settings-general-joins-branding.md)), the platform
+owner's alone, sets the church's name and logo without a restart; `/settings/general`, where the
+name once was, opens it. It takes a PNG or an SVG of at most 256 KiB, which the server checks and
+only ever serves as an image. What the top of the sidebar shows, the name, the logo, both, or
+nothing at all, with no space kept for it, the owner chooses at the top of **Settings → Navigation**
+([ADR 0134](docs/architecture/decisions/0134-sidebar-choice-moves-to-settings-navigation.md)).
+That choice is the sidebar's alone: sign-in, recovery, and verification show the name and the
 logo whenever they are set, the browser tab names the church after the page, and a display's pairing
 screen shows the name. Each change names the version it was read at, so one person never overwrites
 another's change unseen; removing the logo asks first. A change the server didn't answer clearly is

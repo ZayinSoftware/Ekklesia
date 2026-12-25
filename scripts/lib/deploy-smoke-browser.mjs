@@ -778,9 +778,10 @@ check(
 
 // --- Settings → Branding (ADR 0102 §9, slice S4c; ADR 0129): the owner sets the church's name and
 // logo through the page, across origins in this topology, and the sidebar and the tab show them at
-// once, the logo an image from the API's origin. The sidebar's choice is the sidebar's alone: with it
-// Hidden, sign-in in a browser with no session still names the church and shows its logo. Everything
-// is put back as it was, so the rest of the run sees an installation with no name and no logo -----
+// once, the logo an image from the API's origin. What the sidebar shows is picked at the top of
+// Settings → Navigation (ADR 0134), and is the sidebar's alone: with it Hidden, sign-in in a browser
+// with no session still names the church and shows its logo. Everything is put back as it was, so
+// the rest of the run sees an installation with no name and no logo -------------------------------
 {
   const churchName = "Smoke Church";
   // A 64×64 PNG: small enough to carry here, and real enough for the server's own check.
@@ -800,12 +801,12 @@ check(
     })()`);
   // Picking a choice saves it: there is no Save button (issue #296).
   const chooseSidebar = async (choice, shown, description) => {
-    await waitFor(`${selector("branding-sidebar")}?.disabled === false`, `the sidebar choice`);
+    await waitFor(`${selector("sidebar-choice")}?.disabled === false`, `the sidebar choice`);
     await evaluate(
-      `document.querySelector('[data-testid="branding-sidebar-${choice}"] input').click()`,
+      `document.querySelector('[data-testid="sidebar-choice-${choice}"] input').click()`,
     );
     return waitFor(
-      `${selector("branding-sidebar-saved")} && document.querySelector('[data-testid="branding-sidebar-${choice}"] input')?.checked && ${shown}`,
+      `${selector("sidebar-choice-saved")} && document.querySelector('[data-testid="sidebar-choice-${choice}"] input')?.checked && ${shown}`,
       description,
     );
   };
@@ -814,6 +815,26 @@ check(
   await waitFor(
     `location.pathname === "/settings/branding" && ${selector("branding-name")}?.disabled === false`,
     "Settings → Branding",
+  );
+  // While the name is typed, its field keeps one width and shows the words from their start: it
+  // never grows key by key, which left a browser scrolling the first letters out of view.
+  const typed = await evaluate(`(async () => {
+    const input = ${selector("branding-name")};
+    input.focus();
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    const name = ${JSON.stringify(churchName)};
+    const seen = [];
+    for (let end = 1; end <= name.length; end += 1) {
+      setter.call(input, name.slice(0, end));
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+      seen.push(Math.round(input.getBoundingClientRect().width) + ":" + input.scrollLeft);
+    }
+    return seen;
+  })()`);
+  check(
+    typed.length === churchName.length && new Set(typed).size === 1 && typed[0].endsWith(":0"),
+    "while the church's name is typed, its field keeps one width and shows the name from its start",
   );
   await setName(churchName);
   check(
@@ -840,6 +861,14 @@ check(
     ),
     "Settings → Branding uploads a PNG across origins, and shows it as an image",
   );
+  await evaluate(`${selector("select-settings-navigation")}.click()`);
+  check(
+    await waitFor(
+      `location.pathname === "/settings/navigation" && ${selector("sidebar-choice")} && ${selector("group-new")}`,
+      "Settings → Navigation with the sidebar choice",
+    ),
+    "the owner picks what the sidebar shows at the top of Settings → Navigation, above the groups",
+  );
   check(
     await chooseSidebar(
       "both",
@@ -857,9 +886,34 @@ check(
     ),
     "the logo is loaded as an image from the API's origin",
   );
+  // Collapsing and expanding change the sidebar's width at once: a sliding width laid the card out
+  // again at every step, so the name and logo seemed to redraw themselves.
+  const widths = await evaluate(`(async () => {
+    const sidebar = ${selector("host-sidebar")};
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    const seen = [];
+    for (let toggle = 0; toggle < 2; toggle += 1) {
+      ${selector("sidebar-toggle")}.click();
+      await frame();
+      const first = sidebar.getBoundingClientRect().width;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      seen.push([Math.round(first), Math.round(sidebar.getBoundingClientRect().width)]);
+    }
+    return seen;
+  })()`);
   check(
-    await chooseSidebar("hidden", `!${brand}`, "no identity card in the sidebar"),
-    "with Hidden, the sidebar shows no identity card at all",
+    widths.length === 2 &&
+      widths.every(([first, settled]) => first === settled) &&
+      widths[0][1] < widths[1][1],
+    "collapsing and expanding the sidebar take its new width at once, with no slide",
+  );
+  check(
+    await chooseSidebar(
+      "hidden",
+      `!${brand} && !${selector("sidebar-top")} && ${selector("sidebar-toggle-row")}?.contains(${selector("sidebar-toggle")})`,
+      "no identity card or row in the sidebar",
+    ),
+    "with Hidden, the sidebar keeps no row for the identity card: its collapse button sits above the account area",
   );
 
   // Sign-in, in a second browser context that holds no session, while the sidebar is Hidden.
@@ -899,7 +953,12 @@ check(
       `${brand}?.dataset.brand === "name" && !${selector("shell-brand-logo")}`,
       "the name alone in the sidebar",
     ),
-    "with Name only, the sidebar shows the name and not the logo",
+    "with Name, the sidebar shows the name and not the logo",
+  );
+  await evaluate(`${selector("select-settings-branding")}.click()`);
+  await waitFor(
+    `location.pathname === "/settings/branding" && ${selector("branding-logo-remove")}`,
+    "Settings → Branding again",
   );
   await evaluate(`${selector("branding-logo-remove")}.click()`);
   await waitFor(selector("branding-remove-dialog"), "the confirmation to remove the logo");
