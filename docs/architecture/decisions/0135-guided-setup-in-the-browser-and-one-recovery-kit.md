@@ -21,8 +21,8 @@
     shown only on the terminal, and typed back from two copies);
   - [0104](0104-installer-networking-proxy-paths-and-exposure.md) **§2** (one new answer,
     `ANNOUNCE`) and **§9** (nothing publishes a port or uses the host's network: setup's one UDP port
-    while it is open, one short discovery container, and the host's own name service for a name on
-    the local network);
+    while it is open, one short discovery container, and the one container that answers for a name on
+    the local network, the only one that stays on the host's network);
   - [0112](0112-certificate-management-managed-proxy-and-dns-01.md) **§2** (in private mode the
     managed proxy also refuses a visitor whose address is not a private one) and **§3a** (the site
     CA's public certificate is had from the terminal, and its fingerprint compared by hand: the setup
@@ -236,9 +236,17 @@ most churches need. What a church already runs is behind **We already have somet
 **Only at church needs no domain, no account and nothing on the internet.**
 - **The name.** Phones and computers find names ending in `.local` by asking their own network
   (multicast DNS, RFC 6762): Apple's systems, Windows 10 and later, and Android since the end of 2021.
-  With `ANNOUNCE=yes` the server answers for the installation's two names, through the distribution's
-  own Avahi and one unit of ours. It answers only on the network of `LISTEN_ADDRESS`, only while the
-  installation is published, and never for a name another device already answers for.
+  With `ANNOUNCE=yes` the server answers for the installation's two names. It answers only on the
+  network of `LISTEN_ADDRESS`, only while the installation is published, and never for a name another
+  device already answers for: a first install refuses such a name before it makes anything.
+- **Each name is one word and `.local`,** such as `church.local` and `church-files.local`. Many Linux
+  computers never ask their network for one with more, such as `storage.church.local`.
+- **A small container of ours answers, and it is the one exception to 0104 §9.** These questions are
+  sent to the whole network at once and reach nothing behind Docker's own networks, so the container
+  uses the host's. It has no root, no capability, nothing it can write and no secret. It holds no port
+  but UDP 5353, which it shares with the server's own Avahi where there is one. The check on every run
+  still refuses any other container on the host's network, and this one too unless it is made exactly
+  so.
 - **Why not the bare address.** Passkeys need a name (0125), so an installation reached by its address
   could never be a church's real one.
 - **Over a VPN, `.local` names are not found.** A church with a VPN has a name there already, or gives
@@ -481,6 +489,10 @@ The page restores with 0102 §15's steps and checks, unchanged. What it adds:
 - **WebTransport with a certificate's fingerprint in the link.** Older iPhones don't have it, and its
   server libraries still follow a changing draft.
 - **A key exchange of our own.** The standard one has a reviewed library.
+- **The distribution's own Avahi for the `.local` names.** This was the first proposal. Tried on a real
+  server, it gave the names out on every one of Docker's networks as well as on the church's, and left
+  a phone's question about a newer kind of address unanswered, which makes some devices wait. Limiting
+  it means changing the server's own settings for everything else that uses it.
 - **A setup service of ZayinSoftware's** that gives every church a trusted address. It would be a
   dependency of every church on one company, which the maintainer has refused.
 
