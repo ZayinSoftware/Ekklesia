@@ -94,7 +94,7 @@ No real values are shown here — configure per environment and never commit the
 | `GET /api/v1/dashboard/settings` | Ekklesia | The Settings sections the viewer may open, and the access flags (ADR 0061, ADR 0097 §9). Presentation hints only. See [Settings sections](#settings-sections). |
 | `GET\|PUT\|DELETE /api/v1/installation/mail`, `POST /api/v1/installation/mail/{test,discard}` | Ekklesia | Settings → Email (ADR 0107, ADR 0102 §10): the installation's outbound email, read, saved, removed and tested without a restart. The platform owner only. The password is write-only; the test message is fixed text to the owner's own verified address, at most 3 an hour. See [Settings → Email](#settings--email-adr-0107). |
 | `GET /api/v1/installation/presentation`, `GET /api/v1/installation/logo/<digest>` | Ekklesia | The church's name, the sidebar's choice, and the current logo (ADR 0102 §9), public because sign-in shows them. The presentation is `no-cache` with a strong `ETag`; the logo is served only as an image, `immutable`, and an old digest is the ordinary `404`. See [Church identity and branding](#church-identity-and-branding-adr-0102-9). |
-| `GET /api/v1/installation/settings`, `PUT /api/v1/installation/settings/{name,sidebar,logo}`, `DELETE /api/v1/installation/settings/logo` | Ekklesia | Settings → Branding (ADR 0102 §9, ADR 0129): each field read and changed against its own revision, without a restart, and each change audited. The platform owner only; a change also needs a trusted `Origin`. See [Church identity and branding](#church-identity-and-branding-adr-0102-9). |
+| `GET /api/v1/installation/settings`, `PUT /api/v1/installation/settings/{name,sidebar,logo}`, `DELETE /api/v1/installation/settings/logo` | Ekklesia | Settings → Branding (ADR 0102 §9, ADR 0129) and, for the sidebar choice, Settings → Navigation (ADR 0134): each field read and changed against its own revision, without a restart, and each change audited. The platform owner only; a change also needs a trusted `Origin`. See [Church identity and branding](#church-identity-and-branding-adr-0102-9). |
 | `GET /api/v1/installation/system` | Ekklesia | Settings → System (ADR 0130): the build's version, the installed modules, and whether backups and certificates are fine, from the installer's report. The platform owner only. See [Settings → System](#settings--system-adr-0130). |
 | `GET\|POST\|PATCH\|PUT\|DELETE /api/v1/roles*`, `/api/v1/role-assignments*` | Ekklesia | Role and assignment administration, gated by `core.authorization.roles.manage` (roles) or `core.authorization.roles.assign` (assignments, held unscoped or at a scope, ADR 0095; either reads roles), and each change by ADR 0076 §6 (ADR 0091). A scoped assigner's listing answers `503 {"code":"SCOPE_COVERAGE_UNAVAILABLE"}` when their coverage cannot all be known from their own scopes. Nothing new is given while a permission it involves is suspended (`409 ROLE_PERMISSION_NOT_ACTIVE`, ADR 0091 §5). See [Authorization](authorization.md#role-and-assignment-http-api). |
 | `/api/v1/modules/<module-id>/*` | Installed modules | Every route an installed module registered during its `register` hook, gated by that route's own declared permission. See [Module HTTP routes](#module-http-routes). |
@@ -1075,8 +1075,8 @@ The church's name, its two logos, and how the sidebar shows them are stored in C
 and 0028 for the compact logo, `@ekklesia/core/installation`) and delivered at run time: a change in
 Settings appears without a restart, and the Dashboard page's own bytes and `ETag` never change with it
 ([ADR 0046](../architecture/decisions/0046-installation-owned-branding.md) as revised). The church
-has a **full logo**, its full logo or wordmark, and a **compact logo**, a smaller emblem or icon,
-both optional and neither ranked above the other
+has a **full logo**, its full logo or wordmark, which the Dashboard calls its **Logo**, and a
+**compact logo**, a smaller emblem, which the Dashboard calls its **Icon**, both optional and neither ranked above the other
 ([ADR 0133](../architecture/decisions/0133-full-and-compact-logos-and-five-sidebar-choices.md)). The
 two have the same rules, and each its own upload, removal and revision; the full logo is the stored
 `logo`, so an installation from before 0133 has its one logo as its full logo.
@@ -1137,16 +1137,17 @@ without a restart:
   the name. A choice whose logo isn't set uses the other logo, then the name, so the card is never
   blank. `hidden` has no card and no row for one, and the collapse button sits above the account
   area instead. The collapsed rail shows the compact logo (else the full one) for every choice that
-  shows a logo, and nothing for Name only and Hidden;
+  shows a logo, and nothing for Name and Hidden;
 - sign-in as "Sign in to *name*" with the full logo above it (the compact logo when it is the
   only one), and recovery and verification with both above their headings, **for every sidebar
   choice**: the choice is the sidebar's alone;
 - the browser tab as "*page* · *name*", and a display's pairing screen with the name as its heading.
 
 A presentation that can't be read is neutral wording, as no name is. The logo is only ever an
-`<img>`. Settings → Branding (`BrandingSettingsPage.tsx`) changes them: the name once it is complete,
-when the owner leaves its field or presses Enter, and the sidebar choice as it is picked (ADR 0129,
-issue #296). The tab that saved a change shows it at once; other tabs and displays see it on their
+`<img>`. Settings → Branding (`BrandingSettingsPage.tsx`) changes the name once it is complete,
+when the owner leaves its field or presses Enter, and the two logos (ADR 0129, ADR 0133); the top of Settings →
+Navigation (`SidebarChoiceSection.tsx`, shown to the owner only) changes the sidebar choice as it is
+picked (ADR 0134, issue #296). The tab that saved a change shows it at once; other tabs and displays see it on their
 next load. Every settings answer the page sees, a read or a change, reaches the shell, which takes
 each field from it only when that field's revision is at least the one shown, and so does the page,
 so an answer that arrives late, after the owner has changed another field or left the page, never
@@ -1157,9 +1158,9 @@ caught cause, and the pages put each refusal in words. Only an explicit list of 
 nothing changed. Anything else, a `4xx` with a code not on the list included, as well as no answer,
 an unreadable `2xx`, a `5xx`, or a proxy's page, is reported as possibly made, and the shell, not
 the page, reads the settings again (`useSharedIdentity`). That read outlives the page, so it happens
-even when the owner has left the page before the answer was lost: until it answers, Branding, if it
-shows or is opened next, shows nothing that could change anything, and offers only Retry if it
-fails; its settings reach the sidebar and the tab title wherever the owner is. A notice that a change was saved is shown only
+even when the owner has left the page before the answer was lost: until it answers, Branding or
+Navigation's sidebar choice, whichever shows or is opened next, shows nothing that could change
+anything, and offers only Retry if it fails; its settings reach the sidebar and the tab title wherever the owner is. A notice that a change was saved is shown only
 while the page shows the revision it was about.
 
 `apps/api/tests/installation-routes.test.ts` covers each answer with a fake store and, composed
@@ -1167,7 +1168,8 @@ into the whole app, CORS across origins; `apps/api/tests/installation-http.integ
 real store, a real owner and a real member against one running API. The shell's
 `installation-protocol.test.ts`, `installation-identity.test.tsx` (every sidebar choice against every
 combination of a name and a logo, and of the two logos, sign-in, the tab and the pairing screen) and
-`identity-settings.test.tsx` (both pages, through the real `HostApp`) cover the Dashboard's side.
+`identity-settings.test.tsx` (Branding and Navigation's sidebar choice, through the real `HostApp`)
+cover the Dashboard's side.
 
 ## Settings → System (ADR 0130)
 

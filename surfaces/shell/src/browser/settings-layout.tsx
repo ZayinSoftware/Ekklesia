@@ -17,12 +17,9 @@ import { ShellIcon } from "./shell-icons.js";
  *
  * - `form`: a page of settings, fields and choices. Wide enough for two fields side by side, never so
  *   wide that a field or a card stretches past what it holds.
- * - `wide`: a page of settings whose choices are pictures side by side, such as Branding's five
- *   sidebar choices: as wide as five can be read in one row, where the window has the room. Its
- *   fields keep a form's width of their own.
  * - `full`: the whole page region, for lists, tables and anything laid out by its own content.
  */
-export type ShellPageWidth = "form" | "wide" | "full";
+export type ShellPageWidth = "form" | "full";
 
 export function ShellPage(props: {
   readonly width?: ShellPageWidth;
@@ -37,41 +34,6 @@ export function ShellPage(props: {
     >
       {props.children}
     </div>
-  );
-}
-
-/**
- * One group of related settings on a page: a heading the page's title outranks, an optional sentence
- * that says what the heading can't, and the settings. A divider sets it off from what is above it; it
- * is not a card, so a group of two fields isn't drawn as a box of its own.
- */
-export function SettingsSection(props: {
-  /** The heading's id, for a control the section's words should describe. */
-  readonly id: string;
-  readonly title: string;
-  /** One short sentence, or nothing (DESIGN.md §2.9). Its id is the section's id + `-description`. */
-  readonly description?: string;
-  readonly testId?: string;
-  readonly children: ReactNode;
-}): ReactElement {
-  return (
-    <section
-      aria-labelledby={props.id}
-      className="ek-shell-settings-section"
-      data-testid={props.testId}
-    >
-      <div className="ek-shell-settings-section__header">
-        <h2 className="ek-shell-settings-section__title" id={props.id}>
-          {props.title}
-        </h2>
-        {props.description === undefined ? undefined : (
-          <p className="ek-shell-settings-section__description" id={`${props.id}-description`}>
-            {props.description}
-          </p>
-        )}
-      </div>
-      {props.children}
-    </section>
   );
 }
 

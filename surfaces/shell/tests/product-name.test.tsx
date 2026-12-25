@@ -12,6 +12,7 @@ import type { SharedIdentity } from "../src/browser/identity-settings.js";
 import { LoginForm } from "../src/browser/LoginForm.js";
 import { ResetPasswordForm } from "../src/browser/ResetPasswordForm.js";
 import { ShellBrand } from "../src/browser/ShellNavigation.js";
+import { SidebarChoiceSection } from "../src/browser/SidebarChoiceSection.js";
 import {
   ResetLinkInvalid,
   VerificationNotice,
@@ -340,7 +341,36 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(container.querySelector('[data-testid="branding-name"]')).not.toBeNull();
-    expect(container.querySelector('[data-testid="branding-sidebar"]')).not.toBeNull();
+    expect(container.querySelector('[data-testid="branding-logo-choose"]')).not.toBeNull();
+    expectNeutral(container.textContent ?? "");
+  });
+
+  it("Settings → Navigation's sidebar choice, before a name or a logo is set", async () => {
+    const config = {
+      apiBaseUrl,
+      fetch: (async () =>
+        Response.json({
+          compactLogo: null,
+          compactLogoRevision: 0,
+          logo: null,
+          logoRevision: 0,
+          name: null,
+          nameRevision: 0,
+          sidebar: "both",
+          sidebarRevision: 0,
+        })) as unknown as typeof fetch,
+    };
+
+    await show(<SidebarChoiceSection config={config} identity={standalone} modules={[]} />);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(container.querySelector('[data-testid="sidebar-choice"]')).not.toBeNull();
+    // No card, no stand-in: the picture shows only the navigation, and the words say what's missing.
+    expect(container.querySelector(".ek-shell-sidebar-preview .ek-shell-brand")).toBeNull();
+    expect(container.querySelector('[data-testid="sidebar-choice-note"]')?.textContent).toBe(
+      "No name or icon yet",
+    );
     expectNeutral(container.textContent ?? "");
   });
 

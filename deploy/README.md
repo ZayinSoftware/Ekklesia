@@ -4170,7 +4170,10 @@ The sites keep serving throughout; the routing service restarts twice, for a mom
 1. It adds a **one-time check address** to the main site, `https://<HOSTNAME>/.well-known/ekklesia-client-address/<token>`,
    with a token made for this run alone. It answers `peer <the address the listener saw>`, and it is
    the one address whose requests the routing service writes in its output, without their headers.
-   It answers for an hour at most: the routing service itself stops answering it then, whatever
+   Port 80 keeps redirecting to HTTPS meanwhile, exactly as always, but the check's configuration
+   writes that redirect out for the main site so that it logs nothing: Caddy's own port-80 redirect
+   would log every plain-HTTP request and every certificate challenge there under the check (#319).
+   The check address answers for an hour at most: the routing service itself stops answering it then, whatever
    becomes of the command, and the command waits no longer for you.
 2. It asks for it itself, from this host, which must be seen as this host's own address or Docker's.
 3. It prints the request to make **from the second machine**, for example:

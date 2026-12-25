@@ -425,6 +425,11 @@ function SettingsPageView(props: {
           back={settingsBack(history, returnTo)}
           config={config}
           onNavigationChanged={props.onNavigationChanged}
+          // What the top of the sidebar shows is the platform owner's (ADR 0134), whom Settings
+          // offers Branding.
+          sidebarChoice={
+            props.settings?.sections.includes("branding") === true ? props.identity : undefined
+          }
         />
       ) : page.section === "access" || page.section === "accounts" ? (
         <NotFoundPage history={history} />

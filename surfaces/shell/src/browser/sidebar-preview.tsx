@@ -1,27 +1,41 @@
 import type { ReactElement } from "react";
 import type { InstallationPresentation, SidebarChoice } from "../installation-protocol.js";
 import { sidebarBrand } from "./branding.js";
+import { ModuleIcon } from "./module-icon.js";
 import { ShellBrand } from "./ShellNavigation.js";
+import { ShellIcon } from "./shell-icons.js";
+
+/** A module as the picture names it: its name and its icon, as the sidebar draws them. */
+export interface SidebarPreviewModule {
+  readonly id: string;
+  readonly name: string;
+  readonly icon: string | undefined;
+}
+
+/** How many modules the picture lists beneath Overview: enough to read as the sidebar. */
+const PREVIEW_MODULES = 2;
 
 /**
- * A small picture of the sidebar with one sidebar choice, for Settings → Branding (ADR 0102 §9,
- * DESIGN.md §4.2): the church's identity card at the top, set off by a line, and the navigation as
- * plain rows beneath.
+ * A picture of the top of the sidebar with one sidebar choice, for Settings → Navigation (ADR 0102
+ * §9, ADR 0134, DESIGN.md §4.2): the church's identity card, and beneath it the first rows of the
+ * navigation, Overview first and marked as the page shown, then the first modules.
  *
  * The card is the sidebar's own (`ShellBrand`, which decides what shows through `sidebarBrand`), with
- * this church's name and logos, so the picture shows what the choice really does: Compact logo only
- * and Full logo only show that logo, Name and logo the compact one beside the name, each logo standing
- * in for the other when it is the only one (ADR 0133); a long name wraps and stops where it would, a
+ * this church's name and logos, so the picture shows what the choice really does: Logo and Icon show
+ * that logo, Name and icon the icon beside the name, each logo standing in for the other when it is
+ * the only one (ADR 0133); a long name wraps and stops where it would, a
  * wordmark goes above the name, and with no logo yet the logo choices show the name, as the sidebar
  * does, never a stand-in logo. Hidden shows no card and keeps no room for one: the rows start at the
  * top.
  *
- * Decorative: the option's label names it, and the whole picture is hidden from assistive
- * technology by the card it sits in.
+ * Decorative: the choices beside it name what it shows, so the page hides the whole picture from
+ * assistive technology.
  */
 export function SidebarPreview(props: {
   readonly presentation: InstallationPresentation;
   readonly choice: SidebarChoice;
+  /** The installation's modules, in the sidebar's order. Without them, Overview stands alone. */
+  readonly modules?: readonly SidebarPreviewModule[];
 }): ReactElement {
   const presentation: InstallationPresentation = { ...props.presentation, sidebar: props.choice };
   return (
@@ -31,10 +45,14 @@ export function SidebarPreview(props: {
         <ShellBrand collapsed={false} decorative presentation={presentation} />
       </span>
       <span className="ek-shell-sidebar-preview__nav">
-        {[0, 1, 2].map((row) => (
-          <span className="ek-shell-sidebar-preview__item" key={row}>
-            <span className="ek-shell-sidebar-preview__icon" />
-            <span className="ek-shell-sidebar-preview__bar" />
+        <span className="ek-shell-sidebar-preview__item" data-current="true">
+          <ShellIcon name="overview" />
+          <span className="ek-shell-sidebar-preview__label">Overview</span>
+        </span>
+        {(props.modules ?? []).slice(0, PREVIEW_MODULES).map((module) => (
+          <span className="ek-shell-sidebar-preview__item" key={module.id}>
+            <ModuleIcon icon={module.icon} />
+            <span className="ek-shell-sidebar-preview__label">{module.name}</span>
           </span>
         ))}
       </span>
@@ -43,10 +61,10 @@ export function SidebarPreview(props: {
 }
 
 /**
- * What a sidebar choice's card says beneath its label, only when the choice can't show what it names
+ * What the sidebar choice says beneath the choices, only when the one picked can't show what it names
  * yet: it is the same `sidebarBrand` the sidebar uses that decides, so the words match the picture.
  * The picture shows what stands in (the other logo, or the name until there is a logo), so the words
- * only say what is missing, in a few words that fit one line beneath a narrow card's label.
+ * only say what is missing, in a few words.
  */
 export function sidebarChoiceNote(
   presentation: InstallationPresentation,
@@ -57,21 +75,19 @@ export function sidebarChoiceNote(
   }
   const shown = sidebarBrand({ ...presentation, sidebar: choice }, false);
   const wantsName = choice === "name" || choice === "both";
-  /** The logo this choice names; `both` names the compact one, beside the name. */
+  /** The logo this choice names; `both` names the compact one (the Icon), beside the name. */
   const wanted = choice === "logo" ? "full" : choice === "name" ? undefined : "compact";
+  const word = wanted === "full" ? "logo" : "icon";
   const missingName = wantsName && shown?.name === undefined;
-  const missingLogo = wanted !== undefined && shown?.logo === undefined;
+  const missingLogo = wanted !== undefined && shown?.logo !== wanted;
   if (missingName && missingLogo) {
-    return "No name or logo yet";
+    return `No name or ${word} yet`;
   }
   if (missingName) {
     return "No name yet";
   }
   if (missingLogo) {
-    return "No logo yet";
-  }
-  if (wanted !== undefined && shown?.logo !== wanted) {
-    return wanted === "full" ? "No full logo yet" : "No compact logo yet";
+    return `No ${word} yet`;
   }
   return undefined;
 }

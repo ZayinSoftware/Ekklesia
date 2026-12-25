@@ -29,16 +29,16 @@ export const INSTALLATION_SETTINGS_PATHS = Object.freeze({
 });
 
 /**
- * What the sidebar shows (ADR 0102 §9, ADR 0133, DESIGN.md §4.2), in the order Settings → Branding
- * offers it: the name, the compact logo alone, the full logo alone (`logo`, the value an installation
- * chose as "the logo" before it had two), the name with a logo (`both`), or nothing (`hidden`, a
- * sidebar preference only).
+ * What the sidebar shows (ADR 0102 §9, ADR 0133, ADR 0134, DESIGN.md §4.2), in the order Settings →
+ * Navigation offers it: the name, the full logo alone (`logo`, the value an installation chose as
+ * "the logo" before it had two; the UI's Logo), the compact logo alone (the UI's Icon), the name
+ * with the compact logo (`both`), or nothing (`hidden`, a sidebar preference only).
  */
-export type SidebarChoice = "name" | "compact-logo" | "logo" | "both" | "hidden";
+export type SidebarChoice = "name" | "logo" | "compact-logo" | "both" | "hidden";
 export const SIDEBAR_CHOICES: readonly SidebarChoice[] = Object.freeze([
   "name",
-  "compact-logo",
   "logo",
+  "compact-logo",
   "both",
   "hidden",
 ]);

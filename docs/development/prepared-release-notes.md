@@ -5,7 +5,7 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
-## Settings → Branding: a full logo, a compact logo, and five sidebar choices (ADR 0133)
+## Settings → Branding: a Logo and an Icon, and five sidebar choices (ADR 0133)
 
 **For operators. Migration `core:0028_installation_compact_logo` is applied by
 `pnpm migrations:apply`** (and so by an install or upgrade run). It adds four columns to the
@@ -13,18 +13,17 @@ branding table, empty, and their checks, and replaces the sidebar choice's check
 fifth value. It changes no stored row. No new table, privilege, trigger or audit action.
 
 - **What changes for the church.** Settings → Branding takes two logos, side by side under the
-  church's name: the **full logo**, the church's full logo or wordmark (the logo an installation
-  already has becomes this one, with nothing to do), and the **compact logo**, a smaller emblem or
-  icon. Both are optional. Each is uploaded, replaced and removed on its own, with its own Replace and
-  Remove buttons and the same rules as before (PNG or SVG, at most 256 KiB, checked by the server,
-  only ever shown as an image).
-- **Five sidebar choices.** *Name only*, *Compact logo only* (new), *Full logo only* (what *Logo
-  only* was), *Name and logo* (the compact logo beside the name), and *Hidden*. An installation keeps
-  its choice and looks as it did. A choice whose logo isn't set uses the other logo, then the name,
-  so the sidebar is never blank unless *Hidden* is chosen. The collapsed sidebar shows the compact
-  logo for every choice that shows a logo. *Hidden* now removes the branding row entirely: the
-  sidebar's collapse button moves above the account area. Sign-in shows the full logo, or the
-  compact logo when it is the only one.
+  church's name: the **Logo**, the church's full logo or wordmark (the logo an installation already
+  has, with nothing to do), and the **Icon**, a smaller emblem. Both are optional. Each is uploaded
+  and removed on its own, from its own tile, with the same rules as before (PNG or SVG, at most
+  256 KiB, checked by the server, only ever shown as an image).
+- **Five sidebar choices,** at the top of Settings → Navigation: *Name*, *Logo*, *Icon* (new),
+  *Name and icon* (what *Name and logo* was: the Icon beside the name), and *Hidden*. An installation
+  keeps its choice and looks as it did. A choice whose logo isn't set uses the other logo, then the
+  name, so the sidebar is never blank unless *Hidden* is chosen. The collapsed sidebar shows the Icon
+  for every choice that shows a logo. *Hidden* now removes the branding row entirely: the sidebar's
+  collapse button moves above the account area. Sign-in shows the Logo, or the Icon when it is the
+  only one.
 - **The API.** The presentation and the owner's settings gain `compactLogo` (and the settings
   `compactLogoRevision`); `sidebar` may be `compact-logo`. The compact logo's routes are `PUT` and
   `DELETE` `/api/v1/installation/settings/compact-logo`, and it is delivered at
@@ -33,8 +32,8 @@ fifth value. It changes no stored row. No new table, privilege, trigger or audit
 - **A Dashboard tab left open across the upgrade** reads the new presentation as one it doesn't
   know, and shows neutral wording until it is reloaded.
 - **Rolling back the Core release after applying it:** the earlier release's code reads and writes
-  only the columns it knows, so the compact logo isn't shown and the full logo is, as before, and it
-  shows *Compact logo only* as *Name only*. Its `migrations:apply` refuses a migration it doesn't
+  only the columns it knows, so the Icon isn't shown and the Logo is, as before, and it shows *Icon*
+  as *Name only*. Its `migrations:apply` refuses a migration it doesn't
   know (`MIGRATION_UNKNOWN_APPLIED`), as after any rollback across a migration. Roll forward to clear
   it: nothing is applied again.
 
@@ -436,14 +435,16 @@ can't deliver a reset link, and in compromise recovery:
 
 No migration, no new route, and no module contract changes.
 
-## Settings → Branding: the church's name and logo (ADR 0102 §9, slices S4b and S4c; ADR 0129)
+## Settings → Branding: the church's name and logo (ADR 0102 §9, slices S4b and S4c; ADR 0129, ADR 0134)
 
 **For operators:** nothing to do beyond applying S4a's migration `0025` (below). The platform owner
-now finds **Settings → Branding**, which sets the church's name, uploads a logo (a PNG or an SVG of
-at most 256 KiB, dropped on the logo box or chosen through it, checked by the server and only ever
-served as an image), and chooses what the top of the sidebar shows: the name, the logo, both, or
-nothing. There is no Save button: the name saves once the owner leaves its field or presses Enter,
-and the sidebar choice as it is picked, each with Saved and Undo beside it (#296, ADR 0129). Each
+now finds **Settings → Branding**, which sets the church's name and uploads a logo (a PNG or an
+SVG of at most 256 KiB, dropped on the logo or chosen through its upload button, checked by the
+server and only ever served as an image). What the top of the sidebar shows, the name, the logo,
+both, or nothing, is chosen at the top of **Settings → Navigation**, beside a live picture of the
+sidebar (ADR 0134). There is no Save button: the name saves once the owner leaves its field or
+presses Enter, and the sidebar choice as it is picked, each with Saved and Undo beside it (#296,
+ADR 0129). Each
 change takes effect without a restart, is saved against the version it was read at, and writes one
 `settings.identity.update` record; removing the logo asks first. The name had a page of its own,
 Settings → General, while this was built; a link to `/settings/general` opens Branding.

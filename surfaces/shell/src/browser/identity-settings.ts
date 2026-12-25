@@ -95,22 +95,20 @@ export function isServerRefusal(failure: InstallationFailure, action: IdentityAc
 
 const UNKNOWN_TITLE: Readonly<Record<IdentityAction, string>> = Object.freeze({
   name: "It isn't known whether the name was saved",
-  "remove-compact-logo": "It isn't known whether the compact logo was removed",
-  "remove-logo": "It isn't known whether the full logo was removed",
+  "remove-compact-logo": "It isn't known whether the icon was removed",
+  "remove-logo": "It isn't known whether the logo was removed",
   sidebar: "It isn't known whether the sidebar choice was saved",
-  upload: "It isn't known whether the full logo was saved",
-  "upload-compact-logo": "It isn't known whether the compact logo was saved",
+  upload: "It isn't known whether the logo was saved",
+  "upload-compact-logo": "It isn't known whether the icon was saved",
 });
 
 const NOT_DONE: Readonly<Record<IdentityAction, string>> = Object.freeze({
   name: "The name couldn't be saved, so nothing changed. Try again in a moment.",
-  "remove-compact-logo":
-    "The compact logo couldn't be removed, so nothing changed. Try again in a moment.",
-  "remove-logo": "The full logo couldn't be removed, so nothing changed. Try again in a moment.",
+  "remove-compact-logo": "The icon couldn't be removed, so nothing changed. Try again in a moment.",
+  "remove-logo": "The logo couldn't be removed, so nothing changed. Try again in a moment.",
   sidebar: "The sidebar choice couldn't be saved, so nothing changed. Try again in a moment.",
-  upload: "The full logo couldn't be saved, so nothing changed. Try again in a moment.",
-  "upload-compact-logo":
-    "The compact logo couldn't be saved, so nothing changed. Try again in a moment.",
+  upload: "The logo couldn't be saved, so nothing changed. Try again in a moment.",
+  "upload-compact-logo": "The icon couldn't be saved, so nothing changed. Try again in a moment.",
 });
 
 /**

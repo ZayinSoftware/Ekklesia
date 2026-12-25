@@ -325,26 +325,36 @@ describe("client-address-check.mjs", () => {
 // --- The check's route and the routing service's command ----------------------------------------------
 
 describe("the check's route, beside the live sites", () => {
-  it("is the written Caddyfile with one route, first in the main site, and nothing else changed", async () => {
+  it("is the written Caddyfile with one route, first in the main site, and its port 80 unlogged, nothing else changed", async () => {
     const result = await withInstaller(
       [
         setup(),
         'managed_caddyfile_content >"$(managed_directory)/Caddyfile"',
         `address_check_route ${TOKEN} ${UNTIL} >"$WORK/check"`,
-        '{ diff "$(managed_directory)/Caddyfile" "$WORK/check" || true; } | sed -n "s/^> //p"',
+        '{ diff "$(managed_directory)/Caddyfile" "$WORK/check" || true; } | { grep -c "^>" || true; }',
         '{ diff "$(managed_directory)/Caddyfile" "$WORK/check" || true; } | { grep -c "^<" || true; }',
-        // Where it is: right after the main site's line.
-        'grep -n -A1 "^ekklesia.example.org {$" "$WORK/check" | tail -n 1',
+        // Where they are: port 80 just before the main site, the route right after its line.
+        'grep -B12 -A20 "^ekklesia.example.org {$" "$WORK/check"',
       ].join("\n"),
     );
     expect(result.code).toBe(0);
-    const [added, removed, after] = [
-      result.output.split("\n").slice(0, 20).join("\n"),
-      result.output.split("\n")[20],
-      result.output.split("\n")[21],
-    ];
-    expect(added).toBe(
+    const lines = result.output.split("\n");
+    expect(lines.slice(0, 2)).toEqual(["32", "0"]);
+    expect(lines.slice(2, 35).join("\n")).toBe(
       [
+        "# The attended client-address check (ADR 0126): port 80 of the main site, answered exactly as the",
+        "# routing service answers it by itself (a redirect to HTTPS that closes the connection), on a server",
+        "# with no access log. Caddy would otherwise log there, under the check, every plain-HTTP request to",
+        "# this site and every challenge a CA sends it: it gives its own port-80 redirects the log of the",
+        "# HTTPS server, and answers challenges before any route can skip the log (#319).",
+        "http://ekklesia.example.org {",
+        "\theader Location https://{host}{uri}",
+        "\trespond 308 {",
+        "\t\tclose",
+        "\t}",
+        "}",
+        "",
+        "ekklesia.example.org {",
         "\t# The attended client-address check (ADR 0126), only while it runs and never past its hour: the",
         "\t# address this listener saw, to whoever asks for this one-time path, which alone is logged,",
         "\t# without headers.",
@@ -367,29 +377,29 @@ describe("the check's route, beside the live sites", () => {
         "\t}",
       ].join("\n"),
     );
-    expect(removed).toBe("0");
-    expect(after).toMatch(/^\d+-\t# The attended client-address check/u);
   });
 
-  it("goes in the API's site with split origins, and in an address-only trial's address", async () => {
+  it("goes in the API's site with split origins, and in an address-only trial's address, with that site's port 80", async () => {
     const split = await withInstaller(
       [
         setup(),
         "answers[ORIGINS]=split; answers[DASHBOARD_HOSTNAME]=dashboard.example.org",
         'managed_caddyfile_content >"$(managed_directory)/Caddyfile"',
         `address_check_route ${TOKEN} ${UNTIL} | grep -B1 "^\t# The attended client-address check" | head -n 1`,
+        `address_check_route ${TOKEN} ${UNTIL} | grep -B1 "^\theader Location https://{host}{uri}$" | head -n 1`,
       ].join("\n"),
     );
-    expect(split.output).toBe("ekklesia.example.org {\n");
+    expect(split.output).toBe("ekklesia.example.org {\nhttp://ekklesia.example.org {\n");
     const trial = await withInstaller(
       [
         setup("", "certificates=private-ca address-only=yes storage-port=9443"),
         "answers[HOSTNAME]=192.168.1.10; answers[STORAGE_HOSTNAME]=192.168.1.10:9443",
         'managed_caddyfile_content >"$(managed_directory)/Caddyfile"',
         `address_check_route ${TOKEN} ${UNTIL} | grep -B1 "^\t# The attended client-address check" | head -n 1`,
+        `address_check_route ${TOKEN} ${UNTIL} | grep -B1 "^\theader Location https://{host}{uri}$" | head -n 1`,
       ].join("\n"),
     );
-    expect(trial.output).toBe("192.168.1.10 {\n");
+    expect(trial.output).toBe("192.168.1.10 {\nhttp://192.168.1.10 {\n");
   });
 
   it("is refused when the main site is not in the written configuration exactly once, or without a moment to end", async () => {

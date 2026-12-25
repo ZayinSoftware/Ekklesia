@@ -603,7 +603,7 @@ describe("a logo keeps its own shape beside the name", () => {
   });
 });
 
-describe("Settings → Branding's previews draw the sidebar's own card", () => {
+describe("Settings → Navigation's picture draws the sidebar's own card", () => {
   it("draws it as a picture: no test ids, no alt text, nothing that a block can't sit in", async () => {
     await show(<SidebarPreview choice="logo" presentation={presentation("name")} />);
 
@@ -635,8 +635,8 @@ describe("Settings → Branding's previews draw the sidebar's own card", () => {
   });
 
   it("notes only what is missing for the choice", () => {
-    // In the order offered: name, compact logo, full logo, name and logo, hidden.
-    expect(SIDEBAR_CHOICES).toEqual(["name", "compact-logo", "logo", "both", "hidden"]);
+    // In the order offered: Name, Logo, Icon, Name and icon, Hidden.
+    expect(SIDEBAR_CHOICES).toEqual(["name", "logo", "compact-logo", "both", "hidden"]);
     const all = presentation("name", { compactLogo: true, logo: true, name: true });
     const bare = presentation("name", { logo: false, name: false });
     const nameOnly = presentation("name", { logo: false, name: true });
@@ -649,32 +649,26 @@ describe("Settings → Branding's previews draw the sidebar's own card", () => {
     expect(notes(bare)).toEqual([
       "No name yet",
       "No logo yet",
-      "No logo yet",
-      "No name or logo yet",
+      "No icon yet",
+      "No name or icon yet",
       undefined,
     ]);
     expect(notes(nameOnly)).toEqual([
       undefined,
       "No logo yet",
-      "No logo yet",
-      "No logo yet",
+      "No icon yet",
+      "No icon yet",
       undefined,
     ]);
     // A logo stands in for the other: the note says which one isn't there.
     expect(notes(fullOnly)).toEqual([
       undefined,
-      "No compact logo yet",
       undefined,
-      "No compact logo yet",
-      undefined,
-    ]);
-    expect(notes(compactOnly)).toEqual([
-      undefined,
-      undefined,
-      "No full logo yet",
-      undefined,
+      "No icon yet",
+      "No icon yet",
       undefined,
     ]);
+    expect(notes(compactOnly)).toEqual([undefined, "No logo yet", undefined, undefined, undefined]);
     expect(notes(logosNoName)).toEqual([
       "No name yet",
       undefined,

@@ -1,19 +1,15 @@
 import { designToken } from "@ekklesia/design-tokens";
 import { SHELL_ICON_SIZE } from "./shell-icons.js";
 
-/** How tall both logo boxes are in Settings → Branding: room for a wordmark to be read, and for a
- * compact logo about as tall as its box is wide. */
-const LOGO_BOX_HEIGHT = "6rem";
+/** A logo tile's height in Settings → Branding; the tile is twice as wide, for a wordmark. */
+const LOGO_TILE_HEIGHT = "7.75rem";
 
-/** A logo's height in a sidebar choice's picture (SidebarPreview), beside a name in small type. */
-const PREVIEW_LOGO_HEIGHT = "1.75rem";
+/** A logo's height in the sidebar's picture (SidebarPreview) on Settings → Navigation. */
+const PREVIEW_LOGO_HEIGHT = "2.25rem";
 
 /** How tall the full logo may be alone at the top of the sidebar (ADR 0133): a wordmark is held by the
  * row's width first, so this only lets a less wide full logo grow past a control's height. */
 const FULL_LOGO_HEIGHT = "3.5rem";
-
-/** A navigation row's icon in that picture, and so the row's height: a small square. */
-const PREVIEW_ROW_ICON = "0.75rem";
 
 /** A save status line's height (SaveStatus): one line of small text, and a text-sized button. */
 const SAVE_STATUS_HEIGHT = "1.5rem";
@@ -2062,54 +2058,6 @@ html:has(.ek-shell-mobile-bar) {
   max-width: 56rem;
 }
 
-.ek-shell-page[data-page-width="wide"] {
-  max-width: 72rem;
-}
-
-/* A page's settings, together on one surface (a Panel), lifted a little off the page: one
-   container, not a card per group. Its groups are set apart by a line. A group ends in its status
-   line, which keeps its height while empty, so that line is most of the room above the next
-   group's rule: the panel adds only a little to it. */
-.ek-shell-settings-panel {
-  gap: ${designToken("spacing.sm")};
-  min-width: 0;
-}
-
-.ek-shell-root[data-layout="compact"] .ek-shell-settings-panel {
-  padding: ${designToken("spacing.lg")};
-}
-
-/* A group of settings (SettingsSection): a heading the page's title outranks, a sentence if it needs
-   one, and the settings. A line sets it off from the group above it. */
-.ek-shell-settings-section {
-  display: grid;
-  gap: ${designToken("spacing.xl")};
-  min-width: 0;
-}
-
-.ek-shell-settings-section + .ek-shell-settings-section {
-  border-top: ${designToken("border.width")} solid ${designToken("border.divider")};
-  padding-top: ${designToken("spacing.xl")};
-}
-
-.ek-shell-settings-section__header {
-  display: grid;
-  gap: ${designToken("spacing.sm")};
-}
-
-.ek-shell-settings-section__title {
-  font-size: ${designToken("typography.size-heading-3")};
-  font-weight: ${designToken("typography.weight-bold")};
-  line-height: ${designToken("typography.line-height-tight")};
-  margin: 0;
-}
-
-.ek-shell-settings-section__description {
-  color: ${designToken("text.secondary")};
-  font-size: ${designToken("typography.size-sm")};
-  margin: 0;
-}
-
 /* How a change that saves itself went (SaveStatus), beneath it, like a field's hint. The line keeps
    its height when it is empty, so nothing below it moves as its words come and go, and its buttons
    are text-sized to fit it: 24px, the pointer target WCAG 2.2 asks for, and the small control's
@@ -2162,299 +2110,503 @@ html:has(.ek-shell-mobile-bar) {
   font-weight: ${designToken("typography.weight-bold")};
 }
 
-/* Settings → Branding (ADR 0102 §9, ADR 0129, ADR 0133): the church's identity, at a form's width
-   of its own inside the wider page: the name, then the two logos side by side. */
-.ek-shell-identity {
+/* Settings → Branding (ADR 0102 §9, ADR 0129, ADR 0134): a panel for the name, which heads the
+   page's settings, and a panel for the logo, a little rounder than a plain panel. */
+.ek-shell-branding-panel {
+  border-color: ${designToken("border.divider")};
+  border-radius: calc(${designToken("radius.lg")} * 1.5);
+  min-width: 0;
+}
+
+.ek-shell-root[data-layout="compact"] .ek-shell-branding-panel {
+  padding: ${designToken("spacing.lg")};
+}
+
+/* The name's status keeps its line beside the name; where it wraps beneath it, that line is most
+   of the panel's lower edge, so the panel adds only a little to it. */
+.ek-shell-branding-name {
   container-type: inline-size;
-  display: grid;
-  gap: ${designToken("spacing.lg")};
-  max-width: 40rem;
-  min-width: 0;
+  padding-block: ${designToken("spacing.lg")};
 }
 
-.ek-shell-identity__form {
-  display: grid;
-  gap: ${designToken("spacing.2xs")};
-  min-width: 0;
-}
-
-/* The two logos: the full logo's column about twice as wide as the compact logo's. Each logo's
-   parts are rows of this grid (subgrid), so the boxes and the buttons line up across; one line
-   beneath both says which files they take, the next how a change to either went, and a refused file
-   is named beneath them. Where even a compact box would be squeezed, one logo goes under the other. */
-.ek-shell-logos {
-  column-gap: ${designToken("spacing.lg")};
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  min-width: 0;
-  row-gap: ${designToken("spacing.xs")};
-}
-
-@container (min-width: 18rem) {
-  .ek-shell-logos {
-    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+@container (max-width: 30rem) {
+  .ek-shell-name-form {
+    margin-bottom: calc(-1 * ${designToken("spacing.sm")});
   }
 }
 
-.ek-shell-logo {
-  display: grid;
-  grid-row: span 3;
-  grid-template-rows: subgrid;
-  min-width: 0;
-}
-
-/* One under the other, the second logo starts a little apart from the first one's buttons. */
-@container (max-width: 17.99rem) {
-  .ek-shell-logo + .ek-shell-logo {
-    margin-top: ${designToken("spacing.sm")};
-  }
-}
-
-.ek-shell-logo__title {
-  color: ${designToken("text.primary")};
-  font-size: ${designToken("typography.size-sm")};
-  font-weight: ${designToken("typography.weight-medium")};
-  line-height: ${designToken("typography.line-height-tight")};
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-/* Upload, or Replace and Remove: words, always shown, never waiting for a hover. */
-.ek-shell-logo__actions {
+/* The name: its status beside it where there is room, beneath it where there isn't. */
+.ek-shell-name-form {
   align-items: center;
-  align-self: start;
   display: flex;
   flex-wrap: wrap;
-  gap: 0 ${designToken("spacing.xs")};
-  margin-inline-start: calc(-1 * ${designToken("spacing.xs")});
-}
-
-.ek-shell-logo__actions .ek-button {
-  font-size: ${designToken("typography.size-sm")};
-  padding-inline: ${designToken("spacing.xs")};
-}
-
-.ek-shell-logos__hint {
-  color: ${designToken("text.muted")};
-  font-size: ${designToken("typography.size-sm")};
-  grid-column: 1 / -1;
-  line-height: ${designToken("typography.line-height-tight")};
-  margin: 0;
-}
-
-.ek-shell-logos__status {
-  grid-column: 1 / -1;
-}
-
-.ek-shell-logos__error {
-  grid-column: 1 / -1;
-  margin-top: ${designToken("spacing.xs")};
-}
-
-.ek-shell-identity__footnote {
-  color: ${designToken("text.muted")};
-  font-size: ${designToken("typography.size-sm")};
-  margin: 0;
-}
-
-.ek-shell-identity__choices {
-  display: grid;
-  gap: ${designToken("spacing.xs")};
+  gap: ${designToken("spacing.2xs")} ${designToken("spacing.md")};
   min-width: 0;
 }
 
-/* A logo's box: the logo inside it whole, or an add-image glyph and what the box takes. A file is
-   dropped on it, or it is pressed to choose one. While a file is held over it, the accent marks it.
-   Both boxes are as tall; each is as wide as its column. */
-.ek-shell-logo-drop {
+.ek-shell-name-field {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.ek-shell-name-field .ek-field__label {
+  block-size: 1px;
+  clip-path: inset(50%);
+  inline-size: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+}
+
+/* The name in large type, edited where it is shown: no box until the pointer is on it (a faint
+   one) or it has focus (the accent ring). A sizer holds the same words unseen, so the field is as
+   wide as its name and the pencil follows it. */
+.ek-shell-name-edit {
   align-items: center;
-  background: ${designToken("background.surface")};
-  border: 1.5px solid ${designToken("border.control")};
+  border: ${designToken("border.width")} solid transparent;
   border-radius: ${designToken("radius.lg")};
   box-sizing: border-box;
-  color: ${designToken("text.secondary")};
-  cursor: pointer;
-  display: flex;
-  height: ${LOGO_BOX_HEIGHT};
-  justify-content: center;
-  margin-top: ${designToken("spacing.2xs")};
-  min-width: 0;
-  overflow: hidden;
-  padding: ${designToken("spacing.md")};
+  cursor: text;
+  display: inline-grid;
+  font-size: ${designToken("typography.size-heading-1")};
+  font-weight: ${designToken("typography.weight-bold")};
+  gap: ${designToken("spacing.sm")};
+  grid-template-columns: minmax(0, auto) auto;
+  line-height: ${designToken("typography.line-height-tight")};
+  margin-inline-start: calc(-1 * ${designToken("spacing.md")});
+  max-width: calc(100% + ${designToken("spacing.md")});
+  padding: ${designToken("spacing.xs")} ${designToken("spacing.md")};
   transition:
     background-color ${designToken("motion.duration-short")} ease,
     border-color ${designToken("motion.duration-short")} ease;
+}
+
+.ek-shell-name-edit::after {
+  content: attr(data-value);
+  grid-column: 1;
+  grid-row: 1;
+  overflow: hidden;
+  visibility: hidden;
+  white-space: pre;
+}
+
+.ek-shell-name-edit:hover {
+  background: ${designToken("state.hover-background")};
+}
+
+.ek-shell-name-edit:focus-within {
+  background: ${designToken("background.canvas")};
+  border-color: ${designToken("accent.strong")};
+  box-shadow: 0 0 0 3px ${designToken("accent.subtle")};
+}
+
+.ek-shell-name-edit .ek-shell-name-edit__input {
+  background: transparent;
+  border: 0;
+  border-radius: ${designToken("radius.none")};
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  grid-column: 1;
+  grid-row: 1;
+  height: auto;
+  min-width: 1ch;
+  outline: none;
+  padding: 0;
+  text-overflow: ellipsis;
   width: 100%;
 }
 
-.ek-shell-logo-drop[data-shape="compact"] {
-  padding: ${designToken("spacing.sm")};
+.ek-shell-name-edit__input::placeholder {
+  color: ${designToken("text.muted")};
 }
 
-.ek-shell-logo-drop:hover {
-  background: ${designToken("state.hover-background")};
-  border-color: ${designToken("border.strong")};
+.ek-shell-name-edit__pencil {
+  color: ${designToken("text.muted")};
+  display: flex;
+  grid-column: 2;
+  grid-row: 1;
 }
 
-.ek-shell-logo-drop[data-dragging="true"] {
+.ek-shell-name-edit:focus-within .ek-shell-name-edit__pencil {
+  display: none;
+}
+
+.ek-shell-root[data-layout="compact"] .ek-shell-name-edit {
+  font-size: ${designToken("typography.size-heading-2")};
+}
+
+/* The logo: a raised tile with the logo centred in it, and the tile's status beneath. */
+/* The two logos side by side (ADR 0133), the Logo's tile twice as wide as the Icon's and as tall,
+   each named beneath it with how its latest change went. Where both don't fit, the Icon goes under
+   the Logo. A refused file is named beneath them both. */
+.ek-shell-logos {
+  display: grid;
+  gap: ${designToken("spacing.sm")};
+  min-width: 0;
+}
+
+.ek-shell-logos__row {
+  align-items: start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: ${designToken("spacing.md")} ${designToken("spacing.lg")};
+  min-width: 0;
+}
+
+.ek-shell-logo-slot {
+  display: grid;
+  gap: ${designToken("spacing.xs")};
+  justify-items: start;
+  min-width: 0;
+}
+
+/* Each logo's caption is the panel's lower edge, so the panel adds only a little to it. */
+.ek-shell-logo-slot__caption {
+  align-items: center;
+  display: flex;
+  gap: ${designToken("spacing.sm")};
+  margin-bottom: calc(-1 * ${designToken("spacing.sm")});
+  min-width: 0;
+}
+
+.ek-shell-logo-slot__label {
+  color: ${designToken("text.secondary")};
+  font-size: ${designToken("typography.size-sm")};
+  font-weight: ${designToken("typography.weight-medium")};
+  line-height: ${designToken("typography.line-height-tight")};
+}
+
+.ek-shell-logo-tile {
+  align-items: center;
+  background: ${designToken("background.canvas")};
+  border: 2px solid transparent;
+  border-radius: ${designToken("radius.lg")};
+  box-shadow: ${designToken("shadow.md")};
+  box-sizing: border-box;
+  display: flex;
+  height: ${LOGO_TILE_HEIGHT};
+  justify-content: center;
+  max-width: 100%;
+  padding: ${designToken("spacing.lg")};
+  position: relative;
+  transition:
+    background-color ${designToken("motion.duration-short")} ease,
+    border-color ${designToken("motion.duration-short")} ease;
+  width: calc(${LOGO_TILE_HEIGHT} * 2);
+}
+
+/* The Icon's tile: a square as tall as the Logo's. */
+.ek-shell-logo-tile[data-shape="compact"] {
+  padding: ${designToken("spacing.md")};
+  width: ${LOGO_TILE_HEIGHT};
+}
+
+.ek-shell-logo-tile[data-dragging="true"] {
   background: ${designToken("state.selected-background")};
   border-color: ${designToken("accent.strong")};
+  border-style: dashed;
+}
+
+.ek-shell-logo-tile__image {
+  display: block;
+  max-height: 100%;
+  max-width: 100%;
+  object-fit: contain;
+}
+
+.ek-shell-logo-tile[data-dragging="true"] .ek-shell-logo-tile__image,
+.ek-shell-logo-tile[data-busy="true"] .ek-shell-logo-tile__image {
+  opacity: ${designToken("state.disabled-opacity")};
+}
+
+/* An empty tile is one button: the whole tile, an add-image glyph at its centre. */
+.ek-shell-logo-tile:not([data-has-logo]) {
+  background: transparent;
+  border: 1.5px dashed ${designToken("border.control")};
+  box-shadow: none;
+  padding: 0;
+}
+
+.ek-shell-logo-tile:not([data-has-logo])[data-dragging="true"] {
+  background: ${designToken("state.selected-background")};
+  border: 2px dashed ${designToken("accent.strong")};
+}
+
+.ek-shell-logo-tile__empty {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: inherit;
+  color: ${designToken("text.muted")};
+  cursor: pointer;
+  display: flex;
+  height: 100%;
+  justify-content: center;
+  width: 100%;
+}
+
+.ek-shell-logo-tile__empty:hover {
+  background: ${designToken("state.hover-background")};
+  color: ${designToken("text.secondary")};
+}
+
+.ek-shell-logo-tile[data-dragging="true"] .ek-shell-logo-tile__empty {
   color: ${designToken("accent.strong")};
 }
 
-.ek-shell-logo-drop[aria-disabled="true"] {
+.ek-shell-logo-tile__empty[aria-disabled="true"] {
   cursor: default;
   opacity: ${designToken("state.disabled-opacity")};
 }
 
-/* The logo as it is: never cropped, stretched, or made larger than the file itself is. */
-.ek-shell-logo-drop__preview {
-  display: block;
-  height: auto;
-  max-height: 100%;
-  max-width: 100%;
-  min-width: 0;
-  object-fit: contain;
-  width: auto;
+/* Upload and remove float in the tile's corner, over the logo, which never moves for them. With a
+   mouse they show while the pointer is on the tile or focus is in it; without hover, always. */
+.ek-shell-logo-tile__actions {
+  display: flex;
+  gap: ${designToken("spacing.xs")};
+  inset-block-start: ${designToken("spacing.xs")};
+  inset-inline-end: ${designToken("spacing.xs")};
+  opacity: 0;
+  position: absolute;
+  transition: opacity ${designToken("motion.duration-short")} ease;
 }
 
-.ek-shell-logo-drop__empty {
+.ek-shell-logo-tile:hover .ek-shell-logo-tile__actions,
+.ek-shell-logo-tile:focus-within .ek-shell-logo-tile__actions {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .ek-shell-logo-tile__actions {
+    opacity: 1;
+  }
+}
+
+.ek-shell-logo-tile[data-dragging="true"] .ek-shell-logo-tile__actions {
+  opacity: 0;
+}
+
+.ek-shell-logo-tile__action.ek-button {
+  background: ${designToken("background.surface")};
+  border-color: ${designToken("border.base")};
+  border-radius: ${designToken("radius.pill")};
+  box-shadow: ${designToken("shadow.sm")};
+  color: ${designToken("text.secondary")};
+}
+
+.ek-shell-logo-tile__action[data-tone="danger"] {
+  color: ${designToken("text.danger")};
+}
+
+.ek-shell-logo-tile__action[aria-disabled="true"] {
+  cursor: default;
+  opacity: ${designToken("state.disabled-opacity")};
+}
+
+/* The upload dialog (UploadDialog): its title, a close button in the corner, and one place to drop
+   a file or choose one, with which files it takes in small type at the end. */
+.ek-shell-upload-dialog {
+  max-width: 26rem;
+  position: relative;
+}
+
+.ek-shell-upload-dialog .ek-dialog__title {
+  padding-inline-end: ${designToken("control.height-md")};
+}
+
+.ek-shell-upload-dialog__close {
+  inset-block-start: ${designToken("spacing.lg")};
+  inset-inline-end: ${designToken("spacing.lg")};
+  position: absolute;
+}
+
+.ek-shell-upload-dialog__drop {
   align-items: center;
+  background: ${designToken("background.inset")};
+  border: 1.5px dashed ${designToken("border.control")};
+  border-radius: ${designToken("radius.lg")};
+  color: ${designToken("text.muted")};
   display: flex;
   flex-direction: column;
-  gap: ${designToken("spacing.xs")};
-  min-width: 0;
-}
-
-.ek-shell-logo-drop__empty-words {
-  color: ${designToken("text.muted")};
-  font-size: ${designToken("typography.size-xs")};
-  line-height: ${designToken("typography.line-height-tight")};
+  gap: ${designToken("spacing.sm")};
+  padding: ${designToken("spacing.xl")} ${designToken("spacing.lg")};
   text-align: center;
+  transition:
+    background-color ${designToken("motion.duration-short")} ease,
+    border-color ${designToken("motion.duration-short")} ease;
 }
 
-/* Picture choices (VisualChoiceGroup). Each card is the surface it sits on with an edge of its own,
-   its picture inset on a slightly different surface, and its label beneath; the picked card has an
-   accent edge and a check. They sit two to a row in a narrow column, and all in one row where there
-   is room for each label beside its check (five go three and two before that); below two only one
-   fits. A card's picture and caption are rows of the group's own grid
-   (subgrid), so the pictures in a row are as tall as each other and every label starts on the same
-   line, whether or not a card has a note beneath its label. */
-.ek-shell-visual-choices {
+.ek-shell-upload-dialog__drop[data-dragging="true"] {
+  background: ${designToken("state.selected-background")};
+  border: 2px dashed ${designToken("accent.strong")};
+  color: ${designToken("accent.strong")};
+}
+
+.ek-shell-upload-dialog__lead {
+  color: ${designToken("text.primary")};
+  font-size: ${designToken("typography.size-md")};
+  font-weight: ${designToken("typography.weight-medium")};
+}
+
+.ek-shell-upload-dialog__or,
+.ek-shell-upload-dialog__rules {
+  font-size: ${designToken("typography.size-xs")};
+}
+
+.ek-shell-upload-dialog__rules {
+  margin-top: ${designToken("spacing.xs")};
+}
+
+/* Nothing to drag with on a touch screen: the dialog offers only the button. */
+@media (hover: none) {
+  .ek-shell-upload-dialog__pointer {
+    display: none;
+  }
+}
+
+/* What the top of the sidebar shows (SidebarChoiceSection, ADR 0134): one picture of the sidebar on
+   an accent stage, with the choices beside it. The picture rises from the stage's lower edge, as the
+   sidebar rises from the bottom of the window. Where the stage is narrow, the choices go beneath it,
+   off the stage. The stage is a grid: its backdrop is one more item in it, spanning the picture and,
+   where there is room, the choices too. */
+.ek-shell-sidebar-choice {
+  display: grid;
+  gap: ${designToken("spacing.lg")};
+  min-width: 0;
   container-type: inline-size;
+}
+
+.ek-shell-sidebar-stage {
+  display: grid;
+  grid-template-areas:
+    ". . . . ."
+    ". picture . choices .";
+  grid-template-columns:
+    ${designToken("spacing.lg")} minmax(0, 18.75rem) ${designToken("spacing.xl")} minmax(0, 1fr)
+    ${designToken("spacing.xl")};
+  grid-template-rows: ${designToken("spacing.xl")} auto;
   min-width: 0;
 }
 
-.ek-shell-visual-choices__options {
+.ek-shell-sidebar-stage__backdrop {
+  background: ${designToken("state.selected-background")};
+  border-radius: calc(${designToken("radius.lg")} * 1.5);
+  grid-column: 1 / -1;
+  grid-row: 1 / -1;
+}
+
+.ek-shell-sidebar-stage__picture {
+  align-self: end;
+  background: ${designToken("background.canvas")};
+  border-radius: ${designToken("radius.lg")} ${designToken("radius.lg")} 0 0;
+  box-shadow: ${designToken("shadow.md")};
+  display: flex;
+  grid-area: picture;
+  min-width: 0;
+}
+
+.ek-shell-sidebar-stage__choices {
+  align-self: center;
   display: grid;
-  gap: ${designToken("spacing.md")};
-  grid-template-columns: minmax(0, 1fr);
+  gap: ${designToken("spacing.sm")};
+  grid-area: choices;
+  min-width: 0;
+  padding-block: ${designToken("spacing.md")} ${designToken("spacing.xl")};
 }
 
-@container (min-width: 15rem) {
-  .ek-shell-visual-choices__options {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+.ek-shell-sidebar-stage__note {
+  color: ${designToken("text.muted")};
+  font-size: ${designToken("typography.size-sm")};
+  margin: 0;
+}
+
+@container (max-width: 36rem) {
+  .ek-shell-sidebar-stage {
+    grid-template-areas:
+      ". . ."
+      ". picture ."
+      ". . ."
+      "choices choices choices";
+    grid-template-columns: ${designToken("spacing.lg")} minmax(0, 1fr) ${designToken("spacing.lg")};
+    grid-template-rows: ${designToken("spacing.lg")} auto ${designToken("spacing.lg")} auto;
+  }
+
+  .ek-shell-sidebar-stage__backdrop {
+    grid-row: 1 / 3;
+  }
+
+  .ek-shell-sidebar-stage__choices {
+    padding-block: 0;
   }
 }
 
-@container (min-width: 40rem) {
-  .ek-shell-visual-choices__options:not([data-count="5"]) {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-  }
+/* The choices as pills (PillChoiceGroup), two to a row; an odd last one takes the whole row. */
+.ek-shell-pill-choices__options {
+  display: grid;
+  gap: ${designToken("spacing.sm")};
+  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 
-/* Five choices: three and two where three can each be read, and all five in one row only where each
-   card is as wide as three would be on a smaller page. */
-@container (min-width: 38rem) {
-  .ek-shell-visual-choices__options[data-count="5"] {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-@container (min-width: 63rem) {
-  .ek-shell-visual-choices__options[data-count="5"] {
-    grid-template-columns: repeat(5, minmax(0, 1fr));
-  }
-}
-
-.ek-shell-visual-choice {
+.ek-shell-pill-choice {
+  align-items: center;
   background: ${designToken("background.surface")};
   border: ${designToken("border.width")} solid ${designToken("border.base")};
-  border-radius: ${designToken("radius.lg")};
+  border-radius: ${designToken("radius.pill")};
   box-sizing: border-box;
+  color: ${designToken("text.primary")};
   cursor: pointer;
-  display: grid;
-  gap: ${designToken("spacing.md")};
-  grid-row: span 2;
-  grid-template-rows: subgrid;
+  display: flex;
+  font-weight: ${designToken("typography.weight-medium")};
+  gap: ${designToken("spacing.xs")};
+  justify-content: center;
+  min-height: ${designToken("control.height-lg")};
   min-width: 0;
-  padding: ${designToken("spacing.md")};
-  position: relative;
+  padding-inline: ${designToken("spacing.md")};
+  text-align: center;
   transition:
-    border-color ${designToken("motion.duration-short")} ease,
-    box-shadow ${designToken("motion.duration-short")} ease;
+    background-color ${designToken("motion.duration-short")} ease,
+    border-color ${designToken("motion.duration-short")} ease;
 }
 
-.ek-shell-visual-choice:hover {
+.ek-shell-pill-choice:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+.ek-shell-pill-choice:hover {
   border-color: ${designToken("border.strong")};
 }
 
-/* Two pixels of accent: the edge, and a ring just inside it, so the card's size never changes. */
-.ek-shell-visual-choice[data-checked="true"] {
+.ek-shell-pill-choice[data-checked="true"] {
+  background: ${designToken("accent.strong")};
   border-color: ${designToken("accent.strong")};
-  box-shadow: inset 0 0 0 1px ${designToken("accent.strong")};
+  color: ${designToken("accent.foreground")};
 }
 
-.ek-shell-visual-choice:has(.ek-shell-visual-choice__input:focus-visible) {
+.ek-shell-pill-choice:has(.ek-shell-pill-choice__input:focus-visible) {
   outline: ${designToken("state.focus-visible-width")} solid ${designToken("accent.focus")};
   outline-offset: ${designToken("state.focus-visible-offset")};
 }
 
-.ek-shell-choice-group:disabled .ek-shell-visual-choice {
+.ek-shell-choice-group:disabled .ek-shell-pill-choice {
   cursor: default;
   opacity: ${designToken("state.disabled-opacity")};
 }
 
-.ek-shell-visual-choice__preview {
-  background: ${designToken("state.hover-background")};
-  border-radius: ${designToken("radius.md")};
-  display: flex;
-  flex-direction: column;
+.ek-shell-pill-choice__label {
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.ek-shell-visual-choice__caption {
-  align-content: start;
-  align-items: center;
-  column-gap: ${designToken("spacing.xs")};
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  grid-template-rows: minmax(${designToken("control.height-sm")}, auto);
+@media (forced-colors: active) {
+  .ek-shell-pill-choice[data-checked="true"] {
+    outline: 2px solid Highlight;
+  }
 }
 
-.ek-shell-visual-choice__label {
-  color: ${designToken("text.primary")};
-  font-size: ${designToken("typography.size-md")};
-  font-weight: ${designToken("typography.weight-medium")};
-  line-height: ${designToken("typography.line-height-tight")};
-}
-
-.ek-shell-visual-choice__check {
-  color: ${designToken("accent.strong")};
-  display: flex;
-}
-
-.ek-shell-visual-choice__note {
-  color: ${designToken("text.muted")};
-  font-size: ${designToken("typography.size-xs")};
-  grid-column: 1 / -1;
-  line-height: ${designToken("typography.line-height-tight")};
-  margin-top: ${designToken("spacing.2xs")};
-}
-
-/* A sidebar choice's picture (SidebarPreview): the identity card, a line under it, and three plain
-   rows for the navigation, closer together than the sidebar's own so the picture stays small. Hidden has no card, so no line and no room for one: the rows start at the
-   top. */
+/* The sidebar's picture (SidebarPreview): the identity card, and the navigation's first rows as
+   the sidebar draws them, Overview marked as the page shown. Hidden has no card, and no room is kept
+   for one: the rows start at the top. */
 .ek-shell-sidebar-preview {
   box-sizing: border-box;
   display: flex;
@@ -2462,23 +2614,17 @@ html:has(.ek-shell-mobile-bar) {
   flex-direction: column;
   gap: ${designToken("spacing.md")};
   min-width: 0;
-  padding: ${designToken("spacing.md")};
+  padding: ${designToken("spacing.md")} ${designToken("spacing.md")} ${designToken("spacing.sm")};
 }
 
 .ek-shell-sidebar-preview__brand {
-  border-bottom: ${designToken("border.width")} solid ${designToken("border.base")};
   display: flex;
   min-width: 0;
-  padding-bottom: ${designToken("spacing.md")};
+  padding: ${designToken("spacing.2xs")} 0;
 }
 
 .ek-shell-sidebar-preview__brand:empty {
   display: none;
-}
-
-.ek-shell-sidebar-preview .ek-shell-brand {
-  font-size: ${designToken("typography.size-sm")};
-  gap: ${designToken("spacing.xs")};
 }
 
 /* The sidebar's logo sizes, scaled to the picture. */
@@ -2500,51 +2646,51 @@ html:has(.ek-shell-mobile-bar) {
 
 .ek-shell-sidebar-preview__nav {
   display: grid;
-  gap: ${designToken("spacing.sm")};
+  gap: ${designToken("spacing.2xs")};
 }
 
 .ek-shell-sidebar-preview__item {
   align-items: center;
+  border-radius: ${designToken("radius.md")};
+  color: ${designToken("text.secondary")};
   display: flex;
   gap: ${designToken("spacing.sm")};
-  min-height: ${PREVIEW_ROW_ICON};
+  min-height: ${designToken("control.height-md")};
+  min-width: 0;
+  padding-inline: ${designToken("spacing.sm")};
 }
 
-/* The rows are shapes, not words: the control edge colour, faded, so they read as placeholders on
-   either scheme's surface. */
-.ek-shell-sidebar-preview__icon,
-.ek-shell-sidebar-preview__bar {
-  background: ${designToken("border.control")};
-  display: block;
+.ek-shell-sidebar-preview__item[data-current="true"] {
+  background: ${designToken("state.selected-background")};
+  color: ${designToken("state.selected-foreground")};
+  font-weight: ${designToken("typography.weight-medium")};
+}
+
+.ek-shell-sidebar-preview__item > svg {
   flex: 0 0 auto;
 }
 
-.ek-shell-sidebar-preview__icon {
-  border-radius: ${designToken("radius.sm")};
-  height: ${PREVIEW_ROW_ICON};
-  opacity: 0.5;
-  width: ${PREVIEW_ROW_ICON};
+.ek-shell-sidebar-preview__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.ek-shell-sidebar-preview__bar {
-  border-radius: ${designToken("radius.pill")};
-  height: 0.375rem;
-  opacity: 0.35;
-  width: 72%;
+/* Settings → Navigation's groups, under a heading of their own, with New group beside it. */
+.ek-shell-arrange-heading {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: ${designToken("spacing.sm")} ${designToken("spacing.md")};
+  justify-content: space-between;
 }
 
-.ek-shell-sidebar-preview__item:nth-child(2) .ek-shell-sidebar-preview__bar {
-  width: 60%;
-}
-
-.ek-shell-sidebar-preview__item:nth-child(3) .ek-shell-sidebar-preview__bar {
-  width: 48%;
-}
-
-@media (forced-colors: active) {
-  .ek-shell-visual-choice[data-checked="true"] {
-    outline: 2px solid Highlight;
-  }
+.ek-shell-arrange-heading__title {
+  font-size: ${designToken("typography.size-heading-3")};
+  font-weight: ${designToken("typography.weight-bold")};
+  line-height: ${designToken("typography.line-height-tight")};
+  margin: 0;
 }
 
 /* Settings → Email (ADR 0107): one column of fields, with security and port side by side where

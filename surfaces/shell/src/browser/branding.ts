@@ -13,7 +13,8 @@ import {
  * place (ADR 0046): with nothing set, every screen uses neutral wording and shows no logo.
  *
  * The church has up to two logos (ADR 0133), neither ranked above the other: its full logo or
- * wordmark, and a compact one, a smaller emblem or icon. The sidebar shows the one its choice names;
+ * wordmark, which the UI calls its Logo, and a compact one, a smaller emblem, which the UI calls its
+ * Icon. The sidebar shows the one its choice names;
  * every place uses the other when only that one is set, so an installation with one logo shows it
  * everywhere it did before, and removing a logo never leaves a place blank that the name or the other
  * logo can fill.
@@ -64,11 +65,11 @@ function preferred(
  *
  * Expanded:
  * - `name`: the name.
- * - `compact-logo`: the compact logo alone; the full logo when it is the only one; the name until
+ * - `compact-logo` (Icon): the compact logo alone; the full logo when it is the only one; the name until
  *   there is a logo.
- * - `logo` (Full logo only): the full logo alone, with room to show in full; the compact logo when it
+ * - `logo` (Logo): the full logo alone, with room to show in full; the compact logo when it
  *   is the only one; the name until there is a logo.
- * - `both`: the compact logo beside the name; the full logo when it is the only one; whichever of a
+ * - `both` (Name and icon): the compact logo beside the name; the full logo when it is the only one; whichever of a
  *   logo and the name are set.
  * - `hidden`: nothing, and no space kept for it.
  *
@@ -110,13 +111,13 @@ export function titleWithName(title: string, presentation: InstallationPresentat
   return presentation.name === null ? title : `${title} · ${presentation.name}`;
 }
 
-/** How each sidebar choice is named in Settings → Branding. */
+/** How each sidebar choice is named in Settings → Navigation (ADR 0134). */
 export const SIDEBAR_CHOICE_LABEL: Readonly<Record<SidebarChoice, string>> = Object.freeze({
-  both: "Name and logo",
-  "compact-logo": "Compact logo only",
+  both: "Name and icon",
+  "compact-logo": "Icon",
   hidden: "Hidden",
-  logo: "Full logo only",
-  name: "Name only",
+  logo: "Logo",
+  name: "Name",
 });
 
 /**

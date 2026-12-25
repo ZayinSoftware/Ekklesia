@@ -31,7 +31,7 @@ export const SETTINGS_SECTION_COPY: Readonly<
     label: "Accounts",
   },
   branding: {
-    description: "Your church's name, logo and sidebar.",
+    description: "Your church's name and logos.",
     icon: "settingsBranding",
     label: "Branding",
   },
@@ -46,7 +46,7 @@ export const SETTINGS_SECTION_COPY: Readonly<
     label: "Displays",
   },
   navigation: {
-    description: "How modules are grouped in the sidebar.",
+    description: "The sidebar and its groups.",
     icon: "settingsNavigation",
     label: "Navigation",
   },

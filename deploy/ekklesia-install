@@ -7162,11 +7162,25 @@ address_check_report_fields() {
 # published), with the check's route first in the main site, HOSTNAME's. The route answers only before
 # <until> (seconds since the epoch): the routing service itself stops answering then, whether or not
 # the command still runs or anything removes the route. Fails unless that site is there exactly once.
+# The main site's port 80 is written out too, just before it, answering as Caddy's own redirect does
+# but without the check's log, so that only the check is logged (ADR 0126 §2, #319).
 address_check_route() {
   [[ "${2:-}" =~ ^[0-9]{10,12}$ ]] || return 1
   HOST="${answers[HOSTNAME]}" CHECK="${ADDRESS_CHECK_PATH_PREFIX}$1" UNTIL="$2" awk '
     $0 == ENVIRON["HOST"] " {" {
       found++
+      print "# The attended client-address check (ADR 0126): port 80 of the main site, answered exactly as the"
+      print "# routing service answers it by itself (a redirect to HTTPS that closes the connection), on a server"
+      print "# with no access log. Caddy would otherwise log there, under the check, every plain-HTTP request to"
+      print "# this site and every challenge a CA sends it: it gives its own port-80 redirects the log of the"
+      print "# HTTPS server, and answers challenges before any route can skip the log (#319)."
+      print "http://" ENVIRON["HOST"] " {"
+      print "\theader Location https://{host}{uri}"
+      print "\trespond 308 {"
+      print "\t\tclose"
+      print "\t}"
+      print "}"
+      print ""
       print
       print "\t# The attended client-address check (ADR 0126), only while it runs and never past its hour: the"
       print "\t# address this listener saw, to whoever asks for this one-time path, which alone is logged,"
