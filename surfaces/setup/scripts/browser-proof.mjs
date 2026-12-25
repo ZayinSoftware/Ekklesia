@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
+import net from "node:net";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,7 +16,8 @@ import { chromium, firefox, webkit } from "playwright";
  *                                  [--screenshots <directory>]
  *
  * Without `--image` the connector runs as a process of this checkout's build. With it, it runs as the
- * installer will run it: unprivileged, read-only, without capabilities, behind one published port.
+ * installer will run it: unprivileged, read-only, without capabilities, behind one published port. The
+ * installer itself is played by this script, which answers on the connector's socket.
  * `BROWSER_SERVER` is the address of a Playwright server on this computer whose browsers to use (CI's
  * come from Playwright's own image), and `BROWSER_PATH` names an installed browser.
  */
@@ -29,6 +31,8 @@ const { values: options } = parseArgs({
   },
 });
 const CODE = "R3HNV6EC";
+/** The first screen of a browser that has paired. */
+const PAIRED = "Who can open it?";
 const RELEASE = "0.2.12";
 const address = Object.values(networkInterfaces())
   .flat()
@@ -90,19 +94,81 @@ async function servePages() {
   };
 }
 
+/** The installer's side of one connector: what it was asked, and how far it says setup is. */
+async function startInstaller() {
+  const directory = await mkdtemp(path.join(work, "door-"));
+  // The connector's container has a user of its own, which has to get in.
+  await chmod(directory, 0o755);
+  const asked = [];
+  const say = async (state) => {
+    const file = path.join(directory, "state.json");
+    await writeFile(`${file}.next`, JSON.stringify(state), { mode: 0o644 });
+    await rename(`${file}.next`, file);
+  };
+  const place = { address: `https://${address}`, reach: "trial" };
+  const later = (ms, state) => setTimeout(() => void say({ ...place, ...state }), ms);
+  const answers = {
+    account: async ({ password }) => {
+      await say({ ...place, job: "account", stage: "working" });
+      later(
+        1500,
+        password.startsWith("password")
+          ? { problem: "password", stage: "account" }
+          : { stage: "ready" },
+      );
+      return { ok: true };
+    },
+    again: async () => {
+      await say({ ...place, job: "install", stage: "working", step: "migrations" });
+      later(1500, { stage: "account" });
+      return { ok: true };
+    },
+    // Any certificate: this one is published with the connector.
+    certificate: async () => ({
+      certificate: await readFile(
+        path.join(repository, "apps", "setup", "transport", "transport.crt"),
+        "utf8",
+      ),
+      ok: true,
+    }),
+    install: async () => {
+      await say({ ...place, job: "install", stage: "working", step: "image" });
+      later(1500, { details: "No answer.", job: "install", problem: "download", stage: "stopped" });
+      return { ok: true };
+    },
+    leave: async () => ({ ok: true }),
+  };
+  const server = net.createServer((socket) => {
+    socket.once("data", async (line) => {
+      const request = JSON.parse(line);
+      asked.push(request);
+      socket.end(`${JSON.stringify(await answers[request.ask](request))}\n`);
+    });
+    socket.on("error", () => undefined);
+  });
+  const socketPath = path.join(directory, "requests.sock");
+  await new Promise((resolve) => server.listen(socketPath, resolve));
+  await chmod(socketPath, 0o666);
+  cleanups.push(() => server.close());
+  await say({ stage: "start" });
+  return { asked, directory };
+}
+
 let nextPort = 18_600;
 /** A connector with its own port, as a process or in its container. */
 async function startConnector({ page = "main" } = {}) {
   nextPort += 1;
   const port = nextPort;
   const name = `setup-proof-${process.pid}-${port}`;
+  const installer = await startInstaller();
   const child = options.image
     ? spawn(
         "docker",
         [
           ...["run", "--rm", "--interactive", "--name", name, "--read-only", "--cap-drop=ALL"],
           ...["--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m"],
-          ...["--publish", `${address}:${port}:${port}/udp`, options.image],
+          ...["--publish", `${address}:${port}:${port}/udp`],
+          ...["--volume", `${installer.directory}:/run/setup:ro`, options.image],
         ],
         { stdio: ["pipe", "pipe", "inherit"] },
       )
@@ -120,7 +186,12 @@ async function startConnector({ page = "main" } = {}) {
     );
   });
   child.stdin.end(
-    JSON.stringify({ code: CODE, page, port, ...(options.image ? {} : { address }) }),
+    JSON.stringify({
+      code: CODE,
+      page,
+      port,
+      ...(options.image ? {} : { address, door: installer.directory }),
+    }),
   );
   const stop = async () => {
     if (child.exitCode === null) {
@@ -131,7 +202,7 @@ async function startConnector({ page = "main" } = {}) {
   };
   cleanups.push(stop);
   await until(() => events.includes("listening") || child.exitCode !== null);
-  return { at: `${address}:${port}`, events, stop };
+  return { asked: installer.asked, at: `${address}:${port}`, events, stop };
 }
 
 async function until(check, ms = 30_000) {
@@ -178,7 +249,12 @@ try {
     });
     page.on("pageerror", (error) => problems.push(String(error)));
     await page.goto(url);
-    return { context, heading: page.locator("h1"), page, problems };
+    return {
+      context, // The one that shows: a screen that waits for the connection to come back is still there.
+      heading: page.locator("h1:visible"),
+      page,
+      problems,
+    };
   }
   const shows = async (visit, title, ms) =>
     until(async () => (await visit.heading.textContent().catch(() => "")) === title, ms);
@@ -219,7 +295,7 @@ try {
     await typed.page.getByLabel("Code").fill("");
     await typed.page.getByLabel("Code").pressSequentially("r3hn v6ec");
     await typed.page.getByRole("button", { name: "Continue" }).click();
-    expect("the right code pairs", await shows(typed, "Connected"), await said(typed));
+    expect("the right code pairs", await shows(typed, PAIRED), await said(typed));
     await shoot(typed, "3-connected");
     expect("the server knows", await until(() => connector.events.includes("paired")));
 
@@ -234,15 +310,15 @@ try {
 
     await typed.page.reload();
     await pass(typed);
-    expect("the browser that paired comes back after a reload", await shows(typed, "Connected"));
+    expect("the browser that paired comes back after a reload", await shows(typed, PAIRED));
 
     const tab = await open(typed.page.url(), { context: typed.context });
     await pass(tab);
-    expect("a second tab of it takes over", await shows(tab, "Connected"));
+    expect("a second tab of it takes over", await shows(tab, PAIRED));
     expect("the first tab says so, and stays", await shows(typed, "Open in another tab"));
     await typed.page.getByRole("button", { name: "Use this one" }).click();
     await pass(typed);
-    expect("the first tab can take it back", await shows(typed, "Connected"));
+    expect("the first tab can take it back", await shows(typed, PAIRED));
     expect("the second tab says so", await shows(tab, "Open in another tab"));
     await tab.page.close();
 
@@ -265,7 +341,7 @@ try {
     });
     await scanned.page.goto(`${site}/Ekklesia/#${connector.at}/${CODE}`);
     await pass(scanned);
-    expect("the QR code's link pairs without typing", await shows(scanned, "Connected"));
+    expect("the QR code's link pairs without typing", await shows(scanned, PAIRED));
     expect(
       "the code is gone from the address",
       scanned.page.url() === `${site}/Ekklesia/#${connector.at}`,
@@ -284,10 +360,81 @@ try {
     expect(
       "a lost connection comes back by itself",
       (await until(() => connector.events.filter((event) => event === "paired").length > before)) &&
-        (await shows(scanned, "Connected")),
+        (await shows(scanned, PAIRED)),
     );
     await scanned.context.close();
     await connector.stop();
+  }
+
+  {
+    const connector = await startConnector();
+    const visit = await open(`${site}/Ekklesia/#${connector.at}/${CODE}`, phone);
+    const { page } = visit;
+    const press = (name) => page.getByRole("button", { name }).click();
+    await pass(visit);
+    await shows(visit, PAIRED);
+    await page.getByText("Just trying it out").click();
+    await press("Continue");
+    expect("a trial says what it is not", await shows(visit, "Just trying it out"));
+    await page.goBack();
+    expect("the browser's Back goes back", await shows(visit, PAIRED));
+    await page.goForward();
+    await shows(visit, "Just trying it out");
+    await press("Continue");
+    expect("it starts, and shows how far it is", await shows(visit, "Setting things up"));
+    await shoot(visit, "8-working");
+    const retry = page.getByRole("button", { name: "Try again" });
+    await retry.waitFor();
+    expect("what stopped it is said", (await said(visit)).includes("The download didn't finish"));
+    await shoot(visit, "9-stopped");
+    await retry.click();
+    expect("the account comes last", await shows(visit, "Create your account"));
+    const email = page.getByLabel("Email");
+    const password = page.getByLabel("Password", { exact: true });
+    await email.fill("pat@example.org");
+    await password.fill("password password");
+    await press("Create account");
+    expect(
+      "a refused password is asked for again",
+      await until(async () => (await said(visit)).includes("Choose another password.")),
+    );
+    expect("and only that", (await email.inputValue()) === "pat@example.org");
+    await password.fill("seven quiet lanterns");
+    await shoot(visit, "10-account");
+    await press("Create account");
+    const link = page.getByRole("link", { name: `Open ${address}` });
+    await link.waitFor();
+    await shoot(visit, "11-ready");
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("link", { name: "Download" }).click(),
+    ]);
+    const saved = path.join(work, "site.crt");
+    await download.saveAs(saved);
+    expect(
+      "the certificate is handed over, whole",
+      (await readFile(saved, "utf8")).startsWith("-----BEGIN CERTIFICATE-----") &&
+        download.suggestedFilename() === `${address}.crt`,
+      download.suggestedFilename(),
+    );
+    // Nothing answers there: only that it is opened matters, and that this page stays.
+    await Promise.all([visit.context.waitForEvent("page"), link.click()]);
+    await until(() => connector.asked.some(({ ask }) => ask === "leave"));
+    await connector.stop();
+    await page.waitForTimeout(3000);
+    expect(
+      "the end is asked for, and the page stays",
+      (await visit.heading.textContent())?.startsWith("Trust it on this"),
+      await said(visit),
+    );
+    expect(
+      "nothing was asked twice",
+      connector.asked.map(({ ask }) => ask).join(" ") ===
+        "install again account account certificate leave",
+      connector.asked.map(({ ask }) => ask).join(" "),
+    );
+    expect("nothing went wrong on it", visit.problems.length === 0, visit.problems.join(" "));
+    await visit.context.close();
   }
 
   {
@@ -300,7 +447,7 @@ try {
       new URL(visit.page.url()).pathname,
     );
     await pass(visit);
-    expect("which comes back without the code", await shows(visit, "Connected"));
+    expect("which comes back without the code", await shows(visit, PAIRED));
     await visit.context.close();
     await connector.stop();
   }
@@ -361,7 +508,7 @@ try {
     await pass(visit);
     expect(
       "a page that came over IPv6 reaches the server",
-      await shows(visit, "Connected"),
+      await shows(visit, PAIRED),
       await said(visit),
     );
     await visit.context.close();
@@ -372,7 +519,7 @@ try {
       const next = await startConnector();
       const plain = await open(`${site6}/Ekklesia/#${next.at}/${CODE}`, { userAgent: "none" });
       await pass(plain);
-      const there = await shows(plain, "Connected", 10_000);
+      const there = await shows(plain, PAIRED, 10_000);
       console.log(`- without its empty frame, Firefox ${there ? "gets there too" : "does not"}`);
       await plain.context.close();
       await next.stop();
