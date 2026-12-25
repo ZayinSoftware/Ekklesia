@@ -403,14 +403,16 @@ can't deliver a reset link, and in compromise recovery:
 
 No migration, no new route, and no module contract changes.
 
-## Settings → Branding: the church's name and logo (ADR 0102 §9, slices S4b and S4c; ADR 0129)
+## Settings → Branding: the church's name and logo (ADR 0102 §9, slices S4b and S4c; ADR 0129, ADR 0134)
 
 **For operators:** nothing to do beyond applying S4a's migration `0025` (below). The platform owner
-now finds **Settings → Branding**, which sets the church's name, uploads a logo (a PNG or an SVG of
-at most 256 KiB, dropped on the logo box or chosen through it, checked by the server and only ever
-served as an image), and chooses what the top of the sidebar shows: the name, the logo, both, or
-nothing. There is no Save button: the name saves once the owner leaves its field or presses Enter,
-and the sidebar choice as it is picked, each with Saved and Undo beside it (#296, ADR 0129). Each
+now finds **Settings → Branding**, which sets the church's name and uploads a logo (a PNG or an
+SVG of at most 256 KiB, dropped on the logo or chosen through its upload button, checked by the
+server and only ever served as an image). What the top of the sidebar shows, the name, the logo,
+both, or nothing, is chosen at the top of **Settings → Navigation**, beside a live picture of the
+sidebar (ADR 0134). There is no Save button: the name saves once the owner leaves its field or
+presses Enter, and the sidebar choice as it is picked, each with Saved and Undo beside it (#296,
+ADR 0129). Each
 change takes effect without a restart, is saved against the version it was read at, and writes one
 `settings.identity.update` record; removing the logo asks first. The name had a page of its own,
 Settings → General, while this was built; a link to `/settings/general` opens Branding.

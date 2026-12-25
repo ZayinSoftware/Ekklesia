@@ -1,5 +1,5 @@
 import { designToken } from "@ekklesia/design-tokens";
-import { type ReactElement, type ReactNode, useId } from "react";
+import { type ReactElement, useId } from "react";
 import { ShellIcon } from "./shell-icons.js";
 
 export interface ChoiceOption<Value extends string> {
@@ -82,31 +82,21 @@ export function ChoiceGroup<Value extends string>(props: {
   );
 }
 
-export interface VisualChoiceOption<Value extends string> extends ChoiceOption<Value> {
-  /** A picture of what the option does. Decorative: the label names the option, so the picture is
-   * hidden from assistive technology. */
-  readonly preview: ReactNode;
-  /** A short line under the label, only while something about this option needs saying now. */
-  readonly note?: string;
-}
-
 /**
- * One choice between options that are easier to see than to describe, such as what the sidebar
- * shows: the same native radio group as {@link ChoiceGroup}, with each option a card holding a
- * picture of it, inset on a surface of its own, and its label beneath. The arrow keys move between
- * them as in any radio group; the radio itself is not drawn, and the whole card is the target. The
- * chosen card is marked by an accent edge and a check beside its label, so never by colour alone.
+ * One choice between a few options with short names, such as what the top of the sidebar shows: the
+ * same native radio group as {@link ChoiceGroup}, each option a pill holding its name. The arrow keys
+ * move between them as in any radio group; the radio itself is not drawn, and the whole pill is the
+ * target. The chosen pill is filled with the accent and has a check before its name, so it is never
+ * marked by colour alone.
  *
- * Its cards sit four to a row where there is room, two where there is less, and one under another
- * where even two would squeeze the pictures: the group measures its own width, not the window's, so
- * it fits a page beside an open or collapsed sidebar alike.
+ * The pills sit two to a row, each as wide as the other, and an odd last one takes the whole row.
  */
-export function VisualChoiceGroup<Value extends string>(props: {
+export function PillChoiceGroup<Value extends string>(props: {
   readonly name: string;
   readonly legend: string;
-  /** The ids of words already on screen that describe the group, such as its section's sentence. */
+  /** The ids of words already on screen that describe the group. */
   readonly describedBy?: string;
-  readonly options: readonly VisualChoiceOption<Value>[];
+  readonly options: readonly ChoiceOption<Value>[];
   readonly value: Value;
   readonly onChange: (value: Value) => void;
   /** The group's test id; each option's is this, a hyphen, and its value. */
@@ -116,45 +106,33 @@ export function VisualChoiceGroup<Value extends string>(props: {
   return (
     <fieldset
       aria-describedby={props.describedBy}
-      className="ek-shell-choice-group ek-shell-visual-choices"
+      className="ek-shell-choice-group ek-shell-pill-choices"
       data-testid={props.testId}
       disabled={props.disabled}
     >
       <legend className="ek-shell-choice-group__legend ek-shell-visually-hidden">
         {props.legend}
       </legend>
-      <div className="ek-shell-visual-choices__options">
+      <div className="ek-shell-pill-choices__options">
         {props.options.map((option) => {
           const checked = option.value === props.value;
           return (
             <label
-              className="ek-shell-visual-choice"
+              className="ek-shell-pill-choice"
               data-checked={checked ? "true" : undefined}
               data-testid={`${props.testId}-${option.value}`}
               key={option.value}
             >
               <input
                 checked={checked}
-                className="ek-shell-visual-choice__input ek-shell-visually-hidden"
+                className="ek-shell-pill-choice__input ek-shell-visually-hidden"
                 name={props.name}
                 onChange={() => props.onChange(option.value)}
                 type="radio"
                 value={option.value}
               />
-              <span aria-hidden="true" className="ek-shell-visual-choice__preview">
-                {option.preview}
-              </span>
-              <span className="ek-shell-visual-choice__caption">
-                <span className="ek-shell-visual-choice__label">{option.label}</span>
-                {checked ? (
-                  <span className="ek-shell-visual-choice__check">
-                    <ShellIcon name="selectedChoice" size={18} />
-                  </span>
-                ) : undefined}
-                {option.note === undefined ? undefined : (
-                  <span className="ek-shell-visual-choice__note">{option.note}</span>
-                )}
-              </span>
+              {checked ? <ShellIcon name="selectedChoice" size={16} /> : undefined}
+              <span className="ek-shell-pill-choice__label">{option.label}</span>
             </label>
           );
         })}

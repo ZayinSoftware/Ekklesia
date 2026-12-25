@@ -2315,14 +2315,17 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
     set or the presentation can't be read; a presentation request that stalls, which neither keeps
     sign-in or the Dashboard from starting nor is waited on past its bound, and one that answers
     late but within it; the tab title; a logo that fails to load; and the pairing screen.
-  - `identity-settings.test.tsx`: Settings → Branding through the real `HostApp`: the church's name
+  - `identity-settings.test.tsx`: Settings → Branding and the sidebar choice at the top of Settings →
+    Navigation (ADR 0134) through the real `HostApp`: the church's name
     saved once it is complete, when its field is left or Enter is pressed, never while it is typed,
     with Undo, Escape, a too-long name said while typed, a refused name kept in the field with no
-    Retry, and a name the server keeps spelled another way sent once (ADR 0129); each
-    of the four choices saved as it is picked, with no Save button, and shown in the sidebar at
-    once; Undo, which puts back what was stored before; picks made while one is on its way, of which
+    Retry, and a name the server keeps spelled another way sent once (ADR 0129); a logo uploaded
+    through the upload dialog, with its rules said only there or when a dropped file is wrong; each
+    of the four choices saved as it is picked on Navigation, with no Save button, and shown in the
+    sidebar at once; the choice shown to the owner alone, and not on Branding; its live picture of
+    the sidebar, with the church's own name and logo and the first two running modules; Undo, which puts back what was stored before; picks made while one is on its way, of which
     only the newest is sent next; a pick that still saves when the owner leaves straight after it; a
-    refusal that keeps the pick on screen with Retry (issue #296); a logo dropped on the logo box,
+    refusal that keeps the pick on screen with Retry (issue #296); a logo dropped on the logo's tile,
     checked as a chosen one is, and a drop while a change is on its way taken from the browser but
     ignored; the name cleared, and a
     logo uploaded and removed, with each refusal in words; a stale revision; a change with an
@@ -2330,9 +2333,9 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
     if that read fails; the explicit list of refusals that say nothing changed, for each change, with
     every other answer, an unknown `4xx` code included, an unknown outcome; a name and a sidebar
     choice on their way at once, neither of whose answers puts back the other's older value; and a
-    change the server made whose answer is lost after the owner left the page, for Branding opened
-    again (which shows no control until the shell's own read of the settings answers, then the
-    change, and only Retry if that read fails), for a page outside Settings (the sidebar still shows
+    change the server made whose answer is lost after the owner left the page, for Branding or
+    Navigation opened again (which shows no control until the shell's own read of the settings
+    answers, then the change, and only Retry if that read fails), for a page outside Settings (the sidebar still shows
     it), and for a page opened after that read failed (which reads again first).
 
 ### Account identifiers in the database (migration 0024)

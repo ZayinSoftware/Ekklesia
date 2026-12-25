@@ -5,7 +5,6 @@ import {
   Blocks,
   Check,
   ChevronRight,
-  CircleCheck,
   CircleUserRound,
   Compass,
   DatabaseBackup,
@@ -36,6 +35,7 @@ import {
   SunMoon,
   Tag,
   Trash2,
+  Upload,
   UsersRound,
   X,
 } from "lucide-react";
@@ -76,17 +76,22 @@ export const SHELL_ICONS = Object.freeze({
   groupNew: FolderPlus,
   /** The box a church's logo is dropped on or chosen through (Settings → Branding). */
   logoUpload: ImagePlus,
+  /** On a logo in Settings → Branding: upload another, and remove it. */
+  logoChoose: Upload,
+  logoRemove: Trash2,
   module: Blocks,
   moveDown: ArrowDown,
   moveIntoGroup: FolderInput,
   moveOutOfGroup: FolderOutput,
   moveUp: ArrowUp,
+  /** Beside the church's name in Settings → Branding, which is edited where it is shown. */
+  nameEdit: Pencil,
   openNavigation: Menu,
   overview: LayoutDashboard,
   /** A change stored on the server: beside the word Saved, never instead of it. */
   saved: Check,
-  /** The picked card of a group of picture choices, beside its border (`VisualChoiceGroup`). */
-  selectedChoice: CircleCheck,
+  /** The picked pill of a group of choices, before its name (`PillChoiceGroup`). */
+  selectedChoice: Check,
   settings: Settings,
   /** Accounts, the directory of everyone who can sign in (ADR 0097 design §3.2). */
   settingsAccounts: UsersRound,

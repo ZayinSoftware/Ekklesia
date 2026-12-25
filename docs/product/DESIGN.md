@@ -424,7 +424,7 @@ Collapsed state:
 - Navigation icons only.
 - Clear accessible tooltips/labels for icon-only controls.
 
-Sidebar branding has four settings: the church's name only (the default), logo only, name and logo, or hidden. Hidden removes the whole branding card and the space it takes, and never substitutes product branding. It is a sidebar presentation preference only: the configured church name and logo stay stored and available for their other uses. Decided by the maintainer on 2026-12-04 (Stage 2.5a slice S4; ADR 0102 §9).
+Sidebar branding has four settings: the church's name only (the default), logo only, name and logo, or hidden. Hidden removes the whole branding card and the space it takes, and never substitutes product branding. It is a sidebar presentation preference only: the configured church name and logo stay stored and available for their other uses. Decided by the maintainer on 2026-12-04 (Stage 2.5a slice S4; ADR 0102 §9). The owner chooses it at the top of Settings → Navigation, beside a live picture of the sidebar, not in Branding (ADR 0134).
 
 No persistent top navigation bar is required for ordinary application navigation.
 
@@ -759,7 +759,8 @@ Settings is the canonical home for shared/global administration.
 
 The current platform Settings destinations are:
 
-- Branding: the church's name, logo, and sidebar (General joined it, ADR 0129).
+- Branding: the church's name and logo (General joined it, ADR 0129).
+- Navigation: what the top of the sidebar shows, then the sidebar's groups (ADR 0067, ADR 0134).
 - Displays.
 - Discover.
 - System.

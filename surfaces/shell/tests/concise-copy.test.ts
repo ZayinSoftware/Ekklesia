@@ -10,9 +10,8 @@ import { DISCOVER_VIEW_COPY, SETTINGS_SECTION_COPY } from "../src/browser/settin
  * says what the page is. Where one is kept, it says something the title doesn't, in one sentence
  * that fits a phone's width. Longer help belongs behind a disclosure, never in the header.
  *
- * The check reads the source: every `description` a `<PageHeader>` is given as text, the same for
- * each section's own heading on a Settings page (`<SettingsSection>`), and the Settings catalog's own
- * descriptions, which pages and the Settings landing page show.
+ * The check reads the source: every `description` a `<PageHeader>` is given as text, and the
+ * Settings catalog's own descriptions, which pages and the Settings landing page show.
  */
 
 /** About one line on a phone. */
@@ -33,12 +32,12 @@ function descriptionLiterals(attribute: string): string[] {
   return literals;
 }
 
-/** Each `<PageHeader>`'s and `<SettingsSection>`'s description text in one source file. Their
- * props are written in sorted order (Biome), so `description` always comes before `title`, and the
- * header's opening tag is cut at its `title`. */
+/** Each `<PageHeader>`'s description text in one source file. Its props are written in sorted
+ * order (Biome), so `description` always comes before `title`, and the header's opening tag is cut
+ * at its `title`. */
 function pageHeaderDescriptions(source: string): string[] {
   const found: string[] = [];
-  for (const start of source.matchAll(/<(?:PageHeader|SettingsSection)\b/gu)) {
+  for (const start of source.matchAll(/<PageHeader\b/gu)) {
     const from = start.index ?? 0;
     const titleAt = source.indexOf("title=", from);
     const tag = source.slice(from, titleAt === -1 ? undefined : titleAt);
@@ -75,10 +74,7 @@ describe("page sub-headers stay short (DESIGN.md §2.9)", () => {
     );
     // A guard against the scan quietly matching nothing.
     expect(descriptions.length).toBeGreaterThan(5);
-    const sections = (await sourceFiles()).flatMap(({ source }) =>
-      source.includes("<SettingsSection") ? pageHeaderDescriptions(source) : [],
-    );
-    expect(sections).toContain("Choose how your church appears in the navigation.");
+    expect(descriptions).toContain("The sidebar, for everyone.");
   });
 
   it("gives every page header's description one short sentence", async () => {
@@ -113,7 +109,7 @@ describe("page sub-headers stay short (DESIGN.md §2.9)", () => {
     expect(problem("Paired screens. Each has a name.")).toBe("more than one sentence");
     expect(
       pageHeaderDescriptions(
-        `<SettingsSection description="What the sidebar shows. Everyone sees the same." id={id} title="Sidebar">`,
+        `<PageHeader description="What the sidebar shows. Everyone sees the same." title="Sidebar" />`,
       ).map(problem),
     ).toEqual(["more than one sentence"]);
     expect(

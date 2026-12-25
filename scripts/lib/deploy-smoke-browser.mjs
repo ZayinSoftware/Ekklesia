@@ -778,9 +778,10 @@ check(
 
 // --- Settings → Branding (ADR 0102 §9, slice S4c; ADR 0129): the owner sets the church's name and
 // logo through the page, across origins in this topology, and the sidebar and the tab show them at
-// once, the logo an image from the API's origin. The sidebar's choice is the sidebar's alone: with it
-// Hidden, sign-in in a browser with no session still names the church and shows its logo. Everything
-// is put back as it was, so the rest of the run sees an installation with no name and no logo -----
+// once, the logo an image from the API's origin. What the sidebar shows is picked at the top of
+// Settings → Navigation (ADR 0134), and is the sidebar's alone: with it Hidden, sign-in in a browser
+// with no session still names the church and shows its logo. Everything is put back as it was, so
+// the rest of the run sees an installation with no name and no logo -------------------------------
 {
   const churchName = "Smoke Church";
   // A 64×64 PNG: small enough to carry here, and real enough for the server's own check.
@@ -800,12 +801,12 @@ check(
     })()`);
   // Picking a choice saves it: there is no Save button (issue #296).
   const chooseSidebar = async (choice, shown, description) => {
-    await waitFor(`${selector("branding-sidebar")}?.disabled === false`, `the sidebar choice`);
+    await waitFor(`${selector("sidebar-choice")}?.disabled === false`, `the sidebar choice`);
     await evaluate(
-      `document.querySelector('[data-testid="branding-sidebar-${choice}"] input').click()`,
+      `document.querySelector('[data-testid="sidebar-choice-${choice}"] input').click()`,
     );
     return waitFor(
-      `${selector("branding-sidebar-saved")} && document.querySelector('[data-testid="branding-sidebar-${choice}"] input')?.checked && ${shown}`,
+      `${selector("sidebar-choice-saved")} && document.querySelector('[data-testid="sidebar-choice-${choice}"] input')?.checked && ${shown}`,
       description,
     );
   };
@@ -839,6 +840,14 @@ check(
       "the uploaded logo's preview",
     ),
     "Settings → Branding uploads a PNG across origins, and shows it as an image",
+  );
+  await evaluate(`${selector("select-settings-navigation")}.click()`);
+  check(
+    await waitFor(
+      `location.pathname === "/settings/navigation" && ${selector("sidebar-choice")} && ${selector("group-new")}`,
+      "Settings → Navigation with the sidebar choice",
+    ),
+    "the owner picks what the sidebar shows at the top of Settings → Navigation, above the groups",
   );
   check(
     await chooseSidebar(
@@ -899,7 +908,12 @@ check(
       `${brand}?.dataset.brand === "name" && !${selector("shell-brand-logo")}`,
       "the name alone in the sidebar",
     ),
-    "with Name only, the sidebar shows the name and not the logo",
+    "with Name, the sidebar shows the name and not the logo",
+  );
+  await evaluate(`${selector("select-settings-branding")}.click()`);
+  await waitFor(
+    `location.pathname === "/settings/branding" && ${selector("branding-logo-remove")}`,
+    "Settings → Branding again",
   );
   await evaluate(`${selector("branding-logo-remove")}.click()`);
   await waitFor(selector("branding-remove-dialog"), "the confirmation to remove the logo");
