@@ -1,0 +1,1 @@
+{"name":"pairing-probe","private":true,"type":"module","dependencies":{"@serenity-kit/opaque":"1.1.0","node-datachannel":"0.33.7"},"devDependencies":{"esbuild":"0.28.2","playwright":"1.66.1"}}
