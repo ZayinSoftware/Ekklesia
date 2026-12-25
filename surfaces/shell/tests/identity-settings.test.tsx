@@ -1363,6 +1363,86 @@ describe("leaving a page while its change is on its way", () => {
     expect(platform.state()).toMatchObject({ name: "Grace Fellowship", sidebar: "hidden" });
   });
 
+  /** The name the picture on Navigation shows. */
+  function previewName(): string | undefined {
+    return (
+      required("sidebar-choice-preview").querySelector(".ek-shell-brand__name")?.textContent ??
+      undefined
+    );
+  }
+
+  function settingsReads(platform: InstallationPlatform): number {
+    return platform.calls.filter(
+      (call) => call.method === "GET" && call.path === "/api/v1/installation/settings",
+    ).length;
+  }
+
+  it("a name made after Navigation read the settings shows in its picture and the sidebar, with no other read", async () => {
+    const { history, platform, titles } = await render("/settings/branding", {
+      name: NAME,
+      sidebar: "name",
+    });
+    const commit = later();
+    platform.answerNext("PUT /api/v1/installation/settings/name", {
+      hold: commit.promise,
+      status: 200,
+    });
+    await typeName("Grace Fellowship");
+    await leaveName();
+    expect(required("branding-name-saving").textContent).toBe("Saving…");
+
+    // Navigation opens before the name is changed: its own read has the old name.
+    await openNavigation(history);
+    expect(platform.state()).toMatchObject({ name: NAME });
+    expect(sidebarChecked()).toBe("name");
+    expect(previewName()).toBe(NAME);
+    expect(sidebarCard()).toEqual({ name: NAME });
+    const reads = settingsReads(platform);
+
+    // The name is changed now, and its answer reaches the Branding page's hook, which is gone.
+    await commit.release();
+
+    expect(platform.state()).toMatchObject({ name: "Grace Fellowship" });
+    expect(previewName()).toBe("Grace Fellowship");
+    expect(sidebarCard()).toEqual({ name: "Grace Fellowship" });
+    expect(titles.at(-1)).toBe("Navigation settings · Grace Fellowship");
+    expect(sidebarChecked()).toBe("name");
+    expect(writes(platform)).toHaveLength(1);
+    expect(settingsReads(platform)).toBe(reads);
+  });
+
+  it("a sidebar choice made after Navigation was opened again shows there, with no other read", async () => {
+    const { history, platform } = await render("/settings/navigation", {
+      name: NAME,
+      sidebar: "name",
+    });
+    const commit = later();
+    platform.answerNext("PUT /api/v1/installation/settings/sidebar", {
+      hold: commit.promise,
+      status: 200,
+    });
+    await chooseSidebar("hidden");
+    expect(required("sidebar-choice-saving").textContent).toBe("Saving…");
+
+    // Navigation opens again before the choice is made: its new read has the old choice.
+    await openBranding(history);
+    await openNavigation(history);
+    expect(platform.state()).toMatchObject({ sidebar: "name" });
+    expect(sidebarChecked()).toBe("name");
+    expect(previewName()).toBe(NAME);
+    expect(sidebarCard()).toEqual({ name: NAME });
+    const reads = settingsReads(platform);
+
+    await commit.release();
+
+    expect(platform.state()).toMatchObject({ sidebar: "hidden" });
+    expect(sidebarChecked()).toBe("hidden");
+    expect(query("sidebar-choice-preview")?.querySelector(".ek-shell-brand")).toBeNull();
+    expect(sidebarCard()).toBeUndefined();
+    expect(writes(platform)).toHaveLength(1);
+    expect(settingsReads(platform)).toBe(reads);
+  });
+
   it("still shows a name answered after leaving, when nothing newer has been seen", async () => {
     const { platform, titles } = await render("/settings/branding", {
       name: NAME,
