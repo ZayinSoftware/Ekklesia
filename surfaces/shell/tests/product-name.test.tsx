@@ -239,6 +239,7 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
   /** A page shown on its own: no shell around it, and so no change whose outcome is unknown. */
   const standalone: SharedIdentity = {
     check: { id: 0, state: undefined },
+    latest: undefined,
     reconcile: nothing,
     seen: nothing,
   };
