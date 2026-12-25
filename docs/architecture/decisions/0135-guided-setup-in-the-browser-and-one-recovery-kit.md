@@ -98,7 +98,7 @@ API never gets root or Docker's socket.
 
 | | The page | The connector | The installer's side |
 | --- | --- | --- | --- |
-| Runs as | Static files from this repository, in the person's browser (§4) | A container of the pinned Node image: not root, no capabilities, read-only, no Docker socket, no mount but the socket below and the progress file, read-only | Root, on the host, started by systemd for each request |
+| Runs as | Static files from this repository, in the person's browser (§4) | A container of an image of its own, built on the server from the release's commit on the pinned Node base: not root, no capabilities, read-only, no Docker socket, no mount but the socket below and the progress file, read-only | Root, on the host, started by systemd for each request |
 | Does | Shows the screens | Proves the pairing code, keeps the encrypted connection, passes requests on | Checks and carries out one request |
 | Can ask for | What the connector passes on | **A fixed list of typed requests**, one per connection, over a Unix socket only its user can open | — |
 | Trusts | Only a server that proved it knows the code. What it receives is shown as text, never run | Nothing from the browser | Nothing from the connector: it checks every value again |
@@ -114,6 +114,12 @@ API never gets root or Docker's socket.
   must outlast one request is kept in root's memory-only directory under `/run`.
 - **The ordinary API gets no power over the server:** no root and neither socket. It can only ask for
   setup to be opened (§8).
+- **Pairing stands apart from the platform.** The page (`surfaces/setup`), the connector (`apps/setup`)
+  and the messages between them (`@ekklesia/setup-link`) are packages that use none of Core, the API
+  or the shell, and nothing of the platform uses them. Only the page may use the shared design
+  packages. `pnpm boundaries` refuses anything else, and none of the three is in the platform image.
+- **The connector gets its settings on standard input,** the pairing code among them, so neither its
+  arguments, its environment nor `docker inspect` holds it.
 
 ### 4. Pairing, without a certificate warning
 
@@ -127,8 +133,9 @@ ran, over HTTPS that every browser already trusts. No new party is trusted, and 
 goes there:
 - The page is static files. It has no analytics, loads nothing from anywhere else and says so in its
   content policy. It runs only code from its own address, never code from a server it is paired with.
-- The page for each release is copied from that release's tag, beside the one for `main`. A server
-  says which it needs after pairing, so the screens always match its installer.
+- The page for each release is built from that release's tag, beside the one for `main`. A server
+  says which it needs after pairing, so the screens always match its installer. `main`'s page pairs
+  with every release's connector, so the messages up to that point never change.
 - It refuses to run inside another page's frame.
 
 **How the page reaches the server.** Over a WebRTC data channel, straight to the server's address on
@@ -155,13 +162,16 @@ a reviewed library, never code of our own. The pairing code is the password.
   again, which makes a new code and ends the first browser's access.
 - **That browser can come back** after it was closed or lost the network, with a random 256-bit key it
   got over the encrypted connection, used through the same exchange. Setup's end makes the key worthless.
+  The code is used up only once the browser says that it kept the key, so a connection lost in between
+  strands nobody. A second tab takes over from the first, which says so and stops.
 - **The pairing code and the kit's code are independent:** two separate draws from the kernel's
   random source, never derived from each other, and the pairing code opens no backup.
 
 **What is open on the server.**
 - Nothing until root ran the line. Then one UDP port, on one address of the server, never on every
   address. Before a valid exchange the connector says nothing about the server, keeps at most a few
-  connections, and drops each one after 15 seconds.
+  connections, eight in all and three from one address, and drops each one after 15 seconds. To anyone
+  who has not paired it says only that it is busy or that the code has ended.
 - A server that has only a public address may be set up as well, since the exchange doesn't depend on
   the network being private. The terminal says that it is reachable from the internet until setup
   ends.
@@ -173,17 +183,25 @@ a reviewed library, never code of our own. The pairing code is the password.
 **Its limits,** which the page explains where they apply:
 - The phone or computer needs the internet once, to load the page, and must reach the server: the
   same network, or a VPN into it. Many guest networks keep devices apart.
-- Chrome may ask once whether the page may reach devices on the local network. The page says so first.
+- **A link can lie about the server.** Someone could send a church our real page with their own
+  server's address and code in the link. When the address is not a private one, the page shows it and
+  asks "Is this your server?" before it sends anything.
+- Chrome asks before a page may reach devices on the local network, and plans to do so for WebRTC too.
+  Chrome 159 to 161 do not ask yet. The page says what to answer when connecting takes long.
 - A browser with WebRTC turned off (some privacy browsers, Apple's Lockdown Mode) can't pair. Any
   other device can.
 - Whoever controls this repository's `main` controls the page, as they already control the line.
 - Anyone on the network can use up the five tries, which only means running the line again.
 - Where none of this works, the terminal still does (§1).
 
-**Shown on 2026-12-25** with a prototype: Chromium 159 reached a connector in the pinned Node image,
-unprivileged and read-only, through one published UDP port, in 0.2 seconds. The right code paired in
-0.4 seconds, and a wrong one was refused by the page before it sent anything. Firefox, Safari and
-simulated iPhones come next, and the slice that builds it keeps all of them as tests.
+**Shown on 2026-12-25,** the browser and the server on one machine each time:
+- With a prototype on GitHub's machines, the right code paired, a wrong one was refused by the page
+  before it sent anything, and the browser came back: in Chromium 161, Firefox 162 and WebKit 27.2, in
+  Safari 27.2 on macOS 15 and 26, and in Safari on simulated iPhones with iOS 18.5, 26.2 and 26.5.
+- The slice's own page and connector, in its locked-down image behind one published UDP port, pass 26
+  checks in each of Chromium 161, Firefox 162 and WebKit 27.2. CI repeats them on every change.
+- **Not shown yet:** a real phone, over a church's Wi-Fi, with the page from GitHub Pages. That needs
+  Pages switched on, and is part of the acceptance.
 
 ### 5. Getting to the finished installation
 
@@ -388,13 +406,14 @@ The page restores with 0102 §15's steps and checks, unchanged. What it adds:
 ### 12. The page's look, and its limits
 
 - It uses the platform's design tokens (0039), in light and dark, and follows the device's own setting.
-  It is plain HTML, CSS and script, with no build step, so what a release's tag holds is what runs. It
-  never names the product where the church has a name (0046).
+  It is built from React and the shared elements (`@ekklesia/ui`), as the Dashboard is, and served
+  unminified, so anyone can read what runs. It never names the product where the church has a name
+  (0046).
 - With a phone's keyboard open, the field being typed in and the button that goes on stay visible.
 - It is usable with a keyboard and a screen reader. Progress is announced as text, not only as a bar.
 - The main path keeps the screens the maintainer approved. States are added to them, not screens.
-- It lives with the installer in `deploy/`, not in a surface: it runs before any image, API or
-  account exists, and imports nothing of the platform but the tokens, as a checked copy.
+- It is a surface of its own, `surfaces/setup`: it runs before any image, API or account exists, so it
+  shares nothing with the shell but the tokens and elements (§3).
 
 ## What this gives up
 
