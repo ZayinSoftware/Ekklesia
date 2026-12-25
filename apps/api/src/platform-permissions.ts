@@ -55,6 +55,12 @@ async function readPackageVersion(packagePath: string): Promise<string> {
   return packageData.version;
 }
 
+/** The platform's own version, from its package file (ADR 0082): a release's exact version, or a
+ * development build's line version. Read when called, never at import time. */
+export async function readPlatformVersion(): Promise<string> {
+  return readPackageVersion(path.join(resolveRepositoryRoot(), "package.json"));
+}
+
 export interface PrepareStartupModuleInventoryOptions {
   /**
    * The deployment's `EKKLESIA_MODULES_DIR`, raw, exactly as host configuration read it (ADR 0048).

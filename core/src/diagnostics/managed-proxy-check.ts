@@ -1,6 +1,7 @@
 import { SERVER_CERTIFICATE_FAILURE_DAYS } from "./certificates-check.js";
 import type {
   InstallationReportReading,
+  ManagedProxyClientAddressChange,
   ManagedProxySection,
   ManagedProxySite,
   PublicCertificateFailureReason,
@@ -29,9 +30,14 @@ import type {
  *   listener. NOT READY is what it is: the sites' HTTPS is about to fail, or has. Nothing is stopped,
  *   and an expired certificate is still served, never plaintext (§6).
  *
- * `network.managed-proxy`, the listener: before `publish`, or published. Always a **warning** while
- * client addresses are unverified (§2): "client addresses unverified: audit attribution reduced", until
- * the attended check against this listener has passed.
+ * `network.managed-proxy`, the listener: before `publish`, or published, and its client addresses as
+ * the installer last compared the attended check (`ekklesia-install verify-client-addresses`, ADR 0126)
+ * with the configuration. A **warning** while they are unverified (§2): "client addresses unverified:
+ * audit attribution reduced", with what changed when a recorded check no longer holds; and while the
+ * check is due again after Docker's version changed. A **pass** once published with a check that holds.
+ * An installation reached by its address alone (ADR 0125) is said to be a trial, first:
+ * {@link TRIAL_WORDS}, and stays a warning whatever its check says. Nothing else about it is judged
+ * differently.
  *
  * Both are **`skipped`** with no report, an unusable one (`storage.encryption` says why), or an
  * installation without the managed proxy.
@@ -54,6 +60,10 @@ export interface ManagedProxyCheck {
 type Severity = "pass" | "warning" | "failure";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** ADR 0125 §6: how every report names an installation reached by its address alone. */
+export const TRIAL_WORDS =
+  "Trial installation, reached by its address only: for trying Ekklesia, not for a church's real data.";
 
 const RECORDED_ONLY =
   "Doctor cannot see the routing service's storage or the host's listener from inside its container: this is the installer's last reading, made by every install run, `status` and the hourly maintenance task.";
@@ -227,24 +237,81 @@ export function publicCertificatesCheck(
   });
 }
 
+/** ADR 0126: the command that checks client addresses, from a second machine, once published. */
+const CHECK_COMMAND = "`ekklesia-install verify-client-addresses`";
+
+const CHANGES: Readonly<Record<ManagedProxyClientAddressChange, string>> = Object.freeze({
+  "listen-address": "LISTEN_ADDRESS is not the address it checked",
+  daemon: "the Docker daemon is rootless or remaps user ids",
+  "listen-interface": "LISTEN_ADDRESS is on another interface, or no longer the host's",
+  binding: "the routing service's published ports are not the ones it checked",
+  unreadable: "the configuration it depends on could not be read",
+  "docker-version": "Docker's version has changed",
+});
+
+/** The client-address line (ADR 0112 §2, ADR 0126), and its share of the summary. */
+function clientAddressReading(managed: ManagedProxySection): { words: string; line: string } {
+  const unchanged = "The listener trusts no forwarding header, and rate limiting is unchanged.";
+  if (managed.clientAddresses === "verified") {
+    return {
+      words: "client addresses verified",
+      line: `Client addresses verified on ${managed.clientAddressesCheckedAt}, by the attended check from another machine (ADR 0126). ${unchanged}`,
+    };
+  }
+  if (managed.clientAddresses === "revalidate") {
+    return {
+      words: "client addresses to check again",
+      line: `Client addresses were verified on ${managed.clientAddressesCheckedAt}, but Docker's version has changed since, and they are not verified under it: run ${CHECK_COMMAND} again (ADR 0126). ${unchanged}`,
+    };
+  }
+  const reason = managed.clientAddressesReason;
+  return {
+    words: "client addresses unverified",
+    line: [
+      "Client addresses unverified: audit attribution reduced.",
+      ...(reason === undefined
+        ? []
+        : [
+            `The check of ${managed.clientAddressesCheckedAt} no longer holds, as ${CHANGES[reason]}.`,
+          ]),
+      "The listener trusts no forwarding header, and rate limiting stays on (ADR 0112 §2).",
+      managed.phase === "published"
+        ? `Check them from another machine with ${CHECK_COMMAND} (ADR 0126).`
+        : `Once published, check them from another machine with ${CHECK_COMMAND} (ADR 0126).`,
+    ].join(" "),
+  };
+}
+
 /** `network.managed-proxy`, from a reading of the installation report. */
 export function managedProxyCheck(reading: InstallationReportReading): ManagedProxyCheck {
   const managed = section(MANAGED_PROXY_CHECK_ID, reading);
   if (isCheck(managed)) return managed;
+  const trial = managed.trial === true;
+  const clients = clientAddressReading(managed);
+  const summary =
+    managed.phase === "published"
+      ? `Managed proxy published; ${clients.words}`
+      : `Managed proxy closed until publish; ${clients.words}`;
+  // A pass only once published with a check that holds; a trial is said to be one, as a warning, in
+  // every state (ADR 0125 §6).
+  const status =
+    managed.phase === "published" && managed.clientAddresses === "verified" && !trial
+      ? "pass"
+      : "warning";
   return Object.freeze({
     details: Object.freeze([
+      ...(trial ? [TRIAL_WORDS] : []),
       `As the installer last read it, at ${managed.inspectedAt}. ${RECORDED_ONLY}`,
       managed.phase === "published"
-        ? "Published: the sites are open on LISTEN_ADDRESS, TCP ports 80 and 443."
+        ? trial
+          ? "Published: the sites are open on LISTEN_ADDRESS, TCP ports 80 and 443, and object storage on its own port, STORAGE_PORT."
+          : "Published: the sites are open on LISTEN_ADDRESS, TCP ports 80 and 443."
         : "Closed until `publish`: nothing answers on 443, and port 80 answers only certificate challenges (with DNS-01 or private-ca, nothing).",
-      "Client addresses unverified: audit attribution reduced. The listener trusts no forwarding header, and rate limiting stays on (ADR 0112 §2). The attended check against this listener comes with a later part of the installer.",
+      clients.line,
     ]),
     id: MANAGED_PROXY_CHECK_ID,
-    status: "warning",
-    summary:
-      managed.phase === "published"
-        ? "Managed proxy published; client addresses unverified"
-        : "Managed proxy closed until publish; client addresses unverified",
+    status,
+    summary: trial ? `Trial installation. ${summary}` : summary,
   });
 }
 

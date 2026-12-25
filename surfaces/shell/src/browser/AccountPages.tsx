@@ -49,7 +49,7 @@ export function AccountHomePage(props: {
   const hasName = account.name.trim().length > 0;
   return (
     <div data-testid="account-home" style={{ display: "grid", gap: designToken("spacing.xl") }}>
-      <PageHeader description="Who you're signed in as, and your own settings." title="Account" />
+      <PageHeader title="Account" />
       <Panel title="Signed in as">
         <div
           data-testid="account-identity"
@@ -264,7 +264,7 @@ export function AppearancePage(props: {
           label: (destination) => (destination.kind === "account" ? "Back to Account" : "Back"),
           returnTarget: props.returnTarget,
         })}
-        description="How the Dashboard looks for you, on every device you sign in on."
+        description="How the Dashboard looks for you, on every device."
         title="Appearance"
       />
       <Panel>

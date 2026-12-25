@@ -16,6 +16,7 @@ import {
   parseDashboardPath,
   parseModuleRoute,
   returnTargetFromSearch,
+  SETTINGS_SECTION_ALIASES,
   SETTINGS_SECTIONS,
 } from "../src/dashboard-routes.js";
 import { parseReturnTarget } from "../src/return-target.js";
@@ -126,7 +127,6 @@ describe("Settings routes (ADR 0061)", () => {
   it("names exactly the platform's own Settings sections, frozen", () => {
     expect(Object.isFrozen(SETTINGS_SECTIONS)).toBe(true);
     expect(SETTINGS_SECTIONS).toEqual([
-      "general",
       "branding",
       "email",
       "accounts",
@@ -146,12 +146,35 @@ describe("Settings routes (ADR 0061)", () => {
   });
 
   it("reads each platform section, and nothing else, as a platform section", () => {
-    for (const section of ["general", "branding", "email", "displays", "system"] as const) {
+    for (const section of ["branding", "email", "displays", "system"] as const) {
       expect(parseDashboardPath(`/settings/${section}`), section).toEqual({
         kind: "settings-section",
         section,
       });
     }
+  });
+
+  it("still reads the earlier /settings/general, as Branding, which the shell respells (ADR 0129)", () => {
+    expect(Object.isFrozen(SETTINGS_SECTION_ALIASES)).toBe(true);
+    expect(SETTINGS_SECTION_ALIASES).toEqual({ general: "branding" });
+    expect(parseDashboardPath("/settings/general")).toEqual({
+      kind: "settings-section",
+      section: "branding",
+    });
+    expect(parseDashboardPath("/settings/general/")).toEqual({
+      kind: "settings-section",
+      section: "branding",
+    });
+    expect(dashboardPath(parseDashboardPath("/settings/general") as never)).toBe(
+      "/settings/branding",
+    );
+    // Only the section's own address: nothing beneath it, and no module of that name.
+    expect(parseDashboardPath("/settings/general/name")).toEqual({ kind: "not-found" });
+    // An inherited property name is no alias.
+    expect(parseDashboardPath("/settings/constructor")).toEqual({
+      kind: "module-settings",
+      moduleId: "constructor",
+    });
   });
 
   it("reads Discover's own page at /settings/discover, and Installed and Updates beneath it", () => {

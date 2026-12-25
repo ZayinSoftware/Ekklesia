@@ -187,6 +187,7 @@ The platform owns shared administration and shared physical/system resources.
 - Branding/theme configuration.
 - Mail delivery.
 - Push delivery.
+- Text message delivery.
 - Storage-provider configuration.
 - Module installation/update/lifecycle.
 - Global security/system configuration.
@@ -285,6 +286,7 @@ In practice:
 
 - Detail on demand stays complete and accurate. Progressive disclosure changes prominence, never meaning, safeguards, or security boundaries.
 - The same link or action appears on a page once.
+- A page's sub-header is one short sentence that fits on one line on a phone, or nothing. Most pages need none, because the title already says what the page is. *(The maintainer's wording review, 2026-12-20.)*
 - The Dashboard is not a manual: no repeated explanations, and no instructional copy for what the controls already make clear.
 - Modules follow the principle through the shared components and patterns (§2.5), so a module's pages read like the platform's own.
 
@@ -758,8 +760,7 @@ Settings is the canonical home for shared/global administration.
 
 The current platform Settings destinations are:
 
-- General.
-- Branding.
+- Branding: the church's name, logo, and sidebar (General joined it, ADR 0129).
 - Displays.
 - Discover.
 - System.
@@ -816,7 +817,7 @@ A module may offer a convenient **Settings** link/button that deep-links there a
 
 Do not maintain a second independent settings system inside each module.
 
-Discover is not the module's configuration area. It owns module discovery, installation, lifecycle management, and software updates.
+Discover is not the module's configuration area. It owns module discovery, installation, lifecycle management, and module updates.
 
 ## 9.4 Discover and module lifecycle
 
@@ -824,17 +825,15 @@ Discover is the centralized module lifecycle area.
 
 Its canonical destinations are:
 
-- `/settings/discover/browse` — browse and install modules.
-- `/settings/discover/installed` — inspect and manage installed modules.
-- `/settings/discover/updates` — review and apply module/platform software updates.
+- `/settings/discover` — Discover's own page: find and install modules.
+- `/settings/discover/installed` — installed modules and their updates.
 
-Entering `/settings/discover` should resolve to the canonical Browse view rather than creating a second independent Browse page.
+`/settings/discover/browse` and `/settings/discover/updates` are earlier addresses, kept as aliases that open Discover and Installed and are respelled in place. Nothing links to them (ADR 0064, ADR 0127).
 
 The user-facing term remains **Modules** inside Discover. Examples include:
 
 - Discover modules.
 - Installed modules.
-- Module updates.
 
 There is no normal `/settings/modules` destination. Module settings remain at `/settings/<module-id>`, separate from lifecycle management.
 
@@ -1054,13 +1053,12 @@ This is not a 1.0 requirement, but the data model should not make it impossible.
 
 Discover is the canonical user-facing home for module discovery and lifecycle management.
 
-It has three primary views:
+It has two views:
 
-- **Browse** — find and install modules.
-- **Installed** — inspect installed modules and manage lifecycle state.
-- **Updates** — review and apply module/platform software updates.
+- **Discover**, its own page — find and install modules.
+- **Installed** — inspect installed modules, manage their lifecycle state, and update each one where it is listed.
 
-Browse and Installed should use a card/library presentation rather than a dense package-manager table.
+Both use a card/library presentation rather than a dense package-manager table.
 
 Version numbers do not need to dominate normal UI; they belong in details/diagnostics.
 
@@ -1068,9 +1066,9 @@ Version numbers do not need to dominate normal UI; they belong in details/diagno
 
 Initial canonical install flow:
 
-`Settings → Discover → Browse → Install module → Repository URL`
+`Settings → Discover → Install module → Repository URL`
 
-Browse is the discovery layer over the same installer rather than a separate installation system. A future richer catalog/Marketplace experience should extend this flow rather than creating a second installation mechanism.
+Discover's own page is the discovery layer over the same installer rather than a separate installation system. A future richer catalog/Marketplace experience should extend this flow rather than creating a second installation mechanism.
 
 ## 12.3 Inspect before execution
 
@@ -1117,19 +1115,25 @@ Technical details such as commit, manifest version, checksums, and migration fil
 
 ## 12.5 Updates
 
-`Settings → Discover → Updates` is the central software-update surface for module updates and platform updates.
+Each update is shown with what it updates (ADR 0127):
 
-Churches may choose automatic module updates.
+- **A module's update** is on its card in `Settings → Discover → Installed`, with its own **Update** action. Modules with an update ready are listed first.
+- **The platform's own update** is in `Settings → System`, beside the installed version.
+- **A managed device's software** is on that device's own page in Settings.
+
+There is no separate Updates page.
+
+Churches may choose automatic module updates, switched on and off on Installed.
 
 Auto-update is configurable/toggleable.
 
 If an update requests **new permissions/platform capabilities/direct external connections**, automatic update pauses and requires explicit administrator approval.
 
-Software on managed devices (classroom computers, players, and other on-site agents) is not a module update (#297, decision 4). It follows the device's release channel (Preview or Stable) automatically, outside services and active device use, with verified rollback. Only independently signed releases are installed, and neither the on-site node nor Ekklesia holds the release-authoring signing key. Updates shows each device's channel, version, and last result rather than asking for approval of each release. A device update that would need new access pauses for approval, as a module update does. There is no arbitrary remote command execution.
+Software on managed devices (classroom computers, players, and other on-site agents) is not a module update (#297, decision 4). It follows the device's release channel (Preview or Stable) automatically, outside services and active device use, with verified rollback. Only independently signed releases are installed, and neither the on-site node nor Ekklesia holds the release-authoring signing key. Each device's page shows its channel, version, and last result rather than asking for approval of each release. A device update that would need new access pauses for approval, as a module update does. There is no arbitrary remote command execution.
 
 Updates can be adjusted per computer, with room or group defaults: the update window, the channel (Stable or Preview), a hold until a date or a pinned version, and rolling back to the previously installed version. Rollback is a deliberate action with a confirmation that names the version it returns to. Switching a computer from Preview to Stable returns it to Stable's version only when the version it is on declares that safe; otherwise the page says the computer stays until a newer Stable release replaces it. (#303)
 
-The update screen should show, where relevant:
+An update's review shows, where relevant:
 
 - Component/module name.
 - Current version.
@@ -1141,7 +1145,7 @@ The update screen should show, where relevant:
 - Important warnings.
 - Whether a restart or other follow-up action is required.
 
-Platform-update details may differ from module-update details, but both belong in the same Updates experience rather than being scattered across unrelated Settings pages.
+Platform-update details may differ from module-update details, but both use the same kind of review, each beside what it updates.
 
 ## 12.6 Availability
 
@@ -1571,6 +1575,28 @@ Contextual controls should appear naturally. Example: an authorized admin lookin
 
 The responsive web Dashboard may also be embedded/linked as an admin surface later if that creates a coherent experience, but it should not become a lazy substitute for native mobile workflows.
 
+*Updated 2026-12-20 by the maintainer's decision on staff actions in the app (#317).*
+
+**The first staff actions** in the app are:
+
+- Create or edit a calendar event.
+- Write and publish an announcement.
+- Replace a volunteer in a schedule.
+
+More follow one at a time, when a module proposes one and it passes design review.
+
+**What stays in the Dashboard:** Settings (accounts, roles, branding, email, devices, modules, backups); the large editors and bulk work, such as building schedules, the website builder, Signage timelines, imports and reports; and deleting anything other than the person's own draft. The app links to the responsive Dashboard for these, with the same sign-in.
+
+**Who sees them.** The app has no permissions of its own:
+
+- Members and staff use one account and one sign-in. A staff action appears only when the person's roles grant the permission the action declares (normally its module's Write, §10.1), within that permission's scope. The server checks the permission again on every request.
+- Staff actions need the same two-step sign-in as the Dashboard (#309).
+- A person without the permission sees no staff action and no sign that one exists.
+
+**Saving** follows §2.8. Whatever a person starts in the app is a draft saved with the church's data, so they can finish it on a computer. Publishing and sending are always a deliberate tap.
+
+**How modules offer them.** A module declares its app actions in its manifest: the label, the permission it needs, and its fields, from a fixed set of kinds the app can draw. The app draws them with its own native screens. A module never ships code into the app, because app stores do not let an app download code that changes it, and declared actions look and behave the same in every module. This contract needs an accepted ADR before Stage 10 builds it.
+
 ---
 
 # 20. Check-In and Parent Call
@@ -1906,8 +1932,8 @@ The following are considered locked unless intentionally revisited:
 <!-- Decision numbers are stable identifiers; there is no decision 96. -->
 
 97. Normal module configuration lives at `/settings/<module-id>`; module lifecycle management does not.
-98. Discover is the canonical module lifecycle area, with Browse, Installed, and Updates at `/settings/discover/*`.
-99. `Settings → Discover → Updates` is the central software-update experience for module and platform updates.
+98. Discover is the canonical module lifecycle area: Discover's own page at `/settings/discover`, and Installed at `/settings/discover/installed`.
+99. Each update is made where its subject is managed: a module's on Installed, the platform's in Settings → System, and a device's on its own page.
 100. Work saves as people make it; leaving a task never discards work or asks about unsaved changes.
 101. Nothing is published automatically except a publication a person deliberately scheduled; edits to published content stay a draft until it is published again.
 

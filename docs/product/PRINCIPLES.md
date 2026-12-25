@@ -231,13 +231,13 @@ Ownership must remain explicit:
 
 | Owner | Responsibility |
 | --- | --- |
-| Platform | Accounts/security, authorization framework, shell, Settings, global devices/displays, rooms/locations, branding, mail/push delivery, storage-provider configuration, and module lifecycle. |
+| Platform | Accounts/security, authorization framework, shell, Settings, global devices/displays, rooms/locations, branding, mail/push/text message delivery, storage-provider configuration, and module lifecycle. |
 | People | Canonical Person/profile/contact records, households, relationships, imports, matching/merges, and Account–Person linking. |
 | Domain modules | Their content, workflows, assignments, and relationships to shared resources. |
 
 A Person may exist without an Account. Scheduling uses People and can contact volunteers without requiring logins. Household membership does not imply guardianship. One physical display has one platform identity and globally unique name across modules.
 
-Module configuration lives at `/settings/<module-id>`. Lifecycle management lives at `/settings/discover/browse`, `/settings/discover/installed`, and `/settings/discover/updates`; there is no normal `/settings/modules` destination. Personal preferences belong under the user/profile area. Contextual item settings are distinct from module-wide configuration.
+Module configuration lives at `/settings/<module-id>`. Lifecycle management lives at `/settings/discover` and `/settings/discover/installed`, where each module is also updated (ADR 0127); there is no normal `/settings/modules` destination. Personal preferences belong under the user/profile area. Contextual item settings are distinct from module-wide configuration.
 
 Cross-module and provider interaction must use supported public contracts. Shared UX gaps should become shared component work rather than permanent module-specific workarounds. Until resolved, document the limitation and use the safest conforming path.
 

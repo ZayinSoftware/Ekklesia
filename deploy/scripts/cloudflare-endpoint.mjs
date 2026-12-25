@@ -4,10 +4,11 @@
 //
 // It reads no environment variable, argument or file, and takes nothing from its caller: a test on
 // `main` asserts it (tests/cloudflare-api.test.ts). No answer, setting or variable of the installer can
-// send the token elsewhere or add a trusted CA. The installer's own test suite, which installs a
-// development composition from its staged test source, replaces this file there with one that names
-// its disposable fake of the API and that fake's TEST-ONLY CA (ADR 0109 §10). A release is built from
-// a verified tag, whose copy of this file is this one.
+// send the token elsewhere or add a trusted CA. The installer's own test suite, and the backup share's
+// host suite in its tunnel part, each install a development composition from a test copy of the source
+// and replace this file there with one that names a disposable fake of the API and that fake's
+// TEST-ONLY CA (ADR 0109 §10). A release is built from a verified tag, whose copy of this file is this
+// one.
 
 import { rootCertificates } from "node:tls";
 

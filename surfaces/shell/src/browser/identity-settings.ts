@@ -8,10 +8,10 @@ import {
 } from "../installation-protocol.js";
 
 /**
- * What Settings → General and Branding share (ADR 0102 §9): reading the settings, adopting the
- * settings an answer carries, and how a failed change reads.
+ * What Settings → Branding uses for the church's name, logo and sidebar (ADR 0102 §9, ADR 0129):
+ * reading the settings, adopting the settings an answer carries, and how a failed change reads.
  *
- * The rule both follow (the maintainer's, from Settings → Email's review): only the server's own
+ * The rule every change follows (the maintainer's, from Settings → Email's review): only the server's own
  * refusal, with a status and code it is known to send before writing anything, says that nothing
  * changed. No answer, an answer that can't be read, a server error, a page a proxy made up, or a code
  * this shell doesn't know can follow a change the server already committed, so the page says it
@@ -19,8 +19,8 @@ import {
  * offering another change. If that read fails, it offers only Retry.
  *
  * That read is the shell's (`useSharedIdentity`), not the page's: the owner may have left the page
- * before the answer was lost, and whichever of the two pages shows by then, or is opened next, waits
- * for it before offering a change. The page that made the change is never brought back.
+ * before the answer was lost, and the page, when it shows again, waits for it before offering a
+ * change.
  */
 
 export type IdentitySettingsState =
@@ -176,7 +176,7 @@ export interface IdentityCheck {
   readonly state: IdentitySettingsState | undefined;
 }
 
-/** What the shell shares with Settings → General and Branding, whichever of them is showing. */
+/** What the shell shares with Settings → Branding, whenever it shows. */
 export interface SharedIdentity {
   /** Every settings a page read or a change answered with: the shell shows what is newer, field by
    * field (`reconcileIdentity`). */
@@ -262,12 +262,13 @@ export interface IdentitySettings {
 }
 
 /**
- * The settings, read once on opening and again whenever the page asks. Each read, and each answer
- * that carries the settings, is newer than every read still on its way: only the newest is shown, so
- * a late answer never replaces a newer one. Every view also goes to the shell, which reconciles it
- * field by field by revision (`reconcileIdentity`), so the sidebar and the tab title match the
- * newest settings any page has seen, and a page left mid-change can't put back older ones. Once the
- * page is gone, it starts no read of its own.
+ * The settings, read once on opening and again whenever the page asks. Each read is newer than every
+ * read still on its way: only the newest is shown, so a late read never replaces a newer one. An
+ * answer that carries the settings adds the newer of its fields to what the page shows, and, while
+ * the page waits for a read, to what that read gives. Every view also goes to the shell, which
+ * reconciles it field by field by revision (`reconcileIdentity`), so the sidebar and the tab title
+ * match the newest settings any page has seen, and a page left mid-change can't put back older ones.
+ * Once the page is gone, it starts no read of its own.
  *
  * After a change whose outcome isn't known, from this page or one the owner has since left, the page
  * waits for the shell's read (`SharedIdentity.check`), and offers only Retry if it fails. Opening a
@@ -283,6 +284,12 @@ export function useIdentitySettings(
   const reads = useRef(new Set<AbortController>());
   const alive = useRef(true);
   const opening = useRef(check.state?.kind);
+  // Whether the page shows settings it has read: false from opening, and from asking to read them
+  // again, until such a read gives them.
+  const settled = useRef(false);
+  // Answers that arrived while the page waited for a read, or after its read failed: the newer of
+  // each of their fields goes with what the read gives, and never instead of it.
+  const meanwhile = useRef<InstallationSettings | undefined>(undefined);
 
   const refresh = useCallback(async (): Promise<void> => {
     if (!alive.current) {
@@ -294,7 +301,13 @@ export function useIdentitySettings(
     try {
       const view = await readInstallationSettings(config, controller.signal);
       if (mine === generation.current) {
-        setState({ kind: "ready", view });
+        const answered = meanwhile.current;
+        meanwhile.current = undefined;
+        settled.current = true;
+        setState({
+          kind: "ready",
+          view: answered === undefined ? view : newestSettings(answered, view),
+        });
         seen(view);
       }
     } catch (error) {
@@ -329,13 +342,27 @@ export function useIdentitySettings(
     };
   }, []);
 
+  // Field by field: the name and the sidebar choice can each be on their way at once, and an older
+  // answer about one never puts back an older value of the other. While the page waits to read the
+  // settings again (after someone else changed them), or that read has failed, an answer neither
+  // ends that wait nor stands in for the read: it may have been made before the change that made
+  // the page read again. It only adds the newer of its fields to what the read gives.
   const adopt = useCallback(
     (view: InstallationSettings): void => {
       seen(view);
-      if (alive.current) {
-        generation.current += 1;
-        setState({ kind: "ready", view });
+      if (!alive.current) {
+        return;
       }
+      if (!settled.current) {
+        meanwhile.current =
+          meanwhile.current === undefined ? view : newestSettings(meanwhile.current, view);
+        return;
+      }
+      setState((current) =>
+        current.kind === "ready"
+          ? { kind: "ready", view: newestSettings(current.view, view) }
+          : current,
+      );
     },
     [seen],
   );
@@ -344,6 +371,7 @@ export function useIdentitySettings(
     if (!alive.current) {
       return;
     }
+    settled.current = false;
     generation.current += 1;
     setState({ kind: "loading" });
     void refresh();

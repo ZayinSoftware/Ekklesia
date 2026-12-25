@@ -989,7 +989,7 @@ export function NavigationSettingsPage(props: NavigationSettingsPageProps): Reac
           ) : undefined
         }
         back={props.back}
-        description="Organize how modules appear in the Dashboard for everyone. A group changes only where a module appears — never its address, or who can open it."
+        description="How modules are grouped in the sidebar, for everyone."
         title="Navigation"
       />
       <p
@@ -1003,7 +1003,7 @@ export function NavigationSettingsPage(props: NavigationSettingsPageProps): Reac
       {state.kind === "loading" ? <LoadingState label="Loading navigation" /> : undefined}
       {state.kind === "denied" ? (
         <EmptyState
-          description="Ask an administrator if the Dashboard's navigation needs to change."
+          description="Ask an administrator if you need access."
           title="You can't organize the navigation"
         />
       ) : undefined}
@@ -1024,14 +1024,13 @@ export function NavigationSettingsPage(props: NavigationSettingsPageProps): Reac
         >
           {moduleCount === 0 ? (
             <EmptyState
-              description="No installed module has a page in the Dashboard yet. Groups you create now appear in the sidebar once modules are moved into them."
+              description="No module has a page in the Dashboard yet."
               title="No modules to organize"
             />
           ) : undefined}
           {layout.groups.length === 0 && moduleCount > 0 ? (
             <InlineNotice tone="info">
-              Create a group, such as “Presentation” or “People & Ministry”, then move modules into
-              it. Until then, every module appears on its own in the sidebar.
+              Create a group, such as “Presentation”, then move modules into it.
             </InlineNotice>
           ) : undefined}
           {layout.groups.map((group, index) => (
@@ -1069,8 +1068,7 @@ export function NavigationSettingsPage(props: NavigationSettingsPageProps): Reac
                 </span>
               </div>
               <p className="ek-shell-arrange-group__hint">
-                These appear on their own in the sidebar, after the groups. Newly installed modules
-                start here.
+                Shown after the groups. New modules start here.
               </p>
               <ModuleList
                 busy={busy}

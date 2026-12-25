@@ -395,7 +395,7 @@ describe("setting up a new screen (ADR 0065)", () => {
     );
     expect(query("device-pairing-shows")).toBeNull();
     expect(required("device-pairing-no-modules").textContent).toContain(
-      "No installed module shows content on screens yet",
+      "Nothing can show on screens yet",
     );
     await type("device-pairing-name", "Foyer TV 2");
     await submit("device-pairing-approve");
@@ -480,7 +480,9 @@ describe("changing what a display shows (ADR 0065)", () => {
     await choose("device-change-shows", "Nothing yet");
     await click("device-change-save");
     expect(required("device-device-1-showing").textContent).toBe("Showing: Nothing yet");
-    expect(required("device-change-success").textContent).toContain("Foyer TV now shows nothing");
+    expect(required("device-change-success").textContent).toContain(
+      "Foyer TV now shows its name only",
+    );
 
     expect(puts()).toEqual([
       ["/api/v1/devices/device-1/display", { moduleId: "signage" }],

@@ -67,7 +67,6 @@ export const HOST_NAMESPACES = Object.freeze(["api", "assets", "display"] as con
  * so no module can take one, and `apps/api` tests hold the two lists together.
  */
 export const SETTINGS_SECTIONS = Object.freeze([
-  "general",
   "branding",
   "email",
   "accounts",
@@ -81,9 +80,10 @@ export const SETTINGS_SECTIONS = Object.freeze([
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 /**
- * Every platform Settings section name, in navigation order (ADR 0061; ADR 0097 §1): the names Core
- * reserves (`RESERVED_SETTINGS_NAMES`), so no module can take one. Email follows Branding (ADR 0107
- * §1), and Accounts and Roles & Access follow Email.
+ * Every platform Settings section name, in navigation order (ADR 0061; ADR 0097 §1): with the earlier
+ * sections' names ({@link SETTINGS_SECTION_ALIASES}), the names Core reserves
+ * (`RESERVED_SETTINGS_NAMES`), so no module can take one. Branding comes first since General joined
+ * it (ADR 0129). Email follows Branding (ADR 0107 §1), and Accounts and Roles & Access follow Email.
  *
  * **Authorization is not availability** (ADR 0097 §9, §15): the Settings response may authorize a
  * section this build has no page for yet. The Dashboard shows only {@link SETTINGS_SECTIONS}, the
@@ -92,7 +92,6 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
  * has its page now.
  */
 export const SETTINGS_SECTION_NAMES = Object.freeze([
-  "general",
   "branding",
   "email",
   "accounts",
@@ -104,6 +103,17 @@ export const SETTINGS_SECTION_NAMES = Object.freeze([
 ] as const);
 
 export type SettingsSectionName = (typeof SETTINGS_SECTION_NAMES)[number];
+
+/**
+ * Earlier Settings sections, each with the section that now holds what it held. Still read, so a
+ * bookmark keeps working, and respelled in place to that section's address; never linked to, and
+ * never listed. Each stays a reserved name in Core (`RESERVED_SETTINGS_NAMES`), so no module can take
+ * an address people already have.
+ *
+ * - `general`: the church's name, on a page of its own until it joined Branding (ADR 0129).
+ */
+export const SETTINGS_SECTION_ALIASES: Readonly<Record<string, SettingsPageSection>> =
+  Object.freeze({ general: "branding" });
 
 /** The sections that are one page each. Discover is a group of views instead. */
 export type SettingsPageSection = Exclude<SettingsSection, "discover">;
@@ -293,7 +303,8 @@ export function parseDashboardPath(pathname: string): DashboardRoute {
 }
 
 /**
- * Reads what follows `/settings`. One more segment is a platform section or, failing that, a
+ * Reads what follows `/settings`. One more segment is a platform section, an earlier section's
+ * address (`SETTINGS_SECTION_ALIASES`, read as the section that took it over), or, failing those, a
  * module's settings. `/settings/discover` is Discover's own page, where modules are found and
  * installed (ADR 0064); `/settings/discover/browse`, its earlier spelling, reads as the same page and
  * the shell respells it in place, so there is one address for it rather than two. Anything deeper is
@@ -332,6 +343,12 @@ function parseSettingsPath(rest: readonly string[]): DashboardRoute {
   }
   if (isSettingsPageSection(name)) {
     return { kind: "settings-section", section: name };
+  }
+  const moved = Object.hasOwn(SETTINGS_SECTION_ALIASES, name)
+    ? SETTINGS_SECTION_ALIASES[name]
+    : undefined;
+  if (moved !== undefined) {
+    return { kind: "settings-section", section: moved };
   }
   // A platform name this build has no page for yet: never a module's settings (ADR 0097 §15).
   return settingsSectionNames.has(name)

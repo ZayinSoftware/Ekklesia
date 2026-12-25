@@ -15,6 +15,7 @@ import {
 import {
   managedProxyCheck,
   publicCertificatesCheck,
+  TRIAL_WORDS,
   unreadableManagedProxyChecks,
 } from "../src/diagnostics/managed-proxy-check.js";
 
@@ -22,7 +23,8 @@ import {
  * The managed proxy (`PROXY=caddy`) in the installation report and in Doctor (ADR 0112 §2, §6; slice
  * S3b-2): the installer's last reading of each site's publicly trusted certificate, and of the
  * listener. The report names no host, Doctor fails only a certificate that is about to fail or has, and
- * never passes the listener while client addresses are unverified.
+ * never passes the listener while client addresses are unverified (ADR 0126: until the attended check
+ * from another machine holds).
  */
 
 type Entry = Record<string, unknown>;
@@ -235,6 +237,209 @@ describe("network.managed-proxy", () => {
   });
 });
 
+describe("client addresses (ADR 0112 §2, ADR 0126)", () => {
+  const CHANGES = ["listen-address", "daemon", "listen-interface", "binding", "unreadable"];
+
+  it("reads each state the installer writes, and a report from before the check existed", () => {
+    for (const extra of [
+      {},
+      { clientAddresses: "verified", clientAddressesCheckedAt: at(-1) },
+      {
+        clientAddresses: "revalidate",
+        clientAddressesCheckedAt: at(-1),
+        clientAddressesReason: "docker-version",
+      },
+      ...CHANGES.map((reason) => ({
+        clientAddressesCheckedAt: at(-1),
+        clientAddressesReason: reason,
+      })),
+    ]) {
+      const read = reading(section([site("valid", 60)], extra));
+      expect(read.kind === "read" && read.report.managedProxy).toMatchObject({
+        clientAddresses: "unverified",
+        ...extra,
+      });
+    }
+  });
+
+  it("is unusable in any combination the installer never writes", () => {
+    for (const extra of [
+      { clientAddresses: "verified" },
+      {
+        clientAddresses: "verified",
+        clientAddressesCheckedAt: at(-1),
+        clientAddressesReason: "binding",
+      },
+      { clientAddresses: "revalidate", clientAddressesCheckedAt: at(-1) },
+      {
+        clientAddresses: "revalidate",
+        clientAddressesCheckedAt: at(-1),
+        clientAddressesReason: "binding",
+      },
+      { clientAddresses: "revalidate", clientAddressesReason: "docker-version" },
+      { clientAddressesCheckedAt: at(-1) },
+      { clientAddressesReason: "binding" },
+      { clientAddressesCheckedAt: at(-1), clientAddressesReason: "docker-version" },
+      { clientAddressesCheckedAt: at(-1), clientAddressesReason: "something-new" },
+      { clientAddresses: "invalidated" },
+      { clientAddresses: "unknown" },
+    ]) {
+      expect(rule(section([site("valid", 60)], extra)), JSON.stringify(extra)).toBe(
+        "managed-proxy",
+      );
+    }
+    expect(
+      rule(
+        section([site("valid", 60)], {
+          clientAddresses: "verified",
+          clientAddressesCheckedAt: "yesterday",
+        }),
+      ),
+    ).toBe("timestamp");
+  });
+
+  it("passes the listener once published with a check that holds, and says when", () => {
+    const check = managedProxyCheck(
+      reading(
+        section([site("valid", 80)], {
+          clientAddresses: "verified",
+          clientAddressesCheckedAt: "2026-12-19T12:00:00Z",
+        }),
+      ),
+    );
+    expect(check).toMatchObject({
+      status: "pass",
+      summary: "Managed proxy published; client addresses verified",
+    });
+    expect(check.details.at(-1)).toBe(
+      "Client addresses verified on 2026-12-19T12:00:00Z, by the attended check from another machine (ADR 0126). The listener trusts no forwarding header, and rate limiting is unchanged.",
+    );
+  });
+
+  it("warns, naming the command, once Docker's version changed since the check", () => {
+    const check = managedProxyCheck(
+      reading(
+        section([site("valid", 80)], {
+          clientAddresses: "revalidate",
+          clientAddressesCheckedAt: "2026-12-19T12:00:00Z",
+          clientAddressesReason: "docker-version",
+        }),
+      ),
+    );
+    expect(check).toMatchObject({
+      status: "warning",
+      summary: "Managed proxy published; client addresses to check again",
+    });
+    expect(check.details.at(-1)).toBe(
+      "Client addresses were verified on 2026-12-19T12:00:00Z, but Docker's version has changed since, and they are not verified under it: run `ekklesia-install verify-client-addresses` again (ADR 0126). The listener trusts no forwarding header, and rate limiting is unchanged.",
+    );
+  });
+
+  it("warns that attribution is reduced, with what changed when a recorded check no longer holds", () => {
+    const changed = managedProxyCheck(
+      reading(
+        section([site("valid", 80)], {
+          clientAddressesCheckedAt: "2026-12-19T12:00:00Z",
+          clientAddressesReason: "listen-interface",
+        }),
+      ),
+    );
+    expect(changed).toMatchObject({
+      status: "warning",
+      summary: "Managed proxy published; client addresses unverified",
+    });
+    expect(changed.details.at(-1)).toBe(
+      "Client addresses unverified: audit attribution reduced. The check of 2026-12-19T12:00:00Z no longer holds, as LISTEN_ADDRESS is on another interface, or no longer the host's. The listener trusts no forwarding header, and rate limiting stays on (ADR 0112 §2). Check them from another machine with `ekklesia-install verify-client-addresses` (ADR 0126).",
+    );
+    const never = managedProxyCheck(
+      reading(section([site("valid", 80)], { phase: "challenge-only" })),
+    );
+    expect(never.details.at(-1)).toBe(
+      "Client addresses unverified: audit attribution reduced. The listener trusts no forwarding header, and rate limiting stays on (ADR 0112 §2). Once published, check them from another machine with `ekklesia-install verify-client-addresses` (ADR 0126).",
+    );
+    for (const reason of CHANGES) {
+      const line = managedProxyCheck(
+        reading(
+          section([site("valid", 80)], {
+            clientAddressesCheckedAt: "2026-12-19T12:00:00Z",
+            clientAddressesReason: reason,
+          }),
+        ),
+      ).details.at(-1);
+      expect(line, reason).toMatch(
+        /^Client addresses unverified: audit attribution reduced\. The check of /u,
+      );
+      expect(line, reason).not.toMatch(/undefined|\d+\.\d+\.\d+\.\d+/u);
+    }
+  });
+
+  it("keeps a trial a warning whatever its check says (ADR 0125 §6)", () => {
+    const check = managedProxyCheck(
+      reading(
+        section([site("valid", 80)], {
+          trial: true,
+          clientAddresses: "verified",
+          clientAddressesCheckedAt: "2026-12-19T12:00:00Z",
+        }),
+      ),
+    );
+    expect(check).toMatchObject({
+      status: "warning",
+      summary: "Trial installation. Managed proxy published; client addresses verified",
+    });
+  });
+
+  it("never passes before publish, whatever the report says", () => {
+    const check = managedProxyCheck(
+      reading(
+        section([site("valid", 80)], {
+          phase: "challenge-only",
+          clientAddresses: "verified",
+          clientAddressesCheckedAt: "2026-12-19T12:00:00Z",
+        }),
+      ),
+    );
+    expect(check.status).toBe("warning");
+  });
+});
+
+describe("an installation reached by its address alone (ADR 0125 §6)", () => {
+  it("is read as a trial only when the section says `trial: true`, and is unusable with any other value", () => {
+    const trial = reading(section([site("valid", 80)], { trial: true }));
+    expect(trial.kind === "read" && trial.report.managedProxy?.trial).toBe(true);
+    const other = reading(section([site("valid", 80)]));
+    expect(other.kind === "read" && other.report.managedProxy?.trial).toBeUndefined();
+    for (const value of [false, "yes", 1, null, {}]) {
+      expect(rule(section([site("valid", 80)], { trial: value }))).toBe("managed-proxy");
+    }
+  });
+
+  it("is said to be a trial first by network.managed-proxy, with nothing else judged differently", () => {
+    const value = section([site("valid", 80), site("valid", 80)], { trial: true });
+    const check = managedProxyCheck(reading(value));
+    expect(TRIAL_WORDS).toBe(
+      "Trial installation, reached by its address only: for trying Ekklesia, not for a church's real data.",
+    );
+    expect(check.status).toBe("warning");
+    expect(check.summary).toBe(
+      "Trial installation. Managed proxy published; client addresses unverified",
+    );
+    expect(check.details[0]).toBe(TRIAL_WORDS);
+    expect(check.details).toContain(
+      "Published: the sites are open on LISTEN_ADDRESS, TCP ports 80 and 443, and object storage on its own port, STORAGE_PORT.",
+    );
+    // The certificates are judged exactly as any installation's.
+    const { trial: _trial, ...plain } = value;
+    expect(publicCertificatesCheck(reading(value), NOW)).toEqual(
+      publicCertificatesCheck(reading(plain), NOW),
+    );
+    // An installation that is not a trial never says so.
+    const ordinary = managedProxyCheck(reading(plain));
+    expect(ordinary.details.join("\n")).not.toContain("Trial");
+    expect(ordinary.summary).not.toContain("Trial");
+  });
+});
+
 describe("both checks without the managed proxy", () => {
   it("are skipped with no report, an unusable one, or an installation without PROXY=caddy", () => {
     const none: InstallationReportReading = { kind: "not-configured" };
@@ -258,7 +463,7 @@ const installerFile = fileURLToPath(new URL("../../deploy/ekklesia-install", imp
 
 /** The installer's managed_report_section, with its readings stubbed: what it writes is what Doctor
  * reads. */
-async function installerSection(lines: string, failures: string, published: boolean) {
+async function installerSection(lines: string, failures: string, published: boolean, extra = "") {
   const work = await mkdtemp(path.join(tmpdir(), "ekklesia-managed-report-"));
   try {
     const source = (await readFile(installerFile, "utf8")).split("\n");
@@ -278,6 +483,7 @@ async function installerSection(lines: string, failures: string, published: bool
           'cp "$WORK/failures" "$state_directory/managed-proxy/failures"',
           "leaf_hostnames() { printf '%s\\n' www.example.org storage.example.org media.example.org; }",
           `managed_published() { ${published ? "return 0" : "return 1"}; }`,
+          extra,
           'managed_report_section "$(cat "$WORK/lines")"',
         ].join("\n"),
       ],
@@ -325,6 +531,65 @@ describe("the section the installer writes (managed_report_section in deploy/ekk
         lastFailure: { reason: "ca-unreachable", at: "2026-12-15T10:00:00Z" },
       },
     ]);
+  });
+
+  it("says a trial is one (ADR 0125 §6), and says nothing of it for any other installation", async () => {
+    const lines = "valid www.example.org 2026-12-01T00:00:00Z 2027-03-01T00:00:00Z\n";
+    const trial = await installerSection(lines, "", true, "address_only() { return 0; }");
+    const plain = await installerSection(lines, "", true, "address_only() { return 1; }");
+    expect(trial).toContain('"clientAddresses":"unverified","trial":true,"sites":[');
+    expect(plain).not.toContain("trial");
+    for (const written of [trial, plain]) {
+      expect(written.endsWith("]}")).toBe(true);
+      const result = parseInstallationReport({
+        format: "ekklesia-installation-report",
+        version: 1,
+        managedProxy: JSON.parse(written),
+      });
+      expect(result.kind).toBe("read");
+    }
+  });
+
+  it("carries the attended check's state, as Doctor reads it (ADR 0126)", async () => {
+    const lines = "valid www.example.org 2026-12-01T00:00:00Z 2027-03-01T00:00:00Z\n";
+    // A record of a check that holds, and the configuration now: what address_check_assessment compares.
+    const record = [
+      'etc_directory="$WORK/etc"; mkdir -p "$etc_directory/managed-proxy"',
+      "printf '%s\\n' listen-address=192.168.1.10 >\"$etc_directory/network\"",
+      "printf '%s\\n' verified-at=2026-12-19T12:00:00Z seen=192.168.1.20 confirmed=192.168.1.20 docker-version=29.9.3 rootless=no userns=no listen=192.168.1.10 listen-interface=eth0 'binding=192.168.1.10:443/443/tcp 192.168.1.10:80/80/tcp' >\"$etc_directory/managed-proxy/client-addresses\"",
+      // biome-ignore lint/suspicious/noTemplateCurlyInString: a bash expansion, not a template
+      'docker_engine_version() { echo "${DOCKER_VERSION:-29.9.3}"; }',
+      "docker_security() { echo 'rootless=no userns=no'; }",
+      "host_ipv4_addresses() { echo 'eth0 192.168.1.10/24 -'; }",
+      "docker_ipv4_networks() { echo '172.17.0.0/16 172.17.0.1'; }",
+      "managed_published_binding() { echo '192.168.1.10:443/443/tcp 192.168.1.10:80/80/tcp'; }",
+      "address_only() { return 1; }",
+    ];
+    const verified = await installerSection(lines, "", true, record.join("\n"));
+    const revalidate = await installerSection(
+      lines,
+      "",
+      true,
+      [...record, "DOCKER_VERSION=30.0.1"].join("\n"),
+    );
+    expect(verified).not.toMatch(/192\.168|example/u);
+    const read = (written: string) => {
+      const result = parseInstallationReport({
+        format: "ekklesia-installation-report",
+        version: 1,
+        managedProxy: JSON.parse(written),
+      });
+      expect(result.kind).toBe("read");
+      return result;
+    };
+    expect(managedProxyCheck(read(verified))).toMatchObject({
+      status: "pass",
+      summary: "Managed proxy published; client addresses verified",
+    });
+    expect(managedProxyCheck(read(revalidate))).toMatchObject({
+      status: "warning",
+      summary: "Managed proxy published; client addresses to check again",
+    });
   });
 
   it("says challenge-only before publish, and turns any reading it does not know into unchecked", async () => {

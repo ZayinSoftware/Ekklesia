@@ -30,12 +30,12 @@
 #     under its limit (one overridden), and no generated secret appears in any output, the record, the
 #     answers, the logs or the settings. Memory peaks under the limits are printed;
 #   - storage encryption is inspected on every run and reported, never required (ADR 0102 §16): the
-#     record, status, Doctor and the report agree, and the report reaches migrate alone, read-only,
+#     record, status, Doctor and the report agree, and the report reaches migrate and api alone, read-only,
 #     with no path or storage identity in it; an operator's verification needs its command and a
 #     location this host could judge, is never applied over an inspection that failed or for another
 #     installation, is kept void once void, and is revoked only by its command; a transition killed
 #     part way leaves the report saying nothing of storage encryption until one completes; an
-#     installation from before the report gains it with no container recreated;
+#     installation from before the report gains it with only api recreated (ADR 0130);
 #   - discard refuses a mistyped name and a run without one, refuses when a credential is missing,
 #     works after an install interrupted at three points, leaves nothing behind and the other instance
 #     untouched, and refuses once an owner exists;
@@ -81,8 +81,12 @@
 #     Let's Encrypt or a real domain, from a test source whose ACME endpoint names them: LISTEN_ADDRESS'
 #     refusals, a port already held among them; before publish only challenges on port 80 and nothing on
 #     443, a failed attempt named in plain words; publish waiting for the certificates and checking them
-#     from storage and through the listener; a re-run changing nothing; renewal without a restart; and
-#     an expired certificate kept in service as it is;
+#     from storage and through the listener; a re-run changing nothing; the attended client-address
+#     check (ADR 0126) against a stand-in second machine with a TEST-ONLY documentation address, passing
+#     and holding through a restart, failing when it saw only this host or on a mistyped address, cut
+#     off (its route ending on its own at its end, then removed by the next install run), and made
+#     stale by Docker's version and an interface;
+#     renewal without a restart; and an expired certificate kept in service as it is;
 #   - its DNS-01 (CERTIFICATES=dns-01), in private mode with a delegated challenge zone, through the
 #     suite's TEST-ONLY DNS provider and a test DNS server (BIND) on this runner, never Cloudflare: the
 #     token file's checks, an invalid replacement changing nothing, a token the provider refuses named
@@ -95,7 +99,14 @@
 #     nothing on port 80 or 443 before publish; `site-ca export` writing the public certificate alone,
 #     with its fingerprint; the sites served with the site certificate, verified against the exported
 #     CA alone; a re-run changing nothing; the site certificate renewed and served again; and another
-#     mode refused.
+#     mode refused;
+#   - an address-only trial (ADDRESS_ONLY=yes, ADR 0125), reached by its address alone: a host name
+#     refused with it; the site CA permitting that one address and no host name, OpenSSL refusing a
+#     certificate from it for another address or a host name; the trial marked as one in the install
+#     run and status; exactly three ports published; the Dashboard and the API at https://<address>,
+#     verified by curl and Node against the exported site CA alone, port 80 redirecting; and a signed
+#     link to an object, from Core's own storage provider, fetched through the storage port, refused
+#     once edited, and served sandboxed.
 
 set -Eeuo pipefail
 
@@ -170,7 +181,9 @@ n="${base}-n"
 p="${base}-p"
 q="${base}-q"
 v="${base}-v"
-instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$n" "$p" "$q" "$r" "$t" "$u" "$v" "$x" "$y")
+# ADDRESS_ONLY=yes, a trial reached by its address alone (ADR 0125).
+w="${base}-w"
+instances=("$a" "$b" "$c" "$d" "$e" "$f" "$g" "$h" "$k" "$m" "$n" "$p" "$q" "$r" "$t" "$u" "$v" "$w" "$x" "$y")
 # The builders the installer creates (named, so a CI sweep finds them by this run's prefix): the shared
 # one, one too small to build with, and one a test plants without the installer's mark.
 builder="${project}-b"
@@ -752,17 +765,26 @@ installer a-backup-confirm-revoke-words 64 "${backup_confirm[@]}" --protection r
 hrun test ! -e "${etc_root}/${a}/backup/protections" || fail "a refused record was kept."
 pass "without a destination the record, status and Doctor say so, and confirm backup-storage records nothing"
 
-step "An installation from before the report: the next run adds it, and recreates no container"
-# What an installation made before S10c holds: resources.yaml without the report's mount, the steps
-# whose inputs include that file recorded with its old inputs, and no inspection or report.
+step "An installation from before the report: the next run adds it, and recreates api alone"
+# What an installation made before S10c holds: resources.yaml without the report's mount, `api` made
+# from it, the steps whose inputs include that file recorded with its old inputs, and no inspection or
+# report. The run mounts the report into `api` (ADR 0130), so `api` is recreated, once; every other
+# container keeps running as it was.
+host before-the-report "${etc_root}/${a}" "${state_root}/${a}" "$a"
+a_api="^/ekklesia-${a}-api-1 "
 a_containers="$(instance_state "$a" | grep '^/')"
-host before-the-report "${etc_root}/${a}" "${state_root}/${a}"
 installer a-before-the-report 3 install --answers "${stage}/answers/a.env"
 expect_output "an installation from before the report" "==> [7/24] compose: Compose files"
 expect_output "an installation from before the report" "Storage encryption: 5 of 5 local locations not confirmed (last recorded inspection)"
-[[ "$(instance_state "$a" | grep '^/')" == "$a_containers" ]] || fail "adding the report recreated or restarted a container."
+a_containers_after="$(instance_state "$a" | grep '^/')"
+[[ "$(grep -v -- "$a_api" <<<"$a_containers_after")" == "$(grep -v -- "$a_api" <<<"$a_containers")" ]] ||
+  fail "adding the report recreated or restarted a container other than api."
+{ grep -q -- "$a_api" <<<"$a_containers" && grep -q -- "$a_api" <<<"$a_containers_after"; } ||
+  fail "A's api container is not named as expected."
+[[ "$(grep -- "$a_api" <<<"$a_containers_after")" != "$(grep -- "$a_api" <<<"$a_containers")" ]] ||
+  fail "api was not recreated to mount the report."
 host installation-report "${etc_root}/${a}" "${state_root}/${a}" "$a"
-pass "the next run writes the mount and the report, and every container keeps running as it was"
+pass "the next run writes the mounts and the report, recreates api once to mount it, and every other container keeps running as it was"
 
 # Dashboard mail's directory (ADR 0107, D8): prepared by the directories step, owned by the image's
 # user with mode 700; re-prepared while it is empty (as Compose creates it on an upgrade that skipped
@@ -3518,6 +3540,211 @@ p_after="$(instance_state "$p")"
 diff <(printf '%s\n' "$p_before") <(printf '%s\n' "$p_after") >&2 || fail "P's re-run changed something."
 pass "a re-run of P verifies every step again, the published sites included, and changes nothing"
 
+# The attended client-address check (ADR 0112 §2, ADR 0126), run here against a stand-in for the second
+# machine. CI has no second machine: as for the proxy on another machine above, the stand-in is a
+# container on P's public network holding a TEST-ONLY documentation address (192.0.2.0/24) that exists
+# only inside its own network namespace. It connects to the routing service directly on that network,
+# and an on-link route to its address, added inside the routing service's network namespace (which
+# each restart makes afresh), carries the answers back: the listener sees exactly the stand-in's
+# address. Through the published port, which is what a real second machine's request crosses, only
+# the maintainer's attended check (S11) proves it; the command's own request from this host, seen as
+# Docker's or this host's, crosses it here.
+check_source=192.0.2.30
+p_public="ekklesia-${p}_public"
+p_record="${etc_root}/${p}/managed-proxy/client-addresses"
+p_check_route="${etc_root}/${p}/managed-proxy/client-check"
+p_check_marker="${etc_root}/${p}/managed-proxy/client-check-under-way"
+p_public_subnet="$(docker network inspect --format '{{(index .IPAM.Config 0).Subnet}}' "$p_public")"
+docker run --detach --name "${project}-check-source" "${label[@]}" --network "$p_public" \
+  --cap-drop ALL --cap-add NET_ADMIN --entrypoint sh "$postgres_image" \
+  -c "ip addr add ${check_source}/32 dev eth0 && ip route replace ${p_public_subnet} dev eth0 src ${check_source} && exec sleep 3600" >/dev/null ||
+  fail "the stand-in second machine could not start."
+# check_route_back: the routing service's address on its public network, and the route back to the
+# stand-in inside its network namespace.
+check_route_back() {
+  p_public_ip="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${p_public}\").IPAddress}}" "$p_routing")" || return 1
+  docker run --rm --network "container:${p_routing}" --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" --entrypoint sh "$postgres_image" -c '
+    device="$(ip -o -4 addr show | A="$1" awk "{ split(\$4, p, \"/\"); if (p[1] == ENVIRON[\"A\"]) print \$2 }")"
+    [ -n "$device" ] && ip route replace "$2/32" dev "$device"' route "$p_public_ip" "$check_source"
+}
+# check_from_source <path>: what the check address answers the stand-in, `peer <address>` or
+# `failed <why>`, by the command's own script, verifying P's certificate with Pebble's TEST-ONLY roots.
+check_from_source() {
+  check_route_back || {
+    echo "failed the route back to the stand-in could not be added"
+    return 0
+  }
+  docker run --rm --network "container:${project}-check-source" --read-only --cap-drop ALL "${label[@]}" \
+    -v "${managed_src}/deploy/scripts:/check/scripts:ro" \
+    -v "${managed_src}/deploy/acme-endpoint.test/public-roots.pem:/check/roots.pem:ro" -e CHECK_CA_FILE=/check/roots.pem \
+    --entrypoint node "$p_image" /check/scripts/client-address-check.mjs probe "${p}.installer.test" "$p_public_ip" "$1" || true
+}
+# The command's operator answers through a FIFO, as verify-source's above.
+hrun sh -c 'rm -f "$1" && mkfifo -m 600 "$1"' fifo "${stage}/check-input"
+check_command() { # check_command <name> <expected status>: in the background, its answers from the FIFO
+  runs=$((runs + 1))
+  run_log="${stage}/runs/$(printf '%03d' "$runs")-$1.log"
+  (
+    status=0
+    hrun bash -c 'deploy/ekklesia-install verify-client-addresses --answers "$1" 2>&1 <>"$2" | tee "$RUN_LOG"; exit "${PIPESTATUS[0]}"' \
+      check "${stage}/answers/p.env" "${stage}/check-input" >/dev/null </dev/null || status=$?
+    [[ "$status" == "$2" ]] || { echo "test-installer: verify-client-addresses exited ${status}, not $2." >&2; exit 1; }
+  ) &
+  check_pid=$!
+  check_log="$run_log"
+  run_log=""
+  for _ in $(seq 1 180); do
+    hrun grep -qF "The check address works only until this command ends." "$check_log" 2>/dev/null && break
+    kill -0 "$check_pid" 2>/dev/null || break
+    sleep 1
+  done
+  output="$(hrun cat "$check_log")"
+  check_path="$(grep -o '/\.well-known/ekklesia-client-address/[0-9a-f]\{32\}' <<<"$output" | sed -n 1p || true)"
+  [[ -n "$check_path" ]] || {
+    printf '%s\n' "$output" | tail -n 20 >&2
+    fail "$1: verify-client-addresses never named its check address."
+  }
+}
+check_answer() { printf '%s' "$1" | hrun sh -c 'cat >"$1"' answer "${stage}/check-input"; }
+check_finished() { # check_finished: its output, once it ended as expected
+  wait "$check_pid" || { hrun cat "$check_log" >&2 || true; fail "verify-client-addresses did not end as expected."; }
+  output="$(hrun cat "$check_log")"
+}
+
+# The check passes: this host is seen as Docker's or its own, the stand-in as itself, and its address
+# typed. The record is root's alone, the route gone once the command ends, and only the check's
+# requests are in the routing service's output, without their headers.
+check_command p-check 0
+expect_output "the check" "From a second machine on this server's network, run:"
+expect_output "the check" "  curl --cacert <CA file> --resolve ${p}.installer.test:443:${managed_ip} https://${p}.installer.test${check_path}"
+expect_output "the check" "where <CA file> is the test ACME endpoint's roots"
+hrun grep -qE "^From this host, the listener sees [0-9.]+, (this host's own address|an address of Docker's)\. Another machine must be seen with its own\.$" "$check_log" ||
+  fail "the check did not see this host's own request as this host's or Docker's."
+seen="$(check_from_source "$check_path")"
+[[ "$seen" == "peer ${check_source}" ]] || fail "the check address answered '${seen}' to the stand-in, not its own address."
+# While it serves, port 80 answers a visitor as it always does, on a server with no access log (#319):
+# neither this plain-HTTP request nor a CA's challenge may reach the check's logger (read below).
+redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 10 \
+  --resolve "${p}.installer.test:80:${managed_ip}" "http://${p}.installer.test/visitor/page?x=1" || true)"
+[[ "$redirect" == "308 https://${p}.installer.test/visitor/page?x=1" ]] ||
+  fail "while the check served, port 80 answered '${redirect}', not its redirect to HTTPS."
+adapted="$(docker exec "$p_routing" caddy adapt --config /etc/caddy/managed/client-check --adapter caddyfile 2>/dev/null)" ||
+  fail "the check's configuration could not be adapted."
+hrun jq -e '[.apps.http.servers[]] | ([.[] | select(.logs != null)] | length == 1 and all(.[]; any(.listen[]; endswith(":443"))))
+  and ([.[] | select(any(.listen[]; endswith(":80")))] | length == 1 and all(.[]; .logs == null))' <<<"$adapted" >/dev/null ||
+  fail "in the check's configuration, port 80 has an access log, or a server other than the main site's HTTPS one does (#319)."
+check_answer $'\n'"${check_source}"$'\n'
+check_finished
+expect_output "the check" "  ${check_source}, another machine's address"
+expect_output "the check" "The check address is removed, and the routing service serves the sites as before."
+expect_output "the check" "Client addresses: client addresses verified on"
+expect_output "the check" ", from ${check_source}, by the attended check from another machine (ADR 0126)."
+[[ "$(hrun stat -c '%u %a' "$p_record")" == "0 600" ]] || fail "P's client-address record is not root's alone."
+record="$(hrun cat "$p_record")"
+for field in "seen=${check_source}" "confirmed=${check_source}" "listen=${managed_ip}" "docker-version=$(docker version --format '{{.Server.Version}}')" \
+  "binding=${managed_ip}:443/443/tcp ${managed_ip}:80/80/tcp"; do
+  grep -qxF -- "$field" <<<"$record" || fail "P's client-address record does not hold ${field}: ${record}"
+done
+grep -qE '^verified-at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$' <<<"$record" || fail "P's client-address record says no time."
+hrun test ! -e "$p_check_route" -a ! -e "$p_check_marker" || fail "the check's route or its marker outlived the command."
+seen="$(check_from_source "$check_path")"
+[[ "$seen" == "failed status 404" ]] || fail "the check address answered '${seen}' once the command ended, not 404."
+code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 10 \
+  --cacert "${managed_src}/deploy/acme-endpoint.test/public-roots.pem" --resolve "${p}.installer.test:443:${managed_ip}" \
+  "https://${p}.installer.test/api/v1/health/ready" || true)"
+[[ "$code" == 200 ]] || fail "P's sites answered ${code} after the check, not 200."
+check_output="$(docker logs "$p_routing" 2>/dev/null)"
+hrun jq -e -s --arg logger "http.log.access.ekklesia-client-address" '
+  length >= 2 and all(.[]; .logger == $logger and (.request.uri | test("^/\\.well-known/ekklesia-client-address/[0-9a-f]{32}$"))
+    and (.request | has("headers") or has("tls") | not) and (has("resp_headers") | not))' <<<"$check_output" >/dev/null || {
+  # What it held instead (#319): each line's logger, path with the token masked, and field names, never
+  # a value a header or a certificate carried.
+  hrun jq -n -R -r '[inputs | select(length > 0)] | "  \(length) line(s) of output:", (.[] | try (fromjson |
+    "  \(.logger // "no logger") \(.request.uri // "no request" | sub("[0-9a-f]{32}"; "<token>")); request fields \(
+    .request | if type == "object" then keys | join(",") else "none" end); response headers \(has("resp_headers"))")
+    catch "  a line that is not a JSON object")' <<<"$check_output" >&2 || true
+  fail "the routing service's output holds more than the check's requests, or their headers."
+}
+hrun jq -e '.managedProxy | .clientAddresses == "verified" and (.clientAddressesCheckedAt | type == "string") and
+  (has("clientAddressesReason") | not)' "$p_report" >/dev/null || fail "P's report does not say its client addresses are verified."
+! hrun grep -qF "$check_source" "$p_report" || fail "P's report names the second machine's address."
+# A restart, as an operator or Docker may make one, changes nothing it depends on.
+docker restart --time 10 "$p_routing" >/dev/null || fail "P's routing service could not be restarted."
+for _ in $(seq 1 60); do
+  [[ "$(docker inspect --format '{{.State.Health.Status}}' "$p_routing")" == healthy ]] && break
+  sleep 2
+done
+installer p-check-status 0 status --answers "${stage}/answers/p.env"
+expect_output "P's status, checked and restarted" "client addresses verified on"
+pass "verify-client-addresses: this host seen as itself or Docker, the stand-in as its own address and typed, recorded root's alone, the route gone after, only the check's requests logged, without headers, and port 80 redirecting unlogged meanwhile; status (after a restart) and the report say verified"
+
+# A check that saw only this host's own request, or whose typed address is not one the listener saw,
+# records nothing and keeps the earlier result; one cut off while its route serves leaves it for the
+# next install run, which removes it and still reads the check as verified.
+check_command p-check-nothing 1
+check_answer $'\n'
+check_finished
+expect_output "a check that saw nothing" "no request from another machine was seen: run the request above on the second machine, then this command again. Nothing was recorded;"
+[[ "$(hrun cat "$p_record")" == "$record" ]] || fail "a check that saw nothing changed the earlier record."
+check_command p-check-mismatch 1
+seen="$(check_from_source "$check_path")"
+[[ "$seen" == "peer ${check_source}" ]] || fail "the second check's address answered '${seen}' to the stand-in."
+check_answer $'\n192.0.2.31\n'
+check_finished
+expect_output "a mismatched address" "the address typed is not one the listener saw. Nothing was recorded; the check address is removed"
+[[ "$(hrun cat "$p_record")" == "$record" ]] || fail "a failed check changed the earlier record."
+hrun test ! -e "$p_check_route" -a ! -e "$p_check_marker" || fail "a failed check left its route or its marker."
+seen="$(check_from_source "$check_path")"
+[[ "$seen" == "failed status 404" ]] || fail "a failed check's address answered '${seen}', not 404."
+fault=client-check:serving
+installer p-check-cut 137 verify-client-addresses --answers "${stage}/answers/p.env"
+fault=""
+hrun test -e "$p_check_route" -a -e "$p_check_marker" || fail "the cut-off check left no route or marker to remove."
+check_path="$(hrun grep -o '/\.well-known/ekklesia-client-address/[0-9a-f]\{32\}' "$p_check_route" | sed -n 1p)"
+seen="$(check_from_source "$check_path")"
+[[ "$seen" == "peer ${check_source}" ]] || fail "the cut-off check's address answered '${seen}', so was not serving."
+# Its hour ends in the routing service itself, with nothing removing it. TEST-ONLY: the end the route
+# carries is brought forward to 45 seconds from now, as if its hour had nearly passed, and the routing
+# service started with it, as the cut-off command had done.
+check_until=$(($(date +%s) + 45))
+hrun sed -i "/expression int({time.now.unix}) < /s/< [0-9][0-9]*\$/< ${check_until}/" "$p_check_route"
+hrun grep -qF "expression int({time.now.unix}) < ${check_until}" "$p_check_route" || fail "the cut-off check's end could not be brought forward."
+docker restart --time 10 "$p_routing" >/dev/null || fail "P's routing service could not be restarted."
+for _ in $(seq 1 30); do
+  [[ "$(docker inspect --format '{{.State.Health.Status}}' "$p_routing")" == healthy ]] && break
+  sleep 1
+done
+seen="$(check_from_source "$check_path")"
+(($(date +%s) < check_until)) || fail "the routing service took the cut-off check's whole remaining time to start."
+[[ "$seen" == "peer ${check_source}" ]] || fail "before its end, the cut-off check's address answered '${seen}'."
+while (($(date +%s) <= check_until)); do sleep 1; done
+seen="$(check_from_source "$check_path")"
+[[ "$seen" == "failed status 404" ]] || fail "past its end, with nothing removing it, the check address answered '${seen}', not 404."
+hrun test -e "$p_check_route" -a -e "$p_check_marker" || fail "something removed the cut-off check before its end was shown."
+installer p-check-cleanup 0 install --answers "${stage}/answers/p.env"
+expect_output "an install run after a cut-off check" "An interrupted client-address check's address was removed, and the routing service started again without it."
+expect_output "an install run after a cut-off check" "Client addresses: client addresses verified on"
+hrun test ! -e "$p_check_route" -a ! -e "$p_check_marker" || fail "the install run left the cut-off check's route or marker."
+seen="$(check_from_source "$check_path")"
+[[ "$seen" == "failed status 404" ]] || fail "the cut-off check's address answered '${seen}' after the install run, not 404."
+[[ "$(hrun cat "$p_record")" == "$record" ]] || fail "a cut-off check changed the earlier record."
+pass "a check that saw only this host, or whose typed address the listener did not see, records nothing and keeps the earlier result; one cut off while serving stops answering at its end with nothing removing it, and the next install run removes it and still reads it verified"
+
+# What makes the result stale (ADR 0126). TEST-ONLY: the record is edited as such a change would leave
+# it. Docker's version alone asks for the check again; a networking change makes it unverified.
+hrun sed -i 's/^docker-version=.*/docker-version=0.0.0-test/' "$p_record"
+installer p-check-docker 0 status --answers "${stage}/answers/p.env"
+expect_output "Docker's version changed" "under Docker 0.0.0-test, which has since changed to"
+hrun jq -e '.managedProxy | .clientAddresses == "revalidate" and .clientAddressesReason == "docker-version"' "$p_report" >/dev/null ||
+  fail "P's report does not ask for the check again after Docker's version changed."
+hrun sed -i 's/^listen-interface=.*/listen-interface=test0/' "$p_record"
+installer p-check-interface 0 status --answers "${stage}/answers/p.env"
+expect_output "the interface changed" "no longer holds, as LISTEN_ADDRESS is on another interface, or no longer this host's"
+hrun jq -e '.managedProxy | .clientAddresses == "unverified" and .clientAddressesReason == "listen-interface"' "$p_report" >/dev/null ||
+  fail "P's report does not say the check no longer holds after the interface changed."
+docker rm --force "${project}-check-source" >/dev/null
+pass "Docker's version changing asks for the check again, and a networking change makes client addresses unverified, in status and the report"
+
 # Renewal, with no restart: the routing service replaces each certificate before it expires, and serves
 # the new one as it is.
 p_serial() {
@@ -3995,8 +4222,9 @@ v_ca_name="Site CA for ${v}.installer.test"
 [[ "$(sed -n 's/^ *Subject: CN *= *//p' <<<"$v_text")" == "$v_ca_name" ]] || fail "V's site CA is not named ${v_ca_name}."
 # Its last extension: the lines from it to the signature, which name each permitted subtree.
 v_constraints="$(sed -n '/X509v3 Name Constraints: critical/,/Signature Algorithm/p' <<<"$v_text" | sed '1d;$d;s/^ *//' | paste -sd ' ' -)"
-[[ "$v_constraints" == "Permitted: DNS:${v}.installer.test DNS:storage.${v}.installer.test" ]] ||
-  fail "V's site CA is not constrained, critically, to exactly its host names: ${v_constraints:-none}."
+# Every IP address excluded: without it the CA could sign for any address (Ekklesia-Security #23).
+[[ "$v_constraints" == "Permitted: DNS:${v}.installer.test DNS:storage.${v}.installer.test Excluded: IP:0.0.0.0/0.0.0.0 IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0" ]] ||
+  fail "V's site CA is not constrained, critically, to exactly its host names and no IP address: ${v_constraints:-none}."
 [[ "$(hrun stat -c '%u %a' "$v_site_ca" "${v_site_ca}/ca.key" "${v_site}/site.key")" == $'0 700\n0 600\n0 600' ]] ||
   fail "V's site CA and site key are not root's alone."
 ! hrun cmp -s "${v_site_ca}/ca.crt" "${etc_root}/${v}/tls/ca.crt" || fail "V's site CA is its installation CA."
@@ -4011,7 +4239,15 @@ hrun sh -c 'set -e; cd "$(mktemp -d)"
   if openssl verify -CAfile "$1/ca.crt" other.crt >result 2>&1; then exit 1; fi
   grep -q "permitted subtree violation" result' constraint "$v_site_ca" ||
   fail "OpenSSL did not refuse a certificate from V's site CA for another name."
-pass "V, its owner pending, exits 3; its site CA is its own, constrained critically to exactly its host names, and OpenSSL refuses one it signs for another name"
+# TEST-ONLY: and one it signs for V's own address, which no host name of V's names.
+hrun sh -c 'set -e; cd "$(mktemp -d)"
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout ip.key -subj /CN=address -out ip.csr 2>/dev/null
+  printf "subjectAltName = IP:%s\nbasicConstraints = CA:FALSE\nextendedKeyUsage = serverAuth\n" "$2" >ext
+  openssl x509 -req -in ip.csr -CA "$1/ca.crt" -CAkey "$1/ca.key" -set_serial 4243 -days 2 -extfile ext -out ip.crt 2>/dev/null
+  if openssl verify -CAfile "$1/ca.crt" ip.crt >result 2>&1; then exit 1; fi
+  grep -q "excluded subtree violation" result' constraint "$v_site_ca" "$v_ip" ||
+  fail "OpenSSL did not refuse a certificate from V's site CA for an IP address."
+pass "V, its owner pending, exits 3; its site CA is its own, constrained critically to exactly its host names, and OpenSSL refuses one it signs for another name or for an IP address"
 
 # Before publish: nothing answers on either port, and the routing service alone publishes.
 for name in $v_hosts; do
@@ -4135,6 +4371,182 @@ installer v-after-rotation 0 install --answers "${stage}/answers/v.env"
 expect_verified_again "V after its rotation" "doctor"
 [[ "$(v_served "${v}.installer.test" "${stage}/v-site-ca-new.crt")" == "200 2" ]] || fail "V's API is not served after its rotation."
 pass "ca-rotate --site: the new site CA beside the old and exported for the devices, the site certificate reissued from it once confirmed and served, then the new CA alone"
+
+# After a compromise (ADR 0112 §8, "Compromise"; ADR 0102 §15), rotate replaces the site CA at once, with
+# no overlap: the site certificate is issued again from a new site CA and served, a device that trusts
+# only the one from before is refused, and the run names every device, with the new CA's fingerprint.
+printf 'INSTANCE=%s\nETC_ROOT=%s\nSTATE_ROOT=%s\n' "$v" "$etc_root" "$state_root" | put "${stage}/answers/v-rotate.env"
+installer v-compromise-rotate 0 rotate --answers "${stage}/answers/v-rotate.env" --confirm "$v"
+expect_output "rotate on V" "The site CA is new, the site certificate is issued by it, and only it is trusted."
+expect_output "rotate on V" "The site CA is new: until a device trusts it, that device refuses the sites' certificate."
+[[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${v_site_ca}/ca.crt")" == 1 ]] || fail "V's site CA's trust is not one CA after rotate."
+v_rotated_fingerprint="$(hrun openssl x509 -noout -fingerprint -sha256 -in "${v_site_ca}/ca.crt" | sed 's/^[^=]*=//')"
+[[ "$v_rotated_fingerprint" != "$v_next_fingerprint" ]] || fail "rotate kept V's site CA."
+expect_output "rotate on V" "after checking its SHA-256 fingerprint ${v_rotated_fingerprint}"
+installer v-export-rotated 0 site-ca export --answers "${stage}/answers/v.env" --out "${stage}/v-site-ca-rotated.crt"
+hrun openssl verify -CAfile "${stage}/v-site-ca-rotated.crt" "${v_site}/site.crt" >/dev/null || fail "V's site certificate is not the rotated site CA's."
+[[ "$(v_served "${v}.installer.test" "${stage}/v-site-ca-rotated.crt")" == "200 2" ]] ||
+  fail "V's API answered $(v_served "${v}.installer.test" "${stage}/v-site-ca-rotated.crt") against the site CA rotate made."
+[[ "$(v_served "${v}.installer.test" "${stage}/v-site-ca-new.crt")" != "200 2" ]] ||
+  fail "a device trusting only the site CA from before rotate still reached V."
+pass "rotate on V replaces the site CA at once: the site certificate issued again from a new one and served, the one from before refused"
+
+# --- An address-only trial (ADDRESS_ONLY=yes; ADR 0125) ------------------------------------------
+
+step "An address-only trial (ADR 0125): reached by its address alone, its site CA locked to it, object storage on its own port"
+# W has no host name at all: every request below names its address, as a newcomer's browser does.
+w_ip=10.254.0.23
+add_listen_address "$w_ip"
+w_site_ca="${etc_root}/${w}/routing/site-ca"
+w_site="${etc_root}/${w}/routing/site"
+w_routing="ekklesia-${w}-routing-1"
+w_answers() { # w_answers [extra lines]: answers_for's without its host names, then the extra lines
+  answers_for "$w" | sed '/^HOSTNAME=/d;/^STORAGE_HOSTNAME=/d'
+  printf 'ADDRESS_ONLY=yes\nLISTEN_ADDRESS=%s\n%s' "$w_ip" "${1:-}"
+}
+w_answers | put "${stage}/answers/w.env"
+w_answers "HOSTNAME=${w}.installer.test"$'\n' | put "${stage}/answers/w-named.env"
+w_answers "PROXY=tunnel"$'\n' | put "${stage}/answers/w-tunnel.env"
+
+installer w-named 1 install --answers "${stage}/answers/w-named.env"
+expect_output "a host name with ADDRESS_ONLY" "HOSTNAME is refused with ADDRESS_ONLY=yes: the installation is reached by its address alone, with no host name (ADR 0125 §1)."
+installer w-tunnel 1 install --answers "${stage}/answers/w-tunnel.env"
+expect_output "a tunnel with ADDRESS_ONLY" "ADDRESS_ONLY=yes means PROXY=caddy (ADR 0125 §1), so PROXY=tunnel is refused."
+hrun test ! -e "${etc_root}/${w}" || fail "a refused address-only install made a directory."
+pass "ADDRESS_ONLY=yes refuses a host name and a tunnel, before anything is made"
+
+installer w-install 3 install --answers "${stage}/answers/w.env"
+expect_output "W" "Trial installation, reached by its address only: for trying Ekklesia, not for a church's real data."
+expect_output "W" "Reached at https://${w_ip}/ alone, by each device that trusts its site CA (ADR 0125)."
+expect_output "W" "ingress: the managed proxy, published on ${w_ip} ports 80, 443 and 8443 alone, answering nothing until publish (private-ca)"
+expect_output "W" "The site CA was made, for this server's address alone (ADR 0125 §3)."
+expect_output "W" "Closed until the initial owner exists: nothing answers on port 80, 443 or 8443."
+for name in "$w_ip" "${w_ip}:8443"; do expect_output "W" " ${name}: valid until"; done
+[[ "$(hrun sed -n 's/^\(hostnames\|address-only\|storage-port\)=//p' "${etc_root}/${w}/network")" == "${w_ip} ${w_ip}:8443"$'\n'"yes"$'\n'"8443" ]] ||
+  fail "W's network record does not hold its address, as its host names, and its storage port."
+w_setting() { hrun sed -n "s/^$1=//p" "${etc_root}/${w}/env/ekklesia.env" | tr -d '"'; }
+[[ "$(w_setting EKKLESIA_IDENTITY_BASE_URL) $(w_setting S3_DELIVERY_ENDPOINT)" == "https://${w_ip} https://${w_ip}:8443" ]] ||
+  fail "W's API is not told its origin and its delivery origin by address."
+# The site CA: permitting W's address alone and no host name; the site certificate naming the address.
+w_constraints="$(hrun openssl x509 -noout -text -in "${w_site_ca}/ca.crt" |
+  sed -n '/X509v3 Name Constraints: critical/,/Signature Algorithm/p' | sed '1d;$d;s/^ *//' | paste -sd ' ' -)"
+[[ "$w_constraints" == "Permitted: DNS:invalid IP:${w_ip}/255.255.255.255" ]] ||
+  fail "W's site CA is not constrained, critically, to its one address and no host name: ${w_constraints:-none}."
+# OpenSSL ends the extension's heading line with a space: trimmed, with each line's indent. The subject
+# in RFC 2253's form, which OpenSSL 3.0 and the harness's 3.5 print alike.
+w_names="$(hrun openssl x509 -noout -ext subjectAltName -subject -nameopt RFC2253 -in "${w_site}/site.crt" |
+  sed 's/^ *//;s/ *$//' | paste -sd ' ' -)"
+[[ "$w_names" == "X509v3 Subject Alternative Name: IP Address:${w_ip} subject=CN=Site certificate" ]] ||
+  fail "W's site certificate does not name its address alone, under a fixed common name: ${w_names:-none}."
+# TEST-ONLY: certificates the site CA signs for another address and for a host name, which a device that
+# trusts it refuses.
+for name in "IP:10.254.0.24" "DNS:bank.example.com" "DNS:${w}.installer.test"; do
+  hrun sh -c 'set -e; cd "$(mktemp -d)"
+    openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout other.key -subj /CN=other -out other.csr 2>/dev/null
+    printf "subjectAltName = %s\nbasicConstraints = CA:FALSE\nextendedKeyUsage = serverAuth\n" "$2" >ext
+    openssl x509 -req -in other.csr -CA "$1/ca.crt" -CAkey "$1/ca.key" -set_serial 4244 -days 2 -extfile ext -out other.crt 2>/dev/null
+    if openssl verify -CAfile "$1/ca.crt" other.crt >result 2>&1; then exit 1; fi
+    grep -q "permitted subtree violation" result' constraint "$w_site_ca" "$name" ||
+    fail "OpenSSL did not refuse a certificate from W's site CA for ${name}."
+done
+# Before publish: nothing answers on any of the three ports; the routing service alone publishes them.
+for port in 80 443 8443; do
+  if hrun curl -sk --noproxy '*' -o /dev/null --max-time 5 "https://${w_ip}:${port}/" ||
+    hrun curl -s --noproxy '*' -o /dev/null --max-time 5 "http://${w_ip}:${port}/"; then
+    fail "before publish, something answered on ${w_ip}:${port}."
+  fi
+done
+w_binding() { printf '"%s/tcp":[{"HostIp":"%s","HostPort":"%s"}]' "$1" "$w_ip" "$1"; }
+[[ "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$w_routing")" == "{$(w_binding 443),$(w_binding 80),$(w_binding 8443)}" ]] ||
+  fail "W's routing service publishes $(docker inspect --format '{{json .HostConfig.PortBindings}}' "$w_routing")."
+for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${w}"); do
+  [[ "$(docker inspect --format '{{.Name}}' "$id")" == "/${w_routing}" ||
+    "$(docker inspect --format '{{json .HostConfig.PortBindings}}' "$id")" == '{}' ]] ||
+    fail "$(docker inspect --format '{{.Name}}' "$id") publishes a port."
+done
+pass "W, its owner pending, exits 3, marked as a trial; its site CA permits its one address and no host name, and OpenSSL refuses one it signs for another address or a host name; nothing answers before publish, and exactly its three ports are published"
+
+installer w-export 0 site-ca export --answers "${stage}/answers/w.env" --out "${stage}/w-site-ca.crt"
+w_password="$(openssl rand -hex 24)"
+installer_with_password w-publish 0 "$w_password" install --answers "${stage}/answers/w.env"
+expect_output "W published" "Through the listener, ${w_ip}:443:"
+expect_output "W published" "Local readiness: verified through the listener, by the installation's host names."
+expect_output "W published" "The sites are open on ${w_ip}, ports 80, 443 and 8443."
+w_served() { # w_served <port> <path>: `<status> <HTTP version>`, verified against the export alone, no SNI
+  hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{http_version}' --max-time 10 \
+    --cacert "${stage}/w-site-ca.crt" "https://${w_ip}:${1}${2}" || true
+}
+[[ "$(w_served 443 /api/v1/health/ready)" == "200 2" ]] || fail "W's API answered $(w_served 443 /api/v1/health/ready) at its address."
+redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 "http://${w_ip}/" || true)"
+[[ "$redirect" == "308 https://${w_ip}/" ]] || fail "port 80 answered W with ${redirect}, not a redirect to HTTPS."
+if hrun curl -s --noproxy '*' -o /dev/null --max-time 5 "https://${w_ip}/"; then
+  fail "W's certificate verified with the public roots alone."
+fi
+code="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --max-time 5 "http://${w_ip}:8443/" || true)"
+[[ "$code" == 400 ]] || fail "W's storage port answered plain HTTP with ${code}."
+# TEST-ONLY: Core's own storage provider, as the API composes it, but reaching object storage through
+# W's storage port, as a browser reaches it; Node trusts the exported site CA alone besides its own.
+cat <<'SCRIPT' | put "${stage}/w-storage.mjs"
+const { createS3StorageProvider, createStorageProviderConfig } = await import(
+  "/opt/ekklesia/core/dist/storage/index.js"
+);
+const origin = process.env.W_STORAGE_ORIGIN;
+const provider = createS3StorageProvider(
+  createStorageProviderConfig(
+    {
+      accessKey: process.env.S3_ACCESS_KEY,
+      bucketPrefix: "ekklesia-trial",
+      deliveryEndpoint: origin,
+      endpoint: origin,
+      forcePathStyle: true,
+      region: "us-east-1",
+      secretKey: process.env.S3_SECRET_KEY,
+    },
+    { environment: "production" },
+  ),
+);
+const bucket = "ekklesia-trial-check";
+const body = new TextEncoder().encode("through the storage port\n");
+await provider.ensureBucket(bucket);
+await provider.put(bucket, "trial/object.txt", body, {
+  contentLength: body.byteLength,
+  contentType: "text/plain",
+});
+const url = new URL((await provider.createReadUrl(bucket, "trial/object.txt", { expiresInSeconds: 300 })).url);
+const read = await fetch(url, { headers: { origin: process.env.W_DASHBOARD_ORIGIN, cookie: "probe=1" } });
+const text = await read.text();
+const edited = await fetch(new URL(url.href.replace("object.txt", "object.txu")));
+await provider.delete(bucket, "trial/object.txt");
+console.log(`origin ${url.origin}`);
+console.log(`read ${read.status} ${text === "through the storage port\n"}`);
+console.log(`csp ${read.headers.get("content-security-policy")}`);
+console.log(`nosniff ${read.headers.get("x-content-type-options")}`);
+console.log(`cors ${read.headers.get("access-control-allow-origin")}`);
+console.log(`set-cookie ${read.headers.get("set-cookie") ?? "none"}`);
+console.log(`edited ${edited.status}`);
+SCRIPT
+hrun chmod 644 "${stage}/w-storage.mjs"
+w_storage="$(docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges "${label[@]}" \
+  -e "W_STORAGE_ORIGIN=https://${w_ip}:8443" -e "W_DASHBOARD_ORIGIN=https://${w_ip}" \
+  -e "S3_ACCESS_KEY=$(hrun sed -n 's/^S3_ACCESS_KEY=//p' "${etc_root}/${w}/env/ekklesia.env")" \
+  -e "S3_SECRET_KEY=$(hrun sed -n 's/^S3_SECRET_KEY=//p' "${etc_root}/${w}/env/ekklesia.env")" \
+  -e NODE_EXTRA_CA_CERTS=/check/ca.crt -v "${stage}/w-site-ca.crt:/check/ca.crt:ro" \
+  -v "${stage}/w-storage.mjs:/check/storage.mjs:ro" --entrypoint node "$(image_of "$w")" /check/storage.mjs 2>&1)" || {
+  printf '%s\n' "$w_storage" | tail -n 20 >&2
+  fail "Core's storage provider could not use W's object storage through its storage port."
+}
+[[ "$w_storage" == "origin https://${w_ip}:8443"$'\n'"read 200 true"$'\n'"csp sandbox"$'\n'"nosniff nosniff"$'\n'"cors https://${w_ip}"$'\n'"set-cookie none"$'\n'"edited 403" ]] ||
+  fail "W's object storage, through its storage port, answered: ${w_storage//$'\n'/; }."
+pass "publish opens W at https://${w_ip}, verified against the exported site CA alone over HTTP/2 with no host name, port 80 redirecting; a signed link from Core's own provider is read through the storage port, sandboxed, and refused once edited"
+
+installer w-status 0 status --answers "${stage}/answers/w.env"
+expect_output "W's status" "Trial:         Trial installation, reached by its address only: for trying Ekklesia, not for a church's real data."
+expect_output "W's status" "Managed proxy: on ${w_ip}, TCP ports 80, 443 and 8443: published since"
+w_before="$(instance_state "$w")"
+installer w-again 0 install --answers "${stage}/answers/w.env"
+expect_verified_again "W again" "doctor"
+diff <(printf '%s\n' "$w_before") <(printf '%s\n' "$(instance_state "$w")") >&2 || fail "W's re-run changed something."
+pass "W's status says it is a trial; a re-run of W verifies every step again and changes nothing"
 
 fi # remote
 if runs_part lifecycle; then

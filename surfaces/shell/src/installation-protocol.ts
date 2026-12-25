@@ -1,9 +1,9 @@
 import { type EkklesiaHostConfig, resolveApiUrl } from "./host-protocol.js";
 
 /**
- * How the shell reads the church's name and logo, and how Settings → General and Branding change them
+ * How the shell reads the church's name and logo, how Settings → Branding changes them
  * (ADR 0102 §9, ADR 0046; the routes are slice S4b's, `apps/api/src/installation-routes.ts` and
- * `apps/api/src/installation-settings-routes.ts`).
+ * `apps/api/src/installation-settings-routes.ts`), and what Settings → System shows (ADR 0130).
  *
  * Part of the shell's protocol boundary, beside `host-protocol.ts` and `mail-protocol.ts`: framework
  * free, touching no browser global, every URL resolved through {@link resolveApiUrl}, and every
@@ -66,7 +66,7 @@ export const NEUTRAL_PRESENTATION: InstallationPresentation = Object.freeze({
   sidebar: "name",
 });
 
-/** Settings → General and Branding's view: the presentation, with each field's revision. */
+/** Settings → Branding's view: the presentation, with each field's revision. */
 export interface InstallationSettings extends InstallationPresentation {
   readonly nameRevision: number;
   readonly logoRevision: number;
@@ -261,7 +261,7 @@ export function parseInstallationPresentation(
   });
 }
 
-/** Strict, total validation of Settings → General and Branding's view. */
+/** Strict, total validation of Settings → Branding's view. */
 export function parseInstallationSettings(
   config: EkklesiaHostConfig,
   value: unknown,
@@ -310,7 +310,7 @@ export async function readInstallationPresentation(
   );
 }
 
-/** `GET`: what Settings → General and Branding show. The platform owner's alone (`403` otherwise). */
+/** `GET`: what Settings → Branding shows. The platform owner's alone (`403` otherwise). */
 export async function readInstallationSettings(
   config: EkklesiaHostConfig,
   signal?: AbortSignal,
@@ -411,5 +411,140 @@ export async function removeInstallationLogo(
       "no-store",
       signal,
     ),
+  );
+}
+
+/** Settings → System (ADR 0130, `apps/api/src/installation-system-routes.ts`). */
+export const INSTALLATION_SYSTEM_PATH = "/api/v1/installation/system";
+
+/** What this process did with a module: started it, left it off, or could not start it. */
+export type SystemModuleState = "running" | "disabled" | "blocked";
+const SYSTEM_MODULE_STATES: readonly SystemModuleState[] = ["running", "disabled", "blocked"];
+
+export interface SystemModule {
+  readonly id: string;
+  readonly name: string;
+  readonly version: string;
+  readonly state: SystemModuleState;
+  /** A change waits for the server to restart. */
+  readonly restartRequired: boolean;
+}
+
+export type SystemBackupsState = "ok" | "attention" | "not-set-up" | "not-reported";
+const SYSTEM_BACKUPS_STATES: readonly SystemBackupsState[] = [
+  "ok",
+  "attention",
+  "not-set-up",
+  "not-reported",
+];
+export type SystemCertificatesState = "ok" | "attention" | "not-reported";
+const SYSTEM_CERTIFICATES_STATES: readonly SystemCertificatesState[] = [
+  "ok",
+  "attention",
+  "not-reported",
+];
+
+export interface InstallationSystem {
+  /** The build, as one line: a release's version, or a development build's with its revision. */
+  readonly version: string;
+  readonly channel: "release" | "development";
+  readonly modules: readonly SystemModule[];
+  readonly backups: { readonly state: SystemBackupsState; readonly lastSuccessAt?: string };
+  readonly certificates: { readonly state: SystemCertificatesState; readonly validUntil?: string };
+}
+
+/** A plain object holding every required key, and no key outside required and optional. */
+function within(
+  value: unknown,
+  required: readonly string[],
+  optional: readonly string[],
+): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw invalid();
+  }
+  const record = value as Record<string, unknown>;
+  if (
+    !required.every((key) => Object.hasOwn(record, key)) ||
+    !Object.keys(record).every((key) => required.includes(key) || optional.includes(key))
+  ) {
+    throw invalid();
+  }
+  return record;
+}
+
+/** Short text: a module's id, name or version, or the build's version. */
+function shortText(value: unknown, maximum: number): string {
+  if (typeof value !== "string" || value.trim() === "" || value.length > maximum) {
+    throw invalid();
+  }
+  return value;
+}
+
+function oneOf<T extends string>(value: unknown, allowed: readonly T[]): T {
+  if (typeof value !== "string" || !(allowed as readonly string[]).includes(value)) {
+    throw invalid();
+  }
+  return value as T;
+}
+
+/** A time the server wrote: RFC 3339 in UTC, as the installer records it. */
+function instant(value: unknown): string {
+  if (
+    typeof value !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/u.test(value) ||
+    Number.isNaN(Date.parse(value))
+  ) {
+    throw invalid();
+  }
+  return value;
+}
+
+function parseSystemModule(value: unknown): SystemModule {
+  const record = exact(value, ["id", "name", "version", "state", "restartRequired"]);
+  if (typeof record.restartRequired !== "boolean") {
+    throw invalid();
+  }
+  return Object.freeze({
+    id: shortText(record.id, 64),
+    name: shortText(record.name, 200),
+    restartRequired: record.restartRequired,
+    state: oneOf(record.state, SYSTEM_MODULE_STATES),
+    version: shortText(record.version, 128),
+  });
+}
+
+export function parseInstallationSystem(value: unknown): InstallationSystem {
+  const record = exact(value, ["version", "channel", "modules", "backups", "certificates"]);
+  if (!Array.isArray(record.modules) || record.modules.length > 500) {
+    throw invalid();
+  }
+  const backups = within(record.backups, ["state"], ["lastSuccessAt"]);
+  const certificates = within(record.certificates, ["state"], ["validUntil"]);
+  return Object.freeze({
+    backups: Object.freeze({
+      state: oneOf(backups.state, SYSTEM_BACKUPS_STATES),
+      ...(backups.lastSuccessAt === undefined
+        ? {}
+        : { lastSuccessAt: instant(backups.lastSuccessAt) }),
+    }),
+    certificates: Object.freeze({
+      state: oneOf(certificates.state, SYSTEM_CERTIFICATES_STATES),
+      ...(certificates.validUntil === undefined
+        ? {}
+        : { validUntil: instant(certificates.validUntil) }),
+    }),
+    channel: oneOf(record.channel, ["release", "development"] as const),
+    modules: Object.freeze(record.modules.map(parseSystemModule)),
+    version: shortText(record.version, 200),
+  });
+}
+
+/** `GET`: what Settings → System shows. The platform owner's alone (`403` otherwise). */
+export async function readInstallationSystem(
+  config: EkklesiaHostConfig,
+  signal?: AbortSignal,
+): Promise<InstallationSystem> {
+  return parseInstallationSystem(
+    await request(config, "GET", INSTALLATION_SYSTEM_PATH, { kind: "none" }, "no-store", signal),
   );
 }

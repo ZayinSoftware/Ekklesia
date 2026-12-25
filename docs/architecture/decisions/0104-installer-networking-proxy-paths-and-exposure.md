@@ -14,9 +14,10 @@
     decisions is made by a reviewed amending or superseding ADR.
   - **Amended by [0112](0112-certificate-management-managed-proxy-and-dns-01.md)** (§2, §9, §12:
     the managed proxy's answers, its publication check and certificates),
-    **[0113](0113-existing-cloudflare-tunnel-c1.md)** (§2, §6, §12: the existing tunnel, C1) and
+    **[0113](0113-existing-cloudflare-tunnel-c1.md)** (§2, §6, §12: the existing tunnel, C1),
     **[0114](0114-remote-proxy-source-check-and-verification.md)** (§13: the proxy on another
-    machine).
+    machine) and **[0125](0125-address-only-trial-installations.md)** (§2, §9, §11: a trial reached
+    by its address alone).
 - Date: 2026-12-03; amended 2026-12-04
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md) §7: how its paths are offered,
   checked and reported, and the slicing of S3.

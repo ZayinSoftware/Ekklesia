@@ -42,15 +42,7 @@ const OWNER_ACCESS = {
   roles: true,
 } as const;
 // In the server's own order (`SETTINGS_SECTION_NAMES`), which the shell keeps.
-const OWNER_SECTIONS = [
-  "general",
-  "branding",
-  "accounts",
-  "access",
-  "displays",
-  "navigation",
-  "system",
-];
+const OWNER_SECTIONS = ["branding", "accounts", "access", "displays", "navigation", "system"];
 
 const SAM = directoryAccount({
   displayName: "Sam Rivera",
@@ -143,9 +135,7 @@ describe("Accounts appears when the Settings response lists it, and only then", 
     );
     const cards = dom.all("settings-summary-accounts");
     expect(cards).toHaveLength(1);
-    expect(plain(cards[0]?.textContent)).toContain(
-      "Everyone who can sign in, and whether they can.",
-    );
+    expect(plain(cards[0]?.textContent)).toContain("Who can sign in.");
     // The landing page reads nothing from the directory: that would be a recorded read.
     expect(directoryCalls(server)).toEqual([]);
     // In navigation order: the Accounts card comes just before Roles & Access's.

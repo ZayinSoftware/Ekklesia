@@ -12,6 +12,7 @@
 #   sudo deploy/ekklesia-install maintenance certificates [--instance NAME] [--reissue NAME]
 #   sudo deploy/ekklesia-install ca-rotate [--instance NAME] [--confirm NAME] [--finish]
 #   sudo deploy/ekklesia-install site-ca export --out FILE [--instance NAME]
+#   sudo deploy/ekklesia-install verify-client-addresses [--instance NAME]
 #   sudo deploy/ekklesia-install rotate [--answers FILE] [--instance NAME] [--confirm NAME]
 #   sudo deploy/ekklesia-install tunnel-remove    [--answers FILE] [--instance NAME] [--confirm NAME]
 #   sudo deploy/ekklesia-install tunnel-provision --answers FILE [--instance NAME] [--confirm NAME]
@@ -203,6 +204,7 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --confirm NAME
        ekklesia-install ca-rotate [--answers FILE] [--instance NAME] --finish --confirm NAME
        ekklesia-install site-ca export --out FILE [--answers FILE] [--instance NAME]
+       ekklesia-install verify-client-addresses [--answers FILE] [--instance NAME]
        ekklesia-install tunnel-remove    [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install tunnel-provision --answers FILE [--instance NAME] [--confirm NAME]
        ekklesia-install proxy-client issue|renew --name PROXY (--csr FILE | --generate-key)
@@ -355,6 +357,7 @@ answer_known() {
   PROXY | ORIGINS | DASHBOARD_HOSTNAME | PRIVATE | PUBLIC_HOSTNAMES | PROXY_CA_FILE | PROXY_GROUP | PROXY_PORTS) return 0 ;;
   PROXY_LISTEN | PROXY_CLIENTS) return 0 ;;
   CERTIFICATES | LISTEN_ADDRESS | DNS_PROVIDER | "$DNS_TOKEN_ANSWER" | DNS_CHALLENGE_DOMAIN) return 0 ;;
+  ADDRESS_ONLY | STORAGE_PORT) return 0 ;;
   TUNNEL | "$TUNNEL_TOKEN_ANSWER" | CLOUDFLARE_ACCOUNT_ID | CLOUDFLARE_ZONE_ID | "$CLOUDFLARE_TOKEN_ANSWER") return 0 ;;
   LEAVE_CLOUDFLARE_RESOURCES) return 0 ;;
   MODULE_[1-9]) return 0 ;;
@@ -392,9 +395,12 @@ load_answers() {
   done <"$file"
 }
 
+# valid_hostname <value>: a fully qualified host name in lower case. Its last label is never all digits
+# (RFC 3696 §2), so an IPv4 address is never read as one: an installation reached by its address alone
+# says so (ADDRESS_ONLY, ADR 0125).
 valid_hostname() {
   local value="$1" label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
-  ((${#value} <= 253)) && [[ "$value" =~ ^${label}(\.${label})+$ ]]
+  ((${#value} <= 253)) && [[ "$value" =~ ^${label}(\.${label})+$ && ! "${value##*.}" =~ ^[0-9]+$ ]]
 }
 
 valid_root() {
@@ -434,6 +440,10 @@ valid_answer() {
     }
     ;;
   HOSTNAME | STORAGE_HOSTNAME | DASHBOARD_HOSTNAME)
+    [[ ! "$value" =~ ^[0-9]+(\.[0-9]+){3}$ ]] || {
+      echo "${key} must be a host name, not an address. To reach the installation by this server's address alone, as a trial, give ADDRESS_ONLY=yes and LISTEN_ADDRESS instead of host names (ADR 0125)."
+      return 1
+    }
     valid_hostname "$value" || {
       echo "${key} must be a fully qualified host name in lower case, such as ekklesia.example.org."
       return 1
@@ -458,7 +468,7 @@ valid_answer() {
       return 1
     }
     ;;
-  CONFIRM_MIGRATIONS | PRERELEASE | PRIVATE)
+  CONFIRM_MIGRATIONS | PRERELEASE | PRIVATE | ADDRESS_ONLY)
     [[ "$value" == yes || "$value" == no ]] || {
       echo "${key} must be yes or no."
       return 1
@@ -486,6 +496,14 @@ valid_answer() {
     [[ "$value" == *:* && "$listen_port" =~ ^[1-9][0-9]{0,4}$ ]] && ((listen_port <= 65535)) &&
       ipv4_valid "$listen_address" && [[ "$listen_address" != 0.0.0.0 ]] || {
       echo "PROXY_LISTEN must be one IPv4 address of this host and a port, such as 192.168.1.10:8443: never 0.0.0.0, and never a host name."
+      return 1
+    }
+    ;;
+  STORAGE_PORT)
+    # ADR 0125 §1: object storage's own port beside 80 and 443, never the routing service's health
+    # check (2020, on its own loopback).
+    [[ "$value" =~ ^[1-9][0-9]{3,4}$ ]] && ((value >= 1024 && value <= 65535 && value != 2020)) || {
+      echo "STORAGE_PORT must be a TCP port from 1024 to 65535, other than 2020, such as 8443."
       return 1
     }
     ;;
@@ -740,10 +758,13 @@ resolve_instance() {
 }
 
 resolve_install_answers() {
-  answer HOSTNAME "The Dashboard's host name (for example: ekklesia.example.org)"
-  answer STORAGE_HOSTNAME "Object storage's host name (for example: storage.ekklesia.example.org)"
-  [[ "${answers[HOSTNAME]}" != "${answers[STORAGE_HOSTNAME]}" ]] ||
-    die "HOSTNAME and STORAGE_HOSTNAME must differ: browsers reach object storage on its own host name."
+  resolve_address_only
+  if [[ "${answers[ADDRESS_ONLY]}" == no ]]; then
+    answer HOSTNAME "The Dashboard's host name (for example: ekklesia.example.org)"
+    answer STORAGE_HOSTNAME "Object storage's host name (for example: storage.ekklesia.example.org)"
+    [[ "${answers[HOSTNAME]}" != "${answers[STORAGE_HOSTNAME]}" ]] ||
+      die "HOSTNAME and STORAGE_HOSTNAME must differ: browsers reach object storage on its own host name."
+  fi
   local entry service cpus memory
   for entry in "${DEFAULT_LIMITS[@]}"; do
     read -r service cpus memory <<<"$entry"
@@ -751,6 +772,93 @@ resolve_install_answers() {
     answer "$(limit_key "$service" memory)" "" "$memory"
   done
   resolve_builder_answers
+}
+
+# --- Address-only trial installations (ADR 0125) ---------------------------------------------------
+# ADDRESS_ONLY=yes: the installation is reached by this host's address alone, LISTEN_ADDRESS, with no
+# host name: the Dashboard and the API at https://<address>, object storage at
+# https://<address>:<STORAGE_PORT>. It is for trying Ekklesia on one's own network, and is marked as a
+# trial wherever the installation is reported (§6); nothing is relaxed for it.
+#   - It chooses PROXY=caddy, CERTIFICATES=private-ca, PRIVATE=yes and ORIGINS=same, and refuses every
+#     host name answer (§1). It is recorded, with STORAGE_PORT, in the `network` file, and never changed.
+#   - The address stands where host names stand (§2): HOSTNAME is the address, and STORAGE_HOSTNAME the
+#     address and STORAGE_PORT, as the installer's own values. They are recorded as the installation's
+#     host names, and every check that reads host names reads them.
+#   - The site CA permits that one address and no host name, and the site certificate names the address
+#     (server-certificate.sh, §3); its common name is a fixed word, never the dotted address.
+#   - The managed proxy publishes STORAGE_PORT too (§4), and object storage's site there passes no
+#     cookie either way and serves nothing that runs as a page (§5).
+#   - A proof restore or a takeover of a trial's backup is refused (§6).
+
+readonly STORAGE_PORT_DEFAULT=8443
+readonly SITE_ADDRESS_COMMON_NAME="Site certificate"
+readonly TRIAL_WORDS="Trial installation, reached by its address only: for trying Ekklesia, not for a church's real data."
+
+# address_only: whether this installation is reached by its address alone, as resolved or recorded.
+address_only() { [[ "${answers[ADDRESS_ONLY]:-$(recorded_network address-only)}" == yes ]]; }
+# storage_port: object storage's port on that address, as resolved or recorded.
+storage_port() { printf '%s' "${answers[STORAGE_PORT]:-$(recorded_network storage-port)}"; }
+
+# resolve_address_only: ADDRESS_ONLY given, else as recorded (an installation recorded without it is not
+# one), else offered at a terminal when no host name was given, else no. An install run never changes it.
+# With yes, the answers it chooses and the host names its address stands for (resolve_address_answers).
+resolve_address_only() {
+  local recorded=""
+  if [[ -f "$(network_file)" || -f "$etc_directory/env/ekklesia.env" ]]; then
+    recorded="$(recorded_network address-only)"
+    recorded="${recorded:-no}"
+  fi
+  if [[ -n "${answers[ADDRESS_ONLY]+set}" ]]; then
+    answer ADDRESS_ONLY ""
+    [[ -z "$recorded" || "$recorded" == "${answers[ADDRESS_ONLY]}" ]] ||
+      die "ADDRESS_ONLY differs from what instance ${instance} was installed with (${recorded}); an install run never changes how it is reached. Nothing was changed."
+  elif [[ -n "$recorded" ]]; then
+    answers[ADDRESS_ONLY]="$recorded"
+  elif [[ -z "${answers[HOSTNAME]+set}" && -z "${answers[STORAGE_HOSTNAME]+set}" && -t "$operator_input" ]]; then
+    say "An installation is reached by two host names of your own, or, to try Ekklesia on your own network, by"
+    say "this server's address alone. Reached by its address, it is a trial: for trying Ekklesia, not for a"
+    say "church's real data. Its address cannot change later, so reserve it on your router first."
+    answer ADDRESS_ONLY "Reach it by this server's address alone, as a trial? (yes or no)"
+  else
+    answers[ADDRESS_ONLY]=no
+  fi
+  if [[ "${answers[ADDRESS_ONLY]}" == yes ]]; then
+    resolve_address_answers
+  else
+    [[ -z "${answers[STORAGE_PORT]+set}" ]] || die "STORAGE_PORT is only for ADDRESS_ONLY=yes (ADR 0125 §1). Nothing was changed."
+  fi
+}
+
+# resolve_address_answers: with ADDRESS_ONLY=yes, what it chooses, each refused if given otherwise; every
+# host name refused; LISTEN_ADDRESS (required) and STORAGE_PORT (8443 by default), each as given, else
+# as recorded, and never changed; then the host names the address stands for. LISTEN_ADDRESS is checked
+# fully with the managed proxy's other answers (resolve_managed_answers).
+resolve_address_answers() {
+  local key value pair recorded
+  for pair in PROXY=caddy CERTIFICATES=private-ca PRIVATE=yes ORIGINS=same; do
+    key="${pair%%=*}" value="${pair#*=}"
+    [[ -z "${answers[$key]+set}" || "${answers[$key]}" == "$value" ]] ||
+      die "ADDRESS_ONLY=yes means ${pair} (ADR 0125 §1), so ${key}=${answers[$key]} is refused. Nothing was changed."
+    answers["$key"]="$value"
+  done
+  for key in HOSTNAME STORAGE_HOSTNAME DASHBOARD_HOSTNAME PUBLIC_HOSTNAMES; do
+    [[ -z "${answers[$key]+set}" ]] ||
+      die "${key} is refused with ADDRESS_ONLY=yes: the installation is reached by its address alone, with no host name (ADR 0125 §1). Nothing was changed."
+  done
+  managed_answer LISTEN_ADDRESS listen-address "This server's own IPv4 address on your network, which its devices reach it by, reserved on your router (for example: 192.168.1.10)"
+  recorded="$(recorded_network storage-port)"
+  if [[ -n "${answers[STORAGE_PORT]+set}" ]]; then
+    answer STORAGE_PORT ""
+    [[ -z "$recorded" || "$recorded" == "${answers[STORAGE_PORT]}" ]] ||
+      die "STORAGE_PORT differs from what instance ${instance} was installed with (${recorded}); an install run never changes how it is reached. Nothing was changed."
+  elif [[ -n "$recorded" ]]; then
+    answers[STORAGE_PORT]="$recorded"
+  else
+    answer STORAGE_PORT "" "$STORAGE_PORT_DEFAULT"
+  fi
+  # The installer's own values, never answers the operator gave: they are not kept as given ones.
+  answers[HOSTNAME]="${answers[LISTEN_ADDRESS]}"
+  answers[STORAGE_HOSTNAME]="${answers[LISTEN_ADDRESS]}:${answers[STORAGE_PORT]}"
 }
 
 # The image build's own limits (owner decision B1): they constrain the builder that runs it.
@@ -775,14 +883,15 @@ recorded_network() { marker_get "$(network_file)" "$1"; }
 
 # network_answer <key> <recorded key> <default>: the answer, else the recorded value, else the default.
 # A given answer that differs from the recorded one is refused: an install run never changes it. The one
-# exception is a verified takeover's PROXY=none, which is the restore's own (restore_host_answers forces
-# it), never the installation's: the install run that takes it over gives the live PROXY, and records it
-# before the instance leaves isolation (command_install), so a run that continues the takeover is held
-# to it like any other.
+# exception is a verified takeover's PROXY=none, and the PRIVATE recorded with it, which are the
+# restore's own (restore_host_answers forces PROXY=none, so PRIVATE decided nothing there), never the
+# installation's: the install run that takes it over gives the live PROXY and PRIVATE (a tunnel, or any
+# public path, needs PRIVATE=no), and records them before the instance leaves isolation
+# (command_install), so a run that continues the takeover is held to them like any other.
 network_answer() {
   local key="$1" recorded
   recorded="$(recorded_network "$2")"
-  if [[ "$key" == PROXY && "$recorded" == none ]] && takeover_unbound; then
+  if [[ "$key" == PROXY || "$key" == PRIVATE ]] && [[ "$(recorded_network proxy)" == none ]] && takeover_unbound; then
     recorded=""
   fi
   if [[ -n "${answers[$key]+set}" ]]; then
@@ -869,6 +978,23 @@ add_isolation_overlay() {
   compose_args+=(--file "$overlay")
 }
 
+# only_present_compose_files: compose_args without each `--file` that is not there yet. An overlay an
+# install run adds (its ingress, its backups) is written only by a later step, and Compose refuses a file
+# that is not there; what runs now, a restore's isolated instance above all, was started without it. For
+# a command about what runs now: run it in a subshell, or keep compose_args to put back.
+only_present_compose_files() {
+  local index
+  local -a present=()
+  for ((index = 0; index < ${#compose_args[@]}; index++)); do
+    if [[ "${compose_args[index]}" == --file && ! -f "${compose_args[index + 1]:-}" ]]; then
+      index=$((index + 1))
+      continue
+    fi
+    present+=("${compose_args[index]}")
+  done
+  compose_args=("${present[@]}")
+}
+
 # restore_leave_isolation: an install run takes over a verified takeover (§15 step 9: only then may the
 # restore leave isolation), once every check that can refuse the run has passed. The record says
 # `taking-over` first, so whatever stops the run from here leaves an instance status shows as being taken
@@ -879,7 +1005,7 @@ add_isolation_overlay() {
 # (restore_taken_over).
 restore_leave_isolation() {
   local index overlay
-  local -a kept=() running=() every=()
+  local -a kept=() every=()
   overlay="$(isolation_file)"
   restore_mode="$(recorded_restore mode)"
   restore_chosen[run]="$(recorded_restore run)"
@@ -890,17 +1016,9 @@ restore_leave_isolation() {
     say "Taking over: instance ${instance}, restored from run ${restore_chosen[run]}, continues the takeover an earlier install run began."
   fi
   if [[ -f "$overlay" ]]; then
-    # Stopped with the files it runs with: an overlay this run adds (its ingress, its backups) is written
-    # only by a later step, and Compose refuses a file that is not there.
-    for ((index = 0; index < ${#compose_args[@]}; index++)); do
-      if [[ "${compose_args[index]}" == --file && ! -f "${compose_args[index + 1]:-}" ]]; then
-        index=$((index + 1))
-        continue
-      fi
-      running+=("${compose_args[index]}")
-    done
+    # Stopped with the files it runs with.
     every=("${compose_args[@]}")
-    compose_args=("${running[@]}")
+    only_present_compose_files
     compose down --remove-orphans >/dev/null 2>&1 ||
       die "instance ${instance}'s isolated services could not be stopped, so it has not left isolation: it is still isolated, and is shown as being taken over until an install run finishes taking it over. Run ekklesia-install install --answers <file> again; nothing else was changed."
     compose_args=("${every[@]}")
@@ -1224,6 +1342,9 @@ write_network() {
   # Only one with the managed proxy its certificates, its address and its public network (ADR 0112).
   [[ "${answers[PROXY]}" != caddy ]] ||
     content+=$'\n'"certificates=${answers[CERTIFICATES]}"$'\n'"listen-address=${answers[LISTEN_ADDRESS]}"$'\n'"public-subnet=${4-}"
+  # Only one reached by its address alone that, and object storage's port (ADR 0125 §1).
+  [[ "${answers[ADDRESS_ONLY]:-no}" != yes ]] ||
+    content+=$'\n'"address-only=yes"$'\n'"storage-port=${answers[STORAGE_PORT]}"
   # With DNS-01, its provider and the zone its challenges are delegated to, if any (ADR 0112 §5).
   [[ "${answers[PROXY]}" != caddy || "${answers[CERTIFICATES]}" != dns-01 ]] ||
     content+=$'\n'"dns-provider=${answers[DNS_PROVIDER]}"$'\n'"dns-challenge-domain=${answers[DNS_CHALLENGE_DOMAIN]:-}"
@@ -5917,6 +6038,13 @@ managed_caddyfile_content() {
     printf '\t# serves the site certificate, from the site CA (CERTIFICATES=private-ca), and nothing is ever\n'
     printf '\t# obtained from any CA.\n'
     printf '\tadmin off\n\tpersist_config off\n\tauto_https disable_certs\n'
+    if address_only; then
+      # ADR 0125 §4: a client sends no server name for an address, and inside its container the routing
+      # service is reached on its own address, never the published one, so it is told which name such a
+      # handshake is for. Without it, every browser's handshake fails.
+      printf '\t# A handshake with no server name, as every client sends for an address, is for this one.\n'
+      printf '\tdefault_sni %s\n' "$(listen_address)"
+    fi
   else
     printf '\t# No administration endpoint, and the configuration is this file alone. One issuer, explicitly:\n'
     printf '\t# the ACME endpoint of this checkout (%s), with no fallback to another CA and no\n' "$ACME_ENDPOINT_FILE"
@@ -5951,6 +6079,8 @@ http://127.0.0.1:2020 {
 HEALTH
   if managed_dns; then
     caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | dns_site_issuers
+  elif managed_private_ca && address_only; then
+    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | site_certificate_lines | address_storage_lines
   elif managed_private_ca; then
     caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | site_certificate_lines
   else
@@ -5961,8 +6091,9 @@ HEALTH
 # managed_start: the routing service's command. The marker, read when it starts, chooses the
 # configuration; a restart is what puts a new choice in service.
 managed_start() {
-  printf 'if [ -e %s/published ]; then exec caddy run --config %s/Caddyfile --adapter caddyfile; fi; exec caddy run --config %s/challenge.json' \
-    "$MANAGED_CONTAINER_DIRECTORY" "$MANAGED_CONTAINER_DIRECTORY" "$MANAGED_CONTAINER_DIRECTORY"
+  local d="$MANAGED_CONTAINER_DIRECTORY"
+  printf 'if [ -e %s/published ]; then if [ -e %s/client-check ]; then exec caddy run --config %s/client-check --adapter caddyfile; fi; exec caddy run --config %s/Caddyfile --adapter caddyfile; fi; exec caddy run --config %s/challenge.json' \
+    "$d" "$d" "$d" "$d" "$d"
 }
 
 # managed_digest: what the routing service runs with, whichever configuration the marker chooses. Its
@@ -5976,12 +6107,49 @@ managed_digest() {
   } | digest_of
 }
 
+# managed_ports: the TCP ports the routing service publishes on LISTEN_ADDRESS, one per line: 80 and 443,
+# and an address-only trial's object storage port (ADR 0125 §4).
+managed_ports() {
+  printf '%s\n' 80 443
+  ! address_only || printf '%s\n' "$(storage_port)"
+}
+
+# managed_ports_words: those ports, as every message says them.
+managed_ports_words() {
+  if address_only; then
+    printf 'ports 80, 443 and %s' "$(storage_port)"
+  else
+    printf 'ports 80 and 443'
+  fi
+}
+
+# managed_ports_or_words: the same, as "nothing answers on" says them.
+managed_ports_or_words() {
+  if address_only; then
+    printf 'port 80, 443 or %s' "$(storage_port)"
+  else
+    printf 'port 80 or 443'
+  fi
+}
+
 # managed_expected_bindings: the routing service's port bindings, as the publication check reads them
-# (Docker lists them by port, so 443 first).
+# (Docker lists them by port as a string, so 443 first).
 managed_expected_bindings() {
-  local address
+  local address port
   address="$(listen_address)"
-  printf '%s:443/443/tcp %s:80/80/tcp ' "$address" "$address"
+  while read -r port; do
+    printf '%s:%s/%s/tcp ' "$address" "$port" "$port"
+  done < <(managed_ports | sed 's#$#/tcp#' | LC_ALL=C sort | sed 's#/tcp$##')
+}
+
+# managed_port_lines: the overlay's `ports:` entries.
+managed_port_lines() {
+  local port first=1
+  while read -r port; do
+    ((first)) || printf '\n'
+    first=0
+    printf '      - target: %s\n        published: "%s"\n        host_ip: %s\n        protocol: tcp' "$port" "$port" "$(listen_address)"
+  done < <(managed_ports)
 }
 
 # managed_content: the Compose overlay of PROXY=caddy.
@@ -5993,7 +6161,7 @@ managed_content() {
   cat <<YAML
 # Written by ekklesia-install for instance ${instance}. Regenerated on every run; do not edit.
 # PROXY=caddy (ADR 0112, slice S3b-2): the installation's routing service terminates public TLS itself,
-# published on $(listen_address) ports 80 and 443 alone. Until publish it answers only certificate
+# published on $(listen_address) $(managed_ports_words) alone. Until publish it answers only certificate
 # challenges; the marker $(managed_published_file) opens the sites. It reaches api and
 # object-storage on the internal ingress network, at ${address}, the one address the API trusts to name
 # clients, and the CA through ${project}_public, which nothing else joins.
@@ -6039,14 +6207,7 @@ $(tunnel_bind "$(managed_directory)" "$MANAGED_CONTAINER_DIRECTORY")$(! managed_
       - ${etc_directory}/tls/ca.crt:/etc/caddy/ekklesia-ca.crt:ro
       - acme-data:/data
     ports:
-      - target: 80
-        published: "80"
-        host_ip: $(listen_address)
-        protocol: tcp
-      - target: 443
-        published: "443"
-        host_ip: $(listen_address)
-        protocol: tcp
+$(managed_port_lines)
     networks:
       ingress:
         ipv4_address: ${address}
@@ -6223,32 +6384,35 @@ listen_address_problem() {
 }
 
 # refuse_taken_listen_address: a first install, before anything is made: nothing on this host already
-# listens on LISTEN_ADDRESS, or on every address, on TCP port 80 or 443.
+# listens on LISTEN_ADDRESS, or on every address, on TCP port 80 or 443, or an address-only trial's
+# object storage port (ADR 0125 §4).
 refuse_taken_listen_address() {
   local listening taken
   command -v ss >/dev/null 2>&1 ||
     die "ss (iproute2) is required on this host for PROXY=caddy, to see that LISTEN_ADDRESS is free. Nothing was changed."
   listening="$(ss -Hltn 2>/dev/null)" ||
     die "this host's listening sockets could not be read (ss), so LISTEN_ADDRESS cannot be checked. Nothing was changed."
-  taken="$(ADDRESS="${answers[LISTEN_ADDRESS]}" awk '{
+  taken="$(ADDRESS="${answers[LISTEN_ADDRESS]}" PORTS=" $(managed_ports | tr '\n' ' ')" awk '{
     local = $4
     n = split(local, part, ":")
     port = part[n]
     host = substr(local, 1, length(local) - length(port) - 1)
     sub(/%.*$/, "", host)
     gsub(/[][]/, "", host)
-    if ((port == "80" || port == "443") && (host == ENVIRON["ADDRESS"] || host == "0.0.0.0" || host == "*" || host == "::"))
+    if (index(ENVIRON["PORTS"], " " port " ") && (host == ENVIRON["ADDRESS"] || host == "0.0.0.0" || host == "*" || host == "::"))
       print (host == ENVIRON["ADDRESS"] ? host : "every address") ":" port
   }' <<<"$listening" | sort -u | paste -sd, -)"
   [[ -z "$taken" ]] ||
-    die "something on this host already listens on ${taken//,/, }, which LISTEN_ADDRESS (${answers[LISTEN_ADDRESS]}) needs for ports 80 and 443 (ADR 0112 §2). Stop it, or choose another address. Nothing was changed."
+    die "something on this host already listens on ${taken//,/, }, which LISTEN_ADDRESS (${answers[LISTEN_ADDRESS]}) needs for $(managed_ports_words) (ADR 0112 §2). Stop it, or choose another address. Nothing was changed."
 }
 
 # known_listen_addresses: `<address> <installation>` for every installation under the root but this one
 # that holds an address's ports 80 and 443: a managed proxy's LISTEN_ADDRESS, or a proxy on another
-# machine's listener on one of those ports. Fails, so the caller stops, when one cannot be read.
+# machine's listener on one of the ports this one's managed proxy publishes (an address-only trial's
+# object storage port too, ADR 0125 §4). Fails, so the caller stops, when one cannot be read.
 known_listen_addresses() {
-  local entry name value
+  local entry name value ports
+  ports=" $(managed_ports | tr '\n' ' ')"
   for entry in "$etc_root"/*; do
     [[ -d "$entry" && ! -L "$entry" && -f "$entry/$MARKER_NAME" && "$entry" != "$etc_directory" ]] || continue
     [[ -f "$entry/network" ]] || continue
@@ -6260,7 +6424,7 @@ known_listen_addresses() {
     value="$(marker_get "$entry/network" listen-address)"
     [[ -z "$value" ]] || printf '%s %s\n' "$value" "$name"
     value="$(marker_get "$entry/network" proxy-listen)"
-    [[ "$value" != *:80 && "$value" != *:443 ]] || printf '%s %s\n' "${value%:*}" "$name"
+    [[ -z "$value" || "$ports" != *" ${value##*:} "* ]] || printf '%s %s\n' "${value%:*}" "$name"
   done
 }
 
@@ -6595,7 +6759,7 @@ act_managed_publish() {
   managed_check_served ||
     die "the listener did not serve the installation's certificates, or the installation, as it must (see above). Nothing was closed again; run the installer again, which checks again."
   managed_published_now=1
-  say "    The sites are open on $(listen_address), ports 80 and 443."
+  say "    The sites are open on $(listen_address), $(managed_ports_words)."
 }
 managed_published_now=0
 
@@ -6672,12 +6836,6 @@ verify_managed_publish() {
 
 # --- Readiness and status ---------------------------------------------------------------------------
 
-# managed_client_address_words: §2's line, on every run and in status, until the attended check of this
-# listener (its own slice) has passed.
-managed_client_address_words() {
-  printf 'client addresses unverified: audit attribution reduced. The listener trusts no forwarding header, and rate limiting stays on (ADR 0112 §2)'
-}
-
 managed_ca_words() {
   if managed_private_ca; then
     printf "the installation's own site CA (CERTIFICATES=private-ca), which each device trusts once its fingerprint is checked"
@@ -6690,11 +6848,15 @@ managed_ca_words() {
 
 report_managed_readiness() {
   local output
-  say "The managed proxy serves the installation on $(listen_address), TCP ports 80 and 443 alone, with certificates"
+  if address_only; then
+    say "${TRIAL_WORDS}"
+    say "Reached at https://$(listen_address)/ alone, by each device that trusts its site CA (ADR 0125)."
+  fi
+  say "The managed proxy serves the installation on $(listen_address), TCP $(managed_ports_words) alone, with certificates"
   say "from $(managed_ca_words)."
   if ! managed_published; then
     if managed_private_ca; then
-      say "Closed until $( ((owner_pending)) && echo "the initial owner exists" || echo publish): nothing answers on port 80 or 443."
+      say "Closed until $( ((owner_pending)) && echo "the initial owner exists" || echo publish): nothing answers on $(managed_ports_or_words)."
     elif managed_dns; then
       say "Closed until $( ((owner_pending)) && echo "the initial owner exists" || echo publish): nothing answers on port 80 or 443; the certificates come through DNS-01."
     elif ((owner_pending)); then
@@ -6740,11 +6902,11 @@ report_managed_readiness() {
 
 managed_status_words() {
   if managed_published; then
-    printf 'on %s, TCP ports 80 and 443: published since %s' "$(listen_address)" "$(marker_get "$(managed_published_file)" published-at)"
+    printf 'on %s, TCP %s: published since %s' "$(listen_address)" "$(managed_ports_words)" "$(marker_get "$(managed_published_file)" published-at)"
   elif managed_dns; then
     printf 'on %s, TCP ports 80 and 443: closed until publish (DNS-01: nothing answers)' "$(listen_address)"
   elif managed_private_ca; then
-    printf 'on %s, TCP ports 80 and 443: closed until publish (private-ca: nothing answers)' "$(listen_address)"
+    printf 'on %s, TCP %s: closed until publish (private-ca: nothing answers)' "$(listen_address)" "$(managed_ports_words)"
   else
     printf 'on %s, TCP ports 80 and 443: closed until publish (certificate challenges only)' "$(listen_address)"
   fi
@@ -6791,6 +6953,530 @@ status_managed() {
   ! managed_dns || say "               $(dns_words)"
   ! managed_private_ca || say "               $(site_words)"
   say "               $(managed_client_address_words)."
+}
+
+# --- The attended client-address check (ADR 0112 §2, ADR 0126) --------------------------------------
+# ADR 0112 §2 keeps the managed proxy's listener open while its client addresses are unverified, and
+# every run, `status` and Doctor say so. `ekklesia-install verify-client-addresses` is the attended check
+# from a second machine that ADR 0112 §2 asks for, as ADR 0126 decides it:
+#   - Only once published, beside the live sites, for an hour at most (ADDRESS_CHECK_MOST_SECONDS). The
+#     routing service starts again with one more route in the main site, a one-time path
+#     (/.well-known/ekklesia-client-address/<128-bit token>) that answers `peer <the address it saw>`;
+#     that path alone is logged, without headers, to the routing service's own output. The route's
+#     matcher carries the end of its hour, so the routing service itself stops answering it then,
+#     whatever becomes of the command. Everything else
+#     is the published configuration as written: the file <ETC_ROOT>/<instance>/managed-proxy/client-check
+#     is that Caddyfile with the route added, and the routing service's command chooses it while it
+#     exists (managed_start).
+#   - This host asks first, and must be seen as its own address or Docker's. The operator then asks
+#     from a second machine, at LISTEN_ADDRESS directly, and types that machine's own address, which
+#     must be one the listener saw. Any address seen that is this host's or Docker's fails the check,
+#     and removes an earlier result: the publication replaces visitors' addresses here.
+#   - What the result depends on is read before the route and after the confirmation, and the two must
+#     agree. <ETC_ROOT>/<instance>/managed-proxy/client-addresses, which no backup holds (a restore starts
+#     unverified), records it: the addresses seen, Docker's version, and the networking configuration.
+#   - Every run, `status` and the report compare it with now (address_check_assessment): verified;
+#     revalidate when only Docker's version changed (ADR 0114's V1); unverified otherwise. No state
+#     closes the listener, nothing trusts a forwarding header, and rate limiting is never changed.
+#   - The route is removed when the command ends, pass or fail, or when its hour is up. One cut off
+#     leaves the marker <ETC_ROOT>/<instance>/managed-proxy/client-check-under-way, and the next
+#     command, install run or hourly task removes the route (end_address_check). The marker goes only
+#     once Docker says the routing service is stopped, or it came back healthy without the route.
+
+readonly ADDRESS_CHECK_PATH_PREFIX=/.well-known/ekklesia-client-address/
+# What the result depends on: the fields address_check_assessment compares. The others in a snapshot
+# (host-addresses, docker-networks) are recorded, never compared.
+readonly ADDRESS_CHECK_FIELDS=(docker-version rootless userns listen listen-interface binding)
+# The longest the check address serves: the operator has this long, from when it is added, to make the
+# second machine's request and answer.
+readonly ADDRESS_CHECK_MOST_SECONDS=3600
+address_check_until=0
+
+address_check_record_file() { printf '%s/client-addresses' "$(managed_directory)"; }
+address_check_route_file() { printf '%s/client-check' "$(managed_directory)"; }
+address_check_marker() { printf '%s/client-check-under-way' "$(managed_directory)"; }
+address_check_under_way() { [[ -e "$(address_check_marker)" || -e "$(address_check_route_file)" ]]; }
+
+# address_check_recorded_at: when the recorded check passed, or nothing for a record without that.
+address_check_recorded_at() {
+  local at
+  at="$(marker_get "$(address_check_record_file)" verified-at)"
+  [[ "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && printf '%s' "$at"
+  return 0
+}
+
+# managed_service_id: the routing service's container, running or not, by its Compose labels alone.
+managed_service_id() {
+  docker ps --all --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=${project}" \
+    --filter "label=com.docker.compose.service=routing" | sed -n 1p
+}
+
+# managed_published_binding: the routing service's port bindings, as the publication check reads them,
+# or nothing when it has no container.
+managed_published_binding() {
+  local id
+  id="$(managed_service_id)" || return 1
+  [[ -n "$id" ]] || return 0
+  docker inspect --format '{{range $port, $bindings := .HostConfig.PortBindings}}{{range $bindings}}{{.HostIp}}:{{.HostPort}}/{{$port}} {{end}}{{end}}' "$id" |
+    sed 's/ *$//'
+}
+
+address_check_expected_binding() { managed_expected_bindings | sed 's/ *$//'; }
+
+# address_check_snapshot: what the check's result depends on, as it is now: Docker's version and mode,
+# LISTEN_ADDRESS and its interface, the routing service's bindings, and (recorded only) this host's
+# addresses and Docker's networks. Fails when any of it cannot be read.
+address_check_snapshot() {
+  local hosts networks security version interface binding address
+  address="$(listen_address)"
+  version="$(docker_engine_version)" && [[ -n "$version" ]] || return 1
+  security="$(docker_security)" || return 1
+  hosts="$(host_ipv4_addresses)" || return 1
+  networks="$(docker_ipv4_networks)" || return 1
+  interface="$(listen_interface "$address" "$hosts")"
+  binding="$(managed_published_binding)" || return 1
+  printf 'docker-version=%s\n' "$version"
+  printf 'rootless=%s\nuserns=%s\n' "$(sed 's/.*rootless=\([a-z]*\).*/\1/' <<<"$security")" "$(sed 's/.*userns=\([a-z]*\).*/\1/' <<<"$security")"
+  printf 'listen=%s\n' "$address"
+  printf 'listen-interface=%s\n' "${interface:--}"
+  printf 'host-addresses=%s\n' "$(awk '{ print $2 }' <<<"$hosts" | sort -u | paste -sd ' ' -)"
+  printf 'docker-networks=%s\n' "$(awk '{ print $1 ">" $2 }' <<<"$networks" | paste -sd ' ' -)"
+  printf 'binding=%s\n' "${binding:-none}"
+}
+
+# address_check_configuration: the snapshot, with everything the result depends on known: LISTEN_ADDRESS'
+# interface found, and the routing service published on exactly its bindings. Fails otherwise, so a
+# check never records evidence that is missing or unreadable.
+address_check_configuration() {
+  local snapshot
+  snapshot="$(address_check_snapshot)" || return 1
+  [[ "$(snapshot_get "$snapshot" listen-interface)" != - &&
+    "$(snapshot_get "$snapshot" binding)" == "$(address_check_expected_binding)" ]] || return 1
+  printf '%s\n' "$snapshot"
+}
+
+# address_check_unchanged <before> <after>: what the result depends on is the same in both.
+address_check_unchanged() {
+  local field
+  for field in "${ADDRESS_CHECK_FIELDS[@]}"; do
+    [[ "$(snapshot_get "$1" "$field")" == "$(snapshot_get "$2" "$field")" ]] || return 1
+  done
+}
+
+# address_check_assessment: one line, `<state> <detail>`, comparing the recorded check with now:
+#   unverified -                 no record (or one without the moment it passed)
+#   unverified <what>            the configuration no longer matches the record: listen-address, daemon,
+#                                listen-interface or binding; unreadable when it could not be read
+#   revalidate docker-version    only Docker's version changed: never counted as verified under the new one
+#   verified -                   the record holds
+address_check_assessment() {
+  local record now field
+  record="$(address_check_record_file)"
+  [[ -f "$record" && ! -L "$record" && -n "$(address_check_recorded_at)" ]] || {
+    echo "unverified -"
+    return 0
+  }
+  [[ "$(marker_get "$record" listen)" == "$(listen_address)" ]] || {
+    echo "unverified listen-address"
+    return 0
+  }
+  now="$(address_check_snapshot)" || {
+    echo "unverified unreadable"
+    return 0
+  }
+  [[ "$(snapshot_get "$now" rootless)" == no && "$(snapshot_get "$now" userns)" == no &&
+    "$(marker_get "$record" rootless)" == no && "$(marker_get "$record" userns)" == no ]] || {
+    echo "unverified daemon"
+    return 0
+  }
+  field="$(snapshot_get "$now" listen-interface)"
+  [[ "$field" != - && "$field" == "$(marker_get "$record" listen-interface)" ]] || {
+    echo "unverified listen-interface"
+    return 0
+  }
+  # The record holds exactly the expected bindings (the check records nothing else); now, a routing
+  # service with no container (made again by the next run) has none.
+  field="$(snapshot_get "$now" binding)"
+  [[ "$(marker_get "$record" binding)" == "$(address_check_expected_binding)" &&
+    ("$field" == none || "$field" == "$(marker_get "$record" binding)") ]] || {
+    echo "unverified binding"
+    return 0
+  }
+  [[ "$(snapshot_get "$now" docker-version)" == "$(marker_get "$record" docker-version)" ]] || {
+    echo "revalidate docker-version"
+    return 0
+  }
+  echo "verified -"
+}
+
+# address_check_change_words <what>: why a recorded check no longer holds, as every report says it.
+address_check_change_words() {
+  case "$1" in
+  listen-address) printf 'LISTEN_ADDRESS is not the address it checked' ;;
+  daemon) printf 'the Docker daemon is rootless or remaps user ids' ;;
+  listen-interface) printf "LISTEN_ADDRESS is on another interface, or no longer this host's" ;;
+  binding) printf "the routing service's published ports are not the ones it checked" ;;
+  *) printf 'the configuration it depends on could not be read' ;;
+  esac
+}
+
+# address_check_words <assessment>: §2's line, as every run and `status` say it.
+address_check_words() {
+  local state detail record at
+  read -r state detail <<<"$1"
+  record="$(address_check_record_file)"
+  at="$(address_check_recorded_at)"
+  case "$state" in
+  verified)
+    printf 'client addresses verified on %s, from %s, by the attended check from another machine (ADR 0126). The listener trusts no forwarding header, and rate limiting is unchanged' \
+      "$at" "$(marker_get "$record" confirmed)"
+    ;;
+  revalidate)
+    printf 'client addresses verified on %s under Docker %s, which has since changed to %s, so not verified under it: repeat the attended check, ekklesia-install verify-client-addresses (ADR 0126). The listener trusts no forwarding header, and rate limiting is unchanged' \
+      "$at" "$(marker_get "$record" docker-version)" "$(docker_engine_version || true)"
+    ;;
+  *)
+    printf 'client addresses unverified: audit attribution reduced'
+    [[ "$detail" == - || -z "$detail" ]] || printf '; the check of %s no longer holds, as %s' "$at" "$(address_check_change_words "$detail")"
+    printf '. The listener trusts no forwarding header, and rate limiting stays on (ADR 0112 §2). %s from another machine: ekklesia-install verify-client-addresses (ADR 0126)' \
+      "$(managed_published && printf 'Check them' || printf 'Once published, check them')"
+    ;;
+  esac
+}
+
+# managed_client_address_words: §2's line, on every run and in status.
+managed_client_address_words() { address_check_words "$(address_check_assessment)"; }
+
+# address_check_report_fields <assessment>: the report's fields after `clientAddresses`, for a record:
+# when its check passed, and, unless it holds, why not. Nothing without a record.
+address_check_report_fields() {
+  local state detail at
+  read -r state detail <<<"$1"
+  at="$(address_check_recorded_at)"
+  [[ -n "$at" ]] && ! [[ "$state" == unverified && "$detail" == - ]] || return 0
+  printf ',"clientAddressesCheckedAt":"%s"' "$at"
+  [[ "$state" == verified ]] || printf ',"clientAddressesReason":"%s"' "$detail"
+}
+
+# address_check_route <token> <until>: the Caddyfile as written (the one the routing service runs once
+# published), with the check's route first in the main site, HOSTNAME's. The route answers only before
+# <until> (seconds since the epoch): the routing service itself stops answering then, whether or not
+# the command still runs or anything removes the route. Fails unless that site is there exactly once.
+# The main site's port 80 is written out too, just before it, answering as Caddy's own redirect does
+# but without the check's log, so that only the check is logged (ADR 0126 §2, #319).
+address_check_route() {
+  [[ "${2:-}" =~ ^[0-9]{10,12}$ ]] || return 1
+  HOST="${answers[HOSTNAME]}" CHECK="${ADDRESS_CHECK_PATH_PREFIX}$1" UNTIL="$2" awk '
+    $0 == ENVIRON["HOST"] " {" {
+      found++
+      print "# The attended client-address check (ADR 0126): port 80 of the main site, answered exactly as the"
+      print "# routing service answers it by itself (a redirect to HTTPS that closes the connection), on a server"
+      print "# with no access log. Caddy would otherwise log there, under the check, every plain-HTTP request to"
+      print "# this site and every challenge a CA sends it: it gives its own port-80 redirects the log of the"
+      print "# HTTPS server, and answers challenges before any route can skip the log (#319)."
+      print "http://" ENVIRON["HOST"] " {"
+      print "\theader Location https://{host}{uri}"
+      print "\trespond 308 {"
+      print "\t\tclose"
+      print "\t}"
+      print "}"
+      print ""
+      print
+      print "\t# The attended client-address check (ADR 0126), only while it runs and never past its hour: the"
+      print "\t# address this listener saw, to whoever asks for this one-time path, which alone is logged,"
+      print "\t# without headers."
+      print "\t@ekklesiaClientAddressCheck {"
+      print "\t\tpath " ENVIRON["CHECK"]
+      print "\t\texpression int({time.now.unix}) < " ENVIRON["UNTIL"]
+      print "\t}"
+      print "\thandle @ekklesiaClientAddressCheck {"
+      print "\t\trespond \"peer {remote_host}\" 200"
+      print "\t}"
+      print "\t@ekklesiaNotClientAddressCheck not path " ENVIRON["CHECK"]
+      print "\tlog_skip @ekklesiaNotClientAddressCheck"
+      print "\tlog ekklesia-client-address {"
+      print "\t\toutput stdout"
+      print "\t\tformat filter {"
+      print "\t\t\trequest>headers delete"
+      print "\t\t\trequest>tls delete"
+      print "\t\t\tresp_headers delete"
+      print "\t\t}"
+      print "\t}"
+      next
+    }
+    { print }
+    END { exit found != 1 }' "$(managed_directory)/Caddyfile"
+}
+
+# managed_runs_current_start: the routing service runs this installer's command, which serves the
+# check's configuration while it exists; one an earlier installer started would not.
+managed_runs_current_start() {
+  local id
+  id="$(managed_service_id)" && [[ -n "$id" ]] || return 1
+  [[ "$(docker inspect --format '{{index .Config.Entrypoint 2}}' "$id" 2>/dev/null)" == "$(managed_start)" ]]
+}
+
+# address_check_restart: the routing service started again, reading the configuration the files in
+# managed-proxy/ choose now, and waited for until healthy (MANAGED_READY_WAIT_SECONDS).
+address_check_restart() {
+  local id deadline
+  id="$(managed_service_id)" && [[ -n "$id" ]] || return 1
+  docker restart --time 30 "$id" >/dev/null || return 1
+  deadline="$(deadline_now "$MANAGED_READY_WAIT_SECONDS")"
+  until [[ "$(docker_deadline="$deadline" docker inspect --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$id" 2>/dev/null)" == "running healthy" ]]; do
+    deadline_left "$deadline" 2 || return 1
+    without_lock sleep 2
+  done
+}
+
+# end_address_check: the check's route removed: its configuration deleted, the routing service, when it
+# runs, started again without it, and only then the marker. A stopped one starts without it whenever
+# it starts. Fails, the marker kept for the next command, run or hourly task, unless Docker says the
+# routing service is stopped (or has no container), or it came back healthy without the route.
+end_address_check() {
+  local id running
+  address_check_under_way || return 0
+  rm -f -- "$(address_check_route_file)"
+  id="$(managed_service_id)" || return 1
+  if [[ -n "$id" ]]; then
+    running="$(docker inspect --format '{{.State.Running}}' "$id" 2>/dev/null)" || return 1
+    case "$running" in
+    true) address_check_restart || return 1 ;;
+    false) ;;
+    *) return 1 ;;
+    esac
+  fi
+  rm -f -- "$(address_check_marker)"
+}
+
+# address_check_unconfirmed_words: why end_address_check failed, said for the operator.
+address_check_unconfirmed_words() {
+  printf 'the routing service was not confirmed running without the check address (it did not come back healthy within %s seconds, or Docker could not say its state): check it (docker logs %s-routing-1)' \
+    "$MANAGED_READY_WAIT_SECONDS" "$project"
+}
+
+# address_check_leftover: before any step of an install run, and in the hourly task: an interrupted
+# check's route removed.
+address_check_leftover() {
+  managed_proxy && address_check_under_way || return 0
+  end_address_check || return 1
+  say "    An interrupted client-address check's address was removed, and the routing service started again without it."
+}
+
+# address_check_kind <address>: `local` (this host's own, or loopback), `docker` (a Docker network's
+# gateway, or inside one), `visitor` (neither), or `unknown` when either list cannot be read.
+address_check_kind() {
+  local hosts networks subnet gateway
+  if [[ "$1" == 127.* ]]; then
+    echo local
+    return 0
+  fi
+  hosts="$(host_ipv4_addresses)" || {
+    echo unknown
+    return 0
+  }
+  if A="$1" awk '{ split($2, p, "/"); if (p[1] == ENVIRON["A"]) found = 1 } END { exit !found }' <<<"$hosts"; then
+    echo local
+    return 0
+  fi
+  networks="$(docker_ipv4_networks)" || {
+    echo unknown
+    return 0
+  }
+  while read -r subnet gateway; do
+    [[ -n "$subnet" ]] || continue
+    if [[ "$gateway" == "$1" ]] || address_in "$1" "$subnet"; then
+      echo docker
+      return 0
+    fi
+  done <<<"$networks"
+  echo visitor
+}
+
+address_check_kind_words() {
+  case "$1" in
+  local) printf "this host's own address" ;;
+  docker) printf "an address of Docker's" ;;
+  visitor) printf "another machine's address" ;;
+  *) printf "not known: this host's addresses or Docker's networks could not be read" ;;
+  esac
+}
+
+# address_check_probe <host> <address> <path>: the check route's answer from this host, `peer <address>`,
+# through the listener and verified as a visitor's browser would (with the site CA, or the endpoint's
+# test roots, as every check through the listener is); `failed <reason>` otherwise.
+address_check_probe() {
+  local roots ca="" mounts=(-v "$scripts_directory/client-address-check.mjs:/check/client-address-check.mjs:ro")
+  roots="$(managed_test_roots)"
+  if [[ -n "$roots" ]]; then
+    mounts+=(-v "${roots}:/check/roots.pem:ro")
+    ca=/check/roots.pem
+  fi
+  docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" "${mounts[@]}" \
+    -e "CHECK_CA_FILE=${ca}" --entrypoint node "$image_tag" /check/client-address-check.mjs probe "$1" "$2" "$3" 2>/dev/null
+}
+
+# address_check_seen <path>: every address the routing service's output (standard input) shows asking
+# for the check's path, one per line.
+address_check_seen() {
+  docker run --rm -i --network none --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
+    -v "$scripts_directory/client-address-check.mjs:/check/client-address-check.mjs:ro" \
+    --entrypoint node "$image_tag" /check/client-address-check.mjs seen "$1"
+}
+
+# address_check_ca_words: the CA file the second machine's request trusts, said for the operator, or
+# nothing when the certificates are publicly trusted.
+address_check_ca_words() {
+  if managed_private_ca; then
+    printf 'the site CA, as ekklesia-install site-ca export --instance %s --out FILE writes it' "$instance"
+  elif [[ -n "$(acme_endpoint public-roots)" ]]; then
+    printf "the test ACME endpoint's roots, %s/%s" "$checkout" "$(acme_endpoint public-roots)"
+  fi
+}
+
+# address_check_read <prompt> <variable>: one line from the operator, who runs this command attended,
+# within the time left for the check address (ADDRESS_CHECK_MOST_SECONDS from when it was added).
+address_check_read() {
+  local reply="" left status=0
+  left=$((address_check_until - $(date +%s)))
+  ((left > 0)) || address_check_failed "$(address_check_late_words)"
+  read -r -t "$left" -u "$operator_input" -p "${1}: " reply || status=$?
+  ((status <= 128)) || address_check_failed "$(address_check_late_words)"
+  ((status == 0)) || address_check_failed "the command needs a person to answer it"
+  printf -v "$2" '%s' "$reply"
+}
+
+address_check_late_words() {
+  printf 'the check was not finished within %s minutes, the longest its address may serve: run this command again when the second machine is at hand' \
+    "$((ADDRESS_CHECK_MOST_SECONDS / 60))"
+}
+
+# address_check_failed <why>: the route removed, nothing recorded, and why said.
+address_check_failed() {
+  end_address_check ||
+    die "${1}. Nothing was recorded, and $(address_check_unconfirmed_words), then run the installer, which removes it. The check address answers nothing past its hour in any case."
+  die "${1}. Nothing was recorded; the check address is removed, and the routing service serves the sites as before."
+}
+
+# address_check_setup: this installation, with the managed proxy, its answers as recorded, and an
+# interrupted check's route removed.
+address_check_setup() {
+  require_root
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  refuse_fenced_instance
+  refuse_upgrading_instance
+  refuse_rotating_instance
+  [[ "$(recorded_network proxy)" == caddy ]] ||
+    die "instance ${instance} does not use the managed proxy (PROXY=caddy), whose client addresses this checks (ADR 0112 §2). Nothing was changed."
+  answers[PROXY]=caddy
+  answers[ORIGINS]="$(recorded_network origins)"
+  answers[PRIVATE]="$(recorded_network private)"
+  recorded_hostname_answers
+  [[ -n "${answers[HOSTNAME]:-}" ]] ||
+    die "instance ${instance} is not installed yet: run the installer (install) first. Nothing was changed."
+  add_ingress_overlay
+  address_check_under_way || return 0
+  end_address_check ||
+    die "an interrupted check's address was not removed: $(address_check_unconfirmed_words). Nothing else was changed."
+  say "An interrupted check's address was removed, and the routing service started again without it."
+}
+
+# verify-client-addresses (ADR 0126): the attended check, from another machine, that the managed proxy's
+# listener sees each visitor's own address (ADR 0112 §2), beside the live sites.
+command_verify_client_addresses() {
+  local token path before after seen own kind line typed record started address host ca reason
+  address_check_setup
+  managed_published ||
+    die "instance ${instance} is not published yet: the check runs beside the live sites, so it comes after publish, the install run's last step. Nothing was changed."
+  healthy routing && managed_runs_current_start ||
+    die "instance ${instance}'s routing service is not running healthy with this installer's configuration: run the installer (install) first. Nothing was changed."
+  before="$(address_check_configuration)" ||
+    die "the configuration the result depends on could not be read, or the routing service is not published on exactly $(listen_address) TCP $(managed_ports_words). Nothing was changed."
+  token="$(openssl rand -hex 16)" && [[ "$token" =~ ^[0-9a-f]{32}$ ]] || die "a one-time token could not be made. Nothing was changed."
+  host="${answers[HOSTNAME]}"
+  address="$(listen_address)"
+  path="${ADDRESS_CHECK_PATH_PREFIX}${token}"
+  say "Checking, from another machine, the client addresses instance ${instance}'s managed proxy sees (ADR 0112 §2, ADR 0126)."
+  # 1. The check's route, beside the live sites: the routing service started again with it. It serves
+  # for ADDRESS_CHECK_MOST_SECONDS at most: its matcher ends then, and the operator's answers are waited
+  # for no longer.
+  address_check_until=$(($(date +%s) + ADDRESS_CHECK_MOST_SECONDS))
+  printf 'started=%s\n' "$(now_moment)" | write_file "$(address_check_marker)" 600 root:root
+  record="$(address_check_route "$token" "$address_check_until")" ||
+    address_check_failed "the main site, ${host}, was not found once in the routing service's configuration"
+  printf '%s\n' "$record" | write_file "$(address_check_route_file)" 644 root:root
+  fault_point client-check written
+  address_check_restart ||
+    address_check_failed "the routing service did not become healthy with the check address within ${MANAGED_READY_WAIT_SECONDS} seconds"
+  fault_point client-check serving
+  # 2. This host's own request, seen as this host's address or Docker's.
+  if ! own="$(address_check_probe "$host" "$address" "$path")"; then
+    reason="${own#failed }"
+    address_check_failed "from this host, the check address did not answer as it must (${reason:-no answer})"
+  fi
+  own="${own#peer }"
+  kind="$(address_check_kind "$own")"
+  [[ "$kind" == local || "$kind" == docker ]] ||
+    address_check_failed "from this host, the listener saw ${own}, $(address_check_kind_words "$kind"), so the check cannot tell this host from a visitor"
+  say "From this host, the listener sees ${own}, $(address_check_kind_words "$kind"). Another machine must be seen with its own."
+  started="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+  # 3. The request from the second machine.
+  ca="$(address_check_ca_words)"
+  say ""
+  say "From a second machine on this server's network, run:"
+  say "  curl${ca:+ --cacert <CA file>} --resolve ${host}:443:${address} https://${host}${path}"
+  [[ -z "$ca" ]] || say "  where <CA file> is ${ca}."
+  say "It must answer \"peer <that machine's own address>\". --resolve sends it to ${address} directly, so"
+  say "a router cannot answer in Docker's place. Read that machine's own address on it (ip -4 addr, or ipconfig)."
+  say "The check address works only until this command ends."
+  say ""
+  address_check_read "Once it has answered, press Enter" typed
+  # 4. What the listener saw since this host's own request.
+  seen="$(docker logs --since "$started" "$(managed_service_id)" 2>/dev/null | address_check_seen "$path")" ||
+    address_check_failed "the routing service's output could not be read"
+  say "The listener saw the check address asked for from:"
+  [[ -n "$seen" ]] || say "  nothing."
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && say "  ${line}, $(address_check_kind_words "$(address_check_kind "$line")")"
+  done <<<"$seen"
+  [[ -n "$seen" ]] ||
+    address_check_failed "no request from another machine was seen: run the request above on the second machine, then this command again"
+  while IFS= read -r line; do
+    case "$(address_check_kind "$line")" in
+    visitor) ;;
+    local | docker)
+      # The publication replaced a visitor's address, or the request was made on this server: an
+      # earlier result no longer stands.
+      rm -f -- "$(address_check_record_file)"
+      address_check_failed "the listener saw ${line}, which is this host's address or Docker's: the request was made on this server, or Docker's publication replaces visitors' addresses here. Any earlier result is removed. Make the request on another machine; if this happens again, visitors cannot be told apart on this host"
+      ;;
+    *) address_check_failed "this host's addresses or Docker's networks could not be read, so ${line} cannot be judged" ;;
+    esac
+  done <<<"$seen"
+  # 5. Confirmed, by typing the second machine's address, never a bare yes.
+  address_check_read "Type the second machine's own IPv4 address, as that machine reports it" typed
+  [[ "$typed" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && grep -qxF -- "$typed" <<<"$seen" ||
+    address_check_failed "the address typed is not one the listener saw"
+  # 6. The same configuration as the requests went through, then recorded.
+  after="$(address_check_configuration)" ||
+    address_check_failed "the configuration the result depends on could not be read, or the routing service is no longer published on exactly $(listen_address) TCP $(managed_ports_words)"
+  address_check_unchanged "$before" "$after" ||
+    address_check_failed "the configuration the result depends on changed during the check (LISTEN_ADDRESS' interface, the published ports, or Docker): run this command again"
+  record="$(printf 'verified-at=%s\nseen=%s\nconfirmed=%s\n%s' "$(now_moment)" "$(paste -sd ' ' - <<<"$seen")" "$typed" "$before")"
+  write_if_changed "$(address_check_record_file)" 600 root:root "$record"
+  fault_point client-check recorded
+  # 7. The route removed.
+  end_address_check ||
+    die "the check passed and is recorded, but $(address_check_unconfirmed_words), then run the installer, which removes it. The check address answers nothing past its hour in any case."
+  refresh_managed_report "$(managed_check_lines)"
+  say "Recorded in $(address_check_record_file): the addresses seen, Docker $(marker_get "$(address_check_record_file)" docker-version), and the"
+  say "networking configuration the result depends on. The check address is removed, and the routing service serves the sites as before."
+  say "Client addresses: $(managed_client_address_words)."
 }
 
 # --- The managed proxy in the report, and its renewal failures (ADR 0112 §6; slice S3b-2b) ----------
@@ -6940,11 +7626,13 @@ managed_recorded_failure() {
 # phase, and each host name's certificate in PUBLIC_HOSTNAMES' order, by its place. Dates and fixed
 # words only.
 managed_report_section() {
-  local lines="$1" host line state reason start end first=1 phase=challenge-only
+  local lines="$1" host line state reason start end first=1 phase=challenge-only assessment
   local moment_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
   ! managed_published || phase=published
-  printf '{"inspectedAt":"%s","phase":"%s","clientAddresses":"unverified","sites":[' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$phase"
+  assessment="$(address_check_assessment)"
+  printf '{"inspectedAt":"%s","phase":"%s","clientAddresses":"%s"%s,%s"sites":[' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$phase" "${assessment%% *}" "$(address_check_report_fields "$assessment")" \
+    "$(! address_only || printf '"trial":true,')"
   for host in $(leaf_hostnames); do
     ((first)) || printf ','
     first=0
@@ -7000,6 +7688,10 @@ maintenance_public_certificates() {
   public_certificate_problems=0
   managed_proxy || return 0
   say "Public certificates of instance ${instance} (the managed proxy, ADR 0112 §6), $(date -u +%Y-%m-%dT%H:%M:%SZ):"
+  if ! address_check_leftover; then
+    note "an interrupted client-address check's address was not removed: $(address_check_unconfirmed_words)."
+    public_certificate_problems=1
+  fi
   if ! managed_record_events; then
     note "the routing service's certificate events could not be read."
     public_certificate_problems=1
@@ -7407,7 +8099,12 @@ dns_site_issuers() {
 #     the installer alone to issue the site certificate, never mounted into a container, never
 #     exported, never printed. Once made, it is never made again: missing or damaged, the run stops and
 #     names the backup to restore it from, because every device that trusts it would have to trust a
-#     new one (§8's rotation, slice S3b-4b, is the one way to replace it).
+#     new one. §8's rotation replaces it: attended (`ca-rotate --site`), or after a compromise, at once,
+#     by `rotate` (rotate_authority site) or by a compromise recovery's restore (restore_site_trust).
+#   - A takeover restore puts the run's site CA back, whole, as the run had it (restore_site_trust); a
+#     takeover whose run had none makes one as a first install does (site_ca_first_at_takeover). Its
+#     record says which (site-ca=), so a site CA lost before the takeover finishes stops it, as any
+#     missing one does, and is never made again.
 #   - The site certificate (routing/site/site.crt, .key) is for exactly the host names, for at most
 #     SITE_CERTIFICATE_DAYS days and never past the site CA's end: §8's leaf renewal (`site` in
 #     internal_leaves) issues it, renews it in the last third of its life, restarts the routing service
@@ -7452,18 +8149,61 @@ fitted_common_name() {
 
 # ensure_site_authority: the site CA, made by the first install's tls step; nothing when it exists.
 # Interrupted, the next run finishes it from the key already made (new-authority never replaces a
-# certificate). A recorded tls step with no site CA stopped earlier (damaged_material).
+# certificate). A recorded tls step with no site CA stopped earlier (damaged_material). A takeover's
+# record says once it holds one (restore_site_made).
 ensure_site_authority() {
   ensure_directory 700 root:root "$(routing_directory)"
   ensure_directory 700 root:root "$(site_directory)"
   ca_spec site
-  [[ ! -e "$ca_directory/ca.crt" ]] || return 0
-  ensure_directory 700 root:root "$ca_directory"
-  certificate_script new-authority "$ca_directory" "$(fitted_common_name "$ca_common_name")" "${ca_permitted[@]}" \
-    >>"$(certificate_log)" 2>&1 ||
-    die "the site CA could not be made (see $(certificate_log)); nothing in service was changed."
-  say "    The site CA was made, for the installation's host names alone (ADR 0112 §3a). Each device trusts it"
-  say "    once, after checking its fingerprint: ekklesia-install site-ca export --instance ${instance} --out FILE."
+  if [[ ! -e "$ca_directory/ca.crt" ]]; then
+    ensure_directory 700 root:root "$ca_directory"
+    certificate_script new-authority "$ca_directory" "$(fitted_common_name "$ca_common_name")" "${ca_permitted[@]}" \
+      >>"$(certificate_log)" 2>&1 ||
+      die "the site CA could not be made (see $(certificate_log)); nothing in service was changed."
+    if address_only; then
+      say "    The site CA was made, for this server's address alone (ADR 0125 §3). Each device trusts it"
+    else
+      say "    The site CA was made, for the installation's host names alone (ADR 0112 §3a). Each device trusts it"
+    fi
+    say "    once, after checking its fingerprint: ekklesia-install site-ca export --instance ${instance} --out FILE."
+  fi
+  restore_site_made
+}
+
+# site_ca_first_at_takeover: the instance is a takeover being taken over whose run had no site CA, by
+# its record (site-ca=none, restore_site_kind), and the CA's certificate is not here: no device trusts a
+# site CA of this installation yet, so the install run taking it over with private-ca makes one, as a
+# first install does, where it would otherwise be missing material; or finishes one an interrupted run
+# began from the key it made. Only the record says so, never the directory being missing: whatever put
+# a site CA in place, the restore (restored, or new in a compromise recovery) or this install run
+# (made), a missing one afterwards is missing material, and the run stops. A record that names nothing
+# of the site CA (a restore verified before it was kept) never lets one be made.
+site_ca_first_at_takeover() {
+  [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover ]] || return 1
+  case "$(recorded_restore result)" in
+  verified | taking-over) ;;
+  *) return 1 ;;
+  esac
+  [[ "$(recorded_restore site-ca)" == none ]] || return 1
+  [[ ! -e "$(site_ca_directory)/ca.crt" && ! -L "$(site_ca_directory)/ca.crt" ]]
+}
+
+# restore_site_made: the install run taking over a takeover whose run had no site CA made one: its
+# record says so (site-ca=made) as soon as the CA's certificate is in place, and before anything can
+# give it to a device, so that from here a missing one stops every run as missing material
+# (site_ca_first_at_takeover).
+restore_site_made() {
+  [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover && "$(recorded_restore site-ca)" == none ]] ||
+    return 0
+  case "$(recorded_restore result)" in
+  verified | taking-over) ;;
+  *) return 0 ;;
+  esac
+  [[ -f "$(site_ca_directory)/ca.crt" ]] || return 0
+  restore_mode=takeover
+  restore_chosen[run]="$(recorded_restore run)"
+  restore_site_ca=made
+  write_restore_record "$(recorded_restore result)" $(restore_carried_lines)
 }
 
 # publish_site_trust, site_external_verifiers: the site CA's part in §8's rotation (slice S3b-4b). Nothing
@@ -7494,14 +8234,42 @@ site_ca_to_trust() {
   fi
 }
 
-# site_certificate_lines: the published Caddyfile's sites, each serving the site certificate (§3a).
+# site_certificate_lines: the published Caddyfile's sites, each serving the site certificate (§3a): a
+# host name's, or an address-only trial's address and its address with object storage's port (ADR 0125).
 site_certificate_lines() {
   local line
   while IFS= read -r line; do
     printf '%s\n' "$line"
-    [[ ! "$line" =~ ^[a-z0-9][a-z0-9.-]*\ \{$ ]] ||
+    [[ ! "$line" =~ ^[a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?\ \{$ ]] ||
       printf '\ttls %s/site.crt %s/site.key\n' "$SITE_CONTAINER_DIRECTORY" "$SITE_CONTAINER_DIRECTORY"
   done
+}
+
+# address_storage_lines: an address-only trial's object storage site, on a port of the Dashboard's own
+# address (ADR 0125 §5). Cookies ignore ports, so the Dashboard's sign-in cookie would reach it: no
+# Cookie goes to storage and no Set-Cookie comes back, and every answer is sandboxed and never sniffed,
+# so nothing served there runs as a page with script. Host goes on with its port, as the browser sent
+# it, since the signature of a signed link covers it. Every other line is the example's, unchanged; the
+# lines it changes are the storage site's alone.
+address_storage_lines() {
+  awk '
+    /^\t*header >Vary Origin$/ {
+      print
+      indent = $0
+      sub(/header.*$/, "", indent)
+      print indent "header >Content-Security-Policy sandbox"
+      print indent "header >X-Content-Type-Options nosniff"
+      next
+    }
+    /^\t*header_up Host \{host\}$/ {
+      indent = $0
+      sub(/header.*$/, "", indent)
+      print indent "header_up Host {hostport}"
+      print indent "header_up -Cookie"
+      print indent "header_down -Set-Cookie"
+      next
+    }
+    { print }'
 }
 
 # site_words: the site CA as every report says it: its end, and the fingerprint devices check.
@@ -7589,7 +8357,7 @@ ingress_description() {
   elif [[ "${answers[PROXY]}" == caddy ]] && managed_dns; then
     printf "the managed proxy, published on %s ports 80 and 443 alone, answering nothing until publish (DNS-01)" "$(listen_address)"
   elif [[ "${answers[PROXY]}" == caddy ]] && managed_private_ca; then
-    printf "the managed proxy, published on %s ports 80 and 443 alone, answering nothing until publish (private-ca)" "$(listen_address)"
+    printf "the managed proxy, published on %s %s alone, answering nothing until publish (private-ca)" "$(listen_address)" "$(managed_ports_words)"
   elif [[ "${answers[PROXY]}" == caddy ]]; then
     printf "the managed proxy, published on %s ports 80 and 443 alone, answering only certificate challenges until publish" "$(listen_address)"
   else
@@ -7640,7 +8408,7 @@ publication_problems() {
     elif [[ "$service" == routing ]] && managed_proxy; then
       expected="$(managed_expected_bindings)"
       [[ "$configured" == "$expected" && ( -z "$published" || "$published" == "$expected" ) ]] ||
-        echo "${name} publishes something other than $(listen_address) TCP ports 80 and 443 alone"
+        echo "${name} publishes something other than $(listen_address) TCP $(managed_ports_words) alone"
     elif [[ ( "$bindings" != "{}" && "$bindings" != null ) || "$ports" == *HostPort* ]]; then
       echo "${name} publishes a port"
     fi
@@ -7673,6 +8441,7 @@ inputs_ingress() {
       recorded_network ingress-subnet
       recorded_network public-subnet
       printf 'managed %s %s\n' "${answers[CERTIFICATES]}" "$(listen_address)"
+      ! address_only || printf 'address-only %s\n' "$(storage_port)"
     fi
   } | digest_of
 }
@@ -7703,7 +8472,7 @@ verify_ingress() {
       close_remote enforcement publication
       note "PROXY=other publishes ${answers[PROXY_LISTEN]} alone, for proxies on other machines (ADR 0104 §13); the listener is closed, and held closed until ekklesia-install proxy-client reopen."
     elif managed_proxy; then
-      note "PROXY=caddy publishes TCP ports 80 and 443 on $(listen_address) alone, from the routing service (ADR 0112 §2), and the installation never publishes a database or infrastructure endpoint (ADR 0102 §7)."
+      note "PROXY=caddy publishes TCP $(managed_ports_words) on $(listen_address) alone, from the routing service (ADR 0112 §2$(! address_only || printf ', ADR 0125 §4')), and the installation never publishes a database or infrastructure endpoint (ADR 0102 §7)."
     else
       note "PROXY=${answers[PROXY]} publishes no port, and the installation never publishes a database or infrastructure endpoint (ADR 0102 §7)."
     fi
@@ -9782,8 +10551,11 @@ leaf_spec() {
     leaf_directory="$(site_directory)"
     leaf_service=routing
     mapfile -t leaf_names < <(leaf_hostnames)
-    # Browsers read its host names, never this: a name past a certificate's 64 characters is cut.
+    # Browsers read its host names, never this: a name past a certificate's 64 characters is cut. An
+    # address-only trial's is a fixed word: OpenSSL, and Node through it, read a dotted common name as a
+    # host name, which the site CA does not permit (ADR 0125 §3).
     leaf_common_name="$(fitted_common_name "${leaf_names[0]}")"
+    ! address_only || leaf_common_name="$SITE_ADDRESS_COMMON_NAME"
     leaf_owner=0
     ;;
   *) die "leaf_spec: no certificate named $1." ;;
@@ -10217,6 +10989,7 @@ damaged_material() {
   # The site CA (private-ca): every device that trusts it would have to trust a new one, so it is never
   # made again here either; only §8's rotation replaces it.
   managed_private_ca || return 0
+  ! site_ca_first_at_takeover || return 0
   line="$(authority_check site)" || line="damaged unreadable-certificate"
   read -r state reason _ <<<"$line"
   [[ "$state" != damaged ]] ||
@@ -11278,7 +12051,7 @@ resources_content() {
     printf '  %s:\n    labels:\n%s\n' "$service" "$labels"
     printf '    deploy:\n      resources:\n        limits:\n          cpus: "%s"\n          memory: %s\n' \
       "${answers[$(limit_key "$service" cpus)]}" "${answers[$(limit_key "$service" memory)]}"
-    [[ "$service" != migrate ]] || report_mount_content
+    [[ "$service" != migrate && "$service" != api ]] || report_mount_content
   done
   printf 'volumes:\n'
   for service in postgres-data object-storage-data; do
@@ -11338,7 +12111,7 @@ act_compose() {
   # The managed proxy's configurations first: the overlay that starts it comes after.
   [[ "${answers[PROXY]}" != caddy ]] || act_managed_compose
   # Before resources.yaml too: Compose never creates the report's directory, and refuses to start
-  # `migrate` without it.
+  # `migrate` or `api` without it.
   ensure_installation_report
   write_if_changed "$etc_directory/resources.yaml" 600 root:root "$(resources_content)"
 }
@@ -11592,9 +12365,9 @@ verify_services() {
 #
 # The installation report (ADR 0102 §3) is rebuilt from that inspection and the independent
 # verifications the operator recorded (`confirm storage-encryption`), by storage-encryption-report.sh,
-# and replaced in one rename. It is mounted read-only into `migrate` alone, through resources.yaml,
-# where Doctor reads it (`storage.encryption`, the last recorded inspection). It holds no path, device
-# or storage identifier, and no secret.
+# and replaced in one rename. It is mounted read-only into `migrate`, through resources.yaml, where
+# Doctor reads it (`storage.encryption`, the last recorded inspection), and into `api`, where
+# Settings → System reads it (ADR 0130). It holds no path, device or storage identifier, and no secret.
 #
 # A verification is the operator's attestation, bound to this installation, this host (by its
 # machine-id) and the identity of the storage it was recorded against. Once an inspection finds another
@@ -11622,12 +12395,14 @@ readonly CONFIRMATION_HOW_MAX=500
 storage_inspection_file() { printf '%s/storage-encryption.inspection' "$state_directory"; }
 storage_verifications_file() { printf '%s/storage-encryption.verifications' "$etc_directory"; }
 storage_pending_file() { printf '%s/storage-encryption.pending' "$state_directory"; }
-# Holds the report and nothing else: the directory is what `migrate` mounts, so a replaced report is
-# always seen whole.
+# Holds the report and nothing else: the directory is what `migrate` and `api` mount, so a replaced
+# report is always seen whole.
 report_directory() { printf '%s/report' "$state_directory"; }
 
-# Doctor's view of the report, in `migrate` alone: it loads module code, so it is given this file and
-# no other part of the installer's state. `migrate` never runs as a service; nothing restarts for it.
+# The report, read-only, where it is read: in `migrate` for Doctor, and in `api` for Settings → System
+# (ADR 0130), which shows the platform owner its backups' and certificates' states. Both load module
+# code, so each is given this credential-free file and no other part of the installer's state. A
+# changed report needs no restart: the directory is mounted, and the API reads the file afresh.
 report_mount_content() {
   printf '    environment:\n      EKKLESIA_INSTALLATION_REPORT_FILE: %s/%s\n' "$REPORT_TARGET" "$REPORT_NAME"
   printf '    volumes:\n      - type: bind\n        source: %s\n        target: %s\n' "$(report_directory)" "$REPORT_TARGET"
@@ -16670,6 +17445,9 @@ restore_line_public=""
 # before T, the old signing key never restored but marked suspect, every session and password ended
 # (ADR 0102 §15, compromise recovery). Empty for any other restore.
 restore_compromised_from=""
+# What a takeover's record says of the site CA (site-ca=, restore_site_kind, restore_site_made): kept by
+# every later record of the restore, the install run's included, unless set again.
+restore_site_ca=""
 restore_problem=""
 restore_passed_over=()
 # 1 from the moment this run mounts the share where nothing was mounted, until it has unmounted it:
@@ -17259,7 +18037,7 @@ restore_show_plan() {
     ;;
   takeover)
     if [[ -n "$restore_compromised_from" ]]; then
-      say "A compromise recovery would rebuild it here as instance ${instance}, isolated, from before ${restore_compromised_from}: nothing on the share is recorded at or after then. It would make every credential the installer generated new, and a new installation CA, never the run's; check its audit history against every anchor, make a new signing key and record the old one as suspect from then, with these copies as the evidence of its checkpoints from before then, end every session and replace every password, before anything of it starts."
+      say "A compromise recovery would rebuild it here as instance ${instance}, isolated, from before ${restore_compromised_from}: nothing on the share is recorded at or after then. It would make every credential the installer generated new, and a new installation CA (and site CA, where the run has one), never the run's; check its audit history against every anchor, make a new signing key and record the old one as suspect from then, with these copies as the evidence of its checkpoints from before then, end every session and replace every password, before anything of it starts."
     else
       say "A takeover would rebuild it here as instance ${instance}, isolated, and leave isolation only once its audit history agrees with the anchors, Doctor reports READY, and the old host is fenced; it then backs up through a new backup service."
     fi
@@ -17378,11 +18156,13 @@ restore_staged_etc() { printf '%s/etc' "$(restore_staged configuration)"; }
 # what it set aside, and how it was checked, is kept from one result to the next unless given again.
 write_restore_record() {
   local computer="${answers[RESTORE_COMPUTER]:-}" repository identity repositories="" record key line carried=""
-  local compromised="$restore_compromised_from"
+  local compromised="$restore_compromised_from" site="$restore_site_ca"
   record="$(restore_own_record)"
   [[ -n "$computer" || ! -f "$record" ]] || computer="$(marker_get "$record" computer)"
   # A compromise recovery's T, kept by every later record of the restore, the install run's included.
   [[ -n "$compromised" || ! -f "$record" ]] || compromised="$(marker_get "$record" compromised-from)"
+  # So is what it says of the site CA, until the install run taking it over makes one (restore_site_made).
+  [[ -n "$site" || ! -f "$record" ]] || site="$(marker_get "$record" site-ca)"
   for repository in "${RESTORE_REPOSITORIES[@]}"; do
     identity="${restore_identities[$repository]-}"
     [[ -n "$identity" || ! -f "$record" ]] || identity="$(marker_get "$record" "${repository}-repository")"
@@ -17401,6 +18181,7 @@ write_restore_record() {
     printf 'mode=%s\nrun=%s\ninstallation=%s\ncomputer=%s\n%s' "$restore_mode" "${restore_chosen[run]}" \
       "$install_id" "$computer" "$repositories"
     [[ -z "$compromised" ]] || printf 'compromised-from=%s\n' "$compromised"
+    [[ -z "$site" ]] || printf 'site-ca=%s\n' "$site"
     printf 'result=%s\nat=%s\n%s' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$carried"
     shift
     (($# == 0)) || printf '%s\n' "$@"
@@ -17521,6 +18302,11 @@ restore_host_answers() {
   [[ "${answers[BACKUP_SHARE]:-later}" == later ]] ||
     die "a restore sets up no backups (BACKUP_SHARE=later): a proof restore never has any, and a takeover enrols a new backup service as it leaves isolation. Nothing was read."
   answers[BACKUP_SHARE]=later
+  # A trial's backup is never restored onto another installation, and a restore is never one (ADR 0125
+  # §6); not offered either.
+  [[ "${answers[ADDRESS_ONLY]:-no}" == no ]] ||
+    die "a restore is never reached by its address alone (ADDRESS_ONLY=yes): a trial is installed again, never restored onto another installation (ADR 0125 §6). Nothing was read."
+  answers[ADDRESS_ONLY]=no
   resolve_install_answers
 }
 
@@ -17627,6 +18413,8 @@ restore_prepare() {
     restore_answer OWNER_EMAIL "$(marker_get "$etc/first-use" owner-email)" "initial owner"
     restore_answer PASSWORD_BREACH_CHECK "$(marker_get "$etc/first-use" password-breach-check)" "password breach check"
   fi
+  [[ "$(marker_get "$etc/network" address-only)" != yes ]] ||
+    die "run ${restore_chosen[run]} is a trial installation's, reached by its address alone: a trial is not moved or restored onto another installation (ADR 0125 §6). Install a new one instead. Nothing was changed."
   restore_host_names "$etc"
   preflight
   resolve_composition
@@ -17707,6 +18495,121 @@ restore_new_trust() {
   fi
 }
 
+# restore_site_trust: the site CA (CERTIFICATES=private-ca, ADR 0112 §3a), which every member's device
+# trusts, where the run had one (<etc>/routing/site-ca), in act_restore_configuration. Restored whole, as
+# the run had it, a rotation of it under way included (§7: backups keep it as trust state): a new one
+# would have to be trusted again by every device. In a compromise recovery it is made new instead, never
+# the run's (§8, "Compromise"; ADR 0102 §15): its key was on the compromised host. Made from nothing until
+# the credentials are committed, as the installation CA is; kept after. The site certificate is never
+# restored: the install run that takes the instance over issues it from the site CA in place. A run with
+# no site CA leaves none (site_ca_first_at_takeover). The record says which (restore_site_kind).
+restore_site_trust() {
+  local run_ca directory work
+  run_ca="$(restore_staged_etc)/routing/site-ca"
+  restore_site_complete
+  [[ -e "$run_ca" || -L "$run_ca" ]] || return 0
+  [[ -d "$run_ca" && ! -L "$run_ca" ]] ||
+    die "run ${restore_chosen[run]}'s routing/site-ca is not a directory, so its site CA cannot be restored. Nothing more was restored."
+  directory="$(site_ca_directory)"
+  ensure_directory 700 root:root "$(routing_directory)"
+  if [[ -n "$restore_compromised_from" ]]; then
+    if [[ ! -d "$etc_directory/env" ]]; then
+      rm -rf -- "${directory:?}"
+      ensure_site_authority >/dev/null
+    fi
+    restore_new_site_trust ||
+      die "instance ${instance}'s new site CA is not whole, is run ${restore_chosen[run]}'s own, or could not be told apart from the run's. A compromise recovery never restores the run's site CA: discard this instance and restore again. Nothing more was restored."
+    return 0
+  fi
+  # Copied whole beside it, then renamed into place: never a part of it.
+  work="$(routing_directory)/.site-ca.restoring"
+  rm -rf -- "${work:?}"
+  cp -a -- "$run_ca" "$work"
+  chown root:root -- "$work"
+  chmod 700 -- "$work"
+  sync -- "$work"
+  rm -rf -- "${directory:?}"
+  mv -T -- "$work" "$directory"
+  sync -- "$(routing_directory)"
+  restore_site_whole || {
+    rm -rf -- "${directory:?}"
+    die "run ${restore_chosen[run]}'s site CA is not whole (its key is missing or is not its certificate's, or is not root's alone). Every device trusts it, so a new one is never made silently: restore a run whose site CA is whole. Nothing more was restored."
+  }
+}
+
+# restore_site_kind: what a restore makes of the site CA, as its record keeps it (site-ca=): `restored`
+# where the run had one, `new` where a compromise recovery makes another in its place (restore_site_trust),
+# and `none` where the run had none (site_ca_first_at_takeover). Read from the run's files, staged, once
+# restore_site_complete has found them whole.
+restore_site_kind() {
+  local run_ca
+  run_ca="$(restore_staged_etc)/routing/site-ca"
+  if [[ ! -e "$run_ca" && ! -L "$run_ca" ]]; then
+    printf none
+  elif [[ -n "$restore_compromised_from" ]]; then
+    printf new
+  else
+    printf restored
+  fi
+}
+
+# restore_site_lacking: the run's files hold no site CA, though its network answers say
+# CERTIFICATES=private-ca: the first install's tls step makes it, before the run's backups can start, and
+# nothing removes it, so such a run's files are incomplete. A takeover from them would be recorded as from
+# a run that had none, and make a new site CA that no device trusts (site_ca_first_at_takeover).
+restore_site_lacking() {
+  local etc
+  etc="$(restore_staged_etc)"
+  [[ ! -e "$etc/routing/site-ca" && ! -L "$etc/routing/site-ca" ]] &&
+    [[ "$(marker_get "$etc/network" certificates)" == private-ca ]]
+}
+
+# restore_site_complete: the restore never goes on from a run whose files are incomplete that way.
+restore_site_complete() {
+  ! restore_site_lacking ||
+    die "run ${restore_chosen[run]}'s network answers say CERTIFICATES=private-ca, but its files hold no site CA (routing/site-ca/), which every member's device trusts: they are incomplete, and are never taken for a run that had none, from which a new site CA would be made. Nothing more was restored: restore a run whose files hold its site CA."
+}
+
+# restore_site_whole: the site CA in place is usable, its key its certificate's and root's alone.
+restore_site_whole() {
+  local state
+  read -r state _ <<<"$(authority_check site)" || return 1
+  [[ "$state" == valid ]] || return 1
+  [[ "$(stat -c '%u %a' -- "$(site_ca_directory)/ca.key" 2>/dev/null)" == "0 600" ]] &&
+    [[ "$(stat -c '%u %a' -- "$(site_ca_directory)" 2>/dev/null)" == "0 700" ]]
+}
+
+# restore_new_site_trust: a compromise recovery's site CA is whole and another than the run's: its public
+# key is neither the run's site CA certificate's nor, where the run kept one, its key's.
+restore_new_site_trust() {
+  local run_ca new old
+  run_ca="$(restore_staged_etc)/routing/site-ca"
+  restore_site_whole || return 1
+  new="$(public_key_identity "$(site_ca_directory)/ca.crt")" || return 1
+  old="$(public_key_identity "$run_ca/ca.crt")" || return 1
+  [[ "$new" != "$old" ]] || return 1
+  if [[ -e "$run_ca/ca.key" || -L "$run_ca/ca.key" ]]; then
+    old="$(public_key_identity "$run_ca/ca.key")" || return 1
+    [[ "$new" != "$old" ]] || return 1
+  fi
+}
+
+# restore_site_verified: the site CA as restore_site_trust leaves it, where the run had one: the run's,
+# byte for byte, or in a compromise recovery a new one. Never where the run's files lack the site CA
+# its network answers say it had (restore_site_lacking).
+restore_site_verified() {
+  local run_ca
+  run_ca="$(restore_staged_etc)/routing/site-ca"
+  ! restore_site_lacking || return 1
+  [[ -e "$run_ca" || -L "$run_ca" ]] || return 0
+  if [[ -n "$restore_compromised_from" ]]; then
+    restore_new_site_trust
+  else
+    restore_site_whole && cmp -s -- "$run_ca/ca.crt" "$(site_ca_directory)/ca.crt" &&
+      cmp -s -- "$run_ca/ca.key" "$(site_ca_directory)/ca.key"
+  fi
+}
+
 # --- Step: restore-configuration (§15 step 1) ---
 
 inputs_restore_configuration() { printf '%s %s' "${restore_chosen[run]}" "${restore_chosen[files]}" | digest_of; }
@@ -17742,6 +18645,7 @@ act_restore_configuration() {
       die "run ${restore_chosen[run]}'s installation CA and server certificates are not whole (a key is missing, or the CA does not verify them). Trust is never made again silently: regenerating it is a later slice's explicit option. Nothing more was restored."
     }
   fi
+  restore_site_trust
   # The credentials, restored, never generated: they match the dump's roles, the objects' identity and
   # each other. In a compromise recovery, each the installer generated is generated again instead, as
   # `rotate` replaces them (§15: "Rotate every installation secret"): the provision step gives the roles
@@ -17867,6 +18771,7 @@ verify_restore_configuration() {
   else
     restore_trust_whole || return 1
   fi
+  restore_site_verified || return 1
   [[ "$(stat -c '%U %a' -- "$etc_directory/env" 2>/dev/null)" == "root 700" ]] || return 1
   for name in "${ENV_FILES[@]}"; do
     [[ -f "$etc_directory/env/${name}.env" ]] || return 1
@@ -18747,6 +19652,10 @@ restore_now() {
     done
   fi
   restore_stage_files
+  # Read from the run's files as each run of the restore stages them, so that every record it writes
+  # from here, its first included, says it.
+  restore_site_complete
+  restore_site_ca="$(restore_site_kind)"
   restore_prepare
   if ((restore_resuming)); then
     say "Instance ${instance} (installation ${install_id}): continuing its ${restore_mode} restore from run ${restore_chosen[run]}, checking every step, and finishing any that is not done."
@@ -18869,7 +19778,7 @@ restore_isolated() {
   write_record
   say ""
   if [[ -n "$restore_compromised_from" ]]; then
-    say "Run ${restore_chosen[run]}, from before ${restore_compromised_from}, is restored whole as instance ${instance}, isolated: its audit history, checked against all $(marker_get "$(restore_check_file)" anchors) anchors copies: ${words}; every credential the installer generated made new, and a new installation CA, never the run's; a new signing key in place of the compromised host's, which is recorded as suspect from then; every session ended and every password replaced with one nobody knows; and Doctor reports READY."
+    say "Run ${restore_chosen[run]}, from before ${restore_compromised_from}, is restored whole as instance ${instance}, isolated: its audit history, checked against all $(marker_get "$(restore_check_file)" anchors) anchors copies: ${words}; every credential the installer generated made new, and a new installation CA$([[ ! -f "$(site_ca_directory)/ca.crt" ]] || printf ' and site CA'), never the run's; a new signing key in place of the compromised host's, which is recorded as suspect from then; every session ended and every password replaced with one nobody knows; and Doctor reports READY."
     restore_compromise_held_elsewhere
     say "It stays isolated until you take it over, at a terminal: ekklesia-install install --answers <file>, with the installation's own answers, BACKUP_SHARE and a NEW BACKUP_COMPUTER, has the owner set a new password before anything is published, and makes new backup repositories with new recovery keys (deploy/README.md, \"Recovering from a compromise\")."
     say "Verified: run ${restore_chosen[run]}"
@@ -19600,6 +20509,8 @@ restore_compromise_held_elsewhere() {
   say "  - Module secrets (EKKLESIA_MODULE_SECRET_*): with each module's own service."
   say "  - A tunnel's token, if the old host had one: rotate it in Cloudflare, and give the new one to the installation here."
   say "  - A DNS provider token, if a proxy's certificates use one: at the DNS provider."
+  [[ ! -f "$(site_ca_directory)/ca.crt" ]] ||
+    say "  - The site CA on every device that trusted the old host's: remove it, and trust the new one after checking its SHA-256 fingerprint $(site_fingerprint) (ekklesia-install site-ca export --instance ${instance} --out FILE gives it)."
 }
 
 # restore_cleanup: what the restore staged, removed whatever ended it: the run's files, and the storage
@@ -19838,7 +20749,10 @@ refuse_interrupted_configure() {
   [[ "$(env_get "$env_file" EKKLESIA_PASSWORD_BREACH_CHECK)" == "$recorded" ]] ||
     die "a configure run was interrupted: ekklesia.env's breach check differs from the one recorded for this installation. Finish it by running ekklesia-install configure --password-breach-check <value> again; nothing was changed."
   [[ -f "$etc_directory/compose/compose.yaml" && -f "$etc_directory/resources.yaml" ]] || return 0
-  api_container="$(compose ps --quiet api)" || die "Docker could not list instance ${instance}'s services; nothing was changed."
+  # The API as it runs: with the files it was started with, never an overlay this run writes later (a
+  # takeover's ingress, which its restore's isolated instance runs without).
+  api_container="$(only_present_compose_files && compose ps --quiet api)" ||
+    die "Docker could not list instance ${instance}'s services; nothing was changed."
   [[ -n "$api_container" ]] || return 0
   api_value="$(api_breach_check "$api_container")" ||
     die "Docker could not say what instance ${instance}'s API was started with; nothing was changed."
@@ -20011,6 +20925,8 @@ install_run() {
   fi
   tunnel_preflight
   remote_preflight
+  address_check_leftover ||
+    die "an interrupted client-address check's address was not removed: $(address_check_unconfirmed_words), then run the installer again. Nothing else was changed."
   # Held from here to just after the directories step, where the host names are recorded.
   take_hostnames_lock
   # Only once every check that can refuse this run has passed, the host name claim's under the lock
@@ -20172,6 +21088,7 @@ command_status() {
   done
   image_id="$(docker image inspect --format '{{.Id}}' "$image_tag" 2>/dev/null || echo "missing")"
   say "Instance:      ${instance} (installation ${install_id})"
+  [[ "$(recorded_network address-only)" != yes ]] || say "Trial:         ${TRIAL_WORDS}"
   say "Configuration: ${etc_directory}"
   say "State:         ${state_directory} (record: installation.json)"
   if [[ "$(recorded_composition kind)" == release ]]; then
@@ -20569,9 +21486,12 @@ command_fence() {
 #     changed on the share's server first), the share account's credentials, mounted again with them;
 #   - the certificate authorities and every certificate they issued (ADR 0102 §15, "the private CA and
 #     its certificates"; ADR 0112 §8, "Compromise"): the installation CA, with ca-rotate's mechanism
-#     and none of its overlap (rotate_installation_ca); with backups, the backup service's own CA and
-#     its server's certificate; with a listener for proxies on other machines, its client CA, every
-#     certificate it issued revoked, so each proxy is paired again (rotate_client_ca).
+#     and none of its overlap (rotate_authority installation); with backups, the backup service's own
+#     CA and its server's certificate; with a listener for proxies on other machines, its client CA,
+#     every certificate it issued revoked, so each proxy is paired again (rotate_client_ca); and with
+#     CERTIFICATES=private-ca, the site CA, the same way, and the site certificate issued again from it
+#     (rotate_authority site): every member's device trusts the new one before it reaches the sites
+#     again, and the run's end says so.
 # Nothing held elsewhere is changed; the run ends with a list of each, and where it is changed: the
 # share account's password, the mail relay's, module secrets, the tunnel's token, a DNS token, and the
 # recovery keys; and the verifiers outside the installation that trust its CA are listed, to take the
@@ -20621,7 +21541,7 @@ rotate_staged_names() {
   printf 'backup/storage\n'
   for repository in "${BACKUP_REPOSITORIES[@]}"; do printf 'backup/%s\n' "$repository"; done
   printf 'backup/share.credentials\n'
-  for file in installation backup client; do printf 'trust/%s/ca.key\ntrust/%s/ca.crt\n' "$file" "$file"; done
+  for file in installation backup client site; do printf 'trust/%s/ca.key\ntrust/%s/ca.crt\n' "$file" "$file"; done
 }
 
 # rotate_staged_digest: each staged file's name and content, in rotate_staged_names's order.
@@ -20646,6 +21566,10 @@ rotation_backups() { backup_configured; }
 # rotation_remote: the instance has a listener for proxies on other machines, so its client CA is part
 # of the set.
 rotation_remote() { [[ -n "$(recorded_network proxy-listen)" ]]; }
+
+# rotation_site: the instance's sites are served with a certificate from its own site CA
+# (CERTIFICATES=private-ca), so the site CA is part of the set.
+rotation_site() { managed_private_ca; }
 
 # credential_shape <value>: a database URL with its password taken out; anything else, as it is.
 credential_shape() {
@@ -20704,12 +21628,14 @@ rotate_ready() {
   healthy api audit postgres object-storage ||
     die "instance ${instance}'s services are not all running and healthy (api, audit, postgres, object storage). A rotation starts only from an installation that works: run ekklesia-install install to bring it back first. Nothing was changed."
   # The certificates as a rotation of the CA needs them: none damaged, and no renewal waiting to be
-  # verified. A ca-rotate under way is no obstacle: rotate sets it aside (rotate_installation_ca).
+  # verified. A ca-rotate under way is no obstacle: rotate sets it aside (rotate_authority).
   problems="$(damaged_material)"
   [[ -z "$problems" ]] ||
     die "instance ${instance}'s TLS material is not as it must be (${problems//$'\n'/; }), so its CA cannot be rotated from it: see ekklesia-install maintenance certificates --instance ${instance}. Nothing was changed."
   [[ -z "$(pending_renewals installation)" ]] ||
     die "the renewal of $(pending_renewals installation | paste -sd ' ' -) is not verified yet, so the CA cannot be rotated: run ekklesia-install maintenance certificates --instance ${instance} once its service is running and healthy, then rotate. Nothing was changed."
+  ! rotation_site || [[ -z "$(pending_renewals site)" ]] ||
+    die "the renewal of the site certificate is not verified yet, so the site CA cannot be rotated: run ekklesia-install maintenance certificates --instance ${instance} once the routing service is running and healthy, then rotate. Nothing was changed."
   ! rotation_remote || client_ca_ready ||
     die "the client CA of the listener for proxies on other machines ($(client_ca_directory)) is not as it must be: run ekklesia-install install to finish it first. Nothing was changed."
   rotation_backups || return 0
@@ -20757,7 +21683,8 @@ rotate_stage() {
     [[ -z "${answers[BACKUP_SHARE_CREDENTIALS]-}" ]] ||
       cp -- "${answers[BACKUP_SHARE_CREDENTIALS]}" "$staging/backup/share.credentials"
   fi
-  # The new CAs, each made as its first was: the installation's, the backup service's, the client CA.
+  # The new CAs, each made as its first was: the installation's, the backup service's, the client CA,
+  # the site CA (constrained to the installation's host names, as recorded).
   ensure_directory 700 root:root "$staging/trust"
   ca_spec installation
   without_lock sh "$scripts_directory/server-certificate.sh" new-authority "$staging/trust/installation" \
@@ -20771,6 +21698,13 @@ rotate_stage() {
     ensure_directory 700 root:root "$staging/trust/client"
     without_lock sh "$scripts_directory/client-certificate.sh" ca "$staging/trust/client" "$instance" >>"$(certificate_log)" 2>&1 ||
       die "a new client CA for proxies on other machines could not be made (see $(certificate_log)); nothing in service was changed."
+  fi
+  if rotation_site; then
+    ca_spec site
+    ensure_directory 700 root:root "$staging/trust/site"
+    without_lock sh "$scripts_directory/server-certificate.sh" new-authority "$staging/trust/site" \
+      "$(fitted_common_name "$ca_common_name" " $(date -u +%Y-%m-%d)")" "${ca_permitted[@]}" >>"$(certificate_log)" 2>&1 ||
+      die "a new site CA could not be made (see $(certificate_log)); nothing in service was changed."
   fi
   rotate_staged_names | while IFS= read -r name; do
     [[ -f "$staging/$name" ]] || continue
@@ -20796,7 +21730,7 @@ rotate_htpasswd() {
 }
 
 # rotate_env_content <file>: the staged env file as it goes into service: as staged, but for the
-# database CA, which follows tls/ca.crt as it is now, since rotate_installation_ca changes it in the
+# database CA, which follows tls/ca.crt as it is now, since rotate_authority changes it in the
 # files in service, and this act may be repeated after it.
 rotate_env_content() {
   local staged
@@ -20808,13 +21742,13 @@ rotate_env_content() {
   fi
 }
 
-# rotation_supersede: a rotation of the installation CA that is not rotate's own staged one (a
-# ca-rotate under way, or one an earlier staged set began) set aside, archived root-only as it is: the
-# CA it was bringing in was on this host too. What is trusted and what signs stay as they are; rotate's
-# own rotation then begins beside whatever is trusted now.
+# rotation_supersede <ca>: a rotation of that CA that is not rotate's own staged one (a ca-rotate under
+# way, or one an earlier staged set began) set aside, archived root-only as it is: the CA it was
+# bringing in was on this host too. What is trusted and what signs stay as they are; rotate's own
+# rotation then begins beside whatever is trusted now.
 rotation_supersede() {
   local rotation archive destination
-  ca_spec installation
+  ca_spec "$1"
   rotation="$(rotation_directory)"
   archive="$ca_directory/archive"
   [[ -d "$archive" ]] || install -d -m 700 -o root -g root -- "$archive"
@@ -20823,28 +21757,63 @@ rotation_supersede() {
   chmod 700 "$rotation"
   mv -T -- "$rotation" "$destination"
   sync -- "$ca_directory" "$archive"
-  say "    The rotation of the installation CA that was under way is set aside, archived root-only in ${destination}: the CA it was bringing in was on this host too."
+  say "    The rotation of ${ca_title} that was under way is set aside, archived root-only in ${destination}: the CA it was bringing in was on this host too."
 }
 
-# rotate_installation_ca: the staged CA in the installation CA's place, with ca-rotate's mechanism and
-# none of its overlap (ADR 0112 §8, "Compromise"): begun (the staged CA trusted beside what is trusted
-# now, everywhere the installation controls), reissued (every server certificate issued again from the
-# staged CA, and verified against it alone), finished (the old CA out of every bundle, then archived
-# root-only), in one run and with no confirmation between: the old CA stays trusted only until the
-# certificates that replace its own are in service. The verifiers outside the installation are listed
-# at the end (rotate_held_elsewhere), to take the new CA.
-rotate_installation_ca() {
-  local staged directory rotation next work phase
-  staged="$(rotate_staging)/trust/installation"
+# site_trust_in_service <file>: of the site CA's trust as it is (<site-ca>/ca.crt: the site CA, or while a
+# ca-rotate --site is set aside, the old CA and the one it was bringing in), the CA that issued the site
+# certificate in service, else the one that signs, written to <file>. Rotate's rotation of the site CA
+# trusts it alone beside the new one: the site's trust is judged against no more than two CAs
+# (acme-check.mjs --site), and nothing the installation serves needs the other. Dates are not judged
+# here: which CA issued it is what counts.
+site_trust_in_service() {
+  local out="$1" split pem leaf key signer="" chosen=""
+  ca_spec site
+  leaf_spec site
+  leaf="$leaf_directory/site.crt"
+  key="$(openssl pkey -pubout -in "$ca_directory/ca.key" 2>/dev/null)" || key=""
+  split="${ca_directory}/.trust.split"
+  rm -rf -- "${split:?}"
+  install -d -m 700 -o root -g root -- "$split"
+  SPLIT="$split" awk '/-----BEGIN CERTIFICATE-----/ { n++ } n { print > (ENVIRON["SPLIT"] "/" n ".pem") } /-----END CERTIFICATE-----/ { if (n) close(ENVIRON["SPLIT"] "/" n ".pem") }' \
+    "$ca_directory/ca.crt"
+  for pem in "$split"/*.pem; do
+    [[ -f "$pem" ]] || continue
+    if [[ -z "$chosen" && -f "$leaf" ]] && openssl verify -no_check_time -CAfile "$pem" "$leaf" >/dev/null 2>&1; then
+      chosen="$pem"
+    fi
+    if [[ -z "$signer" && -n "$key" && "$(openssl x509 -noout -pubkey -in "$pem" 2>/dev/null)" == "$key" ]]; then
+      signer="$pem"
+    fi
+  done
+  chosen="${chosen:-$signer}"
+  if [[ -n "$chosen" ]]; then
+    cp -- "$chosen" "$out"
+  else
+    cp -- "$ca_directory/ca.crt" "$out"
+  fi
+  rm -rf -- "${split:?}"
+}
+
+# rotate_authority <ca>: the staged CA (trust/<ca>) in that CA's place, the installation CA's or the
+# site CA's, with ca-rotate's mechanism and none of its overlap (ADR 0112 §8, "Compromise"): begun (the
+# staged CA trusted beside what is trusted now, everywhere the installation controls), reissued (every
+# server certificate it signs issued again from the staged CA, and verified against it alone), finished
+# (the old CA out of every bundle, then archived root-only), in one run and with no confirmation
+# between: the old CA stays trusted only until the certificates that replace its own are in service.
+# The verifiers outside the installation are listed at the end (rotate_new_trust), to take the new CA.
+rotate_authority() {
+  local authority="$1" staged directory rotation next work phase
+  staged="$(rotate_staging)/trust/${authority}"
   tls_acted=1
   resume_certificate_replacements
-  ca_spec installation
+  ca_spec "$authority"
   directory="$ca_directory"
   rotation="$(rotation_directory)"
   next="$(certificate_fingerprint "$staged/ca.crt")"
-  [[ -n "$next" ]] || die "the staged installation CA cannot be read. The rotation is committed; run ekklesia-install rotate again to finish it."
-  [[ ! -d "$rotation" || "$(rotation_get next)" == "$next" ]] || rotation_supersede
-  ca_spec installation
+  [[ -n "$next" ]] || die "the staged ${ca_title#the } cannot be read. The rotation is committed; run ekklesia-install rotate again to finish it."
+  [[ ! -d "$rotation" || "$(rotation_get next)" == "$next" ]] || rotation_supersede "$authority"
+  ca_spec "$authority"
   if [[ ! -d "$rotation" ]]; then
     # Done already: the staged CA alone is trusted, and signs.
     if cmp -s -- "$staged/ca.crt" "$directory/ca.crt" && cmp -s -- "$staged/ca.key" "$directory/ca.key"; then
@@ -20858,23 +21827,27 @@ rotate_installation_ca() {
     install -d -m 700 -o root -g root -- "$work"
     write_file "$work/ca.key" 600 root:root <"$staged/ca.key"
     write_file "$work/ca.crt" 644 root:root <"$staged/ca.crt"
-    cp -- "$directory/ca.crt" "$work/previous.crt"
+    if [[ "$authority" == site ]]; then
+      site_trust_in_service "$work/previous.crt"
+    else
+      cp -- "$directory/ca.crt" "$work/previous.crt"
+    fi
     printf 'begun=%s\nprevious=%s\nnext=%s\nphase=begun\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
       "$(certificate_fingerprint "$work/previous.crt")" "$next" | write_file "$work/state" 600 root:root
     sync -- "$work"/*
     mv -T -- "$work" "$rotation"
     sync -- "$directory"
-    say "    The new installation CA is in place beside the one in use."
+    say "    The new ${ca_title#the } is in place beside the one in use."
   fi
   # Each phase called plainly, so errexit holds inside it.
-  phase="$(rotation_phase installation)"
+  phase="$(rotation_phase "$authority")"
   if [[ "$phase" == begun ]]; then
-    rotation_begin installation
+    rotation_begin "$authority"
   fi
   if [[ "$phase" == begun || "$phase" == confirmed ]]; then
-    rotation_reissue installation
+    rotation_reissue "$authority"
   fi
-  rotation_finish installation
+  rotation_finish "$authority"
 }
 
 # rotate_client_ca: the listener for proxies on other machines (ADR 0114) closed; every certificate its
@@ -20974,8 +21947,12 @@ rotate_apply() {
   say "    PostgreSQL, object storage, api and audit started again with them: every earlier session ended."
   fault_point rotate services
   # The certificate authorities, with the new credentials in service.
-  rotate_installation_ca
+  rotate_authority installation
   say "    The installation CA is new, every server certificate is issued by it, and only it is trusted."
+  if rotation_site; then
+    rotate_authority site
+    say "    The site CA is new, the site certificate is issued by it, and only it is trusted."
+  fi
   ! rotation_remote || rotate_client_ca
   fault_point rotate trust
   if rotation_backups; then
@@ -21081,6 +22058,11 @@ rotate_new_trust() {
     say "Every certificate of a proxy on another machine is revoked, and the listener for them stays closed until one is"
     say "paired again: for each, ekklesia-install proxy-client issue --name <name> --csr <request made on that machine>."
   fi
+  if rotation_site; then
+    say "The site CA is new: until a device trusts it, that device refuses the sites' certificate. On every device that"
+    say "trusted the old site CA, remove it and trust the new one, after checking its SHA-256 fingerprint $(site_fingerprint)"
+    say "(ekklesia-install site-ca export --instance ${instance} --out FILE gives it; deploy/README.md, \"Rotating the site CA\")."
+  fi
 }
 
 command_rotate() {
@@ -21123,7 +22105,7 @@ command_rotate() {
     fi
   else
     rotate_ready
-    confirm_instance "This replaces every credential instance ${instance}'s installer generated: the identity secret (everyone signs in again), the database roles' passwords, object storage's keys, the backup service's passwords, and its certificate authorities, with every certificate they issued (each proxy on another machine is paired again). Its services stop and start again, for a few minutes"
+    confirm_instance "This replaces every credential instance ${instance}'s installer generated: the identity secret (everyone signs in again), the database roles' passwords, object storage's keys, the backup service's passwords, and its certificate authorities, with every certificate they issued (each proxy on another machine is paired again$(! rotation_site || printf '; the site CA too, so every device trusts the new one before it reaches the sites again')). Its services stop and start again, for a few minutes"
     say "Replacing instance ${instance}'s credentials (installation ${install_id}):"
     rotate_stage
     fault_point rotate staged
@@ -22608,7 +23590,7 @@ main() {
   [[ -n "$command" ]] || usage
   shift
   case "$command" in
-  install | status | discard | configure | tunnel-remove | tunnel-provision | verify-release | ca-rotate) ;;
+  install | status | discard | configure | tunnel-remove | tunnel-provision | verify-release | ca-rotate | verify-client-addresses) ;;
   site-ca)
     [[ "${1-}" == export ]] || usage
     shift
@@ -22861,6 +23843,7 @@ main() {
     command_site_ca_export
     ;;
   tunnel-remove) command_tunnel_remove ;;
+  verify-client-addresses) command_verify_client_addresses ;;
   tunnel-provision)
     [[ -n "$answers_file" ]] || usage
     command_tunnel_provision

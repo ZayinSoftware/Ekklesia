@@ -1,12 +1,7 @@
 import { designToken } from "@ekklesia/design-tokens";
 import { Button, EmptyState, ErrorState, PageHeader } from "@ekklesia/ui";
 import { type ReactElement, type ReactNode, useCallback, useEffect, useId, useState } from "react";
-import type {
-  DashboardDestination,
-  DiscoverView,
-  SettingsPageSection,
-  SettingsSection,
-} from "../dashboard-routes.js";
+import type { DashboardDestination, DiscoverView, SettingsSection } from "../dashboard-routes.js";
 import {
   type DashboardSettings,
   type DashboardSettingsModule,
@@ -15,9 +10,12 @@ import {
   listHostModuleLifecycle,
   loadNavigationLayout,
 } from "../host-protocol.js";
-import { type InstallationSettings, readInstallationSettings } from "../installation-protocol.js";
+import {
+  type InstallationSettings,
+  readInstallationSettings,
+  readInstallationSystem,
+} from "../installation-protocol.js";
 import { type InstallationMail, readInstallationMail } from "../mail-protocol.js";
-import { SIDEBAR_CHOICE_LABEL } from "./branding.js";
 import { DashboardLink } from "./DashboardLink.js";
 import { dashboardBack } from "./dashboard-back.js";
 import { lastSeenPhrase } from "./display-time.js";
@@ -31,13 +29,14 @@ import {
   settingsSectionDestination,
 } from "./settings-catalog.js";
 import { ShellIcon, type ShellIconName } from "./shell-icons.js";
+import { systemLandingLine } from "./system-copy.js";
 
 /**
  * The Dashboard's Settings pages (ADR 0061).
  *
- * The landing page is an overview of the installation, and Displays, General, Branding, and Email
- * are real pages of their own. Every other section's controls do not exist yet, so each says so
- * plainly rather than showing fake fields; the work that builds a section replaces its placeholder.
+ * The landing page is an overview of the installation, and each section is a real page of its own.
+ * Discover's views and a module's own settings are not built yet, so each says so plainly rather
+ * than showing fake fields; the work that builds one replaces its placeholder.
  */
 
 const BACK_TO_SETTINGS: DashboardDestination = { kind: "settings" };
@@ -378,55 +377,76 @@ function EmailSummary(props: {
   );
 }
 
-/** What System can honestly say today: it is not built yet, so its card is one restrained line
- * rather than a "Not available yet" box (ADR 0064). */
-const SYSTEM_STATE = "Details aren't shown here yet";
-
-/** General's line: the church's name, or that there is none yet. */
-function generalLine(settings: InstallationSettings): string {
-  return settings.name === null ? "No church name yet" : `Church name: ${settings.name}`;
-}
-
-/** Branding's line: whether there is a logo, and what the sidebar shows. */
-function brandingLine(settings: InstallationSettings): string {
-  return `${settings.logo === null ? "No logo yet" : "Logo added"} · Sidebar: ${SIDEBAR_CHOICE_LABEL[
-    settings.sidebar
-  ].toLowerCase()}`;
-}
-
-/** General's or Branding's card. Both read the one settings view the landing page asked for. */
-function IdentitySummary(props: {
-  readonly section: "general" | "branding";
-  readonly settings: Loaded<InstallationSettings>;
+/** System's card (ADR 0130): the version, and whether backups or certificates need attention. */
+function SystemSummary(props: {
+  readonly config: EkklesiaHostConfig;
   readonly history: HostHistory;
 }): ReactElement {
-  const { section, settings } = props;
+  const { config } = props;
+  const load = useCallback(
+    (signal: AbortSignal) => readInstallationSystem(config, signal),
+    [config],
+  );
+  const system = useSummary(true, load);
   return (
     <SummaryCard
       compact
       history={props.history}
-      icon={SETTINGS_SECTION_COPY[section].icon}
+      icon={SETTINGS_SECTION_COPY.system.icon}
       links={[
         {
-          key: section,
-          label: `Open ${SETTINGS_SECTION_COPY[section].label}`,
-          testId: `settings-home-${section}`,
-          to: settingsSectionDestination(section),
+          key: "system",
+          label: `Open ${SETTINGS_SECTION_COPY.system.label}`,
+          testId: "settings-home-system",
+          to: settingsSectionDestination("system"),
+        },
+      ]}
+      status={
+        system.kind === "loading"
+          ? "Checking…"
+          : system.kind === "failed"
+            ? "Couldn't check the system"
+            : systemLandingLine(system.value)
+      }
+      testId="settings-summary-system"
+      title={SETTINGS_SECTION_COPY.system.label}
+    />
+  );
+}
+
+/** Branding's line: the church's name, or that there is none yet, and whether there is a logo. */
+function brandingLine(settings: InstallationSettings): string {
+  return `${settings.name ?? "No church name yet"} · ${settings.logo === null ? "No logo yet" : "Logo added"}`;
+}
+
+/** Branding's card, from the one settings view the landing page asked for. */
+function BrandingSummary(props: {
+  readonly settings: Loaded<InstallationSettings>;
+  readonly history: HostHistory;
+}): ReactElement {
+  const { settings } = props;
+  return (
+    <SummaryCard
+      compact
+      history={props.history}
+      icon={SETTINGS_SECTION_COPY.branding.icon}
+      links={[
+        {
+          key: "branding",
+          label: `Open ${SETTINGS_SECTION_COPY.branding.label}`,
+          testId: "settings-home-branding",
+          to: settingsSectionDestination("branding"),
         },
       ]}
       status={
         settings.kind === "loading"
           ? "Checking…"
           : settings.kind === "failed"
-            ? section === "general"
-              ? "Couldn't check the name"
-              : "Couldn't check branding"
-            : section === "general"
-              ? generalLine(settings.value)
-              : brandingLine(settings.value)
+            ? "Couldn't check branding"
+            : brandingLine(settings.value)
       }
-      testId={`settings-summary-${section}`}
-      title={SETTINGS_SECTION_COPY[section].label}
+      testId="settings-summary-branding"
+      title={SETTINGS_SECTION_COPY.branding.label}
     />
   );
 }
@@ -453,24 +473,21 @@ export function SettingsHomePage(props: {
   const modules = navigableModuleSettings(settings);
   const empty = settings.sections.length === 0 && modules.length === 0;
   const visible = (section: SettingsSection) => settings.sections.includes(section);
-  const others = (["general", "branding", "email", "system"] as const).filter(visible);
+  const others = (["branding", "email", "system"] as const).filter(visible);
   const showModules = visible("discover") || modules.length > 0;
   const { config } = props;
   const loadIdentity = useCallback(
     (signal: AbortSignal) => readInstallationSettings(config, signal),
     [config],
   );
-  // One read for both General's and Branding's lines, and only for someone who may open them.
-  const identity = useSummary(visible("general") || visible("branding"), loadIdentity);
+  // Branding's line, read only for someone who may open it.
+  const identity = useSummary(visible("branding"), loadIdentity);
   return (
     <div data-testid="settings-home" style={{ display: "grid", gap: designToken("spacing.xl") }}>
-      <PageHeader
-        description="The state of this installation, and where to change it."
-        title="Settings"
-      />
+      <PageHeader title="Settings" />
       {empty ? (
         <EmptyState
-          description="Ask an administrator if you need to change how something works."
+          description="Ask an administrator if you need access."
           title="There are no settings for you to change"
         />
       ) : undefined}
@@ -548,31 +565,10 @@ export function SettingsHomePage(props: {
           {others.map((section) =>
             section === "email" ? (
               <EmailSummary config={props.config} history={props.history} key={section} />
-            ) : section === "general" || section === "branding" ? (
-              <IdentitySummary
-                history={props.history}
-                key={section}
-                section={section}
-                settings={identity}
-              />
+            ) : section === "branding" ? (
+              <BrandingSummary history={props.history} key={section} settings={identity} />
             ) : (
-              <SummaryCard
-                compact
-                history={props.history}
-                icon={SETTINGS_SECTION_COPY[section].icon}
-                key={section}
-                links={[
-                  {
-                    key: section,
-                    label: `Open ${SETTINGS_SECTION_COPY[section].label}`,
-                    testId: `settings-home-${section}`,
-                    to: settingsSectionDestination(section),
-                  },
-                ]}
-                status={SYSTEM_STATE}
-                testId={`settings-summary-${section}`}
-                title={SETTINGS_SECTION_COPY[section].label}
-              />
+              <SystemSummary config={props.config} history={props.history} key={section} />
             ),
           )}
         </div>
@@ -580,19 +576,6 @@ export function SettingsHomePage(props: {
     </div>
   );
 }
-
-/** The sections that are still placeholders. Displays (`DisplaysSettingsPage`), General
- * (`GeneralSettingsPage`) and Branding (`BrandingSettingsPage`, ADR 0102 §9), Email
- * (`EmailSettingsPage`, ADR 0107), Navigation (`NavigationSettingsPage`, ADR 0067), Accounts, and
- * Roles & Access (ADR 0097) are real pages. */
-export type PlaceholderSettingsSection = Exclude<
-  SettingsPageSection,
-  "displays" | "email" | "general" | "branding" | "navigation" | "accounts" | "access"
->;
-
-const SECTION_NOT_YET: Readonly<Record<PlaceholderSettingsSection, string>> = Object.freeze({
-  system: "Version, health, and diagnostics for this installation will appear here.",
-});
 
 /** `/settings/discover/<view>`: one of Discover's views, not built yet. Module lifecycle lives
  * here; configuring a module is its own `/settings/<module-id>`. */
@@ -618,31 +601,6 @@ export function DiscoverPage(props: {
   );
 }
 
-/** `/settings/<section>`: a platform section the person may see, not built yet. */
-export function SettingsSectionPage(props: {
-  readonly history: HostHistory;
-  readonly section: PlaceholderSettingsSection;
-  readonly returnTo?: SettingsReturn;
-  /** What a placeholder already shows above its notice: System's review card (design §3.15). */
-  readonly children?: ReactNode;
-}): ReactElement {
-  const copy = SETTINGS_SECTION_COPY[props.section];
-  return (
-    <div
-      data-testid={`settings-section-${props.section}`}
-      style={{ display: "grid", gap: designToken("spacing.xl") }}
-    >
-      <PageHeader
-        back={settingsBack(props.history, props.returnTo)}
-        description={copy.description}
-        title={copy.label}
-      />
-      {props.children}
-      <EmptyState description={SECTION_NOT_YET[props.section]} title="Not available yet" />
-    </div>
-  );
-}
-
 /** `/settings/<module-id>`: a running module's settings, not built yet. A module opens it through its
  * navigation capability, which carries where it was so Back returns exactly there (ADR 0063). */
 export function ModuleSettingsPage(props: {
@@ -656,7 +614,6 @@ export function ModuleSettingsPage(props: {
         {...(props.returnTo?.moduleNavigation === true
           ? {}
           : { back: settingsBack(props.history, props.returnTo) })}
-        description={`How ${props.module.name} works for your church.`}
         eyebrow="Settings"
         title={props.module.name}
       />
@@ -687,8 +644,8 @@ export function SettingsUnavailablePage(props: {
         back={settingsBack(props.history, props.returnTo)}
         description={
           disabled
-            ? "The module these settings belong to is turned off. Its settings come back when it is turned on again."
-            : "These settings aren't available to you. If you need to change them, ask an administrator."
+            ? "Its settings come back when it's turned on."
+            : "Ask an administrator if you need access."
         }
         title={disabled ? "This module is turned off" : "These settings aren't available"}
       />
@@ -702,7 +659,7 @@ export function SettingsLoadFailedPage(props: { readonly onRetry: () => void }):
     <div data-testid="settings-load-failed">
       <ErrorState
         actions={<Button onClick={props.onRetry}>Retry</Button>}
-        description="The rest of the Dashboard still works. Try again in a moment."
+        description="The rest of the Dashboard still works. Try again soon."
         title="Settings could not be loaded"
       />
     </div>

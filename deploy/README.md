@@ -258,6 +258,7 @@ sudo deploy/ekklesia-install tunnel-provision --answers provision.env  # PROXY=t
 sudo deploy/ekklesia-install tunnel-remove --answers remove.env        # TUNNEL=managed: at Cloudflare too
 sudo deploy/ekklesia-install proxy-client issue --instance main --name edge1 --csr edge1.csr  # PROXY_LISTEN
 sudo deploy/ekklesia-install proxy-client verify-source --instance main  # attended, from other machines
+sudo deploy/ekklesia-install verify-client-addresses --instance main     # PROXY=caddy: attended, likewise
 ```
 
 An install that leaves the installation healthy but its initial owner pending, because no password
@@ -549,7 +550,8 @@ use, with
                               history; no secret
   storage-encryption.inspection      the last inspection, and when, root, 600
   storage-encryption.pending         only while the report is being changed, root, 600
-  report/installation-report.json    what Doctor reads, root, 644; mounted read-only into migrate
+  report/installation-report.json    what Doctor and Settings → System read, root, 644; mounted
+                                     read-only into migrate and api (ADR 0130)
   steps/  logs/               what is done, and each step's output
   modules/  audit/            module storage, and the audit directory
   history                     each install and upgrade, and when, root, 600
@@ -1286,8 +1288,17 @@ with `PROXY=none` and `BACKUP_SHARE=later`, which a restore takes and refuses to
   continued later reads the recorded copy again with the K and the line typed then, and proves it
   again unless both still agree with it.
 - **Restored, never generated.** Every env file, so the credentials match the dump's roles, the
-  objects' identity and each other; and the installation CA with its server certificates, which must
-  be whole or the restore stops (trust is never made again silently). Only what this host's answers
+  objects' identity and each other; the installation CA with its server certificates; and, where the
+  run had one (`CERTIFICATES=private-ca`), the site CA, which every member's device trusts. Each must be
+  whole or the restore stops (trust is never made again silently). The site certificate is not
+  restored: the install run that takes the instance over issues it again from the site CA. A run with
+  no site CA leaves none, and a takeover with `private-ca` then makes one, as a first install does.
+  The restore's record says which (`site-ca=` in `<STATE_ROOT>/<instance>/restore`): a site CA that
+  was restored, or made by the takeover, and is then lost before the takeover finishes stops it as any
+  missing site CA does, and is never made again. A run whose network answers say
+  `CERTIFICATES=private-ca` but whose files hold no site CA is incomplete: the restore stops, and never
+  takes it for a run that had none.
+  Only what this host's answers
   decide is set again: its host names and the settings made from them, and a superuser password for the
   new cluster alone, removed by its own step as an install run removes it. The storage-encryption
   verifications come back and are voided at once: what was attested of the old host's storage says
@@ -1379,15 +1390,16 @@ differences, and then `install` takes it over.
   as `create-audit-key.sh` leaves one (the anchors tick binds each copy to it). The instance runs isolated
   with it, so its checkpoints are signed, and the restore ends `verified`, still isolated.
 - **Taken over by `install`.** `sudo deploy/ekklesia-install install --answers <file>`, with the
-  installation's own answers: its `PROXY` and ingress, and its `BACKUP_SHARE` with
+  installation's own answers: its `PROXY`, `PRIVATE` and ingress, and its `BACKUP_SHARE` with
   `BACKUP_SHARE_CREDENTIALS` holding the share's new password. The run makes every check that can
   refuse it first (the tunnel and proxy checks, and the host names claimed under the host name lock),
-  and records how the installation is reached (its `PROXY` replaces the restore's `none`). Only then
-  does it stop the isolated services and remove the isolation overlay, and it brings the instance onto
-  the network through its normal steps, under their normal authorization. A refused run leaves it
-  isolated and `verified`. Until every step has run, `status` shows it as being taken over, not yet
-  the live installation, and only `install` continues it, held to the `PROXY` it began with; then it
-  is recorded `taken-over`.
+  and records how the installation is reached (its `PROXY` replaces the restore's `none`, and its
+  `PRIVATE` the one recorded with it, which decided nothing there). Only then does it stop the
+  isolated services and remove the isolation overlay, and it brings the instance onto the network
+  through its normal steps, under their normal authorization. A refused run leaves it isolated and
+  `verified`. Until every step has run, `status` shows it as being taken over, not yet the live
+  installation, and only `install` continues it, held to the `PROXY` and `PRIVATE` it began with; then
+  it is recorded `taken-over`.
 - **Its backups continue in the run's repositories, and only in them.** The restore records each
   repository it read the run from (data, anchors and keys) by its restic identifier, and a restore
   continued later reads only those. The install refuses a repository whose identifier differs before
@@ -1586,7 +1598,11 @@ It replaces:
     proxy's certificate is revoked (and any key made here deleted), and the old CA is archived in
     `routing/client-ca.archive/`. The listener stays closed until a proxy is paired again with
     `proxy-client issue`, from a request made on that machine; it then opens as it does today, the
-    address check still holding.
+    address check still holding;
+  - with `CERTIFICATES=private-ca`, **the site CA**, the same way as the installation CA: the site
+    certificate is issued again from the new one and verified against it alone, then the old CA is
+    archived in `routing/site-ca/archive/`. A `ca-rotate --site` under way is set aside the same way;
+    the old CA that the site certificate in service needs stays trusted until it is reissued.
 
 What else the env files hold stays as it is: settings, the mail relay's password, module secrets.
 
@@ -1601,10 +1617,10 @@ What else the env files hold stays as it is: settings, the mail relay's password
   don't.
 - **Then, in order,** it stops api and audit, writes the new files, provisions the roles, starts
   PostgreSQL and object storage again, then api and audit, rotates the installation CA (restarting
-  each service as its certificate is issued again) and replaces the client CA, starts the backup
-  service again with its new CA, certificate and passwords (mounting the share again first when you
-  gave its new password), and runs Doctor. The services are down or restarting for a few minutes. It
-  holds the anchors' lock, so no anchors copy runs meanwhile.
+  each service as its certificate is issued again) and the site CA, replaces the client CA, starts
+  the backup service again with its new CA, certificate and passwords (mounting the share again first
+  when you gave its new password), and runs Doctor. The services are down or restarting for a few
+  minutes. It holds the anchors' lock, so no anchors copy runs meanwhile.
 - **The share is mounted again only through this installation's own mount unit,** as it wrote it, and
   only over its own share: that is checked before the new password is staged, and again before every
   restart. The rotation ends only when both repositories open with the new passwords **and** are the
@@ -1629,7 +1645,10 @@ that, after a compromise.
 **Then give the new installation CA to whatever outside the installation trusts it,** at once: until
 it has it, it cannot verify the installation. The run lists each: your proxy (`PROXY=existing` reads
 the copy in the routes directory, and `PROXY=other` the routing endpoint's; reload it), and each proxy
-on another machine, which also needs pairing again.
+on another machine, which also needs pairing again. With `private-ca`, **every device that trusted the
+old site CA** refuses the sites until it trusts the new one: remove the old one from each and trust
+the new one, after checking the fingerprint the run printed
+([Getting the site CA onto devices, securely](#getting-the-site-ca-onto-devices-securely)).
 
 #### Recovering from a compromise
 
@@ -1670,6 +1689,11 @@ What it does, beyond a takeover's steps:
 - **The installation CA and its server certificates are made new,** as an install makes them
   (`init-tls.sh`), never the run's: the CA's key was on the old host. A proxy of your own that
   verifies the installation (`PROXY=existing` or `other`) must trust the new `ca.crt` instead.
+- **The site CA is made new too,** where the run had one (`CERTIFICATES=private-ca`), never the run's,
+  for the same reason. The takeover issues the site certificate from it. Every device that trusted the
+  old one must remove it and trust the new one, after checking the fingerprint the restore prints
+  ([Getting the site CA onto devices, securely](#getting-the-site-ca-onto-devices-securely)); the
+  restore lists it with what is held elsewhere.
 - **The signing key is replaced, never restored.** The keys repository is not read and K is not asked
   for: K may have been typed on the old host. Instead you type the old key's
   `ekklesia-audit-key-v1` line (or its fingerprint), which names the key to distrust. A new key is
@@ -2304,6 +2328,10 @@ them; one that omits them uses the recorded ones.
 - **`PROXY=caddy`: the managed proxy.** The same routing service serves the installation itself, on
   `LISTEN_ADDRESS` ports 80 and 443, with certificates it obtains from Let's Encrypt. Until `publish`
   it answers only certificate challenges ([The managed proxy](#the-managed-proxy)).
+- **`ADDRESS_ONLY=yes`: a trial, reached by this server's address alone,** with no host name, no DNS
+  and no outside service: the managed proxy with the installation's own site CA, locked to that one
+  address. It is for trying Ekklesia on your own network, never for a church's real data
+  ([Trying it on your own network](#trying-it-on-your-own-network-reached-by-its-address-alone)).
 - **`ORIGINS=split`** serves the Dashboard on `DASHBOARD_HOSTNAME` and the API on `HOSTNAME`
   ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). The installer sets the
   identity settings ADR 0045 asks for.
@@ -4087,8 +4115,9 @@ they read into the installation report, and Doctor reads it there:
   failed, at once, until one succeeds. Once published, a **failure** (`NOT READY`) under 7 days, once
   expired, or when the listener does not serve it as it must. Before `publish` nothing is served, so
   what would fail is a warning, and `publish` is the gate.
-- `network.managed-proxy`: before `publish` or published, and *client addresses unverified* (a
-  warning, below).
+- `network.managed-proxy`: before `publish` or published, and what the client addresses are (below).
+  It passes once published with client addresses *verified*; *to check again* and *unverified* are
+  warnings, and so is a trial whatever its check says.
 
 **The hourly task** reads the routing service's certificate events (its own log, in its ACME volume,
 from where it last read) and reports each failed attempt **once, as it occurs**, not when a threshold is
@@ -4121,9 +4150,73 @@ it also does the installation's own certificates' daily work, and exits 1 when s
 **Client addresses.** Every visitor reaches the routing service through Docker's publication, and it
 trusts no forwarding header from anyone: the client address is the connection's own. Docker may
 replace that with a gateway's address for some paths (ADR 0114 found local connections arrive that
-way). Until the attended check from another machine has passed for this listener, which a later part
-of the installer adds, every run and `status` say *client addresses unverified: audit attribution
-reduced*. Rate limiting stays on all the while, never loosened because addresses may be shared.
+way). Until the attended check from another machine has passed for this listener
+([Checking client addresses](#checking-client-addresses)), every run and `status` say *client
+addresses unverified: audit attribution reduced*. Rate limiting stays on all the while, never loosened
+because addresses may be shared, and nothing about the listener changes with the check's result.
+
+#### Checking client addresses
+
+Only a request from another machine can show that the listener sees each visitor's own address (ADR
+0112 §2, ADR 0126). Run the check once the sites are published, on this host, at a terminal, with a
+second machine on the server's network at hand (a laptop is enough):
+
+```sh
+sudo deploy/ekklesia-install verify-client-addresses --instance main
+```
+
+The sites keep serving throughout; the routing service restarts twice, for a moment each time.
+
+1. It adds a **one-time check address** to the main site, `https://<HOSTNAME>/.well-known/ekklesia-client-address/<token>`,
+   with a token made for this run alone. It answers `peer <the address the listener saw>`, and it is
+   the one address whose requests the routing service writes in its output, without their headers.
+   Port 80 keeps redirecting to HTTPS meanwhile, exactly as always, but the check's configuration
+   writes that redirect out for the main site so that it logs nothing: Caddy's own port-80 redirect
+   would log every plain-HTTP request and every certificate challenge there under the check (#319).
+   The check address answers for an hour at most: the routing service itself stops answering it then, whatever
+   becomes of the command, and the command waits no longer for you.
+2. It asks for it itself, from this host, which must be seen as this host's own address or Docker's.
+3. It prints the request to make **from the second machine**, for example:
+
+   ```sh
+   curl --resolve ekklesia.example.org:443:192.168.1.10 \
+     https://ekklesia.example.org/.well-known/ekklesia-client-address/<token>
+   ```
+
+   `--resolve` sends it to `LISTEN_ADDRESS` directly, so a router that cannot loop a request back to
+   its own public address does not get in the way. With `CERTIFICATES=private-ca`, add
+   `--cacert <file>` with the site CA from `site-ca export`. It must answer `peer <that machine's own
+   address>`; read that machine's address on it (`ip -4 addr`, or `ipconfig` on Windows).
+4. When you press Enter, it shows every address that asked for the check address since its own
+   request. It fails, recording nothing, when none did, and also when one is this host's or Docker's:
+   then the request was made on this server, or Docker's publication replaces visitors' addresses on
+   this host, and any earlier result is removed too.
+5. You confirm by **typing the second machine's own address**, which must be one of those shown.
+6. It reads the configuration the result depends on before and after, and records nothing if they
+   differ. Otherwise it records, in `<ETC_ROOT>/<instance>/managed-proxy/client-addresses` (root's,
+   mode 600): the date, the addresses seen and the one you typed, the Docker engine's version, the
+   daemon's rootless and user-namespace state, `LISTEN_ADDRESS` and the interface holding it, this
+   host's addresses, every Docker network's subnet and gateway, and the routing service's published
+   ports.
+7. It removes the check address, restarts the routing service without it, and says the result.
+
+A failed check removes the check address and records nothing, and an earlier result stands (except
+as step 4 says). An interrupted one leaves its check address, which still answers nothing past its
+hour, for the next `verify-client-addresses`, install run or hourly task to remove. Each says so if
+it cannot confirm the routing service is running without it, or stopped, and the next one tries
+again.
+
+**What the result says afterwards.** Every install run, `status`, the hourly task and Doctor compare
+the record with the configuration now:
+- **verified**: nothing it depends on changed. Doctor's `network.managed-proxy` passes.
+- **to check again**: only Docker's version changed. The result is not counted under the new version;
+  run the check again.
+- **unverified**, saying what changed: `LISTEN_ADDRESS`, the interface holding it, the published
+  ports, or the daemon becoming rootless or remapping user ids. Run the check again.
+
+The record is in a directory no backup holds, so a restored installation, or a takeover, starts
+unverified: run the check again once it is published. Removing the record by hand makes the
+installation unverified, never the other way round.
 
 #### Certificates through DNS-01
 
@@ -4219,15 +4312,19 @@ PRIVATE=yes
   certificate's name holds at most 64 characters, so a longer one is cut at its end behind `...`; its
   Name Constraints, below, always name every host name in full.
 - It carries a critical **Name Constraints** extension permitting exactly the installation's host
-  names. A device that trusts it trusts it for those names alone, so its key, if it were ever stolen,
-  could not impersonate any other site to the church's devices. By the X.509 rules a name constraint
-  also covers names *under* each host name (`x.ekklesia.example.org`), which are the installation's
-  own names anyway.
+  names and excluding every IP address, IPv4 and IPv6. A device that trusts it trusts it for those
+  names alone, so its key, if it were ever stolen, could not impersonate any other site to the church's
+  devices, nor anything reached by its address, such as a router's or a NAS's admin page. By the X.509
+  rules a name constraint also covers names *under* each host name (`x.ekklesia.example.org`), which
+  are the installation's own names anyway. A site CA made by an installer from before this exclusion
+  carries none: `ekklesia-install ca-rotate --site` replaces it with one that does.
 - Its key is root's, mode 600, in a 700 directory. The installer alone uses it, to issue the site
   certificate. It is never mounted into a container, never exported, and never printed.
 - It is made once. If it is ever missing or damaged, the installer stops and says to restore it from a
   backup: a new one would have to be trusted again by every device. Backups keep it, as trust state,
-  with the site certificate (`routing/` is backed up; only `routing/dns/` never is).
+  with the site certificate (`routing/` is backed up; only `routing/dns/` never is), and a takeover
+  restore puts it back as it was. Only a rotation replaces it (below), and, after a compromise,
+  `rotate` or a compromise recovery.
 
 **The site certificate** (`routing/site/`) is for exactly the installation's host names, for 397 days,
 never past the site CA's end. The installer renews it, as it renews the installation's own
@@ -4339,14 +4436,78 @@ new side by side until the site certificate comes from the new one.
    `routing/site-ca/archive/`. Then remove the old site CA from every device, as above.
 
 Each step can be interrupted and run again. A step run out of order is refused and changes nothing.
-Replacing the site CA after a compromise of the server, at once and without this overlap, is not part
-of the compromise recovery (`ekklesia-install rotate`) yet; it comes with a later part of the installer.
+
+**After a compromise of the server,** the site CA is replaced at once, without this overlap: by
+`rotate` on the same host ([Replacing credentials](#replacing-credentials)), or by a compromise
+recovery's restore on a clean one ([Recovering from a compromise](#recovering-from-a-compromise)). Its
+key was on the compromised host, so no device may keep trusting the old one. Until a device trusts the
+new one, it refuses the sites' certificate: on every device, remove the old site CA and trust the new
+one, after checking the fingerprint the run printed, as above.
 
 **Which clients enforce the Name Constraints** on a CA you installed yourself is not yet confirmed for
 every platform. The installer suite confirms that OpenSSL 3 and Node refuse a certificate from the site
-CA for any other name; each platform above is confirmed in the attended acceptance (S11). Until a
-platform is confirmed, treat the constraint as defence in depth: install the site CA only on devices
-the church manages, and keep its key where the installer keeps it.
+CA for any other name or for an IP address; each platform above is confirmed in the attended
+acceptance (S11). Until a platform is confirmed, treat the constraint as defence in depth: install the
+site CA only on devices the church manages, and keep its key where the installer keeps it.
+
+#### Trying it on your own network: reached by its address alone
+
+To look at Ekklesia on a spare machine at home or at church, you need no domain name, no DNS and no
+outside service: the installation can be reached by the server's own address on your network, such as
+`https://192.168.1.10` (ADR 0125). **Such an installation is a trial:** every install run, `status`
+and Doctor say so. It is for trying Ekklesia, never for a church's real data:
+- passkeys and security keys, which a church's governance keyholders will use, need a host name;
+- the address is its name for good, and an installation is never moved to another, so it cannot grow
+  into a church's real one. A church installs again, with host names;
+- its backups are never restored onto another installation: a proof restore or a takeover of one is
+  refused. An upgrade's own roll back works, as for any installation.
+
+Nothing else is relaxed: it has HTTPS, an initial owner, the password policy, Doctor's checks, the
+`publish` step and backups like any installation.
+
+**1. Reserve the server's address.** In your router's settings, give the server a fixed address (often
+called a *DHCP reservation* or *static lease*). If the router later gave it another address, the trial
+could no longer be reached.
+
+**2. Write the answers file,** outside the checkout:
+
+```text
+INSTANCE=trial
+COMPOSITION=release
+RELEASE=0.2.11
+ADDRESS_ONLY=yes
+LISTEN_ADDRESS=192.168.1.10
+OWNER_EMAIL=you@example.org
+```
+
+`ADDRESS_ONLY=yes` chooses everything else: `PROXY=caddy`, `CERTIFICATES=private-ca`, `PRIVATE=yes`
+and one origin. It refuses a host name answer, a tunnel's, a proxy's and DNS-01's. `LISTEN_ADDRESS` is
+the reserved address: one private IPv4 address of this server. Run at a terminal with no answers file
+and no host name, the installer offers this choice itself.
+
+**3. Install, then publish,** as [The installer](#the-installer) says. The installation answers on:
+- `https://<address>/`: the Dashboard and the API, on port 443 (port 80 redirects there);
+- `https://<address>:8443/`: object storage, where browsers fetch pictures and files with signed links.
+  `STORAGE_PORT` chooses another port, from 1024 to 65535 (not 2020), and is kept for good.
+
+Nothing else on the server may listen on that address, or on every address, on any of the three
+ports: the first install refuses, and says what it found.
+
+**4. Trust the site CA on each device you use,** after checking its fingerprint, as
+[Getting the site CA onto devices, securely](#getting-the-site-ca-onto-devices-securely) says. This
+site CA is locked to the one address: it permits that address alone, as an IP address, and the host
+name `invalid` alone, which can never exist (RFC 6761), so it can vouch for no other device on your
+network and for no website. Its site certificate names the address and lasts 397 days, renewed as
+every site certificate is. Then open `https://<address>/` and sign in as the initial owner.
+
+**Object storage on its own port.** To a browser a different port is a different origin, so a page on
+one cannot read the other. Cookies ignore ports, though, so the storage port's site removes the
+`Cookie` header before a request reaches object storage and any `Set-Cookie` from its answers, and
+sends every answer with `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`, so
+nothing there runs as a page.
+
+**Removing a trial.** [`discard`](#discard) removes one only until it has an initial owner, as for any
+installation (ADR 0102 §5). How to remove one after that is open in #289.
 
 ### DNS-01
 

@@ -21,6 +21,7 @@ import type {
   RoleStore,
 } from "@ekklesia/core/authorization";
 import type { DashboardStore } from "@ekklesia/core/dashboard";
+import type { BuildIdentity, InstallationReportReading } from "@ekklesia/core/diagnostics";
 import type { DeviceStore } from "@ekklesia/core/devices";
 import { type EkklesiaIdentityRuntime, IdentityRuntimeError } from "@ekklesia/core/identity";
 import type { InstallationStore } from "@ekklesia/core/installation";
@@ -62,6 +63,7 @@ import {
 } from "./installation-mail-routes.js";
 import { createInstallationRoutes } from "./installation-routes.js";
 import { createInstallationSettingsRoutes } from "./installation-settings-routes.js";
+import { createInstallationSystemRoutes } from "./installation-system-routes.js";
 import { createModuleConfigurationRoutes } from "./module-configuration-routes.js";
 import { mountModuleDisplayRoutes } from "./module-display-routes.js";
 import { canonicalizeVaryHeader, mountModuleHttpRoutes } from "./module-http-routes.js";
@@ -238,6 +240,17 @@ export interface CreateApiAppOptions {
    * `./installation-routes.js` and `./installation-settings-routes.js`.
    */
   readonly installation?: InstallationStore;
+  /**
+   * Settings → System's facts (ADR 0130): the build this process runs, and a fresh reading of the
+   * installer's report on each request. Optional so a composition without it builds unchanged;
+   * production always supplies it. See `./installation-system-routes.js`.
+   */
+  readonly system?: {
+    readonly build: BuildIdentity;
+    readonly readInstallationReport: () => Promise<InstallationReportReading>;
+    /** For tests: the clock the report's dates are judged against. */
+    readonly now?: () => Date;
+  };
   /**
    * The built Dashboard's two files, read once by production startup (ADR 0044). Required rather
    * than optional, unlike `displayHostAssets`: every installation has a Dashboard, and a missing
@@ -776,6 +789,27 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         runtime,
         store: options.installation,
         trustedOrigins: allowedOrigins,
+      }),
+    );
+  }
+
+  // Settings → System (ADR 0130): read-only, and the platform owner's alone. See
+  // `./installation-system-routes.js`.
+  if (options.system !== undefined) {
+    app.route(
+      "/",
+      createInstallationSystemRoutes({
+        build: options.system.build,
+        moduleConfiguration: {
+          secrets: options.moduleConfiguration.secrets,
+          store: options.moduleConfiguration.store,
+        },
+        moduleLifecycle: options.moduleLifecycle,
+        moduleStorage: { providerConfigured: options.moduleStorage.providerConfigured },
+        ...(options.system.now === undefined ? {} : { now: options.system.now }),
+        platformOwners: options.authorization.store,
+        readInstallationReport: options.system.readInstallationReport,
+        runtime,
       }),
     );
   }

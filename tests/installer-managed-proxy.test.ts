@@ -598,7 +598,9 @@ describe("the overlay of PROXY=caddy", () => {
     expect(routing.entrypoint).toEqual([
       "sh",
       "-c",
-      "if [ -e /etc/caddy/managed/published ]; then exec caddy run --config /etc/caddy/managed/Caddyfile --adapter caddyfile; fi; exec caddy run --config /etc/caddy/managed/challenge.json",
+      // Published, the Caddyfile, or while an attended client-address check runs (ADR 0126) the same
+      // with its one-time route added.
+      "if [ -e /etc/caddy/managed/published ]; then if [ -e /etc/caddy/managed/client-check ]; then exec caddy run --config /etc/caddy/managed/client-check --adapter caddyfile; fi; exec caddy run --config /etc/caddy/managed/Caddyfile --adapter caddyfile; fi; exec caddy run --config /etc/caddy/managed/challenge.json",
     ]);
     expect(routing.image).toMatch(/^caddy:[^@]+@sha256:[0-9a-f]{64}$/u);
     // Only the routing service publishes; api and object storage join the internal ingress network.
