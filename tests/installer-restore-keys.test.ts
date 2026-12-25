@@ -3,6 +3,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { Installation, removeScratch, repositoryRoot } from "./backup-test-support.js";
+import { kitCode, kitKeys, kitRecord } from "./recovery-kit-support.js";
 
 /**
  * A restore's audit signing key (ADR 0102 §15 step 4; slice S8-4a), with restic stubbed and the real
@@ -190,6 +191,32 @@ describe("restore: the keys repository's copy of the signing key, proved (§15 s
       expect(await readdir(path.join(installation.work, "new/etc/restored/audit-key"))).toEqual([]);
       await privateKeyNowhere(installation, result.output);
     }
+  });
+
+  it("proves it against a recovery kit's record, and reads no other keys repository than the one it names", async () => {
+    const named = (keys: string) => `kit_record=([kit]=2 [keys]=${keys})`;
+    const prove = "act_restore_audit_key && verify_restore_audit_key && echo PROVED";
+    const installation = await Installation.create();
+    await keysRepository(installation, COPIES);
+    const line = target({ fingerprint: LIVE.fingerprint });
+    const proved = await installation.run([line, named(KEYS_ID), prove].join("\n"));
+    expect(proved.code, proved.output).toBe(0);
+    expect(proved.output).toContain("PROVED");
+    expect(proved.output).toContain(
+      "The keys repository's copy b2b2b2b2 is the key recovery kit 2's record names (fingerprint",
+    );
+    const other = await installation.run([line, named("9".repeat(64)), prove].join("\n"));
+    expect(other.code).toBe(1);
+    expect(other.output).toContain(
+      "the keys repository on the share is not the one recovery kit 2 was made for",
+    );
+    const earlier = await installation.run(
+      [target({ fingerprint: EARLIER.fingerprint }), named(KEYS_ID), prove].join("\n"),
+    );
+    expect(earlier.code).toBe(1);
+    expect(earlier.output).toContain(
+      `has fingerprint ${LIVE.fingerprint}, not ${EARLIER.fingerprint}, the one recovery kit 2's record names`,
+    );
   });
 
   it("stops where the copy is not the key of the line typed, and records nothing", async () => {
@@ -444,6 +471,73 @@ describe("restore: K and the line, asked only where a restore proves the key", (
     'instance=restored; state_directory="$WORK/new/state/restored"',
   ].join("\n");
 
+  it("asks for a recovery kit's code alone where the share holds its record, which names the key", async () => {
+    const kit = kitCode("ABCDEFGHJKLMNPQRSTUVWXYZ");
+    const keys = kitKeys(kit);
+    for (const [settings, asked, held, suspect] of [
+      ["restore_mode=proof; restore_plan=0", [], [keys.data, keys.anchors, keys.keys], ""],
+      [
+        "restore_mode=takeover; restore_plan=0",
+        ["fencing"],
+        [keys.data, keys.anchors, keys.keys],
+        "",
+      ],
+      ["restore_mode=in-place; restore_plan=0", [], [keys.data, keys.anchors, ""], ""],
+      [
+        "restore_mode=takeover; restore_plan=0; restore_compromised_from=2026-12-01T00:00:00Z",
+        ["the compromise"],
+        [keys.data, keys.anchors, ""],
+        "suspect",
+      ],
+    ] as const) {
+      const installation = await Installation.create();
+      const kits = path.join(
+        installation.work,
+        "state-root/.restore/restored/ekklesia-backups/church-server-keys/kits",
+      );
+      await mkdir(kits, { recursive: true });
+      await writeFile(
+        path.join(kits, "kit-2"),
+        kitRecord(kit, {
+          kit: 2,
+          made: "2026-12-05",
+          installation: "0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+          computer: "church-server",
+          data: "1".repeat(64),
+          anchors: "2".repeat(64),
+          keys: "3".repeat(64),
+          signingKey: LIVE.fingerprint,
+        }),
+      );
+      const now = `echo "HELD $restore_r $restore_r_prime $restore_k|$restore_line_fingerprint"; restore_restic() { :; }`;
+      const result = await installation.run(
+        [
+          STUBS.replace(/^restore_key\(\).*$/mu, ""),
+          'answers[RESTORE_COMPUTER]=church-server; exec {recovery_terminal}>>"$WORK/terminal"',
+          'restore_confirm_compromise() { echo "ASKED the compromise"; }',
+          "restore_choose_run() { restore_identities=([data]=" +
+            `${"1".repeat(64)} [anchors]=${"2".repeat(64)}); }`,
+          `restore_now() { ${now}; }; in_place_now() { ${now}; }`,
+          `restore_isolated() { echo "AFTER [$restore_r$restore_r_prime$restore_k$kit_code]"; }`,
+          settings,
+          "restore_mounted",
+        ].join("\n"),
+        { typed: [kit, "never asked"] },
+      );
+      expect(result.code, result.output).toBe(0);
+      const lines = result.output.split("\n");
+      expect(
+        lines.filter((line) => line.startsWith("ASKED ")).map((line) => line.slice(6)),
+      ).toEqual(asked);
+      expect(lines, suspect).toContain(`HELD ${held.join(" ")}|${LIVE.fingerprint}`);
+      expect(lines).toContain("AFTER []");
+      const terminal = (await installation.read("terminal")) ?? "";
+      expect(terminal.match(/Type [^:]*/gu)).toEqual([
+        "Type the code from the recovery kit (8 groups of 4)",
+      ]);
+    }
+  });
+
   it("asks for K from record 2 and the line in a proof or takeover restore, and a takeover's fencing, never for a plan or in place", async () => {
     for (const [settings, asked] of [
       [
@@ -487,7 +581,7 @@ describe("restore --plan: the keys repository", () => {
     await keysRepository(installation, COPIES);
     result = await installation.run(show);
     expect(result.output).toContain(
-      "  Keys         a keys repository is there: without --plan, the restore asks for K (record 2) and the audit signing key's line kept when the key was made, and proves the key's copy by its fingerprint",
+      "  Keys         a keys repository is there: without --plan, the restore reads it with the recovery kit (or asks for K from record 2 and the audit signing key's line kept when the key was made), and proves the key's copy by its fingerprint",
     );
     result = await installation.run(show.replace("restore_mode=proof", "restore_mode=in-place"));
     expect(result.output).not.toContain("  Keys ");

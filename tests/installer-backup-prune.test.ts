@@ -2,6 +2,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { Installation, removeScratch } from "./backup-test-support.js";
+import { kitCode, kitGrouped, kitKeys } from "./recovery-kit-support.js";
 
 /**
  * Attended pruning, `maintenance prune` (ADR 0102 §11 "Retention and pruning"; decision B4; slice
@@ -23,6 +24,7 @@ const HEX = (character: string) => character.repeat(64);
 const R = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH";
 const R_GROUPED = "abcde-fghij-klmno-pqrst-uvwxy-z2345-67abc-defgh";
 const OTHER = "QRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVWX";
+const KIT = kitCode("ABCDEFGHJKLMNPQRSTUVWXYZ");
 const DAY = 86_400_000;
 
 /** A run's identifier for a start time. */
@@ -140,7 +142,7 @@ const STUBS = [
   '  [[ -d "$WORK/state/backup-prune/work/cache" && -d "$WORK/state/backup-prune/work/tmp" ]] || return 9',
   '  echo "$command" >>"$WORK/restic"',
   '  echo "$password" >>"$WORK/passwords"',
-  `  case "$password" in ${R}) local key=${HEX("d")} ;; ${OTHER}) local key=${HEX("7")} ;; *) return 1 ;; esac`,
+  `  case "$password" in ${R} | ${kitKeys(KIT).data}) local key=${HEX("d")} ;; ${OTHER}) local key=${HEX("7")} ;; *) return 1 ;; esac`,
   '  [[ "${FAIL-}" != "${command%% *}" ]] || return 1',
   '  case "$command" in',
   `  "key list --json") printf '[{"current":false,"id":"%s","userName":"root"},{"current":true,"id":"%s","userName":"root"}]' ${HEX("c")} "$key" ;;`,
@@ -383,6 +385,21 @@ describe("maintenance prune", () => {
     expect(result.code, result.output).toBe(0);
     expect(await calls(installation)).toEqual([...listed, ...dumps(newest), "prune", "check"]);
     expect(await installation.lines("state/backup-prune-status")).toContain("removed=0");
+  });
+
+  it("asks for the recovery kit's code where the installation has one", async () => {
+    const installation = await configured(run(newest, "online"));
+    const recovery = path.join(installation.work, "etc", "backup", "recovery");
+    await writeFile(recovery, `${await installation.read("etc/backup/recovery")}kit=1\n`);
+    const result = await prune(installation, [kitGrouped(KIT), "main"]);
+    expect(result.code, result.output).toBe(0);
+    expect(new Set(await installation.lines("passwords"))).toEqual(new Set([kitKeys(KIT).data]));
+    const terminal = (await installation.read("terminal")) ?? "";
+    expect(terminal).toContain("Type the code from the recovery kit (8 groups of 4): ");
+    expect(terminal).not.toContain("record 1");
+    expect((await prune(installation, undefined)).output).toContain(
+      "pruning is attended: it asks for the recovery kit's code, which is never kept on this host.",
+    );
   });
 
   it("removes nothing unless the instance's name is typed", async () => {
