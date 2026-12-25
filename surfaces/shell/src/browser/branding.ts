@@ -57,12 +57,12 @@ export function titleWithName(title: string, presentation: InstallationPresentat
   return presentation.name === null ? title : `${title} · ${presentation.name}`;
 }
 
-/** How each sidebar choice is named in Settings → Branding. */
+/** How each sidebar choice is named in Settings → Navigation (ADR 0134). */
 export const SIDEBAR_CHOICE_LABEL: Readonly<Record<SidebarChoice, string>> = Object.freeze({
   both: "Name and logo",
   hidden: "Hidden",
-  logo: "Logo only",
-  name: "Name only",
+  logo: "Logo",
+  name: "Name",
 });
 
 /**

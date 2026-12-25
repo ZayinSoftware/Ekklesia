@@ -15,8 +15,8 @@ import {
 } from "@ekklesia/ui";
 import {
   type FormEvent,
-  type PointerEvent as ReactPointerEvent,
   type ReactElement,
+  type PointerEvent as ReactPointerEvent,
   useCallback,
   useEffect,
   useId,
@@ -37,6 +37,7 @@ import {
 } from "../host-protocol.js";
 import { DASHBOARD_MODULE_ICON_NAMES } from "../module-icons.js";
 import { ActionMenu, type ActionMenuItem } from "./ActionMenu.js";
+import type { SharedIdentity } from "./identity-settings.js";
 import { GroupIcon, iconDisplayName, ModuleIcon } from "./module-icon.js";
 import {
   type ArrangementContainer,
@@ -48,12 +49,14 @@ import {
   moveModule,
   sameContainer,
 } from "./navigation-arrangement.js";
+import { SidebarChoiceSection } from "./SidebarChoiceSection.js";
 import { ShellIcon } from "./shell-icons.js";
 
 /**
  * Settings → Navigation (ADR 0067): where an administrator organizes how the installed modules
  * appear in everyone's Dashboard — named groups, each with an optional icon, holding modules in an
- * order, and the modules in no group.
+ * order, and the modules in no group. For the platform owner, what the top of the sidebar shows
+ * comes first, above the groups (ADR 0134, `SidebarChoiceSection`).
  *
  * What it arranges is **presentation only**. A group is not a permission, a dependency, an address,
  * or a module: moving Signage from Presentation to Media changes where it is drawn and nothing else —
@@ -86,6 +89,9 @@ export interface NavigationSettingsPageProps {
   readonly back: PageHeaderBack;
   /** The navigation changed: the shell reads it again so the sidebar shows it at once. */
   readonly onNavigationChanged: () => void;
+  /** The shell's identity, for what the top of the sidebar shows, when this person is the platform
+   * owner (Settings offers them Branding); otherwise the page shows only the groups. */
+  readonly sidebarChoice: SharedIdentity | undefined;
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -965,33 +971,43 @@ export function NavigationSettingsPage(props: NavigationSettingsPageProps): Reac
 
   return (
     <div className="ek-shell-arrange-page" data-testid="settings-navigation-page">
-      <PageHeader
-        actions={
-          layout ? (
-            <span className="ek-shell-arrange__toolbar">
-              <span
-                aria-hidden="true"
-                className="ek-shell-arrange__status"
-                data-testid="navigation-save-status"
-              >
-                {busy ? "Saving…" : saved ? "All changes saved" : ""}
-              </span>
-              <Button
-                data-testid="group-new"
-                disabled={busy}
-                onClick={() => setDialog({ kind: "create" })}
-                variant="primary"
-              >
-                <ShellIcon name="groupNew" />
-                New group
-              </Button>
+      <PageHeader back={props.back} description="The sidebar, for everyone." title="Navigation" />
+      {props.sidebarChoice === undefined ? undefined : (
+        <SidebarChoiceSection
+          config={props.config}
+          identity={props.sidebarChoice}
+          modules={
+            layout
+              ? [...layout.groups.flatMap((group) => group.modules), ...layout.ungrouped].filter(
+                  (module) => module.state === "running",
+                )
+              : []
+          }
+        />
+      )}
+      <div className="ek-shell-arrange-heading">
+        <h2 className="ek-shell-arrange-heading__title">Groups</h2>
+        {layout ? (
+          <span className="ek-shell-arrange__toolbar">
+            <span
+              aria-hidden="true"
+              className="ek-shell-arrange__status"
+              data-testid="navigation-save-status"
+            >
+              {busy ? "Saving…" : saved ? "All changes saved" : ""}
             </span>
-          ) : undefined
-        }
-        back={props.back}
-        description="How modules are grouped in the sidebar, for everyone."
-        title="Navigation"
-      />
+            <Button
+              data-testid="group-new"
+              disabled={busy}
+              onClick={() => setDialog({ kind: "create" })}
+              variant="primary"
+            >
+              <ShellIcon name="groupNew" />
+              New group
+            </Button>
+          </span>
+        ) : undefined}
+      </div>
       <p
         aria-live="polite"
         className="ek-shell-visually-hidden"
