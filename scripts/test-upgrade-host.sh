@@ -269,7 +269,8 @@ if [[ -n "${EKKLESIA_TEST_REGISTRY_MIRROR:-}" ]]; then
 fi
 
 git -c safe.directory="$release_src" -C "$release_src" checkout -q "$older_commit"
-# The nightly backup's time is half a day away, so no night's run starts while this runs.
+# The nightly backup's time is half a day away, so no night's run starts while this runs. The first
+# backup does not wait for it, and is waited for below.
 {
   printf 'INSTANCE=%s\nHOSTNAME=%s.installer.test\nSTORAGE_HOSTNAME=storage.%s.installer.test\n' "$instance" "$instance" "$instance"
   printf 'ETC_ROOT=%s\nSTATE_ROOT=%s\nCONFIRM_MIGRATIONS=yes\nCOMPOSITION=release\nRELEASE=%s\n' "$etc_root" "$state_root" "$older"
@@ -305,6 +306,19 @@ run_installer install-attended 0 bash -c 'source "$1"; checkout="$2"; self_direc
   shift 3; main "$@"' bash "$work/installer.sh" "$release_src" "$work" install --answers "$work/install.answers"
 input=/dev/null
 [[ "$(grep -c 'BACKUP RECOVERY RECORD' "$work/terminal")" == 2 ]] || fail "the two recovery records were not shown on the terminal."
+# That run starts the first backup as it ends, and its restore check. Until both are done they hold the
+# instance's lock, and every other installer command refuses.
+expect_output "the install" "The first backup starts now, and is then restored once to check it."
+for _ in $(seq 1 120); do
+  ! grep -qx 'result=failed' "$state_directory/backup-status" 2>/dev/null || break
+  [[ ! -s "$state_directory/backup-check-status" ]] || break
+  sleep 5
+done
+first_run="$(sed -n 's/^run=//p' "$state_directory/backup-status" 2>/dev/null)"
+[[ -n "$first_run" ]] && grep -qx 'result=succeeded' "$state_directory/backup-status" &&
+  grep -qx 'result=passed' "$state_directory/backup-check-status" &&
+  grep -qx "run=${first_run}" "$state_directory/backup-check-status" ||
+  fail "the first backup, or its restore check, did not succeed by itself: $(cat "$state_directory/backup-status" "$state_directory/backup-check-status" 2>&1)"
 saved="$etc_directory/answers"
 installed_with="$(sed -n 's/^installer=//p' "$etc_directory/installed-with")"
 [[ "$installed_with" == "$release_src/deploy/ekklesia-install" ]] ||
@@ -312,7 +326,7 @@ installed_with="$(sed -n 's/^installer=//p' "$etc_directory/installed-with")"
 run_installer status 0 "$installed_with" status --answers "$saved"
 expect_output "status" "Build:         release ${older}, commit ${older_commit}"
 [[ "$output" != *"Upgrade:"* ]] || fail "status says an upgrade is under way before one began."
-pass "release ${older} is installed from its checkout, verified on the test's GitHub, with its owner, its backups on the encrypted share, and their recovery keys and records"
+pass "release ${older} is installed from its checkout, verified on the test's GitHub, with its owner, its backups on the encrypted share, and their recovery keys and records; the first backup started by itself and was restored once to check it"
 
 # --- 3. The plan ------------------------------------------------------------------------------------
 

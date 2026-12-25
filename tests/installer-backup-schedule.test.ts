@@ -21,6 +21,8 @@ import {
  * - the tick (`maintenance due`): nothing while the instance is busy or nothing is due; a due slot
  *   recorded before its run; a failed run's exit status; the certificates' daily task after the
  *   slot's backup, once a slot (#135's contract);
+ * - the first backup and its restore check, due once the recovery keys are enrolled, whatever the
+ *   hour: each tried once, and started at once by the install run that made them due;
  * - what the report gives Doctor's backup.recent.
  *
  * The real timer, on real systemd, ticks in scripts/test-backup-share-host.sh.
@@ -173,7 +175,7 @@ describe("the schedule's answers", () => {
     expect(again.output).toContain("02:30 26");
   });
 
-  it("starts from now when set up or given another time: the first run is the next BACKUP_TIME", async () => {
+  it("starts from now when set up or given another time: the first night is the next BACKUP_TIME", async () => {
     const installation = await scheduled();
     const first = await installation.run(
       `${STEP}\nprintf 'NOW=%s\\n' "$(backup_slot "$(date +%s)" 02:30)"`,
@@ -778,6 +780,226 @@ describe("the tick", () => {
     const result = await installation.run(TICK);
     expect(result.code, result.output).toBe(0);
     expect(await installation.exists("runs")).toBe(false);
+  });
+});
+
+describe("the first backup", () => {
+  /** A run and a check that record their end where the next reads it, as the real ones do. */
+  const TICK = [
+    SYSTEMD,
+    'lock_file="$WORK/.main.lock"',
+    'backup_now() { printf "backup\\n" >>"$WORK/runs"; backup_failed="${FAILS:-0}"; ((backup_failed)) || printf "run=r\\nresult=succeeded\\nlast-success=r 2027-06-01T10:00:00Z\\n" >"$state_directory/backup-status"; }',
+    'backup_check_now() { printf "check\\n" >>"$WORK/runs"; check_failed="${CHECK_FAILS:-0}"; ((check_failed)) || printf "check=c\\nlast-pass=c 2027-06-01T10:05:00Z r\\n" >"$state_directory/backup-check-status"; }',
+    'backup_recovery_enrolled() { [[ -z "${PENDING-}" ]]; }',
+    "maintenance_certificates() { certificate_problems=0; }",
+    "maintenance_due",
+  ].join("\n");
+
+  /** Set up in the working day, the recovery keys then enrolled: no night or day of a check is due. */
+  async function enrolled(): Promise<Installation> {
+    const installation = await scheduled();
+    expect((await installation.run(STEP)).code).toBe(0);
+    await writeFile(path.join(installation.work, "etc", "backup", "repositories"), "data=x\n");
+    expect((await installation.run("first_backup_wanted")).code).toBe(0);
+    return installation;
+  }
+
+  async function state(installation: Installation): Promise<string> {
+    return (await installation.read("state/maintenance")) ?? "";
+  }
+
+  /** A night since: the next tick's backup is due by its slot. */
+  async function nightLater(installation: Installation): Promise<void> {
+    await writeFile(
+      path.join(installation.work, "state", "maintenance"),
+      (await state(installation)).replace(/^backup-slot=.*$/mu, "backup-slot=2000-01-01"),
+    );
+  }
+
+  it("runs at the next tick, not the next night, and is then restored once to check it", async () => {
+    const installation = await enrolled();
+    const before = await state(installation);
+    expect(before).toMatch(/^first-backup=due\nfirst-check=due$/mu);
+    const first = await installation.run(TICK);
+    expect(first.code, first.output).toBe(0);
+    expect(first.output).toContain("The first backup, now that backups are set up");
+    expect(first.output).toContain("The first restore check, of the first backup");
+    expect(await installation.lines("runs")).toEqual(["backup", "check"]);
+    // The nights and the weeks go on from where the schedule started.
+    const slots = (text: string) => text.split("\n").filter((line) => /-slot=/u.test(line));
+    expect(slots(await state(installation))).toEqual(slots(before));
+    expect(await state(installation)).toMatch(/^first-backup=started\nfirst-check=started$/mu);
+    expect((await installation.run(TICK)).code).toBe(0);
+    expect(await installation.lines("runs")).toEqual(["backup", "check"]);
+  });
+
+  it("is also the backup of a night that is due", async () => {
+    const installation = await enrolled();
+    await nightLater(installation);
+    expect((await installation.run(TICK)).code).toBe(0);
+    expect((await installation.run(TICK)).code).toBe(0);
+    expect(await installation.lines("runs")).toEqual(["backup", "check"]);
+    expect(await state(installation)).not.toContain("backup-slot=2000-01-01");
+  });
+
+  it("is tried once: one that fails leaves the next to its night, and the check to the first that succeeds", async () => {
+    const installation = await enrolled();
+    const failed = await installation.run(`FAILS=1\n${TICK}`);
+    expect(failed.code).toBe(1);
+    expect((await installation.run(TICK)).code).toBe(0);
+    expect(await installation.lines("runs")).toEqual(["backup"]);
+    expect(await state(installation)).toMatch(/^first-backup=started\nfirst-check=due$/mu);
+    await nightLater(installation);
+    const night = await installation.run(TICK);
+    expect(night.code, night.output).toBe(0);
+    expect(night.output).toContain("The nightly backup of");
+    expect(await installation.lines("runs")).toEqual(["backup", "backup", "check"]);
+  });
+
+  it("fails the tick when its restore check fails, and leaves the next check to its day", async () => {
+    const installation = await enrolled();
+    expect((await installation.run(`CHECK_FAILS=1\n${TICK}`)).code).toBe(1);
+    expect((await installation.run(TICK)).code).toBe(0);
+    expect(await installation.lines("runs")).toEqual(["backup", "check"]);
+  });
+
+  it("takes a backup and a check the operator has already made as the first", async () => {
+    const backedUp = await enrolled();
+    await writeFile(
+      path.join(backedUp.work, "state", "backup-status"),
+      "run=mine\nresult=succeeded\nlast-success=mine 2027-06-01T10:00:00Z\n",
+    );
+    expect((await backedUp.run(TICK)).code).toBe(0);
+    expect(await backedUp.lines("runs")).toEqual(["check"]);
+    const checked = await enrolled();
+    for (const [file, content] of [
+      ["backup-status", "run=mine\nresult=succeeded\nlast-success=mine 2027-06-01T10:00:00Z\n"],
+      ["backup-check-status", "check=mine\nlast-pass=mine 2027-06-01T10:05:00Z mine\n"],
+    ] as const) {
+      await writeFile(path.join(checked.work, "state", file), content);
+    }
+    expect((await checked.run(TICK)).code).toBe(0);
+    expect(await checked.exists("runs")).toBe(false);
+  });
+
+  it("waits while another run holds the instance's lock, and for the recovery keys", async () => {
+    const installation = await enrolled();
+    const busy = await installation.run(
+      `exec {held}>>"$WORK/.main.lock"; flock -n "$held"\n(${TICK})`,
+    );
+    expect(busy.output).toContain("is busy");
+    expect((await installation.run(`PENDING=yes\n${TICK}`)).code).toBe(0);
+    expect(await installation.exists("runs")).toBe(false);
+    expect(await state(installation)).toMatch(/^first-backup=due\nfirst-check=due$/mu);
+  });
+
+  it("is not made due again by a later enrollment, nor on an installation set up before it", async () => {
+    const installation = await enrolled();
+    expect((await installation.run(TICK)).code).toBe(0);
+    const after = await state(installation);
+    expect((await installation.run("first_backup_wanted")).code).toBe(0);
+    expect(await state(installation)).toBe(after);
+    // An earlier release's state: neither is recorded.
+    const earlier = await enrolled();
+    await writeFile(
+      path.join(earlier.work, "state", "maintenance"),
+      (await state(earlier)).replace(/^first-.*\n/gmu, ""),
+    );
+    expect((await earlier.run(TICK)).code).toBe(0);
+    expect(await earlier.exists("runs")).toBe(false);
+  });
+
+  it("shows in status that it comes by itself, then that it began", async () => {
+    const installation = await enrolled();
+    const status = async () =>
+      (await installation.run(`${SYSTEMD}\nbackup_runs_status\nbackup_check_lines`)).output;
+    expect(await status()).toContain(
+      "last run            none yet: the first starts within 15 minutes, by itself",
+    );
+    expect(await status()).toContain(
+      "last check          none yet: the first follows the first successful backup, by itself",
+    );
+    await installation.run("maintenance_record first-backup started");
+    expect(await status()).toContain(
+      "last run            none yet: the first is running, or was stopped before it ended",
+    );
+    await writeFile(
+      path.join(installation.work, "state", "maintenance"),
+      (await state(installation)).replace(/^first-.*\n/gmu, ""),
+    );
+    expect(await status()).toContain(
+      "last run            none yet (run one now: ekklesia-install backup)",
+    );
+    expect(await status()).toMatch(/last check {10}none yet\n/u);
+  });
+
+  describe("at the end of the install run that made it due", () => {
+    /** install_finish as it is, with what it says and records of the installation stubbed. */
+    const FINISH = [
+      SYSTEMD,
+      'exec {lock_fd}>>"$WORK/.main.lock"; flock -n "$lock_fd"',
+      "restore_taken_over() { :; }; write_saved_answers() { :; }; write_record() { :; }",
+      "composition_description() { printf 'a test'; }; managed_tunnel() { return 1; }",
+      'report_readiness() { say "READINESS"; }',
+      'backup_recovery_enrolled() { [[ -z "${PENDING-}" ]]; }',
+      "backup_recovery_pending=${PENDING:+1}",
+      "install_finish",
+      'echo "FINISHED"',
+    ].join("\n");
+    const STARTED = `start --no-block ${BASE}.service`;
+
+    /** systemctl with a `start` that notes whether the instance's lock was free when it came. */
+    async function starting(): Promise<Installation> {
+      const installation = await enrolled();
+      await writeFile(
+        path.join(installation.work, "bin", "systemctl"),
+        SYSTEMCTL.replace(
+          "daemon-reload) ;;",
+          'daemon-reload) ;;\nstart) [[ ! -e "$WORK/fake/start-fails" ]] || exit 1; (exec {tick}>>"$WORK/.main.lock"; flock -n "$tick" && echo free || echo held) >"$WORK/lock-at-start" ;;',
+        ),
+      );
+      await writeFile(path.join(installation.work, "systemctl-calls"), "");
+      return installation;
+    }
+
+    it("starts at once, the instance's lock let go first, and says that it goes on by itself", async () => {
+      const installation = await starting();
+      const result = await installation.run(FINISH);
+      expect(result.code, result.output).toBe(0);
+      expect(result.output).toMatch(
+        /READINESS\nThe first backup starts now, and is then restored once to check it\.[\s\S]*\nFINISHED\n$/u,
+      );
+      expect(await calls(installation)).toEqual([STARTED]);
+      expect(await installation.read("lock-at-start")).toBe("free\n");
+    });
+
+    it("is left to the timer when it cannot be started, and the install run still succeeds", async () => {
+      const installation = await starting();
+      await mkdir(path.join(installation.work, "fake"), { recursive: true });
+      await writeFile(path.join(installation.work, "fake", "start-fails"), "");
+      const result = await installation.run(FINISH);
+      expect(result.code, result.output).toBe(0);
+      expect(result.output).toContain("the timer starts it within 15 minutes");
+      expect(result.output).toContain("FINISHED");
+    });
+
+    it("starts nothing in a later run, without recovery keys, or without a share", async () => {
+      const later = await starting();
+      await later.run("maintenance_record first-backup started");
+      const pending = await starting();
+      const without = await starting();
+      await writeFile(path.join(without.work, "state", "maintenance"), "");
+      for (const [installation, script, code] of [
+        [later, FINISH, 0],
+        [pending, `PENDING=1\n${FINISH}`, 3],
+        [without, FINISH, 0],
+      ] as const) {
+        const result = await installation.run(script);
+        expect(result.code, result.output).toBe(code);
+        expect(result.output).not.toContain("The first backup starts now");
+        expect(await calls(installation)).toEqual([]);
+      }
+    });
   });
 });
 

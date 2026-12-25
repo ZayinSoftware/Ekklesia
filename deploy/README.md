@@ -1019,8 +1019,14 @@ forward, so the timer doesn't name the backup's time. It is
   (03:00 for 02:30); the night they go back, a time that shows twice runs at the first.
 - **Missed nights, once.** A host that was off at `BACKUP_TIME` runs when it is back; one off for
   several nights runs once, not once for each.
-- **From now.** A schedule set up, or given another time, starts with the next `BACKUP_TIME`: an
-  install run never starts a backup in the working day. Run one now with `ekklesia-install backup`.
+- **The first at once.** A share is not yet a backup. The install run that enrolls the recovery keys
+  starts the first backup as it ends, and that backup is then restored once to check it, as the
+  [weekly check](#the-weekly-restore-check) does. Both go on by themselves, in a few minutes, whether the
+  installation is new or taken over from another host. Until they end, another installer command is
+  refused, because they hold the instance's lock; `status` says so. Each is tried once: a
+  first backup that fails leaves the next to `BACKUP_TIME`, and the check to the first that succeeds.
+- **Then from now.** Apart from that first one, a schedule set up, or given another time, starts with
+  the next `BACKUP_TIME`. Run one at any time with `ekklesia-install backup`.
 - **One attempt.** The slot is recorded before the run starts. A run that fails waits for the next
   night, and the service shows the failure; `backup.recent` warns at once, and `ekklesia-install
   status` says why.
@@ -1104,7 +1110,8 @@ check stopped part-way left is removed by the next check, which says so. The che
 this installation made: everything Compose makes for the project carries the installation's id, and
 the project's name alone is not proof. If a container, volume or network of `<project>_check` exists
 that this installation did not make, the check removes nothing of that project, never starts in it,
-and fails until that is removed. A week's check is tried once. A tick that finds a nightly backup due as well runs the backup first, so the check checks that
+and fails until that is removed. A week's check is tried once. The first
+of all follows the [first backup](#the-nightly-backup) at once. A tick that finds a nightly backup due as well runs the backup first, so the check checks that
 night's run. Run one now with `ekklesia-install backup --check`; it takes the instance's lock, as a
 backup does.
 

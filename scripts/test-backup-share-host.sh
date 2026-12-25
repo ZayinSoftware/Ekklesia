@@ -48,6 +48,7 @@
 #   8. the nightly backup's timer (decision B4, slice S6b): the installer's own units, enabled and
 #      loaded from its files alone on real systemd; a tick starts the night's run when one is due and
 #      records it, the next finds nothing due, a tick while the instance's lock is held does nothing,
+#      the first tick after the recovery keys restores the first backup (here, one made by hand) once,
 #      a failed run leaves the service failed, and removing the units stops and removes the timer;
 #   9. the weekly restore check (slice S6c): `ekklesia-install backup --check` restores the newest
 #      complete run's dump into a disposable PostgreSQL of its own, as the owner role between two
@@ -369,6 +370,21 @@ when_unlocked() {
   done
   printf '%s' "$output"
   return "$status"
+}
+
+# first_backup <state directory>: waits, for at most 10 minutes, until the instance's first backup, which
+# its install run started, has ended and been restored once to check it. It changes nothing, and fails
+# unless both succeeded, on the same run.
+first_backup() {
+  local attempt run
+  for attempt in $(seq 1 120); do
+    ! grep -qx 'result=failed' "$1/backup-status" 2>/dev/null || break
+    [[ ! -s "$1/backup-check-status" ]] || break
+    sleep 5
+  done
+  run="$(sed -n 's/^run=//p' "$1/backup-status" 2>/dev/null)"
+  [[ -n "$run" ]] && grep -qx 'result=succeeded' "$1/backup-status" &&
+    grep -qx 'result=passed' "$1/backup-check-status" && grep -qx "run=${run}" "$1/backup-check-status"
 }
 
 if starts_from_a; then
@@ -782,17 +798,34 @@ night_missed() { sed -i 's/^backup-slot=.*/backup-slot=2000-01-01/' "$slot_file"
 [[ "$(slot backup)" == "$now_slot" && -n "$(slot check)" ]] ||
   fail "the schedule did not start from now: $(cat "$slot_file")"
 before="$(sed -n 's/^run=//p' "$status_file")"
-# The first tick has no backup due, but the night's certificates task (#135's daily task), which no
-# tick has run yet: it runs it, for real, and records the night.
+# Section 7's module directory is only files to back up, not a module: provision, in a restore check as
+# in the installation, discovers the installed modules and refuses it. From here on, none is installed.
+rm -rf -- "$work/ekklesia-backup-share/service/modules/example"
+# As an install run records them: the selection (none), and the first use. Section 14 restores both.
+printf 'selection=0\n' >"$work/etc/service/modules"
+printf 'owner-email=owner@example.org\npassword-breach-check=off\n' >"$work/etc/service/first-use"
+chmod 600 "$work/etc/service/modules" "$work/etc/service/first-use"
+check_status="$work/ekklesia-backup-share/service/backup-check-status"
+# The recovery keys (section 6) made the first backup and its restore check due. Section 7's run, made by
+# hand, is that backup, so this first tick makes none; it restores it once to check it. No night's backup
+# is due either, but the certificates' daily task (#135's), which no tick has run yet: it runs it, for
+# real, and records the night.
+[[ "$(field first-backup)" == due && "$(field first-check)" == due && ! -e "$check_status" ]] ||
+  fail "enrolling the recovery keys did not make the first backup and its check due: $(cat "$slot_file")"
 systemctl start "${maintenance}.service" ||
   fail "a tick with no backup due failed: $(journalctl -u "${maintenance}.service" --no-pager -o cat | tail -n 30)"
-[[ "$(sed -n 's/^run=//p' "$status_file")" == "$before" ]] || fail "a schedule set up now started a run at once."
+[[ "$(sed -n 's/^run=//p' "$status_file")" == "$before" ]] || fail "a schedule set up now started a run, though the first was made."
+[[ "$(field first-backup)" == started && "$(field first-check)" == started ]] &&
+  grep -qx 'result=passed' "$check_status" && grep -qx "run=${run}" "$check_status" ||
+  fail "the first tick did not restore the first backup to check it: $(cat "$slot_file" "$check_status" 2>&1)"
+journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "Restore check passed: run ${run}'s dump restores" ||
+  fail "the first tick's journal does not say what its restore check proved."
 [[ "$(slot backup)" == "$now_slot" && "$(field certificates-day)" == "$now_slot" &&
   "$(field certificates-result)" == "${now_slot} ok" ]] ||
   fail "the tick did not record the night's certificates: $(cat "$slot_file")"
 journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "Certificates: nothing needs the operator." ||
   fail "the tick's journal does not show the certificates' daily task."
-pass "the installer's timer and service are enabled and loaded from its files alone, tick every 15 minutes, start from now, and run the certificates' daily task"
+pass "the installer's timer and service are enabled and loaded from its files alone, tick every 15 minutes, start from now, restore the first backup once to check it, and run the certificates' daily task"
 
 # The off-host anchors' own pair (slice S7), every 5 minutes. No checkpoint file yet: a tick copies
 # nothing, and succeeds.
@@ -876,14 +909,6 @@ pass "removing the timer stops it and removes its units and claim"
 # 9. The weekly restore check (ADR 0102 §11, slice S6c), on demand. The newest complete run is the
 # tick's, section 8's: its failed run after it made no manifest. The installation's own PostgreSQL
 # is stopped (section 8), and stays so: the check never touches it.
-check_status="$work/ekklesia-backup-share/service/backup-check-status"
-# Section 7's module directory is only files to back up, not a module: provision, in the check as in
-# the installation, discovers the installed modules and refuses it. From here on, none is installed.
-rm -rf -- "$work/ekklesia-backup-share/service/modules/example"
-# As an install run records them: the selection (none), and the first use. Section 14 restores both.
-printf 'selection=0\n' >"$work/etc/service/modules"
-printf 'owner-email=owner@example.org\npassword-breach-check=off\n' >"$work/etc/service/first-use"
-chmod 600 "$work/etc/service/modules" "$work/etc/service/first-use"
 installation_volume="$(docker volume inspect --format '{{.CreatedAt}}' ekklesia-service_postgres-data)"
 output="$(bash "$installer" backup --check --answers "$work/service.answers" 2>&1)" ||
   fail "the restore check failed: ${output}"
@@ -1713,6 +1738,7 @@ printf '%s\n' "${values[0]}" "${values[1]}" "${values[3]}" \
 : >"$work/taken-terminal"
 takeover_started="$(date +%s)"
 output="$(on_new_host install --answers "$work/taken-install.answers")" || fail "the install run did not take C over: ${output}"
+takeover_output="$output"
 for expected in "Taking over: instance taken, restored from run ${quiesced_run} and verified isolated, leaves isolation and becomes the live installation." \
   "backup-repositories: run ${quiesced_run}'s data and anchors repositories, taken over: this host's unattended keys added with R and R′" \
   "This host's keys are in the repositories run ${quiesced_run} came from." \
@@ -1751,9 +1777,11 @@ pass "install takes C over: it leaves isolation, its backups continue in the run
 
 # Its first backup is in the run's data repository, read with R; its anchors tick copies a checkpoint
 # signed with the live key, read with R′; status names the old host's keys, still in the repositories.
-output="$(when_unlocked bash "$installer" backup --answers "$work/taken-install.answers")" || fail "C's first backup failed: ${output}"
+[[ "$takeover_output" == *"The first backup starts now, and is then restored once to check it."* ]] ||
+  fail "the install run that took C over did not say that it starts C's first backup: ${takeover_output}"
+first_backup "$taken_state" ||
+  fail "C's first backup, or its restore check, did not succeed by itself: $(cat "$taken_state/backup-status" "$taken_state/backup-check-status" 2>&1)"
 taken_run="$(sed -n 's/^run=//p' "$taken_state/backup-status")"
-[[ "$output" == *"Backed up: run ${taken_run}, complete and checked"* ]] || fail "C's first backup did not complete: ${output}"
 output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.answers" 2>&1)" || fail "C's anchors tick failed: ${output}"
 taken_anchor="$(sed -n 's/^snapshot=//p' "$taken_state/anchors-status")"
 mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-new.credentials" ||
@@ -1771,7 +1799,7 @@ output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)
   "$output" == *"data                a key the record does not name: "* &&
   "$output" == *"anchors             a key the record does not name: "* ]] ||
   fail "status does not show C's records taken over, or the old host's keys: ${output}"
-pass "C's first backup is a whole run in the run's data repository, its anchors copy a checkpoint signed with the live key, and status names the old host's keys for attended removal"
+pass "C's first backup, started by the install run that took it over and restored once to check it, is a whole run in the run's data repository, its anchors copy a checkpoint signed with the live key, and status names the old host's keys for attended removal"
 
 # The old host's keys, removed at a terminal by the real `maintenance keys` on C (slice S12-3b): R and
 # R′ typed, then the instance's name. A's unattended keys open the repositories until then, and neither
@@ -2210,16 +2238,16 @@ output="$(bash "$installer" status --answers "$work/recovered-install.answers" 2
 pass "install takes D over at a terminal: the owner sets a new password (never echoed), D leaves isolation, and its backups go to new repositories under church-server-2 with new R, R′ and K, its signing key backed up there; C's BACKUP_COMPUTER and no terminal are refused before anything, and C's repositories keep their keys ($(($(date +%s) - takeover_started)) s)"
 
 # D's first backup is a whole run in its new data repository, read with its new R.
-output="$(when_unlocked bash "$installer" backup --answers "$work/recovered-install.answers")" || fail "D's first backup failed: ${output}"
+first_backup "$recovered_state" ||
+  fail "D's first backup, or its restore check, did not succeed by itself: $(cat "$recovered_state/backup-status" "$recovered_state/backup-check-status" 2>&1)"
 recovered_run="$(sed -n 's/^run=//p' "$recovered_state/backup-status")"
-[[ "$output" == *"Backed up: run ${recovered_run}, complete and checked"* ]] || fail "D's first backup did not complete: ${output}"
 mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-rotated.credentials" ||
   fail "the share could not be mounted read-only with the rotated password."
 [[ "$(read_directly "${recovered_values[0]}" church-server-2/ekklesia snapshots --json | jq -r '[.[] | .hostname] | unique | join(" ")')" == church-server-2 &&
   "$(read_directly "${recovered_values[0]}" church-server-2/ekklesia snapshots --json --tag "ekklesia-run=${recovered_run}" | jq length)" == 3 ]] ||
   fail "D's first backup is not a whole run, alone, in its new data repository."
 umount -- "$work/read-only"
-pass "D's first backup is a whole run in its new data repository, read with its new R"
+pass "D's first backup, started by the install run that took it over and restored once to check it, is a whole run in its new data repository, read with its new R"
 
 # The live share holds C's last run, made after an earlier T: the same command, planned against it, stops.
 sed 's|^RESTORE_SHARE=.*|RESTORE_SHARE=//127.0.0.1/backups|; s|^INSTANCE=.*|INSTANCE=planned|' "$work/recovered.answers" >"$work/planned.answers"
