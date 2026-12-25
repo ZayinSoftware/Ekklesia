@@ -24,7 +24,7 @@
   - [0130](0130-settings-system-reads-the-installation-report.md) **§1 and §3** (System's Backups card
     says "Backed up", "Needs attention", "Not set up" or "Not reported": §9's five states take the
     place of the first three, in the card and in the route's `state`);
-  - [0103](0103-ekklesia-and-operator-storage-responsibilities.md) **§1 and §3** (capacity is the
+  - [0103](0103-backup-responsibility-boundary.md) **§1 and §3** (capacity is the
     operator's, and Ekklesia adds no probe into the storage: §9 also reads the free space, as the
     server's own mount reports it, when a backup place is set up).
 - **Builds on:** [0112](0112-certificate-management-managed-proxy-and-dns-01.md),
