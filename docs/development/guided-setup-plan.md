@@ -57,9 +57,9 @@ The maintainer's nine sections of 2026-12-25, numbered. The second column is wha
 | --- | --- | --- | --- | --- |
 | 3.1 | Find network storage | **New** | Multicast DNS, ten seconds, from a short-lived container | A5 |
 | 3.2 | Type it by hand | **Reuse** | Behind "Somewhere else" | A5 |
-| 3.3 | Check connection, permission, space | **Change.** Login and encryption are checked. Space is not measured | A write test, and free space against need | **A1** |
-| 3.4 | A first backup, checked, before "working" | **New.** The first one is the next night's | Runs after the kit, and is restored once to check it | **A1** |
-| 3.5 | Skipped, configured, successful, failed, overdue | **Change.** Failed, overdue and "never yet" are all "Needs attention" | Five states (0135 §9) | **A1** |
+| 3.3 | Check connection, permission, space | **Change.** Login and encryption are checked. Space is not measured | A write test, and free space against need | **A1a** |
+| 3.4 | A first backup, checked, before "working" | **New.** The first one is the next night's | Runs after the kit, and is restored once to check it | **A1a** |
+| 3.5 | Skipped, configured, successful, failed, overdue | **Change.** Failed, overdue and "never yet" are all "Needs attention" | Five states (0135 §9) | **A1b** |
 | 3.6 | Skipped is never shown as good | **Exists** in the Dashboard ("Not set up"), and in Doctor | Kept, and on the Overview | A7 |
 | 3.7 | Status stays visible | **Exists** in Settings → System (0130) | On the Overview too while something is open | A7 |
 
@@ -117,7 +117,7 @@ The maintainer's nine sections of 2026-12-25, numbered. The second column is wha
 | 7.3 | Backup place gone | **Exists** in Doctor and Settings | A sentence in the page | A5, B3 |
 | 7.4 | Wrong code | **Change** | Which group, or "another installation's kit" | A3, B3 |
 | 7.5 | Damaged or incompatible backup | **Exists:** refused | A sentence, and the next older backup offered | B3 |
-| 7.6 | No space | **Change.** The server is checked, the share is not | Both, before anything starts | **A1** |
+| 7.6 | No space | **Change.** The server is checked, the share is not | Both, before anything starts | **A1a** |
 | 7.7 | Expired Cloudflare key | **Reuse.** Renewal failures are watched (0112 §6) | The page takes a new key | A5, C4 |
 | 7.8 | Failed migration | **Exists:** stops, and an upgrade rolls back | A sentence | A5 |
 | 7.9 | Restore fails on the new server | **Change** | Try again, another backup, or cancel on the old one | B3, C1 |
@@ -140,13 +140,14 @@ Each is its own pull request with its own tests. A release is useful without the
 | Slice | Delivers | Needs | ADR |
 | --- | --- | --- | --- |
 | **A0** | The two-server laboratory (§3), running today's terminal installer, so there is a baseline | — | — |
-| **A1** | The first backup and its restore check right after setup; write test and free space on the share; the five backup states in the report, Doctor and Settings → System | — | — |
+| **A1a** | The first backup and its restore check right after setup; a write test and the free space on the share | — | — |
+| **A1b** | The five backup states in the report, Doctor and Settings → System | A1a | 0135 (amends 0130) |
 | **A2** | The installer's own additions for the page: the name's record at Cloudflare and its ledger, finding network storage | — | 0135 |
 | **A3** | The kit: code, checks, derivation, PDF and reading it back; the kit record; one kit in place of two records, at the terminal too, for new and existing installations | — | 0135 |
 | **A4** | The page's frame: the two processes, the request list, pairing, sessions, progress, errors, closing | — | 0135 |
-| **A5** | The page's install flow, with the trusted name | A1–A4 | 0135 |
+| **A5** | The page's install flow, with the trusted name | A1a–A4 | 0135 |
 | **A6** | The one line, and preparing the server | A4 | 0135 |
-| **A7** | The Dashboard's Overview: what is left to set up, and the backup state | A1 | — |
+| **A7** | The Dashboard's Overview: what is left to set up, and the backup state | A1b | 0135 |
 | **A8** | Acceptance: scenarios 1, 7 and 10 of §3; the deployment guide | A5–A7 | — |
 
 Until release B a restore is still at the terminal, with the kit's one code in place of the keys.
@@ -175,7 +176,7 @@ Until release B a restore is still at the terminal, with the kit's one code in p
 address, a ready-made image to download instead of building it, a machine image that needs no
 terminal.
 
-**Shared files:** A1 and A7 touch Settings → System and the Overview; the shell's current work merges
+**Shared files:** A1b and A7 touch Settings → System and the Overview; the shell's current work merges
 first. The installer's file is changed by one slice at a time, and its suites grow in sections of
 their own.
 

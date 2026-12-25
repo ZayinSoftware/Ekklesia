@@ -20,13 +20,15 @@
     container);
   - [0035](0035-initial-platform-owner-bootstrap.md) (the first owner's password is typed at a
     terminal: it may be typed into the setup page, and reaches the same command on its standard
-    input).
+    input);
+  - [0130](0130-settings-system-reads-the-installation-report.md) **§1 and §3** (System's Backups card
+    says "Backed up", "Needs attention", "Not set up" or "Not reported": §9's five states take the
+    place of the first three, in the card and in the route's `state`).
 - **Builds on:** [0112](0112-certificate-management-managed-proxy-and-dns-01.md),
   [0109](0109-api-managed-cloudflare-tunnel.md), [0123](0123-managed-tunnel-ledger-backups-and-takeover-rebind.md),
   [0125](0125-address-only-trial-installations.md) (the networking paths, unchanged),
-  [0108](0108-github-native-releases-and-npm-staged-publishing.md) §18 (verifying a release before
-  installing it) and [0130](0130-settings-system-reads-the-installation-report.md) (backup status in
-  the Dashboard).
+  and [0108](0108-github-native-releases-and-npm-staged-publishing.md) §18 (verifying a release before
+  installing it).
 - **Leaves as they are:** [0077](0077-administrative-authority-without-a-permanent-owner.md) §5's
   one-time enrollment link, and [0081](0081-encryption-keys-deletion-and-retention.md) §4's root-key
   kit (Stage 2.5b).
@@ -244,7 +246,9 @@ and adds a camera library to the page.
 | Failed | The newest try failed. The last good backup's time stays |
 | Overdue | No good backup within the limit |
 
-  "Backed up" is never shown before a backup has been restored once to check it.
+  "Backed up" is never shown before a backup has been restored once to check it. The words still come
+  from the one function that Doctor's checks feed (0130 §3), and an installation without the
+  installer's report still says "Not reported".
 
 ### 10. Restoring
 
