@@ -5,6 +5,9 @@ import {
   type PairingSecretKind,
   pairOver,
   type ServerLink,
+  type SetupAnswer,
+  type SetupRequest,
+  type SetupState,
   serverAnswer,
   TRANSPORT_FINGERPRINT,
 } from "@ekklesia/setup-link";
@@ -14,6 +17,7 @@ import {
   listenForSetup,
   MAX_WAITING_PER_HOST,
   PairingDesk,
+  type SetupDoor,
   type SetupListener,
 } from "../src/index.js";
 
@@ -33,18 +37,48 @@ afterEach(() => {
   kept.length = 0;
 });
 
+/** The installer, for as long as a test needs one. */
+class FakeDoor implements SetupDoor {
+  readonly asked: SetupRequest[] = [];
+  readonly #listeners = new Set<(state: SetupState) => void>();
+  answer: SetupAnswer = { ok: true };
+  state: SetupState = { stage: "start" };
+  ask(request: SetupRequest): Promise<SetupAnswer> {
+    this.asked.push(request);
+    return Promise.resolve(this.answer);
+  }
+  watch(listener: (state: SetupState) => void): () => void {
+    this.#listeners.add(listener);
+    listener(this.state);
+    return () => this.#listeners.delete(listener);
+  }
+  get watched(): number {
+    return this.#listeners.size;
+  }
+  say(state: SetupState): void {
+    this.state = state;
+    for (const listener of this.#listeners) {
+      listener(state);
+    }
+  }
+  close(): void {}
+}
+
 let nextPort = 18_443;
 async function serve(options: { code?: string; tries?: number } = {}): Promise<{
   desk: PairingDesk;
+  door: FakeDoor;
   listener: SetupListener;
   paired: () => number;
 }> {
+  const door = new FakeDoor();
   const desk = await PairingDesk.open({ code: CODE, ...options });
   let count = 0;
   nextPort += 1;
   const listener = listenForSetup({
     address: ADDRESS,
     desk,
+    door,
     page: "main",
     paired: () => {
       count += 1;
@@ -52,7 +86,7 @@ async function serve(options: { code?: string; tries?: number } = {}): Promise<{
     port: nextPort,
   });
   open.push(listener);
-  return { desk, listener, paired: () => count };
+  return { desk, door, listener, paired: () => count };
 }
 
 /** An open data channel to the listener, or `undefined` when nothing answers for `waitMs`. */
@@ -135,6 +169,46 @@ describe("the connector on the network", () => {
     // The connection it had before has ended, and knows why.
     expect(await first.over).toBe("replaced");
     expect(await failure(pair(listener.port, CODE, "return"))).toBe("mismatch");
+  });
+
+  it("tells the browser that does the setup how far it is, and hands on what it asks", async () => {
+    const { door, listener } = await serve();
+    const link = await pair(listener.port, CODE);
+    const heard: SetupState[] = [];
+    link.watch((state) => heard.push(state));
+    // Nothing is said, and nothing can be asked, before the browser is the one.
+    expect(door.watched).toBe(0);
+    await link.kept();
+    await until(() => heard.length === 1);
+    expect(heard).toEqual([{ stage: "start" }]);
+
+    door.answer = { ok: false, problem: "stage" };
+    expect(await link.ask({ ask: "install", reach: "trial" })).toEqual(door.answer);
+    expect(door.asked).toEqual([{ ask: "install", reach: "trial" }]);
+    door.say({ job: "install", stage: "working" });
+    await until(() => heard.length === 2);
+
+    // Coming back starts with the state as it is now, and the connection before hears no more.
+    const again = await pair(listener.port, link.welcome.returnKey ?? "", "return");
+    await again.kept();
+    await until(() => door.watched === 1);
+    const later: SetupState[] = [];
+    again.watch((state) => later.push(state));
+    await until(() => later.length === 1);
+    expect(later).toEqual([{ job: "install", stage: "working" }]);
+    expect(await link.over).toBe("replaced");
+    await expect(link.ask({ ask: "again" })).rejects.toThrow("lost");
+  });
+
+  it("ends the connection of a browser that asks before it is the one, or for something unknown", async () => {
+    const { door, listener } = await serve();
+    const early = await pair(listener.port, CODE);
+    await expect(early.ask({ ask: "again" })).rejects.toThrow("lost");
+    const link = await pair(listener.port, CODE);
+    await link.kept();
+    await expect(link.ask({ ask: "run", command: "id" } as never)).rejects.toThrow("lost");
+    expect(await link.over).toBe("lost");
+    expect(door.asked).toEqual([]);
   });
 
   it("tells a wrong code apart, and stops after five", async () => {

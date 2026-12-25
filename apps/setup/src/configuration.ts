@@ -1,10 +1,15 @@
 import { networkInterfaces } from "node:os";
 import { isPairingCode, isServerAddress, isSetupPage, SETUP_PORT } from "@ekklesia/setup-link";
 
+/** Where the installer mounts that directory. */
+const DOOR = "/run/setup";
+
 /** What the installer hands this process on its standard input, once. */
 export interface SetupConfiguration {
   readonly address: string;
   readonly code: string;
+  /** The directory shared with the installer (`door.ts`). */
+  readonly door: string;
   readonly page: string;
   readonly port: number;
 }
@@ -37,7 +42,7 @@ export function readConfiguration(
     string,
     unknown
   >;
-  const { address = defaultAddress(), code, page, port = SETUP_PORT } = fields;
+  const { address = defaultAddress(), code, door = DOOR, page, port = SETUP_PORT } = fields;
   if (typeof address !== "string" || !isServerAddress(address)) {
     throw new SetupConfigurationError("The setup configuration has no usable address.");
   }
@@ -50,5 +55,8 @@ export function readConfiguration(
   if (!isSetupPage(page)) {
     throw new SetupConfigurationError("The setup configuration names no page.");
   }
-  return { address, code, page, port };
+  if (typeof door !== "string" || !door.startsWith("/")) {
+    throw new SetupConfigurationError("The setup configuration's door is not a directory.");
+  }
+  return { address, code, door, page, port };
 }

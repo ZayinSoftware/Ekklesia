@@ -13,6 +13,7 @@ import {
   type IceUdpMuxRequest,
   PeerConnection,
 } from "node-datachannel";
+import type { SetupDoor } from "./door.js";
 import type { PairingDesk } from "./pairing-desk.js";
 import { Visit } from "./visit.js";
 
@@ -49,6 +50,7 @@ function checkTransport(): void {
 
 export interface SetupListenerOptions {
   readonly desk: PairingDesk;
+  readonly door: SetupDoor;
   readonly page: string;
   /** The one address to listen on. */
   readonly address: string;
@@ -162,6 +164,7 @@ export function listenForSetup(options: SetupListenerOptions): SetupListener {
       channels.set(credential, channel);
       const visit = new Visit({
         desk: options.desk,
+        door: options.door,
         page: options.page,
         paired: (paired) => {
           // One browser does the setup. When it comes back, its old connection ends.
