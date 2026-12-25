@@ -456,7 +456,9 @@ valid_answer() {
     }
     ;;
   OWNER_EMAIL | RECOVERY_OWNER_EMAIL)
-    ((${#value} <= 254)) && [[ "$value" =~ ^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || {
+    # The setup page asks for the first account last (deploy/ekklesia-setup).
+    [[ "$key" == OWNER_EMAIL && "$value" == later ]] ||
+      { ((${#value} <= 254)) && [[ "$value" =~ ^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; } || {
       echo "${key} must be an email address, such as owner@example.org."
       return 1
     }
@@ -8985,7 +8987,7 @@ run_step() {
 # --- Preflight -----------------------------------------------------------------------------------
 
 compose_version_supported() {
-  [[ "$1" =~ ^v?([0-9]+)\.([0-9]+)(\.[0-9]+)?([-+.][0-9A-Za-z.+-]*)?$ ]] || return 1
+  [[ "$1" =~ ^v?([0-9]+)\.([0-9]+)(\.[0-9]+)?([-+.~][0-9A-Za-z.+~-]*)?$ ]] || return 1
   local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}"
   ((10#$major > 2 || (10#$major == 2 && 10#$minor >= 24)))
 }
@@ -20705,7 +20707,9 @@ resolve_first_use() {
   fi
   # As the initial-owner command stores it.
   answers[OWNER_EMAIL]="${answers[OWNER_EMAIL],,}"
-  [[ -z "$recorded" || "$recorded" == "${answers[OWNER_EMAIL]}" ]] ||
+  # `later` waits for an address, and never takes the place of one.
+  [[ "${answers[OWNER_EMAIL]}" != later || -z "$recorded" ]] || answers[OWNER_EMAIL]="$recorded"
+  [[ -z "$recorded" || "$recorded" == later || "$recorded" == "${answers[OWNER_EMAIL]}" ]] ||
     die "OWNER_EMAIL differs from the address this installation's initial owner was bootstrapped with, which is kept as a record of the bootstrap. Omit OWNER_EMAIL, or give that address; the owner's Account email may still change in the Dashboard. Nothing was changed."
   recorded="$(recorded_first_use password-breach-check)"
   if [[ -n "${answers[PASSWORD_BREACH_CHECK]+set}" ]]; then
@@ -20726,7 +20730,7 @@ resolve_first_use() {
 }
 
 write_first_use() {
-  [[ -f "$(first_use_file)" ]] && return 0
+  [[ -f "$(first_use_file)" && "${1-}" != owner ]] && return 0
   printf 'owner-email=%s\npassword-breach-check=%s\n' "${answers[OWNER_EMAIL]}" "${answers[PASSWORD_BREACH_CHECK]}" |
     write_file "$(first_use_file)" 600 root:root
 }
@@ -20781,6 +20785,12 @@ inputs_owner() { printf 'owner %s' "${answers[OWNER_EMAIL]}" | digest_of; }
 
 verify_owner() { [[ "$(database_state owner-bootstrap)" == completed ]] && ! compromise_owner_due; }
 
+# record_owner_email: the address that was still to come (OWNER_EMAIL=later), once its account exists.
+# Until then it is not recorded, so an address mistyped beside a refused password can be corrected.
+record_owner_email() {
+  [[ "$(recorded_first_use owner-email)" != later || "${answers[OWNER_EMAIL]}" == later ]] || write_first_use owner
+}
+
 act_owner() {
   local bootstrap status=0 terminal=(-T)
   bootstrap="$(database_state owner-bootstrap)"
@@ -20791,18 +20801,24 @@ act_owner() {
       return 0
     fi
     say "    The initial owner's bootstrap has already completed; nothing is asked for."
+    record_owner_email
     return 0
     ;;
   none) ;;
   *) die "whether this installation has an initial owner cannot be established; nothing was changed." ;;
   esac
+  if [[ "${answers[OWNER_EMAIL]}" == later ]]; then
+    owner_pending=1
+    say "    OWNER_EMAIL=later: the owner step stays pending, and nothing was created."
+    return 0
+  fi
   breach_check_notice
   [[ ! -t "$operator_input" ]] || terminal=()
   command docker compose "${compose_args[@]}" run --rm --no-deps "${terminal[@]}" migrate \
     node core/dist/cli/create-initial-owner.js --email "${answers[OWNER_EMAIL]}" \
     <&"$operator_input" {operator_input}<&- {lock_fd}>&- || status=$?
   case "$status" in
-  0) ;;
+  0) record_owner_email ;;
   3)
     owner_pending=1
     say "    No password was given: the owner step stays pending, and nothing was created."
@@ -23858,4 +23874,6 @@ main() {
   esac
 }
 
+# The setup's own side (deploy/ekklesia-setup) reads this file for its functions, and runs none of it.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 main "$@"
