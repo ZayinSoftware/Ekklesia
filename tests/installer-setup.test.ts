@@ -478,6 +478,16 @@ owner_step() { answers[OWNER_EMAIL]="$1"; resolve_first_use; write_first_use; ac
     expect((await run('printf "%s" "$REQUESTS"')).out.split(" ").sort()).toEqual(names.sort());
   });
 
+  it("has a place in the page's progress for each of the installer's steps, in their order", async () => {
+    const source = await readFile(
+      path.join(checkout, "surfaces", "setup", "src", "progress.ts"),
+      "utf8",
+    );
+    const list = /^const STEPS[^=]*= \[\n(.*?)^\];/msu.exec(source)?.[1] ?? "";
+    const names = [...list.matchAll(/^ {2}\["([a-z-]+)", /gmu)].map(([, name]) => name);
+    expect((await run('printf "%s" "${STEPS[*]}"')).out.split(" ")).toEqual(names);
+  });
+
   it("is Docker Compose as Docker or Ubuntu packages it, from 2.24 on", async () => {
     const supported = async (version: string) =>
       (await run(`compose_version_supported "${version}"`)).code === 0;

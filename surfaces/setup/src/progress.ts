@@ -33,6 +33,8 @@ const STEPS: readonly (readonly [step: string, part: Part, share: number])[] = [
   ["backup-schedule", "address", 1],
   ["doctor", "address", 5],
   ["owner", "address", 1],
+  ["backup-recovery", "address", 1],
+  ["publish", "address", 1],
 ];
 const MINUTES = 6;
 

@@ -115,7 +115,7 @@ describe("setting up", () => {
   });
 
   it("only ever goes forward, whatever the installer calls its steps", () => {
-    const steps = ["directories", "image", "tls", "services", "ingress", "backup-job", "owner"];
+    const steps = ["directories", "image", "tls", "services", "ingress", "backup-job", "publish"];
     const shown = [undefined, ...steps].map((name) => progressAt(name));
     for (const [index, { at, percent }] of shown.entries()) {
       const before = shown[index - 1];
@@ -125,7 +125,7 @@ describe("setting up", () => {
     }
     expect(progressAt("something-new")).toEqual(progressAt(undefined));
     expect(progressAt(undefined).left).toBe("About 6 minutes.");
-    expect(progressAt("owner").left).toBe("About a minute.");
+    expect(progressAt("publish").left).toBe("About a minute.");
   });
 
   it("says why it stopped, with the installer's own words under Details, and tries again", async () => {
