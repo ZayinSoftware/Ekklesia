@@ -12728,6 +12728,8 @@ storage_encryption_status() {
 readonly BACKUP_PROTECTIONS=(storage-security deletion-protection redundancy offsite-retention capacity monitoring)
 readonly BACKUP_NOTE_MAX=500
 readonly BACKUP_MOUNT_SECONDS=120
+# The room a new backup share must have to spare, and the room below which a run says so (ADR 0135 §9).
+readonly BACKUP_SHARE_SPARE_KIB=1048576 BACKUP_SHARE_SMALL_KIB=10485760
 # Where systemd reads the units this installer writes, and where the kernel reports this host's mounts.
 systemd_directory=/etc/systemd/system
 mountinfo_file=/proc/self/mountinfo
@@ -13110,6 +13112,73 @@ inputs_backup_destination() {
   fi
 }
 
+# refuse_backup_share <unit> <why> [<what to do>]: the share, mounted but not usable, unmounted again,
+# and the report as that left it; then the refusal.
+refuse_backup_share() {
+  local unit="$1" transport
+  timeout "$BACKUP_MOUNT_SECONDS" systemctl stop "$unit" || true
+  transport="$(check_backup_transport)"
+  write_backup_report
+  [[ "$transport" != not-mounted ]] || die "$2, so it was refused and unmounted.${3:+ $3}"
+  die "$2, so it was refused, but it could not be unmounted: nothing is written there. Stop it (\`systemctl stop ${unit}\`), then run the installer again."
+}
+
+# check_backup_share <unit>: before a share is recorded as the backup destination (ADR 0135 §9), a file
+# can be made on it, read back and removed, and it has room for this installation as it is now, with
+# BACKUP_SHARE_SPARE_KIB to spare. Only the file the check made is touched, and only free space is read:
+# keeping enough room over time, like the storage's other protections, stays the operator's (ADR 0103
+# §3). A recovery is never stopped by a full share: a takeover's old backups are what filled it.
+check_backup_share() {
+  local unit="$1" problem total free need="" least short
+  problem="$(backup_share_write_check)" || problem=write
+  case "$problem" in
+  "") ;;
+  remove\ *)
+    refuse_backup_share "$unit" "the file the installer made on the backup share to check it (${problem#remove }) could not be removed again" \
+      "Backups remove their own locks there. Give the share's account permission to delete files, name another share, or set backups up later."
+    ;;
+  *)
+    refuse_backup_share "$unit" "a file could not be written to the backup share and read back" \
+      "Give the share's account permission to change files there, check that the share is not full, name another share, or set backups up later."
+    ;;
+  esac
+  read -r total free <<<"$(timeout "$BACKUP_MOUNT_SECONDS" df -Pk -- "$(backup_mount_point)" 2>/dev/null |
+    awk 'NR == 2 { print $2, $4 }')" || true
+  # A server that gives no sizes says nothing about its room; it is not a full share.
+  if [[ ! "${total-}" =~ ^[1-9][0-9]*$ || ! "${free-}" =~ ^[0-9]+$ ]]; then
+    note "the backup share can be written to. It does not say how much room it has, so that is not known: check it on the storage."
+    return 0
+  fi
+  if docker volume inspect "${project}_object-storage-data" >/dev/null 2>&1; then
+    need="$(backup_staged_size)" || need=""
+  fi
+  least=$((${need:-0} + BACKUP_SHARE_SPARE_KIB))
+  if ((free < least)); then
+    short="the backup share has $(size_words "$free") free, and this installation's backups need at least $(size_words "$least")"
+    [[ "$(recorded_restore mode)" == takeover ]] ||
+      refuse_backup_share "$unit" "$short" "Free some room there, name another share, or set backups up later."
+    note "${short}. The recovery goes on: free some room there soon, or the next backup fails."
+  elif ((free < ${need:-0} + BACKUP_SHARE_SMALL_KIB)); then
+    note "the backup share can be written to, and has only $(size_words "$free") free. Backups grow: give it more room soon."
+  else
+    note "the backup share can be written to, and has $(size_words "$free") free."
+  fi
+}
+
+# backup_share_write_check: a file of its own, under a name made up for it, written at the mount point,
+# flushed to the share, read back and removed. Prints nothing when all of it worked, and fails when it
+# could not be written or read back; `remove <name>` when only removing it failed. An interrupted run
+# removes it too.
+backup_share_write_check() (
+  value="$(openssl rand -hex 16)" || exit 1
+  name=".ekklesia-check-${value}"
+  file="$(backup_mount_point)/${name}"
+  trap 'rm -f -- "$file" 2>/dev/null || true' EXIT
+  { printf '%s\n' "$value" >"$file"; } 2>/dev/null && sync -- "$file" 2>/dev/null &&
+    [[ "$(cat -- "$file" 2>/dev/null)" == "$value" ]] || exit 1
+  rm -- "$file" 2>/dev/null || printf 'remove %s' "$name"
+)
+
 act_backup_destination() {
   local unit transport current credentials state found previous
   credentials="$(backup_credentials_file)"
@@ -13162,16 +13231,12 @@ act_backup_destination() {
       record_backup_failure "the backup share could not be mounted. Check BACKUP_SHARE, the share account's credentials, and that the server offers SMB 3 with encryption; \`journalctl -u ${unit}\` says why."
   fi
   transport="$(check_backup_transport)"
-  if [[ "$transport" != encrypted ]]; then
-    # Refused (ADR 0103 §4): nothing is ever written to a share mounted without encryption.
-    timeout "$BACKUP_MOUNT_SECONDS" systemctl stop "$unit" || true
-    transport="$(check_backup_transport)"
-    write_backup_report
-    [[ "$transport" != not-mounted ]] ||
-      die "the backup share is mounted without SMB 3 encryption required by the client (not encrypted), so it was refused and unmounted."
-    die "the backup share is mounted without SMB 3 encryption required by the client (not encrypted), so it was refused, but it could not be unmounted: nothing is written there. Stop it (\`systemctl stop ${unit}\`), then run the installer again."
-  fi
+  # Refused (ADR 0103 §4): nothing is ever written to a share mounted without encryption.
+  [[ "$transport" == encrypted ]] ||
+    refuse_backup_share "$unit" "the backup share is mounted without SMB 3 encryption required by the client (not encrypted)"
   if ! backup_configured; then
+    # Before it is recorded, so a run after a refusal may name another share.
+    check_backup_share "$unit"
     printf 'share=%s\nmount-point=%s\nunit=%s\n' "${answers[BACKUP_SHARE]}" "$(backup_mount_point)" "$unit" |
       write_file "$(backup_destination_file)" 600 root:root
   fi
@@ -13310,10 +13375,11 @@ report_content() {
 # write_backup_report: the report again, its storage-encryption part exactly as the last transition
 # left it (nothing, while one is under way), and the backups section as it is now; then the record's.
 # backup_runs_json: the schedule's warning limit and the last run and last successful run, from the
-# status file, for Doctor's backup.recent; nothing before the schedule is set up. Only fixed words,
-# run identifiers and times: never a reason's text, which may name a path of this host.
+# status file, for Doctor's backup.recent and Settings → System; nothing before the schedule is set up.
+# Until a run has ended, since when the first has been under way. Only fixed words, run identifiers and
+# times: never a reason's text, which may name a path of this host.
 backup_runs_json() {
-  local status warn run result completed success_run success_at left=false
+  local status warn run result completed success_run success_at started left=false
   warn="$(recorded_schedule warn-hours)"
   [[ "$warn" =~ ^[1-9][0-9]{0,2}$ ]] || return 0
   status="$(backup_status_file)"
@@ -13325,6 +13391,10 @@ backup_runs_json() {
     "$completed" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
     printf ',"last":{"run":"%s","result":"%s","completedAt":"%s"}' "$run" "$result" "$completed"
     [[ -z "$(marker_get "$status" staging-left)" ]] || left=true
+  else
+    started="$(marker_get "$(maintenance_state_file)" first-backup-started)"
+    [[ ! "$started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+      printf ',"firstStartedAt":"%s"' "$started"
   fi
   read -r success_run success_at <<<"$(marker_get "$status" last-success)" || true
   if [[ "${success_run-}" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ &&
@@ -14867,7 +14937,12 @@ maintenance_backup() {
   if first_backup_due; then
     maintenance_record first-backup started
     # One an operator has made already is the first.
-    [[ -n "$(marker_get "$(backup_status_file)" last-success)" ]] || first=1
+    if [[ -z "$(marker_get "$(backup_status_file)" last-success)" ]]; then
+      first=1
+      # The report says that it is under way until it has ended (backup_runs_json).
+      maintenance_record first-backup-started "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      write_backup_report
+    fi
   fi
   ((first)) || backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" backup-slot)" || return 0
   # Recorded before the run: one attempt a slot, whatever becomes of it. The first backup is also that
@@ -22717,29 +22792,36 @@ size_words() {
   }'
 }
 
-# upgrade_backup_room: room on this host for the restore point (ADR 0102 §5 step 3). A backup run
-# copies the objects, module storage and the configuration into its staging directory, under
-# <STATE_ROOT>/<instance>, before restic reads them (the database's dump is streamed, and needs no room
-# there): that much must be free there now, with 1 GiB to spare. Object storage's volume is measured
+# backup_staged_size: the KiB a backup run copies into its staging directory now: the objects, module
+# storage and the configuration (the database's dump is streamed). Object storage's volume is measured
 # through a container, read-only and without a network, wherever the daemon keeps it; what it holds on
-# disk is at least what a run exports from it. The backup share's own room is the operator's
-# protection (ADR 0103 §1), never probed: a restore point it has no room for fails, and the upgrade
-# stops before it changes anything.
-upgrade_backup_room() {
-  local image objects held free need spare=1048576
-  if ! image="$(pinned_postgres_image)" ||
-    ! objects="$(docker run --rm --network none --read-only --cap-drop ALL --cap-add DAC_READ_SEARCH \
+# disk is at least what a run exports from it. Fails when any of it could not be measured.
+backup_staged_size() {
+  local image objects held
+  image="$(pinned_postgres_image)" &&
+    objects="$(docker run --rm --network none --read-only --cap-drop ALL --cap-add DAC_READ_SEARCH \
       --security-opt no-new-privileges \
       --mount "type=volume,source=${project}_object-storage-data,target=/volume,readonly,volume-nocopy" \
-      --entrypoint du "$image" -sk /volume 2>/dev/null | awk 'NR == 1 { print $1 }')" ||
-    [[ ! "$objects" =~ ^[0-9]+$ ]] ||
-    ! held="$(du -sk -- "$state_directory/modules" "$etc_directory" 2>/dev/null | awk '{ kib += $1 } END { print kib + 0 }')" ||
+      --entrypoint du "$image" -sk /volume 2>/dev/null | awk 'NR == 1 { print $1 }')" &&
+    [[ "$objects" =~ ^[0-9]+$ ]] &&
+    held="$(du -sk -- "$state_directory/modules" "$etc_directory" 2>/dev/null | awk '{ kib += $1 } END { print kib + 0 }')" ||
+    return 1
+  printf '%s' $((objects + held))
+}
+
+# upgrade_backup_room: room on this host for the restore point (ADR 0102 §5 step 3). A backup run
+# stages what it copies under <STATE_ROOT>/<instance> before restic reads it: that much must be free
+# there now, with 1 GiB to spare. The backup share's own room is the operator's protection (ADR 0103
+# §1), and the plan doesn't measure it: a restore point it has no room for fails, and the upgrade stops
+# before it changes anything.
+upgrade_backup_room() {
+  local free need spare=1048576
+  if ! need="$(backup_staged_size)" ||
     ! free="$(df -Pk -- "$state_directory" 2>/dev/null | awk 'NR == 2 { print $4 }')" ||
     [[ ! "$free" =~ ^[0-9]+$ ]]; then
     upgrade_check_blocked+=("How much room the restore point needs under ${state_directory}, or has there, could not be measured (object storage's volume, module storage and the configuration, against what is free there), so whether it fits is not known. Check that the Docker daemon runs and that ${state_directory} can be read, then plan again.")
     return 0
   fi
-  need=$((objects + held))
   if ((free >= need + spare)); then
     upgrade_checked+=("This host has room for the restore point: $(size_words "$free") free under ${state_directory}, where a backup run first copies the objects, module storage and the configuration ($(size_words "$need"), with 1 GiB to spare). The backup share's own room is yours to keep (its capacity protection): a restore point it has no room for stops the upgrade before it changes anything.")
   else

@@ -828,3 +828,24 @@ one is running.
 An installation that already has its recovery keys is not affected: nothing starts by itself there.
 
 No migration, and no API, permission, or module contract changes.
+
+## Settings → System says how well backups protect the church, and a new backup share is checked
+
+**For everyone who looks after an installation:** Settings → System shows one of six states for
+backups: not set up, place set, first backup running, backed up, failed, or overdue. *Backed up* means
+that the newest backup is recent and that a backup was restored to check it. The last good backup's
+time stays in view when a later one fails. Doctor's `backup.recent` names the same state, from the same
+judgement.
+
+**For operators:** before the installer records a backup share, it now writes a small file of its own
+there, reads it back and removes it, and reads the free space. A share that can't be written to, or
+that has too little room for the installation, is refused and unmounted, and another can be named. A
+share recorded before is not checked again.
+
+**For API clients:** in `GET /api/v1/installation/system`, `backups.state` is now `not-set-up`,
+`place-set`, `first-running`, `backed-up`, `failed`, `overdue`, `not-reported` or `unreadable`, in place
+of `ok`, `attention`, `not-set-up` and `not-reported`, and `backups.problem` is new. The installation
+report may hold when the first backup started. An older version of Ekklesia can't use a report that
+holds it, which is only while the first backup is being made.
+
+No migration, and no permission or module contract changes.

@@ -677,6 +677,12 @@ With a share, the host needs systemd and cifs-utils (`mount.cifs`). The installe
   remote file systems, so it mounts at boot;
 - **reads the encryption back from the live mount**, as the kernel reports it. A share found mounted
   without it is **refused** and unmounted, and nothing is recorded (ADR 0103 §4);
+- **checks that a new share can hold backups** (ADR 0135 §9): it writes a small file of its own there
+  (`.ekklesia-check-…`), reads it back and removes it, and reads the free space. A share that can't be
+  written to, or whose files can't be removed, is refused the same way. So is one with less free than
+  this installation holds now, with 1 GiB to spare. Below 10 GiB to spare, the run says so. A share
+  that gives no sizes is taken as unknown, never as full. A takeover is never stopped by a full share,
+  since the old backups are what filled it: the run says so and goes on;
 - **then records the destination** in `<ETC_ROOT>/<instance>/backup/destination`. From then on an
   install run never changes it: an answers file may repeat `BACKUP_SHARE` or leave it out. Until
   then, a corrected answer simply replaces a share that failed, and `later` removes what it left.
@@ -700,8 +706,9 @@ record and the report carry a `backups` section. Doctor's `backup.storage` shows
 `status` shows the same, read from the live mount.
 
 **The storage's protections are yours** (ADR 0103 §1): who can reach it, deletion protection,
-redundancy, offsite retention, capacity and monitoring. Ekklesia never probes the storage. Record
-what is in place, or known not to be, with your name and a note:
+redundancy, offsite retention, capacity over time and monitoring. Apart from the check of a new share
+above, Ekklesia never probes the storage. Record what is in place, or known not to be, with your name
+and a note:
 
 ```sh
 sudo deploy/ekklesia-install confirm backup-storage --instance main --protection deletion-protection \
@@ -2064,8 +2071,8 @@ configuration into its staging directory under `<STATE_ROOT>/<instance>` (the da
 streamed, and needs none), so that much must be free there, with 1 GiB to spare: object storage's
 volume is measured through a container, read-only and without a network. The backup share's own
 room is yours to keep (its `capacity` protection, [The backup destination](#the-backup-destination)),
-and is never probed: a restore point the share has no room for fails, and the upgrade stops before it
-changes anything. The plan says, in plain words:
+and the plan does not measure it: a restore point the share has no room for fails, and the upgrade
+stops before it changes anything. The plan says, in plain words:
 - the release installed and the one it would go to, verified, and which answers it would use;
 - each thing the upgrade needs, and each check made with the new image, ✓ or ✗, and for each ✗ what
   to do;

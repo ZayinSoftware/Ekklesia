@@ -40,7 +40,7 @@ function FactCard(props: {
 }): ReactElement {
   const headingId = useId();
   const badge = "badge" in props.fact ? props.fact.badge : undefined;
-  const attention = badge?.tone === "warning";
+  const attention = "badge" in props.fact && props.fact.attention === true;
   return (
     <section
       aria-labelledby={headingId}
