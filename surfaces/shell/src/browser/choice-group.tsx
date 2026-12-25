@@ -1,5 +1,6 @@
 import { designToken } from "@ekklesia/design-tokens";
 import { type ReactElement, useId } from "react";
+import { ShellIcon } from "./shell-icons.js";
 
 export interface ChoiceOption<Value extends string> {
   readonly value: Value;
@@ -12,8 +13,7 @@ export interface ChoiceOption<Value extends string> {
  * One choice as a native radio group: a `<fieldset>` named by its `<legend>`, each option a real
  * `<input type="radio">` with its label and description. Arrow keys move between options, as the
  * browser already does for a radio group, and the chosen option is marked by the radio itself and by
- * weight, never by colour alone. Each row is a full-width touch target. Used by Appearance and by
- * Settings → Branding's sidebar choice.
+ * weight, never by colour alone. Each row is a full-width touch target. Used by Appearance.
  */
 export function ChoiceGroup<Value extends string>(props: {
   readonly name: string;
@@ -74,6 +74,65 @@ export function ChoiceGroup<Value extends string>(props: {
                   <span className="ek-shell-choice__description">{option.description}</span>
                 )}
               </span>
+            </label>
+          );
+        })}
+      </div>
+    </fieldset>
+  );
+}
+
+/**
+ * One choice between a few options with short names, such as what the top of the sidebar shows: the
+ * same native radio group as {@link ChoiceGroup}, each option a pill holding its name. The arrow keys
+ * move between them as in any radio group; the radio itself is not drawn, and the whole pill is the
+ * target. The chosen pill is filled with the accent and has a check before its name, so it is never
+ * marked by colour alone.
+ *
+ * The pills sit two to a row, each as wide as the other, and an odd last one takes the whole row.
+ */
+export function PillChoiceGroup<Value extends string>(props: {
+  readonly name: string;
+  readonly legend: string;
+  /** The ids of words already on screen that describe the group. */
+  readonly describedBy?: string;
+  readonly options: readonly ChoiceOption<Value>[];
+  readonly value: Value;
+  readonly onChange: (value: Value) => void;
+  /** The group's test id; each option's is this, a hyphen, and its value. */
+  readonly testId: string;
+  readonly disabled?: boolean;
+}): ReactElement {
+  return (
+    <fieldset
+      aria-describedby={props.describedBy}
+      className="ek-shell-choice-group ek-shell-pill-choices"
+      data-testid={props.testId}
+      disabled={props.disabled}
+    >
+      <legend className="ek-shell-choice-group__legend ek-shell-visually-hidden">
+        {props.legend}
+      </legend>
+      <div className="ek-shell-pill-choices__options">
+        {props.options.map((option) => {
+          const checked = option.value === props.value;
+          return (
+            <label
+              className="ek-shell-pill-choice"
+              data-checked={checked ? "true" : undefined}
+              data-testid={`${props.testId}-${option.value}`}
+              key={option.value}
+            >
+              <input
+                checked={checked}
+                className="ek-shell-pill-choice__input ek-shell-visually-hidden"
+                name={props.name}
+                onChange={() => props.onChange(option.value)}
+                type="radio"
+                value={option.value}
+              />
+              {checked ? <ShellIcon name="selectedChoice" size={16} /> : undefined}
+              <span className="ek-shell-pill-choice__label">{option.label}</span>
             </label>
           );
         })}

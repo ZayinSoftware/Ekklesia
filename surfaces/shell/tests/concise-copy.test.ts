@@ -74,6 +74,7 @@ describe("page sub-headers stay short (DESIGN.md §2.9)", () => {
     );
     // A guard against the scan quietly matching nothing.
     expect(descriptions.length).toBeGreaterThan(5);
+    expect(descriptions).toContain("The sidebar, for everyone.");
   });
 
   it("gives every page header's description one short sentence", async () => {
@@ -106,6 +107,11 @@ describe("page sub-headers stay short (DESIGN.md §2.9)", () => {
       ).map(problem),
     ).toEqual(["longer than 60 characters"]);
     expect(problem("Paired screens. Each has a name.")).toBe("more than one sentence");
+    expect(
+      pageHeaderDescriptions(
+        `<PageHeader description="What the sidebar shows. Everyone sees the same." title="Sidebar" />`,
+      ).map(problem),
+    ).toEqual(["more than one sentence"]);
     expect(
       pageHeaderDescriptions(
         `<PageHeader description={busy ? "Short." : "Also short."} title="T" />`,

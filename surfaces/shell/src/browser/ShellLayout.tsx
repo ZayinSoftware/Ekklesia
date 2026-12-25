@@ -92,6 +92,15 @@ function SidebarToggle(props: {
  * The desktop and tablet sidebar (DESIGN.md §4.2): identity at the top, the navigation, and the
  * account area anchored at the bottom. Collapsed, it is icons only, each named by a tooltip.
  *
+ * With the church's branding hidden (DESIGN.md: Hidden "removes the whole branding card and the
+ * space it takes"), there is no identity row at all: the navigation starts at the top, and the
+ * button that collapses and expands the sidebar moves to just above the account area, in both
+ * states, so it never takes the identity's place or jumps between ends.
+ *
+ * Collapsing and expanding change its width at once, with no slide: while the width moved, the
+ * identity was laid out again at every step (the name rewrapping, the logo squeezed), which read as
+ * the card redrawing itself.
+ *
  * It is navigation and nothing else (ADR 0064): pairing a display is Settings → Displays.
  */
 function Sidebar(props: {
@@ -112,6 +121,8 @@ function Sidebar(props: {
     collapsed: props.mode === "collapsed",
     compact: false,
   };
+  const hidden = props.presentation.sidebar === "hidden";
+  const toggle = <SidebarToggle mode={props.mode} onToggle={props.onToggle} />;
   return (
     <aside
       className="ek-shell-sidebar"
@@ -119,10 +130,12 @@ function Sidebar(props: {
       data-testid="host-sidebar"
       style={{ width: SIDEBAR_WIDTH[props.mode] }}
     >
-      <div className="ek-shell-sidebar__top">
-        <ShellBrand collapsed={props.mode === "collapsed"} presentation={props.presentation} />
-        <SidebarToggle mode={props.mode} onToggle={props.onToggle} />
-      </div>
+      {hidden ? undefined : (
+        <div className="ek-shell-sidebar__top" data-testid="sidebar-top">
+          <ShellBrand collapsed={props.mode === "collapsed"} presentation={props.presentation} />
+          {toggle}
+        </div>
+      )}
       <div className="ek-shell-sidebar__scroll">
         <NavigationList
           context={props.context}
@@ -136,6 +149,11 @@ function Sidebar(props: {
           settings={props.settings}
         />
       </div>
+      {hidden ? (
+        <div className="ek-shell-sidebar__toggle-row" data-testid="sidebar-toggle-row">
+          {toggle}
+        </div>
+      ) : undefined}
       <div className="ek-shell-sidebar__bottom">
         <AccountMenu
           account={props.account}

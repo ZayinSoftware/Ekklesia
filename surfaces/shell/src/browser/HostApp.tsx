@@ -424,6 +424,11 @@ function SettingsPageView(props: {
           back={settingsBack(history, returnTo)}
           config={config}
           onNavigationChanged={props.onNavigationChanged}
+          // What the top of the sidebar shows is the platform owner's (ADR 0134), whom Settings
+          // offers Branding.
+          sidebarChoice={
+            props.settings?.sections.includes("branding") === true ? props.identity : undefined
+          }
         />
       ) : page.section === "access" || page.section === "accounts" ? (
         <NotFoundPage history={history} />
@@ -1170,7 +1175,14 @@ export function HostApp(props: HostAppProps): ReactElement {
             />
           )
         ) : route.kind === "overview" ? (
-          <OverviewPage />
+          <OverviewPage
+            history={history}
+            offerDiscover={
+              allEntries(bootstrap).length === 0 &&
+              bootstrap.settings !== "unavailable" &&
+              bootstrap.settings.sections.includes("discover")
+            }
+          />
         ) : route.kind === "module" ? (
           openEntry === undefined ? (
             // Installed but not running, or not known at all: never mounted, whatever the path.
