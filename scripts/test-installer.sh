@@ -4586,6 +4586,33 @@ w_storage="$(docker run --rm --network host --read-only --cap-drop ALL --securit
   fail "W's object storage, through its storage port, answered: ${w_storage//$'\n'/; }."
 pass "publish opens W at https://${w_ip}, verified against the exported site CA alone over HTTP/2 with no host name, port 80 redirecting; a signed link from Core's own provider is read through the storage port, sandboxed, and refused once edited"
 
+# A visitor from outside a private network (ADR 0135 §6), as a port forwarded on a router by mistake
+# would let in. As for P's client-address check above, the stand-in is a container on W's public
+# network that also holds a TEST-ONLY documentation address, with the route back to it added inside the
+# routing service's network namespace: W sees the address each request names as its source.
+visitor=203.0.113.30
+w_public="ekklesia-${w}_public"
+docker run --detach --name "${project}-visitor" "${label[@]}" --network "$w_public" \
+  --cap-drop ALL --cap-add NET_ADMIN --entrypoint sh "$postgres_image" \
+  -c "ip addr add ${visitor}/32 dev eth0 && exec sleep 900" >/dev/null || fail "the stand-in visitor could not start."
+visitor_private="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${w_public}\").IPAddress}}" "${project}-visitor")"
+w_public_ip="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${w_public}\").IPAddress}}" "$w_routing")"
+docker run --rm --network "container:${w_routing}" --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" --entrypoint sh "$postgres_image" -c '
+  device="$(ip -o -4 addr show | A="$1" awk "{ split(\$4, p, \"/\"); if (p[1] == ENVIRON[\"A\"]) print \$2 }")"
+  [ -n "$device" ] && ip route replace "$2/32" dev "$device"' route "$w_public_ip" "$visitor" ||
+  fail "the route back to the stand-in visitor could not be added."
+visit() { # visit <source address> <scheme> <port>: the answer's status, or `nothing`
+  docker run --rm --network "container:${project}-visitor" --read-only --cap-drop ALL "${label[@]}" --entrypoint curl "$harness_image" \
+    -sk --noproxy '*' --interface "$1" -o /dev/null -w '%{http_code}' --max-time 10 \
+    --connect-to "${w_ip}:$3:${w_public_ip}:$3" "$2://${w_ip}:$3/" 2>/dev/null | sed 's/^000$/nothing/' || true
+}
+[[ "$(visit "$visitor_private" http 80) $(visit "$visitor_private" https 443) $(visit "$visitor_private" https 8443)" == "308 200 403" ]] ||
+  fail "a visitor on a private network was answered $(visit "$visitor_private" http 80), $(visit "$visitor_private" https 443) and $(visit "$visitor_private" https 8443) by W."
+[[ "$(visit "$visitor" http 80) $(visit "$visitor" https 443) $(visit "$visitor" https 8443)" == "nothing nothing nothing" ]] ||
+  fail "a visitor from a public address was answered by W."
+docker rm --force "${project}-visitor" >/dev/null
+pass "W answers a visitor on a private network, and closes the connection of one from a public address on every port"
+
 installer w-status 0 status --answers "${stage}/answers/w.env"
 expect_output "W's status" "Trial:         Trial installation, reached by its address only: for trying Ekklesia, not for a church's real data."
 expect_output "W's status" "Managed proxy: on ${w_ip}, TCP ports 80, 443 and 8443: published since"

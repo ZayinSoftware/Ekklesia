@@ -2353,7 +2353,12 @@ installations started at once cannot both take one, and discarding an installati
   With `PROXY=other` it checks this host's TCP and UDP listeners on ports 80, 443 and `PROXY_PORTS`
   the same way (UDP 443 is HTTP/3). That is all it verifies: your proxy's other ports, and anything
   beyond this host (a firewall, NAT, port forwarding), are yours, and the run says so. Otherwise the
-  run stops and says which address is public.
+  run stops and says which address is public. With `PROXY=caddy` the managed proxy also closes the
+  connection of every visitor whose address is not a private network's, whatever they ask for, on
+  every port it listens on (ADR 0135 §6): RFC 1918's ranges, 100.64.0.0/10, which many VPNs use,
+  link-local and this host's own are private. So a port forwarded on the router by mistake opens
+  nothing: such a visitor learns the certificate's host names at most. A router that puts its own
+  address in the place of a visitor's hides them from this check.
 - **`PRIVATE=no`** makes a proxy path public, which needs `PUBLIC_HOSTNAMES` naming exactly the
   installation's host names. It is checked on every run, and refused when nothing is public.
 - A database port, or an infrastructure or administrative endpoint, is never published, in any mode.
@@ -4575,7 +4580,7 @@ deployment:
 | # | Item | Where it is met |
 | --- | --- | --- |
 | 1 | The proxy forwards the Dashboard and `/api` on the intended origin | `Caddyfile.example` routes `/`, `/api/*`, `/display/*`, `/assets/*`, and every module-shaped top-level path (the Dashboard's pages) on one hostname to `api`; the API serves the Dashboard itself. In the split topology, `Caddyfile.split.example` gives each hostname exactly its own paths and the exact trusted-origin CORS of ADR 0045 covers the rest. |
-| 2 | The origin port is unreachable from the Internet | The base publishes no port; only `proxy` publishes 80 and 443. An installation made by the installer is checked on every run: nothing of it publishes a port or uses the host's network (but for the managed proxy's own ports, and the container that answers for `.local` names), and with `PRIVATE=yes` an existing proxy listens only on private addresses ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). |
+| 2 | The origin port is unreachable from the Internet | The base publishes no port; only `proxy` publishes 80 and 443. An installation made by the installer is checked on every run: nothing of it publishes a port or uses the host's network (but for the managed proxy's own ports, and the container that answers for `.local` names), and with `PRIVATE=yes` an existing proxy listens only on private addresses, and the managed proxy closes the connection of a visitor from a public one ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). |
 | 3 | The origin port is unreachable from untrusted networks | `api` is reachable only on Docker networks; `EKKLESIA_PUBLISH_ADDRESS` limits the proxy to one interface. Firewall the host itself. |
 | 4 | The proxy overwrites the trusted client-IP header | `header_up X-Forwarded-For {client_ip}` in `Caddyfile.example`. |
 | 5 | Rotating forwarding headers cannot rotate the rate-limit bucket | The same, plus stripping `CF-Connecting-IP`, `X-Real-IP`, `Forwarded`, and `True-Client-IP`; the API overwrites its internal header. Proven by the smoke test. |

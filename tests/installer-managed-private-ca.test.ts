@@ -504,6 +504,50 @@ describe("the routing service's configurations with private-ca", () => {
     expect(overlay).not.toContain("/run/ekklesia-dns");
   });
 
+  it("answer visitors on a private network alone, whichever site and port they ask", async () => {
+    const configured = async (...changes: string[]) =>
+      (await withInstaller([base(), stubs, ...changes, "managed_caddyfile_content"].join("\n")))
+        .output;
+    const refused = "\timport own_network\n";
+    const sites = (caddyfile: string) =>
+      caddyfile
+        .split(/^(?=\S.*\{$)/mu)
+        .filter((block) => /^[a-z0-9.-]+(?::\d+)? \{$/mu.test(block.split("\n")[0] ?? ""));
+    const own = await configured();
+    // Before Caddy looks at a path or a host name, and not only where a site's own handlers end.
+    expect(own).toContain("\torder abort first\n");
+    expect(own).toContain("http:// {\n\timport own_network\n}\n");
+    for (const mode of [
+      own,
+      await configured("dns_issuer_lines() { :; }", "answers[CERTIFICATES]=dns-01"),
+    ]) {
+      expect(sites(mode)).toHaveLength(2);
+      for (const site of sites(mode)) {
+        expect(site).toContain(refused);
+      }
+    }
+    const trial = await configured(
+      "answers[ADDRESS_ONLY]=yes; answers[STORAGE_PORT]=8443; answers[HOSTNAME]=192.168.1.10; answers[STORAGE_HOSTNAME]=192.168.1.10:8443",
+    );
+    expect(sites(trial)).toHaveLength(2);
+    for (const site of sites(trial)) {
+      expect(site).toContain(refused);
+    }
+    // The ranges are the ones LISTEN_ADDRESS itself has to be in (private_address).
+    const ranges = /not remote_ip (.*)$/mu.exec(own)?.[1]?.split(" ") ?? [];
+    const first = ranges.map((range) => range.split("/")[0]);
+    const { output } = await withInstaller(
+      `for address in ${first.join(" ")} 100.127.255.255 172.31.255.255; do private_address "$address" || echo "not $address"; done
+for address in 9.255.255.255 11.0.0.0 100.63.255.255 100.128.0.0 172.15.0.1 172.32.0.0 192.167.1.1 198.51.100.7 2001:db8::1; do ! private_address "$address" || echo "private $address"; done`,
+    );
+    expect(first).toContain("192.168.0.0");
+    expect(output).toBe("");
+    // A public installation answers everyone.
+    const open = await configured("answers[CERTIFICATES]=http-01; answers[PRIVATE]=no");
+    expect(open).not.toContain("own_network");
+    expect(open).not.toContain("abort");
+  });
+
   it("describe it as closed until publish, with nothing answering", async () => {
     const result = await withInstaller(
       [base(), stubs, "ingress_description; echo; managed_status_words"].join("\n"),
