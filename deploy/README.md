@@ -3830,6 +3830,10 @@ public, so it needs `PRIVATE=no` and `PUBLIC_HOSTNAMES` naming exactly the insta
 Everything of [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) about how it is reached,
 the guard, the exposure gate, the clearance and the fence holds for it too.
 
+**Not tried on a real Cloudflare account yet.** It has only been tested against a stand-in for
+Cloudflare's API. Don't rely on it for an installation in real use until that has been done
+(ADR 0123 §7).
+
 **The installer provisions, publishes, removes and reprovisions it:** the tunnel, with its routes
 closed, and its connector, at `tunnel`; its routes and DNS records at `publish`; everything it made at
 Cloudflare taken down by `tunnel-remove`; a new tunnel by `tunnel-provision`. `discard` never changes

@@ -15,6 +15,8 @@
   - **The routing hop and its TLS are decided** (the maintainer, 2026-12-04: D2 and D2.1, §12).
     Implementation waits for S3a's routing foundation. This ADR is design only: no code, and no
     Cloudflare change.
+  - **Amended by [0123](0123-managed-tunnel-ledger-backups-and-takeover-rebind.md):** §5, §6's table,
+    §7, §8, and §10's proof against the real Cloudflare API.
 - Date: 2026-12-04
 - Builds on [0104](0104-installer-networking-proxy-paths-and-exposure.md):
   - §3, C2 as its own capability;

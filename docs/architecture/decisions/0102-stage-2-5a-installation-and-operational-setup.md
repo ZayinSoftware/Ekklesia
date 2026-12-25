@@ -160,7 +160,7 @@
       `3aa1830`, [run 528](https://github.com/ZayinSoftware/Ekklesia/actions/runs/48227476368));
     - not merged: S3b's managed proxy with HTTP-01, DNS-01 and the site CA for browsers (in review);
     - **S3c**, the tunnel provisioned through Cloudflare's API ([0109](0109-api-managed-cloudflare-tunnel.md),
-      as the Proposed [0123](0123-managed-tunnel-ledger-backups-and-takeover-rebind.md) amends it),
+      as [0123](0123-managed-tunnel-ledger-backups-and-takeover-rebind.md) amends it),
       whose gate, guard and lease came with part 2b: part 1, the API client, the ledger and
       provisioning, which the installer does not call yet (PR #253, `8ee6e75`, the queue's
       [run 934](https://github.com/ZayinSoftware/Ekklesia/actions/runs/49622382350)); not merged: parts 2 to
@@ -169,7 +169,8 @@
 
   #337 is resolved (PR #340, merged as `aa3410b`), and so is #59, the former host's #331, which S8
   needed (PR #123, merged as `e84124a`). Of the *Fixes* row, #289 (#45 on GitHub) is resolved by PR
-  #221, merged as `08ea36b`. S11, the attended exit proof, is not started.
+  #221, merged as `08ea36b`. S11, the attended exit proof, was begun on
+  2026-12-25 and is not complete (#50).
   - **Conditionally approved on independent review (2026-11-30),** with decisions **A1–A7**
     approved as recommended:
     - A1: ADR 0046 revised in place, and accepted with this ADR (this pull request revises it);
