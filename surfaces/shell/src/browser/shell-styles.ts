@@ -2175,7 +2175,7 @@ html:has(.ek-shell-mobile-bar) {
 .ek-shell-name-edit .ek-shell-name-edit__input {
   background: transparent;
   border: 0;
-  border-radius: 0;
+  border-radius: ${designToken("radius.none")};
   box-shadow: none;
   color: inherit;
   font: inherit;
