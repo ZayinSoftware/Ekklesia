@@ -1101,7 +1101,10 @@ installation runs, not only that its bytes are whole, which `restic check` prove
    the check. Only when it holds no copy yet, and the run took none with it, is there nothing to
    compare (Doctor's `audit.anchors` says so), and the check says that; a copy the run names must be
    there and be read, or the check fails. Each copy is a restic process of its own, so the weekly
-   check reads these two; a restore reads every one.
+   check reads these two; a restore reads every one. A host that took the installation over first
+   copies a checkpoint of its own, and the first check waits for it: until then the newest copy is the
+   old host's, which can hold what the restore lost
+   ([ADR 0122](../docs/architecture/decisions/0122-later-restore-checks-and-history-an-earlier-restore-lost.md)).
 
 The disposable PostgreSQL and its data are removed when the check ends, whatever its result, and the
 check then makes sure they are gone. A check whose disposable PostgreSQL or data is still there

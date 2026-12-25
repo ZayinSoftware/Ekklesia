@@ -14914,9 +14914,14 @@ maintenance_check() {
   slot="$(backup_check_slot "$(date +%s)" "$check")"
   if [[ "$(marker_get "$(maintenance_state_file)" first-check)" == due &&
     -n "$(marker_get "$(backup_status_file)" last-success)" ]] && backups_set_up; then
-    maintenance_record first-check started
-    # One an operator has run already, that passed, is the first.
-    [[ -n "$(marker_get "$(backup_check_status_file)" last-pass)" ]] || first=1
+    take_own_anchors
+    if ((own_anchors)); then
+      maintenance_record first-check started
+      # One an operator has run already, that passed, is the first.
+      [[ -n "$(marker_get "$(backup_check_status_file)" last-pass)" ]] || first=1
+    else
+      say "The first restore check waits until this host, which took the installation over, has copied an audit checkpoint of its own to the backup share; the next tick tries again."
+    fi
   fi
   ((first)) || backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" check-slot)" || return 0
   maintenance_record check-slot "$slot"
@@ -16164,6 +16169,9 @@ command_backup() {
   resume_interrupted
   ((resume_failed == 0)) || die "what the interrupted quiesced backup stopped did not start again; nothing else was done."
   if ((backup_check)); then
+    take_own_anchors
+    ((own_anchors)) ||
+      die "this host took the installation over, and has not copied an audit checkpoint of its own to the backup share yet, so a backup's audit history cannot be judged; nothing was checked. It copies one by itself, within 5 minutes of the first checkpoint: try again then (ekklesia-install status shows the anchors)."
     backup_check_now
     ((check_failed == 0)) || exit 1
   elif ((backup_quiesced)); then
@@ -17378,6 +17386,28 @@ take_anchors_lock() {
 release_anchors_lock() {
   [[ -z "${anchors_lock_fd-}" ]] || exec {anchors_lock_fd}>&-
   anchors_lock_fd=""
+}
+
+# take_own_anchors: before a restore check, a host that took the installation over has a copy of a
+# checkpoint of its own in the anchors repository, made now when there is none. Until then the newest
+# copy there is the old host's. It can hold checkpoints from after the backup the takeover restored, and
+# only a copy of this host's own shows that they are what that restore lost (ADR 0122 §2): a check would
+# stop on a history that is as it should be. own_anchors says whether there is one; every other
+# installation's copies are its own. Call it plainly, with the instance's lock held.
+own_anchors=1
+take_own_anchors() {
+  own_anchors=1
+  [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover ]] || return 0
+  [[ ! "$(marker_get "$(anchors_status_file)" through)" =~ ^[0-9]+$ ]] || return 0
+  take_anchors_lock
+  set +e
+  (
+    set -e
+    anchors_upload
+  )
+  set -e
+  release_anchors_lock
+  [[ "$(marker_get "$(anchors_status_file)" through)" =~ ^[0-9]+$ ]] || own_anchors=0
 }
 
 command_maintenance_anchors() {

@@ -882,6 +882,36 @@ describe("the first backup", () => {
     expect(await checked.exists("runs")).toBe(false);
   });
 
+  it("is checked, on a host that took the installation over, only once that host copied an audit checkpoint of its own", async () => {
+    const taken = `printf 'mode=takeover\\nresult=taken-over\\n' >"$(restore_record_file)"`;
+    const copies = (through: string, code = 0) =>
+      `anchors_upload() { printf "anchors\\n" >>"$WORK/runs"; printf 'result=x\\nthrough=${through}\\n' >"$(anchors_status_file)"; return ${code}; }`;
+    const installation = await enrolled();
+    // No checkpoint yet, then a copy that fails: the backup is made, its check waits, and nothing failed.
+    for (const waiting of [copies("-"), copies("", 1)]) {
+      const tick = await installation.run(`${taken}\n${waiting}\n${TICK}`);
+      expect(tick.code, tick.output).toBe(0);
+      expect(tick.output).toContain("The first restore check waits until this host");
+      expect(await state(installation)).toMatch(/^first-backup=started\nfirst-check=due$/mu);
+    }
+    expect(await installation.lines("runs")).toEqual(["backup", "anchors", "anchors"]);
+    const copied = await installation.run(`${copies("48")}\n${TICK}`);
+    expect(copied.code, copied.output).toBe(0);
+    expect(await installation.lines("runs")).toEqual([
+      "backup",
+      "anchors",
+      "anchors",
+      "anchors",
+      "check",
+    ]);
+    // With a copy of its own, or on any other installation, nothing is copied for a check.
+    await installation.run(`${copies("49")}\ntake_own_anchors`);
+    const other = await enrolled();
+    expect((await other.run(`${copies("-")}\n${TICK}`)).code).toBe(0);
+    expect(await installation.lines("runs")).toHaveLength(5);
+    expect(await other.lines("runs")).toEqual(["backup", "check"]);
+  });
+
   it("waits while another run holds the instance's lock, and for the recovery keys", async () => {
     const installation = await enrolled();
     const busy = await installation.run(
