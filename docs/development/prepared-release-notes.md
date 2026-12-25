@@ -459,6 +459,9 @@ Settings → General, while this was built; a link to `/settings/general` opens 
   limits request bodies below 256 KiB.
 - **Another tab or a display** shows a change on its next load; the tab that made it shows it at
   once.
+- **Hidden** leaves no empty row at the top of the sidebar: its collapse button sits just above
+  the account area instead (ADR 0134 §4). Collapsing and expanding the sidebar now change its width
+  at once, with no slide, so the name and logo are never drawn again at every width in between.
 
 No migration beyond `0025`, and no permission or module contract changes.
 

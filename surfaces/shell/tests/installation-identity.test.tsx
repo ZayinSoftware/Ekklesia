@@ -6,6 +6,7 @@ import { HostApp } from "../src/browser/HostApp.js";
 import { createMemoryHostHistory } from "../src/browser/host-history.js";
 import { createMemoryHostViewport } from "../src/browser/host-viewport.js";
 import { ShellBrand, WIDE_LOGO_RATIO } from "../src/browser/ShellNavigation.js";
+import { SHELL_STYLESHEET } from "../src/browser/shell-styles.js";
 import { SidebarPreview, sidebarChoiceNote } from "../src/browser/sidebar-preview.js";
 import { createMemorySidebarPreference } from "../src/browser/sidebar-preference.js";
 import { PairingScreen } from "../src/display/PairingScreen.js";
@@ -321,6 +322,25 @@ async function waitUntil(ready: () => boolean, withinMs: number): Promise<boolea
 }
 
 describe("the Dashboard's sidebar, for each of the five choices", () => {
+  it("collapses and expands at once, with no slide that lays the card out again at each step", async () => {
+    // A sliding width drew the name and the logo at every width in between (the name rewrapping,
+    // the logo squeezed), which read as the card redrawing itself.
+    const start = SHELL_STYLESHEET.indexOf("\n.ek-shell-sidebar {");
+    expect(start).toBeGreaterThanOrEqual(0);
+    const rule = SHELL_STYLESHEET.slice(start, SHELL_STYLESHEET.indexOf("\n}", start + 1));
+    expect(rule).not.toMatch(/transition/u);
+    expect(SHELL_STYLESHEET).not.toMatch(/transition:[^;]*\bwidth\b/u);
+
+    await renderHost({ logo: true, name: NAME, sidebar: "both" });
+    const aside = required("host-sidebar");
+    expect(aside.style.width).toBe("16rem");
+    await act(async () => {
+      required("sidebar-toggle").click();
+    });
+    expect(aside.style.width).toBe("4.5rem");
+    expect(query("shell-brand-name")).toBeNull();
+  });
+
   for (const sidebar of SIDEBAR_CHOICES) {
     it(`${sidebar}: the sidebar, the collapsed rail and the phone drawer follow the choice`, async () => {
       await renderHost({ logo: true, name: NAME, sidebar });
@@ -328,8 +348,8 @@ describe("the Dashboard's sidebar, for each of the five choices", () => {
       const top = query("sidebar-top");
       const brand = query("shell-brand");
       if (sidebar === "hidden") {
-        // Hidden removes the whole identity row and its space: the navigation starts at the top,
-        // and the toggle sits just above the account area (ADR 0133).
+        // Hidden removes the whole identity row and its space (DESIGN.md §4.2, ADR 0134 §4): the
+        // navigation starts at the top, and the toggle sits just above the account area.
         expect(brand).toBeNull();
         expect(top).toBeNull();
         expect(aside.firstElementChild?.className).toBe("ek-shell-sidebar__scroll");

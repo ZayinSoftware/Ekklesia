@@ -108,9 +108,10 @@ order, each stored as one value:
 - **The full logo uses the sidebar's width.** It is not held in a square, icon-sized box: it keeps
   its own proportions and is as wide as the row allows, up to a height that keeps the row calm.
 - **Every logo keeps its own aspect ratio**: never cropped, stretched, or enlarged past its own size.
-- **Hidden removes the branding row itself.** The sidebar's collapse button, which shared that row,
-  moves to a row of its own just above the account area, in the expanded and the collapsed sidebar,
-  so Hidden leaves no empty band at the top in either. Every other choice keeps the button where it
+- **Hidden removes the branding row itself**, as ADR 0134 §4 already has it for the four choices. The
+  sidebar's collapse button, which shared that row, moves to a row of its own just above the
+  account area, in the expanded and the collapsed sidebar, so Hidden leaves no empty band at the
+  top in either. Every other choice keeps the button where it
   was. The phone drawer has its own close button and is unchanged.
 
 ### 3. When a logo is missing
@@ -208,5 +209,6 @@ ADR 0046 put them: later, each with its own decision.
 - **Name them Full logo and Compact logo** (the second request), or Wide and Square, Logo and
   Emblem, or Wordmark and Symbol. The maintainer chose Logo and Icon: an installation's one logo
   keeps the name it has, and Icon says what the second is for.
-- **Keep Hidden's top row for the collapse button.** What #322 did. Rejected by the request: it
-  left a band at the top of a sidebar meant to show no branding region at all.
+- **Keep Hidden's top row for the collapse button.** What #322 first did. Rejected by the request,
+  and by the maintainer's hands-on test of #322 (ADR 0134 §4): it left a band at the top of a
+  sidebar meant to show no branding region at all.

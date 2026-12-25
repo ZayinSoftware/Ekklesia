@@ -2316,7 +2316,8 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
     logo URL that isn't the API's own logo path refused, and failures that carry no cause.
   - `installation-identity.test.tsx`: each of the five sidebar choices against each combination of
     a name, a full logo and a compact logo (ADR 0133), on the full sidebar, the collapsed rail, and the phone drawer, with no card
-    and no space for one when nothing is shown; sign-in, recovery, and verification with the name
+    and no space for one when nothing is shown; the sidebar taking its new width at once when
+    collapsed or expanded, with no slide; sign-in, recovery, and verification with the name
     and the logo for **every** choice, `name` and `hidden` included; neutral wording when nothing is
     set or the presentation can't be read; a presentation request that stalls, which neither keeps
     sign-in or the Dashboard from starting nor is waited on past its bound, and one that answers
@@ -2327,10 +2328,12 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
     Navigation (ADR 0134) through the real `HostApp`: the church's name
     saved once it is complete, when its field is left or Enter is pressed, never while it is typed,
     with Undo, Escape, a too-long name said while typed, a refused name kept in the field with no
-    Retry, and a name the server keeps spelled another way sent once (ADR 0129); the Logo and the
+    Retry, and a name the server keeps spelled another way sent once (ADR 0129); the field keeping
+    one width while it is edited, with no list of earlier entries; the Logo and the
     Icon side by side, each named beneath its tile with its own status, each uploaded through the
     upload dialog ("Upload logo", "Upload icon"), with the rules said only there or when a dropped
-    file is wrong, and a removal's confirmation that says which logo takes its place (ADR 0133); each
+    file is wrong, their round buttons named for a screen reader with no tag drawn beside them, and
+    a removal's confirmation that says which logo takes its place (ADR 0133); each
     of the five choices saved as it is picked on Navigation, with no Save button, and shown in the
     sidebar at once; the choice shown to the owner alone, and not on Branding; its live picture of
     the sidebar, with the church's own name and logos and the first two running modules, drawing the

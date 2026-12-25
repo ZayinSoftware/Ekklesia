@@ -45,7 +45,6 @@ import {
   type SharedIdentity,
   useIdentitySettings,
 } from "./identity-settings.js";
-import { useNavTooltip } from "./NavTooltip.js";
 import { SETTINGS_SECTION_COPY } from "./settings-catalog.js";
 import { SaveStatus, ShellPage } from "./settings-layout.js";
 import { ShellIcon, type ShellIconName } from "./shell-icons.js";
@@ -277,16 +276,22 @@ function NameForm(props: {
     >
       <Field className="ek-shell-name-field" error={error} label="Church name">
         {(control) => (
-          // The field is as wide as what it holds (the sizer repeats it, unseen), so the pencil
-          // sits right after the name. Pressing the pencil is pressing the name.
+          // Shown, the field is as wide as what it holds (the sizer repeats it, unseen), so the
+          // pencil sits right after the name; edited, it keeps one width (see the styles). Pressing
+          // the pencil is pressing the name. The browser offers no earlier entries: this is the
+          // church's name, not the owner's own details, and its list would cover the page.
           <span className="ek-shell-name-edit" data-value={shown === "" ? PLACEHOLDER : shown}>
             <TextInput
               {...control}
-              autoComplete="organization"
+              autoComplete="off"
               className="ek-shell-name-edit__input"
               data-testid="branding-name"
               disabled={props.disabled}
-              onBlur={commit}
+              onBlur={(event) => {
+                // Shown again at its own width, the name starts at its start.
+                event.currentTarget.scrollLeft = 0;
+                commit();
+              }}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Escape" && (draft !== undefined || status.kind === "refused")) {
@@ -335,8 +340,8 @@ function NameForm(props: {
 /** What the empty name's field says. */
 const PLACEHOLDER = "Your church's name";
 
-/** One of the round buttons in a logo tile's corner: an icon, its name for assistive technology,
- * and the same name beside it while the pointer is on it or it has focus. */
+/** One of the round buttons in a logo tile's corner: an icon, and its name for assistive technology
+ * only. No tag beside it: the icon says enough, and a tag beside one button would cover the other. */
 function TileAction(props: {
   readonly label: string;
   readonly icon: ShellIconName;
@@ -346,28 +351,23 @@ function TileAction(props: {
   readonly testId: string;
   readonly buttonRef?: Ref<HTMLButtonElement>;
 }): ReactElement {
-  const { tooltip, triggerProps } = useNavTooltip(props.label, true);
   return (
-    <>
-      <IconButton
-        {...triggerProps}
-        aria-disabled={props.disabled ? "true" : undefined}
-        className="ek-shell-logo-tile__action"
-        data-testid={props.testId}
-        data-tone={props.tone}
-        label={props.label}
-        onClick={() => {
-          if (!props.disabled) {
-            props.onClick();
-          }
-        }}
-        {...(props.buttonRef === undefined ? {} : { ref: props.buttonRef })}
-        size="sm"
-      >
-        <ShellIcon name={props.icon} size={16} />
-      </IconButton>
-      {tooltip}
-    </>
+    <IconButton
+      aria-disabled={props.disabled ? "true" : undefined}
+      className="ek-shell-logo-tile__action"
+      data-testid={props.testId}
+      data-tone={props.tone}
+      label={props.label}
+      onClick={() => {
+        if (!props.disabled) {
+          props.onClick();
+        }
+      }}
+      {...(props.buttonRef === undefined ? {} : { ref: props.buttonRef })}
+      size="sm"
+    >
+      <ShellIcon name={props.icon} size={16} />
+    </IconButton>
   );
 }
 

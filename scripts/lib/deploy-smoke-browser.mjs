@@ -816,6 +816,26 @@ check(
     `location.pathname === "/settings/branding" && ${selector("branding-name")}?.disabled === false`,
     "Settings → Branding",
   );
+  // While the name is typed, its field keeps one width and shows the words from their start: it
+  // never grows key by key, which left a browser scrolling the first letters out of view.
+  const typed = await evaluate(`(async () => {
+    const input = ${selector("branding-name")};
+    input.focus();
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
+    const name = ${JSON.stringify(churchName)};
+    const seen = [];
+    for (let end = 1; end <= name.length; end += 1) {
+      setter.call(input, name.slice(0, end));
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+      seen.push(Math.round(input.getBoundingClientRect().width) + ":" + input.scrollLeft);
+    }
+    return seen;
+  })()`);
+  check(
+    typed.length === churchName.length && new Set(typed).size === 1 && typed[0].endsWith(":0"),
+    "while the church's name is typed, its field keeps one width and shows the name from its start",
+  );
   await setName(churchName);
   check(
     await waitFor(
@@ -866,9 +886,34 @@ check(
     ),
     "the logo is loaded as an image from the API's origin",
   );
+  // Collapsing and expanding change the sidebar's width at once: a sliding width laid the card out
+  // again at every step, so the name and logo seemed to redraw themselves.
+  const widths = await evaluate(`(async () => {
+    const sidebar = ${selector("host-sidebar")};
+    const frame = () => new Promise((resolve) => requestAnimationFrame(() => resolve()));
+    const seen = [];
+    for (let toggle = 0; toggle < 2; toggle += 1) {
+      ${selector("sidebar-toggle")}.click();
+      await frame();
+      const first = sidebar.getBoundingClientRect().width;
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      seen.push([Math.round(first), Math.round(sidebar.getBoundingClientRect().width)]);
+    }
+    return seen;
+  })()`);
   check(
-    await chooseSidebar("hidden", `!${brand}`, "no identity card in the sidebar"),
-    "with Hidden, the sidebar shows no identity card at all",
+    widths.length === 2 &&
+      widths.every(([first, settled]) => first === settled) &&
+      widths[0][1] < widths[1][1],
+    "collapsing and expanding the sidebar take its new width at once, with no slide",
+  );
+  check(
+    await chooseSidebar(
+      "hidden",
+      `!${brand} && !${selector("sidebar-top")} && ${selector("sidebar-toggle-row")}?.contains(${selector("sidebar-toggle")})`,
+      "no identity card or row in the sidebar",
+    ),
+    "with Hidden, the sidebar keeps no row for the identity card: its collapse button sits above the account area",
   );
 
   // Sign-in, in a second browser context that holds no session, while the sidebar is Hidden.
