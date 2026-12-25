@@ -1,0 +1,283 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import {
+  AnnouncedName,
+  type Asker,
+  type HeardMessage,
+  onNetwork,
+  readMessage,
+} from "../deploy/scripts/announce-names.mjs";
+
+/**
+ * The installation's names on the church's own network (ADR 0135 §6): what announce-names.mjs says to
+ * whom, by multicast DNS (RFC 6762), with the network and the clock in the test's hands. Between two
+ * machines, and beside Avahi, it is proved by scripts/test-installer.sh.
+ */
+
+const OURS = "192.168.1.20";
+const OTHER = "192.168.1.44";
+const PHONE: Asker = { address: "192.168.1.77", port: 5353 };
+const PROGRAM: Asker = { address: "192.168.1.78", port: 40_001 };
+const [A, NSEC, AAAA, ANY] = [1, 47, 28, 255];
+
+const hex = (...parts: string[]) => Buffer.from(parts.join("").replaceAll(" ", ""), "hex");
+/** `church.local`, as a message writes it. */
+const NAME = "06 636875726368 05 6c6f63616c 00";
+const ask = (type: string, kind = "0001", authority = "") =>
+  hex("0000 0000 0001 0000", authority ? "0001" : "0000", "0000", NAME, type, kind, authority);
+const record = (address: string, ttl = "00000078") =>
+  `${NAME} 0001 8001 ${ttl} 0004 ${Buffer.from(address.split(".").map(Number)).toString("hex")}`;
+const reply = (address: string, ttl?: string) =>
+  hex("0000 8400 0000 0001 0000 0000", record(address, ttl));
+
+describe("a message", () => {
+  it("is read as other programs write it, also with a name that points back at another", () => {
+    expect(readMessage(ask("0001"))).toEqual({
+      additional: [],
+      answers: [],
+      authority: [],
+      flags: 0,
+      id: 0,
+      questions: [{ alone: false, kind: 1, name: "church.local", type: A }],
+      response: false,
+    });
+    // Two answers, the second one's name `c00c`: the first one's, at byte 12.
+    const two = readMessage(
+      hex(
+        ...["0000 8400 0000 0002 0000 0000", record(OURS)],
+        ...["c00c 001c 8001 00000078 0010", "fe80".padEnd(32, "0")],
+      ),
+    );
+    expect(two?.answers.map(({ address, name, type }) => [name, type, address])).toEqual([
+      ["church.local", A, OURS],
+      ["church.local", AAAA, undefined],
+    ]);
+  });
+
+  it("is ignored when it is none: cut short anywhere, or a name that points at itself", () => {
+    const whole = reply(OURS);
+    for (let length = 0; length < whole.length; length += 1) {
+      expect(readMessage(whole.subarray(0, length)), `${length} bytes`).toBeUndefined();
+    }
+    expect(readMessage(hex("0000 0000 0001 0000 0000 0000 c00c 0001 0001"))).toBeUndefined();
+    expect(readMessage(hex("0000 0000 ffff ffff ffff ffff", NAME))).toBeUndefined();
+  });
+});
+
+describe("a name", () => {
+  let clock: number;
+  let later: { at: number; then: () => void }[];
+  let sent: { message: HeardMessage; to: Asker | undefined }[];
+  let said: string[];
+  let name: AnnouncedName;
+
+  beforeEach(() => {
+    clock = 0;
+    later = [];
+    sent = [];
+    said = [];
+    name = new AnnouncedName({
+      address: OURS,
+      name: "church.local",
+      now: () => clock,
+      random: () => 0.5,
+      say: (line) => said.push(line),
+      send: (bytes, to) => {
+        const message = readMessage(bytes);
+        expect(message).toBeDefined();
+        sent.push({ message: message as HeardMessage, to });
+      },
+      wait: (ms, then) => {
+        const one = { at: clock + ms, then };
+        later.push(one);
+        return () => {
+          later = later.filter((other) => other !== one);
+        };
+      },
+    });
+  });
+  const pass = (ms: number) => {
+    const end = clock + ms;
+    for (;;) {
+      const next = later.filter(({ at }) => at <= end).sort((a, b) => a.at - b.at)[0];
+      if (!next) {
+        break;
+      }
+      later = later.filter((other) => other !== next);
+      clock = next.at;
+      next.then();
+    }
+    clock = end;
+  };
+  const hear = (bytes: Buffer, asker = PHONE) =>
+    name.hear(readMessage(bytes) as HeardMessage, asker);
+  const given = ({ answers }: HeardMessage) =>
+    answers.map(({ address, ttl, type }) => [type, address, ttl]);
+  /** Asked whether it is free, and nobody answered. */
+  const owned = () => {
+    name.start();
+    pass(3_000);
+    expect(name.state).toBe("ours");
+    sent = [];
+  };
+
+  it("is asked for three times before it is answered for, and then said twice", () => {
+    name.start();
+    expect(sent).toEqual([]);
+    pass(800);
+    expect(name.state).toBe("asking");
+    expect(sent).toHaveLength(3);
+    for (const { message, to } of sent) {
+      expect(to).toBeUndefined();
+      expect(message.response).toBe(false);
+      expect(message.questions).toEqual([
+        { alone: true, kind: 1, name: "church.local", type: ANY },
+      ]);
+      expect(message.authority.map(({ address }) => address)).toEqual([OURS]);
+    }
+    // Nobody is answered yet.
+    hear(ask("0001"));
+    expect(sent).toHaveLength(3);
+    pass(2_000);
+    expect(name.state).toBe("ours");
+    const announced = sent.slice(3);
+    expect(announced.map(({ message }) => given(message))).toEqual([
+      [[A, OURS, 120]],
+      [[A, OURS, 120]],
+    ]);
+    expect(announced[0]?.message.additional.map(({ type }) => type)).toEqual([NSEC]);
+    expect(said).toEqual([`church.local leads here, to ${OURS}.`]);
+  });
+
+  it("is given to whoever asks: everyone, one device alone, or a plain DNS program", () => {
+    owned();
+    hear(ask("0001"));
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.to).toBeUndefined();
+    expect(given(sent[0]?.message as HeardMessage)).toEqual([[A, OURS, 120]]);
+    sent = [];
+    hear(ask("00ff", "8001"));
+    expect(sent.map(({ to }) => to)).toEqual([PHONE]);
+    sent = [];
+    const plain = ask("0001");
+    plain.writeUInt16BE(0x1234, 0);
+    hear(plain, PROGRAM);
+    expect(sent.map(({ to }) => to)).toEqual([PROGRAM]);
+    expect(sent[0]?.message).toMatchObject({ id: 0x1234, questions: [{ name: "church.local" }] });
+    expect(given(sent[0]?.message as HeardMessage)).toEqual([[A, OURS, 10]]);
+  });
+
+  it("has no other kind of address, and says so instead of leaving a device to wait", () => {
+    owned();
+    hear(ask("001c"));
+    expect(sent).toHaveLength(1);
+    expect(given(sent[0]?.message as HeardMessage)).toEqual([[NSEC, undefined, 120]]);
+  });
+
+  it("is not repeated to those who just heard it, nor to one who knows it", () => {
+    owned();
+    hear(ask("0001"));
+    hear(ask("0001"));
+    pass(500);
+    hear(ask("0001"));
+    expect(sent).toHaveLength(1);
+    pass(600);
+    hear(ask("0001"));
+    expect(sent).toHaveLength(2);
+    pass(2_000);
+    const known = Buffer.concat([ask("0001"), hex(record(OURS))]);
+    known.writeUInt16BE(1, 6);
+    hear(known);
+    expect(sent).toHaveLength(2);
+  });
+
+  it("answers for no other name", () => {
+    owned();
+    const other = ask("0001");
+    other.write("chapel", 13, "latin1");
+    hear(other);
+    expect(sent).toEqual([]);
+  });
+
+  it("is left to another device that answers for it, and asked for again after a minute", () => {
+    name.start();
+    pass(400);
+    hear(reply(OTHER), { address: OTHER, port: 5353 });
+    expect(name.state).toBe("taken");
+    expect(said).toEqual([
+      `church.local is not answered for: ${OTHER} on this network already answers for it.`,
+    ]);
+    sent = [];
+    hear(ask("0001"));
+    pass(59_000);
+    expect(sent).toEqual([]);
+    pass(4_000);
+    expect(name.state).toBe("ours");
+  });
+
+  it("is asked for again when another device answers for it later, and kept if that one is gone", () => {
+    owned();
+    hear(reply(OTHER));
+    expect(name.state).toBe("asking");
+    pass(2_000);
+    expect(name.state).toBe("ours");
+    hear(reply(OTHER));
+    pass(300);
+    hear(reply(OTHER));
+    expect(name.state).toBe("taken");
+  });
+
+  it("is not lost to a device that gives it up, nor to its own answers heard again", () => {
+    owned();
+    hear(reply(OTHER, "00000000"));
+    hear(reply(OURS));
+    expect(name.state).toBe("ours");
+  });
+
+  it("goes to the greater address when two ask for it at once", () => {
+    const claim = (address: string) => ask("00ff", "8001", record(address));
+    name.start();
+    pass(200);
+    hear(claim("192.168.1.3"));
+    pass(700);
+    expect(name.state).toBe("ours");
+    name.stop();
+    name.start();
+    pass(200);
+    sent = [];
+    hear(claim("192.168.1.200"));
+    pass(900);
+    expect(name.state).toBe("asking");
+    expect(sent).toEqual([]);
+    hear(reply("192.168.1.200"));
+    expect(name.state).toBe("taken");
+  });
+
+  it("is defended against one that asks whether it is free", () => {
+    owned();
+    hear(ask("00ff", "8001", record(OTHER)));
+    expect(sent.some(({ message }) => given(message)[0]?.[1] === OURS)).toBe(true);
+    expect(name.state).toBe("ours");
+  });
+
+  it("is taken back when the installation is closed, and nobody is answered then", () => {
+    owned();
+    name.stop();
+    expect(sent.map(({ message }) => given(message))).toEqual([[[A, OURS, 0]]]);
+    sent = [];
+    hear(ask("0001"));
+    pass(120_000);
+    expect(sent).toEqual([]);
+    name.start();
+    pass(3_000);
+    expect(name.state).toBe("ours");
+  });
+});
+
+describe("the network", () => {
+  it("is the one the address is on, and no other", () => {
+    expect(onNetwork(OURS, "255.255.255.0", "192.168.1.200")).toBe(true);
+    expect(onNetwork(OURS, "255.255.255.0", "192.168.2.20")).toBe(false);
+    expect(onNetwork("172.20.3.4", "255.255.0.0", "172.20.250.1")).toBe(true);
+    expect(onNetwork("200.1.1.1", "255.255.255.0", "201.1.1.1")).toBe(false);
+  });
+});
