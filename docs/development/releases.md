@@ -1,23 +1,15 @@
 # Releases and the public package train
 
-> **Publishing is not enabled on GitHub yet.** The first step of every job that starts a Release
-> Ekklesia run refuses it, unless it is a **dry run**: a dry run holds no secret, writes nothing,
-> and never reaches `publish`, and ADR 0108 §16 wants a green one on `main` before publishing is
-> enabled. An **Abandon** run is refused whatever its inputs. This page describes the GitHub-native
-> release process
-> ([ADR 0108](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)):
-> the release tool speaks GitHub's release API and npm's staged publishing, with
-> the release App's token, the `release` environment, the pinned npm, the read-only `verify` job, and
-> the `authorize` job that signs each release's authorization, once per version, with a copy kept
-> beyond Write's reach ([One authorization per version](#one-authorization-per-version)). The
-> installer requires that authorization before it runs any release code
-> ([Verifying a release authorization](#verifying-a-release-authorization), #7). The maintainer
-> enables publishing in a reviewed pull request, once the settings in
-> [Configuration the release relies on](#configuration-the-release-relies-on) are in place and a dry
-> run on `main` is green.
-> Versions continue from the releases
-> made on Gitea, recorded in `.github/earlier-releases.txt`, which the release tool reads; the first
-> release is 0.2.11, and the 0.3.0 gates are unchanged.
+Publishing is enabled
+([ADR 0108 §16](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)):
+the release tool speaks GitHub's release API and npm's staged publishing, with the release App's
+token, the `release` environment, the pinned npm, the read-only `verify` job, and the `authorize` job
+that signs each release's authorization, once per version, with a copy kept beyond Write's reach
+([One authorization per version](#one-authorization-per-version)). The installer requires that
+authorization before it runs any release code
+([Verifying a release authorization](#verifying-a-release-authorization)). Versions continue from the
+releases made on Gitea, recorded in `.github/earlier-releases.txt`, which the release tool reads; the
+first release is 0.2.11, and the 0.3.0 gates are unchanged.
 
 An Ekklesia platform release is one version. The platform image, the private workspace packages,
 and the public `@ekklesia/*` module-development packages all carry it. This page covers the order a
@@ -907,8 +899,9 @@ dist-tags.
 
 ### Configuration the release relies on
 
-The maintainer makes these settings just before publishing is enabled, and none earlier than the
-step that needs it (ADR 0108 §16, §19 requirement 10). A dry run needs none of them:
+The maintainer made these settings before publishing was enabled (ADR 0108 §16, §19 requirement
+10), and keeps them, except the first publication's npm token, which is made only on the release
+day and deleted afterwards (below). A dry run needs none of them; a release needs every one:
 
 - **Rulesets on `main`:** no deletion, no force push, a pull request with one approval, and the
   required CI checks, each bound to GitHub Actions (integration 15368).

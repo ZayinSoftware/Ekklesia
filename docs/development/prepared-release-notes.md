@@ -5,6 +5,25 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Before you use it: what has not been tried yet (ADR 0102, slice S11; ADR 0123 §7)
+
+This entry stays, shortened, until each check below is recorded on #50.
+
+- **Installing from the documentation alone has not been proven.** In the hands-on test, the server and
+  the settings files were prepared for the person installing it, and most checks were run for them.
+- **Moving to a new server is hard.** The restore works, but the whole move asks for long recovery keys
+  14 times. In a hands-on test, a person with step-by-step help could not finish it. Once the old
+  server is shut down for the move with `fence`, it can't be started again, so have both recovery
+  records at hand first. A simpler way is being designed (#328).
+- **A Cloudflare tunnel made by the installer has not been tried on a real Cloudflare account,** only
+  against a stand-in for Cloudflare's API. Don't rely on it yet. Certificates through Cloudflare's DNS
+  were tested for real, and worked.
+- **No upgrade between two published releases has been done yet.** Upgrade and rollback have only been
+  tested automatically, between test releases.
+- **Backups have not been tried on a real NAS.** The share must support SMB 3 with encryption, and the
+  installer refuses one that doesn't.
+- **Recovering after a break-in** has only been tested automatically.
+
 ## Settings → Branding: a Logo and an Icon, and five sidebar choices (ADR 0133)
 
 **For operators. Migration `core:0028_installation_compact_logo` is applied by
@@ -21,9 +40,7 @@ fifth value. It changes no stored row. No new table, privilege, trigger or audit
   *Name and icon* (what *Name and logo* was: the Icon beside the name), and *Hidden*. An installation
   keeps its choice and looks as it did. A choice whose logo isn't set uses the other logo, then the
   name, so the sidebar is never blank unless *Hidden* is chosen. The collapsed sidebar shows the Icon
-  for every choice that shows a logo. *Hidden* now removes the branding row entirely: the sidebar's
-  collapse button moves above the account area. Sign-in shows the Logo, or the Icon when it is the
-  only one.
+  for every choice that shows a logo. Sign-in shows the Logo, or the Icon when it is the only one.
 - **The API.** The presentation and the owner's settings gain `compactLogo` (and the settings
   `compactLogoRevision`); `sidebar` may be `compact-logo`. The compact logo's routes are `PUT` and
   `DELETE` `/api/v1/installation/settings/compact-logo`, and it is delivered at

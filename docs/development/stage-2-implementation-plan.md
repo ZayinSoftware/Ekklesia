@@ -21,7 +21,8 @@
   #153. See [the interruption](#the-planned-interruption-after-m3) in §2 and the 2.5a/2.5b split in §5.
   *Updated 2026-12-01:* M4 no longer waits for Stage 2.6. Once Stage 2.5a is complete and released,
   this plan resumes at M4 as **Track A**, in parallel with Stage 2.6's module work in **Track B** (see
-  *Parallel development tracks* below).
+  *Parallel development tracks* below). *Updated 2026-12-25:* Track B starts once Core 0.2.11 is
+  published ([ADR 0137](../architecture/decisions/0137-module-work-starts-once-0-2-11-is-published.md)).
 - **Task 24a complete, 2026-11-30.** ADR 0101 and its three implementation pull requests (#308,
   #312, #316) are merged, each with post-merge CI on `main` passing, and #271 is closed
   ([24a](#24a-password-security-policy)). The rest of Stage 2.5a, the installer and operational
@@ -179,7 +180,8 @@
   Their real-host runs (the real share, a restore onto a second machine, a recovery run for real)
   are part of S11.
 
-  S11, the attended exit proof, comes last.
+  S11, the attended exit proof, comes last. Its attended test was run on 2026-12-25 and is not
+  complete: the results are on #50, and [ROADMAP §7](../product/ROADMAP.md) lists the open checks.
 - **The backup responsibility boundary accepted, 2026-12-01.**
   [ADR 0103](../architecture/decisions/0103-backup-responsibility-boundary.md) (PR #323) amends ADR
   0102's backups:
@@ -191,7 +193,10 @@
   S0 gates no remaining slice. Encryption, backup verification, audit integrity and 2.5b's activation
   requirements are unchanged.
 - **Parallel development tracks, decided 2026-12-01** ([ROADMAP §23](../product/ROADMAP.md);
-  #303). Once Stage 2.5a is complete and released:
+  #303). Track A starts once Stage 2.5a is complete and released. Track B starts once Core 0.2.11 is
+  published
+  ([ADR 0137](../architecture/decisions/0137-module-work-starts-once-0-2-11-is-published.md),
+  2026-12-25):
   - **Track A, this plan:** M4–M9, then Stage 2.5b, then Stage 1's completion milestone (the
     Dashboard module installer, ROADMAP §5; decided 2026-12-05), then the 0.3.0 gates, then Stage 3;
   - **Track B, outside this plan:** operational modules and supporting infrastructure, built against
@@ -202,8 +207,8 @@
   the tracks: each has its own accepted ADR and ships in a Core release. Modules use only the
   published SDK and capability contracts. There is no divergent Core distribution and no bypassing of
   release verification. Protected-data activation is unchanged: synthetic-data development may come
-  first, protected operational use may not. Planning only: no module implementation before Stage
-  2.5a is complete.
+  first, protected operational use may not. Planning only: no module implementation before Core
+  0.2.11 is published, and no real church installation in use before Stage 2.5a is complete.
 - **Development concurrency corrected, 2026-12-04**
   ([ADR 0106](../architecture/decisions/0106-dependencies-decide-order-not-a-pull-request-limit.md),
   the maintainer's decision). The two tracks mean that Core and modules are developed concurrently
@@ -227,8 +232,8 @@
     contracts;
   - every existing security, architectural review, verification and release requirement stays.
 
-  It authorizes no work. Stage 2.6's module implementation still waits until Stage 2.5a is complete
-  and released.
+  It authorizes no work. Stage 2.6's module implementation waits until Core 0.2.11 is published
+  (ADR 0137, 2026-12-25; before that decision, until Stage 2.5a was complete and released).
 - Tracking: gate issue #150
 - Architecture: ADRs [0074](../architecture/decisions/0074-account-and-person-boundary.md)–[0081](../architecture/decisions/0081-encryption-keys-deletion-and-retention.md), all accepted and merged
 - Baseline: `main` at `355b200`. Releases are on the 0.2.x line, and the last tag is `v0.2.8`.
@@ -392,8 +397,9 @@ M0–M3 (complete)
 
 - **Two tracks are two streams of work, not two pull requests** (ADR 0106, 2026-12-04). Within
   Stage 2.5a, within each track, and across the tracks, independent tasks run concurrently, ordered
-  only by their dependencies and limited by CI, resource and review capacity. Neither track starts
-  before Stage 2.5a is complete and released.
+  only by their dependencies and limited by CI, resource and review capacity. Track A does
+  not start before Stage 2.5a is complete and released, nor Track B before Core 0.2.11 is published
+  (ADR 0137).
 - **Stage 2.6's work** (operational deployment, Production, the Site Node and Fleet Agent) runs in
   Track B. **Settings → Devices** is a shared Core capability, delivered by its own accepted ADR and a
   Core release when Track B needs it. Its place among M4–M9 is coordinated between the tracks.
@@ -427,8 +433,8 @@ M0–M3 (complete)
 | **M9** Stage 2 exit | Clean-install and upgrade verification of the whole stage; Signage's range for 0.3.0 (task 59) | — | Gate #150 closes |
 
 **Between M3 and M4** (#303): Stage 2.5a, which includes task 24a. M4 resumes at task 20 once 2.5a is
-complete and released. Stage 2.6's work then runs in parallel, in Track B, outside this plan
-(2026-12-01).
+complete and released. Stage 2.6's module work runs in parallel, in Track B, outside this plan, from
+the publication of Core 0.2.11 (2026-12-01; ADR 0137, 2026-12-25).
 
 Milestones M5, M6, and M7 depend on M4 but not on each other except where a task says so, and may
 overlap. M8's tasks 49–52 run early, during M3 and M4 (see M8). M8's tasks 47 and 48 need M6's task 38, because deactivation and deletion are
