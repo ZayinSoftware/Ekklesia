@@ -265,7 +265,25 @@ only where no record is, is recorded in a ledger as the tunnel's are, and is rem
 while it is still the one recorded.
 
 **One key from Cloudflare for each outcome.** For *Anywhere* it is 0109 §3's administrative token, used
-and never kept. For *Only at church* it is 0112 §5's credential, kept for renewals.
+and never kept: it lies in a file only root can read until the installation can be opened, and is then
+deleted. The key is tried when it is pasted, and the page shows the web addresses it opens. For *Only at
+church* it is 0112 §5's credential, kept for renewals.
+
+**A web address has a second name, for files.** Through the church's router it is `files.` before the
+address, such as `files.app.gracechurch.org`. Through Cloudflare it is `app-files.gracechurch.org`,
+because Cloudflare's certificate covers one word before the church's domain and no more. The person
+types one name; the page shows the other where they have to add it.
+
+**The router is checked before anything is installed.** The page looks until both are right, and says
+which name or port is not:
+- **The names:** at the domain's own DNS servers, then at two public ones, so that a record just added
+  is seen at once. The address they should lead to is this server's own as the internet sees it, asked
+  over DNS from two services, and used only when both say the same.
+- **The ports:** by the way that counts. The proxy the installation will use asks Let's Encrypt's
+  staging service, which is made for trying, for one certificate through each port, and throws them
+  away. Nothing else of the server answers meanwhile. The service allows a number of failed tries in an
+  hour, and the page stays below it.
+- **What can't be looked at** does not stop anyone: the page says so, and the installer finds out.
 
 **The choice is enforced, and checked before setup says it is done:**
 
