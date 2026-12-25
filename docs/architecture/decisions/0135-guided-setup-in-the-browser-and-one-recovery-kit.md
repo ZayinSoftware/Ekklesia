@@ -9,27 +9,37 @@
   - **16:41 UTC:** the screens' look, simplicity and flow are kept, with nine sections of
     requirements. [guided-setup-plan.md](../../development/guided-setup-plan.md) lists every one of
     them, with what exists, what changes and which slice does it.
+  - **17:12 UTC:** the screens are approved. Six points come first: access without Cloudflare or a
+    domain as a path of its own, pairing that never asks anyone to pass a certificate warning, the
+    kit's wording, six backup states with a reminder that stays, the design kept, and every changed
+    decision named. §3 to §7, §9 and §12 answer them.
 - Date: 2026-12-25
 - **On acceptance it amends:**
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) **§3** (a terminal or an answers
     file: a setup page too), **§12** (two printed records with four keys: one kit with one code) and
     the maintainer's two decisions of 2026-12-06 under **B3** (the record is split in two; it is
     shown only on the terminal, and typed back from two copies);
-  - [0104](0104-installer-networking-proxy-paths-and-exposure.md) **§9** (nothing publishes a port
-    or uses the host's network: the setup page's one port while it is open, and one short discovery
-    container);
+  - [0104](0104-installer-networking-proxy-paths-and-exposure.md) **§2** (one new answer,
+    `ANNOUNCE`) and **§9** (nothing publishes a port or uses the host's network: setup's one UDP port
+    while it is open, one short discovery container, and the host's own name service for a name on
+    the local network);
+  - [0112](0112-certificate-management-managed-proxy-and-dns-01.md) **§2** (in private mode the
+    managed proxy also refuses a visitor whose address is not a private one) and **§3a** (the site
+    CA's public certificate is had from the terminal, and its fingerprint compared by hand: the setup
+    page also offers it, over the paired connection, which has already proved the server);
   - [0035](0035-initial-platform-owner-bootstrap.md) (the first owner's password is typed at a
     terminal: it may be typed into the setup page, and reaches the same command on its standard
     input);
   - [0130](0130-settings-system-reads-the-installation-report.md) **§1 and §3** (System's Backups card
-    says "Backed up", "Needs attention", "Not set up" or "Not reported": §9's five states take the
+    says "Backed up", "Needs attention", "Not set up" or "Not reported": §9's six states take the
     place of the first three, in the card and in the route's `state`);
   - [0103](0103-backup-responsibility-boundary.md) **§1 and §3** (capacity is the
     operator's, and Ekklesia adds no probe into the storage: §9 also reads the free space, as the
     server's own mount reports it, when a backup place is set up).
 - **Builds on:** [0112](0112-certificate-management-managed-proxy-and-dns-01.md),
   [0109](0109-api-managed-cloudflare-tunnel.md), [0123](0123-managed-tunnel-ledger-backups-and-takeover-rebind.md),
-  [0125](0125-address-only-trial-installations.md) (the networking paths, unchanged),
+  [0125](0125-address-only-trial-installations.md) (the networking paths; 0125's trial and its limits
+  stay as they are),
   and [0108](0108-github-native-releases-and-npm-staged-publishing.md) §18 (verifying a release before
   installing it).
 - **Leaves as they are:** [0077](0077-administrative-authority-without-a-permanent-owner.md) §5's
@@ -80,94 +90,178 @@ API never gets root or Docker's socket.
 - **It verifies the newest release before any of its code runs,** with `main`'s installer and
   `verify-release`, exactly as `deploy/README.md` describes today. The trust root does not change: it
   is `main` on GitHub, over verified HTTPS. A failure leaves nothing installed.
-- **It opens the setup page** and shows its address, a QR code and the pairing code.
+- **It opens setup** and shows a QR code, a link and the pairing code (§4).
 - **Run again, it carries on.** On an installed server it opens the page's other side: make a new
   recovery kit, move to a new server (0136).
 
-### 3. Two processes, with the power on one side
+### 3. Three parts, with the power on one side
 
-| | The page | The installer's side |
-| --- | --- | --- |
-| Runs as | A container of the pinned Node image: not root, no capabilities, read-only, no Docker socket, no mount but the socket below and the progress file, read-only | Root, on the host, started by systemd for each request |
-| Does | Serves the page, holds the browser's session, passes requests on | Checks and carries out one request |
-| Can ask for | **A fixed list of typed requests**, one per connection, over a Unix socket only its user can open | — |
-| Trusts | Nothing from the browser | Nothing from the page: it checks every value again |
+| | The page | The connector | The installer's side |
+| --- | --- | --- | --- |
+| Runs as | Static files from this repository, in the person's browser (§4) | A container of the pinned Node image: not root, no capabilities, read-only, no Docker socket, no mount but the socket below and the progress file, read-only | Root, on the host, started by systemd for each request |
+| Does | Shows the screens | Proves the pairing code, keeps the encrypted connection, passes requests on | Checks and carries out one request |
+| Can ask for | What the connector passes on | **A fixed list of typed requests**, one per connection, over a Unix socket only its user can open | — |
+| Trusts | Only a server that proved it knows the code. What it receives is shown as text, never run | Nothing from the browser | Nothing from the connector: it checks every value again |
 
 - **There is no request that carries a command, a path or an option.** Each request's fields are
   checked by a helper in the Node image with no network, as the installer already does for what it
   reads from elsewhere (`backup-runs.mjs`, `release-authorization.mjs`).
 - **Long work is a unit of its own,** so closing the browser, losing the network or a crash of the
-  page never stops it. The page shows what the progress file says.
-- **Authorization is checked by the installer's side, never by the page** (§8).
-- **Secrets cross only on that socket and in pipes.** They are never an argument, an environment
-  variable, a URL, a log line, the progress file or a saved answer. What must outlast one request is
-  kept in root's memory-only directory under `/run`.
-- **The ordinary API gets no power over the server:** no root and neither socket. It can only ask for the
-  page to be opened (§8).
+  connector never stops it. The page shows what the progress file says.
+- **Authorization is checked by the installer's side, never by the page or the connector** (§8).
+- **Secrets cross only on the encrypted connection, on that socket and in pipes.** They are never an
+  argument, an environment variable, a URL, a log line, the progress file or a saved answer. What
+  must outlast one request is kept in root's memory-only directory under `/run`.
+- **The ordinary API gets no power over the server:** no root and neither socket. It can only ask for
+  setup to be opened (§8).
 
-### 4. Who can open the page
+### 4. Pairing, without a certificate warning
 
-- **Nothing listens until root ran the line.** The page listens on one private address of the server,
-  on port 8443, never on every address and never on a public one. A server with only a public address
-  is refused, with the reason. This is the exception to 0104 §9.
-- **Pairing.** The code is 8 characters (40 random bits), works for 60 minutes and five tries, and
-  belongs to the first browser that enters it. That browser then has a session cookie (`Secure`,
-  `HttpOnly`, `SameSite=Strict`). Before that the page says nothing about the server. Another browser
-  needs the line again, which ends the first one's session.
-- **In the QR code** the pairing code is in the address's fragment, which a browser never sends. The
-  page takes it out of the address bar at once.
+A server without a name has no certificate a browser knows. Teaching people to click through that
+warning teaches them to accept an impersonator as well. So **the browser never opens a page from the
+new server.** Nothing on it answers HTTP or HTTPS during setup, and there is no warning to pass.
+
+**Where the page comes from.** The QR code and the link open the setup page on **GitHub Pages, published
+from this repository's `main`** by a workflow. That is the same source as the line the person just
+ran, over HTTPS that every browser already trusts. No new party is trusted, and nothing of a church's
+goes there:
+- The page is static files. It has no analytics, loads nothing from anywhere else and says so in its
+  content policy. It runs only code from its own address, never code from a server it is paired with.
+- The page for each release is copied from that release's tag, beside the one for `main`. A server
+  says which it needs after pairing, so the screens always match its installer.
+- It refuses to run inside another page's frame.
+
+**How the page reaches the server.** Over a WebRTC data channel, straight to the server's address on
+the church's network, on one UDP port. Every current browser has it, it needs no certificate that a
+browser would judge, and no third server takes part. The server's transport certificate is a fixed,
+published one and proves nothing. The pairing code does.
+
+**How each side knows the other.** With OPAQUE (RFC 9807), a password-authenticated key exchange, from
+a reviewed library, never code of our own. The pairing code is the password.
+- The browser and the server each prove that they know the code, and neither sends it.
+- Someone in between, or a server that only claims to be the church's, learns nothing to test codes
+  against later. It has one guess for each time a person enters the code, and the page then says that
+  the code doesn't match and sends nothing more.
+- Everything after that is encrypted with keys only the two sides have (AES-256-GCM, one key and
+  counter for each direction), inside WebRTC's own encryption.
+
+**The code.** 8 characters (40 random bits).
+- **By QR code:** the server's address and the code are in the link's fragment, which a browser never
+  sends to anyone. The page takes it out of the address bar at once.
+- **By hand:** the printed link has only the server's address in its fragment, and the person types the
+  code.
+- **It works for 60 minutes, for five wrong tries and for one browser.** A try counts when it starts,
+  and is given back only if it succeeds. Tries are taken one at a time. Then the line has to be run
+  again, which makes a new code and ends the first browser's access.
+- **That browser can come back** after it was closed or lost the network, with a random 256-bit key it
+  got over the encrypted connection, used through the same exchange. Setup's end makes the key worthless.
 - **The pairing code and the kit's code are independent:** two separate draws from the kernel's
   random source, never derived from each other, and the pairing code opens no backup.
-- **Every request** must name the page's own address (`Host`), and every change its own origin. The
-  page loads nothing from anywhere else, and sends a policy that says so.
-- **It ends when setup ends.** The page, its socket and its units are removed, its certificate and
-  its temporary name (§5) too, and the run checks that nothing answers on the port before it reports
-  the end. Unfinished, it closes after a day without use, and the line opens it again where it
-  stopped. While an installation is being set up, a restart of the server brings the page back for
-  the same browser.
 
-### 5. The page's address, and when it is trusted
+**What is open on the server.**
+- Nothing until root ran the line. Then one UDP port, on one address of the server, never on every
+  address. Before a valid exchange the connector says nothing about the server, keeps at most a few
+  connections, and drops each one after 15 seconds.
+- A server that has only a public address may be set up as well, since the exchange doesn't depend on
+  the network being private. The terminal says that it is reachable from the internet until setup
+  ends.
+- **It ends when setup ends.** The connector, its socket, its units and every pairing key are removed,
+  and the run checks that nothing listens on the port before it reports the end. Unfinished, it
+  closes after a day without use, and the line opens it again where it stopped. While an installation
+  is being set up, a restart of the server brings it back for the same browser.
 
-- **It starts with one browser warning,** because a server without a name has no certificate a
-  browser knows. The terminal says so beforehand.
-- **As soon as setup can get a certificate, the page moves to a trusted name,** before the account
-  and the recovery kit:
-  - **Only at church, with a Cloudflare key:** the installation's own name, on port 8443. It leads to
-    the server's private address.
-  - **Anywhere, with a Cloudflare key:** a temporary name of the page's own in the same domain,
-    leading to the private address. The installation's own name leads to Cloudflare and stays closed
-    until `publish`, as today. The temporary record is removed at the end.
-  - The browser's session moves with a single-use token that is valid for one minute.
-- **Where setup cannot get one** (the church's own proxy or tunnel, port forwarding, a trial by
-  address), **or the browser cannot reach the name** (some routers refuse private addresses in public
-  DNS), the page stays where it is and says so in one line. It never sends a person to an address
-  that does not answer: the page tries the name from the browser first.
+**Its limits,** which the page explains where they apply:
+- The phone or computer needs the internet once, to load the page, and must reach the server: the
+  same network, or a VPN into it. Many guest networks keep devices apart.
+- Chrome may ask once whether the page may reach devices on the local network. The page says so first.
+- A browser with WebRTC turned off (some privacy browsers, Apple's Lockdown Mode) can't pair. Any
+  other device can.
+- Whoever controls this repository's `main` controls the page, as they already control the line.
+- Anyone on the network can use up the five tries, which only means running the line again.
+- Where none of this works, the terminal still does (§1).
+
+**Shown on 2026-12-25** with a prototype: Chromium 159 reached a connector in the pinned Node image,
+unprivileged and read-only, through one published UDP port, in 0.2 seconds. The right code paired in
+0.4 seconds, and a wrong one was refused by the page before it sent anything. Firefox, Safari and
+simulated iPhones come next, and the slice that builds it keeps all of them as tests.
+
+### 5. Getting to the finished installation
+
+- **The whole setup runs over the paired connection,** the first account's password and the kit
+  included. The page never has to move to another address, so setup needs no temporary name anywhere.
 - **Nothing is published before the first account exists** (0112 §4, 0104 §6), as today. ROADMAP says
-  the account comes before networking. Here it comes after the certificate and still before anything
-  is reachable, so that its password is typed on a trusted address. ROADMAP's sentence is corrected
-  when this is accepted.
+  the account comes before networking. Here its password never depends on how the installation will be
+  reached. ROADMAP's sentence is corrected when this is accepted.
+- **At the end the page tries the installation's own address from the person's browser,** and says
+  whether this device reaches it and trusts it.
 
-### 6. Networking, asked as outcomes
+### 6. Three ways to be reached, asked as outcomes
 
-| The person chooses | The installer's answers |
-| --- | --- |
-| Only at church, domain at Cloudflare | `PROXY=caddy`, `CERTIFICATES=dns-01`, `PRIVATE=yes` |
-| Anywhere, domain at Cloudflare | `PROXY=tunnel`, `TUNNEL=managed` |
-| My domain isn't at Cloudflare | One more question, about what the church already has: another web server on this machine (`PROXY=existing` or `other`), a tunnel (`TUNNEL=existing`), or a router that forwards ports (`PROXY=caddy`, `CERTIFICATES=http-01`) |
-| Just trying it out | `ADDRESS_ONLY=yes` (0125) |
+Each choice is a path of its own, and asks only what that path needs. The first row of each is what
+most churches need. What a church already runs is behind **We already have something for this.**
 
-- **Cloudflare is never required,** and nothing that exists is overwritten: 0104 §10's and 0109's
-  rules hold for the one new kind of record, the installation's name leading to a private address.
-  It is made only where no record is, is recorded in a ledger as the tunnel's are, and is removed or
-  changed only while it is still the one recorded.
-- **One key from Cloudflare for each outcome.** For *Anywhere* it is 0109 §3's administrative token,
-  used and never kept. For *Only at church* it is 0112 §5's credential, kept for renewals.
+| The person chooses | What it asks | The installer's answers |
+| --- | --- | --- |
+| **Only at church** | Nothing. The name `church.local` can be changed | `PROXY=caddy`, `CERTIFICATES=private-ca`, `PRIVATE=yes`, `ANNOUNCE=yes` |
+| … our network or VPN has its own names | The two names | The same, `ANNOUNCE=no` |
+| … we have a web address at Cloudflare | The address and a key | `PROXY=caddy`, `CERTIFICATES=dns-01`, `PRIVATE=yes` |
+| … our own web server handles it | Which kind | `PROXY=existing` or `other`, `PRIVATE=yes` |
+| **Anywhere** | How: Cloudflare, or the church's router | |
+| … Cloudflare does it | The address and a key | `PROXY=tunnel`, `TUNNEL=managed` |
+| … our router lets visitors in | The address. The page shows the two DNS records and the two ports to forward | `PROXY=caddy`, `CERTIFICATES=http-01`, `PRIVATE=no` |
+| … our own web server or tunnel handles it | Which kind | `PROXY=existing` or `other`, `PRIVATE=no`, or `TUNNEL=existing` |
+| **Just trying it out** | Nothing | `ADDRESS_ONLY=yes` (0125) |
+
+**Only at church needs no domain, no account and nothing on the internet.**
+- **The name.** Phones and computers find names ending in `.local` by asking their own network
+  (multicast DNS, RFC 6762): Apple's systems, Windows 10 and later, and Android since the end of 2021.
+  With `ANNOUNCE=yes` the server answers for the installation's two names, through the distribution's
+  own Avahi and one unit of ours. It answers only on the network of `LISTEN_ADDRESS`, only while the
+  installation is published, and never for a name another device already answers for.
+- **Why not the bare address.** Passkeys need a name (0125), so an installation reached by its address
+  could never be a church's real one.
+- **Over a VPN, `.local` names are not found.** A church with a VPN has a name there already, or gives
+  the server one, and the page checks that it leads to this server.
+- **The certificate.** No public authority can vouch for a name that exists only in one building. The
+  installation's site CA does (0112 §3a), and **each phone, computer and display has to be told once to
+  trust it.** The page offers its public certificate over the paired connection, with the steps for the
+  device it is open on. The certificate can vouch for this installation's two names and nothing else.
+  This is said when the choice is made, beside the way around it: a web address the church owns.
+
+**What the church runs stays the church's.** With its own web server, tunnel, certificates or DNS, the
+page shows what to add there, checks it, and changes nothing. Cloudflare is one choice among
+others, and nothing else asks for it. Nothing that exists is overwritten: 0104 §10's and 0109's rules
+hold for the one new kind of record, the installation's name leading to a private address. It is made
+only where no record is, is recorded in a ledger as the tunnel's are, and is removed or changed only
+while it is still the one recorded.
+
+**One key from Cloudflare for each outcome.** For *Anywhere* it is 0109 §3's administrative token, used
+and never kept. For *Only at church* it is 0112 §5's credential, kept for renewals.
+
+**The choice is enforced, and checked before setup says it is done:**
+
+| | Only at church | Anywhere | Just trying it out |
+| --- | --- | --- | --- |
+| **Enforced** | One private address. No tunnel. The managed proxy closes a connection from any address that is not private (RFC 1918, 100.64.0.0/10 for VPNs, link-local), so a forwarded port on the router opens nothing | Only the host names authorized by name (0104 §6), and only through the chosen way | As *Only at church*, on the address alone |
+| **Checked on the server** | Exactly the expected ports, and none from another container. With the church's own web server, that its listeners are private (0104 §9, §12) | The names lead here from public DNS, the certificate is publicly trusted, and the API answers through them (0104 §5) | Exactly the three expected ports |
+| **Checked from the person's device** | The name is found and its certificate trusted | The same | The same, with the address |
+| **Said, because it can't be checked** | Whether the church's own web server lets others in, and a router that hides where a visitor comes from: such a visitor looks local | Whether a firewall treats other visitors differently | — |
+
+**Just trying it out says what it is** before it starts and at the end: for a look, not for a church's
+real data; each device has to trust its certificate; no passkeys; it stops working if the router gives
+the server another address; and it can't be turned into the real one, so a church installs again.
 
 ### 7. One recovery kit
 
 **The kit is one page, marked confidential,** as a file and on paper. It holds one code, the
 installation's address, where the backups are and the login for that place, a number and a date, and
-three steps to restore. It is all a person needs with a new server and a reachable backup place.
+three steps to restore.
+
+**The kit and the backups are two things, and a restore needs both.** The kit says so first: "This kit
+unlocks your encrypted backups. Keep two copies in secure locations away from this server." Beside the
+backup place it says that the backups are kept there and not in the kit. The page says the same before
+the kit is made. Without a backup place there is no kit yet, and nothing suggests that one protects
+anything.
 
 **The code** is 8 groups of 4 characters (A to Z, 2 to 7):
 - 3 characters of each group are random and the fourth checks them: **120 random bits.** The check
@@ -225,9 +319,10 @@ and adds a camera library to the page.
   only the paper is left.
 - **Making a new kit without the old one** also needs the line on the server, never only the
   Dashboard: a kit opens more than an account does.
-- **From the Dashboard,** an owner who enters the password again can have the setup page opened. The
-  API can do that one thing, by leaving one fixed request in a directory made for it, as Dashboard
-  mail has its own (0102 §10). It cannot answer for the person: the page asks as above.
+- **From the Dashboard,** an owner who enters the password again can have setup opened. The API can do
+  that one thing, by leaving one fixed request in a directory made for it, as Dashboard mail has its
+  own (0102 §10). It gets back the link with a new pairing code, and shows it to that owner alone. It
+  cannot answer for the person: the page asks as above.
 
 ### 9. A backup place is not yet a backup
 
@@ -240,21 +335,26 @@ and adds a camera library to the page.
   over time stay the operator's, and are never tested (0103 §2 and §3). A place that reports no free
   space at all is taken as unknown, and named so.
 - **The first backup runs right after the kit is confirmed, and is checked by restoring it** into a
-  database of its own, as the weekly check does. A person need not wait on the page.
-- **The Dashboard shows the state in words,** on System (0130) and, until setup is finished, on the
-  Overview:
+  database of its own, as the weekly check does. It runs in the background, and a person can begin to
+  use the installation meanwhile.
+- **The Dashboard shows one of six states in words,** on System (0130) and on the Overview:
 
-| State | When |
-| --- | --- |
-| Not set up | Skipped, or chosen for later |
-| First backup running | A place is set, and no backup has been checked yet |
-| Backed up | The newest backup is checked and recent, with its time |
-| Failed | The newest try failed. The last good backup's time stays |
-| Overdue | No good backup within the limit |
+| State | When | On the Overview |
+| --- | --- | --- |
+| Backups not set up | Skipped, or chosen for later | **Not protected yet.** *Set up backups* |
+| Backup place set | A place and a kit exist, and no backup has started | **Not protected yet.** The first backup starts by itself; *Start it now* if it is late |
+| First backup running | It is being made, or checked | **Not protected yet,** with how far it is |
+| Backed up | The newest backup was completed and is recent, and one was restored to check it, with its time | Nothing |
+| Backup failed | The newest try failed. The last good backup's time stays | What went wrong, and *Try again* |
+| Backups overdue | No good backup within the limit | Since when, and what to look at |
 
-  "Backed up" is never shown before a backup has been restored once to check it. The words still come
-  from the one function that Doctor's checks feed (0130 §3), and an installation without the
-  installer's report still says "Not reported".
+- **Only a checked backup counts as protection.** "Backed up" is never shown before a backup has been
+  restored once to check it. A kit or a backup place alone never changes "Not protected yet".
+- **The reminder stays until its cause is gone.** It can be folded away for the visit, never dismissed
+  for good. It has one action, and it leaves by itself, because it is worked out from the state each
+  time and never stored.
+- **The words come from one function** that Doctor's checks feed (0130 §3), so System, the Overview and
+  Doctor can't disagree. An installation without the installer's report still says "Not reported".
 
 ### 10. Restoring
 
@@ -287,8 +387,10 @@ The page restores with 0102 §15's steps and checks, unchanged. What it adds:
 
 ### 12. The page's look, and its limits
 
-- It uses the platform's design tokens (0039), in light and dark. It is plain HTML that works before
-  its small script loads. It never names the product where the church has a name (0046).
+- It uses the platform's design tokens (0039), in light and dark, and follows the device's own setting.
+  It is plain HTML, CSS and script, with no build step, so what a release's tag holds is what runs. It
+  never names the product where the church has a name (0046).
+- With a phone's keyboard open, the field being typed in and the button that goes on stay visible.
 - It is usable with a keyboard and a screen reader. Progress is announced as text, not only as a bar.
 - The main path keeps the screens the maintainer approved. States are added to them, not screens.
 - It lives with the installer in `deploy/`, not in a surface: it runs before any image, API or
@@ -302,9 +404,12 @@ The page restores with 0102 §15's steps and checks, unchanged. What it adds:
   not.
 - **One group typed back** proves that a copy exists, not that every character on it is legible. The
   check in every group finds that at the restore.
-- **Until the page has a trusted address,** someone who can already tamper with the church's network
-  could read what is typed: the pairing code, the Cloudflare key, the backup login, and at a restore
-  the kit.
+- **The browser's setup needs GitHub Pages to be up,** for as long as it takes to load a page. The
+  install needs GitHub anyway. A running installation never does.
+- **Two libraries join the installer:** one that speaks WebRTC in the connector, partly native code,
+  which is why the connector has no privileges, and the one for the exchange.
+- **Without a web address, every device needs the installation's certificate once.** Nothing can take
+  that step away; a web address the church owns avoids it.
 - **The setup line trusts GitHub,** as `deploy/README.md` does today, and installs Docker without
   asking when there is none.
 
@@ -320,6 +425,20 @@ The page restores with 0102 §15's steps and checks, unchanged. What it adds:
   copy.
 - **Keep the kit's code on the server,** so it can be printed again. Whoever copies the server would
   have it. A new kit is as easy.
+- **A page on the server with a certificate the browser doesn't know,** and a sentence about the warning.
+  This was the first proposal. Nobody can tell a harmless warning from an impersonator, and whoever
+  answered in the server's place would have got the Cloudflare key, the backup login and the kit.
+- **Comparing a fingerprint, or a few words, by eye.** People don't, and an impersonator's page can say
+  that they match.
+- **Installing a certificate on the phone before setup.** Exactly the step an ordinary person should not
+  have, and it would have to be downloaded over the connection it protects.
+- **A public certificate for a shared name that leads to private addresses.** Its key would be in every
+  installation, so anyone could use it, and its authority must revoke it.
+- **A temporary public address through Cloudflare** without an account. It opens setup to the internet,
+  shows Cloudflare what is typed, and has no promise of service.
+- **WebTransport with a certificate's fingerprint in the link.** Older iPhones don't have it, and its
+  server libraries still follow a changing draft.
+- **A key exchange of our own.** The standard one has a reviewed library.
 - **A setup service of ZayinSoftware's** that gives every church a trusted address. It would be a
   dependency of every church on one company, which the maintainer has refused.
 
@@ -327,7 +446,14 @@ The page restores with 0102 §15's steps and checks, unchanged. What it adds:
 
 The plan has the slices and the acceptance scenarios, on running servers. Each slice also keeps:
 - the request list closed: an unknown request, field or value is refused, and nothing runs;
-- the page's process unable to reach Docker, the host's files or another service;
+- the connector unable to reach Docker, the host's files or another service, and still answering after
+  damaged packets;
+- pairing in Chromium, Firefox and Safari, and on simulated iPhones: the right code, a wrong one, the
+  sixth try, an expired code, a second browser, coming back after closing, a server that doesn't know
+  the code, and someone in between who changes, repeats or drops messages;
+- each way of §6 installed for real, with what it must refuse: from a public address, by another name,
+  through another port, and with the church's own proxy, records and tunnel compared before and after;
+- each of the six backup states made by its real cause, and gone once the cause is;
 - no secret in logs, progress, saved answers, arguments, environment or URLs, searched for by value
   after every scenario;
 - the code's checks, exhaustively for single characters and swaps, and the derivation against fixed
