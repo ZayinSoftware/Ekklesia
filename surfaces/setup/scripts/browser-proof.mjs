@@ -54,7 +54,7 @@ async function servePages() {
     throw new Error("The release's page did not build.");
   }
   const types = { ".css": "text/css", ".html": "text/html", ".js": "text/javascript" };
-  const server = http.createServer(async (request, response) => {
+  const answer = async (request, response) => {
     const { pathname } = new URL(request.url ?? "/", "http://localhost");
     const match = /^\/Ekklesia\/(?:(\d+\.\d+\.\d+)\/)?([a-z0-9./-]*)$/.exec(pathname);
     if (pathname === "/framed") {
@@ -71,10 +71,23 @@ async function servePages() {
       response.statusCode = 404;
       response.end();
     }
-  });
-  await new Promise((resolve) => server.listen(0, "localhost", resolve));
-  cleanups.push(() => server.close());
-  return `http://localhost:${server.address().port}`;
+  };
+  const listening = (host, port) =>
+    new Promise((resolve) => {
+      const site = http.createServer(answer);
+      site.once("error", () => resolve(undefined));
+      site.listen(port, host, () => {
+        cleanups.push(() => site.close());
+        resolve(site.address().port);
+      });
+    });
+  const port = await listening("127.0.0.1", 0);
+  const port6 = await listening("::1", 0);
+  return {
+    site: `http://127.0.0.1:${port}`,
+    // A computer without IPv6 has no such address.
+    site6: port6 === undefined ? undefined : `http://[::1]:${port6}`,
+  };
 }
 
 let nextPort = 18_600;
@@ -144,7 +157,7 @@ try {
   if (options.screenshots) {
     await mkdir(options.screenshots, { recursive: true });
   }
-  const site = await servePages();
+  const { site, site6 } = await servePages();
   const browser = process.env.BROWSER_SERVER
     ? await type.connect(process.env.BROWSER_SERVER)
     : await type.launch(
@@ -264,7 +277,10 @@ try {
     );
     expect("the code is not kept in the browser", !leaks);
     const before = connector.events.filter((event) => event === "paired").length;
-    await scanned.page.evaluate(() => window.lastChannel.close());
+    // Firefox's is in the page's empty frame.
+    for (const frame of scanned.page.frames()) {
+      await frame.evaluate(() => window.lastChannel?.close());
+    }
     expect(
       "a lost connection comes back by itself",
       (await until(() => connector.events.filter((event) => event === "paired").length > before)) &&
@@ -334,6 +350,33 @@ try {
       inside !== undefined && (await inside.locator("#setup").innerHTML()) === "",
     );
     await framed.context.close();
+  }
+
+  if (site6 === undefined) {
+    console.log("- this computer has no IPv6, so a page that came over it was not tried");
+  } else {
+    // The server has an IPv4 address alone, as the installer gives it.
+    const connector = await startConnector();
+    const visit = await open(`${site6}/Ekklesia/#${connector.at}/${CODE}`, phone);
+    await pass(visit);
+    expect(
+      "a page that came over IPv6 reaches the server",
+      await shows(visit, "Connected"),
+      await said(visit),
+    );
+    await visit.context.close();
+    await connector.stop();
+    if (options.browser === "firefox") {
+      // Told that it is another browser, the page makes no frame (`createPeer`). Only said, not
+      // required: once Firefox gets there without one, the frame can go.
+      const next = await startConnector();
+      const plain = await open(`${site6}/Ekklesia/#${next.at}/${CODE}`, { userAgent: "none" });
+      await pass(plain);
+      const there = await shows(plain, "Connected", 10_000);
+      console.log(`- without its empty frame, Firefox ${there ? "gets there too" : "does not"}`);
+      await plain.context.close();
+      await next.stop();
+    }
   }
 } finally {
   for (const cleanup of cleanups.reverse()) {

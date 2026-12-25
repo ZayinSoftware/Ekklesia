@@ -42,12 +42,13 @@ export const connectToServer: Connect = async (server, kind, secret, signal) => 
   if (typeof RTCPeerConnection !== "function") {
     throw new UnsupportedBrowserError();
   }
-  const peer = new RTCPeerConnection();
+  const { discard, peer } = await createPeer();
   const channel = peer.createDataChannel(SETUP_CHANNEL);
   channel.binaryType = "arraybuffer";
   const close = (): void => {
     channel.close();
     peer.close();
+    discard();
   };
   try {
     await opened(peer, channel, server, signal);
@@ -67,7 +68,7 @@ export const connectToServer: Connect = async (server, kind, secret, signal) => 
   channel.onmessage = ({ data }: MessageEvent<unknown>) => {
     if (typeof data === "string") {
       conversation.text(data);
-    } else if (data instanceof ArrayBuffer && data.byteLength <= MAX_TRANSPORT_MESSAGE) {
+    } else if (isBuffer(data) && data.byteLength <= MAX_TRANSPORT_MESSAGE) {
       conversation.piece(new Uint8Array(data));
     } else {
       conversation.ended();
@@ -88,6 +89,34 @@ export const connectToServer: Connect = async (server, kind, secret, signal) => 
     clearTimeout(late);
   }
 };
+
+/** An `ArrayBuffer`, also one that belongs to the empty frame of `createPeer`. */
+function isBuffer(data: unknown): data is ArrayBuffer {
+  return Object.prototype.toString.call(data) === "[object ArrayBuffer]";
+}
+
+/**
+ * A page that may not ask for the camera sends, in Firefox, only from the kind of address it was
+ * loaded over: one that came from GitHub Pages over IPv6 would never reach a server's IPv4 address. A
+ * document that was not loaded from anywhere, as an empty frame's is, has no such address, and there
+ * Firefox sends from the computer's own of both kinds. Other browsers always do, and need no frame.
+ */
+export async function createPeer(): Promise<{ discard: () => void; peer: RTCPeerConnection }> {
+  if (!/\bGecko\/\d/u.test(navigator.userAgent)) {
+    return { discard: () => {}, peer: new RTCPeerConnection() };
+  }
+  const frame = document.createElement("iframe");
+  frame.hidden = true;
+  await new Promise<void>((resolve) => {
+    frame.addEventListener("load", () => resolve(), { once: true });
+    document.body.append(frame);
+  });
+  const inside = frame.contentWindow as (Window & typeof globalThis) | null;
+  return {
+    discard: () => frame.remove(),
+    peer: new (inside?.RTCPeerConnection ?? RTCPeerConnection)(),
+  };
+}
 
 async function opened(
   peer: RTCPeerConnection,

@@ -1890,9 +1890,10 @@ These need Docker and build images locally; nothing is pushed or published.
   it. It builds the setup connector's image, runs it as the installer does (unprivileged, read-only,
   no capabilities, one published UDP port) and pairs the built page with it in Chromium, Firefox and
   WebKit: the code typed and scanned, a wrong code, five wrong codes, a second browser, a second tab, a
-  reload, a lost connection, a release's own page, and no server at all. The browsers are Playwright's
-  own image, by digest. CI's `image-build` job runs it. Real Safari, on a Mac and an iPhone, is
-  checked by hand before a release that changes the pairing.
+  reload, a lost connection, a release's own page, no server at all, and, on a computer with IPv6, a
+  page that came over it. The browsers are Playwright's own image, by digest. CI's `image-build` job
+  runs it. Real Safari, on a Mac and an iPhone, is checked by hand before a release that changes the
+  pairing.
 - `pnpm deploy:smoke` (`scripts/smoke-deploy.sh`) runs the reference deployment end to end on the
   generic image with empty module storage. With `EKKLESIA_SMOKE_TOPOLOGY=split`, the same image also
   runs the installed-module lifecycle:
