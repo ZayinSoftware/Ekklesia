@@ -599,7 +599,7 @@ there, and nothing here interrupts it. **Owner** is the repository that implemen
 | Settings is a real platform surface | Partly met: Settings, its hierarchy, Displays, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)), and so does Branding, with the church's name since General joined it (Stage 2.5a slice S4, [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md); [ADR 0129](../architecture/decisions/0129-settings-general-joins-branding.md)) and Email (slice S5, [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)); Settings → System shows the version, the modules, and whether backups and certificates are fine ([ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)) | The rest of Settings → System, and Discover's Installed page with module updates ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)) | Core | Stage 1 completion milestone, in Track A (below) |
 | Displays are globally owned and paired in Settings | Met: Settings → Displays and `/display/setup` ([ADR 0064](../architecture/decisions/0064-stage-1-shell-review-corrections.md), [ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)) | — | — | — |
 | Signage consumes displays instead of owning pairing identity | Partly met: pairing is in Settings → Displays, but Signage keeps its own roster and labels | Modules can read a display's platform identity and name ([#12](https://github.com/ZayinSoftware/Ekklesia/issues/12)) | Core | A shared Core capability for Track B's Signage work, delivered in a Core release first (§23) |
-| | | Signage selects existing platform displays and stops naming its own | Signage | Track B, Signage, once Stage 2.5a is complete and released (§23) |
+| | | Signage selects existing platform displays and stops naming its own | Signage | Track B, Signage, once Core 0.2.11 is published (§23) |
 | A repository URL can be inspected and staged as a module | Not met: modules install from a pinned first-party catalog through the installer, and the Dashboard installer is deferred ([ADR 0102 §8](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)) | The repository-based installer (§5.5) | Core | Stage 1 completion milestone, in Track A |
 | Requested access is understandable to a non-developer administrator | Not met: there is no approval step without the installer | The approval summary (§5.5) and update review (§5.6) | Core | Stage 1 completion milestone, in Track A |
 | Approved modules can be installed without a manual full API shutdown | Not met: changing modules is a controlled restart ([ADR 0048](../architecture/decisions/0048-generic-image-and-installed-module-storage.md)) | Safe activation (§5.7) | Core | Stage 1 completion milestone, in Track A |
@@ -800,7 +800,7 @@ The architecture is decided in ADRs 0074–0081. The order of implementation, it
 
 Milestones M0–M3 are complete. Stage 2 **pauses before task 20** while Stage 2.5a and Stage 2.6 bring Ekklesia into real operational use at the church, then **resumes at M4** and completes M4–M9. No Stage 2 requirement is removed, weakened, or abandoned. Task 24a (the password security policy) is the one Stage 2 task moved forward, into Stage 2.5a; it needed only tasks 8 and 9, and it is complete (2026-11-30), before task 25. The 0.3.0 foundation release remains gated on Stage 2, Stage 2.5 (both parts), and the Signage compatibility requirements.
 
-*Updated 2026-12-01 (parallel tracks, §23):* once Stage 2.5a is complete and released, the rest of Stage 2 resumes at M4 as **Track A**, in parallel with **Track B**'s operational modules and supporting infrastructure, instead of waiting for Stage 2.6 to finish.
+*Updated 2026-12-01 (parallel tracks, §23):* once Stage 2.5a is complete and released, the rest of Stage 2 resumes at M4 as **Track A**, in parallel with **Track B**'s operational modules and supporting infrastructure, instead of waiting for Stage 2.6 to finish. *Updated 2026-12-25 (§23):* Track B starts earlier, once Core 0.2.11 is published.
 
 ## Exit criteria
 
@@ -899,6 +899,19 @@ The interactive prompts are verified in the attended exit proof (S11). **Next is
 - **S3, proxy and TLS, is in progress.** S3a, the networking foundation, is complete: no proxy, an existing proxy, another TLS-terminating proxy, an existing Cloudflare Tunnel, a proxy on another machine, host names of their own, same and split origins, and private mode. So is S3b's first part, the internal certificates' renewal. The managed Caddy proxy with HTTP-01, DNS-01 and a private certificate authority for browsers (Core ADR 0112) is in review, not merged. **S3c**, a dedicated tunnel provisioned through Cloudflare's API (Core ADR 0109), has its first part merged: the API client, its ledger and provisioning, which the installer does not call yet. The rest of S3c is not merged.
 - **S11**, the attended exit proof on real machines, comes last.
 
+*Progress, 2026-12-25:* **S11's attended test was run, and the exit proof is not complete.** The results are on #50. Installing, setting up in the Dashboard, backing up, restoring onto a second machine as a proof, and replacing every credential passed. The move to a new server works underneath, but a person following step-by-step help could not finish it (#328).
+
+These checks are still open. Each is due **before the first real church installation goes into use** (Core ADR 0137), and Stage 2.5a is complete only once all of them are met and recorded:
+- the move to a second server, carried through to that server's first backup;
+- a tunnel the installer makes, against a real Cloudflare account (Core ADR 0123 §7);
+- disk encryption confirmed on the server that installation runs on (Core ADR 0102, decision C1);
+- backups to that installation's real storage, with each storage protection confirmed;
+- an upgrade and a rollback between two published releases;
+- recovery after a break-in, carried out by hand;
+- a fresh installation of a verified release by someone who follows **only the documentation and the installer**, reaching Doctor's exact `READY` (Core ADR 0102, criterion 1). The test of 2026-12-25 does not count for this: the server, the settings files and most checks were prepared for the maintainer, and it was a development build. Reaching `READY` on an assisted installation doesn't meet it either.
+
+A check that can only be done on that installation's own server is done there, before the church relies on it.
+
 ### Domain and reverse-proxy choices [2.5a]
 
 Installation must not assume one networking stack.
@@ -983,7 +996,7 @@ Stage 3 — Azure Production Foundation begins from **0.3.0** and continues on t
 
 # 7A. Stage 2.6 — Operational deployment, Devices and Production
 
-*Added 2026-11-29 by an approved, intentional stage reorder (#303).* It runs after Stage 2.5a. *Updated 2026-12-01 (§23):* it no longer comes before Stage 2 resumes at M4. Its module and infrastructure work (the Site Node and Fleet Agent, and Production) is part of **Track B**, which starts once Stage 2.5a is complete and released, in parallel with Stage 2's M4 onward in **Track A**. Settings → Devices is a shared Core capability, coordinated between the tracks and delivered through Core's releases. Stage numbers no longer give the execution order strictly during this planned interruption; §23 gives the order.
+*Added 2026-11-29 by an approved, intentional stage reorder (#303).* It runs after Stage 2.5a. *Updated 2026-12-01 (§23):* it no longer comes before Stage 2 resumes at M4. Its module and infrastructure work (the Site Node and Fleet Agent, and Production) is part of **Track B**, which starts once Core 0.2.11 is published *(updated 2026-12-25, §23)* and runs in parallel with Stage 2's M4 onward in **Track A**. Installing Ekklesia for a church, and moving its displays there, still waits until Stage 2.5a is complete. Settings → Devices is a shared Core capability, coordinated between the tracks and delivered through Core's releases. Stage numbers no longer give the execution order strictly during this planned interruption; §23 gives the order.
 
 ## Goal
 
@@ -1934,7 +1947,7 @@ Unless a release-blocking requirement changes:
 2. **Stage 1 — Dashboard, UX, Settings, and Platform Management Foundation** — foundation implemented; remaining acceptance criteria pending (§5)
 3. **Stage 2 — Data, Identity, Authorization, and Security Foundations** — in progress: M0–M3 complete; resumes at M4 after Stage 2.5a
 4. **Stage 2.5 — Installer and Bootstrap** (carried out as 2.5a and 2.5b) — 2.5a in progress
-   - **Stage 2.6 — Operational deployment, Devices and Production** (#303; runs in Track B once 2.5a is complete and released, in parallel with Stage 2's M4 onward)
+   - **Stage 2.6 — Operational deployment, Devices and Production** (#303; its module work runs in Track B once Core 0.2.11 is published, in parallel with Stage 2's M4 onward; a church's own installation waits until 2.5a is complete)
 5. **Stage 3 — Azure Production Foundation**
 6. **Stage 4 — People**
 7. **Stage 5 — Roster and Scheduling**
@@ -1955,8 +1968,8 @@ This order can be changed intentionally, but downstream dependencies must be rev
 Stage numbers give **scope**; they no longer give **execution order**. Task numbers and milestone identifiers are unchanged. Work proceeds:
 
 1. Stage 2, M0–M3 — complete.
-2. Stage 2.5a — Installation and operational setup, including task 24a, moved forward (24a complete, 2026-11-30). It is **completed and released** before the tracks below begin. Its current status is in the [Stage 2 implementation plan](../development/stage-2-implementation-plan.md).
-3. Then two tracks, in parallel:
+2. Stage 2.5a — Installation and operational setup, including task 24a, moved forward (24a complete, 2026-11-30). It is **completed and released** before Track A begins. Track B begins once Core 0.2.11 is published *(updated 2026-12-25)*. Its current status is in the [Stage 2 implementation plan](../development/stage-2-implementation-plan.md).
+3. Two tracks, in parallel:
    - **Track A — Core.** Stage 2 resumes at M4 and completes M4–M9; then Stage 2.5b (governance establishment and protected-data activation); then the Stage 1 completion milestone, the Dashboard module installer (§5); the existing 0.3.0 release gates; then Stage 3.
    - **Track B — operational modules and supporting infrastructure,** in this priority order:
      1. Signage
@@ -1972,7 +1985,10 @@ Stage numbers give **scope**; they no longer give **execution order**. Task numb
 
 Operational module development no longer waits for all of Stage 2 to finish.
 
-- **When:** Track B starts only once Stage 2.5a is complete and released. **This is a planning decision only:** it does not authorize module implementation before then.
+- **When** *(updated 2026-12-25, Core ADR 0137)*:
+  - **Module work, Track B, starts once Core 0.2.11 is published.** It does not wait for Stage 2.5a's open checks. Nothing here authorizes module implementation before that release.
+  - **The open Stage 2.5a checks are due before the first real church installation goes into use.** §7 lists them. Until they are done, no installation holds a church's real data or runs its services, whatever modules are ready.
+  - **Track A is unchanged:** Stage 2 resumes at M4 once Stage 2.5a is complete and released.
 - **What Track B builds against:**
   - the **latest published compatible Core release**, through the published `@ekklesia/*` SDK and capability contracts;
   - no divergent Core distribution, and no unpublished Core build in operational use;
@@ -1995,10 +2011,10 @@ Operational module development no longer waits for all of Stage 2 to finish.
 - Modules remain independently developed, versioned and released components, built against published Core contracts.
 - All existing security, architectural review, verification and release requirements remain in effect. Unrelated implementations are never bundled into one pull request.
 
-This is not authorization to begin Stage 2.6 module implementation before Stage 2.5a is complete. After Stage 2.5a is complete and released, the two tracks resume:
+This is not authorization to begin Stage 2.6 module implementation before Core 0.2.11 is published *(updated 2026-12-25, Core ADR 0137)*. The two tracks start separately:
 
-- **Track A:** Core, beginning with Stage 2 M4.
-- **Track B:** operational modules and their supporting infrastructure, beginning with Signage.
+- **Track A:** Core, beginning with Stage 2 M4, once Stage 2.5a is complete and released.
+- **Track B:** operational modules and their supporting infrastructure, beginning with Signage, once Core 0.2.11 is published.
 
 ---
 
