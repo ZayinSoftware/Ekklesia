@@ -179,6 +179,7 @@ setup_start() {
 # The installation's choices, once: its answers file, which the installer reads. What the page decides
 # by itself is in it as if it had been given.
 request_install() {
+  local name files taken
   [[ "$(setup_fact stage)" == start || ("$(setup_fact stage)" == stopped && "$(setup_fact job)" == install) ]] || {
     setup_refuse stage
     return 0
@@ -187,6 +188,21 @@ request_install() {
   trial)
     setup_answers_write ADDRESS_ONLY yes LISTEN_ADDRESS "$(cat "$setup_run/address")" BACKUP_SHARE later
     setup_facts_set reach trial address "https://$(cat "$setup_run/address")"
+    ;;
+  church)
+    name="${asked[name]}.local" files="${asked[name]}-files.local"
+    # Asked here too, not only by the installer: the page is still where another can be typed.
+    taken="$(names_on_network "$(cat "$setup_run/image")" "$(cat "$setup_run/address")" "$name" "$files")" || {
+      setup_refuse server
+      return 0
+    }
+    [[ -z "$taken" ]] || {
+      setup_refuse name
+      return 0
+    }
+    setup_answers_write HOSTNAME "$name" STORAGE_HOSTNAME "$files" ANNOUNCE yes PRIVATE yes PROXY caddy \
+      CERTIFICATES private-ca LISTEN_ADDRESS "$(cat "$setup_run/address")" BACKUP_SHARE later
+    setup_facts_set reach church address "https://${name}"
     ;;
   *)
     setup_refuse request

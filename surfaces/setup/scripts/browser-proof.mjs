@@ -131,7 +131,20 @@ async function startInstaller() {
       ),
       ok: true,
     }),
-    install: async () => {
+    install: async ({ name, reach }) => {
+      if (name === "church") {
+        return { ok: false, problem: "name" };
+      }
+      if (reach === "church") {
+        await say({
+          address: `https://${name}.local`,
+          job: "install",
+          reach,
+          stage: "working",
+          step: "image",
+        });
+        return { ok: true };
+      }
       await say({ ...place, job: "install", stage: "working", step: "image" });
       later(1500, { details: "No answer.", job: "install", problem: "download", stage: "stopped" });
       return { ok: true };
@@ -435,6 +448,40 @@ try {
     );
     expect("nothing went wrong on it", visit.problems.length === 0, visit.problems.join(" "));
     await visit.context.close();
+  }
+
+  {
+    const connector = await startConnector();
+    const visit = await open(`${site}/Ekklesia/#${connector.at}/${CODE}`, phone);
+    const { page } = visit;
+    const go = () => page.getByRole("button", { name: "Continue" }).click();
+    await pass(visit);
+    await shows(visit, PAIRED);
+    await shoot(visit, "3-who");
+    await page.getByText("Only at church").click();
+    await go();
+    expect("only at church asks for a name", await shows(visit, "Name at church"));
+    const name = page.getByLabel("Name");
+    expect("and suggests one", (await name.inputValue()) === "church");
+    await shoot(visit, "4-name");
+    await go();
+    expect(
+      "a name another device has is told apart",
+      await until(async () => (await said(visit)).includes("Another device already uses this")),
+      await said(visit),
+    );
+    await shoot(visit, "5-name-taken");
+    await name.fill("Grace");
+    await go();
+    expect("another name starts it", await shows(visit, "Setting things up"));
+    expect(
+      "with that name, as it is found",
+      connector.asked.map(({ name: asked }) => asked).join(" ") === "church grace",
+      JSON.stringify(connector.asked),
+    );
+    expect("nothing went wrong there", visit.problems.length === 0, visit.problems.join(" "));
+    await visit.context.close();
+    await connector.stop();
   }
 
   {

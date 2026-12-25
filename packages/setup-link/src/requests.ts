@@ -6,11 +6,12 @@
  * connector and the installer's own reader (`apps/setup/src/read-request.ts`) with `readSetupRequest`,
  * and the installer with the checks it has for an answers file.
  */
-export type SetupReach = "trial";
+export type SetupReach = "church" | "trial";
 
 export type SetupRequest =
-  /** The installation's choices, once. */
-  | { readonly ask: "install"; readonly reach: SetupReach }
+  /** The installation's choices, once: who can open it (ADR 0135 §6), and what that choice asks. */
+  | { readonly ask: "install"; readonly reach: "church"; readonly name: string }
+  | { readonly ask: "install"; readonly reach: "trial" }
   /** The first account. */
   | { readonly ask: "account"; readonly email: string; readonly password: string }
   /** What stopped, once more, with the same answers. */
@@ -31,17 +32,30 @@ const line =
     value.length <= max &&
     value.isWellFormed() &&
     !/[\p{Cc}\u2028\u2029]/u.test(value);
-const oneOf =
-  (...values: readonly string[]): Check =>
-  (value) =>
-    typeof value === "string" && values.includes(value);
 
-/** Every request there is, and all of its fields. */
-const REQUESTS: Readonly<Record<SetupRequest["ask"], Readonly<Record<string, Check>>>> = {
+/**
+ * One word of a name on the church's own network, which `.local` follows. Its files have a name of
+ * their own, the word and `-files`, and a word of a name has at most 63 characters.
+ */
+export const isNetworkName = (value: unknown): value is string =>
+  typeof value === "string" && /^[a-z0-9](?:[a-z0-9-]{0,55}[a-z0-9])?$/.test(value);
+
+type Fields = Readonly<Record<string, Check>>;
+
+/** What each way of being reached asks for. */
+const REACHES: Readonly<Record<SetupReach, Fields>> = {
+  church: { name: isNetworkName },
+  trial: {},
+};
+const isReach = (value: unknown): value is SetupReach =>
+  typeof value === "string" && Object.hasOwn(REACHES, value);
+
+/** Every request there is, and all of its fields but those of the way of being reached. */
+const REQUESTS: Readonly<Record<SetupRequest["ask"], Fields>> = {
   account: { email: line(254), password: line(1024) },
   again: {},
   certificate: {},
-  install: { reach: oneOf("trial") },
+  install: { reach: isReach },
   leave: {},
 };
 
@@ -56,7 +70,10 @@ export function readSetupRequest(value: unknown): SetupRequest | undefined {
   if (typeof ask !== "string" || !Object.hasOwn(REQUESTS, ask)) {
     return undefined;
   }
-  const checks = REQUESTS[ask as SetupRequest["ask"]];
+  const checks = {
+    ...REQUESTS[ask as SetupRequest["ask"]],
+    ...(ask === "install" && isReach(fields.reach) ? REACHES[fields.reach] : {}),
+  };
   const names = Object.keys(checks);
   return Object.keys(fields).length === names.length &&
     names.every((name) => Object.hasOwn(fields, name) && checks[name]?.(fields[name]))
@@ -68,6 +85,7 @@ const PROBLEMS = [
   // About a request.
   "busy",
   "email",
+  "name",
   "request",
   "server",
   "stage",
@@ -134,7 +152,7 @@ export function readSetupState(value: unknown): SetupState | undefined {
     ...(typeof step === "string" && /^[a-z-]{1,40}$/.test(step) ? { step } : {}),
     ...(isProblem(problem) ? { problem } : {}),
     ...(typeof details === "string" ? { details: details.slice(0, 600) } : {}),
-    ...(reach === "trial" ? { reach } : {}),
+    ...(isReach(reach) ? { reach } : {}),
     // It becomes a link, so nothing but the address of a site.
     ...(typeof address === "string" && /^https:\/\/[a-z0-9.-]{1,253}(?::\d{1,5})?$/.test(address)
       ? { address }

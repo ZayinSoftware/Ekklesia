@@ -102,6 +102,11 @@ export const PASSWORD_HINT = {
   short: "At least 15 characters. A few unrelated words work well.",
 } as const;
 
+export const NAME_PROBLEM = {
+  taken: "Another device already uses this name.",
+  wrong: "Use letters, numbers and dashes.",
+} as const;
+
 /** What a trial is not (ADR 0125 §5), said before it starts. */
 export const TRIAL_LIMITS = [
   "Not for your church's real data",

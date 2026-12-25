@@ -500,6 +500,18 @@ body {
   color: ${designToken("text.primary")};
 }
 
+.setup-name {
+  align-items: center;
+  color: ${designToken("text.primary")};
+  display: flex;
+  font-weight: ${designToken("typography.weight-medium")};
+  gap: 0.5rem;
+}
+
+.setup-name .ek-control {
+  inline-size: 9.375rem;
+}
+
 .setup-good {
   align-items: center;
   color: ${designToken("text.success")};

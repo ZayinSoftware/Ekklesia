@@ -56,13 +56,14 @@ const type = (label: string, value: string) =>
 const step = () => container.querySelector("li[aria-current=step] .setup-rail__name")?.textContent;
 
 describe("choosing", () => {
-  const choose = () => act(async () => container.querySelector<HTMLElement>("input")?.click());
+  const choose = (reach: string) =>
+    act(async () => container.querySelector<HTMLElement>(`input[value="${reach}"]`)?.click());
 
   it("goes on with a choice, says what a trial is not, and starts it", async () => {
     await show({ stage: "start" });
     expect(heading()).toBe("Who can open it?");
     expect(button("Continue")?.disabled).toBe(true);
-    await choose();
+    await choose("trial");
     await press("Continue");
     expect(heading()).toBe("Just trying it out");
     expect(container.textContent).toContain("Not for your church's real data");
@@ -71,9 +72,33 @@ describe("choosing", () => {
     expect(asked).toEqual([{ ask: "install", reach: "trial" }]);
   });
 
+  it("asks only for the name at church, one its network can find", async () => {
+    await show({ stage: "start" });
+    await choose("church");
+    await press("Continue");
+    expect(heading()).toBe("Name at church");
+    expect(input("Name").value).toBe("church");
+    expect(container.textContent).toContain("Each phone and computer has to trust it once.");
+    await type("Name", "grace church");
+    await press("Continue");
+    expect(alerts()).toBe("Use letters, numbers and dashes.");
+    expect(asked).toEqual([]);
+    await type("Name", " Grace-Church ");
+    expect(alerts()).toBe("");
+    answer = { ok: false, problem: "name" };
+    await press("Continue");
+    expect(asked).toEqual([{ ask: "install", name: "grace-church", reach: "church" }]);
+    expect(alerts()).toBe("Another device already uses this name.");
+    await type("Name", "grace");
+    expect(alerts()).toBe("");
+    answer = { ok: false, problem: "busy" };
+    await press("Continue");
+    expect(alerts()).toContain("still busy");
+  });
+
   it("goes back with the browser's own Back", async () => {
     await show({ stage: "start" });
-    await choose();
+    await choose("trial");
     await press("Continue");
     await act(async () => {
       window.history.replaceState(null, "");

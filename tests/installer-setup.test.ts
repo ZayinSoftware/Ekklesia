@@ -79,6 +79,12 @@ systemd-run() { printf 'systemd-run %s\\n' "$*" >>"$WORK/did"; }
 # The installation these tests have: what its records say, in one file.
 resolve_setup_instance() { etc_directory="$WORK/etc"; }
 recorded_network() { marker_get "$WORK/network" "$1"; }
+# What the church's network answers when it is asked for names.
+names_on_network() {
+  printf '%s\\n' "$*" >"$WORK/names-asked"
+  [[ ! -f "$WORK/no-network" ]] || return 1
+  [[ ! -f "$WORK/names" ]] || cat "$WORK/names"
+}
 exec {operator_input}<&0 </dev/null
 `;
 
@@ -143,6 +149,45 @@ describe("a request", () => {
     });
   });
 
+  it("to be opened only at church makes its two names, private and with no domain", async () => {
+    const church = { ask: "install", name: "grace", reach: "church" };
+    expect(await ask(church)).toEqual({ ok: true });
+    expect((await read("home/answers")).trim().split("\n").sort()).toEqual([
+      "ANNOUNCE=yes",
+      "BACKUP_SHARE=later",
+      "CERTIFICATES=private-ca",
+      "COMPOSITION=release",
+      "CONFIRM_MIGRATIONS=yes",
+      "HOSTNAME=grace.local",
+      "INSTANCE=main",
+      "LISTEN_ADDRESS=192.168.1.20",
+      "OWNER_EMAIL=later",
+      "PASSWORD_BREACH_CHECK=off",
+      "PRIVATE=yes",
+      "PROXY=caddy",
+      "RELEASE=0.2.12",
+      "STORAGE_HOSTNAME=grace-files.local",
+    ]);
+    expect(await shown()).toMatchObject({
+      address: "https://grace.local",
+      reach: "church",
+      stage: "working",
+    });
+    expect(await read("names-asked")).toBe(
+      "ekklesia-setup:test 192.168.1.20 grace.local grace-files.local\n",
+    );
+  });
+
+  it("with a name another device has asks for another, and has started nothing", async () => {
+    const church = { ask: "install", name: "church", reach: "church" };
+    await writeFile(path.join(work, "names"), "church-files.local 192.168.1.44\n");
+    expect(await ask(church)).toEqual({ ok: false, problem: "name" });
+    await writeFile(path.join(work, "no-network"), "");
+    expect(await ask(church)).toEqual({ ok: false, problem: "server" });
+    expect(await readdir(path.join(work, "home"))).toEqual(["state"]);
+    expect(await did()).toEqual([]);
+  });
+
   it("is refused when it is not the time for it, and changes nothing", async () => {
     const account = { ask: "account", email: "pat@example.org", password: PASSWORD };
     for (const [stage, requests] of [
@@ -179,6 +224,9 @@ describe("a request", () => {
       '{"ask":"open"}',
       '{"ask":"install","reach":"trial","INSTANCE":"other"}',
       '{"ask":"install","reach":"$(id)"}',
+      '{"ask":"install","reach":"church"}',
+      '{"ask":"install","reach":"church","name":"$(id)"}',
+      '{"ask":"install","reach":"church","name":"church.local"}',
       `{"ask":"account","email":"pat@example.org","password":"a\\nOWNER_EMAIL=other@example.org"}`,
     ]) {
       const { out } = await run("command_request", `${line}\n`);

@@ -1,9 +1,10 @@
-import type {
-  SetupAnswer,
-  SetupProblem,
-  SetupReach,
-  SetupRequest,
-  SetupState,
+import {
+  isNetworkName,
+  type SetupAnswer,
+  type SetupProblem,
+  type SetupReach,
+  type SetupRequest,
+  type SetupState,
 } from "@ekklesia/setup-link";
 import { Button, Field, IconButton, TextInput } from "@ekklesia/ui";
 import {
@@ -15,7 +16,7 @@ import {
   useState,
 } from "react";
 import { isEmail, passwordLength } from "./account.js";
-import { PASSWORD_HINT, PROBLEM, REFUSED, TRIAL_LIMITS } from "./copy.js";
+import { NAME_PROBLEM, PASSWORD_HINT, PROBLEM, REFUSED, TRIAL_LIMITS } from "./copy.js";
 import { deviceKind, TRUST } from "./device.js";
 import { Icon } from "./icons.js";
 import { Actions, Card, type Choice, Choices, Problem, Step } from "./layout.js";
@@ -58,8 +59,9 @@ function Refused(props: { readonly problem: SetupProblem | undefined }): ReactEl
 }
 
 /** The screens before anything has begun. Each is a page of this browser's history, so Back works. */
-type Before = "trial" | "who";
-const isBefore = (value: unknown): value is Before => value === "trial" || value === "who";
+type Before = SetupReach | "who";
+const isBefore = (value: unknown): value is Before =>
+  value === "who" || REACHES.some((reach) => reach.value === value);
 const shown = (): Before => {
   const screen = (window.history.state as { setup?: unknown } | null)?.setup;
   return isBefore(screen) ? screen : "who";
@@ -81,6 +83,12 @@ function useBefore(): readonly [Before, (screen: Before) => void] {
 
 const REACHES: readonly Choice<SetupReach>[] = [
   {
+    hint: "The church's network or VPN",
+    icon: "atChurch",
+    title: "Only at church",
+    value: "church",
+  },
+  {
     hint: "A quick look, not for real data",
     icon: "trial",
     title: "Just trying it out",
@@ -88,34 +96,101 @@ const REACHES: readonly Choice<SetupReach>[] = [
   },
 ];
 
-function StartScreens(props: SetupScreensProps): ReactElement {
-  const [screen, open] = useBefore();
-  const [reach, setReach] = useState<SetupReach>();
+function TrialScreen(props: Pick<SetupScreensProps, "ask">): ReactElement {
   const { asking, refused, send } = useAsk(props.ask);
-  if (screen === "trial") {
-    return (
-      <Step current="Address" steps={STEPS} title="Just trying it out">
-        <ul className="setup-panel setup-notes">
-          {TRIAL_LIMITS.map((limit) => (
-            <li key={limit}>
-              <Icon name="note" size={19} />
-              {limit}
-            </li>
-          ))}
-        </ul>
-        <Refused problem={refused} />
+  return (
+    <Step current="Address" steps={STEPS} title="Just trying it out">
+      <ul className="setup-panel setup-notes">
+        {TRIAL_LIMITS.map((limit) => (
+          <li key={limit}>
+            <Icon name="note" size={19} />
+            {limit}
+          </li>
+        ))}
+      </ul>
+      <Refused problem={refused} />
+      <Actions>
+        <Button
+          disabled={asking}
+          onClick={() => void send({ ask: "install", reach: "trial" })}
+          size="lg"
+          variant="primary"
+        >
+          Continue
+        </Button>
+      </Actions>
+    </Step>
+  );
+}
+
+/** The one word people type to open it, on the church's own network. */
+function ChurchScreen(props: Pick<SetupScreensProps, "ask">): ReactElement {
+  const [name, setName] = useState("church");
+  const [tried, setTried] = useState(false);
+  const { asking, refused, send } = useAsk(props.ask);
+
+  function submit(event: FormEvent<HTMLFormElement>): void {
+    event.preventDefault();
+    setTried(true);
+    if (isNetworkName(name)) {
+      void send({ ask: "install", name, reach: "church" });
+    }
+  }
+  // About the name as it was sent: gone once another is typed.
+  const error = !tried
+    ? undefined
+    : !isNetworkName(name)
+      ? NAME_PROBLEM.wrong
+      : refused === "name"
+        ? NAME_PROBLEM.taken
+        : undefined;
+  return (
+    <Step current="Address" steps={STEPS} title="Name at church">
+      <form className="setup-form" noValidate onSubmit={submit}>
+        <Field error={error} label="Name">
+          {(control) => (
+            <span className="setup-name">
+              <TextInput
+                {...control}
+                autoCapitalize="none"
+                autoComplete="off"
+                autoCorrect="off"
+                onChange={({ target }) => {
+                  setName(target.value.trim().toLowerCase());
+                  setTried(false);
+                }}
+                spellCheck={false}
+                value={name}
+              />
+              .local
+            </span>
+          )}
+        </Field>
+        <p>
+          It opens only on the church's network. Each phone and computer has to trust it once. We'll
+          show you how at the end.
+        </p>
+        <Refused problem={refused === "name" ? undefined : refused} />
         <Actions>
-          <Button
-            disabled={asking}
-            onClick={() => void send({ ask: "install", reach: "trial" })}
-            size="lg"
-            variant="primary"
-          >
+          <Button disabled={asking} size="lg" type="submit" variant="primary">
             Continue
           </Button>
         </Actions>
-      </Step>
-    );
+      </form>
+    </Step>
+  );
+}
+
+function StartScreens(props: SetupScreensProps): ReactElement {
+  const [screen, open] = useBefore();
+  const [reach, setReach] = useState<SetupReach>();
+  switch (screen) {
+    case "church":
+      return <ChurchScreen ask={props.ask} />;
+    case "trial":
+      return <TrialScreen ask={props.ask} />;
+    case "who":
+      break;
   }
   return (
     <Step current="Address" steps={STEPS} title="Who can open it?">
