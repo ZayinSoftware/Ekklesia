@@ -162,7 +162,7 @@ A4a also needs GitHub Pages switched on for this repository, which only the main
 | **A1a** | The first backup and its restore check right after setup | — | — |
 | **A1b** | A write test and the free space on the share; the six backup states in the report, Doctor and Settings → System | A1a | 0135 (amends 0103 and 0130) |
 | **A2** | The installer's own additions for the page, each useful at the terminal too: a name on the local network (`ANNOUNCE`), private mode refusing public visitors, the name's record at Cloudflare and its ledger, finding network storage | — | 0135 |
-| **A3** | The kit: code, checks, derivation, PDF and reading it back; the kit record; one kit in place of two records, at the terminal too, for new and existing installations | — | 0135 |
+| **A3** | The kit: code, checks, derivation, PDF and reading it back; the kit record; one kit in place of two records, at the terminal too, for new and existing installations; a new kit in place of a lost one, at the terminal | — | 0135 |
 | **A4a** | Pairing: the page's first screen and its publication on GitHub Pages, the connector, the code, its limits, coming back; tested in every browser | — | 0135 |
 | **A4b** | The page's frame: the request list, the installer's side, progress, errors, closing | A4a | 0135 |
 | **A5** | The page's install flow, with the three ways to be reached | A1a–A4b | 0135 |
@@ -188,7 +188,7 @@ Until release B a restore is still at the terminal, with the kit's one code in p
 | --- | --- | --- | --- |
 | **C1** | `move` and `cancel` | B1 | 0136 |
 | **C2** | Bringing the old server back later | C1 | 0136 |
-| **C3** | A new kit, another backup place, and which kit opens what | A3 | 0135 |
+| **C3** | A new kit from the page, another backup place, and which kit opens what | A3 | 0135 |
 | **C4** | The page's side for an installed server, opened from the Dashboard | C1–C3 | both |
 | **C5** | Acceptance: scenarios 5, 6, 8 and 9 | C4 | — |
 

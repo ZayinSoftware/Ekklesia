@@ -324,11 +324,12 @@ kit again with the new one, and at the terminal the new one is shown to be writt
 
 **A new kit:**
 - **While the server works, it can always make one,** from the page, after §8's check. The server's
-  own unattended keys add the new kit's keys to the data and anchors repositories. If the old kit is
-  there too, its keys repository goes on. If it is lost, a new keys repository is made, with the
-  signing key the server has.
+  own unattended keys add the new kit's keys to the data and anchors repositories. The old kit is not
+  asked for, so nothing depends on whether it is lost: a new keys repository is made, with the signing
+  key the server has. At the terminal it is `ekklesia-install maintenance kit`.
 - **The old kit keeps working until the new one is confirmed** and has opened every repository. Then
-  its keys are removed, and the page says that the old one can be destroyed.
+  its keys, its keys repository and its record are removed, and the page says that the old one can be
+  destroyed. Interrupted, it goes on with the new kit's code, or with another new kit if that is lost.
 - **Removing a key does not undo knowledge** (0102 §12's stated limit). If someone else may have the
   old kit, the page offers new repositories and asks for a new password on the backup place. The old
   repositories stay, readable with the old kit, until the person removes them.
