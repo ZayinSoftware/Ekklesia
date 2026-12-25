@@ -70,6 +70,7 @@ Use exactly one `stage/` label per issue, with the same label set in every first
 - `stage/10-mobile-notifications`
 - `stage/10a-checkin-parent-call`
 - `stage/11-media-infrastructure`
+- `stage/11a-text-messaging`
 - `stage/12-cutover`
 - `stage/classroom`
 - `stage/later`
@@ -187,6 +188,7 @@ Modules must not independently recreate global resources.
 | Branding | Platform |
 | Mail delivery | Platform |
 | Push delivery | Platform |
+| Text message delivery | Platform |
 | Storage providers | Platform |
 | Module installation/lifecycle | Platform |
 
@@ -207,6 +209,17 @@ Examples:
 - Signage assigns content to a platform-owned display.
 - Scheduling references People records through approved public contracts rather than treating login accounts as volunteers.
 - Modules request mail delivery through the platform instead of configuring SMTP themselves.
+- Modules send text messages through the platform instead of connecting to a texting provider themselves.
+
+### Delivery providers are modules
+
+Decided by the maintainer on 2026-12-20. The platform owns each delivery channel's contract, such as `email.send` for email and `sms.send` for text messages. The channels share most of their shape, but each keeps its own contract. A feature module calls the contract, and the platform passes the message to the provider module the church installed, for example a Google SMTP relay module or a Twilio module. A church installs only the providers it uses. A provider module reaches its service as a **Direct external connection** (§3.5).
+
+- When no provider is installed for a channel, the call fails with a clear error code.
+- The platform keeps what must outlast a change of provider, such as who has opted out of texts.
+- Core keeps its built-in plain SMTP for now, so sign-in, invitation and password-reset email keep working. Once an SMTP provider module exists, plain SMTP moves out of Core into it.
+- Password resets must not depend on a provider. The owner can already reset their own password at the server's terminal (ADR 0117). For everyone else, the ADR adds a way that works with no email or text provider installed, for example a one-time reset that an administrator hands to the person.
+- The contract gets an ADR, amending ADR 0037, before it is built.
 
 ## 3.4 Module ownership
 
@@ -1653,6 +1666,37 @@ Check-In must not become unnecessarily dependent on the on-site node.
 
 ---
 
+# 17A. Stage 11A — Text Messaging
+
+Added 2026-12-20 by the maintainer ([#307](https://github.com/ZayinSoftware/Ekklesia/issues/307)) as one of the last stages before 1.0. It is planned before 1.0, but 1.0 does not require it (§24).
+
+## Goal
+
+Let a church send text messages through its own Twilio account: SMS, and RCS where the phone supports it. Texting is a platform channel beside email and push, and Twilio connects through a provider module (§3.3).
+
+## Scope
+
+- **A Twilio provider module.** A feature module calls the platform's `sms.send`, and the platform passes the text to the installed provider (§3.3). Twilio's module is the first provider. With none installed, sending fails with a clear error code.
+- **Needs first:** the delivery provider contract (§3.3) and modules' Direct external connections (§3.5).
+- **The church's own account.** The church connects its Twilio account in the Twilio module's settings. Its credentials stay on its own installation, and no shared service sits between the church and Twilio.
+- **Twilio first.** Other providers can follow later as their own modules.
+- **Recipients come from People.** Phone numbers belong to People (§3.3), and texting keeps no phone list of its own.
+- **Opting out.** Once a person replies STOP, no module texts them again. The platform keeps that record, so it survives a change of provider.
+- **Registration.** US carriers block texts from unregistered numbers. The Twilio module explains the church's Twilio registration in plain language.
+- **Replies and delivery status.** Twilio sends these to a web address that has to stay reachable, which Stage 3's central services provide.
+- **Deterministic.** A text goes out only when a person sends it, or when a rule the church set sends it (PRINCIPLES §17A).
+- **Notifications.** Stage 10's notifications can then offer texts as a channel, under each person's preferences.
+
+## Exit criteria
+
+- An administrator can install the Twilio module, connect the church's Twilio account and send a test text.
+- A module can text a person in People through `sms.send`, with no Twilio code of its own.
+- With no provider installed, sending fails with a clear error code.
+- Every module honors opt-outs.
+- Failed and pending texts are shown honestly.
+
+---
+
 # 18. Stage 12 — Ekklesia 1.0 Cutover
 
 ## Goal
@@ -1901,6 +1945,7 @@ Unless a release-blocking requirement changes:
 12. **Stage 10 — Notifications and Mobile App Beta**
 13. **Stage 10A — Check-In and Parent Call**
 14. **Stage 11 — R2, On-Site Node, Livestream, and Media Phase 2** (the on-site node's first piece is brought forward into Stage 2.6)
+    - **Stage 11A — Text Messaging** (added 2026-12-20; one of the last stages, planned before 1.0 but not required; §17A)
 15. **Stage 12 — Ekklesia 1.0 Cutover**
 
 This order can be changed intentionally, but downstream dependencies must be reviewed whenever a stage moves.
@@ -1993,3 +2038,5 @@ At minimum, the production system includes:
 - Upgrade/rollback documentation.
 
 Giving is intentionally allowed to remain external after 1.0.
+
+Text messaging (Stage 11A, §17A) is planned before 1.0, but 1.0 does not require it.
