@@ -6062,6 +6062,7 @@ managed_caddyfile_content() {
     printf '\t}\n'
     [[ -z "$(acme_endpoint renew-interval)" ]] || printf '\trenew_interval %s\n' "$(acme_endpoint renew-interval)"
   fi
+  ! managed_private || printf '\t# Refused before anything else is looked at.\n\torder abort first\n'
   printf '\n\tservers {\n'
   printf '\t\t# No forwarding header is trusted from any peer (ADR 0112 §2): the client address is the\n'
   printf "\t\t# TCP peer's. HTTP/1.1 and HTTP/2 over TLS: no HTTP/3 (UDP) listener.\n"
@@ -6077,15 +6078,52 @@ http://127.0.0.1:2020 {
 }
 
 HEALTH
+  ! managed_private || own_network_content
   if managed_dns; then
-    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | dns_site_issuers
+    managed_sites | dns_site_issuers
   elif managed_private_ca && address_only; then
-    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | site_certificate_lines | address_storage_lines
+    managed_sites | site_certificate_lines | address_storage_lines
   elif managed_private_ca; then
-    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | site_certificate_lines
+    managed_sites | site_certificate_lines
   else
-    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt
+    managed_sites
   fi
+}
+managed_sites() {
+  caddyfile_sites "$(routing_example)" api object-storage /etc/caddy/ekklesia-ca.crt | own_network_lines
+}
+
+# PRIVATE=yes, enforced by the managed proxy itself (ADR 0135 §6): a visitor whose address is not one of
+# a private network's (private_address: RFC 1918, 100.64.0.0/10, which VPNs use, link-local and the
+# host's own) has the connection closed, whatever it asks for. So a port forwarded on the router by
+# mistake opens nothing. A router that hides where a visitor comes from hides it from this too.
+readonly OWN_NETWORK_RANGES="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8 fc00::/7 fe80::/10 ::1/128"
+managed_private() { [[ "${answers[PRIVATE]:-$(recorded_network private)}" == yes ]]; }
+own_network_content() {
+  cat <<CADDY
+# PRIVATE=yes: only visitors on a private network are answered (ADR 0135 §6), on port 80 too, which
+# otherwise only sends them to HTTPS.
+(own_network) {
+	@elsewhere not remote_ip ${OWN_NETWORK_RANGES}
+	abort @elsewhere
+}
+http:// {
+	import own_network
+}
+
+CADDY
+}
+# own_network_lines: standard input, with that in every site, when PRIVATE=yes.
+own_network_lines() {
+  local line
+  if ! managed_private; then
+    cat
+    return 0
+  fi
+  while IFS= read -r line; do
+    printf '%s\n' "$line"
+    [[ ! "$line" =~ ^[a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?\ \{$ ]] || printf '\timport own_network\n'
+  done
 }
 
 # managed_start: the routing service's command. The marker, read when it starts, chooses the

@@ -833,3 +833,16 @@ identifiers were never affected.
   gives it a temporary one through the socket for recovery mode, and removes it again afterwards.
 
 No migration, permission, or contract changes.
+
+## A private installation refuses visitors from the internet itself
+
+**For operators:** with `PROXY=caddy` and `PRIVATE=yes`, the managed proxy now closes the connection of
+every visitor whose address is not a private network's (RFC 1918, 100.64.0.0/10, link-local). A port
+forwarded on the router by mistake no longer opens the installation. An existing installation gets
+this with its next install or upgrade run, which restarts the proxy once.
+
+**If people reach a `PRIVATE=yes` installation from the internet on purpose, they no longer will.** It
+was never meant to be public. Reaching it that way needs `PRIVATE=no`, chosen at an installation's
+first install, or a VPN.
+
+No migration, and no API, permission, or module contract changes.
