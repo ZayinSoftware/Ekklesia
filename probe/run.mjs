@@ -14,7 +14,7 @@ if(which==="safari"){spawn("safaridriver",["-p","4444"],{stdio:"inherit"});await
   const call=async(m,p,b)=>(await fetch("http://localhost:4444"+p,{method:m,headers:{"content-type":"application/json"},body:b&&JSON.stringify(b)})).json();
   const s=await call("POST","/session",{capabilities:{alwaysMatch:{browserName:"safari"}}});const id=s.value.sessionId;console.log(JSON.stringify(s.value).slice(0,300));
   await call("POST",`/session/${id}/url`,{url});stop=()=>call("DELETE",`/session/${id}`);
-}else if(which.startsWith("ios:")){execFileSync("xcrun",["simctl","openurl",which.slice(4),url],{stdio:"inherit"});}
+}else if(which.startsWith("ios:")){for(let n=1;;n++){try{execFileSync("xcrun",["simctl","openurl",which.slice(4),url],{stdio:"inherit"});break}catch(e){console.log("openurl failed, try",n);if(n===8)throw e;await new Promise((r)=>setTimeout(r,20000))}}}
 else{const pw=await import("playwright");const b=await pw[which].launch({executablePath:process.env.BROWSER_PATH});console.log(which,b.version());const p=await b.newPage();p.on("console",(m)=>console.log("page:",m.text()));p.on("pageerror",(e)=>console.log("page error:",e.message));await p.goto(url);stop=()=>b.close();}
 const r=await Promise.race([result,new Promise((r)=>setTimeout(()=>r({fatal:"no result in 6 minutes"}),360000))]);
 console.log("RESULT",which,JSON.stringify(r,null,1));await stop();srv.kill();
