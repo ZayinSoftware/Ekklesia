@@ -1,0 +1,37 @@
+{
+  "name": "@ekklesia/setup-connector",
+  "version": "0.2.0-development",
+  "license": "AGPL-3.0-or-later",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist",
+    "transport"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc --project tsconfig.build.json",
+    "lint": "biome lint .",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit --project tsconfig.json"
+  },
+  "dependencies": {
+    "@ekklesia/setup-link": "workspace:*",
+    "node-datachannel": "0.33.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.3",
+    "@ekklesia/typescript-config": "workspace:*",
+    "@types/node": "24.13.3",
+    "typescript": "7.0.2",
+    "vitest": "4.1.10"
+  },
+  "ekklesia": {
+    "layer": "app"
+  }
+}

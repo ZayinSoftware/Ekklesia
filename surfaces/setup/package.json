@@ -1,0 +1,40 @@
+{
+  "name": "@ekklesia/setup",
+  "version": "0.2.0-development",
+  "license": "AGPL-3.0-or-later",
+  "private": true,
+  "type": "module",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "node scripts/build-page.mjs",
+    "lint": "biome lint .",
+    "test": "vitest run",
+    "test:browsers": "node scripts/browser-proof.mjs",
+    "typecheck": "tsc --noEmit --project tsconfig.json && tsc --noEmit --project tsconfig.test.json"
+  },
+  "dependencies": {
+    "@ekklesia/design-tokens": "workspace:*",
+    "@ekklesia/setup-link": "workspace:*",
+    "@ekklesia/ui": "workspace:*",
+    "react": "19.2.8",
+    "react-dom": "19.2.8"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.5.3",
+    "@ekklesia/typescript-config": "workspace:*",
+    "@fontsource-variable/roboto": "5.3.0",
+    "@types/node": "24.13.3",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.4",
+    "esbuild": "0.28.1",
+    "happy-dom": "20.0.11",
+    "playwright": "1.66.1",
+    "typescript": "7.0.2",
+    "vitest": "4.1.10"
+  },
+  "ekklesia": {
+    "layer": "surface"
+  }
+}

@@ -1,0 +1,164 @@
+import {
+  isKept,
+  MAX_HANDSHAKE_MESSAGE,
+  openSecureChannel,
+  type Ready,
+  type Replaced,
+  readPairingFinish,
+  readPairingStart,
+  type SecureChannel,
+  type Welcome,
+} from "@ekklesia/setup-link";
+import type { PairingDesk, PairingTry, ReturnKeyOffer } from "./pairing-desk.js";
+
+/** How long a browser has from its first packet until it is paired. */
+export const PAIRING_TIMEOUT_MS = 15_000;
+/** How long a replaced connection has to hear that it was. */
+const REPLACED_MS = 1000;
+
+/** One browser's connection, as this process sees it. */
+export interface VisitWire {
+  sendText(text: string): void;
+  sendPiece(piece: Uint8Array): void;
+  close(): void;
+}
+
+export interface VisitOptions {
+  readonly desk: PairingDesk;
+  /** The page this server needs. */
+  readonly page: string;
+  readonly wire: VisitWire;
+  /** Called once, when this browser is the one doing the setup. */
+  readonly paired: (visit: Visit) => void;
+  readonly timeoutMs?: number;
+}
+
+/**
+ * One browser's connection, from its first message to its last. Until it has paired, its peer is
+ * anyone on the network: two short text messages are read, nothing about the server is said, and
+ * anything unexpected ends it without a word.
+ */
+export class Visit {
+  readonly #options: VisitOptions;
+  readonly #deadline: NodeJS.Timeout;
+  #work: Promise<void> = Promise.resolve();
+  #try: PairingTry | undefined;
+  #offer: ReturnKeyOffer | undefined;
+  #channel: SecureChannel | undefined;
+  #texts = 0;
+  #paired = false;
+  #closed = false;
+
+  constructor(options: VisitOptions) {
+    this.#options = options;
+    this.#deadline = setTimeout(() => this.close(), options.timeoutMs ?? PAIRING_TIMEOUT_MS);
+  }
+
+  get paired(): boolean {
+    return this.#paired;
+  }
+
+  /** A text message: only the two of the pairing exchange. */
+  text(text: string): void {
+    this.#texts += 1;
+    if (this.#closed || this.#texts > 2 || text.length > MAX_HANDSHAKE_MESSAGE) {
+      this.close();
+      return;
+    }
+    const step = this.#texts === 1 ? () => this.#start(text) : () => this.#finish(text);
+    this.#work = this.#work.then(step).catch(() => this.close());
+  }
+
+  /** A piece of an encrypted message. */
+  piece(piece: Uint8Array): void {
+    if (!this.#channel) {
+      this.close();
+      return;
+    }
+    this.#channel.take(piece);
+  }
+
+  /** This browser went on in another connection. It is told, so that it does not come back by itself. */
+  replace(): void {
+    const last: Replaced = { kind: "replaced" };
+    this.#channel?.send(last).catch(() => undefined);
+    // Closing at once could overtake the message.
+    setTimeout(() => this.close(), REPLACED_MS).unref();
+  }
+
+  /** Ends the connection from this side, or tidies up after the other side did. */
+  close(): void {
+    if (this.#closed) {
+      return;
+    }
+    this.#closed = true;
+    clearTimeout(this.#deadline);
+    this.#try?.abandon();
+    this.#options.wire.close();
+  }
+
+  async #start(text: string): Promise<void> {
+    const message = readPairingStart(text);
+    if (!message || this.#closed) {
+      this.close();
+      return;
+    }
+    const started = await this.#options.desk.start(message);
+    if (typeof started === "string") {
+      this.#sendText({ refused: started });
+      return;
+    }
+    if (this.#closed) {
+      started.abandon();
+      return;
+    }
+    this.#try = started;
+    this.#sendText(started.answer);
+  }
+
+  async #finish(text: string): Promise<void> {
+    const message = readPairingFinish(text);
+    const current = this.#try;
+    if (!message || !current || this.#closed) {
+      this.close();
+      return;
+    }
+    const sessionKey = current.finish(message);
+    const { desk, page, wire } = this.#options;
+    const channel = await openSecureChannel(sessionKey, "server", {
+      failed: () => this.close(),
+      receive: (received) => this.#receive(received),
+      send: (piece) => wire.sendPiece(piece),
+    });
+    const offer = current.withCode ? await desk.offerReturnKey() : undefined;
+    if (this.#closed) {
+      return;
+    }
+    this.#channel = channel;
+    this.#offer = offer;
+    const welcome: Welcome = {
+      kind: "welcome",
+      page,
+      ...(offer ? { returnKey: offer.returnKey } : {}),
+    };
+    await channel.send(welcome);
+  }
+
+  async #receive(message: unknown): Promise<void> {
+    if (this.#paired || !isKept(message) || (this.#offer && !this.#offer.keep())) {
+      // Requests come with the page's frame; until then a paired browser has nothing to ask.
+      this.close();
+      return;
+    }
+    clearTimeout(this.#deadline);
+    this.#paired = true;
+    this.#options.paired(this);
+    await this.#channel?.send({ kind: "ready" } satisfies Ready);
+  }
+
+  #sendText(message: object): void {
+    if (!this.#closed) {
+      this.#options.wire.sendText(JSON.stringify(message));
+    }
+  }
+}

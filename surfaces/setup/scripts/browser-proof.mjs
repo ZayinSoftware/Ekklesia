@@ -1,0 +1,344 @@
+import { spawn, spawnSync } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import http from "node:http";
+import { networkInterfaces, tmpdir } from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { chromium, firefox, webkit } from "playwright";
+
+/**
+ * Proves the setup page with a real browser and the real connector (ADR 0135 §4), over this
+ * computer's own network address:
+ *
+ *   node scripts/browser-proof.mjs --browser chromium|firefox|webkit [--image <connector image>]
+ *                                  [--screenshots <directory>]
+ *
+ * Without `--image` the connector runs as a process of this checkout's build. With it, it runs as the
+ * installer will run it: unprivileged, read-only, without capabilities, behind one published port.
+ * `BROWSER_SERVER` is the address of a Playwright server on this computer whose browsers to use (CI's
+ * come from Playwright's own image), and `BROWSER_PATH` names an installed browser.
+ */
+const here = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const repository = path.dirname(path.dirname(here));
+const { values: options } = parseArgs({
+  options: {
+    browser: { default: "chromium", type: "string" },
+    image: { type: "string" },
+    screenshots: { type: "string" },
+  },
+});
+const CODE = "R3HNV6EC";
+const RELEASE = "0.2.12";
+const address = Object.values(networkInterfaces())
+  .flat()
+  .find((entry) => entry?.family === "IPv4" && !entry.internal)?.address;
+const work = await mkdtemp(path.join(tmpdir(), "setup-proof-"));
+const cleanups = [() => rm(work, { force: true, recursive: true })];
+let failures = 0;
+
+function expect(what, good, detail = "") {
+  console.log(`${good ? "✓" : "✗"} ${what}${good || detail === "" ? "" : `: ${detail}`}`);
+  failures += good ? 0 : 1;
+}
+
+/** The pages as GitHub Pages serves them: `main`'s in the project's directory, a release's below it. */
+async function servePages() {
+  const pages = { "": path.join(here, "dist", "page"), [RELEASE]: path.join(work, "release") };
+  const built = spawnSync(
+    process.execPath,
+    [path.join(here, "scripts", "build-page.mjs"), "--out", pages[RELEASE]],
+    { env: { ...process.env, SETUP_PAGE: RELEASE }, stdio: ["ignore", "ignore", "inherit"] },
+  );
+  if (built.status !== 0) {
+    throw new Error("The release's page did not build.");
+  }
+  const types = { ".css": "text/css", ".html": "text/html", ".js": "text/javascript" };
+  const server = http.createServer(async (request, response) => {
+    const { pathname } = new URL(request.url ?? "/", "http://localhost");
+    const match = /^\/Ekklesia\/(?:(\d+\.\d+\.\d+)\/)?([a-z0-9./-]*)$/.exec(pathname);
+    if (pathname === "/framed") {
+      response.setHeader("content-type", "text/html");
+      response.end(`<iframe src="/Ekklesia/#${address}" width="400" height="400"></iframe>`);
+      return;
+    }
+    try {
+      const file = path.join(pages[match?.[1] ?? ""], match?.[2] || "index.html");
+      const content = await readFile(file);
+      response.setHeader("content-type", types[path.extname(file)] ?? "font/woff2");
+      response.end(content);
+    } catch {
+      response.statusCode = 404;
+      response.end();
+    }
+  });
+  await new Promise((resolve) => server.listen(0, "localhost", resolve));
+  cleanups.push(() => server.close());
+  return `http://localhost:${server.address().port}`;
+}
+
+let nextPort = 18_600;
+/** A connector with its own port, as a process or in its container. */
+async function startConnector({ page = "main" } = {}) {
+  nextPort += 1;
+  const port = nextPort;
+  const name = `setup-proof-${process.pid}-${port}`;
+  const child = options.image
+    ? spawn(
+        "docker",
+        [
+          ...["run", "--rm", "--interactive", "--name", name, "--read-only", "--cap-drop=ALL"],
+          ...["--security-opt=no-new-privileges", "--pids-limit=128", "--memory=512m"],
+          ...["--publish", `${address}:${port}:${port}/udp`, options.image],
+        ],
+        { stdio: ["pipe", "pipe", "inherit"] },
+      )
+    : spawn(process.execPath, [path.join(repository, "apps", "setup", "dist", "main.js")], {
+        stdio: ["pipe", "pipe", "inherit"],
+      });
+  const events = [];
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (text) => {
+    events.push(
+      ...text
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line).event),
+    );
+  });
+  child.stdin.end(
+    JSON.stringify({ code: CODE, page, port, ...(options.image ? {} : { address }) }),
+  );
+  const stop = async () => {
+    if (child.exitCode === null) {
+      const ended = new Promise((resolve) => child.once("exit", resolve));
+      child.kill("SIGTERM");
+      await ended;
+    }
+  };
+  cleanups.push(stop);
+  await until(() => events.includes("listening") || child.exitCode !== null);
+  return { at: `${address}:${port}`, events, stop };
+}
+
+async function until(check, ms = 30_000) {
+  const end = Date.now() + ms;
+  while (!(await check())) {
+    if (Date.now() > end) {
+      return false;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  return true;
+}
+
+const type = { chromium, firefox, webkit }[options.browser];
+if (!type) {
+  throw new Error("--browser is chromium, firefox or webkit.");
+}
+
+try {
+  if (!address) {
+    throw new Error("This computer has no network address to test on.");
+  }
+  if (options.screenshots) {
+    await mkdir(options.screenshots, { recursive: true });
+  }
+  const site = await servePages();
+  const browser = process.env.BROWSER_SERVER
+    ? await type.connect(process.env.BROWSER_SERVER)
+    : await type.launch(
+        process.env.BROWSER_PATH ? { executablePath: process.env.BROWSER_PATH } : {},
+      );
+  cleanups.push(() => browser.close());
+  console.log(`${options.browser} ${browser.version()}, connector at ${address}`);
+
+  /** A browser with its own storage. `local` is where a test address counts as a church's own. */
+  async function open(url, settings = {}) {
+    const context = settings.context ?? (await browser.newContext(settings));
+    const page = await context.newPage();
+    const problems = [];
+    page.on("console", (message) => {
+      if (message.type() === "error" || message.type() === "warning") {
+        problems.push(message.text());
+      }
+    });
+    page.on("pageerror", (error) => problems.push(String(error)));
+    await page.goto(url);
+    return { context, heading: page.locator("h1"), page, problems };
+  }
+  const shows = async (visit, title, ms) =>
+    until(async () => (await visit.heading.textContent().catch(() => "")) === title, ms);
+  const said = (visit) => visit.page.locator("body").innerText();
+  const shoot = async (visit, name) => {
+    if (options.screenshots) {
+      await visit.page.screenshot({
+        path: path.join(options.screenshots, `${options.browser}-${name}.png`),
+      });
+    }
+  };
+  /** A server that is not on a private address is confirmed first; a CI runner's address may be either. */
+  const pass = async (visit) => {
+    if (await shows(visit, "Is this your server?", 1500)) {
+      await visit.page.getByRole("button", { name: "Continue" }).click();
+    }
+  };
+  const phone = { deviceScaleFactor: 2, hasTouch: true, viewport: { height: 844, width: 390 } };
+
+  {
+    const connector = await startConnector();
+    const typed = await open(`${site}/Ekklesia/#${connector.at}`, phone);
+    await pass(typed);
+    expect("the printed link asks for the code", await shows(typed, "Enter the code"));
+    await shoot(typed, "1-code");
+    await typed.page.getByRole("button", { name: "Continue" }).click();
+    expect("a missing code is named", (await said(typed)).includes("The code has 8 characters."));
+    const field = typed.page.getByLabel("Code");
+    await field.pressSequentially("aaaaaaaa");
+    expect("the code is grouped as it is typed", (await field.inputValue()) === "AAAA-AAAA");
+    await field.press("Enter");
+    expect(
+      "a wrong code is told apart",
+      await until(async () => (await said(typed)).includes("That code doesn't match.")),
+      await said(typed),
+    );
+    await shoot(typed, "2-wrong-code");
+    await typed.page.getByLabel("Code").fill("");
+    await typed.page.getByLabel("Code").pressSequentially("r3hn v6ec");
+    await typed.page.getByRole("button", { name: "Continue" }).click();
+    expect("the right code pairs", await shows(typed, "Connected"), await said(typed));
+    await shoot(typed, "3-connected");
+    expect("the server knows", await until(() => connector.events.includes("paired")));
+
+    const other = await open(`${site}/Ekklesia/#${connector.at}/${CODE}`);
+    await pass(other);
+    expect(
+      "a second browser can't use the code",
+      await until(async () => (await said(other)).includes("no longer works")),
+      await said(other),
+    );
+    await other.context.close();
+
+    await typed.page.reload();
+    await pass(typed);
+    expect("the browser that paired comes back after a reload", await shows(typed, "Connected"));
+
+    const tab = await open(typed.page.url(), { context: typed.context });
+    await pass(tab);
+    expect("a second tab of it takes over", await shows(tab, "Connected"));
+    expect("the first tab says so, and stays", await shows(typed, "Open in another tab"));
+    await typed.page.getByRole("button", { name: "Use this one" }).click();
+    await pass(typed);
+    expect("the first tab can take it back", await shows(typed, "Connected"));
+    expect("the second tab says so", await shows(tab, "Open in another tab"));
+    await tab.page.close();
+
+    await connector.stop();
+    expect("a server that went away is noticed", await shows(typed, "Reconnecting", 60_000));
+    expect("nothing went wrong on the page", typed.problems.length === 0, typed.problems.join(" "));
+    await typed.context.close();
+  }
+
+  {
+    const connector = await startConnector();
+    const scanned = await open("about:blank", phone);
+    await scanned.context.addInitScript(() => {
+      const { createDataChannel } = RTCPeerConnection.prototype;
+      RTCPeerConnection.prototype.createDataChannel = function create(...given) {
+        const channel = createDataChannel.apply(this, given);
+        window.lastChannel = channel;
+        return channel;
+      };
+    });
+    await scanned.page.goto(`${site}/Ekklesia/#${connector.at}/${CODE}`);
+    await pass(scanned);
+    expect("the QR code's link pairs without typing", await shows(scanned, "Connected"));
+    expect(
+      "the code is gone from the address",
+      scanned.page.url() === `${site}/Ekklesia/#${connector.at}`,
+      "it is still there",
+    );
+    const leaks = await scanned.page.evaluate(
+      (code) => JSON.stringify({ ...localStorage, ...sessionStorage }).includes(code),
+      CODE,
+    );
+    expect("the code is not kept in the browser", !leaks);
+    const before = connector.events.filter((event) => event === "paired").length;
+    await scanned.page.evaluate(() => window.lastChannel.close());
+    expect(
+      "a lost connection comes back by itself",
+      (await until(() => connector.events.filter((event) => event === "paired").length > before)) &&
+        (await shows(scanned, "Connected")),
+    );
+    await scanned.context.close();
+    await connector.stop();
+  }
+
+  {
+    const connector = await startConnector({ page: RELEASE });
+    const visit = await open(`${site}/Ekklesia/#${connector.at}/${CODE}`);
+    await pass(visit);
+    expect(
+      "a release's server gets that release's page",
+      await until(() => visit.page.url() === `${site}/Ekklesia/${RELEASE}/#${connector.at}`),
+      new URL(visit.page.url()).pathname,
+    );
+    await pass(visit);
+    expect("which comes back without the code", await shows(visit, "Connected"));
+    await visit.context.close();
+    await connector.stop();
+  }
+
+  {
+    const connector = await startConnector();
+    const visits = [];
+    for (let time = 0; time < 5; time += 1) {
+      const visit = await open(`${site}/Ekklesia/#${connector.at}/AAAAAAAA`);
+      await pass(visit);
+      await until(async () => (await said(visit)).includes("doesn't match"));
+      visits.push(visit);
+    }
+    const late = await open(`${site}/Ekklesia/#${connector.at}/${CODE}`, phone);
+    await pass(late);
+    expect(
+      "five wrong tries end the code, also for the right one",
+      await until(async () => (await said(late)).includes("no longer works")),
+      await said(late),
+    );
+    await shoot(late, "4-code-ended");
+    for (const visit of [...visits, late]) {
+      await visit.context.close();
+    }
+    await connector.stop();
+  }
+
+  {
+    const nobody = await open(`${site}/Ekklesia/#${address}:18599/${CODE}`, phone);
+    await pass(nobody);
+    expect("connecting is shown", await shows(nobody, "Connecting"));
+    await shoot(nobody, "5-connecting");
+    expect("a server that isn't there is named", await shows(nobody, "Can't reach the server"));
+    await shoot(nobody, "6-unreachable");
+    await nobody.page.goto(`${site}/Ekklesia/#203.0.113.7/${CODE}`);
+    expect("a server on the internet is confirmed", await shows(nobody, "Is this your server?"));
+    await shoot(nobody, "7-confirm");
+    await nobody.page.goto(`${site}/Ekklesia/#church.example`);
+    expect("a link without a server says what to do", await shows(nobody, "Set up a server"));
+    await nobody.context.close();
+
+    const framed = await open(`${site}/framed`);
+    await framed.page.waitForTimeout(1500);
+    const inside = framed.page.frames()[1];
+    expect(
+      "the page does nothing inside another one",
+      inside !== undefined && (await inside.locator("#setup").innerHTML()) === "",
+    );
+    await framed.context.close();
+  }
+} finally {
+  for (const cleanup of cleanups.reverse()) {
+    await cleanup();
+  }
+}
+console.log(failures === 0 ? "Everything passed." : `${failures} checks failed.`);
+process.exit(failures === 0 ? 0 : 1);

@@ -1,0 +1,112 @@
+name: Publish the setup page
+
+# Publishes the browser setup's page on GitHub Pages (ADR 0135 §4): `main`'s own page, which a new
+# server's QR code opens, and beside it the page of each published release, built from that release's
+# commit (scripts/build-setup-site.ts). A deployment always replaces the whole site.
+#
+# IT PUBLISHES NOTHING UNTIL THE MAINTAINER SWITCHES GITHUB PAGES ON (Settings -> Pages -> Source:
+# GitHub Actions). Until then it builds the site, says so, and ends.
+#
+# Whoever can change this page could ask a person for their server's code, so it has one source:
+#   * only `main`. A release's page is read from the release's protected tag, never uploaded by hand.
+#     `workflow_run` runs `main`'s copy of this file, after the release workflow, which itself runs
+#     only on `main` and only for the release maintainers.
+#   * `build` runs the packages' code, so it has read access and nothing else.
+#   * `deploy` has the two permissions a deployment takes, checks out nothing, installs nothing and
+#     runs only GitHub's own action. Its identity token is this workflow's: npm's trusted publisher and
+#     the release authorization both name the release workflow, and refuse any other.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/setup-page.yml
+      - package.json
+      - packages/design-tokens/**
+      - packages/setup-link/**
+      - packages/typescript-config/**
+      - packages/ui/**
+      - pnpm-lock.yaml
+      - scripts/build-setup-site.ts
+      - surfaces/setup/**
+  workflow_run:
+    workflows:
+      - Release Ekklesia
+    types:
+      - completed
+  workflow_dispatch:
+
+permissions: {}
+
+# One deployment at a time, and the newest wins: a run that waits is replaced, one that runs is not.
+concurrency:
+  group: setup-page
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      published: ${{ steps.pages.outputs.published }}
+    steps:
+      - name: Check out main, with its history and the release tags
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: Activate pinned pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.12.0 --activate
+
+      - name: Build the site
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/build-setup-site.ts --out "$RUNNER_TEMP/setup-site"
+
+      - name: See whether GitHub Pages is on
+        id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if source="$(gh api "repos/${GITHUB_REPOSITORY}/pages" --jq .build_type 2>/dev/null)" &&
+            [[ "$source" == workflow ]]; then
+            echo "published=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "::notice title=Not published::GitHub Pages is not switched on for this repository."
+          fi
+
+      - name: Hand the site over
+        if: steps.pages.outputs.published == 'true'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: ${{ runner.temp }}/setup-site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.published == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+      pages: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish the site
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

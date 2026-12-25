@@ -1,0 +1,54 @@
+import { networkInterfaces } from "node:os";
+import { isPairingCode, isServerAddress, isSetupPage, SETUP_PORT } from "@ekklesia/setup-link";
+
+/** What the installer hands this process on its standard input, once. */
+export interface SetupConfiguration {
+  readonly address: string;
+  readonly code: string;
+  readonly page: string;
+  readonly port: number;
+}
+
+export class SetupConfigurationError extends Error {}
+
+/** The one IPv4 address this container has, or the first of this host's when it has several. */
+function ownAddress(): string | undefined {
+  return Object.values(networkInterfaces())
+    .flat()
+    .find((entry) => entry?.family === "IPv4" && !entry.internal)?.address;
+}
+
+/**
+ * Reads the configuration. It comes on standard input and not as an argument or in the environment,
+ * which other users and `docker inspect` can read, because it holds the pairing code. A message never
+ * repeats a value.
+ */
+export function readConfiguration(
+  text: string,
+  defaultAddress: () => string | undefined = ownAddress,
+): SetupConfiguration {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    throw new SetupConfigurationError("The setup configuration is not JSON.");
+  }
+  const fields = (typeof value === "object" && value !== null ? value : {}) as Record<
+    string,
+    unknown
+  >;
+  const { address = defaultAddress(), code, page, port = SETUP_PORT } = fields;
+  if (typeof address !== "string" || !isServerAddress(address)) {
+    throw new SetupConfigurationError("The setup configuration has no usable address.");
+  }
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65_535) {
+    throw new SetupConfigurationError("The setup configuration's port is not a port.");
+  }
+  if (typeof code !== "string" || !isPairingCode(code)) {
+    throw new SetupConfigurationError("The setup configuration has no pairing code.");
+  }
+  if (!isSetupPage(page)) {
+    throw new SetupConfigurationError("The setup configuration names no page.");
+  }
+  return { address, code, page, port };
+}

@@ -773,6 +773,29 @@ jobs:
         if: needs.queue-reuse.outputs.reuse != 'true'
         run: bash scripts/check-image.sh
 
+      # The browser setup's own image and page (ADR 0135 §3, §4): the connector built from this commit,
+      # locked down as the installer runs it, and paired with by Chromium, Firefox and WebKit. The
+      # browsers are Playwright's image, by digest, and talk to nothing but this runner.
+      - name: Set up Node.js
+        if: needs.queue-reuse.outputs.reuse != 'true'
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: Activate pinned pnpm
+        if: needs.queue-reuse.outputs.reuse != 'true'
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.12.0 --activate
+
+      - name: Install the setup page's dependencies
+        if: needs.queue-reuse.outputs.reuse != 'true'
+        run: pnpm install --frozen-lockfile --filter "@ekklesia/setup..."
+
+      - name: Pair the setup page with a server in Chromium, Firefox and WebKit
+        if: needs.queue-reuse.outputs.reuse != 'true'
+        run: bash scripts/test-setup-page.sh
+
       # Whatever happened above, this job's own stacks do not outlive it.
       - name: Remove this job's CI stacks
         if: always() && needs.queue-reuse.outputs.reuse != 'true'

@@ -1,0 +1,120 @@
+import {
+  MAX_TRANSPORT_MESSAGE,
+  PairingError,
+  type PairingSecretKind,
+  pairOver,
+  SETUP_CHANNEL,
+  type ServerLink,
+  type SetupServer,
+  serverAnswer,
+} from "@ekklesia/setup-link";
+
+/** Nothing answered at the server's address, so there was no one to pair with. */
+export class UnreachableError extends Error {
+  constructor() {
+    super("The server did not answer.");
+    this.name = "UnreachableError";
+  }
+}
+
+/** This browser has WebRTC turned off, or does not have it. */
+export class UnsupportedBrowserError extends Error {
+  constructor() {
+    super("This browser has no WebRTC.");
+    this.name = "UnsupportedBrowserError";
+  }
+}
+
+export const CONNECT_TIMEOUT_MS = 20_000;
+
+export type Connect = (
+  server: SetupServer,
+  kind: PairingSecretKind,
+  secret: string,
+  signal: AbortSignal,
+) => Promise<ServerLink>;
+
+/**
+ * Reaches a server at its address and pairs with it (ADR 0135 §4). The browser asks no third server
+ * for anything, and its own addresses are not sent: the server answers the packets it gets.
+ */
+export const connectToServer: Connect = async (server, kind, secret, signal) => {
+  if (typeof RTCPeerConnection !== "function") {
+    throw new UnsupportedBrowserError();
+  }
+  const peer = new RTCPeerConnection();
+  const channel = peer.createDataChannel(SETUP_CHANNEL);
+  channel.binaryType = "arraybuffer";
+  const close = (): void => {
+    channel.close();
+    peer.close();
+  };
+  try {
+    await opened(peer, channel, server, signal);
+  } catch (error) {
+    close();
+    throw error;
+  }
+  const conversation = pairOver(
+    {
+      close,
+      sendPiece: (piece) => channel.send(piece),
+      sendText: (text) => channel.send(text),
+    },
+    kind,
+    secret,
+  );
+  channel.onmessage = ({ data }: MessageEvent<unknown>) => {
+    if (typeof data === "string") {
+      conversation.text(data);
+    } else if (data instanceof ArrayBuffer && data.byteLength <= MAX_TRANSPORT_MESSAGE) {
+      conversation.piece(new Uint8Array(data));
+    } else {
+      conversation.ended();
+    }
+  };
+  channel.onclose = () => conversation.ended();
+  peer.onconnectionstatechange = () => {
+    if (peer.connectionState === "failed" || peer.connectionState === "closed") {
+      conversation.ended();
+    }
+  };
+  const abort = (): void => conversation.ended();
+  signal.addEventListener("abort", abort, { once: true });
+  const late = setTimeout(abort, CONNECT_TIMEOUT_MS);
+  try {
+    return await conversation.paired;
+  } finally {
+    clearTimeout(late);
+  }
+};
+
+async function opened(
+  peer: RTCPeerConnection,
+  channel: RTCDataChannel,
+  server: SetupServer,
+  signal: AbortSignal,
+): Promise<void> {
+  await peer.setLocalDescription(await peer.createOffer());
+  await peer.setRemoteDescription({
+    sdp: serverAnswer(peer.localDescription?.sdp ?? "", server),
+    type: "answer",
+  });
+  await new Promise<void>((resolve, reject) => {
+    const late = setTimeout(() => reject(new UnreachableError()), CONNECT_TIMEOUT_MS);
+    const settle = (finish: () => void): void => {
+      clearTimeout(late);
+      finish();
+    };
+    channel.onopen = () => settle(resolve);
+    channel.onclose = () => settle(() => reject(new UnreachableError()));
+    peer.onconnectionstatechange = () => {
+      if (peer.connectionState === "failed") {
+        settle(() => reject(new UnreachableError()));
+      }
+    };
+    signal.addEventListener("abort", () => settle(() => reject(new PairingError("lost"))), {
+      once: true,
+    });
+  });
+}

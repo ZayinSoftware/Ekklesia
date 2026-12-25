@@ -10,8 +10,8 @@ import { repositoryRoot } from "./release-test-support.ts";
  *
  * - suites that do real work (packing, verifying, spawning Git and bundlers): at least 30 s
  *   (issue #114);
- * - the shell's DOM suite, which mounts the whole shell in happy-dom: at least 15 s for each test and
- *   each hook (issue #180).
+ * - the surfaces' DOM suites, the shell's of which mounts the whole shell in happy-dom: at least 15 s
+ *   for each test and each hook (issue #180).
  *
  * A limit must still exist and stay bounded, so a hang fails instead of holding the runner.
  */
@@ -20,6 +20,7 @@ const POLICIES = [
   { file: "vitest.config.ts", minimum: 30_000, hooks: false },
   { file: "core/vitest.config.ts", minimum: 30_000, hooks: false },
   { file: "packages/module-pack/vitest.config.ts", minimum: 30_000, hooks: false },
+  { file: "surfaces/setup/vitest.config.ts", minimum: 15_000, hooks: true },
   { file: "surfaces/shell/vitest.config.ts", minimum: 15_000, hooks: true },
 ] as const;
 const MAXIMUM_MS = 120_000;

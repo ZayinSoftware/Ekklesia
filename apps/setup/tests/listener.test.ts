@@ -1,0 +1,187 @@
+import { X509Certificate } from "node:crypto";
+import { readFileSync } from "node:fs";
+import {
+  type PairingFailure,
+  type PairingSecretKind,
+  pairOver,
+  type ServerLink,
+  serverAnswer,
+  TRANSPORT_FINGERPRINT,
+} from "@ekklesia/setup-link";
+import { type DataChannel, PeerConnection } from "node-datachannel";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  listenForSetup,
+  MAX_WAITING_PER_HOST,
+  PairingDesk,
+  type SetupListener,
+} from "../src/index.js";
+
+/**
+ * The connector over real WebRTC on this computer, with the library's own client in the browser's
+ * place. The setup page's tests do the same with real browsers.
+ */
+const CODE = "R3HNV6EC";
+const ADDRESS = "127.0.0.1";
+const open: { close(): void }[] = [];
+const kept: unknown[] = [];
+
+afterEach(() => {
+  for (const thing of open.splice(0).reverse()) {
+    thing.close();
+  }
+  kept.length = 0;
+});
+
+let nextPort = 18_443;
+async function serve(options: { code?: string; tries?: number } = {}): Promise<{
+  desk: PairingDesk;
+  listener: SetupListener;
+  paired: () => number;
+}> {
+  const desk = await PairingDesk.open({ code: CODE, ...options });
+  let count = 0;
+  nextPort += 1;
+  const listener = listenForSetup({
+    address: ADDRESS,
+    desk,
+    page: "main",
+    paired: () => {
+      count += 1;
+    },
+    port: nextPort,
+  });
+  open.push(listener);
+  return { desk, listener, paired: () => count };
+}
+
+/** An open data channel to the listener, or `undefined` when nothing answers for `waitMs`. */
+async function connect(
+  port: number,
+  label = "setup",
+  waitMs = 5000,
+): Promise<DataChannel | undefined> {
+  const peer = new PeerConnection("browser", { bindAddress: ADDRESS, iceServers: [] });
+  const channel = peer.createDataChannel(label);
+  kept.push(peer, channel);
+  open.push(peer);
+  const offer = peer.localDescription()?.sdp ?? "";
+  peer.setRemoteDescription(serverAnswer(offer, { address: ADDRESS, port }), "answer");
+  return new Promise((resolve) => {
+    const late = setTimeout(() => resolve(undefined), waitMs);
+    channel.onOpen(() => {
+      clearTimeout(late);
+      resolve(channel);
+    });
+  });
+}
+
+async function pair(port: number, secret: string, kind: PairingSecretKind = "code") {
+  const channel = await connect(port);
+  if (!channel) {
+    throw new Error("Nothing answered.");
+  }
+  const conversation = pairOver(
+    {
+      close: () => channel.close(),
+      sendPiece: (piece) => channel.sendMessageBinary(piece),
+      sendText: (text) => channel.sendMessage(text),
+    },
+    kind,
+    secret,
+  );
+  channel.onMessage((message) =>
+    typeof message === "string"
+      ? conversation.text(message)
+      : conversation.piece(new Uint8Array(message as ArrayBuffer)),
+  );
+  channel.onClosed(() => conversation.ended());
+  return conversation.paired;
+}
+
+const failure = (attempt: Promise<ServerLink>): Promise<PairingFailure | "paired"> =>
+  attempt.then(
+    () => "paired" as const,
+    (error: { reason: PairingFailure }) => error.reason,
+  );
+
+async function until(check: () => boolean): Promise<void> {
+  for (let time = 0; time < 200 && !check(); time += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  expect(check()).toBe(true);
+}
+
+describe("the connector on the network", () => {
+  it("has the transport certificate the page expects", () => {
+    const certificate = readFileSync(new URL("../transport/transport.crt", import.meta.url));
+    expect(new X509Certificate(certificate).fingerprint256).toBe(TRANSPORT_FINGERPRINT);
+  });
+
+  it("pairs one browser, lets it come back, and nobody else in", async () => {
+    const { desk, listener, paired } = await serve();
+    const first = await pair(listener.port, CODE);
+    expect(first.welcome.page).toBe("main");
+    const returnKey = first.welcome.returnKey ?? "";
+    expect(desk.codeWorks).toBe(true);
+    await first.kept();
+    await until(() => paired() === 1);
+    expect(await failure(pair(listener.port, CODE))).toBe("ended");
+
+    const again = await pair(listener.port, returnKey, "return");
+    expect(again.welcome).toEqual({ kind: "welcome", page: "main" });
+    await again.kept();
+    await until(() => paired() === 2);
+    // The connection it had before has ended, and knows why.
+    expect(await first.over).toBe("replaced");
+    expect(await failure(pair(listener.port, CODE, "return"))).toBe("mismatch");
+  });
+
+  it("tells a wrong code apart, and stops after five", async () => {
+    const { listener } = await serve();
+    for (let time = 0; time < 5; time += 1) {
+      expect(await failure(pair(listener.port, "AAAAAAAA"))).toBe("mismatch");
+    }
+    expect(await failure(pair(listener.port, CODE))).toBe("ended");
+  });
+
+  it("ends a connection that says something else, without a word", async () => {
+    const { desk, listener } = await serve({ tries: 1 });
+    for (const say of [
+      (channel: DataChannel) => channel.sendMessage("GET / HTTP/1.1"),
+      (channel: DataChannel) => channel.sendMessage("x".repeat(10_000)),
+      (channel: DataChannel) => channel.sendMessageBinary(new Uint8Array([0, 1, 2])),
+    ]) {
+      const channel = await connect(listener.port);
+      const heard: unknown[] = [];
+      let over = false;
+      channel?.onMessage((message) => heard.push(message));
+      channel?.onClosed(() => {
+        over = true;
+      });
+      if (channel) {
+        say(channel);
+      }
+      await until(() => over);
+      expect(heard).toEqual([]);
+    }
+    expect(desk.codeWorks).toBe(true);
+    expect(await failure(pair(listener.port, CODE))).toBe("paired");
+  });
+
+  it("keeps only a few waiting connections from one address", async () => {
+    const { listener } = await serve();
+    const waiting = await Promise.all(
+      Array.from({ length: MAX_WAITING_PER_HOST + 2 }, () => connect(listener.port, "setup", 2500)),
+    );
+    expect(waiting.filter((channel) => channel !== undefined)).toHaveLength(MAX_WAITING_PER_HOST);
+  });
+
+  it("answers nothing once it has closed", async () => {
+    const { listener } = await serve();
+    const link = await pair(listener.port, CODE);
+    listener.close();
+    expect(await link.over).toBe("lost");
+    expect(await connect(listener.port, "setup", 1500)).toBeUndefined();
+  });
+});
