@@ -213,6 +213,8 @@ runs=0
 harness_built=0
 # TEST-ONLY addresses this run added to the loopback interface (add_listen_address), removed by cleanup.
 listen_addresses=()
+# TEST-ONLY networks of this host's own (add_own_network), removed by cleanup.
+own_networks=()
 
 step() { echo "==> $*"; }
 pass() { echo "ok   $*"; }
@@ -257,6 +259,10 @@ cleanup() {
   for address in "${listen_addresses[@]}"; do
     docker run --rm --network host --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" --entrypoint ip "$harness_image" \
       addr del "${address}/32" dev lo >/dev/null 2>&1 || status=1
+  done
+  for address in "${own_networks[@]}"; do
+    docker run --rm --network host --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" --entrypoint ip "$harness_image" \
+      link del "$address" >/dev/null 2>&1 || status=1
   done
   if ((harness_built)); then
     docker image rm --force "$harness_image" >/dev/null 2>&1 || true
@@ -3834,6 +3840,15 @@ add_listen_address() {
     addr add "$1/32" dev lo || fail "$1 could not be added to this host's loopback interface."
   listen_addresses+=("$1")
 }
+# add_own_network <address> <interface>: an address on a network of its own, as a church's server has one:
+# what is asked of everyone on it, multicast, reaches nothing but this host.
+add_own_network() {
+  [[ "$(hrun ip -o -4 addr show)" != *" inet $1/"* ]] || fail "$1 is already an address of this host."
+  docker run --rm --network host --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" --entrypoint sh "$harness_image" \
+    -ec 'ip link add "$2" type bridge; ip addr add "$1/24" dev "$2"; ip link set "$2" up' network "$1" "$2" ||
+    fail "the network of $1 could not be made on this host."
+  own_networks+=("$2")
+}
 q_ip=10.254.0.21
 add_listen_address "$q_ip"
 
@@ -4178,23 +4193,31 @@ pass "the production DNS build is Caddy ${caddy_version%%-*} with Cloudflare's m
 
 step "The managed proxy with its own site CA (ADR 0112 §3a): private mode, name-constrained, exported with its fingerprint, renewed"
 # Nothing here reaches any CA: V is installed from the commit under test, whose ACME endpoint is Let's
-# Encrypt's, and private-ca configures no issuer at all. V's host names resolve nowhere: every request
-# below names LISTEN_ADDRESS itself.
+# Encrypt's, and private-ca configures no issuer at all. V answers for its own host names on its network
+# (ANNOUNCE=yes, ADR 0135 §6), and no DNS server knows them: every request below names LISTEN_ADDRESS
+# itself, and the names are asked of the network by the program V answers with. Another machine asking,
+# with the programs its system has, is beyond one host.
 harness_checkout="${stage}/src"
-v_hosts="${v}.installer.test storage.${v}.installer.test"
+v_name="${v}.local"
+v_hosts="${v}-files.local ${v_name}"
 v_routing="ekklesia-${v}-routing-1"
 v_site_ca="${etc_root}/${v}/routing/site-ca"
 v_site="${etc_root}/${v}/routing/site"
-# Q keeps its address, and P its own: V is given a third (add_listen_address, in Q's section).
-v_ip=10.254.0.22
-add_listen_address "$v_ip"
-v_answers() { # v_answers <PRIVATE> [<CERTIFICATES>]
+# Q keeps its address, and P its own: V is given a third, on a network (Q's section), as multicast needs.
+v_ip=10.254.1.22
+add_own_network "$v_ip" "ek$((RANDOM % 10000))v"
+v_network() { # v_network <name...>: who answers for each name on V's network
+  docker run --rm --network host --read-only --cap-drop ALL "${label[@]}" -v "${harness_checkout}/deploy/scripts:/scripts:ro" \
+    --entrypoint node "$(image_of "$v")" /scripts/announce-names.mjs ask "$v_ip" "$@"
+}
+v_answers() { # v_answers <PRIVATE> [<CERTIFICATES> [<another line>]]
   # A public path is authorized as an operator would, so that only CERTIFICATES can refuse it.
   local public=""
   [[ "$1" != no ]] || public="PUBLIC_HOSTNAMES=${v_hosts}"$'\n'
-  answers_for "$v" "PROXY=caddy"$'\n'"CERTIFICATES=${2:-private-ca}"$'\n'"LISTEN_ADDRESS=${v_ip}"$'\n'"PRIVATE=$1"$'\n'"${public}"
+  answers_for "$v" "PROXY=caddy"$'\n'"CERTIFICATES=${2:-private-ca}"$'\n'"LISTEN_ADDRESS=${v_ip}"$'\n'"PRIVATE=$1"$'\n'"${3:-}${public}" |
+    sed "s/^HOSTNAME=.*/HOSTNAME=${v_name}/; s/^STORAGE_HOSTNAME=.*/STORAGE_HOSTNAME=${v}-files.local/"
 }
-v_answers yes | put "${stage}/answers/v.env"
+v_answers yes private-ca ANNOUNCE=yes$'\n' | put "${stage}/answers/v.env"
 v_answers no | put "${stage}/answers/v-public.env"
 v_answers yes dns-01 | put "${stage}/answers/v-dns.env"
 
@@ -4215,15 +4238,15 @@ expect_output "V" "SHA-256 fingerprint ${v_fingerprint}."
 for name in $v_hosts; do expect_output "V" " ${name}: valid until"; done
 # The site CA: its own, critically constrained to exactly V's host names, its key root's alone.
 v_text="$(hrun openssl x509 -noout -text -in "${v_site_ca}/ca.crt")"
-# Named for its first host name, cut at its end behind "..." to the 64 characters a certificate's name
+# Named for its host name, cut at its end behind "..." to the 64 characters a certificate's name
 # holds: CI's instance names are long enough to need it.
-v_ca_name="Site CA for ${v}.installer.test"
+v_ca_name="Site CA for ${v_name}"
 ((${#v_ca_name} <= 64)) || v_ca_name="${v_ca_name:0:61}..."
 [[ "$(sed -n 's/^ *Subject: CN *= *//p' <<<"$v_text")" == "$v_ca_name" ]] || fail "V's site CA is not named ${v_ca_name}."
 # Its last extension: the lines from it to the signature, which name each permitted subtree.
 v_constraints="$(sed -n '/X509v3 Name Constraints: critical/,/Signature Algorithm/p' <<<"$v_text" | sed '1d;$d;s/^ *//' | paste -sd ' ' -)"
 # Every IP address excluded: without it the CA could sign for any address (Ekklesia-Security #23).
-[[ "$v_constraints" == "Permitted: DNS:${v}.installer.test DNS:storage.${v}.installer.test Excluded: IP:0.0.0.0/0.0.0.0 IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0" ]] ||
+[[ "$v_constraints" == "Permitted: DNS:${v}-files.local DNS:${v_name} Excluded: IP:0.0.0.0/0.0.0.0 IP:0:0:0:0:0:0:0:0/0:0:0:0:0:0:0:0" ]] ||
   fail "V's site CA is not constrained, critically, to exactly its host names and no IP address: ${v_constraints:-none}."
 [[ "$(hrun stat -c '%u %a' "$v_site_ca" "${v_site_ca}/ca.key" "${v_site}/site.key")" == $'0 700\n0 600\n0 600' ]] ||
   fail "V's site CA and site key are not root's alone."
@@ -4257,6 +4280,7 @@ for name in $v_hosts; do
     fail "before publish, something answered HTTPS for ${name} on 443."
   fi
 done
+[[ -z "$(v_network $v_hosts)" ]] || fail "before publish, V's names were answered for: $(v_network $v_hosts)."
 # The site CA's key: in its file alone, in no container, configuration, record or log.
 v_key_line="$(hrun sed -n '2p' "${v_site_ca}/ca.key")"
 [[ ${#v_key_line} -ge 40 ]] || fail "V's site CA key could not be read for the check."
@@ -4299,7 +4323,7 @@ v_served() { # v_served <host name> [<CA file>]: `<status> <HTTP version>` of th
   hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{http_version}' --max-time 10 \
     --cacert "${2:-${stage}/v-site-ca.crt}" --resolve "${1}:443:${v_ip}" "https://${1}/api/v1/health/ready" || true
 }
-[[ "$(v_served "${v}.installer.test")" == "200 2" ]] || fail "V's API answered $(v_served "${v}.installer.test") through the listener."
+[[ "$(v_served "$v_name")" == "200 2" ]] || fail "V's API answered $(v_served "$v_name") through the listener."
 for name in $v_hosts; do
   redirect="$(hrun curl -s --noproxy '*' -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 5 -H "Host: ${name}" "http://${v_ip}/" || true)"
   [[ "$redirect" == "308 https://${name}/" ]] || fail "port 80 answered ${name} with ${redirect}, not a redirect to HTTPS."
@@ -4308,6 +4332,29 @@ for name in $v_hosts; do
   fi
 done
 pass "publish opens V's sites with the site certificate, verified against the exported site CA alone over HTTP/2, port 80 redirecting"
+
+# V's names, on its network: answered for by the one container on the host's network, as it was made.
+[[ "$(v_network $v_hosts | sort)" == "$(printf '%s %s\n' "${v}-files.local" "$v_ip" "$v_name" "$v_ip" | sort)" ]] ||
+  fail "V's names are not answered for on its network as leading to ${v_ip}: $(v_network $v_hosts | paste -sd, -)."
+for id in $(docker ps --all --quiet --filter "label=com.docker.compose.project=ekklesia-${v}"); do
+  made="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}} {{.HostConfig.NetworkMode}} {{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{json .HostConfig.CapDrop}} {{json .HostConfig.CapAdd}}{{range .Mounts}} {{.Destination}}:{{.RW}}{{end}}' "$id")"
+  case "$made" in
+  "announce host 65534:65534 true [\"ALL\"] null /run/ekklesia-announce:false") ;;
+  announce\ * | *\ host\ *) fail "V has a container on the host's network that it may not have: ${made}." ;;
+  esac
+done
+installer v-status 0 status --answers "${stage}/answers/v.env"
+expect_output "V's status" "Names on your network: ${v}-files.local, ${v_name}, found, and leading here."
+docker stop "ekklesia-${v}-announce-1" >/dev/null || fail "V's names service could not be stopped."
+[[ -z "$(v_network $v_hosts)" ]] || fail "V's names are answered for by something other than its service."
+installer v-status-off 0 status --answers "${stage}/answers/v.env"
+expect_output "V's status without its names" "Names on your network: NOT all found: ${v}-files.local is not found; ${v_name} is not found."
+docker start "ekklesia-${v}-announce-1" >/dev/null || fail "V's names service could not be started again."
+for _ in $(seq 1 20); do
+  [[ -z "$(v_network $v_hosts)" ]] || break
+  sleep 1
+done
+pass "from publish on V answers for its names on its own network, from one container that has the host's network and nothing else; before it, and without that container, nobody does"
 
 # A re-run changes nothing; another mode is refused.
 v_before="$(instance_state "$v")"
@@ -4331,8 +4378,8 @@ expect_output "V's renewal" "site: less than a third of its lifetime is left; re
 expect_output "V's renewal" "site: renewed; routing restarted and serves it, verified by name and chain."
 v_new_serial="$(hrun openssl x509 -noout -serial -in "${v_site}/site.crt")"
 [[ "$v_new_serial" != "$v_old_serial" ]] || fail "V's site certificate was not renewed."
-[[ "$(v_serial "${v}.installer.test")" == "$v_new_serial" ]] || fail "V's listener does not serve the renewed site certificate."
-[[ "$(v_served "${v}.installer.test")" == "200 2" ]] || fail "V's API answered $(v_served "${v}.installer.test") after the renewal."
+[[ "$(v_serial "$v_name")" == "$v_new_serial" ]] || fail "V's listener does not serve the renewed site certificate."
+[[ "$(v_served "$v_name")" == "200 2" ]] || fail "V's API answered $(v_served "$v_name") after the renewal."
 hrun openssl verify -CAfile "${stage}/v-site-ca.crt" "${v_site}/site.crt" >/dev/null || fail "V's renewed certificate is not from its site CA."
 pass "V's site certificate, in its last third, is renewed from the site CA, the routing service restarted, and the new one served and verified"
 
@@ -4345,7 +4392,7 @@ installer v-rotate-begin 0 ca-rotate --site --answers "${stage}/answers/v.env"
 expect_output "V's rotation begun" "ekklesia-install site-ca export --instance ${v} --out FILE"
 expect_output "V's rotation begun" "site: verified by name and chain."
 [[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${v_site_ca}/ca.crt")" == 2 ]] || fail "V's site CA's trust is not the old CA and the new while it rotates."
-[[ "$(v_serial "${v}.installer.test")" == "$v_new_serial" ]] || fail "V's listener changed its certificate as the rotation began."
+[[ "$(v_serial "$v_name")" == "$v_new_serial" ]] || fail "V's listener changed its certificate as the rotation began."
 installer v-export-new 0 site-ca export --answers "${stage}/answers/v.env" --out "${stage}/v-site-ca-new.crt"
 expect_output "V's new site CA exported" "wrote the NEW site CA's certificate"
 v_next_fingerprint="$(hrun openssl x509 -noout -fingerprint -sha256 -in "${stage}/v-site-ca-new.crt" | sed 's/^[^=]*=//')"
@@ -4356,11 +4403,11 @@ expect_output "V's finish before the confirm" "confirm it first (ekklesia-instal
 installer v-rotate-confirm 0 ca-rotate --site --answers "${stage}/answers/v.env" --confirm "$v"
 expect_output "V's rotation confirmed" "Every server certificate is issued by the new CA, and verified by name and chain."
 hrun openssl verify -CAfile "${stage}/v-site-ca-new.crt" "${v_site}/site.crt" >/dev/null || fail "V's site certificate is not the new site CA's after the confirm."
-[[ "$(v_serial "${v}.installer.test")" == "$(hrun openssl x509 -noout -serial -in "${v_site}/site.crt")" ]] ||
+[[ "$(v_serial "$v_name")" == "$(hrun openssl x509 -noout -serial -in "${v_site}/site.crt")" ]] ||
   fail "V's listener does not serve the site certificate reissued from the new site CA."
-[[ "$(v_served "${v}.installer.test" "${stage}/v-site-ca-new.crt")" == "200 2" ]] ||
-  fail "V's API answered $(v_served "${v}.installer.test" "${stage}/v-site-ca-new.crt") against the new site CA alone."
-[[ "$(v_served "${v}.installer.test")" != "200 2" ]] || fail "a device trusting only the old site CA still reached V after the reissue."
+[[ "$(v_served "$v_name" "${stage}/v-site-ca-new.crt")" == "200 2" ]] ||
+  fail "V's API answered $(v_served "$v_name" "${stage}/v-site-ca-new.crt") against the new site CA alone."
+[[ "$(v_served "$v_name")" != "200 2" ]] || fail "a device trusting only the old site CA still reached V after the reissue."
 installer v-rotate-finish 0 ca-rotate --site --answers "${stage}/answers/v.env" --finish --confirm "$v"
 expect_output "V's rotation finished" "every device that trusts the site CA: it may now drop the old CA, and must keep the new one."
 [[ "$(hrun grep -c 'BEGIN CERTIFICATE' "${v_site_ca}/ca.crt")" == 1 ]] || fail "V's old site CA is still trusted after the rotation finished."
@@ -4369,7 +4416,7 @@ expect_output "V's rotation finished" "every device that trusts the site CA: it 
 [[ "$(hrun stat -c '%u %a' "${v_site_ca}/archive")" == "0 700" ]] || fail "V's old site CA is not archived root-only."
 installer v-after-rotation 0 install --answers "${stage}/answers/v.env"
 expect_verified_again "V after its rotation" "doctor"
-[[ "$(v_served "${v}.installer.test" "${stage}/v-site-ca-new.crt")" == "200 2" ]] || fail "V's API is not served after its rotation."
+[[ "$(v_served "$v_name" "${stage}/v-site-ca-new.crt")" == "200 2" ]] || fail "V's API is not served after its rotation."
 pass "ca-rotate --site: the new site CA beside the old and exported for the devices, the site certificate reissued from it once confirmed and served, then the new CA alone"
 
 # After a compromise (ADR 0112 §8, "Compromise"; ADR 0102 §15), rotate replaces the site CA at once, with
@@ -4385,9 +4432,9 @@ v_rotated_fingerprint="$(hrun openssl x509 -noout -fingerprint -sha256 -in "${v_
 expect_output "rotate on V" "after checking its SHA-256 fingerprint ${v_rotated_fingerprint}"
 installer v-export-rotated 0 site-ca export --answers "${stage}/answers/v.env" --out "${stage}/v-site-ca-rotated.crt"
 hrun openssl verify -CAfile "${stage}/v-site-ca-rotated.crt" "${v_site}/site.crt" >/dev/null || fail "V's site certificate is not the rotated site CA's."
-[[ "$(v_served "${v}.installer.test" "${stage}/v-site-ca-rotated.crt")" == "200 2" ]] ||
-  fail "V's API answered $(v_served "${v}.installer.test" "${stage}/v-site-ca-rotated.crt") against the site CA rotate made."
-[[ "$(v_served "${v}.installer.test" "${stage}/v-site-ca-new.crt")" != "200 2" ]] ||
+[[ "$(v_served "$v_name" "${stage}/v-site-ca-rotated.crt")" == "200 2" ]] ||
+  fail "V's API answered $(v_served "$v_name" "${stage}/v-site-ca-rotated.crt") against the site CA rotate made."
+[[ "$(v_served "$v_name" "${stage}/v-site-ca-new.crt")" != "200 2" ]] ||
   fail "a device trusting only the site CA from before rotate still reached V."
 pass "rotate on V replaces the site CA at once: the site certificate issued again from a new one and served, the one from before refused"
 

@@ -833,3 +833,18 @@ identifiers were never affected.
   gives it a temporary one through the socket for recovery mode, and removes it again afterwards.
 
 No migration, permission, or contract changes.
+
+## Names on your own network, with no DNS
+
+**For operators:** a new answer, `ANNOUNCE=yes`, with `CERTIFICATES=private-ca`. The server then answers
+for its own host names on its own network, so phones and computers there find `church.local` with no
+domain and nothing typed into a router. Every host name is one word and `.local`, and the first install
+refuses a name another device already answers for. One small container, `announce`, does it: the
+installation's only one on the host's own network, with no root and nothing it can write
+([deploy/README.md](../../deploy/README.md#names-on-your-own-network)).
+
+An installation that exists stays as it is: nothing answers unless `ANNOUNCE=yes` was given at its
+first install.
+
+A new site CA is now named for the installation's `HOSTNAME`, not for whichever of its host names
+sorts first. One that exists keeps its name until it is replaced.
