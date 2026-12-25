@@ -5,6 +5,23 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Before you use it: what has not been tried yet (ADR 0102, slice S11; ADR 0123 §7)
+
+This entry stays, shortened, until each check below is recorded on #50.
+
+- **Moving to a new server is hard.** The restore works, but the whole move asks for long recovery keys
+  14 times. In a hands-on test, a person with step-by-step help could not finish it. Once the old
+  server is shut down for the move with `fence`, it can't be started again, so have both recovery
+  records at hand first. A simpler way is being designed (#328).
+- **A Cloudflare tunnel made by the installer has not been tried on a real Cloudflare account,** only
+  against a stand-in for Cloudflare's API. Don't rely on it yet. Certificates through Cloudflare's DNS
+  were tested for real, and worked.
+- **No upgrade between two published releases has been done yet.** Upgrade and rollback have only been
+  tested automatically, between test releases.
+- **Backups have not been tried on a real NAS.** The share must support SMB 3 with encryption, and the
+  installer refuses one that doesn't.
+- **Recovering after a break-in** has only been tested automatically.
+
 ## A quiesced backup no longer refuses when a stopped service is found running (#231)
 
 **For operators:** a quiesced backup (`backup --quiesced`, and every upgrade's restore point) could,

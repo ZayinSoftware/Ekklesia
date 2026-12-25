@@ -10,8 +10,8 @@
   - Stage 2.5a's thirteen acceptance criteria and slice S11
     ([0102](0102-stage-2-5a-installation-and-operational-setup.md)). Stage 2.5a is complete only when
     each is met and recorded;
-  - everything 0.2.11 itself waits for, including what
-    [0123](0123-managed-tunnel-ledger-backups-and-takeover-rebind.md) §7 asks for before it;
+  - what 0.2.11 itself waits for. [0123](0123-managed-tunnel-ledger-backups-and-takeover-rebind.md) §7
+    says, separately, that the release does not wait for the real Cloudflare run;
   - Track A: Stage 2 still resumes at M4 once Stage 2.5a is complete and released;
   - every other rule of 0106, and every security, review, verification and release requirement.
 - Related: [0053](0053-standalone-module-development-packages.md) (modules build against the

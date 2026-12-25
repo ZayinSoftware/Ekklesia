@@ -903,7 +903,7 @@ The interactive prompts are verified in the attended exit proof (S11). **Next is
 
 These checks are still open. Each is due **before the first real church installation goes into use** (Core ADR 0137), and Stage 2.5a is complete only once all of them are met and recorded:
 - the move to a second server, carried through to that server's first backup;
-- a tunnel the installer makes, against a real Cloudflare account. This one is also due before 0.2.11 is published (Core ADR 0123 §7);
+- a tunnel the installer makes, against a real Cloudflare account (Core ADR 0123 §7);
 - disk encryption confirmed on the server that installation runs on (Core ADR 0102, decision C1);
 - backups to that installation's real storage, with each storage protection confirmed;
 - an upgrade and a rollback between two published releases;
