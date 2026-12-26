@@ -976,7 +976,7 @@ cover every version.
 A ruleset it cannot read, or whose bypass list it is not shown, is a refusal: an organization's
 ruleset shows its bypass list only to an organization owner. A disabled or evaluate-only ruleset
 counts for nothing. Otherwise it prints one line: each `release-authorization/v*` ruleset, the rules
-it was checked for, and when GitHub last changed it. Set that line as the
+it was checked for, and when GitHub last changed it, in UTC. Set that line as the
 variable, for example with
 `gh variable set EKKLESIA_RELEASE_AUTHORIZATION_RULESETS --env release --body '<the line>'`.
 Run it again on the day of each release, just before the run, and set the line again: it comes out
@@ -990,7 +990,11 @@ authorization beyond Write's reach** reads, with the App's token:
   deleted, replaced, switched off, set to evaluate, narrowed so that it no longer covers the version,
   or that lost the rule, holds nothing, and the step refuses;
 - whether the App itself may bypass the rules that stop the copy moving or being deleted;
-- each recorded ruleset's `updated_at`. Any difference from the line refuses.
+- each recorded ruleset's `updated_at`. Any difference from the line refuses. It is compared as a
+  moment, not as text: GitHub writes a ruleset's times in the reader's time zone, so the
+  administrator's login and the App read the same moment differently (`10:59:23.088-06:00` and
+  `16:59:23.088Z`). Until 0.2.13 the line kept the administrator's form and the step compared text,
+  which refused 0.2.12's first run although nothing had changed.
 
 A missing, empty or unreadable line, rules or a ruleset that cannot be read, and anything the line
 does not cover are refusals, and nothing is kept. A ruleset added after the check is in no line: it

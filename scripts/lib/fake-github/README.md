@@ -45,7 +45,10 @@ and serves until it is stopped. The same control methods are called with `POST
   forbids the change and the actor cannot bypass that one, whatever the others allow. Bypass actors
   can be organization owners, repository roles, or apps (the GitHub Actions app, id 15368, for job
   tokens). Only administrators see a ruleset's bypass list. Each change to a ruleset, its bypass
-  list included, moves its `updated_at` on. The rules are enforced alike for REST ref changes, for
+  list included, moves its `updated_at` on. A ruleset's times are written in the reader's time zone,
+  as GitHub writes them: the request's `Time-Zone` header, else the user's own zone (`addUser`'s
+  `timeZone`), else UTC, which is how an installation token reads them. So the same moment reads
+  differently for an administrator and for the release App. The rules are enforced alike for REST ref changes, for
   tags a release creates when it is published, and for Git pushes, which are refused with GitHub's
   `GH013` wording.
 - **Releases.** Drafts are invisible to readers and to tag lookups. Publishing creates the tag from

@@ -833,7 +833,8 @@ async function landOnMain(
 beforeAll(async () => {
   github = new FakeGitHub({ root: path.join(work, "github") });
   origins = await github.start();
-  admin = github.addUser("org-owner", { orgAdmin: true }).token;
+  // GitHub writes a ruleset's times in a person's own time zone, and in UTC for the release App.
+  admin = github.addUser("org-owner", { orgAdmin: true, timeZone: "America/Chicago" }).token;
   github.addUser(MAINTAINER);
   github.addUser("a-writer");
   github.createRepository({ immutableReleases: true, name: "Ekklesia", owner: OWNER });

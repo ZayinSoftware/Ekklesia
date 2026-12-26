@@ -3393,10 +3393,24 @@ const isKeptCopyRule = (value: unknown): value is KeptCopyRule =>
 /** A ruleset as a repository administrator verified it: the rules it holds, and its last change. */
 export interface VerifiedRuleset {
   readonly id: number;
-  /** GitHub's `updated_at` when it was verified. Any change to the ruleset moves it on. */
+  /**
+   * GitHub's `updated_at` when it was verified, written in UTC. Any change to the ruleset moves it
+   * on. GitHub writes it in the reader's time zone, so it is compared as a moment, never as text.
+   */
   readonly updatedAt: string;
   readonly holds: readonly KeptCopyRule[];
 }
+
+/**
+ * The moment one of GitHub's times names, in milliseconds; undefined when it names none. GitHub
+ * writes a ruleset's times in the reader's time zone: an administrator may read `10:59:23.088-06:00`
+ * where the release App reads `16:59:23.088Z`, the same moment.
+ */
+const momentOf = (value: unknown): number | undefined => {
+  if (typeof value !== "string" || value === "") return undefined;
+  const moment = Date.parse(value);
+  return Number.isFinite(moment) ? moment : undefined;
+};
 
 /** A ruleset as GitHub shows it to this credential: `bypass_actors` only to an administrator. */
 interface RulesetView {
@@ -3477,7 +3491,8 @@ export async function verifyAuthorizationRulesets(
       );
       continue;
     }
-    if (typeof ruleset.updated_at !== "string" || ruleset.updated_at === "") {
+    const changedAt = momentOf(ruleset.updated_at);
+    if (changedAt === undefined) {
       problems.push(`GitHub does not say when ${rulesetName(id, ruleset)} last changed.`);
       continue;
     }
@@ -3489,7 +3504,10 @@ export async function verifyAuthorizationRulesets(
     const holds = restricts.filter((type) =>
       type === "creation" ? onlyTheApp : bypass.length === 0,
     );
-    if (holds.length > 0) record.push({ holds, id, updatedAt: ruleset.updated_at });
+    // In UTC, so the record is the same whoever prints it, wherever they are.
+    if (holds.length > 0) {
+      record.push({ holds, id, updatedAt: new Date(changedAt).toISOString() });
+    }
   }
   const held = new Set(record.flatMap((entry) => entry.holds));
   if (!held.has("creation")) {
@@ -3527,15 +3545,18 @@ export function verifiedRulesetsFrom(
       !Number.isSafeInteger(entry.id) ||
       entry.id <= 0 ||
       record.has(entry.id) ||
-      typeof entry.updatedAt !== "string" ||
-      entry.updatedAt === "" ||
+      momentOf(entry.updatedAt) === undefined ||
       !Array.isArray(entry.holds) ||
       entry.holds.length === 0 ||
       !entry.holds.every(isKeptCopyRule)
     ) {
       return undefined;
     }
-    record.set(entry.id, { holds: entry.holds, id: entry.id, updatedAt: entry.updatedAt });
+    record.set(entry.id, {
+      holds: entry.holds,
+      id: entry.id,
+      updatedAt: entry.updatedAt as string,
+    });
   }
   return record;
 }
@@ -3582,7 +3603,9 @@ export async function keptCopyRuleProblems(
       unreadable.add(`Ruleset ${entry.id}, which protects ${ref}, could not be read.`);
       continue;
     }
-    if (ruleset.updated_at !== entry.updatedAt) {
+    // The same moment, whatever time zone GitHub wrote it in for this credential or the
+    // administrator's: any change to the ruleset moves it on.
+    if (momentOf(ruleset.updated_at) !== momentOf(entry.updatedAt)) {
       changed.add(
         `${rulesetName(entry.id, ruleset)} changed after a repository administrator verified it.`,
       );
