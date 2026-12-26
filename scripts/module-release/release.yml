@@ -1,0 +1,615 @@
+# The release workflow of every first-party Ekklesia module. A module keeps this file, byte for byte, as
+# `.github/workflows/release.yml`: it is `scripts/module-release/release.yml` of the Ekklesia release its
+# `ci/release-tool.env` pins, and `plan` refuses to release from any other text. Change it in Ekklesia,
+# where its tests are, then copy it here together with the pin.
+#
+# How to make a release, what each job proves, the settings it needs, and what to do when one fails:
+# https://github.com/ZayinSoftware/Ekklesia/blob/main/docs/module-development/releasing.md
+#
+# What keeps it safe, in the order it is checked:
+#   * Only workflow_dispatch starts it. Who started the run, and who triggered this attempt, must both be
+#     listed in .github/release-maintainers.txt, on main (a dry run may be rehearsed on any branch).
+#   * No job can write with its own token. The release App's token is minted only in `record`,
+#     `finalize` and `abandon`, and only `authorize` can sign. Those four run in the `release`
+#     environment, which admits only main and waits for the maintainer's approval.
+#   * The release tool, the release authorization code and the verifier come only from the pinned
+#     Ekklesia release, fetched before the job is given a credential.
+#   * Inputs reach the tool as environment variables, never as shell text.
+#   * The module says how it is checked, packaged and installed: `pnpm verify`, `ci/package.sh`,
+#     `ci/fetch-platform.sh` and `ci/integration.sh`. They run only in `prepare`, which holds no
+#     credential that can write.
+name: Release module
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version (such as 0.3.1)
+        required: true
+        type: string
+      title:
+        description: Title (optional)
+        required: false
+        type: string
+      notes:
+        description: Notes (optional)
+        required: false
+        type: string
+      prerelease:
+        description: Pre-release
+        required: false
+        default: true
+        type: boolean
+      dry_run:
+        description: Dry run
+        required: false
+        default: false
+        type: boolean
+      abandon:
+        description: Delete this version's draft instead (only once main's unfinished-releases record lists it)
+        required: false
+        default: false
+        type: boolean
+
+# Every job states what its own token may do.
+permissions: {}
+
+# Never two releases at once, and never one cancelled part way. A rerun resumes safely.
+concurrency:
+  group: release-module
+  cancel-in-progress: false
+
+env:
+  TOOL: build/release-tool/scripts/module-release
+  AUTHORIZATION: build/release-tool/deploy/scripts/release-authorization.mjs
+
+jobs:
+  prepare:
+    if: ${{ !inputs.abandon }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # Read-only: CI evidence is read from check runs and the workflow runs that made them.
+    permissions:
+      contents: read
+      checks: read
+      actions: read
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      version: ${{ steps.plan.outputs.version }}
+      # The release manifest `seal` wrote: every later job trusts what it was handed only at this digest.
+      release_manifest_sha256: ${{ steps.seal.outputs.release_manifest_sha256 }}
+    env:
+      DOCKER_BUILDKIT: "1"
+      # Names the Docker stacks this job starts, so its cleanup removes exactly these.
+      EKKLESIA_CI_JOB_KEY: module-release
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: Fetch the pinned release tool
+        run: bash ci/fetch-platform.sh ci/release-tool.env build/release-tool
+
+      - name: Fetch the pinned verifier
+        run: node "$AUTHORIZATION" acquire "$RUNNER_TEMP/verifier.tar.gz"
+
+      # Read-only: who, where, which version, and what already exists.
+      - name: Check the release is allowed
+        id: plan
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_TITLE: ${{ inputs.title }}
+          RELEASE_NOTES: ${{ inputs.notes }}
+          RELEASE_PRERELEASE: ${{ inputs.prerelease }}
+          RELEASE_DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RELEASE_APP_ID: ${{ vars.MODULE_RELEASE_APP_ID }}
+          RELEASE_VERIFIER_ARCHIVE: ${{ runner.temp }}/verifier.tar.gz
+          RELEASE_TRUST_STATE: ${{ runner.temp }}/sigstore-trust
+        run: python3 "$TOOL/release.py" plan
+
+      # main's tip plus the version edit and nothing else. Nothing is pushed.
+      - name: Make the release commit
+        id: commit
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+        run: python3 "$TOOL/release.py" commit
+
+      # From here the tree is the release commit.
+      - name: Check out the release commit
+        env:
+          RELEASE_COMMIT: ${{ steps.commit.outputs.commit }}
+        run: git checkout --quiet --detach "$RELEASE_COMMIT"
+
+      - name: Check every versioned file states the version
+        run: python3 "$TOOL/release.py" check
+
+      - name: Set up Node.js at the release's version
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: Install (frozen lockfile)
+        run: |
+          corepack enable
+          corepack install
+          pnpm install --frozen-lockfile
+
+      # The module's own gate, now on the release commit.
+      - name: Verify the release commit
+        run: pnpm verify
+
+      # The only package build in the workflow, with the release commit as its source revision.
+      - name: Build the Module Package once
+        id: package
+        env:
+          MODULE_SOURCE_REVISION: ${{ steps.commit.outputs.commit }}
+        run: bash ci/package.sh build/release-assets
+
+      - name: Verify the Module Package names the version and the release commit
+        env:
+          EXPECTED_PACKAGE_SHA256: ${{ steps.package.outputs.sha256 }}
+          RELEASE_VERSION: ${{ steps.plan.outputs.version }}
+          RELEASE_COMMIT: ${{ steps.commit.outputs.commit }}
+        run: python3 "$TOOL/release_assets.py" verify-package build/release-assets "v$RELEASE_VERSION" "$RELEASE_COMMIT"
+
+      # The exact package, installed into the oldest Ekklesia the module supports (ci/platform.env).
+      - name: Fetch the pinned Ekklesia release
+        run: bash ci/fetch-platform.sh
+
+      - name: Pull Docker Hub images through a mirror
+        run: bash build/platform/scripts/ci-docker-hub-mirror.sh
+
+      - name: Install the module into Ekklesia and use it
+        env:
+          EXPECTED_PACKAGE_SHA256: ${{ steps.package.outputs.sha256 }}
+        run: bash ci/integration.sh "$GITHUB_WORKSPACE/build/release-assets"
+
+      - name: Remove this job's Docker stacks
+        if: always()
+        run: |
+          if [ -f build/platform/scripts/ci-sweep.sh ]; then
+            bash build/platform/scripts/ci-sweep.sh --job
+          fi
+
+      # Ekklesia's redistribution gate. A package with no covered native code needs no source and is
+      # approved without any; for every other one, `build` writes what `verify` then requires.
+      - name: Build and verify the corresponding source
+        run: |
+          package="$(find build/release-assets -maxdepth 1 -type f -name '*.tar.gz')"
+          pnpm exec ekklesia-corresponding-source acquire \
+            --package "$package" --cache "$RUNNER_TEMP/corresponding-sources"
+          pnpm exec ekklesia-corresponding-source build \
+            --package "$package" --cache "$RUNNER_TEMP/corresponding-sources" --out build/release-assets
+          pnpm exec ekklesia-corresponding-source verify \
+            --package "$package" \
+            --source "${package%.tar.gz}-corresponding-source.tar.gz" \
+            --metadata "${package%.tar.gz}.redistribution.json"
+
+      # Every file of the release, the package naming this version and commit, its manifest exactly the
+      # release commit's, and the release manifest that describes them.
+      - name: Seal what was proven
+        id: seal
+        env:
+          EXPECTED_PACKAGE_SHA256: ${{ steps.package.outputs.sha256 }}
+        run: python3 "$TOOL/release.py" seal build/release-assets
+
+      # This is the run's own artifact, not a release file: a dry run publishes nothing.
+      - name: Hand the proven release on
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-prepared
+          path: build/release-prepared/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Say what a dry run proved
+        if: steps.plan.outputs.mode == 'dry-run'
+        run: |
+          echo "Dry run complete: this release is allowed, and its commit and its files are proven."
+          echo "Nothing was pushed, tagged, published, or released. Run again without Dry run to release."
+
+  record:
+    needs: prepare
+    if: needs.prepare.outputs.mode == 'release' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: Fetch the pinned release tool
+        run: bash ci/fetch-platform.sh ci/release-tool.env build/release-tool
+
+      # Before any credential is used: a writer who re-runs a maintainer's run is refused here.
+      - name: Check who started this attempt
+        env:
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: python3 "$TOOL/release.py" actors
+
+      - name: Receive the release the gate proved
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-prepared
+          path: build/release-prepared/
+
+      - name: Fetch the pinned verifier
+        run: node "$AUTHORIZATION" acquire "$RUNNER_TEMP/verifier.tar.gz"
+
+      # The only write credential: the release App's token, for this repository's contents only,
+      # revoked when the job ends.
+      - name: Mint the release App's token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.MODULE_RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MODULE_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      # A draft release with every file, and release/v<version> and the tag at the release commit.
+      # Nothing is published.
+      - name: Record the release on GitHub
+        env:
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_APP_ID: ${{ vars.MODULE_RELEASE_APP_ID }}
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          RELEASE_VERIFIER_ARCHIVE: ${{ runner.temp }}/verifier.tar.gz
+          RELEASE_TRUST_STATE: ${{ runner.temp }}/sigstore-trust
+        run: python3 "$TOOL/release.py" record
+
+      # What `record` read back from the draft, for `verify`, whose read-only token cannot see one.
+      - name: Hand the draft's files on
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-recorded
+          path: build/release-recorded/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Say how to finish a failed release
+        if: failure()
+        run: |
+          echo "The release was not recorded completely. Nothing was overwritten or deleted, and nothing is published."
+          echo "Run this workflow again with the same version: it verifies what exists and resumes."
+
+  # Read-only, with no environment, no App token and no secret: the draft, through what `record` read
+  # back, and again whatever it can prove for itself.
+  verify:
+    needs: [prepare, record]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: Fetch the pinned release tool
+        run: bash ci/fetch-platform.sh ci/release-tool.env build/release-tool
+
+      - name: Receive the release the gate proved
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-prepared
+          path: build/release-prepared/
+
+      - name: Receive the draft's files as record read them back
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-recorded
+          path: build/release-recorded/
+
+      - name: Verify the draft against the release manifest
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+          RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+        run: python3 "$TOOL/release.py" verify
+
+      # The redistribution gate again, on the files the draft served, with the tools the release commit
+      # locks. Checked above: the tag is the release commit.
+      - name: Check out the release's tag
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: refs/tags/v${{ needs.prepare.outputs.version }}
+          path: build/release-tag
+          persist-credentials: false
+
+      - name: Install the release's tools (frozen lockfile)
+        working-directory: build/release-tag
+        run: |
+          corepack enable
+          corepack install
+          pnpm install --frozen-lockfile
+
+      - name: Verify the read-back package's corresponding source
+        working-directory: build/release-tag
+        run: |
+          files="$GITHUB_WORKSPACE/build/release-recorded/files"
+          package="$(find "$files" -maxdepth 1 -type f -name '*.tar.gz' ! -name '*-corresponding-source.tar.gz')"
+          pnpm exec ekklesia-corresponding-source verify \
+            --package "$package" \
+            --source "${package%.tar.gz}-corresponding-source.tar.gz" \
+            --metadata "${package%.tar.gz}.redistribution.json"
+
+      - name: Say how to finish a failed release
+        if: failure()
+        run: |
+          echo "The draft was not verified. Nothing is published."
+          echo "Read the refusal: if the draft holds other files than the release manifest names, delete them from the draft and run this workflow again."
+
+  # Signs the release authorization every installer verifies, with the job's own ID token through
+  # Sigstore. It holds no App token and no secret, and writes no contents.
+  authorize:
+    needs: [prepare, record, verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+      # Sigstore signs with the job's own ID token, and actions/attest stores the bundle on GitHub.
+      id-token: write
+      attestations: write
+    outputs:
+      authorization_sha256: ${{ steps.authorized.outputs.authorization_sha256 }}
+      authorized_manifest_sha256: ${{ steps.earlier.outputs.manifest_sha256 }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: Fetch the pinned release tool
+        run: bash ci/fetch-platform.sh ci/release-tool.env build/release-tool
+
+      - name: Check who started this attempt
+        env:
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: python3 "$TOOL/release.py" actors
+
+      - name: Receive the release the gate proved
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-prepared
+          path: build/release-prepared/
+
+      # The kept copy beyond Write's reach first, then GitHub's attestation store. It signs nothing: it
+      # writes every file the release carries to one directory and, when the version was never
+      # authorized, what to sign.
+      - name: Look for an earlier authorization of this version
+        id: earlier
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+          RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+        run: >-
+          python3 "$TOOL/release.py" authorization find
+          --bundle build/release-authorized/ekklesia-release-authorization.sigstore.json
+          --predicate "$RUNNER_TEMP/authorization-predicate.json"
+          --subjects "$RUNNER_TEMP/authorization-subjects.txt"
+          --files "$RUNNER_TEMP/release-files"
+
+      - name: Sign the release authorization
+        id: attest
+        if: steps.earlier.outputs.found == 'false'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: ${{ runner.temp }}/authorization-subjects.txt
+          predicate-type: ${{ steps.earlier.outputs.predicate_type }}
+          predicate-path: ${{ runner.temp }}/authorization-predicate.json
+
+      - name: Take the signed bundle
+        if: steps.earlier.outputs.found == 'false'
+        env:
+          SIGNED_BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+        run: |
+          mkdir -p build/release-authorized
+          cp "$SIGNED_BUNDLE" build/release-authorized/ekklesia-release-authorization.sigstore.json
+
+      - name: Fetch the pinned verifier
+        run: node "$AUTHORIZATION" acquire "$RUNNER_TEMP/verifier.tar.gz"
+
+      # Nothing is handed on unless it verifies, over every file, as an installer verifies it.
+      - name: Verify the authorization as an installer does
+        id: authorized
+        env:
+          RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          RELEASE_VERIFIER_ARCHIVE: ${{ runner.temp }}/verifier.tar.gz
+          RELEASE_TRUST_STATE: ${{ runner.temp }}/sigstore-trust
+        run: >-
+          python3 "$TOOL/release.py" authorization verify
+          --bundle build/release-authorized/ekklesia-release-authorization.sigstore.json
+          --files "$RUNNER_TEMP/release-files"
+
+      - name: Keep the authorization for finalize
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-authorized
+          path: build/release-authorized/
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Say how to finish a failed release
+        if: failure()
+        run: |
+          echo "The release was not authorized by this attempt. Nothing was overwritten or deleted, and nothing is published."
+          echo "Re-run this run's failed jobs: it hands on any authorization this run already signed."
+          echo "Once one is signed, it is the version's only one: a new run is refused until finalize has kept it."
+
+  finalize:
+    needs: [prepare, record, verify, authorize]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: Fetch the pinned release tool
+        run: bash ci/fetch-platform.sh ci/release-tool.env build/release-tool
+
+      - name: Check who started this attempt
+        env:
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: python3 "$TOOL/release.py" actors
+
+      - name: Receive the release the gate proved
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-prepared
+          path: build/release-prepared/
+
+      - name: Receive the authorization
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-authorized
+          path: build/release-authorized/
+
+      - name: Fetch the pinned verifier
+        run: node "$AUTHORIZATION" acquire "$RUNNER_TEMP/verifier.tar.gz"
+
+      - name: Mint the release App's token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.MODULE_RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MODULE_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      # Checks everything again, keeps the authorization where nobody can move it, publishes, and
+      # succeeds only when anyone can read the release published and immutable, with every file's exact
+      # bytes, and its authorization verifies over them.
+      - name: Publish the release and verify it
+        env:
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          AUTHORIZATION_SHA256: ${{ needs.authorize.outputs.authorization_sha256 }}
+          AUTHORIZED_MANIFEST_SHA256: ${{ needs.authorize.outputs.authorized_manifest_sha256 }}
+          RELEASE_AUTHORIZATION_RULESETS: ${{ vars.MODULE_RELEASE_AUTHORIZATION_RULESETS }}
+          RELEASE_VERIFIER_ARCHIVE: ${{ runner.temp }}/verifier.tar.gz
+          RELEASE_TRUST_STATE: ${{ runner.temp }}/sigstore-trust
+        run: python3 "$TOOL/release.py" finalize
+
+      - name: Keep the release report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-report
+          path: build/release-prepared/release-report.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Say how to finish a failed release
+        if: failure()
+        run: |
+          echo "The release did not finish. Nothing was overwritten or deleted."
+          echo "Its authorization is signed: re-run this run's failed jobs, not a new run, to finish it."
+
+  # Instead of a release: deletes the drafts of a version main's record resolves, and nothing else. Its
+  # tag and release branch stay, so the version stays spent.
+  abandon:
+    if: ${{ inputs.abandon && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release
+    permissions:
+      contents: read
+    steps:
+      # Refused before anything else, so no credential exists (`release.py abandon` refuses it too).
+      - name: Refuse a dry run
+        if: ${{ inputs.dry_run }}
+        run: |
+          echo "::error::Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run."
+          exit 1
+
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: Fetch the pinned release tool
+        run: bash ci/fetch-platform.sh ci/release-tool.env build/release-tool
+
+      - name: Check who started this attempt
+        env:
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: python3 "$TOOL/release.py" actors
+
+      - name: Fetch the pinned verifier
+        run: node "$AUTHORIZATION" acquire "$RUNNER_TEMP/verifier.tar.gz"
+
+      - name: Mint the release App's token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.MODULE_RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.MODULE_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      # Refused unless main's .github/unfinished-releases.txt records the version and every line of it
+      # holds.
+      - name: Abandon the version
+        env:
+          RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RELEASE_VERIFIER_ARCHIVE: ${{ runner.temp }}/verifier.tar.gz
+          RELEASE_TRUST_STATE: ${{ runner.temp }}/sigstore-trust
+        run: python3 "$TOOL/release.py" abandon
