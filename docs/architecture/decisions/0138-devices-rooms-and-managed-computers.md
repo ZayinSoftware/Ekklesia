@@ -191,12 +191,23 @@ Running things keep running in every case.
 
 - **The exception, and its limit.** While Ekklesia is unreachable, the node accepts commands only for
   roles that were assigned, only from controls that were approved, and only from roles declared
-  `public` or `internal`. It does so until 14 days after it last heard from Ekklesia. Then it accepts no
-  new command. What is running is left alone. Fourteen days covers two Sundays after a failure on any
-  day of the week.
-- **The limit is measured so that a wrong clock cannot extend it.** The node counts both the time on
-  its clock and the time it has been running since it last heard from Ekklesia, and uses the longer. A
-  clock set back can never give it more than 14 days of running.
+  `public` or `internal`. It does so for at most 14 days after it last heard from Ekklesia. Fourteen
+  days covers two Sundays after a failure on any day of the week.
+- **The end is fixed by Ekklesia.** Each time the node's stream begins, which is every five minutes or
+  sooner while it is connected, Core sends an authorization with Core's time and an end 14 days later.
+  Only a newer one, received from Core over the authenticated link, replaces it. Nothing the node, a
+  computer, or a control does moves the end. The node keeps an authorization only when its own clock agrees with Core's to within a
+  minute, and stops a minute early to cover the difference. Otherwise it accepts commands only while it
+  is connected, and its page says that its clock is wrong.
+- **Two clocks, and the first to reach the end decides,** before every command: the computer's clock,
+  and a counter that nobody can set and that also counts while the computer sleeps. A clock set back
+  does not help. A clock set ahead ends it early, which is the safe mistake.
+- **After a restart the counter is gone, so the time must be established again.** The node saves the
+  latest time it saw at least once a minute. After a restart it accepts new commands only when the
+  computer's clock was set by network time since the start or comes from a hardware clock that kept its
+  power, is not earlier than the saved time, and is before the end. If any of that is missing,
+  unreadable, or uncertain, it refuses every new command until it has reached Ekklesia.
+- **What is running is left alone** in all of these cases.
 - **What it costs:** a computer, a role, or a control that was removed during an outage keeps working
   until the node hears from Ekklesia or the limit passes. The page shows such a removal as Pending.
 - **It does not extend to displays.** A screen still never acts on a cached permission decision (ADR
@@ -209,9 +220,18 @@ Running things keep running in every case.
 - A role's settings may name files in the module's own bucket. That reference is what lets a computer
   holding that role read that file. Nothing else does.
 - The node asks Core for a file that a computer connected through it needs, and receives an ADR 0031 read
-  URL. It keeps a copy for the building and
-  hands it to the computers that need it. Both check every piece against the digests recorded at upload
-  (0139 §4).
+  URL. It keeps a copy for the building and hands it to the computers that need it. Both check every
+  piece against the digests recorded at upload (0139 §5).
+- **Core checks the file's protection itself, on every request,** from the level the bucket declares
+  (ADR 0078 §7a). What the module says, and what the settings' schema allows, do not matter. A node or a
+  computer receives a file only from a bucket declared `public` or `internal`, and never one above the
+  level its role declares, so a `public` role is refused an `internal` bucket. A bucket with no declared
+  level (manifest 8 or 9) is refused.
+- **`sensitive` and `safeguarding` files are always refused,** by read URL or any other delivery, before
+  and after protected data is activated. ADR 0078's boundary does not move.
+- Settings that name a file Core would refuse are refused when the module sets them. If a module's update
+  raises a bucket's level, Core stops serving its files and tells the nodes to delete their copies and
+  the computers'. A node that is out of reach does so when it is back.
 - **A computer plays only its own complete copy.** Until every file has arrived, the setting is Pending
   and says how much is left. A file no setting names is removed after seven days.
 - These copies can always be fetched again, so they are never backed up. A replaced computer downloads
@@ -235,6 +255,24 @@ device renamed, moved, or replaced; a role assigned or removed; and a role's set
 the module, the role, and the number, never the contents. Pairing and revocation keep their actions
 and gain the device's kind. Commands and playback are the module's own history, not security audit, so
 Stage 2.6 does not wait for the module audit API (task 46).
+
+### 13. Acceptance tests
+
+The work that builds these sections is not complete without tests that prove them:
+
+- **Offline limit (§9),** with the clock and the restart under the test's control. New commands are
+  accepted before the end and refused after it. They are refused after a restart with a clock earlier
+  than the saved time, with a hardware clock that lost its power, with a missing or damaged
+  authorization, and after a sleep that passed the end. Setting the clock back does not move the end.
+  Setting it past the end refuses. A copy of the node's older disk does not renew anything. Reaching
+  Ekklesia does. In each case, what was running is still running.
+- **Files (§10):** each bucket level against each role level, a bucket with no level, a file no setting
+  names, a computer without the role, a node the computer does not use, and a bucket whose level rises
+  after its files were delivered.
+- **Links (§5, §6, §11):** a revoked computer, a token used on any other route, a signature made for
+  another installation, and a nonce used twice.
+- **Commands and settings (§8):** no delivery after the deadline or a reconnect, `unconfirmed` when the
+  answer is lost, and an old answer that does not mark a newer change as applied.
 
 ## Order of building
 
