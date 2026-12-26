@@ -10195,7 +10195,7 @@ builder_effective_limits_hold() {
 
 # ensure_builder: under the builder's lock (take_builder_lock), from creation to the end of the build.
 ensure_builder() {
-  local state
+  local state said
   [[ -n "$builder_lock_fd" ]] || die "the builder's lock is not held."
   # Without it, Docker records a swap limit and the kernel ignores it (#68).
   [[ "$(docker info --format '{{.SwapLimit}}' 2>/dev/null)" == true ]] ||
@@ -10218,12 +10218,16 @@ ensure_builder() {
   fi
   # Creates it, or (with the container already there) registers it with this configuration.
   if [[ "$state" == absent ]] || ! docker buildx inspect "$builder_name" >/dev/null 2>&1; then
-    docker buildx create --name "$builder_name" --driver docker-container \
+    # buildx can neither replace nor remove a record that a power cut left empty: it is made anew.
+    rm -f -- "${BUILDX_CONFIG:?}/instances/${builder_name}" "${BUILDX_CONFIG:?}/activity/${builder_name}"
+    said="$(docker buildx create --name "$builder_name" --driver docker-container \
       --driver-opt "image=${BUILDKIT_IMAGE}" --driver-opt "memory=${answers[BUILD_MEMORY],,}" \
       --driver-opt "memory-swap=${answers[BUILD_MEMORY],,}" \
       --driver-opt "cpu-quota=$(builder_cpu_quota)" --driver-opt cpu-period=100000 \
-      --driver-opt "env.EKKLESIA_INSTALL_BUILDER=${etc_root}" --bootstrap >/dev/null 2>&1 ||
+      --driver-opt "env.EKKLESIA_INSTALL_BUILDER=${etc_root}" --bootstrap 2>&1)" || {
+      tail -n 5 <<<"$said" >&2
       die "the builder could not be created."
+    }
   fi
   [[ "$(builder_state)" == ours ]] && builder_limits_hold ||
     die "the builder's container does not carry the limits it was given; nothing was built."
