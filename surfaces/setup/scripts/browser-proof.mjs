@@ -33,7 +33,7 @@ const { values: options } = parseArgs({
 });
 const CODE = "R3HNV6EC";
 /** The first screen of a browser that has paired. */
-const PAIRED = "Who can open it?";
+const PAIRED = "Set up this server";
 const RELEASE = "0.2.12";
 const address = Object.values(networkInterfaces())
   .flat()
@@ -376,6 +376,11 @@ try {
       await visit.page.getByRole("button", { name: "Continue" }).click();
     }
   };
+  const startNew = async (visit) => {
+    await shows(visit, PAIRED);
+    await visit.page.getByRole("button", { name: "Start new" }).click();
+    await shows(visit, "Who can open it?");
+  };
   const phone = { deviceScaleFactor: 2, hasTouch: true, viewport: { height: 844, width: 390 } };
 
   {
@@ -476,12 +481,12 @@ try {
     const { page } = visit;
     const press = (name) => page.getByRole("button", { name }).click();
     await pass(visit);
-    await shows(visit, PAIRED);
+    await startNew(visit);
     await page.getByText("Just trying it out").click();
     await press("Continue");
     expect("a trial says what it is not", await shows(visit, "Just trying it out"));
     await page.goBack();
-    expect("the browser's Back goes back", await shows(visit, PAIRED));
+    expect("the browser's Back goes back", await shows(visit, "Who can open it?"));
     await page.goForward();
     await shows(visit, "Just trying it out");
     await press("Continue");
@@ -547,7 +552,7 @@ try {
     const { page } = visit;
     const go = () => page.getByRole("button", { name: "Continue" }).click();
     await pass(visit);
-    await shows(visit, PAIRED);
+    await startNew(visit);
     await shoot(visit, "3-who");
     await page.getByText("Only at church").click();
     await go();
@@ -645,7 +650,7 @@ try {
     const { page } = visit;
     const go = () => page.getByRole("button", { name: "Continue" }).click();
     await pass(visit);
-    await shows(visit, PAIRED);
+    await startNew(visit);
     await page.getByText("Anywhere").click();
     await go();
     expect("anywhere asks for a web address", await shows(visit, "Web address"));

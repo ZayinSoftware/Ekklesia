@@ -58,6 +58,10 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Something else on this server may be using the ports for websites.",
     title: "The web address didn't start",
   },
+  backup: {
+    advice: "Choose an older one.",
+    title: "This backup can't be brought back",
+  },
   backups: {
     advice: "Nothing was lost. Check that the backup place is on.",
     title: "Backups aren't ready",
@@ -78,18 +82,38 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Check that the server has internet, and enough free space.",
     title: "The download didn't finish",
   },
+  empty: {
+    advice: "Look in another folder, or on other storage.",
+    title: "There are no backups there",
+  },
   health: {
     advice: "Everything is in place, but not everything is running.",
     title: "The last check didn't pass",
+  },
+  history: {
+    advice: "Its record of who changed what isn't whole. Choose an older one.",
+    title: "This backup didn't pass its check",
   },
   interrupted: {
     action: "Continue",
     advice: "Nothing was lost. It goes on where it stopped.",
     title: "The server was interrupted",
   },
+  kit: {
+    advice: "Use the kit that was made for them.",
+    title: "This kit doesn't open these backups",
+  },
   place: {
     advice: "Check that it's on, or choose another place.",
     title: "The backup place isn't ready",
+  },
+  reach: {
+    advice: "The people who set it up know how it was opened, and can restore it the same way.",
+    title: "This backup's web address was set up by hand",
+  },
+  restore: {
+    advice: "Nothing was lost.",
+    title: "Not everything could be put back",
   },
   router: {
     advice: "Check the two names, and the two ports on your router.",
@@ -99,7 +123,15 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Nothing was lost.",
     title: "Something went wrong on the server",
   },
+  version: {
+    advice: "It was made by a test version. Restore it with exactly the same one.",
+    title: "Another version made this backup",
+  },
 };
+
+/** What is true whatever stopped a restore, and until the new server takes the address over. */
+export const BACKUP_FINE = "Your backup is fine.";
+export const OLD_CAN_RETURN = "The old server can also go back on.";
 
 /** What is wrong with a key from Cloudflare (ADR 0135 §6). */
 export const KEY_PROBLEM: Readonly<Partial<Record<SetupProblem, string>>> = {
@@ -118,9 +150,17 @@ export const PLACE_PROBLEM: Readonly<
     >
   >
 > = {
+  empty: () => ({
+    advice: "Look in another folder, or on other storage.",
+    title: "There are no backups in this folder",
+  }),
   encryption: (at) => ({
     advice: "Turn on SMB 3 encryption there, or choose another place.",
     title: `${at} can't keep the connection private`,
+  }),
+  kit: () => ({
+    advice: "Use the kit that was made for them, or look in another folder.",
+    title: "This kit doesn't open the backups there",
   }),
   readonly: (at) => ({
     advice: "Let this user change files in the folder, or use another user.",
@@ -139,6 +179,7 @@ export const PLACE_PROBLEM: Readonly<
 export const PLACE_FIELD = {
   folder: "Use letters, numbers, dots and dashes.",
   login: "The user name or password isn't right.",
+  loginOfKit: "The kit's login no longer works. Write the new one on your kit too.",
   noFolder: (at: string, folder: string) =>
     `${at} has no folder named ${folder}. Make it there, or type another.`,
   noServer: "Nothing answered. Check the name or address.",
@@ -147,12 +188,13 @@ export const PLACE_FIELD = {
   username: "Enter the user name.",
 } as const;
 
+const ORDINAL = ["1st", "2nd", "3rd", "4th", "5th", "6th", "7th", "8th"] as const;
+
 export const KIT_PROBLEM = {
-  code: "That's the code of another kit.",
+  code: "That's another kit.",
+  file: "That isn't a recovery kit. Choose the PDF, or type the code.",
   groups: (wrong: readonly number[]) =>
-    wrong.length > 2
-      ? "The code has 8 groups of 4."
-      : `Check group ${wrong.map((place) => place + 1).join(" and ")}.`,
+    `Check the ${wrong.map((place) => ORDINAL[place]).join(" and ")} group${wrong.length > 1 ? "s" : ""}`,
   last: "That's not how this kit ends. Check your copy.",
   short: "The last four characters of the code.",
 } as const;
@@ -172,6 +214,7 @@ export const REFUSED: Readonly<Partial<Record<SetupProblem, string>>> &
   Readonly<{ server: string }> = {
   address: "Something else on this server uses the ports for websites.",
   busy: "The server is still busy. Try again in a moment.",
+  running: "The old server is still running.",
   server: "The server couldn't do that. Try again.",
 };
 

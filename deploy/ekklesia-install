@@ -194,6 +194,8 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install maintenance keys [--answers FILE] [--instance NAME]
        ekklesia-install maintenance kit [--answers FILE] [--instance NAME]
        ekklesia-install restore --answers FILE --mode proof|takeover [--run RUN] [--plan]
+       ekklesia-install restore --answers FILE --mode takeover --kit FILE [--run RUN]
+                        (--confirm NAME | --plan [--facts FILE])
        ekklesia-install restore --answers FILE --mode takeover --compromised-from TIME [--run RUN] [--plan]
        ekklesia-install restore --mode in-place [--answers FILE] [--instance NAME] [--run RUN] [--plan]
        ekklesia-install restore --mode in-place [--answers FILE] [--instance NAME] --put-back [--confirm NAME]
@@ -12386,6 +12388,12 @@ compose_up() {
     return 0
   fi
   without_lock sleep 5
+  # A slow server can miss its first health checks and pass the next ones, and Compose gives up at once
+  # on a container that has missed them: each gets a minute more before the second try.
+  for _ in {1..12}; do
+    [[ " $(compose ps --format '{{.Health}}' 2>/dev/null | tr '\n' ' ') " == *" unhealthy "* ]] || break
+    without_lock sleep 5
+  done
   compose up --detach --wait --wait-timeout 300 "$@" >"$log" 2>&1 && return 0
   tail -n 20 -- "$log" >&2
   return 1
@@ -14321,6 +14329,8 @@ backup_adopted_key() {
       *) die "the backup service could not be reached for the ${repository} repository (restic exit status ${status}); nothing was added." ;;
       esac
     fi
+    [[ -z "$kit_file" ]] ||
+      die "the recovery kit given does not open the ${repository} repository: it is another installation's, or an older one. Nothing was added."
     if [[ -n "$kit_code" ]]; then
       name="The recovery kit's code"
       kit_code=""
@@ -14342,13 +14352,17 @@ backup_adopted_key() {
 backup_adopt() {
   local repository run kits source="in record 1"
   run="$(backup_takeover_run)"
-  recovery_attended ||
+  [[ -n "$kit_file" ]] || recovery_attended ||
     die "instance ${instance} is a takeover of run ${run}: its backups continue in the repositories that run came from, and this host's keys are added to them with the recovery kit (or R and R′ from record 1), typed at a terminal. Run the installer at a terminal; nothing was added."
   [[ "$-" != *x* ]] ||
     die "the recovery keys are never typed with shell tracing on (it would write them to its trace); run the installer again without it."
   kits="$(kit_records "$(kit_records_directory)")" ||
     die "the recovery kits' records on the backup share could not be read ($(kit_records_directory)). Check the share, then run the installer again; nothing was added."
   [[ -z "$kits" ]] || { kit_expected=1 && source="the recovery kit gives"; }
+  if [[ -n "$kit_file" ]]; then
+    kit_given
+    recovery_terminal_path=/dev/null
+  fi
   exec {recovery_terminal}>>"$recovery_terminal_path"
   recovery_show "" "Instance ${instance} is a takeover of run ${run}: its backups continue in the repositories that run came" \
     "from. This host's new keys are added to them with the recovery keys ${source}."
@@ -15961,9 +15975,10 @@ confirm_kit() {
   die "the code typed is not the one shown; nothing was added, and the kit was thrown away. Destroy what you wrote down, then run this again at a terminal."
 }
 
-# The recovery kit the setup page's visitor kept a copy of and confirmed there (`install --kit FILE`,
-# deploy/ekklesia-setup, ADR 0135 §7), in place of one shown and typed back at the terminal; empty
-# otherwise. Its code is in a file of root's in memory only, never an argument.
+# The recovery kit that was given on the setup page (`--kit FILE`, deploy/ekklesia-setup, ADR 0135 §7, §10):
+# at an install run, in place of one shown and typed back at the terminal; at a restore and the install run
+# that takes it over, in place of one typed there. Empty otherwise. Its code is in a file of root's in
+# memory only, never an argument, and nothing is asked at a terminal.
 kit_file=""
 kit_given() {
   local place typed
@@ -18617,6 +18632,8 @@ readonly RESTORE_RUN_PATTERN='^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$'
 restore_mode=""
 restore_run=""
 restore_plan=0
+# Where a plan writes what it found for the setup page (`--facts FILE`, restore_write_facts).
+restore_facts_file=""
 restore_r=""
 restore_r_prime=""
 # K, from record 2, and the audit signing key's line kept off the server when the key was made: what a
@@ -18925,6 +18942,8 @@ restore_key_line() {
 # typing the instance's name, before anything of the restore is made.
 restore_confirm_fenced() {
   local typed
+  # Asked on the setup page, and given by name (`--confirm`), which restore_attended has checked.
+  [[ -z "$kit_file" ]] || return 0
   recovery_show "" "A takeover makes this host the live installation, and starts its audit signing key here. Before" \
     "anything of it starts, the old host must be fenced (ADR 0102 §15, Fencing):" \
     "  - the share account's password changed on the storage server, and RESTORE_SHARE_CREDENTIALS holding the new one;" \
@@ -19172,6 +19191,48 @@ restore_read_anchors() {
   done <<<"$lines"
   restore_chosen[anchors-copies]="$copies"
   [[ -z "${restore_chosen[anchors-snapshot]}" ]] || restore_chosen[anchors-own]="$own"
+}
+
+# restore_chosen_file <path>: one file of the chosen run's configuration, read with R, unchecked but for
+# restic's own checks.
+restore_chosen_file() {
+  restore_restic "$restore_r" "$(restore_computer)" dump "${restore_chosen[files]}" "/backup/configuration/$1" 2>/dev/null
+}
+
+# restore_env_host <key>: the host name in that setting's address, from an env file on standard input.
+restore_env_host() {
+  local address
+  address="$(env_get - "$1")"
+  url_host "${address//\"/}"
+}
+
+# restore_write_facts: what a plan found, for the setup page (`--facts FILE`), as `name=value` lines: the
+# run as its manifest says; how it was reached, from the configuration in its files snapshot: its two
+# host names and each line of its network record, named network-<key>; whether its anchors are whole,
+# without which a restore stops; and every other complete run, newest first. No secret is in them.
+restore_write_facts() {
+  local network settings hostname storage name run word anchors=whole
+  local -a words=()
+  network="$(restore_chosen_file etc/network)" && settings="$(restore_chosen_file etc/env/ekklesia.env)" &&
+    hostname="$(restore_env_host EKKLESIA_IDENTITY_BASE_URL <<<"$settings")" &&
+    storage="$(restore_env_host S3_DELIVERY_ENDPOINT <<<"$settings")" && [[ -n "$hostname" && -n "$storage" ]] ||
+    die "run ${restore_chosen[run]}'s record of how it was reached could not be read; nothing was changed."
+  [[ "${restore_chosen[anchors-copies]}" =~ ^[1-9][0-9]*$ && "${restore_chosen[anchors-own]}" != missing ]] ||
+    anchors=missing
+  {
+    for name in run completed composition version revision installation; do
+      printf '%s=%s\n' "$name" "${restore_chosen[$name]-}"
+    done
+    printf 'anchors=%s\nhostname=%s\nstorage-hostname=%s\n' "$anchors" "$hostname" "$storage"
+    sed -n 's/^\([a-z-]*\)=\([[:print:]]*\)$/network-\1=\2/p' <<<"$network"
+    while IFS= read -r run; do
+      [[ -n "$run" && "$run" != "${restore_chosen[run]}" ]] || continue
+      read -r -a words <<<"${restore_complete[$run]}"
+      for word in "${words[@]:1}"; do
+        [[ "$word" != completed=* ]] || printf 'other=%s %s\n' "$run" "${word#completed=}"
+      done
+    done < <(printf '%s\n' "${!restore_complete[@]}" | sort -r)
+  } | write_file "$restore_facts_file" 600 root:root
 }
 
 # restore_show_plan: what step 0 chose, and what the mode would do with it.
@@ -19422,6 +19483,14 @@ refuse_restored_instance() {
 # is, and that one is never discarded (§5).
 proof_restore_copy() { [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == proof ]]; }
 
+# takeover_copy: whether the instance is what a takeover restore put back, and no install run has begun to
+# take it over: nobody has used it, and everything in it is in the backup it came from. So discard removes
+# it too, and the restore can be made again, from another run (ADR 0135 §10).
+takeover_copy() {
+  [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover &&
+    "$(recorded_restore result)" =~ ^(in-progress|stopped|verified)$ ]]
+}
+
 # takeover_unbound: a takeover restore verified and still isolated, which no install run has begun to take
 # over: its network record is still the restore's own.
 takeover_unbound() {
@@ -19537,10 +19606,8 @@ restore_answer() {
 # its own: the host name moves to this host (§15).
 restore_host_names() {
   local base delivery
-  base="$(env_get "$1/env/ekklesia.env" EKKLESIA_IDENTITY_BASE_URL 2>/dev/null || true)"
-  delivery="$(env_get "$1/env/ekklesia.env" S3_DELIVERY_ENDPOINT 2>/dev/null || true)"
-  base="$(url_host "${base//\"/}")"
-  delivery="$(url_host "${delivery//\"/}")"
+  base="$(restore_env_host EKKLESIA_IDENTITY_BASE_URL 2>/dev/null <"$1/env/ekklesia.env" || true)"
+  delivery="$(restore_env_host S3_DELIVERY_ENDPOINT 2>/dev/null <"$1/env/ekklesia.env" || true)"
   if [[ "$restore_mode" == proof ]]; then
     [[ "$base" != "${answers[HOSTNAME],,}" && "$delivery" != "${answers[STORAGE_HOSTNAME],,}" ]] ||
       die "a proof restore never uses the live installation's host names: give HOSTNAME and STORAGE_HOSTNAME names of its own. Nothing was changed."
@@ -21752,7 +21819,11 @@ restore_end() {
 # kits' records, but none of this kit's, is not the one it was made for. Without any record there, the
 # kit opens the repositories all the same, and the line is asked for.
 restore_kit_known() {
-  [[ -n "$kit_code" && -n "$(kit_records "$(restore_kit_records_directory)")" ]] || return 0
+  if [[ -z "$kit_code" || -z "$(kit_records "$(restore_kit_records_directory)")" ]]; then
+    [[ -z "$kit_file" ]] ||
+      die "the share holds no recovery kit's record for the backups of computer $(restore_computer). Check RESTORE_SHARE and RESTORE_COMPUTER, or run the restore at a terminal, which also asks for the audit signing key's line. Nothing was changed."
+    return 0
+  fi
   kit_record_find "$(restore_kit_records_directory)" ||
     die "this recovery kit is not one for the backups of computer $(restore_computer) on that share. Use the kit made for this installation, and check RESTORE_SHARE and RESTORE_COMPUTER. Nothing was changed."
   restore_line_fingerprint="${kit_record[signing-key]-}"
@@ -21803,6 +21874,7 @@ restore_mounted() {
   restore_read_anchors
   restore_kit_repositories
   if ((restore_plan)); then
+    [[ -z "$restore_facts_file" ]] || restore_write_facts
     restore_r="" restore_r_prime="" kit_code=""
     restore_show_plan
     return 0
@@ -21857,8 +21929,15 @@ restore_attended() {
   fi
   resolve_restore_answers
   ((restore_plan)) || [[ "$restore_mode" == in-place ]] || restore_host_answers
-  recovery_attended ||
-    die "a restore is attended: it asks for the recovery kit's code, or R and R′ from recovery record 1, which are never kept on a host. Run it at a terminal; nothing was read."
+  if [[ -n "$kit_file" ]]; then
+    ((restore_plan)) || [[ "$confirm_name" == "$instance" ]] ||
+      die "--confirm must name the instance, ${instance}: it says that the old host is off, or cut off from the network and the share. Nothing was read."
+    kit_given
+    recovery_terminal_path=/dev/null
+  else
+    recovery_attended ||
+      die "a restore is attended: it asks for the recovery kit's code, or R and R′ from recovery record 1, which are never kept on a host. Run it at a terminal; nothing was read."
+  fi
   { exec {recovery_terminal}>"$recovery_terminal_path"; } 2>/dev/null ||
     die "the terminal could not be opened to ask for the recovery kit's code; nothing was read."
   # From before the share is mounted until it is unmounted, whatever stops the restore (a failure, or
@@ -22164,7 +22243,7 @@ install_run() {
   fi
   # A takeover's backups continue in its run's repositories, which this host's keys join with R and R′
   # typed at a terminal (backup_adopt): without one, nothing is changed, isolation included.
-  if backup_adoption_due && ! recovery_attended; then
+  if backup_adoption_due && [[ -z "$kit_file" ]] && ! recovery_attended; then
     die "instance ${instance} is a takeover of run $(backup_takeover_run): its backups continue in the repositories that run came from, and this host's keys are added to them with the recovery kit (or R and R′ from record 1), typed at a terminal. Run the installer at a terminal (or with BACKUP_SHARE=later, to set backups up later); nothing was changed."
   fi
   # A compromise recovery's takeover has the owner set a new password (compromise_owner_reset), and makes
@@ -22521,12 +22600,15 @@ command_discard() {
   [[ "$typed" == "$instance" ]] || die "the name typed does not match; nothing was removed."
   refuse_discard_with_backups
 
+  # A takeover's copy goes with whatever was put back by then: its database can be half there.
+  if takeover_copy; then
+    say "Instance ${instance} is a copy of run $(recorded_restore run) that a takeover restore made and that never left isolation. It is discarded with what was put back; its backups are not touched."
   # Whether an owner or any Account exists (ADR 0102 §5). The database answers through the account
   # fence, which from then on keeps anything from adding an Account or an owner, or starting a
   # migration, until postgres itself is removed below. Only `none`, or `unmigrated` where this
   # installation never recorded completed migrations, lets it go on. No database volume establishes
   # nothing either, unless the database was never created.
-  if volume_exists "${project}_postgres-data"; then
+  elif volume_exists "${project}_postgres-data"; then
     [[ -f "$etc_directory/compose.env" && -f "$etc_directory/resources.yaml" && -d "$etc_directory/env" ]] ||
       die "the database volume exists but this instance's configuration does not, so whether it has an owner cannot be established; nothing was removed."
     compose_up discard --no-deps postgres ||
@@ -24913,8 +24995,13 @@ main() {
       shift
       ;;
     --kit)
-      [[ "$command" == install && $# -ge 2 && -n "$2" ]] || usage
+      [[ ("$command" == install || "$command" == restore) && $# -ge 2 && -n "$2" ]] || usage
       kit_file="$2"
+      shift
+      ;;
+    --facts)
+      [[ "$command" == restore && $# -ge 2 && -n "$2" ]] || usage
+      restore_facts_file="$2"
       shift
       ;;
     --instance)
@@ -25055,8 +25142,17 @@ main() {
         [[ -z "$confirm_name" ]] || usage
       fi
     else
-      [[ -n "$answers_file" && -z "$in_place_action" && -z "$confirm_name" ]] || usage
+      [[ -n "$answers_file" && -z "$in_place_action" ]] || usage
+      # With the kit in a file nothing is asked at a terminal, so the old host's fencing is confirmed by
+      # name here; without one, only at the terminal.
+      if [[ -n "$kit_file" && "$restore_mode" == takeover && -z "$restore_compromised_from" ]] && ((!restore_plan)); then
+        [[ -n "$confirm_name" ]] || usage
+      else
+        [[ -z "$confirm_name" ]] || usage
+      fi
     fi
+    [[ -z "$kit_file" || ("$restore_mode" == takeover && -z "$restore_compromised_from") ]] || usage
+    [[ -z "$restore_facts_file" ]] || { ((restore_plan)) && [[ -n "$kit_file" ]]; } || usage
   fi
   if [[ "$command" == upgrade ]]; then
     # A plan changes nothing, so there is nothing to confirm.

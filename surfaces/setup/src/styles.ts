@@ -369,6 +369,102 @@ body {
   font-size: ${designToken("typography.size-sm")};
 }
 
+.setup-choice--door {
+  color: ${designToken("text.primary")};
+  font: inherit;
+  text-align: start;
+  width: 100%;
+}
+
+.setup-choice--door > .setup-icon--goes {
+  color: ${designToken("text.secondary")};
+}
+
+.setup-thing {
+  align-items: center;
+  display: flex;
+  gap: 1rem;
+  overflow-wrap: anywhere;
+  padding: 1rem 1.125rem;
+}
+
+.setup-thing > .setup-icon {
+  color: ${designToken("accent.strong")};
+}
+
+.setup-steps .setup-thing > .ek-button {
+  color: ${designToken("accent.strong")};
+}
+
+/* A computer has a file to drop, and a phone only one to choose. */
+.setup-file {
+  align-items: center;
+  background: ${designToken("background.surface")};
+  border: 1.5px dashed ${designToken("border.control")};
+  border-radius: ${designToken("radius.lg")};
+  color: ${designToken("text.primary")};
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  font-weight: ${designToken("typography.weight-bold")};
+  gap: 0.75rem;
+  height: 14rem;
+  justify-content: center;
+}
+
+.setup-file:has(input:focus-visible) {
+  outline: 2px solid ${designToken("accent.focus")};
+  outline-offset: 2px;
+}
+
+.setup-file[data-over] {
+  background: ${designToken("accent.subtle")};
+  border-color: ${designToken("accent.strong")};
+}
+
+.setup-file .setup-icon {
+  color: ${designToken("accent.strong")};
+}
+
+.setup-file__drop {
+  display: none;
+}
+
+@media (min-width: 52rem) and (pointer: fine) {
+  .setup-file__choose {
+    display: none;
+  }
+
+  .setup-file__drop {
+    display: inline;
+  }
+}
+
+.setup-groups {
+  border: 0;
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: 1fr 1fr;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+
+.setup-groups .ek-control {
+  height: 3.25rem;
+  text-align: center;
+}
+
+.setup-groups .ek-control[data-right] {
+  border-color: ${designToken("status.success-border")};
+}
+
+@media (min-width: 52rem) {
+  .setup-groups {
+    grid-template-columns: repeat(4, 1fr);
+  }
+}
+
 .setup-choice .ek-radio__input {
   --ek-choice-size: 1.375rem;
 }
@@ -437,6 +533,13 @@ body {
   align-items: center;
   display: flex;
   gap: 0.75rem;
+}
+
+.setup-steps .setup-refused:has(.setup-icon) {
+  align-items: center;
+  display: flex;
+  font-weight: ${designToken("typography.weight-medium")};
+  gap: 0.375rem;
 }
 
 .setup-problem {

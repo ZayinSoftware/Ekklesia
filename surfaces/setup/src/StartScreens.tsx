@@ -1,17 +1,48 @@
-import { isNetworkName, type SetupState } from "@ekklesia/setup-link";
+import {
+  isNetworkName,
+  isStorageFolder,
+  isStorageServer,
+  type SetupStage,
+  type SetupState,
+} from "@ekklesia/setup-link";
 import { Button, Field, TextInput } from "@ekklesia/ui";
 import { type FormEvent, type ReactElement, useCallback, useEffect, useState } from "react";
-import { type Ask, Refused, useAsk } from "./asking.js";
+import { type Ask, type Refusal, Refused, useAsk } from "./asking.js";
 import { BackupsScreen } from "./BackupsScreen.js";
-import { type CloudflareChoice, CloudflareScreen, NO_KEY } from "./CloudflareScreen.js";
-import { NAME_PROBLEM, TRIAL_LIMITS } from "./copy.js";
+import {
+  type CloudflareChoice,
+  CloudflareScreen,
+  NO_KEY,
+  RestoreKeyScreen,
+} from "./CloudflareScreen.js";
+import { NAME_PROBLEM, PLACE_PROBLEM, TRIAL_LIMITS } from "./copy.js";
 import { Icon } from "./icons.js";
-import { Actions, type Choice, Choices, Step } from "./layout.js";
+import { type GivenKit, KitFileScreen, KitPaperScreen, NO_GROUPS } from "./KitGiven.js";
+import { Actions, Card, type Choice, Choices, Doors, Step } from "./layout.js";
+import { PlaceScreen } from "./PlaceScreen.js";
+import { FoundScreen, NotFoundScreen, OlderScreen } from "./RestoreScreens.js";
 import { RouterScreen } from "./RouterScreen.js";
-import { STEPS, stepsOf } from "./steps.js";
+import { restoreSteps, STEPS, stepsOf } from "./steps.js";
 
 /** The screens before anything has begun. Each is a page of this browser's history, so Back works. */
-const SCREENS = ["who", "church", "cloudflare", "ways", "router", "trial", "backups"] as const;
+const SCREENS = [
+  "first",
+  // A new installation.
+  "who",
+  "church",
+  "cloudflare",
+  "ways",
+  "router",
+  "trial",
+  "backups",
+  // One that is brought back. `found` is also why none was.
+  "kit",
+  "paper",
+  "place",
+  "found",
+  "older",
+  "address",
+] as const;
 type Before = (typeof SCREENS)[number];
 const isBefore = (value: unknown): value is Before =>
   (SCREENS as readonly unknown[]).includes(value);
@@ -21,7 +52,12 @@ const shown = (): Before | undefined => {
 };
 
 /** The screen this browser went to, which is none when it has just come to a setup that others began. */
-function useBefore(): readonly [Before | undefined, (screen: Before) => void] {
+function useBefore(): {
+  readonly open: (screen: Before) => void;
+  /** Has the server's work come between this screen and that one: Back passes over this one. */
+  readonly replace: (screen: Before) => void;
+  readonly screen: Before | undefined;
+} {
   const [screen, setScreen] = useState(shown);
   useEffect(() => {
     const back = (): void => setScreen(shown());
@@ -32,8 +68,17 @@ function useBefore(): readonly [Before | undefined, (screen: Before) => void] {
     window.history.pushState({ setup: next }, "");
     setScreen(next);
   }, []);
-  return [screen, open];
+  // Not shown at once: this screen stays until the server's news of the work has come.
+  const replace = useCallback((next: Before): void => {
+    window.history.replaceState({ setup: next }, "");
+  }, []);
+  return { open, replace, screen };
 }
+
+const FIRST: readonly Choice<Before>[] = [
+  { icon: "new", title: "Start new", value: "who" },
+  { hint: "For a move, or a lost server", icon: "backup", title: "Restore a backup", value: "kit" },
+];
 
 /** Who can open it, and the screen that asks the rest. Through Cloudflare is the least to do. */
 const REACHES: readonly Choice<Before>[] = [
@@ -189,13 +234,157 @@ function ChooseScreen(props: {
   );
 }
 
-/** Who can open it (ADR 0135 §6), and where its backups go: all that is asked before it is installed. */
+/** What was wrong with a kit's place, or with the kit for it: all of it can be put right on one screen. */
+const isOfPlace = ({ problem }: Refusal): boolean =>
+  problem === "login" || problem === "folder" || problem in PLACE_PROBLEM;
+
+/**
+ * Bringing an installation back (ADR 0135 §10), up to the moment it begins. The kit stays in this page's
+ * memory, and only while it is needed: the browser's history has the names of the screens alone.
+ */
+function RestoreStart(props: {
+  readonly ask: Ask;
+  readonly at: Before;
+  readonly open: (screen: Before) => void;
+  readonly replace: (screen: Before) => void;
+  readonly state: SetupState;
+}): ReactElement {
+  const { ask, at, open, replace, state } = props;
+  const [kit, setKit] = useState<GivenKit>();
+  const [groups, setGroups] = useState(NO_GROUPS);
+  const [refusal, setRefusal] = useState<Refusal>();
+  const { asking, forget, refused, send } = useAsk(ask);
+  const steps = restoreSteps(state.stage === "found" ? state.reach : undefined);
+  const taken = useCallback(() => replace("found"), [replace]);
+  const give = useCallback(
+    async (given: GivenKit): Promise<void> => {
+      setKit(given);
+      setRefusal(undefined);
+      const { place } = given;
+      if (place === undefined || !isStorageServer(place.server) || !isStorageFolder(place.folder)) {
+        open("place");
+        return;
+      }
+      const answer = await send({
+        ask: "find",
+        code: given.code,
+        label: place.server,
+        ...place,
+      });
+      if (answer?.ok) {
+        taken();
+      } else if (answer && isOfPlace(answer)) {
+        forget();
+        setRefusal(answer);
+        open("place");
+      }
+    },
+    [forget, open, send, taken],
+  );
+  const paper = useCallback(() => {
+    forget();
+    open("paper");
+  }, [forget, open]);
+
+  switch (at) {
+    case "paper":
+      return (
+        <KitPaperScreen
+          change={setGroups}
+          current="Recovery kit"
+          give={(given) => void give(given)}
+          groups={groups}
+          steps={steps}
+        />
+      );
+    case "place":
+      if (kit !== undefined) {
+        return (
+          <PlaceScreen
+            ask={ask}
+            current="Backup"
+            known={kit.place}
+            refused={refusal}
+            request={(place) => ({ ask: "find", code: kit.code, ...place })}
+            steps={steps}
+            taken={taken}
+            title="Where are the backups?"
+          />
+        );
+      }
+      break;
+    case "older":
+      if (state.backup !== undefined) {
+        return (
+          <OlderScreen ask={ask} back={() => window.history.back()} state={state} taken={taken} />
+        );
+      }
+      break;
+    case "address":
+      if (state.stage === "found") {
+        const its = {
+          address: (state.address ?? "").replace("https://", ""),
+          ask,
+          current: "Web address",
+          steps,
+        };
+        return state.reach === "cloudflare" ? (
+          <RestoreKeyScreen {...its} />
+        ) : (
+          <RouterScreen {...its} go={() => ({ ask: "restore" })} label="Restore" />
+        );
+      }
+      break;
+  }
+  if (at !== "kit" && state.stage === "found") {
+    return (
+      <FoundScreen
+        ask={ask}
+        next={state.reach === "church" ? undefined : () => open("address")}
+        older={() => open("older")}
+        state={state}
+      />
+    );
+  }
+  if (at !== "kit" && state.stage === "stopped") {
+    return (
+      <NotFoundScreen
+        ask={ask}
+        older={() => open("older")}
+        restart={() => open("kit")}
+        state={state}
+      />
+    );
+  }
+  return (
+    <KitFileScreen
+      current="Recovery kit"
+      doing={asking ? "Looking for your backup" : undefined}
+      give={(given) => void give(given)}
+      paper={paper}
+      steps={steps}
+    >
+      <Refused refusal={refused} />
+    </KitFileScreen>
+  );
+}
+
+const RESTORES: readonly Before[] = ["kit", "paper", "place", "found", "older", "address"];
+
+/** Where setup is, for a browser that has just come. */
+const DEFAULT: Readonly<Partial<Record<SetupStage, Before>>> = {
+  backups: "backups",
+  found: "found",
+  stopped: "found",
+};
+
+/** All that is asked before anything is installed, or brought back. */
 export function StartScreens(props: {
   readonly ask: Ask;
   readonly state: SetupState;
 }): ReactElement {
   const { ask, state } = props;
-  const [screen, open] = useBefore();
+  const { open, replace, screen } = useBefore();
   // Kept here, so that the way back has what was typed.
   const [cloudflare, setCloudflare] = useState<CloudflareChoice>(NO_KEY);
   const [router, setRouter] = useState("");
@@ -209,7 +398,10 @@ export function StartScreens(props: {
       open("backups");
     }
   }, [named, open, state.stage]);
-  const at = state.stage === "backups" ? (screen ?? "backups") : screen;
+  const at = screen ?? DEFAULT[state.stage] ?? "first";
+  if (RESTORES.includes(at)) {
+    return <RestoreStart ask={ask} at={at} open={open} replace={replace} state={state} />;
+  }
   switch (at) {
     case "church":
       return <ChurchScreen address={state.address} ask={ask} named={isNamed} />;
@@ -224,7 +416,18 @@ export function StartScreens(props: {
         />
       );
     case "router":
-      return <RouterScreen address={router} ask={ask} change={setRouter} named={isNamed} />;
+      return (
+        <RouterScreen
+          address={router}
+          ask={ask}
+          change={setRouter}
+          current="Address"
+          go={(address) => ({ address, ask: "reach", reach: "router" })}
+          label="Continue"
+          steps={STEPS}
+          taken={isNamed}
+        />
+      );
     case "trial":
       return <TrialScreen ask={ask} />;
     case "ways":
@@ -236,10 +439,8 @@ export function StartScreens(props: {
           title="How do people get in?"
         />
       );
-    default:
-      return at === "backups" && state.stage === "backups" ? (
-        <BackupsScreen ask={ask} />
-      ) : (
+    case "who":
+      return (
         <ChooseScreen
           choices={REACHES}
           label="Who can open it"
@@ -247,5 +448,14 @@ export function StartScreens(props: {
           title="Who can open it?"
         />
       );
+    case "backups":
+      if (state.stage === "backups") {
+        return <BackupsScreen ask={ask} />;
+      }
   }
+  return (
+    <Card title="Set up this server">
+      <Doors doors={FIRST} open={open} />
+    </Card>
+  );
 }

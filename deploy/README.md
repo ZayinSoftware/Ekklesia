@@ -238,6 +238,14 @@ version it was begun with. After a restart of the server, setup comes back by it
 computer that was paired. It closes when it is finished, after a day without use, or with
 `sudo /opt/ekklesia/<version>/deploy/ekklesia-setup close`, which never touches an installation.
 
+**A lost server, or a move to a new one,** begins the same way, on the new server. On the page,
+choose *Restore a backup* and give it the recovery kit: the file, or the code typed from paper. The
+page finds the backups where the kit says they are, shows from when the newest one is, and brings it
+back, with the version that made it. An older one is a tap away. It goes no further while the old
+server still answers at the installation's address: turn that one off first. The kit is never kept on
+the server, so the page asks for it again when the server restarts before the backup is in place. What
+runs is a [takeover restore](#taking-over) and then `install`.
+
 With `| sudo bash -s -- --development` it installs `main` itself, as a
 [development build](#development-builds).
 
@@ -1963,9 +1971,10 @@ never makes new trust silently.
 `discard` removes the instance's containers, networks, volumes and directories, after you type its
 name (`--confirm <name>` in a script). It is how to start again after a failed install.
 - It refuses once the instance has an owner or any Account (ADR 0102 §5). Such an installation is
-  the one an upgrade starts from, and is never discarded. A proof restore's copy is the exception: its
-  Accounts are the copy's, and it is discarded with them once the proof is accepted, while the
-  installation it was taken from is not touched.
+  the one an upgrade starts from, and is never discarded. A restore's copy is the exception, because its
+  Accounts are the copy's: a proof's is discarded with them once the proof is accepted, and a
+  takeover's, when it stopped or is not wanted, while no `install` has begun to take it over (ADR 0135
+  §10). The installation it was taken from, and its backups, are not touched.
 - It refuses, too, once the instance has a backup (ADR 0102 §5): a snapshot in its data or anchors
   repository, or its audit signing key backed up in its keys repository. When that can't be
   established, because the share isn't mounted with encryption, the backup service doesn't answer,

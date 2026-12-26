@@ -739,7 +739,8 @@ describe("the tick", () => {
     await mkdir(path.join(installation.work, "state", "logs"), { recursive: true });
     const services = [
       "add_ingress_overlay() { :; }; add_backup_overlay() { :; }; require_data_volumes() { :; }; sleep() { :; }",
-      'compose() { printf "start %s\\n" "${*: -1}" >>"$WORK/runs"; [[ -z "${START_FAILS-}" ]]; }',
+      // What compose_up asks between its two tries is no start.
+      'compose() { [[ "$1" != ps ]] || return 0; printf "start %s\\n" "${*: -1}" >>"$WORK/runs"; [[ -z "${START_FAILS-}" ]]; }',
     ].join("\n");
     await writeFile(quiesced, interrupted);
     const started = await installation.run(`${services}\n${TICK}`);

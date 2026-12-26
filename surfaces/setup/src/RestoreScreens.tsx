@@ -1,0 +1,180 @@
+import type { OlderBackup, SetupState } from "@ekklesia/setup-link";
+import { Button } from "@ekklesia/ui";
+import { type ReactElement, useEffect, useState } from "react";
+import { type Ask, Refused, useAsk } from "./asking.js";
+import { PROBLEM } from "./copy.js";
+import { Icon } from "./icons.js";
+import { Actions, Choices, Panel, Problem, Step } from "./layout.js";
+import { restoreSteps } from "./steps.js";
+import { When, when } from "./when.js";
+
+interface RestoreProps {
+  readonly ask: Ask;
+  readonly state: SetupState;
+}
+
+const nameIn = (state: SetupState): string => (state.address ?? "").replace("https://", "");
+
+/** The old server still answers. Two of them must never be the same church's at once (ADR 0136). */
+function OldServerScreen(props: RestoreProps): ReactElement {
+  const { state } = props;
+  const { asking, refused, send } = useAsk(props.ask);
+  return (
+    <Step
+      current="Backup"
+      steps={restoreSteps(state.reach)}
+      title="The old server is still running"
+    >
+      <p>Turn it off first, so nothing is lost.</p>
+      <Panel icon="server" title={nameIn(state)} />
+      {asking && (
+        <p aria-live="polite" className="setup-waiting">
+          <Icon name="busy" />
+          Checking
+        </p>
+      )}
+      <Refused refusal={refused} />
+      <Actions>
+        <Button
+          disabled={asking}
+          onClick={() => void send({ ask: "old" })}
+          size="lg"
+          variant="primary"
+        >
+          Check again
+        </Button>
+      </Actions>
+    </Step>
+  );
+}
+
+/** What the kit opened: from when it is, and whose. */
+export function FoundScreen(
+  props: RestoreProps & {
+    /** What else is asked before it is brought back, when there is anything. */
+    readonly next: (() => void) | undefined;
+    readonly older: () => void;
+  },
+): ReactElement {
+  const { next, state } = props;
+  const { asking, refused, send } = useAsk(props.ask);
+  if (state.old === "running") {
+    return <OldServerScreen ask={props.ask} state={state} />;
+  }
+  return (
+    <Step current="Backup" steps={restoreSteps(state.reach)} title="Found your backup">
+      <Panel hint={nameIn(state)} icon="backup" title={When(state.backup ?? "")}>
+        <Button disabled={asking} onClick={props.older} variant="quiet">
+          Older
+        </Button>
+      </Panel>
+      <span className="setup-good">
+        <Icon name="done" size={18} />
+        The old server is off
+      </span>
+      <Refused refusal={refused} />
+      <Actions>
+        <Button
+          disabled={asking}
+          onClick={() => (next ? next() : void send({ ask: "restore" }))}
+          size="lg"
+          variant="primary"
+        >
+          {next ? "Continue" : "Restore"}
+        </Button>
+      </Actions>
+    </Step>
+  );
+}
+
+/** Another backup than the newest: from before something went wrong, say. */
+export function OlderScreen(
+  props: RestoreProps & { readonly back: () => void; readonly taken: () => void },
+): ReactElement {
+  const { ask, state } = props;
+  const found = state.stage === "found";
+  const [backups, setBackups] = useState<readonly OlderBackup[]>();
+  const [chosen, choose] = useState<string>();
+  const { asking, refused, send } = useAsk(ask);
+  useEffect(() => {
+    void send({ ask: "older" }).then((answer) => setBackups((answer?.ok && answer.older) || []));
+  }, [send]);
+  const now = found ? backups?.find(({ at }) => at === state.backup)?.run : undefined;
+  const run = chosen ?? now;
+  const at = backups?.find((backup) => backup.run === run)?.at;
+
+  async function go(): Promise<void> {
+    if (run === undefined || run === now) {
+      props.back();
+    } else if ((await send({ ask: "run", run }))?.ok) {
+      props.taken();
+    }
+  }
+  return (
+    <Step current="Backup" steps={restoreSteps(state.reach)} title="Choose a backup">
+      {backups === undefined ? (
+        <p className="setup-waiting">
+          <Icon name="busy" />
+          Looking for others
+        </p>
+      ) : (
+        <Choices
+          choices={backups.map((backup, index) => ({
+            icon: "backup",
+            title: When(backup.at),
+            value: backup.run,
+            ...(index === 0 ? { hint: "Newest" } : {}),
+          }))}
+          choose={choose}
+          label="Backups"
+          value={run}
+        />
+      )}
+      {at !== undefined && at !== backups?.[0]?.at && (
+        <p>Anything added after {when(at)} won't be there.</p>
+      )}
+      <Refused refusal={refused} />
+      <Actions>
+        <Button
+          disabled={asking || (found ? backups === undefined : run === undefined)}
+          onClick={() => void go()}
+          size="lg"
+          variant="primary"
+        >
+          Continue
+        </Button>
+      </Actions>
+    </Step>
+  );
+}
+
+/** Why there is no backup to bring back yet, and what can be done about that. */
+export function NotFoundScreen(
+  props: RestoreProps & { readonly older: () => void; readonly restart: () => void },
+): ReactElement {
+  const { state } = props;
+  const { asking, refused, send } = useAsk(props.ask);
+  const { problem = "server" } = state;
+  const { action = "Try again", advice, title } = PROBLEM[problem] ?? PROBLEM.server;
+  // One was found, and it is not one for here. Looking at it again would find the same.
+  const others = state.backup !== undefined && problem !== "server";
+  return (
+    <Step current="Backup" steps={restoreSteps()} title="Looking for your backup">
+      <Problem advice={advice} details={state.details} title={title} />
+      <Refused refusal={refused} />
+      <Actions>
+        <Button
+          disabled={asking}
+          onClick={() => (others ? props.older() : void send({ ask: "again" }))}
+          size="lg"
+          variant="primary"
+        >
+          {others ? "Choose another" : action}
+        </Button>
+        <Button disabled={asking} onClick={props.restart} size="lg" variant="quiet">
+          Use another kit
+        </Button>
+      </Actions>
+    </Step>
+  );
+}

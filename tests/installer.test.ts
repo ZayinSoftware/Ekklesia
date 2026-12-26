@@ -1765,6 +1765,35 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
   });
 });
 
+describe("starting services on a slow server", () => {
+  // Each `compose up` and each wait is one line of $WORK/calls; `up` succeeds once $WORK/well exists.
+  const start = (looks: string) =>
+    withInstaller(
+      [
+        'state_directory="$WORK"; mkdir "$WORK/logs"; require_data_volumes() { :; }',
+        'without_lock() { "$@"; }; sleep() { echo "wait $*" >>"$WORK/calls"; }',
+        `compose() { case "$1" in up) echo up >>"$WORK/calls"; [[ -f "$WORK/well" ]] || { echo "container api is unhealthy" >&2; return 1; } ;; ps) ${looks} ;; esac; }`,
+        'compose_up services && echo started || echo "not started"; cat "$WORK/calls"',
+      ].join("\n"),
+    );
+
+  it("gives a container that missed its first health checks the time to pass one", async () => {
+    const result = await start(
+      'if (( $(grep -c wait "$WORK/calls") < 3 )); then printf "healthy\\nunhealthy\\n"; else touch "$WORK/well"; printf "healthy\\nhealthy\\n"; fi',
+    );
+    expect(result.output).toBe("started\nup\nwait 5\nwait 5\nwait 5\nup\n");
+  });
+
+  it("tries again at once when nothing runs, and gives up a minute later on what stays unhealthy", async () => {
+    const nothing = await start(":");
+    expect(nothing.output).toBe("not started\nup\nwait 5\nup\ncontainer api is unhealthy\n");
+    const never = await start("echo unhealthy");
+    expect(never.output).toBe(
+      `not started\nup\n${"wait 5\n".repeat(13)}up\ncontainer api is unhealthy\n`,
+    );
+  });
+});
+
 describe("the image builder's memory: BUILD_MEMORY, with no swap, as the kernel applies it (#68)", () => {
   const BUILDER =
     "BUILD_MEMORY=256M; BUILD_CPUS=2; answers[BUILD_MEMORY]=256M; answers[BUILD_CPUS]=2; builder_name=b";

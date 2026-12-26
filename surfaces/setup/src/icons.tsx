@@ -1,5 +1,7 @@
 import {
+  ArchiveRestore,
   Check,
+  ChevronRight,
   Church,
   CircleAlert,
   Cloud,
@@ -8,6 +10,7 @@ import {
   Eye,
   EyeOff,
   FileKey,
+  FileUp,
   FlaskConical,
   Globe,
   HardDrive,
@@ -17,6 +20,8 @@ import {
   Network,
   Printer,
   Router,
+  Server,
+  Sparkles,
 } from "lucide-react";
 import type { ReactElement } from "react";
 
@@ -24,17 +29,22 @@ import type { ReactElement } from "react";
 const ICONS = {
   anywhere: Globe,
   atChurch: Church,
+  backup: ArchiveRestore,
   busy: LoaderCircle,
   cloudflare: Cloud,
+  choose: FileUp,
   done: Check,
   download: Download,
   elsewhere: Network,
+  goes: ChevronRight,
   hide: EyeOff,
   kit: FileKey,
+  new: Sparkles,
   note: Info,
   opens: ExternalLink,
   print: Printer,
   router: Router,
+  server: Server,
   show: Eye,
   storage: HardDrive,
   trial: FlaskConical,

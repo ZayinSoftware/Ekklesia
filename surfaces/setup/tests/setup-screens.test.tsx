@@ -1,75 +1,38 @@
 // @vitest-environment happy-dom
 import { resolveObjectURL } from "node:buffer";
-import type { SetupAnswer, SetupRequest, SetupState } from "@ekklesia/setup-link";
+import { recoveryKitLine, type SetupAnswer, type SetupState } from "@ekklesia/setup-link";
 import { act } from "react";
-import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { deviceKind, TRUST } from "../src/device.js";
 import { progressAt } from "../src/progress.js";
-import { SetupScreens } from "../src/SetupScreens.js";
-
-let container: HTMLElement;
-let root: Root;
-let answer: SetupAnswer | undefined;
-/** Answers of their own, for what a screen asks by itself. */
-let answers: Partial<Record<SetupRequest["ask"], SetupAnswer>>;
-const asked: SetupRequest[] = [];
-const leave = vi.fn();
-const ask = async (request: SetupRequest): Promise<SetupAnswer | undefined> => {
-  asked.push(request);
-  return answers[request.ask] ?? answer;
-};
-
-beforeEach(() => {
-  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-  window.history.replaceState(null, "");
-  container = document.body.appendChild(document.createElement("div"));
-  root = createRoot(container);
-  answer = { ok: true };
-  answers = {};
-  asked.length = 0;
-  leave.mockClear();
-});
-afterEach(() => {
-  act(() => root.unmount());
-  container.remove();
-});
-
-const show = (state: SetupState) =>
-  act(async () => root.render(<SetupScreens ask={ask} leave={leave} state={state} />));
-const heading = () => container.querySelector("h1")?.textContent;
-const button = (name: string) =>
-  [...container.querySelectorAll("button")].find(({ textContent }) => textContent === name) as
-    | HTMLButtonElement
-    | undefined;
-const press = (name: string) => act(async () => button(name)?.click());
-const alerts = () =>
-  [...container.querySelectorAll("[role=alert]")].map(({ textContent }) => textContent).join("");
-const input = (label: string) => {
-  const found = [...container.querySelectorAll("label")].find(
-    ({ textContent }) => textContent === label,
-  );
-  return container.querySelector(`[id="${found?.htmlFor}"]`) as HTMLInputElement;
-};
-const type = (label: string, value: string) =>
-  act(async () => {
-    const element = input(label);
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(element, value);
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-  });
-const step = () => container.querySelector("li[aria-current=step] .setup-rail__name")?.textContent;
-const steps = () =>
-  [...container.querySelectorAll(".setup-rail__name")].map(({ textContent }) => textContent);
-const choose = (value: string) =>
-  act(async () => container.querySelector<HTMLElement>(`input[value="${value}"]`)?.click());
-const labels = () =>
-  [...container.querySelectorAll(".setup-form .ek-field label")].map(
-    ({ textContent }) => textContent,
-  );
+import {
+  alerts,
+  asked,
+  button,
+  choose,
+  container,
+  drop,
+  goBack,
+  heading,
+  input,
+  KIT,
+  labels,
+  leave,
+  press,
+  server,
+  show,
+  startNew,
+  step,
+  steps,
+  text,
+  type,
+} from "./screens.js";
 
 describe("choosing", () => {
   it("goes on with a choice, says what a trial is not, and starts it", async () => {
     await show({ stage: "start" });
+    expect(heading()).toBe("Set up this server");
+    await press("Start new");
     expect(heading()).toBe("Who can open it?");
     expect(button("Continue")?.disabled).toBe(true);
     await choose("trial");
@@ -83,11 +46,11 @@ describe("choosing", () => {
   });
 
   it("asks only for the name at church, one its network can find", async () => {
-    await show({ stage: "start" });
+    await startNew();
     await choose("church");
     await press("Continue");
     expect(heading()).toBe("Name at church");
-    expect(input("Name").value).toBe("church");
+    expect(input("Name")?.value).toBe("church");
     expect(container.textContent).toContain("Each phone and computer has to trust it once.");
     await type("Name", "grace church");
     await press("Continue");
@@ -95,38 +58,37 @@ describe("choosing", () => {
     expect(asked).toEqual([]);
     await type("Name", " Grace-Church ");
     expect(alerts()).toBe("");
-    answer = { ok: false, problem: "name" };
+    server.answer = { ok: false, problem: "name" };
     await press("Continue");
     expect(asked).toEqual([{ ask: "reach", name: "grace-church", reach: "church" }]);
     expect(alerts()).toBe("Another device already uses this name.");
     await type("Name", "grace");
     expect(alerts()).toBe("");
-    answer = { ok: false, problem: "busy" };
+    server.answer = { ok: false, problem: "busy" };
     await press("Continue");
     expect(alerts()).toContain("still busy");
   });
 
   it("goes back with the browser's own Back", async () => {
-    await show({ stage: "start" });
+    await startNew();
     await choose("trial");
     await press("Continue");
-    await act(async () => {
-      window.history.replaceState(null, "");
-      window.dispatchEvent(new PopStateEvent("popstate"));
-    });
+    await goBack("who");
     expect(heading()).toBe("Who can open it?");
+    await goBack();
+    expect(heading()).toBe("Set up this server");
   });
 
   it("says when the server did not take it, unless setup has already moved on", async () => {
     window.history.replaceState({ setup: "trial" }, "");
-    await show({ stage: "start" });
-    answer = { ok: false, problem: "busy" };
+    await startNew();
+    server.answer = { ok: false, problem: "busy" };
     await press("Continue");
     expect(alerts()).toContain("still busy");
-    answer = { ok: false, problem: "stage" };
+    server.answer = { ok: false, problem: "stage" };
     await press("Continue");
     expect(alerts()).toBe("");
-    answer = undefined;
+    server.answer = undefined;
     await press("Continue");
     expect(alerts()).toBe("");
   });
@@ -151,10 +113,10 @@ describe("where backups go", () => {
 
   it("comes after the name at church, and the name can still be changed", async () => {
     window.history.replaceState({ setup: "church" }, "");
-    await show({ stage: "start" });
+    await startNew();
     await type("Name", "grace");
     await press("Continue");
-    answers.storage = { ok: true, storage: [nas] };
+    server.answers.storage = { ok: true, storage: [nas] };
     const state: SetupState = {
       address: "https://grace.local",
       reach: "church",
@@ -168,11 +130,11 @@ describe("where backups go", () => {
       window.history.replaceState({ setup: "church" }, "");
       window.dispatchEvent(new PopStateEvent("popstate"));
     });
-    expect(input("Name").value).toBe("grace");
+    expect(input("Name")?.value).toBe("grace");
   });
 
   it("is storage that was found, with only its login to type", async () => {
-    answers.storage = { ok: true, storage: [nas] };
+    server.answers.storage = { ok: true, storage: [nas] };
     await show({ stage: "backups" });
     expect(container.textContent).toContain("church-nasFound on your network");
     expect(container.querySelector<HTMLInputElement>("input:checked")?.value).toBe(nas.address);
@@ -187,7 +149,7 @@ describe("where backups go", () => {
   });
 
   it("is chosen when there are several, and tells two of one name apart", async () => {
-    answers.storage = { ok: true, storage: [nas, { ...nas, address: "192.168.1.41" }] };
+    server.answers.storage = { ok: true, storage: [nas, { ...nas, address: "192.168.1.41" }] };
     await show({ stage: "backups" });
     expect(container.querySelector("input:checked")).toBeNull();
     expect(button("Continue")?.disabled).toBe(true);
@@ -199,20 +161,20 @@ describe("where backups go", () => {
   });
 
   it("can be typed, also as a computer shows it, and at once when nothing was found", async () => {
-    answers.storage = { ok: true, storage: [] };
+    server.answers.storage = { ok: true, storage: [] };
     await show({ stage: "backups" });
     expect(container.querySelector("fieldset")).toBeNull();
     expect(labels()).toEqual(["Storage", "Folder", "User name", "Password"]);
-    expect(input("Folder").value).toBe("backups");
+    expect(input("Folder")?.value).toBe("backups");
     await login();
     await press("Continue");
     expect(alerts()).toBe("Enter its name or address.");
     await type("Storage", String.raw`\\Church-NAS\Office\Ekklesia\ `);
     await act(async () =>
-      input("Storage").dispatchEvent(new FocusEvent("focusout", { bubbles: true })),
+      input("Storage")?.dispatchEvent(new FocusEvent("focusout", { bubbles: true })),
     );
-    expect(input("Storage").value).toBe("church-nas");
-    expect(input("Folder").value).toBe("Office/Ekklesia");
+    expect(input("Storage")?.value).toBe("church-nas");
+    expect(input("Folder")?.value).toBe("Office/Ekklesia");
     await press("Continue");
     expect(wanted()).toEqual([{ ...place, folder: "Office/Ekklesia", server: "church-nas" }]);
     await type("Folder", "my backups");
@@ -225,9 +187,7 @@ describe("where backups go", () => {
     const search = new Promise<SetupAnswer>((resolve) => {
       found = resolve;
     });
-    await act(async () =>
-      root.render(<SetupScreens ask={() => search} leave={leave} state={{ stage: "backups" }} />),
-    );
+    await show({ stage: "backups" }, () => search);
     expect(container.textContent).toContain("Looking on your network");
     await choose("elsewhere");
     expect(labels()).toContain("Storage");
@@ -237,11 +197,11 @@ describe("where backups go", () => {
   });
 
   it("says what is wrong beside what can be put right, until it is changed", async () => {
-    answers.storage = { ok: true, storage: [nas] };
+    server.answers.storage = { ok: true, storage: [nas] };
     await show({ stage: "backups" });
     await login();
     const refuse = async (refusal: object) => {
-      answers.backups = { ok: false, ...refusal } as SetupAnswer;
+      server.answers.backups = { ok: false, ...refusal } as SetupAnswer;
       await press(button("Try again") ? "Try again" : "Continue");
       return alerts();
     };
@@ -260,7 +220,7 @@ describe("where backups go", () => {
     expect(await refuse({ problem: "folder" })).toContain("has no folder named backups.");
     await type("Folder", "ekklesia");
     expect(alerts()).toBe("");
-    answers.backups = { ok: true };
+    server.answers.backups = { ok: true };
     await press("Continue");
     expect(wanted().at(-1)).toEqual({
       ...place,
@@ -275,7 +235,7 @@ describe("where backups go", () => {
   });
 
   it("can be left for later", async () => {
-    answers.storage = { ok: true, storage: [] };
+    server.answers.storage = { ok: true, storage: [] };
     await show({ stage: "backups" });
     await press("Skip for now");
     expect(wanted()).toEqual([{ ask: "no-backups" }]);
@@ -284,7 +244,7 @@ describe("where backups go", () => {
   });
 
   it("can be another one when the installer could not use it", async () => {
-    answers.storage = { ok: true, storage: [nas] };
+    server.answers.storage = { ok: true, storage: [nas] };
     const state: SetupState = {
       job: "install",
       place: "church-nas",
@@ -310,10 +270,9 @@ describe("the recovery kit", () => {
     stage: "kit",
   };
   const kit = { byHand: [], number: 1, pdf: btoa("%PDF-") };
-  const code = "ABCADEFDGHI3JKL2MNOGPQR7STUJVWXH";
 
   it("is a file to keep, and is done when its end comes back from a copy", async () => {
-    answers.kit = { kit, ok: true };
+    server.answers.kit = { kit, ok: true };
     await show(state);
     expect(heading()).toBe("Save your recovery kit");
     expect(step()).toBe("Recovery kit");
@@ -338,7 +297,7 @@ describe("the recovery kit", () => {
     expect(asked).toEqual([{ ask: "kit" }]);
     await type("Last four characters on your copy", "vwxh");
     expect(alerts()).toBe("");
-    answers.kept = { ok: false, problem: "kit" };
+    server.answers.kept = { ok: false, problem: "kit" };
     await press("Finish");
     expect(asked.at(-1)).toEqual({ ask: "kept", last: "VWXH" });
     expect(alerts()).toBe("That's not how this kit ends. Check your copy.");
@@ -347,32 +306,35 @@ describe("the recovery kit", () => {
   });
 
   it("is asked for again when it did not come, and can't be finished without", async () => {
-    answer = undefined;
+    server.answer = undefined;
     await show(state);
     expect(alerts()).toContain("Try again.");
     expect(button("Finish")?.disabled).toBe(true);
-    answers.kit = { kit: { ...kit, byHand: ["username", "password"] }, ok: true };
+    server.answers.kit = { kit: { ...kit, byHand: ["username", "password"] }, ok: true };
     await press("Download");
     expect(alerts()).toBe("");
     expect(button("Finish")?.disabled).toBe(false);
     expect(container.textContent).toContain("Write your user name and password on the kit by hand");
   });
 
-  it("goes on with the code on the copy when the server forgot it", async () => {
+  it("is asked for once more, as its file or its code, when the server forgot it", async () => {
     await show({ ...state, stage: "code" });
-    expect(heading()).toBe("Enter the code on your recovery kit");
-    await type("Code", code.replace("DEFD", "DEFA").toLowerCase());
+    expect(heading()).toBe("Your recovery kit");
+    expect(step()).toBe("Recovery kit");
+    expect(text()).toContain("The server restarted before it was done.");
+    server.answers.code = { ok: false, problem: "kit" };
+    await drop(new File([`${recoveryKitLine(KIT)}\n`], "recovery-kit-1.pdf"));
+    expect(asked).toEqual([{ ask: "code", code: KIT.code }]);
+    expect(alerts()).toBe("That's another kit.");
+    await press("Type it from paper");
+    expect(alerts()).toBe("");
+    await type("Group 1", KIT.code);
     await press("Continue");
-    expect(alerts()).toBe("Check group 2.");
-    await type("Code", "ABCA");
+    expect(asked).toHaveLength(2);
+    expect(alerts()).toBe("That's another kit.");
+    server.answers.code = { ok: true };
     await press("Continue");
-    expect(alerts()).toBe("The code has 8 groups of 4.");
-    expect(asked).toEqual([]);
-    await type("Code", (code.match(/.{4}/gu) ?? []).join(" "));
-    answers.code = { ok: false, problem: "kit" };
-    await press("Continue");
-    expect(asked).toEqual([{ ask: "code", code }]);
-    expect(alerts()).toBe("That's the code of another kit.");
+    expect(alerts()).toBe("");
   });
 });
 
@@ -459,11 +421,11 @@ describe("the first account", () => {
 
   it("shows the password only when asked to", async () => {
     await show({ stage: "account" });
-    expect(input("Password").type).toBe("password");
+    expect(input("Password")?.type).toBe("password");
     await act(async () =>
       container.querySelector<HTMLElement>("[aria-label='Show the password']")?.click(),
     );
-    expect(input("Password").type).toBe("text");
+    expect(input("Password")?.type).toBe("text");
   });
 
   it("asks for another password when that one was refused, and keeps the address", async () => {
@@ -472,8 +434,8 @@ describe("the first account", () => {
     await show({ job: "account", stage: "working" });
     expect(heading()).toBe("Creating your account");
     await show({ problem: "password", stage: "account" });
-    expect(input("Email").value).toBe("pat@example.org");
-    expect(input("Password").value).toBe("");
+    expect(input("Email")?.value).toBe("pat@example.org");
+    expect(input("Password")?.value).toBe("");
     expect(alerts()).toContain("Choose another password.");
     await type("Password", "s");
     expect(alerts()).toBe("");
@@ -489,7 +451,7 @@ describe("the end", () => {
   const ready: SetupState = { address: "https://192.168.1.20", reach: "trial", stage: "ready" };
 
   it("gives this device the certificate, and then opens the installation", async () => {
-    answer = { certificate: "PEM", ok: true };
+    server.answer = { certificate: "PEM", ok: true };
     await show(ready);
     expect(asked).toEqual([{ ask: "certificate" }]);
     const [download, open] = [...container.querySelectorAll("a")];
@@ -504,10 +466,10 @@ describe("the end", () => {
   });
 
   it("asks for the certificate again when it did not come", async () => {
-    answer = undefined;
+    server.answer = undefined;
     await show(ready);
     expect(alerts()).toContain("Try again.");
-    answer = { certificate: "PEM", ok: true };
+    server.answer = { certificate: "PEM", ok: true };
     await press("Download");
     expect(alerts()).toBe("");
     expect(container.querySelector("a")?.download).toBe("192.168.1.20.crt");

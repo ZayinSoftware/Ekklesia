@@ -3,11 +3,11 @@ import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
+  INSTALLATION,
   Installation,
   REPOSITORIES,
   removeScratch,
   SERVICE,
-  INSTALLATION,
   SHARE_DIRECTORY,
   SHARE_PASSWORD,
   SIGNING_KEY_FINGERPRINT,
@@ -679,6 +679,32 @@ describe("a takeover's backups, from a recovery kit", () => {
       `recovery kit 3, made 2026-12-05, which came with run ${RUN}'s repositories; kept off this host`,
     );
     expect(status.output).toContain("a key the record does not name");
+  });
+
+  it("continue with the kit the setup page was given, with nobody at a terminal", async () => {
+    const { installation } = await takenOverWithKit();
+    const file = path.join(installation.work, "given-kit");
+    const given = `kit_file=${file}`;
+    await writeFile(file, `code=${OTHER_KIT}\n`, { mode: 0o600 });
+    const refused = await installation.run(`${given}\n${ADOPT}`);
+    expect(refused.code).not.toBe(0);
+    expect(refused.output).toContain(
+      "the recovery kit given does not open the data repository: it is another installation's, or an older one. Nothing was added.",
+    );
+    expect(await keyHashes(installation, "church-server")).toHaveLength(2);
+    await writeFile(file, `code=${KIT}\n`);
+    // Interrupted between the two steps: the second run has the same file.
+    expect((await installation.run(`${given}\n${ADOPT}`)).code).toBe(0);
+    const result = await installation.run(`${given}\n${RECOVERY}`);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("RECOVERY-VERIFIED");
+    expect(await installation.read("etc/backup/recovery")).toContain(
+      `kit=3\nkit-record=sha256:${sha256(RECORD)}\nadopted=${RUN}\n`,
+    );
+    expect(await keyHashes(installation, "church-server")).toHaveLength(3);
+    expect(await keyHashes(installation, "church-server-anchors")).toHaveLength(3);
+    expect(await installation.read(KIT_RECORD)).toBe(RECORD);
+    expect(await installation.read("terminal")).toBeUndefined();
   });
 
   it("ask for the kit again in another run, and take no other", async () => {
