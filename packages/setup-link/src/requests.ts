@@ -30,6 +30,9 @@ export interface BackupPlace {
   readonly password: string;
 }
 
+/** What an installed server does for its owner alone (ADR 0135 §8). */
+export type OwnersWork = "cancel" | "move";
+
 export type SetupRequest =
   /** Who can open it (ADR 0135 §6), and what that choice asks. A trial has no more: it starts with it. */
   | { readonly ask: "reach"; readonly reach: "church"; readonly name: string }
@@ -97,7 +100,19 @@ export type SetupRequest =
   /** It does, and may: it stops once this one takes over. */
   | { readonly ask: "anyway" }
   /** Brings back the backup that was found. */
-  | { readonly ask: "restore" };
+  | { readonly ask: "restore" }
+  /** Begins what only an owner may: with an owner's address and password, or with the recovery kit. */
+  | {
+      readonly ask: "owner";
+      readonly what: OwnersWork;
+      readonly email: string;
+      readonly password: string;
+    }
+  | { readonly ask: "owner-kit"; readonly what: OwnersWork; readonly code: string }
+  /** The move that was looked at: the last backup, and offline (ADR 0136 §3). */
+  | { readonly ask: "move" }
+  /** Not now: back to what this server can do. */
+  | { readonly ask: "home" };
 
 type Check = (value: unknown) => boolean;
 
@@ -169,6 +184,8 @@ const isCode: Check = (value) => typeof value === "string" && isKitCode(value);
 const isRun = (value: unknown): value is string =>
   typeof value === "string" && /^\d{8}T\d{6}Z-[0-9a-f]{8}$/.test(value);
 
+const isOwnersWork: Check = (value) => value === "cancel" || value === "move";
+
 /** Every request there is, and all of its fields but those of the way of being reached. */
 const REQUESTS: Readonly<Record<SetupRequest["ask"], Fields>> = {
   account: { email: line(254), password: line(1024) },
@@ -179,14 +196,18 @@ const REQUESTS: Readonly<Record<SetupRequest["ask"], Fields>> = {
   cloudflare: { key: isCloudflareKey },
   code: { code: isCode },
   find: { ...PLACE, code: isCode },
+  home: {},
   kept: { last: (value) => typeof value === "string" && /^[A-Z2-7]{4}$/.test(value) },
   kit: {},
   leave: {},
+  move: {},
   network: { address: isWebAddress },
   "no-backups": {},
   old: {},
   older: {},
   own: {},
+  owner: { email: line(254), password: line(1024), what: isOwnersWork },
+  "owner-kit": { code: isCode, what: isOwnersWork },
   ports: { address: isWebAddress },
   reach: { reach: isReach },
   restore: {},
@@ -240,6 +261,7 @@ const PROBLEMS = [
   "request",
   "server",
   "stage",
+  "tries",
   // About a key from Cloudflare. With `cloudflare`, it is Cloudflare that did not answer.
   "cloudflare",
   "key",
@@ -264,6 +286,9 @@ const PROBLEMS = [
   "restore",
   "running",
   "version",
+  // About moving to another server.
+  "no-backups",
+  "unchecked",
   // About work that stopped.
   "address",
   "backups",
@@ -499,9 +524,25 @@ const STAGES = [
   "kit",
   "code",
   "ready",
+  // On a server that has its installation: what can be done with it.
+  "server",
+  "plan",
+  "moved",
+  "replaced",
 ] as const;
 export type SetupStage = (typeof STAGES)[number];
-const JOBS = ["install", "account", "kit", "tunnel", "find", "restore", "takeover"] as const;
+const JOBS = [
+  "install",
+  "account",
+  "kit",
+  "tunnel",
+  "find",
+  "restore",
+  "takeover",
+  "plan",
+  "move",
+  "cancel",
+] as const;
 export type SetupJob = (typeof JOBS)[number];
 
 /** How far setup is, as the server knows it. The page shows this, and keeps nothing of its own. */
@@ -522,6 +563,10 @@ export interface SetupState {
   /** When the backup was made that is brought back. */
   readonly backup?: string;
   readonly old?: OldServer;
+  /** About how long nobody can use the installation while it moves. */
+  readonly minutes?: number;
+  /** Since when another server has been in charge of it. */
+  readonly since?: string;
 }
 
 const OLD_SERVERS = ["off", "running", "stops", "agreed"] as const;
@@ -531,8 +576,12 @@ const OLD_SERVERS = ["off", "running", "stops", "agreed"] as const;
  */
 export type OldServer = (typeof OLD_SERVERS)[number];
 
+/**
+ * How far setup is. The connector reads what the installer wrote, and the page reads what the connector
+ * read, so this also takes what it gives.
+ */
 export function readSetupState(value: unknown): SetupState | undefined {
-  const { address, backup, details, job, old, place, problem, reach, stage, step } =
+  const { address, backup, details, job, minutes, old, place, problem, reach, since, stage, step } =
     record(value) ?? {};
   if (!(STAGES as readonly unknown[]).includes(stage)) {
     return undefined;
@@ -551,6 +600,8 @@ export function readSetupState(value: unknown): SetupState | undefined {
     ...(line(120)(place) ? { place: String(place) } : {}),
     ...(isMoment(backup) ? { backup } : {}),
     ...((OLD_SERVERS as readonly unknown[]).includes(old) ? { old: old as OldServer } : {}),
+    ...(/^[1-9]\d{0,3}$/.test(String(minutes)) ? { minutes: Number(minutes) } : {}),
+    ...(isMoment(since) ? { since } : {}),
   };
 }
 

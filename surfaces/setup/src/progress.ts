@@ -94,6 +94,8 @@ function progress(
   steps: readonly (readonly [step: string, part: string, share: number])[],
   parts: Readonly<Record<string, string>>,
   step: string | undefined,
+  /** How long all of it takes. */
+  minutes?: number,
 ): Progress {
   const index = Math.max(
     0,
@@ -101,13 +103,14 @@ function progress(
   );
   const sum = (some: typeof steps): number => some.reduce((all, [, , share]) => all + share, 0);
   const before = sum(steps.slice(0, index));
-  const minutes = Math.ceil(((sum(steps) - before) / sum(STEPS)) * MINUTES);
+  const all = minutes ?? (sum(steps) / sum(STEPS)) * MINUTES;
+  const left = Math.ceil((1 - before / sum(steps)) * all);
   const names = Object.keys(parts);
   const part = names.indexOf(steps[index]?.[1] ?? "");
   return {
     // Backups are no part of an installation without them, and what they do is its last one's.
     at: part < 0 ? names.length - 1 : part,
-    left: minutes > 1 ? `About ${minutes} minutes.` : "About a minute.",
+    left: left > 1 ? `About ${left} minutes.` : "About a minute.",
     parts: Object.values(parts),
     percent: Math.round((before / sum(steps)) * 100),
   };
@@ -118,6 +121,16 @@ export function progressAt(step: string | undefined, backups = false): Progress 
   return progress(STEPS, backups ? { ...parts, backups: last } : parts, step);
 }
 
+/** How far this server is on its way back after a move that was cancelled: all of it is here already. */
+export function cancelProgressAt(step: string | undefined): Progress {
+  const { download: _, ...parts } = PARTS;
+  const steps = STEPS.map(
+    ([name, part, share]) =>
+      [name, part === "download" ? "data" : part, name === "image" ? 1 : share] as const,
+  );
+  return progress(steps, parts, step);
+}
+
 /** How far a restore is, and the install run after it. */
 export const restoreProgressAt = (step: string | undefined, takeover = false): Progress =>
   progress(
@@ -125,3 +138,19 @@ export const restoreProgressAt = (step: string | undefined, takeover = false): P
     RESTORE_PARTS,
     takeover ? `${TAKEOVER}${step ?? "directories"}` : step,
   );
+
+/** Taking the installation off this server (ADR 0136 §3). */
+const MOVE_PARTS = {
+  backup: "One last backup",
+  check: "Backup checked",
+  offline: "This server goes offline",
+} as const;
+const MOVE_STEPS = [
+  ["move-backup", "backup", 40],
+  ["move-check", "check", 50],
+  ["move-offline", "offline", 10],
+] as const;
+
+/** How far that is. The rest of the minutes it was said to take are the new server's. */
+export const moveProgressAt = (step: string | undefined, minutes = 20): Progress =>
+  progress(MOVE_STEPS, MOVE_PARTS, step, Math.max(2, (minutes - 10) * 0.7));

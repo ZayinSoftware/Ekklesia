@@ -10,7 +10,7 @@ import { type FormEvent, type ReactElement, useEffect, useState } from "react";
 import { type Ask, Refused, useAsk } from "./asking.js";
 import { NAME_PROBLEM, OWN_PART } from "./copy.js";
 import { Icon } from "./icons.js";
-import { Actions, Card, Step } from "./layout.js";
+import { Actions, Copy, Card, Step } from "./layout.js";
 import { readAddress } from "./RouterScreen.js";
 
 /** What a church runs already, and setup never changes (ADR 0135 §6). */
@@ -245,26 +245,13 @@ export function TokenScreen(props: {
   );
 }
 
-/** Lines to copy: into a file of the church's, or its terminal. */
 function Part(props: { readonly part: OwnPart }): ReactElement {
   const { lines, what } = props.part;
-  const [copied, setCopied] = useState(false);
   const text = lines.join("\n");
   return (
     <section className="setup-panel setup-part">
       <h2>{OWN_PART[what]}</h2>
-      <Button
-        aria-label={`${copied ? "Copied" : "Copy"}: ${OWN_PART[what]}`}
-        onClick={() =>
-          void navigator.clipboard.writeText(text).then(
-            () => setCopied(true),
-            () => setCopied(false),
-          )
-        }
-        variant="quiet"
-      >
-        {copied ? "Copied" : "Copy"}
-      </Button>
+      <Copy label={OWN_PART[what]} text={text} />
       <pre>{text}</pre>
     </section>
   );

@@ -7,6 +7,7 @@ import {
   readKitGroup,
   readKitGroups,
   readRecoveryKitFile,
+  type SetupRequest,
   wrongKitGroups,
 } from "@ekklesia/setup-link";
 import { Button, TextInput } from "@ekklesia/ui";
@@ -258,13 +259,28 @@ export function KitPaperScreen(
   );
 }
 
-/** A kit that was given already, once more: the server restarted, and keeps no code. */
-export function KitAgainScreen(props: KitStep & { readonly ask: Ask }): ReactElement {
-  const { current, steps } = props;
+/** The kit for a server that knows which one it has to be: its code is all that is sent. */
+export function KitAskScreen(
+  props: KitStep & {
+    readonly ask: Ask;
+    readonly note?: string;
+    readonly request: (code: string) => SetupRequest;
+    readonly taken?: () => void;
+  },
+): ReactElement {
+  const { current, request, steps, taken } = props;
   const [paper, setPaper] = useState(false);
   const [groups, setGroups] = useState(NO_GROUPS);
   const { asking, forget, refused, send } = useAsk(props.ask);
-  const give = useCallback(({ code }: GivenKit): void => void send({ ask: "code", code }), [send]);
+  const give = useCallback(
+    ({ code }: GivenKit): void =>
+      void send(request(code)).then((answer) => {
+        if (answer?.ok) {
+          taken?.();
+        }
+      }),
+    [request, send, taken],
+  );
   const problem =
     refused?.problem === "kit" ? (
       <p className="setup-refused" role="alert">
@@ -292,7 +308,7 @@ export function KitAgainScreen(props: KitStep & { readonly ask: Ask }): ReactEle
       current={current}
       doing={asking ? "Checking the kit" : undefined}
       give={give}
-      note="The server restarted before it was done."
+      {...(props.note === undefined ? {} : { note: props.note })}
       paper={() => {
         setPaper(true);
         forget();

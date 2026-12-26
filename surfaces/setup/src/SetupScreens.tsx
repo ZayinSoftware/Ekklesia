@@ -15,7 +15,7 @@ import { AnotherKeyScreen, KEYS_AT_CLOUDFLARE } from "./CloudflareScreen.js";
 import { BACKUP_FINE, OLD_CAN_RETURN, PASSWORD_HINT, PROBLEM } from "./copy.js";
 import { deviceKind, TRUST } from "./device.js";
 import { Icon } from "./icons.js";
-import { KitAgainScreen } from "./KitGiven.js";
+import { KitAskScreen } from "./KitGiven.js";
 import { KitScreen } from "./KitScreen.js";
 import { Actions, Card, Problem, Step } from "./layout.js";
 import { OwnSideScreen } from "./OwnScreens.js";
@@ -23,6 +23,7 @@ import { PasswordField } from "./PasswordField.js";
 import { ProgressScreen } from "./ProgressScreen.js";
 import { progressAt, restoreProgressAt } from "./progress.js";
 import { OlderScreen } from "./RestoreScreens.js";
+import { isServerJob, type ServerJob, ServerScreens, ServerWorkScreen } from "./ServerScreens.js";
 import { StartScreens } from "./StartScreens.js";
 import { type RestoreStep, restoreSteps, type SetupStep, stepsOf } from "./steps.js";
 import { when } from "./when.js";
@@ -63,7 +64,7 @@ function StoppedScreen(props: SetupScreensProps): ReactElement {
   const other = job === "restore" ? "Choose another backup" : OTHERWISE[problem];
   // One that didn't pass its check never will.
   const final = job === "restore" && problem === "history";
-  const { step, stopped, title: doing } = WORK[job ?? "install"];
+  const { step, stopped, title: doing } = workOf(job);
   return (
     <Step current={step} steps={stepsIn(props.state)} title={stopped ?? doing}>
       <Problem
@@ -193,7 +194,7 @@ function AccountScreen(
 /** What each work is called: where it is among the steps, and while it goes on. */
 const WORK: Readonly<
   Record<
-    SetupJob,
+    Exclude<SetupJob, ServerJob>,
     { readonly step: RestoreStep | SetupStep; readonly stopped?: string; readonly title: string }
   >
 > = {
@@ -205,6 +206,9 @@ const WORK: Readonly<
   takeover: { step: "Restoring", stopped: "The restore didn't finish", title: "Restoring" },
   tunnel: { step: "Address", title: "Connecting your tunnel" },
 };
+/** Of a job that ServerScreens.tsx has no screen for. */
+const workOf = (job: SetupJob = "install") => WORK[isServerJob(job) ? "install" : job];
+const AFTER_RESTART = "The server restarted before it was done.";
 
 const isRestore = (job: SetupJob | undefined): boolean =>
   job === "find" || job === "restore" || job === "takeover";
@@ -220,20 +224,20 @@ function WorkingScreen(props: SetupScreensProps): ReactElement {
   }
   return (
     <ProgressScreen
-      current={WORK[job].step}
+      current={workOf(job).step}
       progress={
         job === "install"
           ? progressAt(step, place !== undefined)
           : restoreProgressAt(step, job === "takeover")
       }
       steps={stepsIn(props.state)}
-      title={WORK[job].title}
+      title={workOf(job).title}
     />
   );
 }
 
 function ShortWorkScreen(props: SetupScreensProps & { readonly job: SetupJob }): ReactElement {
-  const { step, title } = WORK[props.job];
+  const { step, title } = workOf(props.job);
   return (
     <Step current={step} steps={stepsIn(props.state)} title={title}>
       <p className="setup-waiting">
@@ -368,6 +372,9 @@ export function SetupScreens(props: SetupScreensProps): ReactElement {
   // The church's own web server or tunnel leads here, or is left for later.
   const [led, setLed] = useState(false);
   const leads = useCallback(() => setLed(true), []);
+  if (isServerJob(job) && (stage === "working" || stage === "stopped")) {
+    return <ServerWorkScreen ask={props.ask} job={job} state={props.state} />;
+  }
   switch (stage) {
     case "start":
     case "backups":
@@ -383,9 +390,11 @@ export function SetupScreens(props: SetupScreensProps): ReactElement {
       return <KitScreen ask={props.ask} state={props.state} />;
     case "code":
       return (
-        <KitAgainScreen
+        <KitAskScreen
           ask={props.ask}
-          current={isRestore(job) ? WORK[job ?? "kit"].step : "Recovery kit"}
+          note={AFTER_RESTART}
+          request={(code) => ({ ask: "code", code })}
+          current={isRestore(job) ? workOf(job).step : "Recovery kit"}
           steps={stepsIn(props.state)}
         />
       );
@@ -397,5 +406,10 @@ export function SetupScreens(props: SetupScreensProps): ReactElement {
         return <RestoredScreen {...props} />;
       }
       return isPublic(reach) ? <PublicReadyScreen {...props} /> : <TrustScreen {...props} />;
+    case "server":
+    case "plan":
+    case "moved":
+    case "replaced":
+      return <ServerScreens ask={props.ask} key={stage} state={props.state} />;
   }
 }

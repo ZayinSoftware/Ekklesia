@@ -232,8 +232,8 @@ Everything the page does goes through the installer below, with the answers the 
 (`/var/lib/ekklesia-setup/answers`, root's alone). What each run said is in
 `/var/lib/ekklesia-setup/logs`.
 
-**Run the line again** at any time to get a new code, for another phone or computer. The one before
-loses its access, and an installation under way goes on. A setup that was begun goes on with the
+**Run the line again** before it is finished to get a new code, for another phone or computer. The one
+before loses its access, and an installation under way goes on. A setup that was begun goes on with the
 version it was begun with. After a restart of the server, setup comes back by itself for the phone or
 computer that was paired. It closes when it is finished, after a day without use, or with
 `sudo /opt/ekklesia/<version>/deploy/ekklesia-setup close`, which never touches an installation.
@@ -249,7 +249,13 @@ answers there. It changes nothing of yours and asks for no key that could:
 - **Names on your network or VPN:** two names that lead to this server, with certificates from
   [the installation's own site CA](#certificates-from-the-installations-own-site-ca).
 
-**A lost server, or a move to a new one,** begins the same way, on the new server. On the page,
+**To move to a new server,** run the line again on the old one. On a server that has its installation,
+the page offers *Move to a new server*, to a platform owner only: it asks for an owner's email and
+password, or the recovery kit, each time. After five wrong tries it waits 15 minutes. It then
+[takes the installation off that server](#moving-to-another-server), says when to go on with the new
+one, and brings it back there if the move is cancelled.
+
+**On the new server, or after one is lost,** begin the same way as the first time. On the page,
 choose *Restore a backup* and give it the recovery kit: the file, or the code typed from paper. The
 page finds the backups where the kit says they are, shows from when the newest one is, and brings it
 back, with the version that made it. An older one is a tap away. It goes no further while the old
@@ -1603,6 +1609,34 @@ differences, and then `install` takes it over.
 sudo deploy/ekklesia-install restore --mode takeover --answers restore.env
 sudo deploy/ekklesia-install install --answers answers.env
 ```
+
+#### Moving to another server
+
+`move` takes an installation that runs off its server, to be restored on another (ADR 0136 §3). Unlike
+`fence`, it can be undone until another server has taken over:
+
+```sh
+sudo deploy/ekklesia-install move --plan --instance main      # checks, and says for how long; changes nothing
+sudo deploy/ekklesia-install move --instance main             # asks for the instance's name
+sudo deploy/ekklesia-install move --cancel --instance main    # brings it back here
+```
+
+- **Before anything stops,** it checks that the installation has a share with claims ([Which server is
+  in charge](#which-server-is-in-charge)), that a backup of it was checked by restoring it, and that
+  the share has room for another one.
+- **One last backup,** with nothing running that could add to it, then checked by restoring it once, as
+  [the weekly check](#the-weekly-restore-check) does. From here on nobody can use the installation. When
+  the backup or its check fails, it runs again as before.
+- **Then this server lets go:** its next claim says so and names that backup. The installation stops
+  here as it does once another server is in charge, and stays stopped after a restart. Nothing is deleted.
+- **On the new server,** a [takeover restore](#taking-over) brings that backup back. The old server needs
+  no fence for it. Change the share account's password afterwards if the old server leaves your hands.
+- **`--cancel`** claims to be in charge again, with the number a takeover would need, so only one of the
+  two gets it. It then opens the tunnel path that the move closed, and runs `install` with the answers
+  this server was last installed with. Once another server has taken over, it refuses.
+- **Interrupted, it leaves one server that can go on.** Before the claim, the installation starts again
+  by itself. After it, the server finishes stopping. While the share can't say whether the claim was
+  written, nothing starts until it answers.
 
 #### Fencing the old host
 

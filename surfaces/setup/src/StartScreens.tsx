@@ -16,6 +16,7 @@ import {
   RestoreKeyScreen,
 } from "./CloudflareScreen.js";
 import { NAME_PROBLEM, PLACE_PROBLEM, TRIAL_LIMITS } from "./copy.js";
+import { useScreen } from "./history.js";
 import { Icon } from "./icons.js";
 import { type GivenKit, KitFileScreen, KitPaperScreen, NO_GROUPS } from "./KitGiven.js";
 import { Actions, Card, type Choice, Choices, Doors, Step } from "./layout.js";
@@ -52,36 +53,6 @@ const SCREENS = [
   "address",
 ] as const;
 type Before = (typeof SCREENS)[number];
-const isBefore = (value: unknown): value is Before =>
-  (SCREENS as readonly unknown[]).includes(value);
-const shown = (): Before | undefined => {
-  const screen = (window.history.state as { setup?: unknown } | null)?.setup;
-  return isBefore(screen) ? screen : undefined;
-};
-
-/** The screen this browser went to, which is none when it has just come to a setup that others began. */
-function useBefore(): {
-  readonly open: (screen: Before) => void;
-  /** Has the server's work come between this screen and that one: Back passes over this one. */
-  readonly replace: (screen: Before) => void;
-  readonly screen: Before | undefined;
-} {
-  const [screen, setScreen] = useState(shown);
-  useEffect(() => {
-    const back = (): void => setScreen(shown());
-    window.addEventListener("popstate", back);
-    return () => window.removeEventListener("popstate", back);
-  }, []);
-  const open = useCallback((next: Before): void => {
-    window.history.pushState({ setup: next }, "");
-    setScreen(next);
-  }, []);
-  // Not shown at once: this screen stays until the server's news of the work has come.
-  const replace = useCallback((next: Before): void => {
-    window.history.replaceState({ setup: next }, "");
-  }, []);
-  return { open, replace, screen };
-}
 
 const FIRST: readonly Choice<Before>[] = [
   { icon: "new", title: "Start new", value: "who" },
@@ -431,7 +402,7 @@ export function StartScreens(props: {
   readonly state: SetupState;
 }): ReactElement {
   const { ask, state } = props;
-  const { open, replace, screen } = useBefore();
+  const { open, replace, screen } = useScreen(SCREENS);
   // Kept here, so that the way back has what was typed.
   const [cloudflare, setCloudflare] = useState<CloudflareChoice>(NO_KEY);
   const [router, setRouter] = useState("");

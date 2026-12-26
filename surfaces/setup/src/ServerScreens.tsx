@@ -1,0 +1,273 @@
+import type { OwnersWork, SetupState } from "@ekklesia/setup-link";
+import { Button, Field, TextInput } from "@ekklesia/ui";
+import { type FormEvent, type ReactElement, useState } from "react";
+import { isEmail } from "./account.js";
+import { type Ask, Refused, useAsk } from "./asking.js";
+import { PROBLEM, REFUSED, SETUP_LINE } from "./copy.js";
+import { useScreen } from "./history.js";
+import { Icon } from "./icons.js";
+import { KitAskScreen } from "./KitGiven.js";
+import { Card, type Choice, Copy, Doors, Problem } from "./layout.js";
+import { PasswordField } from "./PasswordField.js";
+import { ProgressScreen } from "./ProgressScreen.js";
+import { cancelProgressAt, moveProgressAt } from "./progress.js";
+import { when } from "./when.js";
+
+/** What a server does once it has its installation (ADR 0135 §8), and how far that is. */
+interface ServerProps {
+  readonly ask: Ask;
+  readonly state: SetupState;
+}
+
+const DOORS: readonly Choice<OwnersWork>[] = [
+  { icon: "moves", title: "Move to a new server", value: "move" },
+];
+
+function ThisServerScreen(
+  props: ServerProps & { readonly open: (what: OwnersWork) => void },
+): ReactElement {
+  return (
+    <Card title="This server">
+      {props.state.job === "cancel" && (
+        <span className="setup-good">
+          <Icon name="done" size={18} />
+          The move was cancelled
+        </span>
+      )}
+      <Doors doors={DOORS} open={props.open} />
+    </Card>
+  );
+}
+
+/** Whoever has this page is not yet whoever may do that: an owner says who they are, each time. */
+function ConfirmScreen(props: {
+  readonly ask: Ask;
+  readonly kit: () => void;
+  readonly taken: () => void;
+  readonly what: OwnersWork;
+}): ReactElement {
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [tried, setTried] = useState(false);
+  const { asking, forget, refused, send } = useAsk(props.ask);
+
+  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setTried(true);
+    if (isEmail(email) && password !== "") {
+      const answer = await send({ ask: "owner", email, password, what: props.what });
+      if (answer?.ok) {
+        props.taken();
+      }
+    }
+  }
+  return (
+    <Card title="Confirm it's you">
+      <form className="setup-form" noValidate onSubmit={(event) => void submit(event)}>
+        <Field
+          error={tried && !isEmail(email) ? "Check the email address." : undefined}
+          label="Email"
+        >
+          {(control) => (
+            <TextInput
+              {...control}
+              autoCapitalize="none"
+              autoComplete="email"
+              inputMode="email"
+              onChange={({ target }) => {
+                setEmail(target.value.trim());
+                forget();
+              }}
+              spellCheck={false}
+              type="email"
+              value={email}
+            />
+          )}
+        </Field>
+        <PasswordField
+          autoComplete="current-password"
+          change={(typed) => {
+            setPassword(typed);
+            forget();
+          }}
+          error={
+            refused?.problem === "login"
+              ? REFUSED.login
+              : tried && password === ""
+                ? "Enter the password."
+                : undefined
+          }
+          value={password}
+        />
+        <Refused refusal={refused?.problem === "login" ? undefined : refused} />
+        <Button disabled={asking} size="lg" type="submit" variant="primary">
+          {asking ? "Checking" : "Continue"}
+        </Button>
+        <Button disabled={asking} onClick={props.kit} size="lg" variant="quiet">
+          Use the recovery kit
+        </Button>
+      </form>
+    </Card>
+  );
+}
+
+/** What a move means, before anything stops. */
+function PlanScreen(props: ServerProps): ReactElement {
+  const { asking, refused, send } = useAsk(props.ask);
+  return (
+    <Card title="Move to a new server">
+      <p>
+        One last backup, then this server goes offline, for about {props.state.minutes ?? 20}{" "}
+        minutes in all. Nothing on it is deleted, and you can cancel.
+      </p>
+      <Refused refusal={refused} />
+      <Button
+        disabled={asking}
+        onClick={() => void send({ ask: "move" })}
+        size="lg"
+        variant="primary"
+      >
+        Back up and take offline
+      </Button>
+      <Button
+        disabled={asking}
+        onClick={() => void send({ ask: "home" })}
+        size="lg"
+        variant="quiet"
+      >
+        Cancel
+      </Button>
+    </Card>
+  );
+}
+
+/** This server let go: the new one takes over, or this one takes it back. */
+function MovedScreen(props: { readonly cancel: () => void }): ReactElement {
+  return (
+    <Card done title="Ready to move">
+      <p>
+        Run this on the new server, then choose <strong>Restore a backup</strong>.
+      </p>
+      <p className="setup-line">{SETUP_LINE}</p>
+      <Copy big label="the line for the new server" text={SETUP_LINE} />
+      <Button onClick={props.cancel} size="lg" variant="quiet">
+        Cancel the move
+      </Button>
+    </Card>
+  );
+}
+
+function ReplacedScreen(props: { readonly state: SetupState }): ReactElement {
+  const { address = "", since } = props.state;
+  return (
+    <Card title="Another server took over">
+      <p>
+        It has run <strong>{address.replace("https://", "")}</strong>
+        {since !== undefined && ` since ${when(since)}`}. This one stays off.
+      </p>
+    </Card>
+  );
+}
+
+const DOING = {
+  cancel: "Starting this server again",
+  move: "Moving to a new server",
+  plan: "Move to a new server",
+} as const;
+export type ServerJob = keyof typeof DOING;
+export const isServerJob = (job: SetupState["job"]): job is ServerJob =>
+  job !== undefined && Object.hasOwn(DOING, job);
+
+/** That work, under way or stopped. */
+export function ServerWorkScreen(props: ServerProps & { readonly job: ServerJob }): ReactElement {
+  const { job, state } = props;
+  const { asking, refused, send } = useAsk(props.ask);
+  if (state.stage === "working") {
+    return job === "plan" ? (
+      <Card title={DOING.plan}>
+        <p className="setup-waiting">
+          <Icon name="busy" />
+          Checking this server
+        </p>
+      </Card>
+    ) : (
+      <ProgressScreen
+        current=""
+        progress={
+          job === "move" ? moveProgressAt(state.step, state.minutes) : cancelProgressAt(state.step)
+        }
+        steps={[]}
+        title={DOING[job]}
+      />
+    );
+  }
+  const {
+    action = "Try again",
+    advice,
+    title,
+  } = PROBLEM[state.problem ?? "server"] ?? PROBLEM.server;
+  // Once this server has begun to let go, or to come back, that is finished.
+  const begun = job === "move" ? state.step === "move-offline" : state.step !== undefined;
+  return (
+    <Card title={DOING[job]}>
+      <Problem advice={advice} details={state.details} title={title} />
+      {job === "move" && !begun && <p>This server runs as before.</p>}
+      <Refused refusal={refused} />
+      <Button
+        disabled={asking}
+        onClick={() => void send({ ask: "again" })}
+        size="lg"
+        variant="primary"
+      >
+        {action}
+      </Button>
+      {(job === "plan" || !begun) && (
+        <Button
+          disabled={asking}
+          onClick={() => void send({ ask: "home" })}
+          size="lg"
+          variant="quiet"
+        >
+          Back
+        </Button>
+      )}
+    </Card>
+  );
+}
+
+const CONFIRMING = ["move", "cancel", "move-kit", "cancel-kit"] as const;
+const NEEDS = { moved: "cancel", server: "move" } as const;
+
+/** Where the installation is, and what can be done about that. */
+export function ServerScreens(props: ServerProps): ReactElement {
+  const { ask, state } = props;
+  const { open, replace, screen } = useScreen(CONFIRMING);
+  const taken = (): void => replace(undefined);
+  const what = state.stage === "moved" ? NEEDS.moved : NEEDS.server;
+  if (state.stage === "server" || state.stage === "moved") {
+    if (screen === what) {
+      return <ConfirmScreen ask={ask} kit={() => open(`${what}-kit`)} taken={taken} what={what} />;
+    }
+    if (screen === `${what}-kit`) {
+      return (
+        <KitAskScreen
+          ask={ask}
+          current=""
+          request={(code) => ({ ask: "owner-kit", code, what })}
+          steps={[]}
+          taken={taken}
+        />
+      );
+    }
+  }
+  switch (state.stage) {
+    case "plan":
+      return <PlanScreen {...props} />;
+    case "moved":
+      return <MovedScreen cancel={() => open("cancel")} />;
+    case "replaced":
+      return <ReplacedScreen state={state} />;
+    default:
+      return <ThisServerScreen {...props} open={open} />;
+  }
+}

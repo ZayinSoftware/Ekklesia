@@ -1884,6 +1884,234 @@ describe("bringing an installation back", () => {
   });
 });
 
+/** What says that an installation is there and done: every step, its owner, and its backups. */
+const FINISHED = `
+step_recorded_inputs() { echo done; }; recorded_first_use() { echo pat@example.org; }; backup_configured() { return 1; }
+`;
+
+describe("a server that has its installation", () => {
+  const SINCE = "2026-12-26T16:10:00Z";
+  /** The installation: whose sign-in is right, its database, and what is kept of its kit. */
+  const HERE = `${FINISHED}
+claims_server() { echo old; }
+healthy() { [[ ! -f "$WORK/database-off" ]]; }
+add_ingress_overlay() { :; }; add_backup_overlay() { :; }
+compose() {
+  printf 'compose %s\\n' "$*" >>"$WORK/did"
+  case "$1" in
+  run) cat >"$WORK/typed"; return "$(cat "$WORK/sign-in" 2>/dev/null || echo 0)" ;;
+  esac
+}
+`;
+  const OWNER = { ask: "owner", email: "pat@example.org", password: PASSWORD, what: "move" };
+  const asks = async (request: unknown) => {
+    const { err, out } = await run(`${HERE}\ncommand_request`, `${JSON.stringify(request)}\n`);
+    expect(out.split("\n").length, err).toBe(2);
+    return JSON.parse(out);
+  };
+  const works = async (job: string, before = "") => {
+    await writeFile(path.join(work, "run", "job"), `${job}\n`);
+    await state("stage=working", `job=${job}`);
+    const result = await run(`${HERE}\n${before}\ncommand_work`);
+    expect(result.code, result.err).toBe(0);
+    return shown();
+  };
+  const opened = async (before = "") => {
+    const result = await run(`${HERE}\n${before}\nsetup_opening R3HNV6EC`);
+    expect(result.code, result.err).toBe(0);
+    return shown();
+  };
+  const fenced = (...lines: string[]) =>
+    writeFile(path.join(work, "state", "fenced"), `${lines.join("\n")}\n`);
+  beforeEach(async () => {
+    await mkdir(path.join(work, "etc", "env"), { recursive: true });
+    await mkdir(path.join(work, "etc", "backup"));
+    await mkdir(path.join(work, "state"));
+    await writeFile(
+      path.join(work, "etc", "env", "ekklesia.env"),
+      "EKKLESIA_IDENTITY_BASE_URL=https://app.gracechurch.example\n",
+    );
+  });
+
+  it("starts at what can be done with it, whatever was open before", async () => {
+    const server = { address: "https://app.gracechurch.example", stage: "server" };
+    for (const before of ["stage=ready\nbackup=2026-12-26T16:10:00Z", "stage=plan\nminutes=20"]) {
+      await state(before);
+      expect(await opened()).toEqual(server);
+    }
+    await rm(path.join(work, "home", "state"));
+    expect(await opened()).toEqual(server);
+    await state("stage=stopped", "job=move", "problem=backups");
+    expect(await opened()).toEqual(server);
+    // An installation that isn't done, or a restore that hasn't taken over, is setup's own to finish.
+    await state("stage=ready");
+    expect(await opened("step_recorded_inputs() { :; }")).toMatchObject({ stage: "ready" });
+    await state("stage=stopped", "job=takeover");
+    expect(await opened()).toMatchObject({ stage: "stopped" });
+    // The browser that is there already comes back to where it was.
+    await state("stage=plan", "minutes=20");
+    await run(`${HERE}\nsetup_opening`);
+    expect(await shown()).toEqual({ minutes: "20", stage: "plan" });
+  });
+
+  it("says that it was moved, or that another server is in charge by now", async () => {
+    await state("stage=ready");
+    await fenced("state=stopped", "moved=yes", "server=old", `since=${SINCE}`, "claim=2");
+    expect(await opened("claims_open() { return 1; }")).toMatchObject({ stage: "moved" });
+    const taken = `claims_open() { :; }; claims_read() {
+  claim=([number]=3 [state]=in-charge [server]=new [name]=new-server [at]=${SINCE}); }`;
+    expect(await opened(taken)).toEqual({
+      address: "https://app.gracechurch.example",
+      since: SINCE,
+      stage: "replaced",
+    });
+    expect(await read("state/fenced")).toContain("\nserver=new\n");
+  });
+
+  it("takes an owner's password for it, asked of the installation, and nobody else's", async () => {
+    await state("stage=server");
+    await writeFile(path.join(work, "sign-in"), "3");
+    expect(await asks(OWNER)).toEqual({ ok: false, problem: "login" });
+    expect(await read("home/state")).toBe("stage=server\n");
+    await writeFile(path.join(work, "sign-in"), "1");
+    expect(await asks(OWNER)).toEqual({ ok: false, problem: "server" });
+    await rm(path.join(work, "sign-in"));
+    expect(await asks(OWNER)).toEqual({ ok: true });
+    expect(await read("typed")).toBe(`pat@example.org\0${PASSWORD}\0`);
+    expect(await shown()).toEqual({ job: "plan", stage: "working" });
+    expect((await did()).filter((line) => line.startsWith("compose"))).toEqual(
+      Array(3).fill(
+        "compose run --rm --no-deps -T migrate node core/dist/cli/verify-owner-sign-in.js",
+      ),
+    );
+    await rm(path.join(work, "typed"));
+    expect(await everything()).not.toContain(PASSWORD);
+  });
+
+  it("starts the database alone for that where it is off, and stops it again", async () => {
+    await state("stage=moved");
+    await writeFile(path.join(work, "database-off"), "");
+    expect(await asks({ ...OWNER, what: "cancel" })).toEqual({ ok: true });
+    expect((await did()).slice(0, 3)).toEqual([
+      "compose up --detach --wait --wait-timeout 240 --no-deps postgres",
+      "compose run --rm --no-deps -T migrate node core/dist/cli/verify-owner-sign-in.js",
+      "compose stop postgres",
+    ]);
+    expect(await read("run/job")).toBe("cancel\n");
+  });
+
+  it("takes the recovery kit too, by what is kept of it", async () => {
+    const kit = { ask: "owner-kit", code: KIT, what: "move" };
+    await state("stage=server");
+    // An installation without a kit has nothing it could be.
+    expect(await asks(kit)).toEqual({ ok: false, problem: "kit" });
+    const check = (await run(`recovery_check ${KIT}`)).out.trim();
+    await writeFile(path.join(work, "etc", "backup", "recovery"), "kit=1\nkit-check=AAAAAA\n");
+    expect(await asks(kit)).toEqual({ ok: false, problem: "kit" });
+    await writeFile(path.join(work, "etc", "backup", "recovery"), `kit=1\nkit-check=${check}\n`);
+    expect(await asks(kit)).toEqual({ ok: true });
+    expect(await shown()).toEqual({ job: "plan", stage: "working" });
+  });
+
+  it("lets nobody guess: after five that are wrong, the next waits a quarter of an hour", async () => {
+    await state("stage=server");
+    await writeFile(path.join(work, "sign-in"), "3");
+    for (let wrong = 0; wrong < 5; wrong += 1) {
+      expect(await asks(OWNER)).toEqual({ ok: false, problem: "login" });
+    }
+    await rm(path.join(work, "sign-in"));
+    expect(await asks(OWNER)).toEqual({ ok: false, problem: "tries" });
+    expect((await did()).length).toBe(5);
+    const earlier = Math.floor(Date.now() / 1000) - 901;
+    await writeFile(path.join(work, "run", "tries"), `${earlier}\n`.repeat(5));
+    expect(await asks(OWNER)).toEqual({ ok: true });
+    expect(await read("run/tries")).toBe("");
+  });
+
+  it("does nothing out of its turn", async () => {
+    for (const [stage, request] of [
+      ["ready", OWNER],
+      ["moved", OWNER],
+      ["server", { ...OWNER, what: "cancel" }],
+      ["server", { ask: "move" }],
+      ["moved", { ask: "home" }],
+      ["server", { ask: "again" }],
+    ] as const) {
+      await state(`stage=${stage}`);
+      expect(await asks(request), stage).toEqual({ ok: false, problem: "stage" });
+    }
+    expect(await did()).toEqual([]);
+  });
+
+  it("says how long a move takes, moves when that was seen, and can be left alone instead", async () => {
+    await installer(
+      `[[ "$*" != *--facts* ]] || printf 'minutes=25\\n' >"${work}/home/plan"`,
+      'echo "It can."',
+    );
+    expect(await works("plan")).toEqual({ minutes: "25", stage: "plan" });
+    expect(await read("installer-arguments")).toBe(
+      `move --plan --facts ${work}/home/plan --instance main\n`,
+    );
+    expect(await asks({ ask: "home" })).toEqual({ ok: true });
+    expect(await shown()).toEqual({ address: "https://app.gracechurch.example", stage: "server" });
+
+    await state("stage=plan", "minutes=25");
+    expect(await asks({ ask: "move" })).toEqual({ ok: true });
+    await installer(
+      "echo '==> [1/3] move-backup: one last backup'",
+      `printf 'state=stopped\\nmoved=yes\\nserver=old\\n' >"${work}/state/fenced"`,
+    );
+    expect(await works("move")).toEqual({
+      address: "https://app.gracechurch.example",
+      stage: "moved",
+    });
+    expect(await read("installer-arguments")).toBe("move --instance main --confirm main\n");
+  });
+
+  it("says why it can't move yet", async () => {
+    await installer(
+      'echo "ekklesia-install: the backup share cannot be reached, and a move goes through it." >&2',
+      "exit 1",
+    );
+    const backups = "backup_configured() { :; }; backups_set_up() { :; }";
+    const checked = `printf 'last-pass=x\\n' >"$state_directory/backup-check-status"`;
+    expect(await works("plan")).toMatchObject({ problem: "no-backups", stage: "stopped" });
+    expect(await works("plan", backups)).toMatchObject({ problem: "unchecked" });
+    expect(await works("plan", `${backups}; ${checked}`)).toMatchObject({
+      details: "the backup share cannot be reached, and a move goes through it.",
+      problem: "backups",
+    });
+    await installer("echo 'ekklesia-install: something else.' >&2", "exit 1");
+    expect(await works("plan", `${backups}; ${checked}`)).toMatchObject({ problem: "checks" });
+    expect(await asks({ ask: "home" })).toEqual({ ok: true });
+    expect(await shown()).toMatchObject({ stage: "server" });
+  });
+
+  it("comes back when the move is cancelled, unless another server was first", async () => {
+    await fenced("state=stopped", "moved=yes", "server=old");
+    await installer(`rm "${work}/state/fenced"`);
+    expect(await works("cancel")).toEqual({
+      address: "https://app.gracechurch.example",
+      job: "cancel",
+      stage: "server",
+    });
+    expect(await read("installer-arguments")).toBe(
+      "move --cancel --instance main --confirm main\n",
+    );
+    await fenced("state=stopped", "moved=no", "server=new", `since=${SINCE}`);
+    await installer("exit 1");
+    expect(await works("cancel")).toMatchObject({ since: SINCE, stage: "replaced" });
+    // One that has begun to come back is finished, not left.
+    await rm(path.join(work, "state", "fenced"));
+    await writeFile(path.join(work, "state", "move"), "state=cancelling\n");
+    await installer("echo '==> [12/24] services: the services'", "exit 1");
+    expect(await works("cancel")).toMatchObject({ problem: "health", stage: "stopped" });
+    expect(await asks({ ask: "home" })).toEqual({ ok: false, problem: "stage" });
+    expect(await opened()).toMatchObject({ job: "cancel", stage: "stopped" });
+    expect(await asks({ ask: "again" })).toEqual({ ok: true });
+  });
+});
+
 describe("the one line", () => {
   const DOCKER_PACKAGES =
     "docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin";
@@ -2070,11 +2298,58 @@ curl() {
     expect((await start()).out).toContain("opened open --release 0.2.12");
   });
 
-  it("leaves an installation alone that was made in the terminal", async () => {
-    await mkdir(path.join(work, "installations", "trial"));
-    await writeFile(path.join(work, "installations", "trial", ".ekklesia-installation"), "");
-    expect(await refusal()).toContain("an installation already");
-    expect(await did()).toEqual([]);
+  describe("on a server that has its installation", () => {
+    const has = async (name: string) => {
+      await mkdir(path.join(work, "installations", name));
+      await writeFile(path.join(work, "installations", name, ".ekklesia-installation"), "");
+    };
+    const done = (...composition: string[]) =>
+      `${FINISHED}\nmkdir -p "$etc_directory"; printf '%s\\n' ${composition.join(" ")} >"$etc_directory/composition"\n`;
+
+    it("leaves one alone that is not done, or is not the only one", async () => {
+      await has("trial");
+      expect(await refusal()).toContain("Finish it there");
+      await has("main");
+      expect(await refusal()).toContain("more than one installation");
+      expect(await did()).toEqual([]);
+    });
+
+    it("opens one that is done with the version it runs, whoever installed it", async () => {
+      await has("main");
+      await writeFile(path.join(work, "home", "release"), "0.2.12\n");
+      for (const stage of ["stage=ready", "stage=moved", "stage=stopped\njob=move"]) {
+        await state(stage);
+        await rm(path.join(work, "opt"), { force: true, recursive: true });
+        const opened = await run(
+          `${SERVER}\n${done("kind=release", "version=0.2.13")}\ncommand_start`,
+        );
+        expect(opened.out, opened.err).toContain("opened open --release 0.2.13");
+        expect(await read("installer-arguments")).toBe(
+          `verify-release --release 0.2.13 --into ${work}/opt/0.2.13\n`,
+        );
+      }
+      // Nothing of the server was looked at, or added to.
+      expect(await did()).toEqual([]);
+    });
+
+    it("opens a development build from the checkout it was made from, and from no other", async () => {
+      await has("main");
+      const deploy = path.join(work, "source", "deploy");
+      await mkdir(deploy, { recursive: true });
+      await writeFile(path.join(deploy, "ekklesia-setup"), '#!/bin/bash\necho "its own: $*"\n', {
+        mode: 0o755,
+      });
+      const from = `git() { echo 0123abcd; }; printf 'installer=%s\\n' "${deploy}/ekklesia-install" >"$etc_directory/installed-with"`;
+      const opened = await run(
+        `${SERVER}\n${done("kind=development", "revision=0123abcd")}\n${from}\ncommand_start`,
+      );
+      expect(opened.out, opened.err).toBe("its own: open --development\n");
+      const other = await run(
+        `${SERVER}\n${done("kind=development", "revision=99999999")}\n${from}\ncommand_start`,
+      );
+      expect(other.code).toBe(1);
+      expect(other.err).toContain("the checkout it was made from isn't there any more");
+    });
   });
 
   it("is all there before any of it runs, and fetches main and nothing else", async () => {

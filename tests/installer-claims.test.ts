@@ -1,25 +1,20 @@
 import { execFile } from "node:child_process";
-import {
-  chmod,
-  mkdtemp,
-  readdir,
-  readFile,
-  rm,
-  symlink,
-  utimes,
-  writeFile,
-} from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
+import { INSTALLATION, repositoryRoot, SHARE } from "./backup-test-support.js";
 import {
-  INSTALLATION,
-  Installation,
-  removeScratch,
-  repositoryRoot,
-  SHARE,
-} from "./backup-test-support.js";
+  BOOT,
+  CLAIMS,
+  claimFiles,
+  field,
+  moved,
+  removeServers,
+  type Server,
+  STOPS,
+  servers,
+} from "./claims-test-support.js";
 
 /**
  * Who is in charge (ADR 0136 §1, §2, §4): the claims two servers of one installation write on one
@@ -31,97 +26,7 @@ import {
  */
 
 const execFileAsync = promisify(execFile);
-const shares: string[] = [];
-afterAll(async () => {
-  await removeScratch();
-  await Promise.all(shares.map((share) => rm(share, { recursive: true, force: true })));
-});
-
-const CLAIMS = `ekklesia-claims/${INSTALLATION}`;
-const BOOT = "5d0f1c6e-0000-4000-8000-000000000001";
-
-/** Two servers, each with its own machine and state, and one share. */
-async function servers(): Promise<{ old: Server; new: Server; share: string }> {
-  const share = await mkdtemp(path.join(tmpdir(), "ekklesia-share-"));
-  shares.push(share);
-  return { old: await Server.on(share, "old"), new: await Server.on(share, "new"), share };
-}
-
-class Server {
-  private constructor(
-    readonly installation: Installation,
-    readonly name: string,
-    readonly share: string,
-  ) {}
-
-  static async on(share: string, name: string): Promise<Server> {
-    const installation = await Installation.create();
-    await installation.recordDestination();
-    const point = path.join(installation.work, "state-root", ".backup", "main");
-    await rm(point, { recursive: true });
-    await symlink(share, point);
-    await writeFile(path.join(installation.work, "boot-id"), `${BOOT}\n`);
-    await writeFile(path.join(installation.work, "uptime"), "20.00 10.00\n");
-    return new Server(installation, name, share);
-  }
-
-  run(script: string, answers?: Record<string, string>) {
-    return this.installation.run(
-      [
-        `host_identity() { printf 'sha256:%s' ${this.name}; }; uname() { echo ${this.name}-server; }`,
-        'boot_id_file="$WORK/boot-id"; uptime_file="$WORK/uptime"',
-        "without_lock() { :; }",
-        script,
-      ].join("\n"),
-      answers === undefined ? {} : { answers },
-    );
-  }
-
-  /** The first claim, or the next one, whatever there is. */
-  async claim(state = "in-charge", reason = "backups"): Promise<void> {
-    const result = await this.run(
-      `claims_root="$(backup_mount_point)"; claims_read; claims_make ${state} ${reason} && claims_alive`,
-    );
-    expect(result.code, result.output).toBe(0);
-  }
-
-  /** The other server's key, as a restore brings it. */
-  async keyFrom(other: Server): Promise<void> {
-    await writeFile(
-      path.join(this.installation.work, "etc", "claims.key"),
-      (await other.installation.read("etc/claims.key")) ?? "",
-    );
-  }
-
-  async state(key: string): Promise<string | undefined> {
-    return new RegExp(`^${key}=(.*)$`, "mu").exec(
-      (await this.installation.read("state/claims")) ?? "",
-    )?.[1];
-  }
-
-  async id(): Promise<string> {
-    return (await this.run("claims_server")).output.trim();
-  }
-}
-
-async function claimFiles(share: string): Promise<string[]> {
-  return (await readdir(path.join(share, CLAIMS)).catch(() => [])).filter((name) =>
-    name.endsWith(".claim"),
-  );
-}
-
-function field(content: string, key: string): string | undefined {
-  return new RegExp(`^${key}=(.*)$`, "mu").exec(content)?.[1];
-}
-
-/** An old server in charge, and a new one with its key. */
-async function moved(): Promise<{ old: Server; new: Server; share: string }> {
-  const both = await servers();
-  const first = await both.old.run("claims_first");
-  expect(first.code, first.output).toBe(0);
-  await both.new.keyFrom(both.old);
-  return both;
-}
+afterAll(removeServers);
 
 describe("a claim", () => {
   it("is made once with the installation's key, says who and since when, and is authenticated", async () => {
@@ -297,17 +202,6 @@ describe("two servers that claim at once", () => {
   });
 });
 
-/** The tick, with what it stops standing in for itself: each logs its name. */
-const STOPS = [
-  'calls() { printf "%s\\n" "$*" >>"$WORK/calls"; }',
-  "add_ingress_overlay() { :; }; add_backup_overlay() { :; }; refuse_foreign_resources() { :; }",
-  'fence_stop_project() { calls "stop $1 $(recorded_fence state)"; }',
-  "take_anchors_lock() { calls anchors-lock; }; close_tunnel() { calls tunnel; }",
-  'recorded_network() { [[ "$1" != proxy ]] || cat "$WORK/proxy" 2>/dev/null || true; }',
-  'remove_backup_mount() { calls "unmount $(recorded_fence state)"; }',
-  'remove_maintenance_units() { calls "timers $(recorded_fence state)"; }',
-  'lock_file="$WORK/instance.lock"; state_present() { :; }',
-].join("\n");
 const TICK = `${STOPS}\ncommand_maintenance_claims`;
 
 describe("the minute's look at the claims", () => {
@@ -351,7 +245,7 @@ describe("the minute's look at the claims", () => {
     );
     const record = (await old.installation.read("state/fenced")) ?? "";
     expect(record).toMatch(
-      /^state=stopped\nat=\S+\nclaim=2\nserver=[0-9a-f]{32}\nname=new-server\nsince=\S+\nmoved=no\ncompleted=\S+\n$/u,
+      /^state=stopped\nat=\S+\nclaim=2\nserver=[0-9a-f]{32}\nname=new-server\nsince=\S+\nmoved=no\nrun=-\ntunnel=open\ntunnel-generation=\ncompleted=\S+\n$/u,
     );
     // From then on every command that would start or change it says why.
     const refused = await old.run("refuse_fenced_instance");

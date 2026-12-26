@@ -70,6 +70,10 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Nothing was changed.",
     title: "This server isn't ready yet",
   },
+  busy: {
+    advice: "Try again in a minute.",
+    title: "This server is still stopping",
+  },
   cloudflare: {
     advice: "Nothing was lost.",
     title: "Cloudflare didn't let it finish",
@@ -103,6 +107,10 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Use the kit that was made for them.",
     title: "This kit doesn't open these backups",
   },
+  "no-backups": {
+    advice: "They bring everything to the new server.",
+    title: "There are no backups yet",
+  },
   place: {
     advice: "Check that it's on, or choose another place.",
     title: "The backup place isn't ready",
@@ -127,11 +135,19 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Nothing was lost.",
     title: "Your tunnel didn't start",
   },
+  unchecked: {
+    advice: "This happens by itself, and can take an hour.",
+    title: "The first backup isn't checked yet",
+  },
   version: {
     advice: "It was made by a test version. Restore it with exactly the same one.",
     title: "Another version made this backup",
   },
 };
+
+/** The one line for a server (ADR 0135 §2), as `setup` at the top of this repository says it. */
+export const SETUP_LINE =
+  "curl -fsSL https://raw.githubusercontent.com/ZayinSoftware/Ekklesia/main/setup | sudo bash";
 
 /** What is true whatever stopped a restore, and until the new server takes the address over. */
 export const BACKUP_FINE = "Your backup is fine.";
@@ -218,10 +234,12 @@ export const REFUSED: Readonly<Partial<Record<SetupProblem, string>>> &
   Readonly<{ server: string }> = {
   address: "Something else on this server uses the ports for websites.",
   busy: "The server is still busy. Try again in a moment.",
+  login: "The email or password isn't right.",
   name: "The names don't lead here yet.",
   public: "Your web server is open to the internet. Let it listen on the church's network only.",
   running: "The old server is still running.",
   server: "The server couldn't do that. Try again.",
+  tries: "That was wrong too often. Wait 15 minutes.",
   web: "Neither Caddy nor nginx was found on this server.",
 };
 

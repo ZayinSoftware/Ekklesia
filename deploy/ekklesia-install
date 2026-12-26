@@ -65,6 +65,7 @@
 # the credential set), discard:fenced, the tunnel's local close (tunnel-close:start, :fenced,
 # :cleared, :closing and :stopped), tunnel-remove:token, tunnel-provision:generation, :stored and :cleared,
 # rotate:staged, :committed, :stopped, :files, :provisioned, :services, :trust, :backup, :recorded and :ended,
+# move:backup, :checked, :releasing, :released, :cancelled, :cancelling and :returning,
 # claims:taken (a takeover in charge, still isolated), claims-stop:containers, :locked, :noted and :recorded
 # (a server stopping because another is in charge),
 # and tunnel:provisioned (a managed tunnel's client finished, its connector token not yet stored).
@@ -180,6 +181,8 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install status  [--answers FILE] [--instance NAME]
        ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install fence   [--answers FILE] [--instance NAME] [--confirm NAME]
+       ekklesia-install move    [--answers FILE] [--instance NAME] [--confirm NAME | --plan [--facts FILE]]
+       ekklesia-install move    --cancel [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install rotate  [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install configure [--answers FILE] [--instance NAME] --password-breach-check VALUE
        ekklesia-install confirm storage-encryption [--answers FILE] [--instance NAME] --location ID
@@ -14723,6 +14726,17 @@ recorded_claims() { marker_get "$(claims_state_file)" "$1"; }
 # A random number of this server's own, in no backup: with the machine's identity, it is the server.
 claims_server_file() { printf '%s/claims-server' "$state_directory"; }
 claims_lock_file() { printf '%s/claims.lock' "$state_directory"; }
+# claims_lock: this run's turn at the claims, waited for: a look at them ends within two minutes. Without
+# flock -w, which BusyBox lacks.
+claims_lock() {
+  local waited=0
+  exec {claims_lock_fd}>>"$(claims_lock_file)"
+  until flock -n "$claims_lock_fd"; do
+    ((waited < 120)) || return 1
+    sleep 1
+    waited=$((waited + 1))
+  done
+}
 claims_gate_directory() { printf '%s/start' "$state_directory"; }
 claims_unit_base() { printf 'ekklesia-%s-%s-claims' "$instance" "${install_id:0:8}"; }
 claims_units_file() { printf '%s/claims-units' "$(backup_directory)"; }
@@ -15112,9 +15126,14 @@ command_maintenance_claims() {
 claims_stop() {
   local waited=0 number
   if [[ -z "$(recorded_fence state)" ]]; then
-    printf 'state=stopping\nat=%s\nclaim=%s\nserver=%s\nname=%s\nsince=%s\nmoved=%s\n' "$(now_moment)" "${claim[number]}" \
-      "${claim[server]}" "${claim[name]}" "${claim[at]}" "$([[ "${claim[state]}" == released ]] && echo yes || echo no)" |
-      write_file "$(fenced_file)" 600 root:root
+    {
+      printf 'state=stopping\nat=%s\nclaim=%s\nserver=%s\nname=%s\nsince=%s\nmoved=%s\nrun=%s\n' "$(now_moment)" \
+        "${claim[number]}" "${claim[server]}" "${claim[name]}" "${claim[at]}" \
+        "$([[ "${claim[state]}" == released ]] && echo yes || echo no)" "${claim[run]:--}"
+      # What a cancelled move may open again (move_lift_tunnel_fence).
+      [[ "$(recorded_network proxy)" != tunnel ]] || fence_present ||
+        printf 'tunnel=open\ntunnel-generation=%s\n' "$(journal_get generation)"
+    } | write_file "$(fenced_file)" 600 root:root
     say "$(claims_elsewhere_words) It is stopping. Nothing is deleted."
   fi
   number="$(recorded_fence claim)"
@@ -15127,12 +15146,15 @@ claims_stop() {
     fence_stop_project "$project" "the installation"
     fence_stop_project "$(backup_project)" "the backup service"
     fault_point claims-stop containers
-    exec {lock_fd}>>"$lock_file"
-    until flock -n "$lock_fd"; do
-      ((waited < 900)) || die "another run of the installer still holds instance ${instance}'s lock; its services are stopped, and the rest follows."
-      sleep 5
-      waited=$((waited + 5))
-    done
+    # A move holds the instance's lock itself.
+    if [[ -z "$lock_fd" ]]; then
+      exec {lock_fd}>>"$lock_file"
+      until flock -n "$lock_fd"; do
+        ((waited < 900)) || die "another run of the installer still holds instance ${instance}'s lock; its services are stopped, and the rest follows."
+        sleep 5
+        waited=$((waited + 5))
+      done
+    fi
     take_anchors_lock
     if [[ "$(recorded_network proxy)" == tunnel ]]; then
       answers[TUNNEL]="$(recorded_network tunnel)"
@@ -15149,12 +15171,25 @@ claims_stop() {
         "$(claims_directory)/$(claims_server).stopped" "$number" "$(now_moment)" 2>/dev/null || true
     fault_point claims-stop noted
     [[ -z "$(recorded_backup unit)" ]] || remove_backup_mount "$(recorded_backup unit)"
+    # What a move stopped before its claim is stopped by this now.
+    rm -f -- "$(quiesced_file)" "$(move_file)"
     { cat -- "$(fenced_file)" && printf 'completed=%s\n' "$(now_moment)"; } | env_set state stopped |
       write_file "$(fenced_file)" 600 root:root
     say "Instance ${instance} has stopped here. Its data and settings stay on this server."
   fi
   fault_point claims-stop recorded
   remove_maintenance_units
+}
+
+# claims_stopped_follow: with the claims read, on a server they stopped: its record names the server that
+# is in charge by now, when that is another one than it was.
+claims_stopped_follow() {
+  [[ "$(recorded_fence state)" == stopped && -n "${claim[number]-}" && "${claim[number]}" != "$(recorded_fence claim)" ]] ||
+    return 0
+  env_set claim "${claim[number]}" <"$(fenced_file)" | env_set server "${claim[server]}" | env_set name "${claim[name]}" |
+    env_set since "${claim[at]}" | env_set run "${claim[run]:--}" |
+    env_set moved "$([[ "${claim[state]}" == released ]] && echo yes || echo no)" |
+    write_file "$(fenced_file)" 600 root:root
 }
 
 # --- Taking over ---
@@ -15167,11 +15202,11 @@ claims_mount_line() (
 )
 
 # claims_open <share> <credentials file>: claims_root is where the share is mounted to write: this
-# installation's own mount, once it has one, or one made for this, over SMB 3 with encryption required,
-# which claims_close removes. Fails when it could not be mounted so.
+# installation's own mount, while it has one (a server that stopped has none), or one made for this, over
+# SMB 3 with encryption required, which claims_close removes. Fails when it could not be mounted so.
 claims_open() {
   local point
-  if backup_configured; then
+  if backup_configured && [[ -z "$(recorded_fence state)" ]]; then
     claims_root="$(backup_mount_point)"
     claims_share_mounted
     return
@@ -15307,6 +15342,241 @@ claims_take_over() (
     rm -f -- "$waiting"
   fi
 )
+
+# --- Command: move (ADR 0136 §3, §5) ---------------------------------------------------------------
+# `ekklesia-install move [--answers FILE] [--instance NAME] [--confirm NAME]` takes the installation off
+# this server, to be restored on another. In order, so that whatever stops it leaves one server that can
+# go on:
+#   1. checked, with nothing stopped (move_ready);
+#   2. the last backup, with every writer stopped (a quiesced run). The writers stay stopped from here:
+#      what people see is what the backup holds;
+#   3. that backup checked by restoring it once, as the weekly check does. A backup or a check that
+#      fails starts the writers again, and nothing has changed;
+#   4. the claim: this server has let go, and that run is what the next one restores;
+#   5. offline, as a server that another took over from stops (claims_stop). Nothing is deleted.
+# Interrupted before the claim, the next tick starts the writers again. While it is not known whether the
+# claim was written (<STATE_ROOT>/<instance>/move, from just before it), nothing starts until the share
+# says. After it, the claims' tick finishes the stop.
+#
+# `move --plan` checks, says how long nobody can use the installation, and changes nothing.
+#
+# `move --cancel` brings the installation back on this server, while no other server has taken over:
+# it claims to be in charge with the next number, which a takeover would need too, so only one of the two
+# gets it. Then the tunnel's fence that the move made is lifted, and an install run, with the answers
+# the installation was last installed with, starts and checks everything again. Run again, it goes on.
+
+move_file() { printf '%s/move' "$state_directory"; }
+recorded_move() { marker_get "$(move_file)" "$1"; }
+move_plan=0
+move_cancel=0
+move_facts_file=""
+
+# move_seconds <status file>: how long the backup, or the check, it records took.
+move_seconds() {
+  local started completed
+  started="$(date -u -d "$(marker_get "$1" started)" +%s 2>/dev/null)" || started=0
+  completed="$(date -u -d "$(marker_get "$1" completed)" +%s 2>/dev/null)" || completed=0
+  printf '%s' "$((completed > started && started > 0 ? completed - started : 0))"
+}
+
+# move_minutes: about how long nobody can use the installation: the last backup and its check, as long as
+# the latest ones took; then the new server, which is set up and restores it. In steps of five minutes.
+move_minutes() {
+  local backup check
+  backup="$(move_seconds "$(backup_status_file)")"
+  check="$(move_seconds "$(backup_check_status_file)")"
+  printf '%s' "$(((backup + 2 * check + 600 + 299) / 300 * 5))"
+}
+
+# move_ready: what a move needs, checked with nothing stopped.
+move_ready() {
+  local free
+  [[ -n "$(step_recorded_inputs doctor)" ]] ||
+    die "instance ${instance}'s install has not finished: finish it with ekklesia-install install first. Nothing was changed."
+  backup_configured && backups_set_up ||
+    die "instance ${instance} has no backups set up, and a move goes through the backup share: set them up with ekklesia-install install first. Nothing was changed."
+  [[ -n "$(marker_get "$(backup_check_status_file)" last-pass)" ]] ||
+    die "no backup of instance ${instance} was checked by restoring it yet, and a move is one more backup and check. The first check follows the first backup by itself: try again once it has passed (ekklesia-install status shows it). Nothing was changed."
+  healthy api audit postgres object-storage ||
+    die "instance ${instance}'s services are not all running and healthy (api, audit, postgres, object storage): run ekklesia-install install to bring them back first. Nothing was changed."
+  answers[BACKUP_SHARE]="$(recorded_backup share)"
+  [[ "$(check_backup_transport)" == encrypted ]] && claims_check && [[ "$claims_verdict" != unread ]] ||
+    die "the backup share cannot be reached, and a move goes through it. Nothing was changed."
+  case "$claims_verdict" in
+  elsewhere) die "$(claims_elsewhere_words) Nothing was changed." ;;
+  none) die "the backup share does not say yet that this server is in charge: run ekklesia-install install once, then move. Nothing was changed." ;;
+  esac
+  free="$(backup_share_free)"
+  [[ -z "$free" ]] || ((free >= BACKUP_SHARE_SPARE_KIB)) ||
+    die "the backup share has $(size_words "$free") free, and the move's backup needs at least $(size_words "$BACKUP_SHARE_SPARE_KIB"). Free some room there first. Nothing was changed."
+  take_own_anchors
+  ((own_anchors)) ||
+    die "this server took the installation over a few minutes ago, and has not copied an audit checkpoint of its own to the backup share yet. Try again in a few minutes; nothing was changed."
+  doctor_refusal_note="; nothing was stopped or changed"
+  act_doctor
+  doctor_refusal_note=""
+}
+
+# move_unknown: an interrupted move whose claim may have been written: whether what it stopped must stay
+# stopped. Only the claims say. While the share cannot be read, or the claim's writer may still be at it,
+# it stays stopped.
+move_unknown() {
+  local at
+  [[ -f "$(move_file)" ]] || return 1
+  at="$(date -u -d "$(recorded_move at)" +%s 2>/dev/null)" || at=0
+  (($(date +%s) - at >= 2 * CLAIMS_WRITE_SECONDS)) || return 0
+  answers[BACKUP_SHARE]="$(recorded_backup share)"
+  claims_check
+  [[ "$claims_verdict" == here ]] || return 0
+  rm -f -- "$(move_file)"
+  return 1
+}
+
+command_move() {
+  local run minutes status=0
+  require_root
+  take_lock
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  if ((move_cancel)); then
+    move_cancelled
+    return 0
+  fi
+  if [[ "$(recorded_fence state)" == stop* && "$(recorded_fence moved)" == yes ]]; then
+    say "Instance ${instance} was already taken off this server, on $(recorded_fence since)."
+    say_move_next
+    return 0
+  fi
+  refuse_fenced_instance
+  refuse_upgrading_instance
+  refuse_rotating_instance
+  refuse_restored_instance
+  add_ingress_overlay
+  add_backup_overlay
+  refuse_foreign_resources
+  resume_interrupted
+  ((resume_failed == 0)) || die "what an interrupted backup or move stopped did not start again; nothing else was done."
+  say "Checking that instance ${instance} (installation ${install_id}) can move:"
+  move_ready
+  minutes="$(move_minutes)"
+  if ((move_plan)); then
+    [[ -z "$move_facts_file" ]] || printf 'minutes=%s\n' "$minutes" | write_file "$move_facts_file" 600 root:root
+    say "It can: one last backup, then it goes offline here, for about ${minutes} minutes in all until the new server runs. Nothing on this server is deleted, and move --cancel brings it back here until another server has taken over. Nothing was changed."
+    return 0
+  fi
+  confirm_instance "This takes instance ${instance} off this server: one last backup, checked, then it goes offline, for about ${minutes} minutes in all until the new server runs. Nothing on this server is deleted, and move --cancel brings it back here until another server has taken over"
+  say "Moving instance ${instance}:"
+  move_step 1 move-backup "one last backup, with nothing running that could add to it"
+  backup_hold=1
+  backup_now quiesced
+  ((backup_failed == 0 && resume_failed == 0)) ||
+    die "the move's backup did not succeed$( ((resume_failed)) || printf ', and the installation runs here as before'). Nothing was changed."
+  run="$(marker_get "$(backup_status_file)" run)"
+  fault_point move backup
+  move_step 2 move-check "run ${run}, restored once to check it"
+  backup_check_now
+  if ((check_failed)) || [[ "$(marker_get "$(backup_check_status_file)" run)" != "$run" ]]; then
+    resume_writers
+    die "the move's backup, run ${run}, did not pass its check$( ((resume_failed)) || printf ', and the installation runs here as before'). Nothing was changed."
+  fi
+  fault_point move checked
+  # From here to the end, the minute's tick does nothing: this run stops the server itself.
+  claims_lock || status=1
+  claims_root="$(backup_mount_point)"
+  ((status)) || claims_read || status=1
+  if ((status)) || ! claims_ours; then
+    resume_writers
+    die "the backup share could not be read to note there that this server lets go, so the installation runs here as before. Nothing was changed."
+  fi
+  move_step 3 move-offline "this server lets go of the installation, and stops"
+  printf 'state=releasing\nrun=%s\nat=%s\n' "$run" "$(now_moment)" | write_file "$(move_file)" 600 root:root
+  fault_point move releasing
+  claims_make released move "$run" || status=$?
+  if ((status == 1)); then
+    die "it is not known whether the note that this server lets go was written on the backup share, because it stopped answering. The installation stays stopped here until the share says; it is looked at every 15 minutes, or run ekklesia-install move again. Nothing was deleted."
+  fi
+  fault_point move released
+  claims_stop
+  say_move_next
+}
+
+# move_step <number> <name> <words>: how far a move is, as an install run says it (run_step).
+move_step() { say "==> [$1/3] $2: $3"; }
+
+say_move_next() {
+  local run
+  run="$(recorded_fence run)"
+  say "On the new server, restore the newest backup${run:+ (run ${run})}. Until it has taken over, this brings the installation back here: ekklesia-install move --cancel --instance ${instance}"
+}
+
+# move_cancelled: move --cancel, the instance's lock held.
+move_cancelled() {
+  local status=0
+  if [[ -z "$(recorded_fence state)" && "$(recorded_move state)" != cancelling ]]; then
+    die "instance ${instance} was not taken off this server by a move, so there is nothing to cancel. Nothing was changed."
+  fi
+  if [[ "$(recorded_move state)" != cancelling ]]; then
+    [[ "$(recorded_fence state)" == stop* && "$(recorded_fence server)" == "$(claims_server)" ]] ||
+      die "instance ${instance} is not off this server because of a move from it, so there is nothing to cancel. Nothing was changed."
+    # The stop finishes first: an interrupted one would go on stopping what the cancel starts.
+    [[ "$(recorded_fence state)" == stopped ]] ||
+      die "this server is still stopping for the move. Try again in a minute; nothing was changed."
+    claims_lock || die "the claims' own task did not end. Try again; nothing was changed."
+    trap 'claims_close || true' EXIT
+    claims_open "$(recorded_backup share)" "$(backup_credentials_file)" && claims_read ||
+      die "the backup share cannot be reached, so nothing shows that no other server has taken over. Check the share, then try again. Nothing was changed."
+    if ! claims_ours; then
+      if claims_ours released; then
+        confirm_instance "This brings instance ${instance} back on this server. A new server that is being set up for it will not take over any more"
+        claims_make in-charge cancel || status=$?
+      fi
+      ((status != 1)) ||
+        die "the note that this server is in charge again could not be written on the backup share. Check the share, then try again. Nothing was changed."
+      claims_ours || {
+        claims_stopped_follow
+        die "$(claims_elsewhere_words) The move can not be cancelled any more; nothing was changed."
+      }
+    fi
+    claims_close || true
+    trap - EXIT
+    fault_point move cancelled
+    move_lift_tunnel_fence
+    printf 'state=cancelling\nat=%s\n' "$(now_moment)" | write_file "$(move_file)" 600 root:root
+    fault_point move cancelling
+    flock -u "$claims_lock_fd"
+    exec {claims_lock_fd}>&-
+  fi
+  rm -f -- "$(fenced_file)"
+  say "Instance ${instance} comes back on this server: every step is checked, and what the move stopped starts again."
+  fault_point move returning
+  load_saved_answers
+  resolve_install_answers
+  install_run
+  ((!owner_pending && !backup_recovery_pending)) ||
+    die "the install run that brings the installation back left a step that needs a terminal pending: run ekklesia-install install at a terminal to finish it."
+  rm -f -- "$(move_file)"
+  write_record
+  say ""
+  say "The move is cancelled: instance ${instance} runs on this server again, with everything it had."
+  report_readiness
+}
+
+# move_lift_tunnel_fence: the fence a stop made (claims_stop records that the tunnel was open), lifted for
+# the same tunnel on the same server alone; the install run then opens the path as it always does, last.
+# Any other fence, one from tunnel-remove say, stays for tunnel-provision (ADR 0109 §8, ADR 0113 §4).
+move_lift_tunnel_fence() {
+  [[ "$(recorded_network proxy)" == tunnel ]] && fence_present || return 0
+  if [[ "$(recorded_fence tunnel)" != open ]] || ! tunnel_journal_valid || ! tunnel_binding_matches ||
+    [[ "$(journal_get exposure)" != closing || "$(journal_get generation)" != "$(recorded_fence tunnel-generation)" ]]; then
+    note "the tunnel was closed before the move, or changed since, so it stays closed: ekklesia-install tunnel-provision reopens it."
+    return 0
+  fi
+  answers[TUNNEL]="$(recorded_network tunnel)"
+  write_journal "$(journal_get generation)" closed - "$(journal_get fenced-at)"
+  rm -f -- "$(tunnel_state_directory)/fence"
+  sync -- "$(tunnel_state_directory)"
+}
 
 # --- Step: backup-schedule (ADR 0102 §11; decision B4; slice S6b) --------------------------------
 # The host timer that runs the nightly backup (decision B4: configurable defaults, the installation's
@@ -17046,7 +17316,7 @@ finish_recovery_record() {
   local field
   recovery_record_whole "$(backup_recovery_file)" ||
     die "the recovery record ($(backup_recovery_file)) is incomplete; nothing was changed. See deploy/README.md (The recovery kit)."
-  for field in "${RECOVERY_RECORD_FIELDS[@]}" "${RECOVERY_KIT_FIELDS[@]}" adopted; do
+  for field in "${RECOVERY_RECORD_FIELDS[@]}" "${RECOVERY_KIT_FIELDS[@]}" kit-check adopted; do
     [[ "$(recorded_recovery "$field")" == "$(recovery_progress "$field")" ]] ||
       die "the recovery record and an interrupted run's progress ($(backup_recovery_progress_file)) disagree; nothing was changed. See deploy/README.md (The recovery kit)."
   done
@@ -17220,10 +17490,11 @@ act_backup_recovery() {
   fi
 }
 
-# write_recovery_record: the installation's recovery record, whole, from the progress file.
+# write_recovery_record: the installation's recovery record, whole, from the progress file. With a kit's
+# check code, by which the guided setup knows the kit again (ADR 0135 §8), and never its code.
 write_recovery_record() {
   local field
-  for field in "${RECOVERY_RECORD_FIELDS[@]}" "${RECOVERY_KIT_FIELDS[@]}" adopted; do
+  for field in "${RECOVERY_RECORD_FIELDS[@]}" "${RECOVERY_KIT_FIELDS[@]}" kit-check adopted; do
     [[ -z "$(recovery_progress "$field")" ]] || printf '%s=%s\n' "$field" "$(recovery_progress "$field")"
   done | write_file "$(backup_recovery_file)" 600 root:root
 }
@@ -18173,6 +18444,11 @@ resume_writers() {
 resume_interrupted() {
   resume_failed=0
   [[ -f "$(quiesced_file)" ]] || return 0
+  if move_unknown; then
+    note "an interrupted move had the installation stopped, and the backup share does not say yet that this server is still in charge: it stays stopped until it does."
+    resume_failed=1
+    return 0
+  fi
   note "the quiesced backup $(marker_get "$(quiesced_file)" run) was interrupted while it had the installation's writers stopped; starting them again."
   resume_writers
 }
@@ -18183,11 +18459,13 @@ resume_interrupted() {
 # starts what it stopped again as soon as its parts are written, before anything else, and
 # resume_failed says whether that failed. An upgrade's restore point (ADR 0102 §5 steps 4 and 5) is a
 # quiesced run that, once it has succeeded, leaves what it stopped stopped, and its record of them in
-# place, for the upgrade; one that failed starts them again as any quiesced run does. Call it plainly,
+# place, for the upgrade; so does a move's last backup (backup_hold), which is what the next server
+# restores. One that failed starts them again as any quiesced run does. Call it plainly,
 # never in an `if`, `&&` or `||`: there bash ignores errexit for everything it calls, the run's own
 # subshell included.
 backup_failed=0
 backup_kind=online
+backup_hold=0
 backup_now() {
   local run started status=0 leftover="" directory reason result completed manifest="" database files
   local last_success staging_root
@@ -18236,7 +18514,7 @@ backup_now() {
   [[ ! -f "$result" ]] || read -r manifest database files <"$result" || true
   [[ "$manifest" =~ ^[0-9a-f]{64}$ ]] || ((status != 0)) || status=1
   # Called plainly; it does nothing unless this run recorded what it stopped.
-  if [[ "$backup_kind" != upgrade ]] || ((status != 0)); then
+  if [[ "$backup_kind" != upgrade ]] && ((!backup_hold)) || ((status != 0)); then
     resume_writers
   fi
   rm -rf -- "${staging_root:?}/${run:?}"
@@ -23076,6 +23354,7 @@ first_install=0
 install_finish() {
   restore_taken_over
   write_saved_answers
+  [[ "$(recorded_move state)" != cancelling ]] || rm -f -- "$(move_file)"
   if ((first_install)) && [[ ! -f "$state_directory/history" ]]; then
     printf 'install %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" | write_file "$state_directory/history" 600 root:root
   fi
@@ -23154,7 +23433,13 @@ command_status() {
   stopped) say "In charge:     NOT this server: $(claims_stopped_words). Nothing of it runs here; its data stays" ;;
   fencing) say "Fenced:        INTERRUPTED at $(recorded_fence at): run ekklesia-install fence again to finish it" ;;
   esac
+  [[ "$(recorded_fence moved)" != yes ]] ||
+    say "               ekklesia-install move --cancel --instance ${instance} brings it back here, until another server has taken over"
   [[ -n "$(recorded_fence state)" ]] || status_claims
+  case "$(recorded_move state)" in
+  releasing) say "Move:          INTERRUPTED at $(recorded_move at): stopped here until the backup share says whether this server let go" ;;
+  cancelling) say "Move:          cancelled at $(recorded_move at), and coming back here did not finish: run ekklesia-install move --cancel --instance ${instance} again" ;;
+  esac
   ! upgrade_under_way || say "Upgrade:       UNDER WAY, $(upgrade_status_words)"
   rollback_begun || ! rollback_possible || say "Roll back:     $(rollback_next_command)"
   if [[ -f "$(rotate_journal)" ]]; then
@@ -23465,7 +23750,7 @@ refuse_fenced_instance() {
   refuse_in_place_instance
   [[ -f "$(fenced_file)" ]] || return 0
   if [[ "$(recorded_fence state)" == stop* ]]; then
-    die "instance ${instance} stopped here on $(recorded_fence at), because $(claims_stopped_words). This command would start or change it; nothing was changed."
+    die "instance ${instance} stopped here on $(recorded_fence at), because $(claims_stopped_words). This command would start or change it; nothing was changed.$([[ "$(recorded_fence moved)" != yes ]] || printf ' Until another server has taken over, this brings it back here: ekklesia-install move --cancel --instance %s' "$instance")"
   fi
   die "instance ${instance} is fenced (since $(recorded_fence at)): another host is, or is becoming, the live installation, so nothing of it runs, ticks or holds the backup share here (ADR 0102 §15). This command would start or change it; nothing was changed. It comes back only by a restore; discard removes it."
 }
@@ -25704,7 +25989,7 @@ main() {
     subject="$1"
     shift
     ;;
-  fence | upgrade | rollback | rotate) ;;
+  fence | move | upgrade | rollback | rotate) ;;
   -h | --help | help) usage 0 ;;
   *) usage ;;
   esac
@@ -25751,8 +26036,9 @@ main() {
       shift
       ;;
     --facts)
-      [[ "$command" == restore && $# -ge 2 && -n "$2" ]] || usage
+      [[ ("$command" == restore || "$command" == move) && $# -ge 2 && -n "$2" ]] || usage
       restore_facts_file="$2"
+      move_facts_file="$2"
       shift
       ;;
     --instance)
@@ -25761,7 +26047,7 @@ main() {
       shift
       ;;
     --confirm)
-      [[ "$command" == discard || "$command" == fence || "$command" == rotate || "$command" == tunnel-remove ||
+      [[ "$command" == discard || "$command" == fence || "$command" == move || "$command" == rotate || "$command" == tunnel-remove ||
         "$command" == tunnel-provision || "$command" == ca-rotate || "$command" == upgrade || "$command" == rollback ||
         "$command" == restore || "$proxy_client_action" == revoke || "$proxy_client_action" == confirm ]] &&
         [[ $# -ge 2 ]] || usage
@@ -25870,8 +26156,13 @@ main() {
       case "$command" in
       restore) restore_plan=1 ;;
       upgrade) upgrade_plan=1 ;;
+      move) move_plan=1 ;;
       *) usage ;;
       esac
+      ;;
+    --cancel)
+      [[ "$command" == move ]] || usage
+      move_cancel=1
       ;;
     --to)
       [[ "$command" == upgrade && $# -ge 2 && -n "$2" ]] || usage
@@ -25909,6 +26200,12 @@ main() {
     [[ -z "$kit_file" || ("$restore_mode" == takeover && -z "$restore_compromised_from") ]] || usage
     [[ -z "$restore_facts_file" ]] || { ((restore_plan)) && [[ -n "$kit_file" ]]; } || usage
   fi
+  if [[ "$command" == move ]]; then
+    ((move_plan == 0)) || { [[ -z "$confirm_name" ]] && ((move_cancel == 0)); } || usage
+    [[ -z "$move_facts_file" ]] || ((move_plan)) || usage
+    # A cancelled move starts the installation with the answers it was last installed with, and these.
+    upgrade_answers_file="$answers_file"
+  fi
   if [[ "$command" == upgrade ]]; then
     # A plan changes nothing, so there is nothing to confirm.
     ((upgrade_plan == 0)) || [[ -z "$confirm_name" ]] || usage
@@ -25943,6 +26240,7 @@ main() {
   status) command_status ;;
   discard) command_discard ;;
   fence) command_fence ;;
+  move) command_move ;;
   rotate) command_rotate ;;
   configure) command_configure ;;
   confirm) command_confirm ;;

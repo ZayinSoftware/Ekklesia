@@ -44,7 +44,9 @@ readonly SETUP_REQUEST_BYTES=65536
 readonly SETUP_REQUEST_SECONDS=15
 readonly SETUP_REST_SECONDS=86400
 readonly SETUP_TURN_SECONDS=7200
-readonly SETUP_NOT_ITS_TURN="ekklesia-install: another run of the installer holds instance main's lock."
+# Wrong passwords or kits in a row, before the next one has to wait, and for how long.
+readonly SETUP_TRIES=5
+readonly SETUP_TRIES_SECONDS=900
 readonly SETUP_PORTS_SECONDS=40
 readonly SETUP_NETWORK_SECONDS=600
 # Whose members may reach the installation as its web server: a church's own joins it (ADR 0104 §12).
@@ -82,16 +84,19 @@ USAGE
 # --- What setup knows -----------------------------------------------------------------------------
 # Kept in `state`, `name=value` lines, and shown to the connector as JSON in `door/state.json`. It never
 # holds a secret, and nothing about the church's network but what its own page has to show:
-#   stage             start | backups | found | working | stopped | account | kit | code | ready
+#   stage             start | backups | found | working | stopped | account | kit | code | ready; and on
+#                     a server that has its installation: server | plan | moved | replaced
 #   job               the work under way or stopped: install | account | kit | tunnel, or to bring an
-#                     installation back: find | restore | takeover
+#                     installation back: find | restore | takeover, or to move it: plan | move | cancel.
+#                     In `server`, what was done just now
 #   step              the installer's step it is at
 #   problem, details  why it stopped: a word the page knows, and the installer's sentence
 #   reach, address    what was chosen, and where the installation is
 #   place             where backups go, as the person knows it
 #   backup, old       when the backup was made that is brought back, and whether the server it is from
 #                     still answers: running | off
-readonly SETUP_FACTS="stage job step problem details reach address place backup old"
+#   minutes, since    how long a move takes, and since when another server is in charge
+readonly SETUP_FACTS="stage job step problem details reach address place backup old minutes since"
 
 setup_fact() { marker_get "$setup_home/state" "$1"; }
 
@@ -157,7 +162,7 @@ setup_refuse() { # <problem> [<name> <text> ...]
 
 # Every request there is, each with a function of its own below. packages/setup-link/src/requests.ts has
 # their fields. `paired` is the connector's own, and the others are the page's.
-readonly REQUESTS="paired reach cloudflare router ports storage backups no-backups account kit kept code again certificate leave find older run old anyway restore network own token"
+readonly REQUESTS="paired reach cloudflare router ports storage backups no-backups account kit kept code again certificate leave find older run old anyway restore network own token owner owner-kit move home"
 
 declare -A asked=()
 
@@ -1491,6 +1496,184 @@ setup_takeover() {
   setup_install /dev/null
 }
 
+# --- A server that has its installation (ADR 0135 §8) ----------------------------------------------
+# What can be done with it once it is finished, whoever installed it, in the page or in the terminal.
+# Whoever opens this page has the code from the server's screen, and that is not enough: each of these
+# begins with a platform owner's address and password, or with the recovery kit, checked here.
+
+# setup_finished: whether this server has an installation that is done, and is asked for nothing else.
+setup_finished() {
+  case "$(setup_fact stage) $(setup_fact job)" in
+  " " | "start "* | "ready "* | "server "* | "plan "* | "moved "* | "replaced "* | *" plan" | *" move" | *" cancel") ;;
+  *) return 1 ;;
+  esac
+  [[ -n "$(step_recorded_inputs doctor)" && "$(setup_next)" == ready && "$(recorded_fence state)" != fenc* &&
+    ! "$(recorded_restore result)" =~ ^(in-progress|stopped|verified|taking-over)$ ]]
+}
+
+# setup_where: `server`, one that runs it; `moved`, one that let go of it, which can be taken back; or
+# `replaced`, one that another server has taken over from.
+setup_where() {
+  if [[ "$(recorded_fence state)" != stop* ]]; then
+    printf server
+  elif [[ "$(recorded_fence moved)" == yes && "$(recorded_fence server)" == "$(claims_server)" ]]; then
+    printf moved
+  else
+    printf replaced
+  fi
+}
+
+# setup_here [<work that was done>]: the screen of where it is, and nothing of what was begun before.
+setup_here() {
+  local where address settings="$etc_directory/env/ekklesia.env"
+  where="$(setup_where)"
+  address="$(env_get "$settings" EKKLESIA_DASHBOARD_ORIGIN)"
+  [[ -n "$address" ]] || address="$(env_get "$settings" EKKLESIA_IDENTITY_BASE_URL)"
+  setup_facts_set stage "$where" job "${1-}" step "" problem "" details "" backup "" old "" minutes "" \
+    address "$address" since "$([[ "$where" != replaced ]] || recorded_fence since)"
+}
+
+# setup_follow: a server that let go looks which one is in charge by now.
+setup_follow() (
+  trap 'claims_close || true' EXIT
+  [[ "$(setup_where)" == moved ]] || return 0
+  claims_open "$(recorded_backup share)" "$(backup_credentials_file)" && claims_read || return 0
+  claims_stopped_follow
+)
+
+# setup_tried [wrong]: whether another try is allowed now; with `wrong`, notes one more that was not it.
+setup_tried() {
+  local file="$setup_run/tries" since
+  since=$(($(date +%s) - SETUP_TRIES_SECONDS))
+  [[ -z "${1-}" ]] || date +%s >>"$file"
+  (($(awk -v since="$since" '$1 > since' "$file" 2>/dev/null | wc -l) < SETUP_TRIES))
+}
+
+# setup_may <what>: whether that can be begun here now, and be asked for. Says so when not.
+setup_may() {
+  if [[ "$1 $(setup_fact stage)" != "move server" && "$1 $(setup_fact stage)" != "cancel moved" ]]; then
+    setup_refuse stage
+  elif ! setup_tried; then
+    setup_refuse tries
+  else
+    return 0
+  fi
+  return 1
+}
+
+# setup_begin <what>: they are who they say.
+setup_begin() {
+  rm -f -- "${setup_run:?}/tries"
+  case "$1" in
+  move) setup_start plan ;;
+  cancel) setup_start cancel ;;
+  esac
+}
+
+request_owner() {
+  local status=0
+  setup_may "${asked[what]}" || return 0
+  setup_is_owner || status=$?
+  asked[password]=""
+  if ((status == 0)); then
+    setup_begin "${asked[what]}"
+  elif ((status == 3)); then
+    setup_tried wrong || true
+    setup_refuse login
+  else
+    setup_refuse server
+  fi
+}
+
+# setup_is_owner: asks the installation itself (core/src/cli/verify-owner-sign-in.ts): 0 it is an owner, 3
+# it is not. A server that let go of it has its database stopped: that alone runs for this, and nothing
+# reaches it.
+setup_is_owner() {
+  local stopped=0 status=0
+  add_ingress_overlay
+  add_backup_overlay
+  if ! healthy postgres; then
+    stopped=1
+    compose up --detach --wait --wait-timeout 240 --no-deps postgres >/dev/null 2>&1 || status=1
+  fi
+  if ((status == 0)); then
+    printf '%s\0' "${asked[email]}" "${asked[password]}" |
+      compose run --rm --no-deps -T migrate node core/dist/cli/verify-owner-sign-in.js >/dev/null || status=$?
+  fi
+  ((!stopped)) || compose stop postgres >/dev/null 2>&1 || true
+  return "$status"
+}
+
+request_owner_kit() {
+  local check
+  setup_may "${asked[what]}" || return 0
+  check="$(recorded_recovery kit-check)"
+  if [[ -n "$check" && "$(recovery_check "${asked[code]}")" == "$check" ]]; then
+    setup_begin "${asked[what]}"
+  else
+    setup_tried wrong || true
+    setup_refuse kit
+  fi
+}
+
+# --- Moving it to a new server, and cancelling that (ADR 0136 §3, §5) ---
+
+setup_plan_facts() { printf '%s/plan' "$setup_home"; }
+
+# The last backup, and offline. Only right after the owner asked for it and saw how long it takes.
+request_move() {
+  if [[ "$(setup_fact stage)" == plan ]]; then setup_start move; else setup_refuse stage; fi
+}
+
+# Not now. A cancelled move that already took the installation back is finished instead.
+request_home() {
+  case "$(setup_fact stage) $(setup_fact job)$(recorded_move state)" in
+  "plan "* | "stopped plan" | "stopped move" | "stopped cancel") setup_here ;;
+  *)
+    setup_refuse stage
+    return 0
+    ;;
+  esac
+  setup_answer
+}
+
+# setup_moved <plan | move | cancel> <the installer's exit status>: what comes next.
+setup_moved() {
+  local job="$1" status="$2" reason
+  if ((status == 0)); then
+    if [[ "$job" == plan ]]; then
+      setup_facts_set stage plan job "" step "" minutes "$(marker_get "$(setup_plan_facts)" minutes)"
+    else
+      setup_here "$([[ "$job" == move ]] || echo "$job")"
+    fi
+    return 0
+  fi
+  # It is off, or another server's, whatever else was left to do.
+  if [[ "$job $(setup_where)" =~ ^(move\ (moved|replaced)|cancel\ replaced)$ ]]; then
+    setup_here
+    return 0
+  fi
+  reason="$(setup_sanitized "$(sed -n 's/^ekklesia-install: //p' "$setup_log" | tail -n 1)")"
+  setup_facts_set stage stopped problem "$(setup_moved_problem "$job" "$reason")" details "$reason"
+}
+
+# setup_moved_problem <job> <the installer's sentence>: the word the page has a sentence for.
+setup_moved_problem() {
+  if [[ "$1" == cancel && -n "$(setup_fact step)" ]]; then
+    setup_problem "$(setup_fact step)"
+  elif [[ "$1" == plan ]] && { ! backup_configured || ! backups_set_up; }; then
+    printf no-backups
+  elif [[ "$1" == plan && -z "$(marker_get "$(backup_check_status_file)" last-pass)" ]]; then
+    printf unchecked
+  else
+    case "$2" in
+    *"backup share"* | *"move's backup"*) printf backups ;;
+    *"still stopping"*) printf busy ;;
+    *) printf checks ;;
+    esac
+  fi
+}
+
 # --- Command: work --------------------------------------------------------------------------------
 
 command_work() {
@@ -1520,6 +1703,9 @@ command_work() {
   tunnel)
     setup_run_installer /dev/null tunnel-provision --answers "$(setup_answers_file)" --confirm main || status=$?
     ;;
+  plan) setup_run_installer /dev/null move --plan --facts "$(setup_plan_facts)" --instance "$instance" || status=$? ;;
+  move) setup_run_installer /dev/null move --instance "$instance" --confirm "$instance" || status=$? ;;
+  cancel) setup_run_installer /dev/null move --cancel --instance "$instance" --confirm "$instance" || status=$? ;;
   *) die "setup has no work named ${job}." ;;
   esac
   setup_worked "$job" "$status"
@@ -1545,7 +1731,7 @@ setup_run_installer() {
       fi
     done || status="${PIPESTATUS[0]}"
     # One of the server's own tasks can still have been the first.
-    ((status != 0 && SECONDS < until)) && [[ "$(tail -n 1 "$setup_log")" == "$SETUP_NOT_ITS_TURN" ]] || return "$status"
+    ((status != 0 && SECONDS < until)) && [[ "$(tail -n 1 "$setup_log")" == *" holds instance ${instance}'s lock." ]] || return "$status"
   done
 }
 
@@ -1566,6 +1752,9 @@ setup_worked() {
   ! backup_configured || rm -f -- "$(setup_credentials)"
   if [[ "$job" == find ]]; then
     setup_found "$status"
+    return 0
+  elif [[ "$job" =~ ^(plan|move|cancel)$ ]]; then
+    setup_moved "$job" "$status"
     return 0
   fi
   if ((status == 0 || status == OWNER_PENDING_STATUS)); then
@@ -1690,11 +1879,14 @@ command_start() {
   --development) release=development ;;
   *) setup_usage ;;
   esac
+  setup_only_one
+  resolve_setup_instance
+  setup_log="$setup_home/logs/$(date -u +%Y%m%dT%H%M%SZ)-start.log"
+  ! setup_finished || setup_open_finished
   setup_go_on
   ! compgen -G "$setup_installations/*/.ekklesia-installation" >/dev/null ||
-    setup_sorry "This server has an installation already, set up in the terminal. Nothing was changed."
+    setup_sorry "This server has an installation that was begun in the terminal. Finish it there. Nothing was changed."
   install -d -m 700 "$setup_home" "$setup_home/logs"
-  setup_log="$setup_home/logs/$(date -u +%Y%m%dT%H%M%SZ)-start.log"
 
   setup_doing "Checking this server"
   setup_supported
@@ -1712,13 +1904,42 @@ command_start() {
     exec "$there/deploy/ekklesia-setup" open --development
   fi
   release="$(setup_newest)" || setup_sorry "There is no release yet, or GitHub did not name it. Try again later."
-  there="${setup_releases}/${release}"
+  setup_open_release "$release"
+}
+
+# setup_open_release <version>: that release's own setup, once it is here and verified.
+setup_open_release() {
+  local there="${setup_releases}/$1"
   # Only a release that verified is ever moved to its place there.
-  [[ -d "$there" ]] || setup_quietly "$setup_installer" verify-release --release "$release" --into "$there" ||
-    setup_sorry "Version ${release} could not be verified, so nothing of it was installed. ${setup_log} says why."
-  [[ -x "$there/deploy/ekklesia-setup" ]] || setup_sorry "Version ${release} can't be set up in the browser."
-  say "${release}, verified."
-  exec "$there/deploy/ekklesia-setup" open --release "$release"
+  [[ -d "$there" ]] || setup_quietly "$setup_installer" verify-release --release "$1" --into "$there" ||
+    setup_sorry "Version $1 could not be verified, so nothing of it was installed. ${setup_log} says why."
+  [[ -x "$there/deploy/ekklesia-setup" ]] || setup_sorry "Version $1 can't be set up in the browser."
+  say "$1, verified."
+  exec "$there/deploy/ekklesia-setup" open --release "$1"
+}
+
+# setup_only_one: the page is about one installation, and never asks which.
+setup_only_one() {
+  local -a found=()
+  mapfile -t found < <(compgen -G "$setup_installations/*/.ekklesia-installation")
+  ((${#found[@]} < 2)) || setup_sorry "This server has more than one installation. Use the terminal for them. Nothing was changed."
+}
+
+# setup_open_finished: the page of an installation that is done, by the version it runs with: a release that
+# was verified again if it is not here any more, or for a development build the checkout it was made from.
+setup_open_finished() {
+  local there
+  install -d -m 700 "$setup_home" "$setup_home/logs"
+  install -d -m 755 "$setup_releases"
+  if [[ "$(recorded_composition kind)" == release ]]; then
+    setup_doing "Getting the version this server runs"
+    setup_open_release "$(recorded_composition version)"
+  fi
+  there="$(marker_get "$(installed_with_file)" installer)"
+  there="${there%/ekklesia-install}"
+  [[ -x "$there/ekklesia-setup" && "$(git -C "$there" rev-parse HEAD 2>/dev/null)" == "$(recorded_composition revision)" ]] ||
+    setup_sorry "This server runs a development build, and the checkout it was made from isn't there any more, or has changed."
+  exec "$there/ekklesia-setup" open --development
 }
 
 # setup_go_on: a setup that was begun goes on with the version it was begun with. One that has only been
@@ -1922,7 +2143,7 @@ setup_open_door() {
   install -d -m 700 "$setup_run"
   install -d -m 710 -g "$SETUP_USER" "$setup_run/door"
   touch "$setup_run/used"
-  setup_opening
+  setup_opening "${1-}"
   setup_connector "${1-}"
   setup_unit ekklesia-setup.socket <<UNIT
 [Unit]
@@ -2048,13 +2269,18 @@ command_resume() {
   [[ "$(setup_fact stage) $(setup_fact problem)" != "stopped interrupted" ]] || request_again >/dev/null
 }
 
-# setup_opening: where setup goes on from: the start, or what an earlier one reached.
+# setup_opening [<code>]: where setup goes on from: the start, or what an earlier one reached. On a server
+# that has its installation, whoever comes with a new code has not said who they are.
 setup_opening() {
   resolve_setup_instance
   if [[ ! -f "$setup_home/state" ]]; then
     printf 'stage=start\n' | write_file "$setup_home/state" 600 root:root
   elif [[ "$(setup_fact stage)" == working ]] && ! setup_working; then
     setup_facts_set stage stopped problem interrupted details ""
+  fi
+  if [[ -n "${1-}" && "$(recorded_move state)" != cancelling ]] && ! setup_working && setup_finished; then
+    setup_follow
+    setup_here
   fi
   setup_show
 }
@@ -2074,9 +2300,12 @@ setup_listening() {
   return 1
 }
 
-# The one installation a server has.
+# The one installation a server has. Setup names its own `main`.
 resolve_setup_instance() {
+  local there
+  there="$(compgen -G "$setup_installations/*/.ekklesia-installation" | head -n 1)" || true
   answers[INSTANCE]=main
+  [[ -z "$there" ]] || answers[INSTANCE]="$(basename -- "${there%/*}")"
   resolve_instance
   set_installation_id "$(installation_id)"
 }

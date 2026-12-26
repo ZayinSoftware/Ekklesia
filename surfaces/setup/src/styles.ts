@@ -115,15 +115,18 @@ body {
 }
 
 .setup-page .ek-field__error,
+.setup-page .ek-field__hint,
 .setup-steps .ek-field__error,
 .setup-steps .ek-field__hint {
   font-size: ${designToken("typography.size-sm")};
 }
 
+.setup-page .ek-field,
 .setup-steps .ek-field {
   gap: 0.375rem;
 }
 
+.setup-page .ek-control,
 .setup-steps .ek-control {
   font-size: ${designToken("typography.size-md")};
   height: 3rem;
@@ -535,6 +538,7 @@ body {
   gap: 0.75rem;
 }
 
+.setup-page .setup-refused:has(.setup-icon),
 .setup-steps .setup-refused:has(.setup-icon) {
   align-items: center;
   display: flex;
@@ -549,12 +553,14 @@ body {
   padding: 1.25rem;
 }
 
+.setup-page .setup-problem__title,
 .setup-steps .setup-problem__title,
 .setup-page .setup-refused,
 .setup-steps .setup-refused {
   color: ${designToken("text.danger")};
 }
 
+.setup-page .setup-problem__title,
 .setup-steps .setup-problem__title {
   align-items: center;
   display: flex;
@@ -570,6 +576,7 @@ body {
   padding-block: 0.375rem;
 }
 
+.setup-page .setup-problem__details,
 .setup-steps .setup-problem__details {
   background: ${designToken("background.inset")};
   border: ${designToken("border.width")} solid ${designToken("border.base")};
@@ -578,6 +585,28 @@ body {
   font-size: 0.8125rem;
   overflow-wrap: anywhere;
   padding: 0.75rem 0.875rem;
+}
+
+.setup-seal {
+  align-items: center;
+  background: ${designToken("status.success-background")};
+  border-radius: 50%;
+  color: ${designToken("text.success")};
+  display: flex;
+  height: 3.25rem;
+  justify-content: center;
+  width: 3.25rem;
+}
+
+.setup-page .setup-line {
+  background: ${designToken("background.inset")};
+  border: ${designToken("border.width")} solid ${designToken("border.base")};
+  border-radius: ${designToken("radius.md")};
+  color: ${designToken("text.primary")};
+  font-family: ${designToken("typography.family-mono")};
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+  padding: 0.875rem;
 }
 
 .setup-password {

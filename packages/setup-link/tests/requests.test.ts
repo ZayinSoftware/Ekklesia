@@ -6,7 +6,16 @@ import {
   readSetupAnswer,
   readSetupRequest,
   readSetupState,
+  type SetupState,
 } from "../src/index.js";
+
+/** How far setup is, as the page gets it: read by the connector, sent, and read once more. */
+function arrives(written: unknown): SetupState | undefined {
+  const state = readSetupState(written);
+  const sent = readServerMessage(JSON.parse(JSON.stringify({ kind: "state", state })));
+  expect(sent).toEqual(state && { kind: "state", state });
+  return state;
+}
 
 const BACKUPS = {
   ask: "backups",
@@ -59,6 +68,10 @@ describe("what the page may ask", () => {
       { address: "app.gracechurch.example", ask: "reach", reach: "tunnel", token: TOKEN },
       { ask: "own" },
       { ask: "token", token: TOKEN },
+      { ...ACCOUNT, ask: "owner", what: "move" },
+      { ask: "owner-kit", code: CODE, what: "cancel" },
+      { ask: "move" },
+      { ask: "home" },
     ]) {
       expect(readSetupRequest(request)).toEqual(request);
     }
@@ -144,6 +157,10 @@ describe("what the page may ask", () => {
         }),
       ),
       { ask: "restore", run: RUN },
+      { ...ACCOUNT, ask: "owner" },
+      { ...ACCOUNT, ask: "owner", what: "discard" },
+      { ask: "owner-kit", code: "A".repeat(32), what: "move" },
+      { ask: "move", what: "move" },
     ]) {
       expect(readSetupRequest(value), JSON.stringify(value)).toBeUndefined();
     }
@@ -230,7 +247,7 @@ describe("what the server says", () => {
 
   it("is how far setup is, without anything that is not known", () => {
     expect(
-      readSetupState({
+      arrives({
         address: "https://192.168.1.20",
         details: "x".repeat(700),
         job: "install",
@@ -249,20 +266,32 @@ describe("what the server says", () => {
       stage: "stopped",
       step: "backup-destination",
     });
-    expect(
-      readSetupState({ job: "x", problem: "x", reach: "x", stage: "start", step: "<b>" }),
-    ).toEqual({ stage: "start" });
+    expect(arrives({ job: "x", problem: "x", reach: "x", stage: "start", step: "<b>" })).toEqual({
+      stage: "start",
+    });
     for (const value of [undefined, "start", [], {}, { stage: "over" }]) {
-      expect(readSetupState(value)).toBeUndefined();
+      expect(arrives(value)).toBeUndefined();
     }
   });
 
+  it("is what a server with its installation is, and how long a move of it takes", () => {
+    const since = "2026-12-26T16:10:00Z";
+    expect(arrives({ minutes: "20", since, stage: "plan" })).toEqual({
+      minutes: 20,
+      since,
+      stage: "plan",
+    });
+    expect(arrives({ minutes: "0x20", since: "today", stage: "moved" })).toEqual({
+      stage: "moved",
+    });
+  });
+
   it("names the backup place, when there is one", () => {
-    expect(readSetupState({ place: "church-nas", stage: "kit" })).toEqual({
+    expect(arrives({ place: "church-nas", stage: "kit" })).toEqual({
       place: "church-nas",
       stage: "kit",
     });
-    expect(readSetupState({ place: "", stage: "ready" })).toEqual({ stage: "ready" });
+    expect(arrives({ place: "", stage: "ready" })).toEqual({ stage: "ready" });
   });
 
   it("holds no link but to a site", () => {
@@ -273,7 +302,7 @@ describe("what the server says", () => {
       "https://example.org/path",
       "https://example.org#x",
     ]) {
-      expect(readSetupState({ address, stage: "ready" })).toEqual({ stage: "ready" });
+      expect(arrives({ address, stage: "ready" })).toEqual({ stage: "ready" });
     }
   });
 
