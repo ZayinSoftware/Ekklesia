@@ -2299,6 +2299,19 @@ async function ensureRef(
  * concurrent run is about to delete, and GitHub's list can lag a write: more than one is read again
  * a few times before it is refused as drafts a person made.
  */
+/**
+ * An edit of this release's draft. GitHub keeps a draft's tag only while every edit of it names the
+ * tag: an edit without `tag_name`, whether of its notes, its target or its publication, leaves the
+ * draft `untagged-<hash>`, which no lookup by tag finds and which publishing would release under
+ * that name. So every edit names the tag again.
+ */
+function draftEdit(
+  state: Pick<ReleaseState, "tag">,
+  fields: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  return { ...fields, tag_name: state.tag };
+}
+
 async function currentDrafts(
   environment: ReleaseEnvironment,
   tag: string,
@@ -2331,7 +2344,7 @@ async function ensureDraft(
     const keepNotes = state.notes.source !== "inputs" && (draft.body ?? "").trim() !== "";
     return (
       (await api<ReleaseObject>(environment, "PATCH", `/releases/${draft.id}`, {
-        json: keepNotes ? { prerelease: state.prerelease } : fields,
+        json: draftEdit(state, keepNotes ? { prerelease: state.prerelease } : fields),
       })) ?? draft
     );
   }
@@ -2495,7 +2508,7 @@ export async function recordRelease(
   const branch = await ensureRef(environment, branchRef, state.commit, refs.get(branchRef));
   const tag = await ensureRef(environment, tagRef, state.commit, refs.get(tagRef));
   await api(environment, "PATCH", `/releases/${draft.id}`, {
-    json: { target_commitish: state.commit },
+    json: draftEdit(state, { target_commitish: state.commit }),
   });
   const manifest = await draftManifest(environment, draft.id, state, outDirectory);
   await ensureAssets(environment, draft.id, [
@@ -4168,11 +4181,11 @@ export async function finalizeRelease(
       accept404: true,
     });
     await api<ReleaseObject>(environment, "PATCH", `/releases/${release.id}`, {
-      json: {
+      json: draftEdit(state, {
         draft: false,
         make_latest: makeLatest(state.version, state.prerelease, latest?.tag_name),
         prerelease: state.prerelease,
-      },
+      }),
     });
   }
 

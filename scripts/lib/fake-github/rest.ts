@@ -899,6 +899,11 @@ const routes: readonly Route[] = [
       }
       const before = { tagName: release.tagName, targetCommitish: release.targetCommitish };
       if (tagName !== undefined) release.tagName = tagName;
+      // GitHub keeps a draft's tag only while every edit names it: an edit that leaves a draft a draft
+      // without `tag_name` (its notes, its target) makes it `untagged-<hash>`, and a lookup by tag no
+      // longer finds it. What an edit that publishes it without `tag_name` does is not known here;
+      // the release tool names the tag in every edit, so it never relies on either.
+      else if (release.draft && draft !== false) release.tagName = untaggedName(release);
       if (target !== undefined) release.targetCommitish = target;
       try {
         if (release.draft && draft === false) {
