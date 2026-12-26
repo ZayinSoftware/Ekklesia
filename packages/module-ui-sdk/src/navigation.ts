@@ -1,3 +1,5 @@
+import { isErrorOf } from "./error-identity.js";
+
 /**
  * Where a mounted module UI is in the Dashboard, and how it moves (ADR 0063).
  *
@@ -104,9 +106,14 @@ const navigationErrorMessages: Readonly<Record<ModuleUiNavigationErrorCode, stri
     MODULE_NAVIGATION_PATH_UNKNOWN: "A module asked to open a page it does not declare.",
   });
 
-/** Carries a stable code and a fixed message — never the path the module asked for. */
+/** Carries a stable code and a fixed message — never the path the module asked for. `instanceof`
+ * holds for the error the host throws, whichever copy of this package it was built with. */
 export class ModuleUiNavigationError extends Error {
   readonly code: ModuleUiNavigationErrorCode;
+
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return isErrorOf(value, "ModuleUiNavigationError", navigationErrorMessages);
+  }
 
   constructor(code: ModuleUiNavigationErrorCode) {
     super(navigationErrorMessages[code]);
