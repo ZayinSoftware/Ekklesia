@@ -7032,7 +7032,7 @@ managed_ingress_check() { ingress_check host "$(listen_address)" "$(managed_test
 
 verify_managed_publish() {
   managed_published && healthy routing && managed_served "$(managed_served_lines)" &&
-    managed_ingress_check >/dev/null && { ! announced || [[ -z "$(announce_problem)" ]]; }
+    managed_ingress_check >/dev/null && { ! announced || announce_wait; }
 }
 
 # --- Readiness and status ---------------------------------------------------------------------------
