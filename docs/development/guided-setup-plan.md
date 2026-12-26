@@ -5,8 +5,8 @@
   [ADR 0136](../architecture/decisions/0136-one-installation-in-charge-move-cancel-and-return.md)
   (which server is in charge). Slices marked **ADR** wait for the maintainer to accept them. The
   others change nothing those ADRs decide and may start on a branch.
-- Nothing of it merges into `main` before the 0.2.11 commit is fixed.
-- When it is built, against the other work after 0.2.11, is the maintainer's decision, and not made.
+- Nothing of it merges into `main` before the first GitHub release is out.
+- When it merges, against the other work after that release, is the maintainer's decision, and not made.
   ROADMAP's *Future installation experience* changes with it, in a pull request of its own.
 
 **The goal:** a church administrator or volunteer installs, keeps, restores and moves Ekklesia alone,
@@ -75,7 +75,7 @@ The maintainer's nine sections of 2026-12-25, numbered. The second column is wha
 | 4.6 | Newest good backup by default | **Exists** | Kept | — |
 | 4.7 | Older ones | **Exists** (`--run`) | A list with times | B3 |
 | 4.8 | Check integrity and compatibility first | **Exists:** manifests, anchors, the migration plan, the release's own checkout | The page fetches and verifies the right release itself | B2 |
-| 4.9 | Another web address | **Conflict.** A takeover needs the run's own names, and no command changes them | A change of address before it leaves isolation (0135 §10) | B4 |
+| 4.9 | Another web address | **Conflict.** A takeover needs the run's own names, and no command changes them | Another address chosen with the restore, before anything is made (0135 §10) | B4 |
 | 4.10 | Carry on after an interruption | **Reuse.** The same command, with the keys typed again | The page goes on. The kit is asked for again only after a restart | B2 |
 | 4.11 | Everything the backup contract covers | **Exists** (0102 §11), with its tests | The acceptance data has one of each: people, roles, settings, files, a module's data, branding | B5 |
 | 4.12 | No success before the checks passed | **Exists:** isolated until Doctor is ready | The page's last screen waits for it | B3 |

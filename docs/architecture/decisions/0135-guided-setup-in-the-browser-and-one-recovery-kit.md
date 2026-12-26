@@ -17,7 +17,8 @@
 - **On acceptance it amends:**
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) **§3** (a terminal or an answers
     file: a setup page too), **§5** (`discard` refuses once there is an owner or any Account: a
-    takeover restore's copy that never left isolation is discarded too, §10), **§12** (two printed
+    takeover restore's copy that never left isolation is discarded too, §10), **§15** (a takeover moves
+    the installation's host name to the new host: it may be given another, §10), **§12** (two printed
     records with four keys: one kit with one code) and the maintainer's two decisions of 2026-12-06
     under **B3** (the record is split in two; it is shown only on the terminal, and typed back from
     two copies);
@@ -28,7 +29,11 @@
   - [0112](0112-certificate-management-managed-proxy-and-dns-01.md) **§2** (in private mode the
     managed proxy also refuses a visitor whose address is not a private one) and **§3a** (the site
     CA's public certificate is had from the terminal, and its fingerprint compared by hand: the setup
-    page also offers it, over the paired connection, which has already proved the server);
+    page also offers it, over the paired connection, which has already proved the server) and **§7**
+    (a restore brings the site CA back: not one at another web address, §10);
+  - [0123](0123-managed-tunnel-ledger-backups-and-takeover-rebind.md) **§4** (a takeover refuses any
+    Cloudflare account or zone but the restored ledger's: at another web address it may be another, or
+    no tunnel, §10);
   - [0035](0035-initial-platform-owner-bootstrap.md) (the first owner's password is typed at a
     terminal: it may be typed into the setup page, and reaches the same command on its standard
     input);
@@ -386,7 +391,7 @@ kit again with the new one, and at the terminal the new one is shown to be writt
   so. The page lists which kit opens which backups, and until when they were made there, so an old
   backup is never dropped silently. At the terminal the two are `ekklesia-install maintenance share`
   and `maintenance leave-share`.
-- **An installation with the two records of 0.2.11** makes a kit the same way. Its records keep
+- **An installation from before the kit, with its two records,** makes a kit the same way. Its records keep
   working until then: every command that takes the code takes a record's key as well.
 
 **A QR code on the kit** would hold the same line as the file, be read inside the page from a photo,
@@ -457,9 +462,21 @@ The page restores with 0102 §15's steps and checks, unchanged. What it adds:
 - **The release that made the backup is fetched, verified and used,** because a restore must match
   its database. The page and the older installer agree on a versioned set of requests from the first
   release that has the page. A backup from before that is restored at the terminal.
-- **Another address:** the restored installation may be given a new one before it leaves isolation.
-  The page says what follows: people sign in again, displays are paired again, and passkeys of the
-  old address stop working (0131).
+- **Another address:** the installation may be given a new one with the restore. It is chosen as a new
+  installation's is (§6), before anything is made, and can't be changed until the restore is done.
+  0102 §15 moves the old host name to the new host, and still does unless this is asked for:
+  `restore --new-address`, never only an answer that differs. The page says what follows: people sign
+  in again, displays are paired again, and passkeys of the old address stop working (0131). What
+  belongs to the old address stays behind:
+  - **its site CA** (0112 §3a), which can vouch for the old names alone. Where the new address needs
+    one, a new one is made, which every device trusts once;
+  - **a tunnel the installer made** (0109), unless the new address is in the same Cloudflare account and
+    domain, where it is bound to this server as after any takeover (0123 §5). Otherwise the restore
+    has no key for it. What is there is written down for its owner to delete, as `discard` writes it
+    down (0109 §8), and nothing here acts on it again.
+
+  An installation that was set up in a way the page does not offer (§6) can be brought back at an
+  address the page can set up, or, at its own, in the terminal.
 - **"Everything is back" appears only after Doctor's required checks and publication,** with the time
   of the backup it is from. If a later time was possible, the page says what may be missing.
 - **A restore that stopped can be made again from another backup.** What it had put back is discarded

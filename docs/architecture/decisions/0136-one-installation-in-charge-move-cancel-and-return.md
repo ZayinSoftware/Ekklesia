@@ -162,7 +162,8 @@ Once another server has been in charge, its data is newer. The old server never 
 ### 7. `fence` stays
 
 `ekklesia-install fence` still stops a server for good, at the terminal, with no undo. It is for
-compromise recovery, and for a server that has no backup place. A move does not use it.
+compromise recovery, and for a server that has no backup place. A move does not use it. Its last sign
+of life goes from the backup place, so a restore elsewhere does not take it for a running server.
 
 ### 8. What this does not protect against
 
