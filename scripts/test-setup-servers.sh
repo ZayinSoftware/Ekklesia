@@ -97,6 +97,16 @@ in_charge() {
   pass "$1 answers to $2, and everything on it runs"
 }
 
+# protected <server>: its backups are, as the Dashboard judges it (core/src/diagnostics/backup-state.ts): one
+# was restored to check it, and an audit checkpoint is beside them. A server that is lost sooner has none.
+is_protected() {
+  lab_run "$1" 'cd /var/lib/ekklesia/main && grep -q "^last-pass=." backup-check-status && grep -qE "^through=[0-9]+$" anchors-status' </dev/null
+}
+protected() {
+  lab_wait 15 "the backups of $1 protect it" is_protected "$1"
+  pass "the backups of $1 protect it"
+}
+
 # closed <server>: setup is gone, and nothing answers where it was.
 is_closed() { ! lab_run "$1" 'ss -Hlntu | grep -q ":8443 " || docker ps --format "{{.Names}}" | grep -qx ekklesia-setup' </dev/null; }
 closed() {
@@ -172,6 +182,7 @@ replace() {
   backup first late
   lab_person phone add lost --name hope.local --certificate /devices/phone/hope.crt
   no_secrets first
+  protected first
 
   lab_say "It burns down"
   lab_power_off first
