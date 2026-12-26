@@ -66,6 +66,10 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Nothing was changed.",
     title: "This server isn't ready yet",
   },
+  cloudflare: {
+    advice: "Nothing was lost.",
+    title: "Cloudflare didn't let it finish",
+  },
   database: {
     advice: "Nothing was lost.",
     title: "The database isn't ready",
@@ -87,10 +91,22 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Check that it's on, or choose another place.",
     title: "The backup place isn't ready",
   },
+  router: {
+    advice: "Check the two names, and the two ports on your router.",
+    title: "The web address doesn't lead here yet",
+  },
   server: {
     advice: "Nothing was lost.",
     title: "Something went wrong on the server",
   },
+};
+
+/** What is wrong with a key from Cloudflare (ADR 0135 §6). */
+export const KEY_PROBLEM: Readonly<Partial<Record<SetupProblem, string>>> = {
+  cloudflare: "Cloudflare didn't answer. Try again in a moment.",
+  key: "Cloudflare doesn't accept this key.",
+  permission: "This key can't do everything that's needed. Get a new one.",
+  zones: "This key opens no web address. Add one at Cloudflare first.",
 };
 
 /** What is wrong with a backup place, when no single field is (ADR 0135 §9). */
@@ -154,6 +170,7 @@ export const writeByHand = (values: readonly KitValue[]): string =>
 /** Why a request was not taken. */
 export const REFUSED: Readonly<Partial<Record<SetupProblem, string>>> &
   Readonly<{ server: string }> = {
+  address: "Something else on this server uses the ports for websites.",
   busy: "The server is still busy. Try again in a moment.",
   server: "The server couldn't do that. Try again.",
 };
@@ -165,7 +182,10 @@ export const PASSWORD_HINT = {
 } as const;
 
 export const NAME_PROBLEM = {
+  address: "A web address, such as app.yourchurch.org.",
+  key: "Paste the key from Cloudflare.",
   taken: "Another device already uses this name.",
+  used: "Something else already uses this address.",
   wrong: "Use letters, numbers and dashes.",
 } as const;
 

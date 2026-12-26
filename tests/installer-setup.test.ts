@@ -65,6 +65,22 @@ require_root() { :; }
 chown() { :; }
 sync() { :; }
 docker() {
+  local all="$*"
+  case "$*" in
+  *cloudflare-key.mjs*)
+    cat >"$WORK/cloudflare-heard"
+    printf '%s\\n' "\${all##*cloudflare-key.mjs }" >>"$WORK/cloudflare-asked"
+    if [[ "$*" == *" taken "* ]]; then cat "$WORK/cloudflare-taken" 2>/dev/null || true; else cat "$WORK/cloudflare"; fi
+    return ;;
+  *public-names.mjs*) printf '%s\\n' "\${all##*public-names.mjs }" >"$WORK/names-asked"; cat "$WORK/public-names"; return ;;
+  "run --detach"*)
+    cp "$WORK/run/trial/caddy.json" "$WORK/caddy.json"
+    printf '%s\\n' "$*" >"$WORK/trial"
+    [[ ! -f "$WORK/ports-used" ]]
+    return ;;
+  "logs ekklesia-setup-trial") cat "$WORK/caddy-log"; return ;;
+  "rm --force ekklesia-setup-trial") printf 'trial over\\n' >>"$WORK/trials"; return ;;
+  esac
   case "$1 \${*: -1}" in
   run*/read-request.js) node "$checkout/apps/setup/src/read-request.ts" ;;
   # The kit's page is a list of its values here, in place of a PDF.
@@ -162,6 +178,10 @@ const PLACE = {
   username: "keeper",
 };
 const TRIAL = { ask: "reach", reach: "trial" };
+const KEY = "TEST-ONLY-key-0123456789abcdef";
+const ACCOUNT = "0123456789abcdef0123456789abcdef";
+const ZONE = "00112233445566778899aabbccddeeff";
+const ROUTER = { address: "app.gracechurch.example", ask: "router" };
 const START = "systemctl start --no-block ekklesia-setup-work.service";
 
 describe("a request", () => {
@@ -232,16 +252,258 @@ describe("a request", () => {
     expect(await did()).toEqual([]);
   });
 
+  describe("to be opened from anywhere through Cloudflare", () => {
+    const OPENS = `zone gracechurch.example ${ZONE} ${ACCOUNT}\nzone other-church.example ${"f".repeat(32)} ${ACCOUNT}\n`;
+    const APP = { ask: "reach", name: "app", reach: "cloudflare", zone: "gracechurch.example" };
+    const says = (what: string, file = "cloudflare") => writeFile(path.join(work, file), what);
+
+    it("tries the key, and shows the web addresses it opens", async () => {
+      await says(OPENS);
+      expect(await ask({ ask: "cloudflare", key: KEY })).toEqual({
+        ok: true,
+        zones: ["gracechurch.example", "other-church.example"],
+      });
+      expect(await read("cloudflare-heard")).toBe(`${KEY}\n`);
+      expect(await read("cloudflare-asked")).toBe("zones\n");
+      const { mode } = await stat(path.join(work, "home", "cloudflare.key"));
+      expect(mode & 0o777).toBe(0o600);
+      // It is in that file alone, and not in what the page or a log is told.
+      const files = (await everything()).split(KEY).length - 1;
+      expect(files).toBe(2); // the file, and what this test's Cloudflare heard
+    });
+
+    it("keeps no key that doesn't work, and says why in a word", async () => {
+      for (const problem of ["key", "permission", "zones", "cloudflare"]) {
+        await says(`problem ${problem}\n`);
+        expect(await ask({ ask: "cloudflare", key: KEY })).toEqual({ ok: false, problem });
+      }
+      await rm(path.join(work, "cloudflare"));
+      expect(await ask({ ask: "cloudflare", key: KEY })).toEqual({ ok: false, problem: "server" });
+      await rm(path.join(work, "cloudflare-heard"));
+      expect(await everything()).not.toContain(KEY);
+    });
+
+    it("makes two names beside each other, public, with the installer's own tunnel", async () => {
+      await says(OPENS);
+      await ask({ ask: "cloudflare", key: KEY });
+      expect(await ask(APP)).toEqual({ ok: true });
+      expect((await read("cloudflare-asked")).trim().split("\n").at(-1)).toBe(
+        `taken ${ZONE} app.gracechurch.example app-files.gracechurch.example`,
+      );
+      expect((await read("home/answers")).trim().split("\n").sort()).toEqual([
+        "BACKUP_SHARE=later",
+        `CLOUDFLARE_ACCOUNT_ID=${ACCOUNT}`,
+        `CLOUDFLARE_API_TOKEN_FILE=${work}/home/cloudflare.key`,
+        `CLOUDFLARE_ZONE_ID=${ZONE}`,
+        "COMPOSITION=release",
+        "CONFIRM_MIGRATIONS=yes",
+        "HOSTNAME=app.gracechurch.example",
+        "INSTANCE=main",
+        "OWNER_EMAIL=later",
+        "PASSWORD_BREACH_CHECK=off",
+        "PRIVATE=no",
+        "PROXY=tunnel",
+        "PUBLIC_HOSTNAMES=app.gracechurch.example app-files.gracechurch.example",
+        "RELEASE=0.2.12",
+        "STORAGE_HOSTNAME=app-files.gracechurch.example",
+        "TUNNEL=managed",
+      ]);
+      expect(await shown()).toEqual({
+        address: "https://app.gracechurch.example",
+        reach: "cloudflare",
+        stage: "backups",
+      });
+      // Another choice forgets the key.
+      expect(await ask(CHURCH)).toEqual({ ok: true });
+      expect((await readdir(path.join(work, "home"))).sort()).toEqual(["answers", "state"]);
+    });
+
+    it("asks for another name when one is used, and only knows the addresses the key opened", async () => {
+      expect(await ask(APP)).toEqual({ ok: false, problem: "stage" });
+      await says(OPENS);
+      await ask({ ask: "cloudflare", key: KEY });
+      expect(await ask({ ...APP, zone: "gracechurchXexample.org" })).toMatchObject({ ok: false });
+      expect(await ask({ ...APP, zone: "elsewhere.example" })).toEqual({
+        ok: false,
+        problem: "stage",
+      });
+      await says("taken app-files.gracechurch.example\n", "cloudflare-taken");
+      expect(await ask(APP)).toEqual({ ok: false, problem: "name" });
+      await says("problem cloudflare\n", "cloudflare-taken");
+      expect(await ask(APP)).toEqual({ ok: false, problem: "cloudflare" });
+      expect(await read("home/state")).toBe("stage=start\n");
+    });
+
+    it("forgets the key once it can be opened, and takes another when it stopped there", async () => {
+      await says(OPENS);
+      await ask({ ask: "cloudflare", key: KEY });
+      await ask(APP);
+      await ask({ ask: "no-backups" });
+      const owner = (email: string) =>
+        `mkdir -p "${work}/etc"; echo owner-email=${email} >"${work}/etc/first-use"`;
+      await installer(owner("later"), "exit 3");
+      await run("command_work");
+      // It is needed again, to open the web address once there is an account.
+      expect((await shown()).stage).toBe("account");
+      expect(await read("home/cloudflare.key")).toBe(`${KEY}\n`);
+
+      await ask({ ask: "account", email: "pat@example.org", password: PASSWORD });
+      await installer(
+        owner("pat@example.org"),
+        'echo "==> [24/24] publish: opening the path"',
+        'echo "ekklesia-install: stopped at Cloudflare." >&2',
+        "exit 1",
+      );
+      await run("command_work");
+      // The account is there, so what is left needs no password.
+      expect(await shown()).toMatchObject({
+        job: "install",
+        problem: "cloudflare",
+        stage: "stopped",
+      });
+
+      const another = `${KEY}-another`;
+      await says(`zone other-church.example ${"f".repeat(32)} ${ACCOUNT}\n`);
+      expect(await ask({ ask: "cloudflare", key: another })).toEqual({
+        ok: false,
+        problem: "permission",
+      });
+      expect(await read("home/cloudflare.key")).toBe(`${KEY}\n`);
+      await says(OPENS);
+      expect(await ask({ ask: "cloudflare", key: another })).toEqual({ ok: true });
+      expect(await read("home/cloudflare.key")).toBe(`${another}\n`);
+      expect(await read("run/job")).toBe("install\n");
+
+      await installer("exit 0");
+      await run("command_work");
+      expect((await shown()).stage).toBe("ready");
+      expect((await readdir(path.join(work, "home"))).sort()).toEqual(["answers", "logs", "state"]);
+      expect(await read("home/answers")).not.toContain("CLOUDFLARE_API_TOKEN_FILE");
+    });
+  });
+
+  describe("to be opened from anywhere through the church's router", () => {
+    const PORTS = { ...ROUTER, ask: "ports" };
+    const event = (name: string, msg: string, rest = {}) =>
+      JSON.stringify({
+        level: "info",
+        ts: 1797300000.5,
+        logger: "tls.obtain",
+        msg,
+        identifier: name,
+        ...rest,
+      });
+    const failed = (name: string, error: string) =>
+      event(name, "could not get certificate from issuer", {
+        error: `HTTP 400 urn:ietf:params:acme:error:${error} - no`,
+      });
+    const got = (name: string) => event(name, "certificate obtained successfully");
+    const FILES = "files.app.gracechurch.example";
+    const log = (...lines: string[]) =>
+      writeFile(path.join(work, "caddy-log"), `${lines.join("\n")}\n`);
+
+    it("says what to add, and what is there", async () => {
+      await writeFile(
+        path.join(work, "public-names"),
+        [
+          "public 203.0.113.7",
+          "zone gracechurch.example",
+          "name app.gracechurch.example ready",
+          `name ${FILES} elsewhere 198.51.100.9`,
+          "",
+        ].join("\n"),
+      );
+      expect(await ask(ROUTER)).toEqual({
+        names: {
+          names: [
+            { name: "app.gracechurch.example", state: "ready" },
+            { at: "198.51.100.9", name: FILES, state: "elsewhere" },
+          ],
+          public: "203.0.113.7",
+          server: "192.168.1.20",
+          zone: "gracechurch.example",
+        },
+        ok: true,
+      });
+      expect(await read("names-asked")).toBe(
+        `1.1.1.1,8.8.8.8 A:myip.opendns.com@208.67.222.222,TXT:o-o.myaddr.l.google.com@216.239.32.10 app.gracechurch.example ${FILES}\n`,
+      );
+      await writeFile(path.join(work, "public-names"), `name ${ROUTER.address} unknown\n`);
+      expect(await ask(ROUTER)).toEqual({
+        names: { names: [{ name: ROUTER.address, state: "unknown" }], server: "192.168.1.20" },
+        ok: true,
+      });
+    });
+
+    it("tries both ports from outside, with a certificate that is thrown away", async () => {
+      await log(got(ROUTER.address), got(FILES));
+      expect(await ask(PORTS)).toEqual({ ok: true, ports: { "443": "ready", "80": "ready" } });
+      const trial = await read("trial");
+      expect(trial).toContain("--publish 192.168.1.20:80:80 --publish 192.168.1.20:443:443");
+      const { apps } = JSON.parse(await read("caddy.json"));
+      const policies = apps.tls.automation.policies.map(
+        ({
+          issuers,
+          subjects,
+        }: {
+          issuers: { ca: string; challenges: unknown }[];
+          subjects: string[];
+        }) => ({
+          ca: issuers[0]?.ca,
+          challenges: issuers[0]?.challenges,
+          subjects,
+        }),
+      );
+      const ca = "https://acme-staging-v02.api.letsencrypt.org/directory";
+      expect(policies).toEqual([
+        { ca, challenges: { "tls-alpn": { disabled: true } }, subjects: [ROUTER.address] },
+        { ca, challenges: { http: { disabled: true } }, subjects: [FILES] },
+      ]);
+      // Nothing of it goes on, and a choice ends one that is still trying.
+      expect(await read("trials")).toBe("trial over\ntrial over\n");
+      await log(failed(ROUTER.address, "connection"), failed(FILES, "unauthorized"));
+      expect(await ask(PORTS)).toEqual({ ok: true, ports: { "443": "waiting", "80": "waiting" } });
+      await log(got(ROUTER.address), failed(FILES, "rateLimited"));
+      expect(await ask(PORTS)).toEqual({ ok: true, ports: { "443": "unknown", "80": "ready" } });
+      await writeFile(path.join(work, "ports-used"), "");
+      expect(await ask(PORTS)).toEqual({ ok: false, problem: "address" });
+    });
+
+    it("makes the address and one for its files, with certificates of its own", async () => {
+      expect(await ask({ address: ROUTER.address, ask: "reach", reach: "router" })).toEqual({
+        ok: true,
+      });
+      expect((await read("home/answers")).trim().split("\n").sort()).toEqual([
+        "BACKUP_SHARE=later",
+        "CERTIFICATES=http-01",
+        "COMPOSITION=release",
+        "CONFIRM_MIGRATIONS=yes",
+        "HOSTNAME=app.gracechurch.example",
+        "INSTANCE=main",
+        "LISTEN_ADDRESS=192.168.1.20",
+        "OWNER_EMAIL=later",
+        "PASSWORD_BREACH_CHECK=off",
+        "PRIVATE=no",
+        "PROXY=caddy",
+        `PUBLIC_HOSTNAMES=app.gracechurch.example ${FILES}`,
+        "RELEASE=0.2.12",
+        `STORAGE_HOSTNAME=${FILES}`,
+      ]);
+      expect(await shown()).toMatchObject({ reach: "router", stage: "backups" });
+    });
+  });
+
   it("is refused when it is not the time for it, and changes nothing", async () => {
     const account = { ask: "account", email: "pat@example.org", password: PASSWORD };
     const all = [
       ...[TRIAL, CHURCH, { ask: "storage" }, PLACE, { ask: "no-backups" }, account, { ask: "kit" }],
       ...[{ ask: "kept", last: "AAAA" }, { ask: "code", code: KIT }, { ask: "again" }],
       ...[{ ask: "certificate" }, { ask: "leave" }],
+      ...[{ ask: "cloudflare", key: KEY }, ROUTER, { ...ROUTER, ask: "ports" }],
     ];
     for (const [stage, taken] of [
-      ["start", ["reach"]],
-      ["backups", ["reach", "storage", "backups", "no-backups"]],
+      ["start", ["reach", "cloudflare", "router", "ports"]],
+      ["backups", ["reach", "cloudflare", "router", "ports", "storage", "backups", "no-backups"]],
       ["working", []],
       ["stopped", ["again"]],
       ["account", ["account"]],
@@ -639,6 +901,7 @@ describe("the work", () => {
   it("asks for the account again when its password was refused", async () => {
     await writeFile(path.join(work, "run", "password"), PASSWORD);
     const refused = [
+      `mkdir -p "${work}/etc"; echo owner-email=later >"${work}/etc/first-use"`,
       `echo "==> [22/24] owner: the initial owner"`,
       `echo "This password is commonly used. Choose another."`,
       `echo "ekklesia-install: the initial owner was not created (see above)." >&2`,

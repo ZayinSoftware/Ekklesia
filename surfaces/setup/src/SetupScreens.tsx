@@ -1,9 +1,4 @@
-import {
-  isNetworkName,
-  type SetupJob,
-  type SetupReach,
-  type SetupState,
-} from "@ekklesia/setup-link";
+import type { SetupJob, SetupProblem, SetupState } from "@ekklesia/setup-link";
 import { Button, Field, TextInput } from "@ekklesia/ui";
 import {
   type FormEvent,
@@ -16,183 +11,21 @@ import {
 import { isEmail, passwordLength } from "./account.js";
 import { type Ask, Refused, useAsk } from "./asking.js";
 import { BackupsScreen } from "./BackupsScreen.js";
-import { NAME_PROBLEM, PASSWORD_HINT, PROBLEM, TRIAL_LIMITS } from "./copy.js";
+import { AnotherKeyScreen, KEYS_AT_CLOUDFLARE } from "./CloudflareScreen.js";
+import { PASSWORD_HINT, PROBLEM } from "./copy.js";
 import { deviceKind, TRUST } from "./device.js";
 import { Icon } from "./icons.js";
 import { KitCodeScreen, KitScreen } from "./KitScreen.js";
-import { Actions, Card, type Choice, Choices, Problem, Step } from "./layout.js";
+import { Actions, Card, Problem, Step } from "./layout.js";
 import { PasswordField } from "./PasswordField.js";
 import { progressAt } from "./progress.js";
-import { type SetupStep, STEPS, stepsOf } from "./steps.js";
+import { StartScreens } from "./StartScreens.js";
+import { type SetupStep, stepsOf } from "./steps.js";
 
 export interface SetupScreensProps {
   readonly state: SetupState;
   readonly ask: Ask;
   readonly leave: () => void;
-}
-
-/** The screens before anything has begun. Each is a page of this browser's history, so Back works. */
-type Before = SetupReach | "backups" | "who";
-const isBefore = (value: unknown): value is Before =>
-  value === "backups" || value === "who" || REACHES.some((reach) => reach.value === value);
-const shown = (): Before | undefined => {
-  const screen = (window.history.state as { setup?: unknown } | null)?.setup;
-  return isBefore(screen) ? screen : undefined;
-};
-
-/** The screen this browser went to, which is none when it has just come to a setup that others began. */
-function useBefore(): readonly [Before | undefined, (screen: Before) => void] {
-  const [screen, setScreen] = useState(shown);
-  useEffect(() => {
-    const back = (): void => setScreen(shown());
-    window.addEventListener("popstate", back);
-    return () => window.removeEventListener("popstate", back);
-  }, []);
-  const open = useCallback((next: Before): void => {
-    window.history.pushState({ setup: next }, "");
-    setScreen(next);
-  }, []);
-  return [screen, open];
-}
-
-const REACHES: readonly Choice<SetupReach>[] = [
-  {
-    hint: "The church's network or VPN",
-    icon: "atChurch",
-    title: "Only at church",
-    value: "church",
-  },
-  {
-    hint: "A quick look, not for real data",
-    icon: "trial",
-    title: "Just trying it out",
-    value: "trial",
-  },
-];
-
-const TRIAL_STEPS = stepsOf({ reach: "trial", stage: "start" });
-
-function TrialScreen(props: Pick<SetupScreensProps, "ask">): ReactElement {
-  const { asking, refused, send } = useAsk(props.ask);
-  return (
-    <Step current="Address" steps={TRIAL_STEPS} title="Just trying it out">
-      <ul className="setup-panel setup-notes">
-        {TRIAL_LIMITS.map((limit) => (
-          <li key={limit}>
-            <Icon name="note" size={19} />
-            {limit}
-          </li>
-        ))}
-      </ul>
-      <Refused refusal={refused} />
-      <Actions>
-        <Button
-          disabled={asking}
-          onClick={() => void send({ ask: "reach", reach: "trial" })}
-          size="lg"
-          variant="primary"
-        >
-          Continue
-        </Button>
-      </Actions>
-    </Step>
-  );
-}
-
-/** The one word people type to open it, on the church's own network. */
-function ChurchScreen(props: {
-  readonly address: string | undefined;
-  readonly ask: Ask;
-  readonly named: () => void;
-}): ReactElement {
-  // The one that was chosen, when this is a way back.
-  const chosen = /^https:\/\/([a-z0-9-]+)\.local$/.exec(props.address ?? "")?.[1];
-  const [name, setName] = useState(chosen ?? "church");
-  const [tried, setTried] = useState(false);
-  const { asking, refused, send } = useAsk(props.ask);
-
-  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    setTried(true);
-    if (isNetworkName(name) && (await send({ ask: "reach", name, reach: "church" }))?.ok) {
-      props.named();
-    }
-  }
-  // About the name as it was sent: gone once another is typed.
-  const error = !tried
-    ? undefined
-    : !isNetworkName(name)
-      ? NAME_PROBLEM.wrong
-      : refused?.problem === "name"
-        ? NAME_PROBLEM.taken
-        : undefined;
-  return (
-    <Step current="Address" steps={STEPS} title="Name at church">
-      <form className="setup-form" noValidate onSubmit={(event) => void submit(event)}>
-        <Field error={error} label="Name">
-          {(control) => (
-            <span className="setup-name">
-              <TextInput
-                {...control}
-                autoCapitalize="none"
-                autoComplete="off"
-                autoCorrect="off"
-                onChange={({ target }) => {
-                  setName(target.value.trim().toLowerCase());
-                  setTried(false);
-                }}
-                spellCheck={false}
-                value={name}
-              />
-              .local
-            </span>
-          )}
-        </Field>
-        <p>
-          It opens only on the church's network. Each phone and computer has to trust it once. We'll
-          show you how at the end.
-        </p>
-        <Refused refusal={refused?.problem === "name" ? undefined : refused} />
-        <Actions>
-          <Button disabled={asking} size="lg" type="submit" variant="primary">
-            Continue
-          </Button>
-        </Actions>
-      </form>
-    </Step>
-  );
-}
-
-function StartScreens(props: SetupScreensProps): ReactElement {
-  const { ask, state } = props;
-  const [screen, open] = useBefore();
-  const [reach, setReach] = useState<SetupReach>();
-  // Backups come once the server has the rest, and from then on that is where setup is.
-  const at = state.stage === "backups" ? (screen ?? "backups") : screen;
-  if (at === "church") {
-    return <ChurchScreen address={state.address} ask={ask} named={() => open("backups")} />;
-  }
-  if (at === "trial") {
-    return <TrialScreen ask={ask} />;
-  }
-  if (at === "backups" && state.stage === "backups") {
-    return <BackupsScreen ask={ask} />;
-  }
-  return (
-    <Step current="Address" steps={STEPS} title="Who can open it?">
-      <Choices choices={REACHES} choose={setReach} label="Who can open it" value={reach} />
-      <Actions>
-        <Button
-          disabled={reach === undefined}
-          onClick={() => reach && open(reach)}
-          size="lg"
-          variant="primary"
-        >
-          Continue
-        </Button>
-      </Actions>
-    </Step>
-  );
 }
 
 function WorkingScreen(props: { readonly state: SetupState }): ReactElement {
@@ -236,6 +69,12 @@ function WorkingScreen(props: { readonly state: SetupState }): ReactElement {
   );
 }
 
+/** What else there is to do about a problem than to try again. */
+const OTHERWISE: Readonly<Partial<Record<SetupProblem, string>>> = {
+  cloudflare: "Use another key",
+  place: "Choose another place",
+};
+
 function StoppedScreen(props: SetupScreensProps): ReactElement {
   const { asking, refused, send } = useAsk(props.ask);
   const [another, setAnother] = useState(false);
@@ -244,6 +83,10 @@ function StoppedScreen(props: SetupScreensProps): ReactElement {
   if (another && problem === "place") {
     return <BackupsScreen ask={props.ask} />;
   }
+  if (another && problem === "cloudflare") {
+    return <AnotherKeyScreen ask={props.ask} steps={stepsOf(props.state)} />;
+  }
+  const other = OTHERWISE[problem];
   const { step, title: doing } = WORK[job ?? "install"];
   return (
     <Step current={step} steps={stepsOf(props.state)} title={doing}>
@@ -258,9 +101,9 @@ function StoppedScreen(props: SetupScreensProps): ReactElement {
         >
           {action}
         </Button>
-        {problem === "place" && (
+        {other && (
           <Button disabled={asking} onClick={() => setAnother(true)} size="lg" variant="quiet">
-            Choose another place
+            {other}
           </Button>
         )}
       </Actions>
@@ -371,8 +214,45 @@ function ShortWorkScreen(props: SetupScreensProps & { readonly job: SetupJob }):
   );
 }
 
+function Open(props: { readonly address: string; readonly leave: () => void }): ReactElement {
+  return (
+    <a
+      className="ek-button ek-button--lg ek-button--primary ek-focusable"
+      href={props.address}
+      onClick={props.leave}
+      rel="noopener noreferrer"
+      target="_blank"
+    >
+      Open {props.address.replace("https://", "")}
+    </a>
+  );
+}
+
+/** The end, for an address that every device trusts already. */
+function PublicReadyScreen(props: SetupScreensProps): ReactElement {
+  const { address = "", reach } = props.state;
+  return (
+    <Card title="It's ready">
+      {reach === "cloudflare" && (
+        <p>
+          The key from Cloudflare isn't needed any more.{" "}
+          <a
+            className="setup-link ek-focusable"
+            href={KEYS_AT_CLOUDFLARE}
+            rel="noreferrer"
+            target="_blank"
+          >
+            Delete it there
+          </a>
+        </p>
+      )}
+      <Open address={address} leave={props.leave} />
+    </Card>
+  );
+}
+
 /** The end: where it is, and what this device has to trust before it can open it. */
-function ReadyScreen(props: SetupScreensProps): ReactElement {
+function TrustScreen(props: SetupScreensProps): ReactElement {
   const { ask, leave, state } = props;
   const [certificate, setCertificate] = useState<string>();
   const [asking, setAsking] = useState(true);
@@ -420,18 +300,14 @@ function ReadyScreen(props: SetupScreensProps): ReactElement {
       )}
       <Refused refusal={asking || file ? undefined : { ok: false, problem: "server" }} />
       <p>Send the file to everyone else who will use it. It only vouches for {name}.</p>
-      <a
-        className="ek-button ek-button--lg ek-button--primary ek-focusable"
-        href={address}
-        onClick={leave}
-        rel="noopener noreferrer"
-        target="_blank"
-      >
-        Open {name}
-      </a>
+      <Open address={address} leave={leave} />
     </Card>
   );
 }
+
+/** Whether its certificate is one that everybody's devices trust. */
+const isPublic = (reach: SetupState["reach"]): boolean =>
+  reach === "cloudflare" || reach === "router";
 
 /** Everything after the connection. Which screen it is, the server's state says. */
 export function SetupScreens(props: SetupScreensProps): ReactElement {
@@ -457,6 +333,10 @@ export function SetupScreens(props: SetupScreensProps): ReactElement {
     case "code":
       return <KitCodeScreen ask={props.ask} state={props.state} />;
     case "ready":
-      return <ReadyScreen {...props} />;
+      return isPublic(props.state.reach) ? (
+        <PublicReadyScreen {...props} />
+      ) : (
+        <TrustScreen {...props} />
+      );
   }
 }

@@ -8,7 +8,7 @@ import { isKitCode } from "./recovery-kit.js";
  * connector and the installer's own reader (`apps/setup/src/read-request.ts`) with `readSetupRequest`,
  * and the installer with the checks it has for an answers file.
  */
-export type SetupReach = "church" | "trial";
+export type SetupReach = "church" | "cloudflare" | "router" | "trial";
 
 /** Where backups go (ADR 0135 §9), and the login for it. */
 export interface BackupPlace {
@@ -24,7 +24,20 @@ export interface BackupPlace {
 export type SetupRequest =
   /** Who can open it (ADR 0135 §6), and what that choice asks. A trial has no more: it starts with it. */
   | { readonly ask: "reach"; readonly reach: "church"; readonly name: string }
+  | {
+      readonly ask: "reach";
+      readonly reach: "cloudflare";
+      readonly name: string;
+      readonly zone: string;
+    }
+  | { readonly ask: "reach"; readonly reach: "router"; readonly address: string }
   | { readonly ask: "reach"; readonly reach: "trial" }
+  /** Tries a key from Cloudflare: the web addresses it opens. */
+  | { readonly ask: "cloudflare"; readonly key: string }
+  /** Whether an address leads here from the internet, and what to add for it. */
+  | { readonly ask: "router"; readonly address: string }
+  /** Whether the two ports for websites reach the server from outside. */
+  | { readonly ask: "ports"; readonly address: string }
   /** The network storage that says it is there. */
   | { readonly ask: "storage" }
   /** Tries the place, and starts the installation with it. */
@@ -65,6 +78,16 @@ const line =
 export const isNetworkName = (value: unknown): value is string =>
   typeof value === "string" && /^[a-z0-9](?:[a-z0-9-]{0,55}[a-z0-9])?$/.test(value);
 
+/** A web address with a domain, short enough for the second one that is made of it. */
+export const isWebAddress = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.length <= 240 &&
+  /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])$/.test(value);
+
+/** A key as Cloudflare makes them. */
+export const isCloudflareKey = (value: unknown): value is string =>
+  typeof value === "string" && /^[A-Za-z0-9_-]{20,256}$/.test(value);
+
 /** A name or address, as `deploy/ekklesia-install` takes it in an answers file. */
 export const isStorageServer = (value: unknown): value is string =>
   typeof value === "string" && /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/.test(value);
@@ -80,6 +103,8 @@ type Fields = Readonly<Record<string, Check>>;
 /** What each way of being reached asks for. */
 const REACHES: Readonly<Record<SetupReach, Fields>> = {
   church: { name: isNetworkName },
+  cloudflare: { name: isNetworkName, zone: isWebAddress },
+  router: { address: isWebAddress },
   trial: {},
 };
 const isReach = (value: unknown): value is SetupReach =>
@@ -97,12 +122,15 @@ const REQUESTS: Readonly<Record<SetupRequest["ask"], Fields>> = {
     username: line(256),
   },
   certificate: {},
+  cloudflare: { key: isCloudflareKey },
   code: { code: (value) => typeof value === "string" && isKitCode(value) },
   kept: { last: (value) => typeof value === "string" && /^[A-Z2-7]{4}$/.test(value) },
   kit: {},
   leave: {},
   "no-backups": {},
+  ports: { address: isWebAddress },
   reach: { reach: isReach },
+  router: { address: isWebAddress },
   storage: {},
 };
 
@@ -137,6 +165,11 @@ const PROBLEMS = [
   "request",
   "server",
   "stage",
+  // About a key from Cloudflare. With `cloudflare`, it is Cloudflare that did not answer.
+  "cloudflare",
+  "key",
+  "permission",
+  "zones",
   // About a backup place that was tried.
   "encryption",
   "folder",
@@ -154,6 +187,7 @@ const PROBLEMS = [
   "interrupted",
   "password",
   "place",
+  "router",
 ] as const;
 /** Why a request was refused, or work stopped: a word the page has a sentence for. */
 export type SetupProblem = (typeof PROBLEMS)[number];
@@ -166,6 +200,30 @@ export interface StorageServer {
   readonly name: string;
   readonly address: string;
 }
+
+/** Where a name leads, seen from the internet. */
+export interface PublicName {
+  readonly name: string;
+  readonly state: "ready" | "missing" | "elsewhere" | "unknown";
+  /** The other server it leads to. */
+  readonly at?: string;
+}
+
+/** What the church's domain and router need, and what is there already. */
+export interface PublicNames {
+  readonly names: readonly PublicName[];
+  /** The server's own address, which the router forwards to. */
+  readonly server: string;
+  /** This network's address on the internet, when it could be found. */
+  readonly public?: string;
+  /** The domain the names belong in. */
+  readonly zone?: string;
+}
+
+const PORT_STATES = ["ready", "waiting", "unknown"] as const;
+type PortState = (typeof PORT_STATES)[number];
+/** Whether each port reaches the server from outside. */
+export type PublicPorts = Readonly<Record<"80" | "443", PortState>>;
 
 const KIT_VALUES = ["address", "share", "username", "password"] as const;
 /** A value of the kit's page. */
@@ -185,7 +243,10 @@ export type SetupAnswer =
       readonly ok: true;
       readonly certificate?: string;
       readonly kit?: KitPage;
+      readonly names?: PublicNames;
+      readonly ports?: PublicPorts;
       readonly storage?: readonly StorageServer[];
+      readonly zones?: readonly string[];
     }
   | {
       readonly ok: false;
@@ -213,8 +274,39 @@ const readStorage = (value: unknown): StorageServer[] | undefined =>
       })
     : undefined;
 
+const isAddress = (value: unknown): value is string =>
+  typeof value === "string" && /^[0-9a-f.:]{3,45}$/.test(value);
+const NAME_STATES: readonly unknown[] = ["ready", "missing", "elsewhere", "unknown"];
+
+function readNames(value: unknown): PublicNames | undefined {
+  const { names, public: own, server, zone } = record(value) ?? {};
+  if (!Array.isArray(names) || !isAddress(server)) {
+    return undefined;
+  }
+  const read = names.flatMap((one): PublicName[] => {
+    const { at, name, state } = record(one) ?? {};
+    return isWebAddress(name) && NAME_STATES.includes(state)
+      ? [{ name, state: state as PublicName["state"], ...(isAddress(at) ? { at } : {}) }]
+      : [];
+  });
+  return {
+    names: read,
+    server,
+    ...(isAddress(own) ? { public: own } : {}),
+    ...(isWebAddress(zone) ? { zone } : {}),
+  };
+}
+
+function readPorts(value: unknown): PublicPorts | undefined {
+  const { 80: web, 443: secure } = record(value) ?? {};
+  const known = (state: unknown): state is PortState =>
+    (PORT_STATES as readonly unknown[]).includes(state);
+  return known(web) && known(secure) ? { "443": secure, "80": web } : undefined;
+}
+
 export function readSetupAnswer(value: unknown): SetupAnswer | undefined {
-  const { certificate, free, kit, needed, ok, problem, storage } = record(value) ?? {};
+  const { certificate, free, kit, names, needed, ok, ports, problem, storage, zones } =
+    record(value) ?? {};
   if (ok === false) {
     return {
       ok,
@@ -227,11 +319,16 @@ export function readSetupAnswer(value: unknown): SetupAnswer | undefined {
   }
   const page = readKitPage(kit);
   const found = readStorage(storage);
+  const publicNames = readNames(names);
+  const publicPorts = readPorts(ports);
   return {
     ok,
     ...(typeof certificate === "string" ? { certificate } : {}),
     ...(page ? { kit: page } : {}),
+    ...(publicNames ? { names: publicNames } : {}),
+    ...(publicPorts ? { ports: publicPorts } : {}),
     ...(found ? { storage: found } : {}),
+    ...(Array.isArray(zones) ? { zones: zones.filter(isWebAddress) } : {}),
   };
 }
 

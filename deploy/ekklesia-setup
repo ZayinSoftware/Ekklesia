@@ -20,14 +20,16 @@
 #     list of names and fields, and the installer checks every value again as it checks an answers file.
 #   - Long work is a unit of its own, so nothing the browser, the network or the connector does stops it.
 #   - A password and the recovery kit's code are in files of root's in memory (`/run`) for as long as
-#     they are needed: never in an argument, the environment, a log or an answers file. Only the backup
-#     place's login is on the disk, root's alone, until the installer has it where it needs it.
+#     they are needed: never in an argument, the environment, a log or an answers file. Only two secrets
+#     are on the disk, root's alone: the backup place's login, until the installer has it where it needs
+#     it, and a key from Cloudflare, until the installation can be opened through it.
 
 # The installer's functions: its answers' checks, its files, its records. Reading it runs none of it.
 # shellcheck source=deploy/ekklesia-install
 source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ekklesia-install"
 
 readonly SETUP_NAME=ekklesia-setup
+readonly SETUP_TRIAL=ekklesia-setup-trial
 readonly SETUP_PORT=8443
 # The connector's own user: one no distribution gives a person, a service or a container (systemd's
 # UIDS-GIDS). A person's would let any program of that person's ask here.
@@ -37,6 +39,8 @@ readonly SETUP_REQUEST_SECONDS=15
 readonly SETUP_REST_SECONDS=86400
 readonly SETUP_TURN_SECONDS=7200
 readonly SETUP_NOT_ITS_TURN="ekklesia-install: another run of the installer holds instance main's lock."
+readonly SETUP_PORTS_SECONDS=40
+readonly SETUP_PUBLIC_CHECK=deploy/public-check.conf
 readonly SETUP_UNITS=(
   ekklesia-setup.socket ekklesia-setup@.service ekklesia-setup-work.service ekklesia-setup-connector.service
   ekklesia-setup-rest.timer ekklesia-setup-rest.service
@@ -131,7 +135,7 @@ setup_refuse() { # <problem> [<name> <text> ...]
 
 # Every request there is, each with a function of its own below. packages/setup-link/src/requests.ts has
 # their fields.
-readonly REQUESTS="reach storage backups no-backups account kit kept code again certificate leave"
+readonly REQUESTS="reach cloudflare router ports storage backups no-backups account kit kept code again certificate leave"
 
 declare -A asked=()
 
@@ -191,39 +195,249 @@ setup_start() {
   setup_answer
 }
 
-# Who can open it: the first of the installation's choices, which make its answers file, the one the
-# installer reads. What the page decides by itself is in it as if it had been given. A trial has no more
-# choices, and starts.
+# --- Who can open it (ADR 0135 §6) ----------------------------------------------------------------
+
+# setup_start_open: whether that can still be chosen.
+setup_start_open() { [[ "$(setup_fact stage)" =~ ^(start|backups)$ ]]; }
+
+# The first of the installation's choices, which makes its answers file, the one the installer reads.
+# What the page decides by itself is in it as if it had been given. A trial has no more choices, and
+# starts.
 request_reach() {
-  local name files taken
-  [[ "$(setup_fact stage)" =~ ^(start|backups)$ ]] || {
+  local address name files taken zone account
+  local -a chosen
+  setup_start_open || {
     setup_refuse stage
     return 0
   }
+  address="$(cat "$setup_run/address")"
+  # Its ports may still be tried for an address that was typed before.
+  docker rm --force "$SETUP_TRIAL" >/dev/null 2>&1 || true
   case "${asked[reach]}" in
   trial)
-    setup_answers_write ADDRESS_ONLY yes LISTEN_ADDRESS "$(cat "$setup_run/address")" BACKUP_SHARE later
-    setup_facts_set reach trial address "https://$(cat "$setup_run/address")" place ""
+    setup_cloudflare_forget
+    setup_answers_write ADDRESS_ONLY yes LISTEN_ADDRESS "$address" BACKUP_SHARE later
+    setup_facts_set reach trial address "https://${address}" place ""
     setup_start install
+    return 0
     ;;
   church)
     name="${asked[name]}.local" files="${asked[name]}-files.local"
     # Asked here too, not only by the installer: the page is still where another can be typed.
-    taken="$(names_on_network "$(cat "$setup_run/image")" "$(cat "$setup_run/address")" "$name" "$files")" || {
+    taken="$(names_on_network "$(cat "$setup_run/image")" "$address" "$name" "$files")" || {
       setup_refuse server
       return 0
     }
-    [[ -z "$taken" ]] || {
-      setup_refuse name
+    chosen=(ANNOUNCE yes PRIVATE yes PROXY caddy CERTIFICATES private-ca LISTEN_ADDRESS "$address")
+    ;;
+  cloudflare)
+    # The two names are beside each other: Cloudflare's own certificate vouches for one level of names.
+    name="${asked[name]}.${asked[zone]}" files="${asked[name]}-files.${asked[zone]}"
+    read -r zone account < <(sed -n "s/^zone ${asked[zone]//./\\.} //p" "$(setup_zones)" 2>/dev/null) || {
+      setup_refuse stage
       return 0
     }
-    setup_answers_write HOSTNAME "$name" STORAGE_HOSTNAME "$files" ANNOUNCE yes PRIVATE yes PROXY caddy \
-      CERTIFICATES private-ca LISTEN_ADDRESS "$(cat "$setup_run/address")" BACKUP_SHARE later
-    setup_facts_set stage backups reach church address "https://${name}" place ""
-    setup_answer
+    taken="$(setup_cloudflare "$(setup_cloudflare_key)" taken "$zone" "$name" "$files")" || {
+      setup_refuse server
+      return 0
+    }
+    if [[ "$taken" == "problem "* ]]; then
+      setup_refuse "${taken#problem }"
+      return 0
+    fi
+    chosen=(PRIVATE no PUBLIC_HOSTNAMES "$name $files" PROXY tunnel TUNNEL managed CLOUDFLARE_ACCOUNT_ID "$account"
+      CLOUDFLARE_ZONE_ID "$zone" CLOUDFLARE_API_TOKEN_FILE "$(setup_cloudflare_key)")
     ;;
-  *) setup_refuse request ;;
+  router)
+    name="${asked[address]}" files="files.${asked[address]}" taken=""
+    chosen=(PRIVATE no PUBLIC_HOSTNAMES "$name $files" PROXY caddy CERTIFICATES http-01 LISTEN_ADDRESS "$address")
+    ;;
+  *)
+    setup_refuse request
+    return 0
+    ;;
   esac
+  [[ -z "$taken" ]] || {
+    setup_refuse name
+    return 0
+  }
+  [[ "${asked[reach]}" == cloudflare ]] || setup_cloudflare_forget
+  setup_answers_write HOSTNAME "$name" STORAGE_HOSTNAME "$files" "${chosen[@]}" BACKUP_SHARE later
+  setup_facts_set stage backups reach "${asked[reach]}" address "https://${name}" place ""
+  setup_answer
+}
+
+# A key from Cloudflare. It is used for what the person chose and for nothing else, and is gone once the
+# installation can be opened (setup_worked).
+setup_cloudflare_key() { printf '%s/cloudflare.key' "$setup_home"; }
+# The web addresses it opens, `zone <name> <zone id> <account id>` lines.
+setup_zones() { printf '%s/cloudflare.zones' "$setup_home"; }
+setup_cloudflare_forget() { rm -f -- "$(setup_cloudflare_key)" "$(setup_zones)"; }
+
+# setup_cloudflare <key file> <argument of cloudflare-key.mjs>...: what the key opens, asked of Cloudflare
+# from a container that is gone once it has answered. The key reaches it on standard input alone.
+setup_cloudflare() {
+  local key="$1" module
+  local -a mounts=()
+  shift
+  for module in cloudflare-key.mjs cloudflare-api.mjs cloudflare-endpoint.mjs; do
+    mounts+=(--volume "$scripts_directory/$module:/client/$module:ro")
+  done
+  docker run --rm --interactive --init --pull never --network bridge --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --user "$SETUP_USER:$SETUP_USER" --pids-limit 64 --memory 128m \
+    --log-driver none "${mounts[@]}" "$(cat "$setup_run/image")" node /client/cloudflare-key.mjs "$@" <"$key" 2>/dev/null
+}
+
+# Tries a key, and keeps it when it opens a web address. A setup that stopped at Cloudflare takes another
+# one, for the web address it already has, and goes on.
+request_cloudflare() {
+  local found key="$setup_run/cloudflare.key" zone
+  setup_start_open || [[ "$(setup_fact stage)" == stopped && "$(setup_fact problem)" == cloudflare ]] || {
+    setup_refuse stage
+    return 0
+  }
+  printf '%s\n' "${asked[key]}" | write_file "$key" 600 root:root
+  asked[key]=""
+  found="$(setup_cloudflare "$key" zones)" || found="problem server"
+  if [[ "$found" == "problem "* ]]; then
+    rm -f -- "$key"
+    setup_refuse "${found#problem }"
+    return 0
+  fi
+  if [[ "$(setup_fact stage)" == stopped ]]; then
+    zone="$(sed -n 's/^CLOUDFLARE_ZONE_ID=//p' "$(setup_answers_file)")"
+    if ! grep -q "^zone [^ ]* ${zone} " <<<"$found"; then
+      rm -f -- "$key"
+      setup_refuse permission
+      return 0
+    fi
+  fi
+  write_file "$(setup_cloudflare_key)" 600 root:root <"$key"
+  rm -f -- "$key"
+  if [[ "$(setup_fact stage)" == stopped ]]; then
+    setup_start "$(setup_fact job)"
+    return 0
+  fi
+  printf '%s\n' "$found" | write_file "$(setup_zones)" 600 root:root
+  setup_answer zones "[$(sed -E 's/^zone ([a-z0-9.-]+) .*$/"\1"/' <<<"$found" | paste -sd, -)]"
+}
+
+# setup_check <key>: one value of what is asked on the internet for the church's router.
+setup_check() { env_get "$checkout/$SETUP_PUBLIC_CHECK" "$1"; }
+
+# Whether the two names lead here from the internet, and what the person has to add for it.
+request_router() {
+  local found word name state at public="" zone="" names=""
+  setup_start_open || {
+    setup_refuse stage
+    return 0
+  }
+  found="$(docker run --rm --init --pull never --network bridge --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --user "$SETUP_USER:$SETUP_USER" --pids-limit 64 --memory 128m --log-driver none \
+    --volume "$scripts_directory/public-names.mjs:/run/public-names.mjs:ro" "$(cat "$setup_run/image")" \
+    node /run/public-names.mjs "$(setup_check resolvers)" "$(setup_check who-asks)" \
+    "${asked[address]}" "files.${asked[address]}" 2>/dev/null)" || {
+    setup_refuse server
+    return 0
+  }
+  while read -r word name state at; do
+    case "$word" in
+    public) public="$name" ;;
+    zone) zone="$name" ;;
+    name) names+="${names:+,}{\"name\":\"${name}\",\"state\":\"${state}\"${at:+,\"at\":\"${at}\"}}" ;;
+    esac
+  done <<<"$found"
+  setup_answer names "{\"names\":[$names],\"server\":\"$(cat "$setup_run/address")\"${public:+,\"public\":\"$public\"}${zone:+,\"zone\":\"$zone\"}}"
+}
+
+# Whether the two ports reach this server from outside. A certificate authority for trials is asked for a
+# certificate of each name, one through port 80 and the other through port 443, by the web server that
+# will be the installation's. What it gives is thrown away. Its account is kept while setup is open: it
+# gives a new one only a few times an hour.
+request_ports() {
+  local image trial="$setup_run/trial" files="files.${asked[address]}" until events port name reason
+  local -a said=()
+  setup_start_open || {
+    setup_refuse stage
+    return 0
+  }
+  # It changes nothing, and takes a while: the person can go back meanwhile.
+  flock -u "$setup_lock"
+  image="$(routing_image)"
+  docker image inspect "$image" >/dev/null 2>&1 || docker pull --quiet "$image" >/dev/null 2>&1 || {
+    setup_refuse server
+    return 0
+  }
+  docker rm --force "$SETUP_TRIAL" >/dev/null 2>&1 || true
+  install -d -m 700 "$trial" "$trial/data"
+  setup_trial_content "${asked[address]}" "$files" | write_file "$trial/caddy.json" 600 root:root
+  [[ -z "$(setup_check directory-roots)" ]] ||
+    write_file "$trial/roots.pem" 644 root:root <"$checkout/$(setup_check directory-roots)"
+  docker run --detach --pull never --name "$SETUP_TRIAL" --read-only --cap-drop ALL --cap-add NET_BIND_SERVICE \
+    --security-opt no-new-privileges --pids-limit 128 --memory 256m --publish "$(cat "$setup_run/address"):80:80" \
+    --publish "$(cat "$setup_run/address"):443:443" --tmpfs /config --volume "$trial/data:/data" \
+    --volume "$trial:/trial:ro" "$image" caddy run --config /trial/caddy.json >/dev/null 2>&1 || {
+    docker rm --force "$SETUP_TRIAL" >/dev/null 2>&1 || true
+    setup_refuse address
+    return 0
+  }
+  until=$((SECONDS + SETUP_PORTS_SECONDS))
+  while ((SECONDS < until)); do
+    events="$(docker logs "$SETUP_TRIAL" 2>&1 | certificate_events)" || break
+    [[ "$events" != *" ${asked[address]} "* || "$events" != *" ${files} "* ]] || break
+    sleep 1
+  done
+  docker rm --force "$SETUP_TRIAL" >/dev/null 2>&1 || true
+  for port in 80 443; do
+    name="${asked[address]}"
+    [[ "$port" == 80 ]] || name="$files"
+    reason="$(sed -n "s/^[0-9.]* ${name//./\\.} //p" <<<"${events-}" | tail -n 1)"
+    case "$reason" in
+    obtained) said+=("$port" '"ready"') ;;
+    "failed ca-unreachable" | "failed rate-limited") said+=("$port" '"unknown"') ;;
+    *) said+=("$port" '"waiting"') ;;
+    esac
+  done
+  # The next try asks again.
+  rm -rf -- "${trial:?}/data/caddy/certificates"
+  setup_answer ports "{\"${said[0]}\":${said[1]},\"${said[2]}\":${said[3]}}"
+}
+
+# setup_trial_content <host name for port 80> <host name for port 443>: the web server's configuration
+# while its ports are tried. It answers the challenges and nothing else, and says nothing but its log.
+setup_trial_content() {
+  local roots=""
+  [[ -z "$(setup_check directory-roots)" ]] || roots=', "trusted_roots_pem_files": ["/trial/roots.pem"]'
+  cat <<JSON
+{
+  "admin": {"disabled": true, "config": {"persist": false}},
+  "logging": {"logs": {"default": {"encoder": {"format": "json"}, "include": ["tls.obtain"]}}},
+  "apps": {
+    "http": {"servers": {
+      "80": {
+        "listen": [":80"],
+        "routes": [{"handle": [{"handler": "static_response", "abort": true}]}],
+        "automatic_https": {"disable": true},
+        "protocols": ["h1"]
+      },
+      "443": {
+        "listen": [":443"],
+        "routes": [{"handle": [{"handler": "static_response", "abort": true}]}],
+        "tls_connection_policies": [{}],
+        "automatic_https": {"disable": true},
+        "protocols": ["h1"]
+      }
+    }},
+    "tls": {
+      "certificates": {"automate": ["${1}", "${2}"]},
+      "automation": {"policies": [
+        {"subjects": ["${1}"], "issuers": [{"module": "acme", "ca": "$(setup_check directory)", "challenges": {"tls-alpn": {"disabled": true}}${roots}}]},
+        {"subjects": ["${2}"], "issuers": [{"module": "acme", "ca": "$(setup_check directory)", "challenges": {"http": {"disabled": true}}${roots}}]}
+      ]}
+    }
+  }
+}
+JSON
 }
 
 # --- Where backups go (ADR 0135 §9) ---------------------------------------------------------------
@@ -598,19 +812,28 @@ setup_turn() {
 
 # setup_worked <job> <the installer's exit status>: what comes next.
 setup_worked() {
-  local job="$1" status="$2" reason
+  local job="$1" status="$2" next reason
   # The installer has the backup place's login where it needs it.
   ! backup_configured || rm -f -- "$(setup_credentials)"
   if ((status == 0 || status == OWNER_PENDING_STATUS)); then
     [[ "$job" != kit ]] || rm -f -- "$(setup_kit)"
-    setup_facts_set stage "$(setup_next)" job "" step ""
+    next="$(setup_next)"
+    if [[ "$next" != account && -f "$(setup_cloudflare_key)" ]]; then
+      setup_answers_change CLOUDFLARE_API_TOKEN_FILE ""
+      setup_cloudflare_forget
+    fi
+    setup_facts_set stage "$next" job "" step ""
     return 0
   fi
   reason="$(setup_sanitized "$(sed -n 's/^ekklesia-install: //p' "$setup_log" | tail -n 1)")"
   if [[ "$job" == account ]]; then
-    # The account is asked for again: its password may be what was wrong, and is not kept.
-    setup_facts_set stage account problem "$(setup_account_problem)" details "$reason" job ""
-    return 0
+    if [[ "$(setup_next)" == account ]]; then
+      # The account is asked for again: its password may be what was wrong, and is not kept.
+      setup_facts_set stage account problem "$(setup_account_problem)" details "$reason" job ""
+      return 0
+    fi
+    # The account is there. What is left needs no password.
+    setup_facts_set job install
   fi
   setup_facts_set stage stopped problem "$(setup_problem "$(setup_fact step)")" details "$reason"
 }
@@ -634,7 +857,13 @@ setup_problem() {
   image | modules) printf download ;;
   data-services | cluster-isolation | provision | migrations | superuser-password) printf database ;;
   services | doctor) printf health ;;
-  ingress | tunnel | publish) printf address ;;
+  ingress | tunnel | publish)
+    case "$1 $(setup_fact reach)" in
+    "tunnel cloudflare" | "publish cloudflare") printf cloudflare ;;
+    "publish router") printf router ;;
+    *) printf address ;;
+    esac
+    ;;
   backup-destination) if backup_configured; then printf backups; else printf place; fi ;;
   backup-*) printf backups ;;
   *) printf server ;;
@@ -820,7 +1049,7 @@ command_close() {
   local unit
   require_root
   systemctl stop ekklesia-setup-connector.service ekklesia-setup.socket ekklesia-setup-rest.timer 2>/dev/null || true
-  docker rm --force "$SETUP_NAME" >/dev/null 2>&1 || true
+  docker rm --force "$SETUP_NAME" "$SETUP_TRIAL" >/dev/null 2>&1 || true
   if ! setup_working; then
     for unit in "${SETUP_UNITS[@]}"; do rm -f -- "${setup_units:?}/${unit:?}"; done
     rm -rf -- "${setup_run:?}"

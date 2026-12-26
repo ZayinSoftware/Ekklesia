@@ -104,7 +104,7 @@ export interface CloudflareFake {
 
 export declare function createCloudflareFake(options: {
   token: string;
-  accounts: { id: string; zones: { id: string; name: string }[] }[];
+  accounts: { id: string; zones: { id: string; name: string; status?: string }[] }[];
   clock?: () => Date;
   nameFilter?: "exact" | "prefix";
 }): CloudflareFake;

@@ -512,6 +512,16 @@ body {
   inline-size: 9.375rem;
 }
 
+/* A web address is longer than a name at church. */
+.setup-name--short {
+  overflow-wrap: anywhere;
+}
+
+.setup-name--short input.ek-control {
+  flex: none;
+  inline-size: 6rem;
+}
+
 .setup-pair {
   display: grid;
   gap: 1.375rem 0.875rem;
@@ -522,6 +532,87 @@ body {
     align-items: start;
     grid-template-columns: 1fr 1fr;
   }
+}
+
+.setup-key {
+  display: flex;
+  flex-direction: column-reverse;
+  gap: 0.625rem;
+}
+
+@media (min-width: 52rem) {
+  .setup-key {
+    flex-direction: row;
+  }
+
+  .setup-key > .ek-control {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .setup-steps .setup-key > .ek-button {
+    flex: none;
+    width: auto;
+  }
+}
+
+/* A link in a sentence, as in the Dashboard's own text. */
+.setup-link {
+  border-radius: ${designToken("radius.sm")};
+  color: ${designToken("accent.strong")};
+  font-weight: ${designToken("typography.weight-medium")};
+  text-underline-offset: 0.15em;
+}
+.setup-checking {
+  align-items: center;
+  color: ${designToken("accent.strong")};
+  display: flex;
+  font-weight: ${designToken("typography.weight-medium")};
+  gap: 0.375rem;
+}
+
+.setup-add {
+  padding: 1rem 1.25rem;
+}
+
+.setup-add h2 {
+  font-size: ${designToken("typography.size-md")};
+  font-weight: ${designToken("typography.weight-bold")};
+  margin: 0 0 0.5rem;
+}
+
+.setup-add ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.setup-add ul + h2 {
+  margin-top: 0.875rem;
+}
+
+.setup-add li {
+  border-top: ${designToken("border.width")} solid ${designToken("border.divider")};
+  color: ${designToken("text.secondary")};
+  display: flex;
+  flex-wrap: wrap;
+  font-family: ${designToken("typography.family-mono")};
+  font-size: ${designToken("typography.size-sm")};
+  gap: 0.125rem 0.75rem;
+  padding: 0.5625rem 0;
+}
+
+.setup-add__name {
+  color: ${designToken("text.primary")};
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.setup-add li p {
+  flex-basis: 100%;
+  font-family: ${designToken("typography.family-sans")};
+  margin: 0;
 }
 
 .setup-kit {
