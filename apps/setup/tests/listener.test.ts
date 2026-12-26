@@ -43,12 +43,21 @@ afterEach(() => {
 class FakeDoor implements SetupDoor {
   readonly asked: SetupRequest[] = [];
   readonly paired: PairedRequest[] = [];
+  /** What each request was, in the order they came. */
+  readonly order: string[] = [];
+  /** How often it is too busy to keep a browser that paired. */
+  busy = 0;
   readonly #listeners = new Set<(state: SetupState) => void>();
   answer: SetupAnswer = { ok: true };
   state: SetupState = { stage: "start" };
   ask(request: PairedRequest | SetupRequest): Promise<SetupAnswer> {
+    this.order.push(request.ask);
     if (request.ask === "paired") {
       this.paired.push(request);
+      if (this.busy > 0) {
+        this.busy -= 1;
+        return Promise.resolve({ ok: false, problem: "busy" });
+      }
     } else {
       this.asked.push(request);
     }
@@ -196,6 +205,15 @@ describe("the connector on the network", () => {
     await until(() => after.paired() === 1);
     expect(door.paired).toHaveLength(1);
     expect(after.door.paired).toEqual([]);
+  });
+
+  it("has the installer keep that browser before it asks for anything, though it takes a while", async () => {
+    const { door, listener } = await serve();
+    door.busy = 2;
+    const link = await pair(listener.port, CODE);
+    await link.kept();
+    expect(await link.ask({ ask: "reach", reach: "trial" })).toEqual({ ok: true });
+    expect(door.order).toEqual(["paired", "paired", "paired", "reach"]);
   });
 
   it("tells the browser that does the setup how far it is, and hands on what it asks", async () => {

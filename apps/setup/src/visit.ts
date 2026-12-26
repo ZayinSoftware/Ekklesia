@@ -1,3 +1,4 @@
+import { setTimeout as pause } from "node:timers/promises";
 import {
   type Answered,
   isKept,
@@ -10,6 +11,7 @@ import {
   readPairingStart,
   type SecureChannel,
   type StateChanged,
+  type WayBack,
   type Welcome,
 } from "@ekklesia/setup-link";
 import type { SetupDoor } from "./door.js";
@@ -19,6 +21,9 @@ import type { PairingDesk, PairingTry, ReturnKeyOffer } from "./pairing-desk.js"
 export const PAIRING_TIMEOUT_MS = 15_000;
 /** How long a replaced connection has to hear that it was. */
 const REPLACED_MS = 1000;
+/** How often the installer is asked to keep a browser that paired, and how long it is given in between. */
+const REMEMBER_TRIES = 5;
+const REMEMBER_PAUSE_MS = 500;
 
 /** One browser's connection, as this process sees it. */
 export interface VisitWire {
@@ -52,6 +57,7 @@ export class Visit {
   #channel: SecureChannel | undefined;
   #texts = 0;
   #paired = false;
+  #remembered: Promise<void> = Promise.resolve();
   #unwatch: (() => void) | undefined;
   #closed = false;
 
@@ -164,13 +170,27 @@ export class Visit {
     this.#paired = true;
     this.#options.paired(this);
     if (this.#offer) {
-      // Without it, only a restart of the server would end this pairing.
-      void this.#options.door.ask({ ask: "paired", ...this.#offer.wayBack });
+      this.#remembered = this.#remember(this.#offer.wayBack);
     }
     await this.#channel?.send({ kind: "ready" } satisfies Ready);
     this.#unwatch = this.#options.door.watch((state) => this.#say({ kind: "state", state }));
     if (this.#closed) {
       this.#unwatch();
+    }
+  }
+
+  /**
+   * Has the installer keep this browser's way back. Without it, a restart of the server would leave the
+   * setup behind for good, so nothing the browser asks for goes before it: the installer does one thing
+   * at a time, and turns away what has waited too long.
+   */
+  async #remember(wayBack: WayBack): Promise<void> {
+    for (let tries = 1; tries <= REMEMBER_TRIES; tries += 1) {
+      const { ok } = await this.#options.door.ask({ ask: "paired", ...wayBack });
+      if (ok) {
+        return;
+      }
+      await pause(REMEMBER_PAUSE_MS, undefined, { ref: false });
     }
   }
 
@@ -182,6 +202,7 @@ export class Visit {
       this.close();
       return;
     }
+    await this.#remembered;
     const answer = await this.#options.door.ask(asked.request);
     this.#say({ answer, id: asked.id, kind: "answer" });
   }
