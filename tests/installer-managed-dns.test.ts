@@ -806,4 +806,34 @@ describe("DNS-01's failed attempts", () => {
     expect(result.output).toContain("check the token (DNS_TOKEN_FILE)");
     expect(result.output).toContain("the CA did not find the challenge's TXT record");
   });
+
+  it("never says the CA can't be reached when the CA answered", async () => {
+    const failed = (host: string, error: string): string =>
+      JSON.stringify({
+        level: "error",
+        ts: 1,
+        msg: "could not get certificate from issuer",
+        identifier: host,
+        error,
+      });
+    const log = path.join(await temporary(), "events.log");
+    await writeFile(
+      log,
+      `${[
+        failed(
+          "a.example.org",
+          "HTTP 400 urn:ietf:params:acme:error:tls - 192.0.2.7: connection refused",
+        ),
+        failed(
+          "b.example.org",
+          "HTTP 400 urn:ietf:params:acme:error:connection - 192.0.2.7: Timeout during connect",
+        ),
+        failed("c.example.org", "dial tcp 192.0.2.9:443: connect: connection refused"),
+      ].join("\n")}\n`,
+    );
+    const result = await withInstaller(`certificate_events <${JSON.stringify(log)}`);
+    expect(result.output).toContain("1 a.example.org failed other");
+    expect(result.output).toContain("1 b.example.org failed connection");
+    expect(result.output).toContain("1 c.example.org failed ca-unreachable");
+  });
 });

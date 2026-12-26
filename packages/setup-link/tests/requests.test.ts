@@ -18,6 +18,8 @@ const BACKUPS = {
 const CODE = "ABCADEFDGHI3JKL2MNOGPQR7STUJVWXH";
 const ACCOUNT = { ask: "account", email: "pat@example.org", password: "seven quiet lanterns" };
 
+const KEY = "TEST-ONLY-key-0123456789abcdef";
+
 describe("what the page may ask", () => {
   it("is one of a fixed list, with exactly its own fields", () => {
     for (const request of [
@@ -35,6 +37,11 @@ describe("what the page may ask", () => {
       { ask: "reach", name: "grace-church-2", reach: "church" },
       { ask: "reach", name: "x".repeat(57), reach: "church" },
       { ask: "reach", reach: "trial" },
+      { ask: "reach", name: "app", reach: "cloudflare", zone: "gracechurch.example" },
+      { address: "app.gracechurch.example", ask: "reach", reach: "router" },
+      { ask: "cloudflare", key: KEY },
+      { address: "gracechurch.example", ask: "router" },
+      { address: "app.xn--gracekirche-abc.xn--p1ai", ask: "ports" },
       { ask: "leave" },
     ]) {
       expect(readSetupRequest(request)).toEqual(request);
@@ -59,6 +66,30 @@ describe("what the page may ask", () => {
       { ask: "reach", reach: "church" },
       { ask: "reach", name: "church", reach: "trial" },
       { ask: "again", name: "church" },
+      { ask: "reach", name: "app", reach: "cloudflare" },
+      { ask: "reach", name: "app.church", reach: "cloudflare", zone: "gracechurch.example" },
+      { address: "app.gracechurch.example", ask: "reach", name: "app", reach: "router" },
+      ...[
+        "",
+        "church",
+        "192.168.1.20",
+        "https://a.example",
+        "a.example/",
+        "a..example",
+        "A.example",
+      ]
+        .concat([
+          ".example",
+          "a.example.",
+          "a b.example",
+          "-a.example",
+          `${"a.".repeat(120)}example`,
+        ])
+        .map((address) => ({ address, ask: "router" })),
+      ...["", "short", "x".repeat(257), `${KEY}\nother`, `${KEY} `, `$(id)${KEY}`].map((key) => ({
+        ask: "cloudflare",
+        key,
+      })),
       ...["", "Church", "church.local", "grace church", "-church", "church-", "église"].map(
         (name) => ({ ask: "reach", name, reach: "church" }),
       ),
@@ -113,6 +144,38 @@ describe("what the page may ask", () => {
 });
 
 describe("what the server says", () => {
+  it("is where names lead, and what gets here, in words the page knows", () => {
+    const names = {
+      names: [
+        { name: "app.gracechurch.example", state: "ready" },
+        { at: "2001:db8::1", name: "files.app.gracechurch.example", state: "elsewhere" },
+      ],
+      public: "203.0.113.7",
+      server: "192.168.1.20",
+      zone: "gracechurch.example",
+    };
+    const ports = { "443": "waiting", "80": "ready" };
+    expect(readSetupAnswer({ names, ok: true, ports })).toEqual({ names, ok: true, ports });
+    expect(readSetupAnswer({ ok: true, zones: ["gracechurch.example", "<b>", 1] })).toEqual({
+      ok: true,
+      zones: ["gracechurch.example"],
+    });
+    expect(
+      readSetupAnswer({
+        names: {
+          names: [{ at: "<b>", name: "app.example", state: "missing" }, { name: "x" }, null],
+          public: "here",
+          server: "192.168.1.20",
+        },
+        ok: true,
+        ports: { "443": "open", "80": "ready" },
+      }),
+    ).toEqual({
+      names: { names: [{ name: "app.example", state: "missing" }], server: "192.168.1.20" },
+      ok: true,
+    });
+  });
+
   it("is how far setup is, without anything that is not known", () => {
     expect(
       readSetupState({

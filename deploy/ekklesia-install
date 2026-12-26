@@ -6774,48 +6774,54 @@ managed_stored_certificates() {
   done
 }
 
-# managed_events [since]: the routing service's certificate events since a moment (seconds since the
-# epoch, with a fraction), one line each: `<seconds> <host name> <obtained|renewed|failed> [reason]`,
-# oldest first. The reason is a fixed word, from the ACME problem's type, never Caddy's message.
-managed_events() {
-  local since="${1:-0}"
-  volume_exists "$(managed_volume)" || return 0
-  # The current file and those rolled beside it (certificate-events-<time>.log), in any order: sorted below.
-  managed_volume_read sh -c 'cat /data/ekklesia/certificate-events*.log 2>/dev/null || true' |
-    SINCE="$since" awk '
-      function field(name,   pattern, value) {
-        pattern = "\"" name "\":\"[^\"]*\""
-        if (!match($0, pattern)) return ""
-        value = substr($0, RSTART + length(name) + 4, RLENGTH - length(name) - 5)
-        return value
+# certificate_events [since]: Caddy's log on standard input, as its certificate events since a moment
+# (seconds since the epoch, with a fraction), one line each: `<seconds> <host name>
+# <obtained|renewed|failed> [reason]`, oldest first. The reason is a fixed word, from the ACME problem's
+# type, never Caddy's message.
+certificate_events() {
+  SINCE="${1:-0}" awk '
+    function field(name,   pattern, value) {
+      pattern = "\"" name "\":\"[^\"]*\""
+      if (!match($0, pattern)) return ""
+      value = substr($0, RSTART + length(name) + 4, RLENGTH - length(name) - 5)
+      return value
+    }
+    {
+      if (!match($0, /"ts":[0-9.]+/)) next
+      ts = substr($0, RSTART + 5, RLENGTH - 5)
+      if (ts + 0 <= ENVIRON["SINCE"] + 0) next
+      host = field("identifier")
+      if (host !~ /^[a-z0-9.-]+$/) next
+      message = field("msg")
+      if (message == "certificate obtained successfully") print ts, host, "obtained"
+      else if (message == "certificate renewed successfully") print ts, host, "renewed"
+      else if (message == "could not get certificate from issuer" || message == "renewing certificate failed" ||
+        message == "could not renew certificate" || message == "obtaining certificate failed") {
+        reason = "other"
+        if ($0 ~ /acme:error:connection/) reason = "connection"
+        else if ($0 ~ /acme:error:dns/) reason = "dns"
+        else if ($0 ~ /acme:error:unauthorized/) reason = "unauthorized"
+        else if ($0 ~ /acme:error:rateLimited/) reason = "rate-limited"
+        else if ($0 ~ /acme:error:rejectedIdentifier/) reason = "rejected"
+        else if ($0 ~ /acme:error:caa/) reason = "caa"
+        # DNS-01 (S3b-3): the provider refused or could not be reached, the zone of the name was not
+        # found, or the record never appeared at the servers of the zone.
+        else if ($0 ~ /adding temporary record for zone/) reason = "dns-provider"
+        else if ($0 ~ /could not determine zone for domain/) reason = "dns-zone"
+        else if ($0 ~ /(waiting for record to fully propagate|propagation)/) reason = "dns-propagation"
+        # What the CA itself says about this host can hold the same words: then it was reached.
+        else if ($0 !~ /acme:error:/ && $0 ~ /(timeout|deadline exceeded|no such host|connection refused)/) reason = "ca-unreachable"
+        print ts, host, "failed", reason
       }
-      {
-        if (!match($0, /"ts":[0-9.]+/)) next
-        ts = substr($0, RSTART + 5, RLENGTH - 5)
-        if (ts + 0 <= ENVIRON["SINCE"] + 0) next
-        host = field("identifier")
-        if (host !~ /^[a-z0-9.-]+$/) next
-        message = field("msg")
-        if (message == "certificate obtained successfully") print ts, host, "obtained"
-        else if (message == "certificate renewed successfully") print ts, host, "renewed"
-        else if (message == "could not get certificate from issuer" || message == "renewing certificate failed" ||
-          message == "could not renew certificate" || message == "obtaining certificate failed") {
-          reason = "other"
-          if ($0 ~ /acme:error:connection/) reason = "connection"
-          else if ($0 ~ /acme:error:dns/) reason = "dns"
-          else if ($0 ~ /acme:error:unauthorized/) reason = "unauthorized"
-          else if ($0 ~ /acme:error:rateLimited/) reason = "rate-limited"
-          else if ($0 ~ /acme:error:rejectedIdentifier/) reason = "rejected"
-          else if ($0 ~ /acme:error:caa/) reason = "caa"
-          # DNS-01 (S3b-3): the provider refused or could not be reached, the zone of the name was not
-          # found, or the record never appeared at the servers of the zone.
-          else if ($0 ~ /adding temporary record for zone/) reason = "dns-provider"
-          else if ($0 ~ /could not determine zone for domain/) reason = "dns-zone"
-          else if ($0 ~ /(waiting for record to fully propagate|propagation)/) reason = "dns-propagation"
-          else if ($0 ~ /(timeout|deadline exceeded|no such host|connection refused)/) reason = "ca-unreachable"
-          print ts, host, "failed", reason
-        }
-      }' | sort -n -k1,1
+    }' | sort -n -k1,1
+}
+
+# managed_events [since]: the routing service's certificate events.
+managed_events() {
+  volume_exists "$(managed_volume)" || return 0
+  # The current file and those rolled beside it (certificate-events-<time>.log), in any order.
+  managed_volume_read sh -c 'cat /data/ekklesia/certificate-events*.log 2>/dev/null || true' |
+    certificate_events "${1:-0}"
 }
 
 # managed_failure_words <reason>: what a failed obtain or renewal means, in plain words.

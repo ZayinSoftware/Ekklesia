@@ -1,0 +1,216 @@
+import { isWebAddress, type PublicNames, type PublicPorts } from "@ekklesia/setup-link";
+import { Button, Field, TextInput } from "@ekklesia/ui";
+import { type FormEvent, type ReactElement, type ReactNode, useEffect, useState } from "react";
+import { type Ask, type Refusal, Refused, useAsk } from "./asking.js";
+import { NAME_PROBLEM } from "./copy.js";
+import { Icon } from "./icons.js";
+import { Actions, Step } from "./layout.js";
+import { STEPS } from "./steps.js";
+
+/** Between two looks, and after the last key: long enough for a person, short for a page that waits. */
+const LOOK_AGAIN_MS = 5000;
+const TYPED_MS = 700;
+/** A certificate authority hears about each try of the ports, and takes 200 failed ones in an hour. */
+const TRY_AGAIN_MS = 15_000;
+
+/** What was typed or pasted, as the name alone. */
+export const readAddress = (typed: string): string =>
+  typed
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, "")
+    .replace(/[/.]+$/, "");
+
+interface Look {
+  /** The address it is about. */
+  readonly address: string;
+  readonly names?: PublicNames;
+  readonly ports?: PublicPorts;
+  readonly refused?: Refusal;
+}
+
+/** What can't be looked at from here is for the installer to find out. */
+const settled = (states: readonly string[]): boolean =>
+  states.every((state) => state === "ready" || state === "unknown");
+const namesReady = ({ names }: Look): boolean =>
+  names !== undefined && settled(names.names.map(({ state }) => state));
+const portsReady = ({ ports }: Look): boolean =>
+  ports !== undefined && settled(Object.values(ports));
+const seen = ({ names, ports }: Look): boolean =>
+  [...(names?.names.map(({ state }) => state) ?? []), ...Object.values(ports ?? {})].every(
+    (state) => state === "ready",
+  );
+
+/** Looks at the address and the router until both are ready, or something else is typed. */
+function useLook(ask: Ask, address: string): Look {
+  const [look, setLook] = useState<Look>({ address });
+  useEffect(() => {
+    let here = isWebAddress(address);
+    let later: ReturnType<typeof setTimeout>;
+    async function next(): Promise<void> {
+      const named = await ask({ address, ask: "router" });
+      if (!here) {
+        return;
+      }
+      let now: Look = {
+        address,
+        ...(named?.ok && named.names ? { names: named.names } : {}),
+        ...(named?.ok === false ? { refused: named } : {}),
+      };
+      // The ports of a name that leads elsewhere are somebody else's.
+      if (namesReady(now)) {
+        setLook((before) => ({ ...before, ...now }));
+        const tried = await ask({ address, ask: "ports" });
+        if (!here) {
+          return;
+        }
+        now = {
+          ...now,
+          ...(tried?.ok && tried.ports ? { ports: tried.ports } : {}),
+          ...(tried?.ok === false ? { refused: tried } : {}),
+        };
+      }
+      setLook(now);
+      if (!portsReady(now)) {
+        later = setTimeout(() => void next(), namesReady(now) ? TRY_AGAIN_MS : LOOK_AGAIN_MS);
+      }
+    }
+    if (here) {
+      later = setTimeout(() => void next(), TYPED_MS);
+    }
+    return () => {
+      here = false;
+      clearTimeout(later);
+    };
+  }, [address, ask]);
+  return look.address === address ? look : { address };
+}
+
+function Row(props: {
+  readonly children: ReactNode;
+  readonly name: string;
+  readonly note?: string | undefined;
+  readonly ready: boolean;
+}): ReactElement {
+  return (
+    <li>
+      <span className="setup-add__name">{props.name}</span>
+      <span>{props.children}</span>
+      {props.ready && (
+        <span className="setup-good">
+          <Icon name="done" size={17} />
+          <span className="ek-visually-hidden">Ready</span>
+        </span>
+      )}
+      {props.note === undefined ? undefined : <p>{props.note}</p>}
+    </li>
+  );
+}
+
+function ToAdd(props: { readonly names: PublicNames; readonly ports?: PublicPorts }): ReactElement {
+  const { names, public: here, server, zone } = props.names;
+  const missing = (["80", "443"] as const).filter((port) => props.ports?.[port] === "waiting");
+  return (
+    <div className="setup-panel setup-add">
+      <h2>Add at {zone ?? "your web address"}</h2>
+      <ul>
+        {names.map(({ at, name, state }) => (
+          <Row
+            key={name}
+            name={zone === undefined ? name : name.slice(0, -zone.length - 1) || "@"}
+            note={at && `Leads to ${at} now`}
+            ready={state === "ready"}
+          >
+            {here ?? "Your internet address"}
+          </Row>
+        ))}
+      </ul>
+      <h2>{here === server ? "Open on your firewall" : "Forward on your router"}</h2>
+      <ul>
+        <Row
+          name="80 and 443"
+          note={missing.length === 1 ? `Port ${missing[0]} doesn't get here yet` : undefined}
+          ready={props.ports !== undefined && missing.length === 0}
+        >
+          {server}
+        </Row>
+      </ul>
+    </div>
+  );
+}
+
+/** A web address whose visitors the church's own router lets in. */
+export function RouterScreen(props: {
+  readonly address: string;
+  readonly ask: Ask;
+  readonly change: (address: string) => void;
+  readonly named: () => void;
+}): ReactElement {
+  const address = readAddress(props.address);
+  const [tried, setTried] = useState(false);
+  const look = useLook(props.ask, address);
+  const { asking, refused, send } = useAsk(props.ask);
+  const ready = namesReady(look) && portsReady(look);
+
+  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    setTried(true);
+    if (ready && (await send({ address, ask: "reach", reach: "router" }))?.ok) {
+      props.named();
+    }
+  }
+  return (
+    <Step current="Address" steps={STEPS} title="Web address">
+      <form className="setup-form" noValidate onSubmit={(event) => void submit(event)}>
+        <Field
+          error={tried && !isWebAddress(address) ? NAME_PROBLEM.address : undefined}
+          label="Address"
+        >
+          {(control) => (
+            <TextInput
+              {...control}
+              autoCapitalize="none"
+              autoComplete="off"
+              autoCorrect="off"
+              inputMode="url"
+              onBlur={() => {
+                props.change(address);
+                setTried(address !== "");
+              }}
+              onChange={({ target }) => {
+                props.change(target.value);
+                setTried(false);
+              }}
+              placeholder="app.yourchurch.org"
+              spellCheck={false}
+              value={props.address}
+            />
+          )}
+        </Field>
+        {look.names && <ToAdd names={look.names} {...(look.ports ? { ports: look.ports } : {})} />}
+        {isWebAddress(address) && (
+          <p aria-live="polite">
+            <span className={ready && seen(look) ? "setup-good" : "setup-checking"}>
+              {ready && !seen(look) ? undefined : <Icon name={ready ? "done" : "busy"} size={18} />}
+              {ready
+                ? seen(look)
+                  ? "Both work"
+                  : "This can't be checked from here. You can go on."
+                : look.names === undefined
+                  ? "Looking"
+                  : namesReady(look)
+                    ? "Waiting for the ports"
+                    : "Waiting for both"}
+            </span>
+          </p>
+        )}
+        <Refused refusal={refused ?? look.refused} />
+        <Actions>
+          <Button disabled={!ready || asking} size="lg" type="submit" variant="primary">
+            Continue
+          </Button>
+        </Actions>
+      </form>
+    </Step>
+  );
+}

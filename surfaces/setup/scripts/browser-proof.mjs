@@ -108,6 +108,8 @@ async function startInstaller() {
   };
   // What was chosen, which every state repeats.
   let chosen = {};
+  // How often the web address was looked at.
+  let looks = 0;
   const now = (state) => say({ ...chosen, ...state });
   const later = (ms, state) => setTimeout(() => void now(state), ms);
   const answers = {
@@ -146,6 +148,12 @@ async function startInstaller() {
       ),
       ok: true,
     }),
+    cloudflare: async ({ key }) => {
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      return key.endsWith("-wrong")
+        ? { ok: false, problem: "key" }
+        : { ok: true, zones: ["gracechurch.example"] };
+    },
     kept: async ({ last }) => {
       if (last !== KIT.slice(-4)) {
         return { ok: false, problem: "kit" };
@@ -156,21 +164,49 @@ async function startInstaller() {
     },
     kit: async () => ({ kit: kitPage(), ok: true }),
     leave: async () => ({ ok: true }),
-    reach: async ({ name, reach }) => {
+    "no-backups": async () => {
+      await now({ job: "install", stage: "working", step: "image" });
+      later(1500, { stage: "account" });
+      return { ok: true };
+    },
+    // The first look finds nothing, the second one name, and the third all of it.
+    ports: async () => {
+      looks += 1;
+      return { ok: true, ports: { 443: looks > 3 ? "ready" : "waiting", 80: "ready" } };
+    },
+    reach: async ({ address: typed, name, reach, zone }) => {
       if (name === "church") {
         return { ok: false, problem: "name" };
       }
-      chosen = {
-        address: reach === "church" ? `https://${name}.local` : `https://${address}`,
-        reach,
+      const names = {
+        church: `${name}.local`,
+        cloudflare: `${name}.${zone}`,
+        router: typed,
+        trial: address,
       };
-      if (reach === "church") {
+      chosen = { address: `https://${names[reach]}`, reach };
+      if (reach !== "trial") {
         await now({ stage: "backups" });
         return { ok: true };
       }
       await now({ job: "install", stage: "working", step: "image" });
       later(1500, { details: "No answer.", job: "install", problem: "download", stage: "stopped" });
       return { ok: true };
+    },
+    router: async ({ address: typed }) => {
+      looks += 1;
+      return {
+        names: {
+          names: [
+            { name: typed, state: looks > 1 ? "ready" : "missing" },
+            { name: `files.${typed}`, state: looks > 1 ? "ready" : "missing" },
+          ],
+          public: "203.0.113.7",
+          server: "192.168.1.20",
+          zone: "gracechurch.example",
+        },
+        ok: true,
+      };
     },
     storage: async () => {
       await new Promise((resolve) => setTimeout(resolve, 1000));
@@ -595,6 +631,77 @@ try {
       await said(visit),
     );
     expect("nothing went wrong there", visit.problems.length === 0, visit.problems.join(" "));
+    await visit.context.close();
+    await connector.stop();
+  }
+
+  {
+    const connector = await startConnector();
+    const visit = await open(`${site}/Ekklesia/#${connector.at}/${CODE}`, phone);
+    const { page } = visit;
+    const go = () => page.getByRole("button", { name: "Continue" }).click();
+    await pass(visit);
+    await shows(visit, PAIRED);
+    await page.getByText("Anywhere").click();
+    await go();
+    expect("anywhere asks for a web address", await shows(visit, "Web address"));
+    const key = page.getByLabel("Key from Cloudflare");
+    await key.fill("TEST-ONLY-key-0123456789-wrong");
+    expect(
+      "a key that doesn't work is said beside it",
+      await until(async () => (await said(visit)).includes("doesn't accept this key")),
+      await said(visit),
+    );
+    await shoot(visit, "12-key-wrong");
+    await key.fill("TEST-ONLY-key-0123456789-right");
+    const name = page.getByLabel("Address");
+    await name.waitFor();
+    expect("a key shows its web address", (await said(visit)).includes(".gracechurch.example"));
+    await shoot(visit, "13-cloudflare");
+    await go();
+    expect("and leads to backups", await shows(visit, "Where should backups go?"));
+    await page.goBack();
+    await shows(visit, "Web address");
+    await page.getByRole("button", { name: "I don't use Cloudflare" }).click();
+    expect("there is another way", await shows(visit, "How do people get in?"));
+    await shoot(visit, "14-ways");
+    await page.getByText("Through your router").click();
+    await go();
+    await shows(visit, "Web address");
+    await name.fill("https://App.GraceChurch.example/");
+    await name.blur();
+    expect("an address can be pasted", (await name.inputValue()) === "app.gracechurch.example");
+    const onward = page.getByRole("button", { name: "Continue" });
+    expect(
+      "it says what to add, and waits",
+      await until(async () => (await said(visit)).includes("Waiting for both")),
+      await said(visit),
+    );
+    await shoot(visit, "15-router");
+    expect("with nothing to press", await onward.isDisabled());
+    expect(
+      "it sees what is there, and what is not",
+      await until(async () => (await said(visit)).includes("Port 443 doesn't get here yet")),
+      await said(visit),
+    );
+    await shoot(visit, "16-router-half");
+    expect("both are enough", await until(async () => !(await onward.isDisabled())));
+    await shoot(visit, "17-router-ready");
+    await go();
+    await shows(visit, "Where should backups go?");
+    await page.getByRole("button", { name: "Skip for now" }).click();
+    await shows(visit, "Create your account");
+    await page.getByLabel("Email").fill("pat@example.org");
+    await page.getByLabel("Password", { exact: true }).fill("seven quiet lanterns");
+    await page.getByRole("button", { name: "Create account" }).click();
+    expect("no device has to trust it", await shows(visit, "It's ready"));
+    const link = page.getByRole("link", { name: "Open app.gracechurch.example" });
+    expect(
+      "it opens by its address",
+      (await link.getAttribute("href")) === "https://app.gracechurch.example",
+    );
+    await shoot(visit, "18-ready-anywhere");
+    expect("nothing went wrong on it", visit.problems.length === 0, visit.problems.join(" "));
     await visit.context.close();
     await connector.stop();
   }
