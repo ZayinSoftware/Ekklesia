@@ -8,6 +8,9 @@
   - **Amended by [0140](0140-module-work-and-encryption-tasks-start-once-0-2-12-is-published.md)
     (2026-12-26):** in rule 9, a pre-release counts as published, and Stage 2 tasks 50, 51 and 53 of
     Track A begin once Core 0.2.12 is published.
+  - **Amended by [0143](0143-modules-are-installed-from-the-dashboard.md) (2026-12-26):** in rule
+    9, Stage 1's completion milestone, the Dashboard module installer, comes next in Track A and
+    doesn't wait for Stage 2.5a.
 - Date: 2026-12-04
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md), *Implementation slices*,
   *Order*: its last sentence, "At most two of these are open at once, for the CI runner," is

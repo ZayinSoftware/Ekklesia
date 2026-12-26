@@ -226,6 +226,8 @@
   - **§3, §7 and the S3 row amended by [0125](0125-address-only-trial-installations.md)
     (2026-12-19):** a trial reached by the server's address alone, a fifth way in beside the four
     paths and private mode, accepted by CI and one attended check at S11.
+  - **§8 amended by [0143](0143-modules-are-installed-from-the-dashboard.md) (2026-12-26):** an
+    installation's modules can change after its first install, from the Dashboard.
 - Date: 2026-11-30
 - Implements:
   - the workspace ROADMAP's Stage 2.5a, and the Stage 2 implementation plan's 2.5a rows (§5);
