@@ -6,9 +6,10 @@ const bytea = customType<{ data: Buffer; driverData: Buffer }>({
 });
 
 /**
- * The church's name and time zone (ADR 0102 §9, ADR 0046, ADR 0142): one row, seeded by migration 0025 with no name, so
- * an installation shows neutral wording until its owner sets one. A set name is the exact value
- * `parseInstallationName` returned, and `CHECK`s here hold the outer limits beneath that parser.
+ * The church's name and time zone (ADR 0102 §9, ADR 0046, ADR 0142): one row, seeded by migration
+ * 0025 with no name, so an installation shows neutral wording until its owner sets one. A set name is
+ * the exact value `parseInstallationName` returned, and `CHECK`s here hold the outer limits beneath
+ * that parser.
  *
  * `name_revision` counts changes to the name alone. A Settings tab sends the revision it read, and a
  * change made since is refused rather than overwritten (the S4 approval: one tab must not silently
