@@ -52,7 +52,8 @@
 #      loaded from its files alone on real systemd; a tick starts the night's run when one is due and
 #      records it, the next finds nothing due, a tick while the instance's lock is held does nothing,
 #      the first tick after the recovery keys restores the first backup (here, one made by hand) once,
-#      a failed run leaves the service failed, and removing the units stops and removes the timer;
+#      a failed run leaves the service failed, and removing the units stops and removes the timer; and the
+#      first claim on the share says that this server is in charge (ADR 0136 §1);
 #   9. the weekly restore check (slice S6c): `ekklesia-install backup --check` restores the newest
 #      complete run's dump into a disposable PostgreSQL of its own, as the owner role between two
 #      provisionings, finds the migration plan against it empty, records it, and leaves nothing: no
@@ -104,8 +105,9 @@
 #      real `install` takes it over: it leaves isolation, its backups continue in the run's repositories
 #      (this host's new keys added with the recovery kit, which stays, its code typed once in each of the
 #      two commands and no value in a file, the output or the server's log); its first backup is a
-#      whole run there, its anchors copy a checkpoint signed with the live key, and status names the old
-#      host's keys. The real `maintenance keys` on the new host, with the kit and the instance's name
+#      whole run there, its anchors copy a checkpoint signed with the live key, its claim on the share
+#      follows the old host's, which gives no sign of life, and status names the old host's keys. The
+#      real `maintenance keys` on the new host, with the kit and the instance's name
 #      typed (S12-3b), removes them: they then open neither repository, R, R′ and the new host's own
 #      keys still do, status names none, and its backups and anchors go on. The real `maintenance kit`
 #      then makes a new kit without the old one, which opens nothing afterwards.
@@ -692,6 +694,10 @@ output="$(installer service //127.0.0.1/backups "${installation}
       printf 'instance=%s\nid=%s\n' \"\$instance\" \"\$install_id\" | write_file \"\$directory/\$MARKER_NAME\" 600 root:root
   done
   write_composition
+  # The backup job starts the API and the audit worker too. Theirs come in section 10, the audit worker with
+  # a key it can read: until then there is no audit history, so here object storage starts alone.
+  eval \"whole_\$(declare -f compose_up)\"
+  compose_up() { [[ \"\$1\" != backup-job ]] || set -- backup-job object-storage; whole_compose_up \"\$@\"; }
   for step in directories tls secrets compose data-services cluster-isolation provision migrations backup-job; do
     run_step \"\$step\" \"as an install run makes it\"
   done" 2>&1)" || fail "the installation's database and object storage were not made: ${output}"
@@ -880,6 +886,20 @@ systemctl start "${anchors_unit}.service" ||
   fail "an anchors tick with no checkpoint file failed: $(journalctl -u "${anchors_unit}.service" --no-pager -o cat | tail -n 20)"
 pass "the anchors' timer and service are enabled and loaded from the installation's files alone, run the runner, and tick every 5 minutes"
 
+# Which server is in charge (ADR 0136 §1), looked at every minute: this one, by the first claim on the share.
+claims_unit="ekklesia-service-0f3c2a1b-claims"
+claims_on_share=/srv/backups/ekklesia-claims/0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b
+systemctl is-enabled --quiet "${claims_unit}.timer" && systemctl is-active --quiet "${claims_unit}.timer" ||
+  fail "the claims' timer is not enabled and active."
+systemctl start "${claims_unit}.service" ||
+  fail "a look at the claims failed: $(journalctl -u "${claims_unit}.service" --no-pager -o cat | tail -n 20)"
+first_claim="$(docker exec "${servers[0]}" cat "${claims_on_share}/00000001.claim")" || fail "the share holds no claim."
+grep -qx 'state=in-charge' <<<"$first_claim" && grep -qx 'reason=backups' <<<"$first_claim" ||
+  fail "the first claim does not put this server in charge: ${first_claim}"
+service_server="$(sed -n 's/^server=//p' <<<"$first_claim")"
+docker exec "${servers[0]}" test -s "${claims_on_share}/${service_server}.alive" || fail "this server gives no sign of life on the share."
+pass "the first claim on the share puts this server in charge, and its timer leaves a sign of life there"
+
 # A night since: the tick runs it, under systemd, and records it; the next tick finds nothing due.
 night_missed
 systemctl start "${maintenance}.service" ||
@@ -937,8 +957,11 @@ installer service //127.0.0.1/backups 'remove_maintenance_units' >/dev/null 2>&1
   ! -e "$work/etc/service/backup/maintenance-units" && ! -e "$runner" ]] || fail "the timer's units, claim or runner remain."
 [[ ! -e "/etc/systemd/system/${anchors_unit}.timer" && ! -e "/etc/systemd/system/${anchors_unit}.service" &&
   ! -e "$work/etc/service/backup/anchors-units" ]] || fail "the anchors' units or claim remain."
+[[ ! -e "/etc/systemd/system/${claims_unit}.timer" && ! -e "/etc/systemd/system/${claims_unit}.service" &&
+  ! -e "$work/etc/service/backup/claims-units" ]] || fail "the claims' units, or the record of them, remain."
 ! systemctl is-active --quiet "${maintenance}.timer" || fail "the removed timer is still active."
 ! systemctl is-active --quiet "${anchors_unit}.timer" || fail "the removed anchors' timer is still active."
+! systemctl is-active --quiet "${claims_unit}.timer" || fail "the removed claims' timer is still active."
 pass "removing the timer stops it and removes its units and claim"
 
 # 9. The weekly restore check (ADR 0102 §11, slice S6c), on demand. The newest complete run is the
@@ -1798,6 +1821,12 @@ for field in made data-key anchors-key keys-repository keys-key kit kit-record; 
     fail "C's recovery record does not name the run's ${field}."
 done
 grep -qx "adopted=${quiesced_run}" "$taken_etc/backup/recovery" || fail "C's recovery record does not say it was taken over."
+# In charge from then on: the second claim on the share, after A's, which was fenced and gives no sign.
+second_claim="$(docker exec "${servers[0]}" cat "${claims_on_share}/00000002.claim")" || fail "C made no claim on the share."
+grep -qx 'state=in-charge' <<<"$second_claim" && grep -qx "run=${quiesced_run}" <<<"$second_claim" &&
+  ! grep -qx "server=${service_server}" <<<"$second_claim" &&
+  docker exec "${servers[0]}" test ! -e "${claims_on_share}/${service_server}.alive" ||
+  fail "the second claim does not put C in charge in A's place: ${second_claim}"
 grep -qF "RECOVERY KIT 1 KEEPS WORKING, with the same code." "$work/taken-terminal" &&
   grep -qF "Password:         ${new_password}" "$work/taken-terminal" && ! grep -qF -- "$kit_shown" "$work/taken-terminal" ||
   fail "the recovery kit was not kept, with the share's new password to write on it."
