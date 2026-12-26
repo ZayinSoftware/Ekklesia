@@ -141,7 +141,7 @@ async function settle(): Promise<void> {
 
 /** What `GET /api/v1/installation/system` answers the owner: a release, with nothing to worry about. */
 const SYSTEM = {
-  backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "ok" },
+  backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "backed-up" },
   certificates: { state: "ok", validUntil: "2027-03-01T00:00:00Z" },
   channel: "release",
   modules: [
