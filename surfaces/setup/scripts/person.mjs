@@ -259,7 +259,7 @@ function setupPage({ page, shot }) {
     },
     "Name at church": async () => {
       await fill("Name", options["new-name"] ?? need("name"));
-      await press("Continue");
+      await press(options["new-name"] === undefined ? "Continue" : "Restore");
     },
     "Ready to move": enter,
     "Save your new recovery kit": saveKit,
