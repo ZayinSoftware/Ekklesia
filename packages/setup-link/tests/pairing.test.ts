@@ -9,7 +9,10 @@ import {
   readPairingAnswer,
   readPairingFinish,
   readPairingStart,
+  readWayBack,
+  recordOf,
   startPairing,
+  wayBackOf,
 } from "../src/index.js";
 
 const CODE = "R3HNV6EC";
@@ -86,6 +89,17 @@ describe("pairing", () => {
     const kept = await createPairingRecord("return", key);
     const keys = await exchange(kept, key);
     expect(keys?.browser).toBe(keys?.server);
+    expect(await exchange(kept, createReturnKey())).toBeUndefined();
+  });
+
+  it("pairs with a return key after a restart, by what was kept of it", async () => {
+    const key = createReturnKey();
+    const text = JSON.stringify(wayBackOf(await createPairingRecord("return", key)));
+    expect(text).not.toContain(key);
+    const back = readWayBack(JSON.parse(text));
+    const kept = recordOf(back as NonNullable<typeof back>);
+    const again = await exchange(kept, key);
+    expect(again?.browser).toBe(again?.server);
     expect(await exchange(kept, createReturnKey())).toBeUndefined();
   });
 });

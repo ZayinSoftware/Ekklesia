@@ -37,7 +37,8 @@ export interface SetupSessionOptions {
   readonly wait?: (ms: number) => Promise<void>;
 }
 
-const RETRY_DELAYS_MS = [0, 1000, 3000, 5000, 10_000];
+/** With what each attempt takes, ten minutes: a server that is restarted is back by then. */
+const RETRY_DELAYS_MS = [0, 1000, 3000, 5000, ...Array<number>(20).fill(10_000)];
 
 /**
  * One visit to the setup page: which server, whether to ask for the code, what went wrong, and the
@@ -246,7 +247,7 @@ export class SetupSession {
     });
   }
 
-  /** Comes back after the connection was lost: a phone that slept, a network that changed. */
+  /** Comes back after the connection was lost: a phone that slept, a server that was restarted. */
   async #return(server: SetupServer): Promise<void> {
     const attempt = this.#begin();
     const returnKey = this.#returnKey;

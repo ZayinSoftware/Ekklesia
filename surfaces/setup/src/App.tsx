@@ -18,7 +18,7 @@ import { SetupScreens } from "./SetupScreens.js";
 import type { SetupSession, SetupView } from "./setup-session.js";
 
 /** When a connection takes this long, the browser is probably asking for permission. */
-const PERMISSION_HINT_MS = 4000;
+const SLOW_MS = 4000;
 
 function CodeScreen(props: {
   readonly problem: "ended" | "mismatch" | undefined;
@@ -77,7 +77,7 @@ function CodeScreen(props: {
 function ConnectingScreen(props: { readonly at: string; readonly again: boolean }): ReactElement {
   const [slow, setSlow] = useState(false);
   useEffect(() => {
-    const timer = setTimeout(() => setSlow(true), PERMISSION_HINT_MS);
+    const timer = setTimeout(() => setSlow(true), SLOW_MS);
     return () => clearTimeout(timer);
   }, []);
   return (
@@ -87,7 +87,11 @@ function ConnectingScreen(props: { readonly at: string; readonly again: boolean 
         <span>{props.at}</span>
       </div>
       <p aria-live="polite">
-        {slow ? "If your browser asks, let this page reach devices on your network." : ""}
+        {slow
+          ? props.again
+            ? "If the server was restarted, this takes a few minutes."
+            : "If your browser asks, let this page reach devices on your network."
+          : ""}
       </p>
     </Card>
   );

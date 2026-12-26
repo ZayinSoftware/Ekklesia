@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # The installer's side of the guided setup in the browser (ADR 0135 §3): root's, on the server.
 #
-#   ekklesia-setup open  [--address ADDRESS] [--development]   opens setup, and prints its link and code
-#   ekklesia-setup close                                       ends it, and leaves nothing listening
+#   ekklesia-setup start [--development]   what the one line runs (`setup`, at the top of this
+#                                          repository): makes this server ready, and opens the newest
+#                                          release's setup, or goes on with one that was begun
+#   ekklesia-setup open (--release VERSION | --development) [--address ADDRESS]
+#                                          opens this checkout's setup, and shows its link and code
+#   ekklesia-setup close                   ends it, and leaves nothing listening
 #
-# Five more are its own, never a person's: `request`, one request from the connector; `share`, the try of
+# Six more are its own, never a person's: `request`, one request from the connector; `share`, the try of
 # a backup place that one asks for; `work`, the long work a request started; `stopped`, once that work
-# has ended; and `rest`, which closes a setup that nobody has used for a day.
+# has ended; `resume`, which brings setup back once this server has started again; and `rest`, which
+# closes a setup that nobody has used for a day.
 #
 # It installs nothing by itself. It keeps the answers the page collects and hands them to
 # `ekklesia-install`, whose every check, step and refusal stays its own, and it says how far that is.
@@ -31,6 +36,7 @@ source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ekklesia-install"
 readonly SETUP_NAME=ekklesia-setup
 readonly SETUP_TRIAL=ekklesia-setup-trial
 readonly SETUP_PORT=8443
+readonly SETUP_PAGE=https://zayinsoftware.github.io/Ekklesia
 # The connector's own user: one no distribution gives a person, a service or a container (systemd's
 # UIDS-GIDS). A person's would let any program of that person's ask here.
 readonly SETUP_USER=60788
@@ -40,21 +46,32 @@ readonly SETUP_REST_SECONDS=86400
 readonly SETUP_TURN_SECONDS=7200
 readonly SETUP_NOT_ITS_TURN="ekklesia-install: another run of the installer holds instance main's lock."
 readonly SETUP_PORTS_SECONDS=40
+readonly SETUP_NETWORK_SECONDS=600
 readonly SETUP_PUBLIC_CHECK=deploy/public-check.conf
 readonly SETUP_UNITS=(
   ekklesia-setup.socket ekklesia-setup@.service ekklesia-setup-work.service ekklesia-setup-connector.service
   ekklesia-setup-rest.timer ekklesia-setup-rest.service
 )
+# The one unit that is kept on the disk, from the moment a browser has paired until setup closes.
+readonly SETUP_AGAIN=ekklesia-setup-again.service
 
 setup_run=/run/ekklesia-setup
 setup_home=/var/lib/ekklesia-setup
 setup_units=/run/systemd/system
+setup_restarts=/etc/needrestart/conf.d
+setup_system_units=/etc/systemd/system
+setup_releases=/opt/ekklesia
+setup_installations=/etc/ekklesia
+setup_apt=/etc/apt
+setup_os=/etc/os-release
+setup_memory=/proc/meminfo
 setup_command="$self_directory/ekklesia-setup"
 setup_installer="$self_directory/ekklesia-install"
 
 setup_usage() {
   cat >&2 <<'USAGE'
-Usage: ekklesia-setup open [--address ADDRESS] [--development]
+Usage: ekklesia-setup start [--development]
+       ekklesia-setup open (--release VERSION | --development) [--address ADDRESS]
        ekklesia-setup close
 USAGE
   exit "${1:-2}"
@@ -134,8 +151,8 @@ setup_refuse() { # <problem> [<name> <text> ...]
 # --- Command: request -----------------------------------------------------------------------------
 
 # Every request there is, each with a function of its own below. packages/setup-link/src/requests.ts has
-# their fields.
-readonly REQUESTS="reach cloudflare router ports storage backups no-backups account kit kept code again certificate leave"
+# their fields. `paired` is the connector's own, and the others are the page's.
+readonly REQUESTS="paired reach cloudflare router ports storage backups no-backups account kit kept code again certificate leave"
 
 declare -A asked=()
 
@@ -168,7 +185,7 @@ command_request() {
 setup_program() {
   docker run --rm -i --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
     --user "${SETUP_USER}:${SETUP_USER}" --pids-limit 64 --memory 128m --log-driver none \
-    "$(cat "$setup_run/image")" node "apps/setup/dist/$1.js" 2>/dev/null
+    "$(cat "$setup_home/image")" node "apps/setup/dist/$1.js" 2>/dev/null
 }
 
 # setup_read_request: a request's checked fields, each name and value ended by a NUL, and an empty pair
@@ -210,7 +227,7 @@ request_reach() {
     setup_refuse stage
     return 0
   }
-  address="$(cat "$setup_run/address")"
+  address="$(cat "$setup_home/address")"
   # Its ports may still be tried for an address that was typed before.
   docker rm --force "$SETUP_TRIAL" >/dev/null 2>&1 || true
   case "${asked[reach]}" in
@@ -224,7 +241,7 @@ request_reach() {
   church)
     name="${asked[name]}.local" files="${asked[name]}-files.local"
     # Asked here too, not only by the installer: the page is still where another can be typed.
-    taken="$(names_on_network "$(cat "$setup_run/image")" "$address" "$name" "$files")" || {
+    taken="$(names_on_network "$(cat "$setup_home/image")" "$address" "$name" "$files")" || {
       setup_refuse server
       return 0
     }
@@ -285,7 +302,7 @@ setup_cloudflare() {
   done
   docker run --rm --interactive --init --pull never --network bridge --read-only --cap-drop ALL \
     --security-opt no-new-privileges --user "$SETUP_USER:$SETUP_USER" --pids-limit 64 --memory 128m \
-    --log-driver none "${mounts[@]}" "$(cat "$setup_run/image")" node /client/cloudflare-key.mjs "$@" <"$key" 2>/dev/null
+    --log-driver none "${mounts[@]}" "$(cat "$setup_home/image")" node /client/cloudflare-key.mjs "$@" <"$key" 2>/dev/null
 }
 
 # Tries a key, and keeps it when it opens a web address. A setup that stopped at Cloudflare takes another
@@ -334,7 +351,7 @@ request_router() {
   }
   found="$(docker run --rm --init --pull never --network bridge --read-only --cap-drop ALL \
     --security-opt no-new-privileges --user "$SETUP_USER:$SETUP_USER" --pids-limit 64 --memory 128m --log-driver none \
-    --volume "$scripts_directory/public-names.mjs:/run/public-names.mjs:ro" "$(cat "$setup_run/image")" \
+    --volume "$scripts_directory/public-names.mjs:/run/public-names.mjs:ro" "$(cat "$setup_home/image")" \
     node /run/public-names.mjs "$(setup_check resolvers)" "$(setup_check who-asks)" \
     "${asked[address]}" "files.${asked[address]}" 2>/dev/null)" || {
     setup_refuse server
@@ -347,7 +364,7 @@ request_router() {
     name) names+="${names:+,}{\"name\":\"${name}\",\"state\":\"${state}\"${at:+,\"at\":\"${at}\"}}" ;;
     esac
   done <<<"$found"
-  setup_answer names "{\"names\":[$names],\"server\":\"$(cat "$setup_run/address")\"${public:+,\"public\":\"$public\"}${zone:+,\"zone\":\"$zone\"}}"
+  setup_answer names "{\"names\":[$names],\"server\":\"$(cat "$setup_home/address")\"${public:+,\"public\":\"$public\"}${zone:+,\"zone\":\"$zone\"}}"
 }
 
 # Whether the two ports reach this server from outside. A certificate authority for trials is asked for a
@@ -374,8 +391,8 @@ request_ports() {
   [[ -z "$(setup_check directory-roots)" ]] ||
     write_file "$trial/roots.pem" 644 root:root <"$checkout/$(setup_check directory-roots)"
   docker run --detach --pull never --name "$SETUP_TRIAL" --read-only --cap-drop ALL --cap-add NET_BIND_SERVICE \
-    --security-opt no-new-privileges --pids-limit 128 --memory 256m --publish "$(cat "$setup_run/address"):80:80" \
-    --publish "$(cat "$setup_run/address"):443:443" --tmpfs /config --volume "$trial/data:/data" \
+    --security-opt no-new-privileges --pids-limit 128 --memory 256m --publish "$(cat "$setup_home/address"):80:80" \
+    --publish "$(cat "$setup_home/address"):443:443" --tmpfs /config --volume "$trial/data:/data" \
     --volume "$trial:/trial:ro" "$image" caddy run --config /trial/caddy.json >/dev/null 2>&1 || {
     docker rm --force "$SETUP_TRIAL" >/dev/null 2>&1 || true
     setup_refuse address
@@ -454,7 +471,7 @@ request_storage() {
     setup_refuse stage
     return 0
   }
-  if found="$(storage_on_network "$(cat "$setup_run/image")" "$(cat "$setup_run/address")")" && [[ "$found" == \[*\] ]]; then
+  if found="$(storage_on_network "$(cat "$setup_home/image")" "$(cat "$setup_home/address")")" && [[ "$found" == \[*\] ]]; then
     setup_answer storage "$found"
   else
     setup_refuse server
@@ -525,7 +542,7 @@ setup_storage_address() {
   fi
   name="${name%.local}.local"
   [[ "$name" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.local$ ]] || return 1
-  found="$(names_on_network "$(cat "$setup_run/image")" "$(cat "$setup_run/address")" "$name")" || return 1
+  found="$(names_on_network "$(cat "$setup_home/image")" "$(cat "$setup_home/address")" "$name")" || return 1
   [[ "$found" =~ ^"$name "(([0-9]{1,3}\.){3}[0-9]{1,3}) ]] && printf '%s' "${BASH_REMATCH[1]}"
 }
 
@@ -605,10 +622,10 @@ setup_answers_file() { printf '%s/answers' "$setup_home"; }
 setup_answers_write() {
   local reason index
   local -a pairs=(INSTANCE main "$@" OWNER_EMAIL later PASSWORD_BREACH_CHECK off CONFIRM_MIGRATIONS yes)
-  if [[ -f "$setup_run/development" ]]; then
-    pairs+=(COMPOSITION development)
+  if [[ -f "$setup_home/release" ]]; then
+    pairs+=(COMPOSITION release RELEASE "$(cat "$setup_home/release")")
   else
-    pairs+=(COMPOSITION release RELEASE "$(cat "$setup_run/release")")
+    pairs+=(COMPOSITION development)
   fi
   for ((index = 0; index < ${#pairs[@]}; index += 2)); do
     reason="$(valid_answer "${pairs[index]}" "${pairs[index + 1]}")" || die "$reason"
@@ -717,19 +734,31 @@ request_code() {
   setup_start kit
 }
 
-# What stopped, again: the same work with the same answers. The kit's work needs its code, which a
-# restart takes away: then its screen comes back.
+# What stopped, again: the same work with the same answers. A restart takes away the account's password
+# and the kit's code: where one is still needed, its screen comes back.
 request_again() {
+  local job next
   [[ "$(setup_fact stage)" == stopped ]] || {
     setup_refuse stage
     return 0
   }
-  if [[ "$(setup_fact job)" == kit && ! -f "$(setup_kit)" ]]; then
-    setup_facts_set stage "$(setup_next)" job "" step "" problem "" details ""
+  job="$(setup_fact job)" next="$(setup_next)"
+  case "$job" in
+  account)
+    if [[ "$next" != account ]]; then
+      job=install
+    elif [[ ! -f "$setup_run/password" ]]; then
+      job=""
+    fi
+    ;;
+  kit) [[ -f "$(setup_kit)" ]] || job="" ;;
+  esac
+  if [[ -z "$job" ]]; then
+    setup_facts_set stage "$next" job "" step "" problem "" details ""
     setup_answer
-    return 0
+  else
+    setup_start "$job"
   fi
-  setup_start "$(setup_fact job)"
 }
 
 # What each device has to trust once (ADR 0112 §3a): the installation's own public certificate, and
@@ -890,52 +919,270 @@ command_stopped() {
   [[ "$(setup_fact stage)" != working ]] || setup_facts_set stage stopped problem interrupted details ""
 }
 
+# --- Command: start -------------------------------------------------------------------------------
+# What the one line runs (ADR 0135 §2), from a fresh clone of `main`. It is `main`'s installer that
+# vouches for the release, as for a first install in the terminal (deploy/README.md, "Before a first
+# install"): none of the release's own code runs before it verified.
+
+readonly SETUP_PACKAGES="ca-certificates cifs-utils curl git iproute2 openssl util-linux"
+readonly SETUP_DOCKER_PACKAGES="docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
+readonly SETUP_DOCKER_SITE=https://download.docker.com/linux
+# In KiB: what building the image takes beside the system (BUILD_MEMORY), and the installer's own limits.
+readonly SETUP_MEMORY=5767168
+readonly SETUP_DISK=12582912
+readonly SETUP_CLOCK_SECONDS=300
+
+# setup_sorry <sentence>: why it can't go on, for the person at this server.
+setup_sorry() {
+  printf '\n%s\n' "$*" >&2
+  exit 1
+}
+setup_doing() { printf '%s ... ' "$1"; }
+# setup_quietly <command> [argument...]: what it says goes to this run's log.
+setup_quietly() { "$@" </dev/null >>"$setup_log" 2>&1; }
+
+command_start() {
+  local release="" there
+  require_root
+  case "$*" in
+  "") ;;
+  --development) release=development ;;
+  *) setup_usage ;;
+  esac
+  setup_go_on
+  ! compgen -G "$setup_installations/*/.ekklesia-installation" >/dev/null ||
+    setup_sorry "This server has an installation already, set up in the terminal. Nothing was changed."
+  install -d -m 700 "$setup_home" "$setup_home/logs"
+  setup_log="$setup_home/logs/$(date -u +%Y%m%dT%H%M%SZ)-start.log"
+
+  setup_doing "Checking this server"
+  setup_supported
+  setup_packages
+  setup_clock
+  setup_docker
+  say "ready."
+
+  setup_doing "Getting the newest version"
+  install -d -m 755 "$setup_releases"
+  if [[ -n "$release" ]]; then
+    there="${setup_releases}/$(git -C "$checkout" rev-parse --short=12 HEAD)"
+    [[ -d "$there" ]] || setup_copy "$there" || setup_sorry "It could not be copied to ${setup_releases}. ${setup_log} says why."
+    say "this one, for development."
+    exec "$there/deploy/ekklesia-setup" open --development
+  fi
+  release="$(setup_newest)" || setup_sorry "There is no release yet, or GitHub did not name it. Try again later."
+  there="${setup_releases}/${release}"
+  # Only a release that verified is ever moved to its place there.
+  [[ -d "$there" ]] || setup_quietly "$setup_installer" verify-release --release "$release" --into "$there" ||
+    setup_sorry "Version ${release} could not be verified, so nothing of it was installed. ${setup_log} says why."
+  [[ -x "$there/deploy/ekklesia-setup" ]] || setup_sorry "Version ${release} can't be set up in the browser."
+  say "${release}, verified."
+  exec "$there/deploy/ekklesia-setup" open --release "$release"
+}
+
+# setup_go_on: a setup that was begun goes on with the version it was begun with. One that has only been
+# looked at takes the newest.
+setup_go_on() {
+  local there
+  there="$(cat "$setup_home/checkout" 2>/dev/null)" || return 0
+  [[ "$(setup_fact stage)" != start && -x "$there/deploy/ekklesia-setup" ]] || return 0
+  if [[ -f "$setup_home/release" ]]; then
+    exec "$there/deploy/ekklesia-setup" open --release "$(cat "$setup_home/release")"
+  fi
+  exec "$there/deploy/ekklesia-setup" open --development
+}
+
+# setup_copy <directory>: this checkout's commit there, readable by the containers that use its scripts.
+setup_copy() (
+  umask 022
+  setup_quietly git clone --quiet "$checkout" "$1.next" && mv -T -- "$1.next" "$1"
+)
+
+# setup_supported: whether an installation can work here, before anything is changed.
+setup_supported() {
+  local name version oldest=""
+  read -r name version < <(setup_system ID VERSION_ID)
+  case "$name" in ubuntu) oldest=22 ;; debian) oldest=12 ;; esac
+  [[ -n "$oldest" && "$version" =~ ^([0-9]+) ]] && ((10#${BASH_REMATCH[1]} >= oldest)) ||
+    setup_sorry "This needs a server with Ubuntu 22.04 or later, or Debian 12 or later."
+  [[ "$(dpkg --print-architecture)" =~ ^(amd64|arm64)$ ]] || setup_sorry "This needs a 64-bit server."
+  systemctl show --property Version >/dev/null 2>&1 || setup_sorry "This needs a server that systemd started."
+  (($(awk '$1 == "MemTotal:" { print $2 }' "$setup_memory") >= SETUP_MEMORY)) ||
+    setup_sorry "This server has too little memory. It needs 6 GB."
+  (($(df -Pk -- "$(existing_ancestor /var/lib/docker)" | awk 'NR == 2 { print $4 }') >= SETUP_DISK)) ||
+    setup_sorry "This server's disk is too full. It needs 12 GB of free space."
+}
+
+# setup_system <name> ...: what this system says of itself, on one line.
+setup_system() (
+  # shellcheck source=/dev/null
+  . "$setup_os"
+  for name in "$@"; do printf '%s ' "${!name-}"; done
+  echo
+)
+
+setup_packages() {
+  local package missing=()
+  for package in $SETUP_PACKAGES; do
+    [[ "$(dpkg-query --show --showformat '${db:Status-Status}' "$package" 2>/dev/null)" == installed ]] || missing+=("$package")
+  done
+  ((${#missing[@]} == 0)) || setup_apt_install "${missing[@]}" ||
+    setup_sorry "What this server is missing could not be installed: ${missing[*]}. ${setup_log} says why."
+}
+
+# setup_apt_install <package> ...: only ever adds. The system's own updates may be at work: it waits.
+setup_apt_install() {
+  local apt=(env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get --option DPkg::Lock::Timeout=600)
+  setup_quietly "${apt[@]}" update && setup_quietly "${apt[@]}" install --yes --no-remove "$@"
+}
+
+# A clock that is far off makes certificates and codes fail later, and nothing would say that it was it.
+setup_clock() {
+  local theirs off
+  theirs="$(setup_github --head https://github.com/ 2>>"$setup_log" | sed -n 's/\r$//; s/^[Dd]ate: //p' | tail -n 1)" &&
+    [[ -n "$theirs" ]] && off=$(($(date +%s) - $(date -d "$theirs" +%s))) ||
+    setup_sorry "GitHub can't be reached from this server. Check its internet connection, and its date and time."
+  ((off >= -SETUP_CLOCK_SECONDS && off <= SETUP_CLOCK_SECONDS)) ||
+    setup_sorry "This server's clock is wrong. Set its date and time, then run the setup line again."
+}
+setup_github() { curl --silent --show-error --fail --proto =https --max-time 30 "$@"; }
+
+# Docker from its own packages, for a server that has none. One that is there is never replaced.
+setup_docker() {
+  local docker
+  if ! docker="$(command -v docker)"; then
+    setup_docker_packages || setup_sorry "Docker could not be installed. ${setup_log} says why."
+  elif [[ "$docker" == /snap/* ]]; then
+    setup_sorry "This server's Docker is the snap, which can't see the files an installation needs. Remove it if nothing uses it (snap remove docker), then run the setup line again."
+  fi
+  docker info >/dev/null 2>&1 || setup_sorry "This server has Docker, but it isn't running."
+  compose_version_supported "$(docker compose version --short 2>/dev/null)" && docker buildx version >/dev/null 2>&1 ||
+    setup_sorry "This server's Docker is too old, or not all there: it needs Compose 2.24 or later, and buildx. Setup never replaces a Docker that is there."
+}
+
+# As docs.docker.com/engine/install says, under the same names. Its signing key is this repository's
+# copy (deploy/docker.asc), so a key from the network vouches for nothing.
+setup_docker_packages() {
+  local name codename ubuntu
+  if ! grep -rqs "$SETUP_DOCKER_SITE" "$setup_apt/sources.list" "$setup_apt/sources.list.d"; then
+    read -r name codename ubuntu < <(setup_system ID VERSION_CODENAME UBUNTU_CODENAME)
+    install -d -m 755 "$setup_apt/keyrings"
+    write_file "$setup_apt/keyrings/docker.asc" 644 root:root <"$checkout/deploy/docker.asc"
+    write_file "$setup_apt/sources.list.d/docker.sources" 644 root:root <<SOURCES
+Types: deb
+URIs: ${SETUP_DOCKER_SITE}/${name}
+Suites: ${ubuntu:-$codename}
+Components: stable
+Architectures: $(dpkg --print-architecture)
+Signed-By: ${setup_apt}/keyrings/docker.asc
+SOURCES
+  fi
+  # shellcheck disable=SC2086 # A list of names.
+  setup_apt_install $SETUP_DOCKER_PACKAGES
+}
+
+# setup_newest: the newest release's version. GitHub names it; what it is, is verified after.
+setup_newest() {
+  local site="$DEFAULT_RELEASE_REPOSITORY/releases" where
+  where="$(setup_github --head --output /dev/null --write-out '%{redirect_url}' "$site/latest" 2>>"$setup_log")" &&
+    [[ "$where" == "$site/tag/v"* ]] && valid_answer RELEASE "${where#"$site/tag/v"}" >/dev/null &&
+    printf '%s' "${where#"$site/tag/v"}"
+}
+
 # --- Command: open --------------------------------------------------------------------------------
 
 setup_unit() { write_file "$setup_units/$1" 644 root:root; }
 
+# Ubuntu updates itself, on a new server soon after its first start, and then restarts every service that
+# uses what it replaced: an installation, or a first backup, in the middle of its work. Not while setup is
+# open.
+setup_not_restarted() {
+  [[ -d "$setup_restarts" ]] || return 0
+  write_file "$setup_restarts/ekklesia-setup.conf" 644 root:root <<'CONF'
+# Written by Ekklesia's guided setup, and removed when it closes: updates leave its work running.
+$nrconf{override_rc}{qr(^ekklesia-)} = 0;
+CONF
+}
+
+# command_open [--address ADDRESS] [--release VERSION | --development]: a new code, which ends whatever an
+# earlier one opened.
 command_open() {
-  local address="" option image revision code development=0
+  local address="" option image revision release="" code
   require_root
   while (($# > 0)); do
     option="$1"
     case "$option" in
-    --address)
+    --address | --release)
       [[ $# -ge 2 ]] || setup_usage
-      address="$2"
+      if [[ "$option" == --address ]]; then address="$2"; else release="$2"; fi
       shift
       ;;
-    --development) development=1 ;;
+    --development) release=development ;;
     *) setup_usage ;;
     esac
     shift
   done
+  [[ -n "$release" ]] || die "say which release this checkout is with --release, or --development for a development build."
+  [[ "$release" == development ]] || valid_answer RELEASE "$release" >/dev/null || setup_sorry "${release} is not a release."
   for option in docker git systemctl flock unshare; do
-    command -v "$option" >/dev/null 2>&1 || die "${option} is needed for the setup in the browser."
+    command -v "$option" >/dev/null 2>&1 || setup_sorry "This server needs ${option}. The setup line installs it."
   done
   [[ -n "$address" ]] || address="$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
   valid_answer LISTEN_ADDRESS "$address" >/dev/null ||
-    die "this server's address on the church's network could not be found: give it with --address."
-  ! setup_working || die "setup is at work. Its page shows how far; run this again once it is done."
+    setup_sorry "This server's address on the church's network could not be found. Check its network connection."
+  # Work under way goes on. Whoever comes next sees how far it is.
+  ! setup_working || [[ "$(cat "$setup_home/checkout" 2>/dev/null)" == "$checkout" ]] ||
+    setup_sorry "Setup is at work with another version. Run this again once it is done."
   command_close
-  revision="$(git -C "$checkout" rev-parse HEAD)" || die "the installer's checkout has no commit."
+  setup_doing "Opening setup"
+  revision="$(git -C "$checkout" rev-parse HEAD)" || setup_sorry "The installer's checkout has no commit."
   image="${SETUP_NAME}:${revision:0:12}"
   # From exactly the commit being installed, like the platform's image.
   docker image inspect "$image" >/dev/null 2>&1 ||
     git -C "$checkout" archive HEAD |
     docker build --quiet --file deploy/setup-connector.Dockerfile --tag "$image" - >/dev/null ||
-    die "the setup's connector could not be built. This server needs the internet for it."
+    setup_sorry "Setup could not be built. Check this server's internet connection, then run the setup line again."
 
-  install -d -m 700 "$setup_run" "$setup_home"
+  install -d -m 700 "$setup_home"
+  printf '%s\n' "$checkout" | write_file "$setup_home/checkout" 600 root:root
+  printf '%s\n' "$address" | write_file "$setup_home/address" 600 root:root
+  printf '%s\n' "$image" | write_file "$setup_home/image" 600 root:root
+  rm -f -- "${setup_home:?}/release"
+  [[ "$release" == development ]] || printf '%s\n' "$release" | write_file "$setup_home/release" 600 root:root
+  code="$(setup_pairing_code)" || die "a pairing code could not be made."
+  setup_open_door "$code"
+  say "done."
+  setup_say_how "$address" "$code"
+}
+
+# setup_say_how <address> <code>: how to get to setup, on this server's own screen. The link and its code
+# are separate for whoever types them, and both are in the QR code.
+setup_say_how() {
+  local link="${SETUP_PAGE}/#$1"
+  say ""
+  if [[ -t 1 ]] && printf '%s/%s' "$link" "$2" | setup_program show-link; then
+    say ""
+    say "Scan this, or open it on a computer here:"
+  else
+    say "Open this on a phone or computer here:"
+  fi
+  say ""
+  say "  ${link}"
+  say "  Code  ${2:0:4}-${2:4}"
+  say ""
+  say "Use a phone or computer on the church's network. The code works for 60 minutes."
+}
+
+# setup_open_door [code]: everything setup runs, started: for a new code, or without one for the browser
+# that paired before.
+setup_open_door() {
+  local address
+  address="$(cat "$setup_home/address")"
+  install -d -m 700 "$setup_run"
   install -d -m 710 -g "$SETUP_USER" "$setup_run/door"
-  printf '%s\n' "$image" | write_file "$setup_run/image" 600 root:root
-  printf '%s\n' "$address" | write_file "$setup_run/address" 600 root:root
-  ((!development)) || printf 'yes\n' | write_file "$setup_run/development" 600 root:root
   touch "$setup_run/used"
   setup_opening
-
-  code="$(setup_pairing_code)" || die "a pairing code could not be made."
-  printf '{"code":"%s","page":"main"}\n' "$code" | write_file "$setup_run/connector.json" 600 root:root
+  setup_connector "${1-}"
   setup_unit ekklesia-setup.socket <<UNIT
 [Unit]
 Description=Requests of the guided setup
@@ -968,19 +1215,6 @@ ExecStopPost=$setup_command stopped
 StandardInput=null
 TimeoutStartSec=infinity
 UNIT
-  setup_unit ekklesia-setup-connector.service <<UNIT
-[Unit]
-Description=The guided setup's connector, the one part the network reaches
-Requires=ekklesia-setup.socket docker.service
-After=ekklesia-setup.socket docker.service
-[Service]
-Type=exec
-StandardInput=file:$setup_run/connector.json
-ExecStart=$(type -P docker) run --rm --interactive --pull never --name $SETUP_NAME --read-only --cap-drop ALL \\
-  --security-opt no-new-privileges --pids-limit 128 --memory 384m --user $SETUP_USER:$SETUP_USER \\
-  --publish $address:$SETUP_PORT:$SETUP_PORT/udp --volume $setup_run/door:/run/setup:ro $image
-ExecStop=-$(type -P docker) stop --time 5 $SETUP_NAME
-UNIT
   setup_unit ekklesia-setup-rest.timer <<UNIT
 [Unit]
 Description=Looks whether the guided setup is still used
@@ -995,17 +1229,82 @@ Description=Closes a guided setup that nobody has used for a day
 Type=oneshot
 ExecStart=$setup_command rest
 UNIT
+  setup_not_restarted
   systemctl daemon-reload
   systemctl start ekklesia-setup.socket ekklesia-setup-connector.service ekklesia-setup-rest.timer && setup_listening || {
     command_close
-    die "setup could not be opened on ${address}, port ${SETUP_PORT}. The journal of ekklesia-setup-connector says why."
+    setup_sorry "Setup could not be opened on ${address}, port ${SETUP_PORT}. Something else may use that port."
   }
-  say "Open this on a phone or computer on the church's network:"
-  say ""
-  say "  https://zayinsoftware.github.io/Ekklesia/#${address}"
-  say "  Code  ${code:0:4}-${code:4}"
-  say ""
-  say "The code works for 60 minutes."
+}
+
+# setup_connector [code]: the connector's settings and its unit. Once a browser has paired, both are for
+# that browser alone, and a connector that fails is started again: before, that would give more tries.
+setup_connector() {
+  local address again="" page=main who
+  address="$(cat "$setup_home/address")"
+  [[ ! -f "$setup_home/release" ]] || page="$(cat "$setup_home/release")"
+  if [[ -n "${1-}" ]]; then
+    who="\"code\":\"$1\""
+  else
+    who="\"back\":$(cat "$setup_home/pairing")" again=$'Restart=on-failure\nRestartSec=2'
+  fi
+  printf '{%s,"page":"%s"}\n' "$who" "$page" | write_file "$setup_run/connector.json" 600 root:root
+  setup_unit ekklesia-setup-connector.service <<UNIT
+[Unit]
+Description=The guided setup's connector, the one part the network reaches
+Requires=ekklesia-setup.socket docker.service
+After=ekklesia-setup.socket docker.service
+[Service]
+Type=exec
+StandardInput=file:$setup_run/connector.json
+ExecStartPre=-$(type -P docker) rm --force $SETUP_NAME
+ExecStart=$(type -P docker) run --rm --interactive --pull never --name $SETUP_NAME --read-only --cap-drop ALL \\
+  --security-opt no-new-privileges --pids-limit 128 --memory 384m --user $SETUP_USER:$SETUP_USER \\
+  --publish $address:$SETUP_PORT:$SETUP_PORT/udp --volume $setup_run/door:/run/setup:ro $(cat "$setup_home/image")
+ExecStop=-$(type -P docker) stop -t 5 $SETUP_NAME
+$again
+UNIT
+}
+
+# A browser paired (ADR 0135 §4). What is kept of its key tells nothing, and with it the same browser can
+# come back after this server started again, or the connector did.
+request_paired() {
+  printf '{"registration":"%s","setup":"%s"}\n' "${asked[registration]}" "${asked[setup]}" |
+    write_file "$setup_home/pairing" 600 root:root
+  setup_connector
+  write_file "$setup_system_units/$SETUP_AGAIN" 644 root:root <<UNIT
+[Unit]
+Description=Brings the guided setup back once this server has started again
+Wants=network-online.target
+Requires=docker.service
+After=network-online.target docker.service
+[Service]
+Type=oneshot
+ExecStart=$setup_command resume
+TimeoutStartSec=infinity
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl --quiet enable "$SETUP_AGAIN"
+  setup_answer
+}
+
+# --- Command: resume ------------------------------------------------------------------------------
+# The server started again while setup was open: nothing of it is left in memory. It comes back for the
+# browser that paired, and what was cut off goes on by itself.
+command_resume() {
+  local address until=$((SECONDS + SETUP_NETWORK_SECONDS))
+  require_root
+  [[ -f "$setup_home/pairing" && ! -d "$setup_run" ]] || return 0
+  address="$(cat "$setup_home/address")"
+  # The network can take a while longer than this server does.
+  until [[ -n "$(ip -4 -oneline address show to "$address")" ]]; do
+    ((SECONDS < until)) || setup_sorry "This server no longer has the address ${address}. Run the setup line again."
+    sleep 2
+  done
+  setup_open_door
+  [[ "$(setup_fact stage) $(setup_fact problem)" != "stopped interrupted" ]] || request_again >/dev/null
 }
 
 # setup_opening: where setup goes on from: the start, or what an earlier one reached.
@@ -1013,7 +1312,7 @@ setup_opening() {
   resolve_setup_instance
   if [[ ! -f "$setup_home/state" ]]; then
     printf 'stage=start\n' | write_file "$setup_home/state" 600 root:root
-  elif [[ "$(setup_fact stage)" == working ]]; then
+  elif [[ "$(setup_fact stage)" == working ]] && ! setup_working; then
     setup_facts_set stage stopped problem interrupted details ""
   fi
   setup_show
@@ -1050,8 +1349,11 @@ command_close() {
   require_root
   systemctl stop ekklesia-setup-connector.service ekklesia-setup.socket ekklesia-setup-rest.timer 2>/dev/null || true
   docker rm --force "$SETUP_NAME" "$SETUP_TRIAL" >/dev/null 2>&1 || true
+  systemctl --quiet disable "$SETUP_AGAIN" 2>/dev/null || true
+  rm -f -- "${setup_system_units:?}/${SETUP_AGAIN:?}" "${setup_home:?}/pairing"
   if ! setup_working; then
     for unit in "${SETUP_UNITS[@]}"; do rm -f -- "${setup_units:?}/${unit:?}"; done
+    rm -f -- "${setup_restarts:?}/ekklesia-setup.conf"
     rm -rf -- "${setup_run:?}"
     systemctl daemon-reload
   fi
@@ -1074,9 +1376,8 @@ setup_main() {
   # Every child gets /dev/null; only a request reads standard input.
   exec {operator_input}<&0 </dev/null
   case "$command" in
-  open) command_open "$@" ;;
-  close) command_close ;;
-  rest) command_rest ;;
+  start | open) "command_$command" "$@" ;;
+  close | rest | resume) "command_$command" ;;
   request | share | work | stopped)
     resolve_setup_instance
     "command_$command" "$@"

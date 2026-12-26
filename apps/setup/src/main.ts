@@ -24,7 +24,7 @@ process.on("unhandledRejection", () => stop("The setup connector stopped unexpec
 try {
   const configuration = readConfiguration(await text(process.stdin));
   const { address, page, port } = configuration;
-  const desk = await PairingDesk.open({ code: configuration.code });
+  const desk = await PairingDesk.open(configuration);
   const door = await openDoor(configuration.door);
   const listener = listenForSetup({
     address,

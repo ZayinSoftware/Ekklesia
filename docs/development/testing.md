@@ -1900,6 +1900,10 @@ These need Docker and build images locally; nothing is pushed or published.
   runs it. Real Safari, on a Mac and an iPhone, is checked by hand before a release that changes the
   pairing. The installer's real side is proved without a browser by `tests/installer-setup.test.ts`.
 
+  `tests/installer-setup.test.ts` also covers the one line (`setup`): what it adds to a server, what it
+  refuses, the release it takes, and coming back after a restart, with `apt-get`, GitHub, Docker and
+  systemd faked. Nothing in CI installs Docker with it yet.
+
   To go through it by hand on a server of your own, with a checkout whose changes are committed:
   `sudo deploy/ekklesia-setup open --development` prints the server's address and the code. Build the
   page from the same commit (`node surfaces/setup/scripts/build-page.mjs --out <directory>`), serve that

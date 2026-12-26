@@ -1,5 +1,5 @@
 import { text } from "node:stream/consumers";
-import { readSetupRequest } from "@ekklesia/setup-link";
+import { readInstallerRequest } from "@ekklesia/setup-link";
 
 /**
  * Reads one request for the installer (`deploy/ekklesia-setup`), in a container of its own with no
@@ -16,7 +16,7 @@ try {
 } catch {
   process.exit(1);
 }
-const request = readSetupRequest(value);
+const request = readInstallerRequest(value);
 if (!request) {
   process.exit(1);
 }

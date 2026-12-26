@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   readAsked,
+  readInstallerRequest,
   readServerMessage,
   readSetupAnswer,
   readSetupRequest,
@@ -116,6 +117,27 @@ describe("what the page may ask", () => {
     ]) {
       expect(readSetupRequest(value), JSON.stringify(value)).toBeUndefined();
     }
+  });
+
+  it("is not what only the connector may: how the paired browser comes back", () => {
+    const paired = { ask: "paired", registration: "a-B_9", setup: "Zz0" };
+    expect(readInstallerRequest(paired)).toEqual(paired);
+    expect(readSetupRequest(paired)).toBeUndefined();
+    expect(readAsked({ kind: "ask", number: 1, request: paired })).toBeUndefined();
+    for (const value of [
+      { ask: "paired" },
+      { ask: "paired", registration: "a-B_9" },
+      { ...paired, code: "R3HNV6EC" },
+      { ...paired, setup: 'Zz0","code":"R3HNV6EC' },
+      { ...paired, setup: "" },
+      { ...paired, registration: ["a-B_9"] },
+      undefined,
+    ]) {
+      expect(readInstallerRequest(value), JSON.stringify(value)).toBeUndefined();
+    }
+    // Everything a page may ask is read as it always was.
+    expect(readInstallerRequest(ACCOUNT)).toEqual(ACCOUNT);
+    expect(readInstallerRequest({ ask: "again", name: "church" })).toBeUndefined();
   });
 
   it("never ends a line or a field of what it is handed on in", () => {

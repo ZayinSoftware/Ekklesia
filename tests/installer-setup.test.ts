@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   chmod,
   mkdir,
@@ -31,9 +32,10 @@ beforeEach(async () => {
   await mkdir(path.join(work, "run", "door"), { recursive: true });
   await mkdir(path.join(work, "home"));
   await mkdir(path.join(work, "units"));
-  await writeFile(path.join(work, "run", "address"), "192.168.1.20\n");
-  await writeFile(path.join(work, "run", "image"), "ekklesia-setup:test\n");
-  await writeFile(path.join(work, "run", "release"), "0.2.12\n");
+  await mkdir(path.join(work, "system"));
+  await writeFile(path.join(work, "home", "address"), "192.168.1.20\n");
+  await writeFile(path.join(work, "home", "image"), "ekklesia-setup:test\n");
+  await writeFile(path.join(work, "home", "release"), "0.2.12\n");
   await state("stage=start");
   await installer("exit 3");
 });
@@ -59,10 +61,25 @@ async function installer(...lines: string[]): Promise<void> {
 }
 
 const FAKES = `
-setup_run="$WORK/run" setup_home="$WORK/home" setup_units="$WORK/units"
+setup_run="$WORK/run" setup_home="$WORK/home" setup_units="$WORK/units" setup_system_units="$WORK/system"
+setup_restarts="$WORK/restarts"
 setup_installer="$WORK/ekklesia-install"
 require_root() { :; }
 chown() { :; }
+# Only root may give a directory to another group, and these tests need not run as root.
+install() {
+  local given=()
+  while (($#)); do
+    if [[ "$1" == -g ]]; then
+      printf '%s\\n' "$2 \${*: -1}" >>"$WORK/groups"
+      shift 2
+    else
+      given+=("$1")
+      shift
+    fi
+  done
+  command install "\${given[@]}"
+}
 sync() { :; }
 docker() {
   local all="$*"
@@ -161,6 +178,12 @@ const read = (file: string) => readFile(path.join(work, file), "utf8").catch(() 
 const shown = async () => JSON.parse(await read("run/door/state.json"));
 const did = async () => (await read("did")).trim().split("\n").filter(Boolean);
 
+/** What setup keeps on the disk, beside what it was opened with. */
+const kept = async () =>
+  (await readdir(path.join(work, "home")))
+    .filter((name) => !["address", "checkout", "image", "release"].includes(name))
+    .sort();
+
 /** Every file there is, with what it holds. */
 async function everything(): Promise<string> {
   const names = await readdir(work, { recursive: true });
@@ -248,7 +271,7 @@ describe("a request", () => {
     expect(await ask(church)).toEqual({ ok: false, problem: "name" });
     await writeFile(path.join(work, "no-network"), "");
     expect(await ask(church)).toEqual({ ok: false, problem: "server" });
-    expect(await readdir(path.join(work, "home"))).toEqual(["state"]);
+    expect(await kept()).toEqual(["state"]);
     expect(await did()).toEqual([]);
   });
 
@@ -315,7 +338,7 @@ describe("a request", () => {
       });
       // Another choice forgets the key.
       expect(await ask(CHURCH)).toEqual({ ok: true });
-      expect((await readdir(path.join(work, "home"))).sort()).toEqual(["answers", "state"]);
+      expect(await kept()).toEqual(["answers", "state"]);
     });
 
     it("asks for another name when one is used, and only knows the addresses the key opened", async () => {
@@ -377,7 +400,7 @@ describe("a request", () => {
       await installer("exit 0");
       await run("command_work");
       expect((await shown()).stage).toBe("ready");
-      expect((await readdir(path.join(work, "home"))).sort()).toEqual(["answers", "logs", "state"]);
+      expect(await kept()).toEqual(["answers", "logs", "state"]);
       expect(await read("home/answers")).not.toContain("CLOUDFLARE_API_TOKEN_FILE");
     });
   });
@@ -523,7 +546,7 @@ describe("a request", () => {
       }
     }
     expect(await did()).toEqual([]);
-    expect(await readdir(path.join(work, "home"))).toEqual(["state"]);
+    expect(await kept()).toEqual(["state"]);
   });
 
   it("waits for work that is still under way", async () => {
@@ -594,7 +617,7 @@ describe("a request", () => {
     const says = (text: string) => writeFile(path.join(work, "mount-says"), text);
     const refused = async (problem: string, more = {}) => {
       expect(await ask(PLACE), problem).toEqual({ ok: false, problem, ...more });
-      expect(await readdir(path.join(work, "home"))).toEqual(["answers", "state"]);
+      expect(await kept()).toEqual(["answers", "state"]);
       expect(await readdir(path.join(work, "run"))).not.toContain("share.credentials");
       expect(await read("home/answers")).toBe(answers);
     };
@@ -659,7 +682,7 @@ describe("a request", () => {
     expect(await ask({ ask: "no-backups" })).toEqual({ ok: true });
     const answers = await read("home/answers");
     expect(answers.match(/^BACKUP.*$/gmu)).toEqual(["BACKUP_SHARE=later"]);
-    expect(await readdir(path.join(work, "home"))).toEqual(["answers", "state"]);
+    expect(await kept()).toEqual(["answers", "state"]);
     expect(await shown()).toEqual({ job: "install", stage: "working" });
   });
 
@@ -865,7 +888,7 @@ describe("the work", () => {
     const owner = (email: string) => `echo owner-email=${email} >"${work}/etc/first-use"`;
     const place = `echo share=//nas.example.org/backups >"${work}/etc/backup/destination"`;
     expect((await start("install", owner("later"), place, "exit 3")).stage).toBe("account");
-    expect(await readdir(path.join(work, "home"))).not.toContain("share.credentials");
+    expect(await kept()).not.toContain("share.credentials");
     await writeFile(path.join(work, "run", "password"), PASSWORD);
     await run("setup_facts_set stage account");
     expect(await ask({ ask: "account", email: "pat@example.org", password: PASSWORD })).toEqual({
@@ -966,6 +989,380 @@ describe("the work", () => {
   });
 });
 
+describe("the one line", () => {
+  const DOCKER_PACKAGES =
+    "docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin";
+  const NEWEST = "https://github.com/ZayinSoftware/Ekklesia/releases/tag/v0.2.12";
+  /** A server with everything but Docker, on which GitHub answers and apt adds what it is asked for. */
+  const SERVER = `
+PATH="$WORK/bin:$PATH"
+setup_releases="$WORK/opt" setup_installations="$WORK/installations" setup_apt="$WORK/apt"
+setup_os="$WORK/os-release" setup_memory="$WORK/meminfo"
+existing_ancestor() { echo "$1"; }
+dpkg() { cat "$WORK/architecture"; }
+dpkg-query() { grep -qx "\${*: -1}" "$WORK/installed" && echo installed; }
+command() { if [[ "$*" == "-v docker" ]]; then cat "$WORK/docker" 2>/dev/null; else builtin command "$@"; fi; }
+docker() {
+  case "$*" in
+  "info") [[ ! -f "$WORK/docker-off" ]] ;;
+  "compose version --short") cat "$WORK/compose" 2>/dev/null || echo 2.40.3 ;;
+  "buildx version") [[ ! -f "$WORK/no-buildx" ]] ;;
+  esac
+}
+curl() {
+  [[ " $* " == *" --proto =https "* ]] || return 9
+  case "$*" in
+  *releases/latest) cat "$WORK/newest" ;;
+  *"--head https://github.com/") printf 'HTTP/2 200\\r\\ndate: %s\\r\\n\\r\\n' "$(cat "$WORK/date" 2>/dev/null || date -Ru)" ;;
+  esac
+}
+`;
+  beforeEach(async () => {
+    for (const directory of ["apt/sources.list.d", "bin", "installations"]) {
+      await mkdir(path.join(work, directory), { recursive: true });
+    }
+    await writeFile(
+      path.join(work, "bin", "apt-get"),
+      `#!/bin/bash\nprintf 'apt %s\\n' "\${*:3}" >>"${work}/did"\n[[ ! -f "${work}/no-apt" ]] || { echo "E: no network"; exit 100; }\n`,
+      { mode: 0o755 },
+    );
+    await installer(
+      `mkdir -p "\${*: -1}/deploy"; printf '#!/bin/bash\\necho "opened $*"\\n' >"\${*: -1}/deploy/ekklesia-setup"`,
+      `chmod +x "\${*: -1}/deploy/ekklesia-setup"`,
+    );
+    await writeFile(path.join(work, "architecture"), "amd64\n");
+    await writeFile(path.join(work, "free"), "13000000");
+    await writeFile(
+      path.join(work, "installed"),
+      "ca-certificates\ncifs-utils\ncurl\ngit\niproute2\nopenssl\nutil-linux\n",
+    );
+    await writeFile(path.join(work, "meminfo"), "MemTotal:        6066176 kB\nMemFree: 1 kB\n");
+    await writeFile(path.join(work, "newest"), NEWEST);
+    await writeFile(
+      path.join(work, "os-release"),
+      'ID=ubuntu\nVERSION_ID="24.04"\nVERSION_CODENAME=noble\nUBUNTU_CODENAME=noble\n',
+    );
+    for (const file of ["address", "image", "release"]) {
+      await rm(path.join(work, "home", file));
+    }
+  });
+  const start = (...options: string[]) => run(`${SERVER}\ncommand_start ${options.join(" ")}`);
+  const refusal = async () => {
+    const { code, err } = await start();
+    expect(code).toBe(1);
+    expect(await read("installer-arguments")).toBe("");
+    return err.trim();
+  };
+
+  it("installs Docker from its own packages, verifies the newest release, and opens its setup", async () => {
+    const result = await start();
+    expect(result.err).toBe("");
+    expect(result.out.split("\n")).toEqual([
+      "Checking this server ... ready.",
+      "Getting the newest version ... 0.2.12, verified.",
+      "opened open --release 0.2.12",
+      "",
+    ]);
+    expect(await did()).toEqual(["apt update", `apt install --yes --no-remove ${DOCKER_PACKAGES}`]);
+    expect((await read("apt/sources.list.d/docker.sources")).split("\n")).toEqual([
+      "Types: deb",
+      "URIs: https://download.docker.com/linux/ubuntu",
+      "Suites: noble",
+      "Components: stable",
+      "Architectures: amd64",
+      `Signed-By: ${work}/apt/keyrings/docker.asc`,
+      "",
+    ]);
+    expect(await read("installer-arguments")).toBe(
+      `verify-release --release 0.2.12 --into ${work}/opt/0.2.12\n`,
+    );
+    // Run again before anything was begun, it takes what is there.
+    await rm(path.join(work, "installer-arguments"));
+    await writeFile(path.join(work, "docker"), "/usr/bin/docker\n");
+    expect((await start()).out).toContain("opened open --release 0.2.12");
+    expect(await read("installer-arguments")).toBe("");
+    expect(await did()).toHaveLength(2);
+  });
+
+  it("trusts Docker's own key for that, and no other", async () => {
+    await start();
+    const key = await read("apt/keyrings/docker.asc");
+    expect(createHash("sha256").update(key).digest("hex")).toBe(
+      "1500c1f56fa9e26b9b8f42452a553675796ade0807cdce11975eb98170b3a570",
+    );
+  });
+
+  it("adds only what is missing, and leaves the Docker and the sources that are there", async () => {
+    await writeFile(
+      path.join(work, "installed"),
+      "ca-certificates\ncurl\ngit\niproute2\nopenssl\n",
+    );
+    await writeFile(path.join(work, "docker"), "/usr/bin/docker\n");
+    expect((await start()).out).toContain("ready.");
+    expect(await did()).toEqual([
+      "apt update",
+      "apt install --yes --no-remove cifs-utils util-linux",
+    ]);
+    expect(await readdir(path.join(work, "apt", "sources.list.d"))).toEqual([]);
+
+    await rm(path.join(work, "docker"));
+    const list = "deb https://download.docker.com/linux/ubuntu noble stable\n";
+    await writeFile(path.join(work, "apt", "sources.list.d", "docker.list"), list);
+    await start();
+    expect(await readdir(path.join(work, "apt", "sources.list.d"))).toEqual(["docker.list"]);
+  });
+
+  it.each([
+    ["os-release", 'ID=ubuntu\nVERSION_ID="20.04"\n', /Ubuntu 22.04 or later, or Debian 12/],
+    ["os-release", "ID=fedora\nVERSION_ID=43\n", /Ubuntu 22.04 or later, or Debian 12/],
+    ["os-release", "ID=debian\n", /Ubuntu 22.04 or later, or Debian 12/],
+    ["architecture", "armhf\n", /64-bit/],
+    ["meminfo", "MemTotal: 4030000 kB\n", /too little memory. It needs 6 GB/],
+    ["free", "12000000", /disk is too full. It needs 12 GB/],
+    ["date", "Thu, 01 Jan 2026 00:00:00 GMT", /clock is wrong/],
+    ["date", "", /GitHub can't be reached/],
+    ["no-apt", "", /Docker could not be installed\. .*-start\.log says why/],
+    ["newest", "https://github.com/ZayinSoftware/Ekklesia/releases", /no release yet/],
+    ["newest", "https://github.com/ZayinSoftware/Ekklesia/releases/tag/v1.0;id", /no release yet/],
+    ["newest", "https://github.example/ZayinSoftware/Ekklesia/releases/tag/v9.0.0", /no release/],
+  ])("stops at what can't work, in one sentence (%s: %j)", async (file, text, sentence) => {
+    await writeFile(path.join(work, file), text);
+    expect(await refusal()).toMatch(sentence);
+  });
+
+  it("never replaces a Docker that can't be used", async () => {
+    await writeFile(path.join(work, "docker"), "/snap/bin/docker\n");
+    expect(await refusal()).toContain("the snap");
+    await writeFile(path.join(work, "docker"), "/usr/bin/docker\n");
+    await writeFile(path.join(work, "compose"), "2.20.2\n");
+    expect(await refusal()).toContain("too old");
+    await writeFile(path.join(work, "compose"), "2.40.3\n");
+    await writeFile(path.join(work, "no-buildx"), "");
+    expect(await refusal()).toContain("buildx");
+    await writeFile(path.join(work, "docker-off"), "");
+    expect(await refusal()).toContain("isn't running");
+    expect(await did()).toEqual([]);
+  });
+
+  it("opens nothing of a release that did not verify", async () => {
+    await installer('echo "ekklesia-install: release v0.2.12 was refused."', "exit 1");
+    const { code, err, out } = await start();
+    expect(code).toBe(1);
+    expect(err).toContain("Version 0.2.12 could not be verified");
+    expect(out).not.toContain("opened");
+    const [log = ""] = await readdir(path.join(work, "home", "logs"));
+    expect(await read(`home/logs/${log}`)).toContain("was refused");
+  });
+
+  it("goes on with the version a setup was begun with, without asking anything of the network", async () => {
+    const before = path.join(work, "opt", "0.2.11", "deploy");
+    await mkdir(before, { recursive: true });
+    await writeFile(path.join(before, "ekklesia-setup"), '#!/bin/bash\necho "the old one: $*"\n', {
+      mode: 0o755,
+    });
+    await writeFile(path.join(work, "home", "checkout"), `${path.dirname(before)}\n`);
+    await writeFile(path.join(work, "home", "release"), "0.2.11\n");
+    await mkdir(path.join(work, "installations", "main"));
+    await writeFile(path.join(work, "installations", "main", ".ekklesia-installation"), "");
+    await state("stage=account");
+    expect((await start()).out).toBe("the old one: open --release 0.2.11\n");
+    expect(await did()).toEqual([]);
+    // Development builds have no version. What was only looked at goes to the newest.
+    await rm(path.join(work, "home", "release"));
+    expect((await start()).out).toBe("the old one: open --development\n");
+    await rm(path.join(work, "installations", "main"), { recursive: true });
+    await state("stage=start");
+    expect((await start()).out).toContain("opened open --release 0.2.12");
+  });
+
+  it("leaves an installation alone that was made in the terminal", async () => {
+    await mkdir(path.join(work, "installations", "trial"));
+    await writeFile(path.join(work, "installations", "trial", ".ekklesia-installation"), "");
+    expect(await refusal()).toContain("an installation already");
+    expect(await did()).toEqual([]);
+  });
+
+  it("is all there before any of it runs, and fetches main and nothing else", async () => {
+    const line = await readFile(path.join(checkout, "setup"), "utf8");
+    const said = (text: string) =>
+      new Promise<string>((resolve) => {
+        const child = execFile(
+          "/bin/bash",
+          ["-s"],
+          { env: { PATH: path.join(work, "bin") } },
+          (_error, out, err) => resolve(`${out}${err}`),
+        );
+        child.stdin?.end(text);
+      });
+    expect(await said(line)).toContain("Run this as root");
+    // A download that was cut off, wherever that was, gets nowhere.
+    const last = line.lastIndexOf('setup "$@"');
+    const cuts = Array.from({ length: 24 }, (_, part) => line.slice(0, (last * (part + 1)) / 24));
+    for (const words of await Promise.all(cuts.map(said))) {
+      expect(words).not.toContain("Run this as root");
+    }
+    expect(line).toContain("-c protocol.allow=never -c protocol.https.allow=always");
+    expect(line).toContain("from=https://github.com/ZayinSoftware/Ekklesia.git ");
+    expect(await did()).toEqual([]);
+  });
+});
+
+describe("opening", () => {
+  /** This server's own side, which these tests are not about. */
+  const SERVER = `
+setup_listening() { :; }
+ip() { echo "192.0.2.1 via 192.168.1.1 dev eth0 src 192.168.1.20 uid 0"; }
+git() { [[ "$*" != *rev-parse* ]] || echo 0123456789abcdef; }
+`;
+  const open = (...options: string[]) => run(`${SERVER}\ncommand_open ${options.join(" ")}`);
+
+  it("says where, with a new code, and never leaves the code where others can read it", async () => {
+    await rm(path.join(work, "home", "address"));
+    const { err, out } = await open("--release", "0.2.12");
+    expect(err).toBe("");
+    const code = /^ {2}Code {2}([A-Z2-7]{4}-[A-Z2-7]{4})$/mu.exec(out)?.[1]?.replace("-", "") ?? "";
+    expect(out.split("\n")).toEqual([
+      "Opening setup ... done.",
+      "",
+      "Open this on a phone or computer here:",
+      "",
+      "  https://zayinsoftware.github.io/Ekklesia/#192.168.1.20",
+      `  Code  ${code.slice(0, 4)}-${code.slice(4)}`,
+      "",
+      "Use a phone or computer on the church's network. The code works for 60 minutes.",
+      "",
+    ]);
+    expect(JSON.parse(await read("run/connector.json"))).toEqual({ code, page: "0.2.12" });
+    expect((await stat(path.join(work, "run", "connector.json"))).mode & 0o777).toBe(0o600);
+    // The connector may reach the door, and list nothing in it.
+    expect(await read("groups")).toBe(`60788 ${work}/run/door\n`);
+    expect((await stat(path.join(work, "run", "door"))).mode & 0o777).toBe(0o710);
+    // Until a browser has paired, one that fails stays down: each start would be five more tries.
+    expect(await read("units/ekklesia-setup-connector.service")).not.toContain("Restart=");
+    await rm(path.join(work, "run", "connector.json"));
+    expect(await everything()).not.toContain(code);
+    expect(await read("home/checkout")).toBe(`${checkout}\n`);
+  });
+
+  it("again ends the access of the browser before, and leaves work under way alone", async () => {
+    await open("--release", "0.2.12");
+    await ask(TRIAL);
+    await ask({ ask: "paired", registration: "a-B_9", setup: "Zz0" });
+    await writeFile(path.join(work, "work-unit"), "activating\n");
+    expect((await open("--release", "0.2.12")).out).toContain("  Code  ");
+    expect(await read("home/pairing")).toBe("");
+    expect(await readdir(path.join(work, "system"))).toEqual([]);
+    expect(await read("run/connector.json")).not.toContain("a-B_9");
+    expect(await shown()).toMatchObject({ job: "install", stage: "working" });
+    expect(await read("run/job")).toBe("install\n");
+    // Another version's setup would answer for this one's work.
+    await writeFile(path.join(work, "home", "checkout"), "/opt/ekklesia/0.2.11\n");
+    expect(await open("--release", "0.2.12")).toMatchObject({ code: 1, out: "" });
+  });
+
+  it("is for a development build under the page of main", async () => {
+    await open("--development");
+    expect(JSON.parse(await read("run/connector.json")).page).toBe("main");
+    expect(await read("home/release")).toBe("");
+  });
+});
+
+describe("after this server started again", () => {
+  const PAIRED = { ask: "paired", registration: "a-B_9", setup: "Zz0" };
+  const BACK = '{"registration":"a-B_9","setup":"Zz0"}';
+  const AGAIN = "ekklesia-setup-again.service";
+  const unit = (name: string) => read(`units/${name}`);
+  /** This server: its address is there, and the connector listens as soon as it is started. */
+  const SERVER = `
+setup_listening() { :; }
+ip() { [[ "$*" == "-4 -oneline address show to 192.168.1.20" ]] && cat "$WORK/addresses" 2>/dev/null || echo eth0; }
+sleep() { printf 'eth0\n' >"$WORK/addresses"; }
+`;
+  /** What a restart leaves: the disk. */
+  const restart = async () => {
+    await rm(path.join(work, "run"), { force: true, recursive: true });
+    await rm(path.join(work, "units"), { force: true, recursive: true });
+    await mkdir(path.join(work, "units"));
+    await rm(path.join(work, "did"), { force: true });
+    return run(`${SERVER}\ncommand_resume`);
+  };
+
+  it("keeps the paired browser's way back, and no code, and starts with the server", async () => {
+    await writeFile(
+      path.join(work, "run", "connector.json"),
+      '{"code":"R3HNV6EC","page":"0.2.12"}\n',
+    );
+    expect(await ask(PAIRED)).toEqual({ ok: true });
+    expect(await read("home/pairing")).toBe(`${BACK}\n`);
+    expect((await stat(path.join(work, "home", "pairing"))).mode & 0o777).toBe(0o600);
+    // Started again by itself from now on, which with a code would have been five more tries each time.
+    expect(await read("run/connector.json")).toBe(`{"back":${BACK},"page":"0.2.12"}\n`);
+    expect(await unit("ekklesia-setup-connector.service")).toContain("\nRestart=on-failure\n");
+    expect(await read(`system/${AGAIN}`)).toContain(`/deploy/ekklesia-setup resume\n`);
+    expect(await did()).toEqual(["systemctl daemon-reload", `systemctl --quiet enable ${AGAIN}`]);
+    expect(await everything()).not.toContain("R3HNV6EC");
+  });
+
+  it("comes back for that browser alone, and goes on with the installation", async () => {
+    await ask(PAIRED);
+    await ask(TRIAL);
+    const result = await restart();
+    expect(result.code, result.err).toBe(0);
+    expect(await read("run/connector.json")).toBe(`{"back":${BACK},"page":"0.2.12"}\n`);
+    expect(await unit("ekklesia-setup-connector.service")).toContain(
+      "--publish 192.168.1.20:8443:8443/udp",
+    );
+    expect(await did()).toEqual([
+      "systemctl daemon-reload",
+      "systemctl start ekklesia-setup.socket ekklesia-setup-connector.service ekklesia-setup-rest.timer",
+      "systemctl reset-failed ekklesia-setup-work.service",
+      START,
+    ]);
+    expect(await shown()).toMatchObject({ job: "install", stage: "working" });
+    expect(await read("run/job")).toBe("install\n");
+  });
+
+  it("asks for the account's password again, unless the account is there", async () => {
+    await ask(PAIRED);
+    await mkdir(path.join(work, "etc"));
+    await writeFile(path.join(work, "etc", "first-use"), "owner-email=later\n");
+    await state("stage=working", "job=account");
+    await restart();
+    expect(await shown()).toEqual({ stage: "account" });
+    expect(await did()).not.toContain(START);
+
+    await writeFile(path.join(work, "etc", "first-use"), "owner-email=pat@example.org\n");
+    await state("stage=working", "job=account");
+    await restart();
+    expect(await shown()).toEqual({ job: "install", stage: "working" });
+    expect(await did()).toContain(START);
+  });
+
+  it("leaves what had stopped, and waits for the network", async () => {
+    await ask(PAIRED);
+    await state("stage=stopped", "job=install", "problem=place");
+    await writeFile(path.join(work, "addresses"), "");
+    expect((await restart()).code).toBe(0);
+    expect(await shown()).toEqual({ job: "install", problem: "place", stage: "stopped" });
+    expect(await did()).not.toContain(START);
+  });
+
+  it("stays closed when no browser had paired, and leaves an open one alone", async () => {
+    await run("command_resume");
+    expect(await did()).toEqual([]);
+    expect((await restart()).code).toBe(0);
+    expect(await did()).toEqual([]);
+    expect(await readdir(work)).not.toContain("run");
+  });
+
+  it("is over once setup has closed", async () => {
+    await ask(PAIRED);
+    expect((await run("command_close")).code).toBe(0);
+    expect(await readdir(path.join(work, "system"))).toEqual([]);
+    expect(await read("home/pairing")).toBe("");
+  });
+});
+
 describe("closing", () => {
   it("removes every unit and secret, and keeps an unfinished setup's answers", async () => {
     for (const unit of [
@@ -985,10 +1382,27 @@ describe("closing", () => {
     expect(await readdir(path.join(work, "units"))).toEqual(["someone-elses.service"]);
     expect((await did()).slice(2)).toEqual([
       "systemctl stop ekklesia-setup-connector.service ekklesia-setup.socket ekklesia-setup-rest.timer",
+      "systemctl --quiet disable ekklesia-setup-again.service",
       "systemctl daemon-reload",
     ]);
-    expect((await readdir(path.join(work, "home"))).sort()).toEqual(["answers", "state"]);
+    expect(await kept()).toEqual(["answers", "state"]);
     expect(await readdir(work)).not.toContain("run");
+  });
+
+  it("keeps the server's own updates from restarting its work, until it closes", async () => {
+    // A server without Ubuntu's restarts after an update.
+    expect((await run("setup_not_restarted")).code).toBe(0);
+    expect(await readdir(work)).not.toContain("restarts");
+
+    await mkdir(path.join(work, "restarts"));
+    await writeFile(path.join(work, "restarts", "someone-elses.conf"), "");
+    const result = await run("setup_not_restarted");
+    expect(result.code, result.err).toBe(0);
+    expect(await read("restarts/ekklesia-setup.conf")).toContain(
+      "\n$nrconf{override_rc}{qr(^ekklesia-)} = 0;\n",
+    );
+    expect((await run("command_close")).code).toBe(0);
+    expect(await readdir(path.join(work, "restarts"))).toEqual(["someone-elses.conf"]);
   });
 
   it("leaves work under way alone, and what it needs", async () => {
@@ -1089,7 +1503,10 @@ owner_step() { answers[OWNER_EMAIL]="$1"; resolve_first_use; write_first_use; ac
     const list = /^const REQUESTS[^=]*= \{\n(.*?)^\};/msu.exec(source)?.[1] ?? "";
     const names = Array.from(list.matchAll(/^ {2}"?([a-z-]+)"?: \{/gmu), (match) => match[1]);
     expect(names).toContain("reach");
-    expect((await run('printf "%s" "$REQUESTS"')).out.split(" ").sort()).toEqual(names.sort());
+    // And one that no page can make: the connector's own.
+    expect((await run('printf "%s" "$REQUESTS"')).out.split(" ").sort()).toEqual(
+      ["paired", ...names].sort(),
+    );
   });
 
   it("has a place in the page's progress for each of the installer's steps, in their order", async () => {

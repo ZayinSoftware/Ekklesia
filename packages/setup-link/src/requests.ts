@@ -1,3 +1,4 @@
+import { readWayBack, type WayBack } from "./pairing.js";
 import { isKitCode } from "./recovery-kit.js";
 
 /**
@@ -154,6 +155,19 @@ export function readSetupRequest(value: unknown): SetupRequest | undefined {
     names.every((name) => Object.hasOwn(fields, name) && checks[name]?.(fields[name]))
     ? ({ ask, ...fields } as SetupRequest)
     : undefined;
+}
+
+/** The connector's own request, which no page can make: a browser paired, and this is its way back. */
+export type PairedRequest = { readonly ask: "paired" } & WayBack;
+
+/** What the installer reads: a page's request, or the connector's own. */
+export function readInstallerRequest(value: unknown): PairedRequest | SetupRequest | undefined {
+  const { ask, ...fields } = record(value) ?? {};
+  if (ask !== "paired") {
+    return readSetupRequest(value);
+  }
+  const back = readWayBack(fields);
+  return back && { ask, ...back };
 }
 
 const PROBLEMS = [

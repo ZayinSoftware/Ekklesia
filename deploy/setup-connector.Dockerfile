@@ -1,7 +1,7 @@
 # The setup connector's image (ADR 0135 §3): the one part of the browser setup that the network can
 # reach. It is built from exactly the commit being installed, like the platform image, but before there
 # is an installation and in seconds: it holds Node.js, two small packages of this repository, and the
-# two libraries they use, at the versions and digests of `pnpm-lock.yaml`.
+# few libraries they use, at the versions and digests of `pnpm-lock.yaml`.
 #
 # The build context is this repository. No `# syntax=` directive, for the reason in deploy/Dockerfile.
 
