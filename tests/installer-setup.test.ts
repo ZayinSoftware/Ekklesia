@@ -2886,7 +2886,7 @@ setup_os="$WORK/os-release" setup_memory="$WORK/meminfo"
 existing_ancestor() { echo "$1"; }
 dpkg() { cat "$WORK/architecture"; }
 dpkg-query() { grep -qx "\${*: -1}" "$WORK/installed" && echo installed; }
-command() { if [[ "$*" == "-v docker" ]]; then cat "$WORK/docker" 2>/dev/null; else builtin command "$@"; fi; }
+type() { if [[ "$*" == "-P docker" ]]; then cat "$WORK/docker" 2>/dev/null; else builtin type "$@"; fi; }
 docker() {
   case "$*" in
   "info") [[ ! -f "$WORK/docker-off" ]] ;;
