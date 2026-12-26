@@ -47,7 +47,7 @@ The maintainer's nine sections of 2026-12-25, numbered. The second column is wha
 | 2.5 | Download or print | **Conflict** with the decision that it is shown only on the terminal | 0135 §7 | A3, A5 |
 | 2.6 | Confirm it is kept | **Change.** Every key typed back from two copies | The last group from the copy | A3 |
 | 2.7 | Make a new one, after signing in again | **New.** Keys can be added to the repositories; nothing makes a new record | 0135 §7 and §8 | A3, C3 |
-| 2.8 | Changing place, login or keys never strands old backups | **New** | A new login keeps the kit's code. Another place ends with a new kit, and the old place keeps opening with the old one | C3 |
+| 2.8 | Changing place, login or keys never strands old backups | **New** | A new login keeps the kit's code. Another place ends with a new kit, and the old place keeps opening with the old one | C5 |
 | 2.9 | Say which backups need which kit | **New** | Kit numbers, and a record of what each opens | A3, C3 |
 | 2.10 | QR on the kit, offline | **New** | Possible without any service. Later, as its own piece | Later |
 
@@ -112,7 +112,7 @@ The maintainer's nine sections of 2026-12-25, numbered. The second column is wha
 
 | | Requirement | Today | What happens | Slice |
 | --- | --- | --- | --- | --- |
-| 7.1 | Power loss | **Exists** for install, upgrade, backup and restore, by stopping them at every step in CI | Real power cuts on running machines | A8, B5, C5 |
+| 7.1 | Power loss | **Exists** for install, upgrade, backup and restore, by stopping them at every step in CI | Real power cuts on running machines | A8, B5, C6 |
 | 7.2 | Network interruptions | **Reuse** | A sentence and Try again | A5 |
 | 7.3 | Backup place gone | **Exists** in Doctor and Settings | A sentence in the page | A5, B3 |
 | 7.4 | Wrong code | **Change** | Which group, or "another installation's kit" | A3, B3 |
@@ -188,9 +188,10 @@ Until release B a restore is still at the terminal, with the kit's one code in p
 | --- | --- | --- | --- |
 | **C1** | `move` and `cancel` | B1 | 0136 |
 | **C2** | Bringing the old server back later | C1 | 0136 |
-| **C3** | A new kit from the page, another backup place, and which kit opens what | A3 | 0135 |
+| **C3** | A new kit from the page, and backups that were left for later | A3 | 0135 |
 | **C4** | The page's side for an installed server, opened from the Dashboard | C1–C3 | both |
-| **C5** | Acceptance: scenarios 5, 6, 8 and 9 | C4 | — |
+| **C5** | Another backup place or another login for it, and which kit opens what | C3, C4 | 0135 |
+| **C6** | Acceptance: scenarios 5, 6, 8 and 9 | C5 | — |
 
 **Later:** the QR code on the kit, a break-in's recovery in the browser, a
 ready-made image to download instead of building it, a machine image that needs no

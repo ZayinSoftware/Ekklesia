@@ -389,12 +389,12 @@ and adds a camera library to the page.
 
 ### 8. Who may do what on an installed server
 
-- **Opening the page is not enough.** Moving, cancelling a move, bringing a server back, making a new
-  kit and changing the backup place each ask again for **a platform owner's password**, with whatever
-  second step that account has, **or the recovery kit.** The installer's side checks it, for the one
-  thing that was asked for, and after five wrong tries it waits 15 minutes. Either one is enough, so a
-  church is not locked out when the person who installed it is away, and also not when only the paper
-  is left.
+- **Opening the page is not enough.** Moving, cancelling a move, making a new kit, setting up backups
+  that were left for later and changing the backup place each ask again for **a platform owner's
+  password**, with whatever second step that account has, **or the recovery kit.** The installer's side
+  checks it, for the one thing that was asked for, and after five wrong tries it waits 15 minutes.
+  Either one is enough, so a church is not locked out when the person who installed it is away, and
+  also not when only the paper is left. Bringing a server back asks for the kit, which it needs.
 - **Making a new kit without the old one** also needs the line on the server, never only the
   Dashboard: a kit opens more than an account does.
 - **From the Dashboard,** an owner who enters the password again can have setup opened. The API can do
