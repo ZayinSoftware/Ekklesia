@@ -17,6 +17,7 @@ import {
   discoverAllMigrations,
 } from "../src/migrations/index.js";
 import {
+  assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
   ownerUrlFor,
@@ -172,6 +173,7 @@ describe.skipIf(!earlierFits)("the earlier release against a database migrated t
       report.applied = (await through("0028_installation_time_zone")).applied.map(
         (m) => m.identity,
       );
+      await assertRestrictedRuntime(url);
       report.unset = await store.readTimeZone();
       await store.setTimeZone({ actor, expectedRevision: 0, timeZone: "America/Denver" });
 
