@@ -8,10 +8,10 @@
 #                                          opens this checkout's setup, and shows its link and code
 #   ekklesia-setup close                   ends it, and leaves nothing listening
 #
-# Six more are its own, never a person's: `request`, one request from the connector; `share`, the try of
+# Seven more are its own, never a person's: `request`, one request from the connector; `share`, the try of
 # a backup place that one asks for; `work`, the long work a request started; `stopped`, once that work
-# has ended; `resume`, which brings setup back once this server has started again; and `rest`, which
-# closes a setup that nobody has used for a day.
+# has ended; `resume`, which brings setup back once this server has started again; `rest`, which closes a
+# setup that nobody has used for a day; and `dashboard`, which opens it for an owner in the Dashboard.
 #
 # It installs nothing by itself. It keeps the answers the page collects and hands them to
 # `ekklesia-install`, whose every check, step and refusal stays its own, and it says how far that is.
@@ -56,8 +56,11 @@ readonly SETUP_UNITS=(
   ekklesia-setup.socket ekklesia-setup@.service ekklesia-setup-work.service ekklesia-setup-connector.service
   ekklesia-setup-rest.timer ekklesia-setup-rest.service
 )
-# The one unit that is kept on the disk, from the moment a browser has paired until setup closes.
+# The units that are kept on the disk: one from the moment a browser has paired until setup closes, and
+# the pair that lets the Dashboard have setup opened, for as long as the installation is here.
 readonly SETUP_AGAIN=ekklesia-setup-again.service
+readonly SETUP_DASHBOARD=ekklesia-setup-dashboard
+readonly SETUP_DASHBOARD_MINUTES=2
 
 setup_run=/run/ekklesia-setup
 setup_home=/var/lib/ekklesia-setup
@@ -96,7 +99,10 @@ USAGE
 #   backup, old       when the backup was made that is brought back, and whether the server it is from
 #                     still answers: running | off
 #   minutes, since    how long a move takes, and since when another server is in charge
-readonly SETUP_FACTS="stage job step problem details reach address place backup old minutes since installed backups"
+#   installed         `yes` while one thing is done on an installation that is there and goes on
+#   backups           `yes` when the installation has them, and a kit that opens them
+#   dashboard         `yes` when an owner had this opened from the Dashboard, not on this server
+readonly SETUP_FACTS="stage job step problem details reach address place backup old minutes since installed backups dashboard"
 
 setup_fact() { marker_get "$setup_home/state" "$1"; }
 
@@ -1644,6 +1650,11 @@ setup_answers_again() {
 request_owner() {
   local status=0
   setup_may "${asked[what]}" || return 0
+  # A kit opens more than an account does. Without the old one, it takes this server's own screen too.
+  if [[ "${asked[what]}" == kit && "$(setup_fact dashboard)" == yes ]]; then
+    setup_refuse stage
+    return 0
+  fi
   setup_is_owner || status=$?
   asked[password]=""
   if ((status == 0)); then
@@ -1848,7 +1859,10 @@ setup_worked() {
       setup_answers_change TUNNEL_TOKEN_FILE ""
       rm -f -- "$(setup_tunnel_token)"
     fi
-    [[ "$next" != ready ]] || rm -f -- "$(setup_returning)"
+    if [[ "$next" == ready ]]; then
+      rm -f -- "$(setup_returning)"
+      setup_for_dashboard
+    fi
     if [[ "$next" == ready && "$(setup_fact installed)" == yes ]]; then
       setup_here "$job"
     else
@@ -1995,7 +2009,7 @@ command_start() {
   setup_open_release "$release"
 }
 
-# setup_open_release <version>: that release's own setup, once it is here and verified.
+# setup_open_release <version> [option...]: that release's own setup, once it is here and verified.
 setup_open_release() {
   local there="${setup_releases}/$1"
   # Only a release that verified is ever moved to its place there.
@@ -2003,7 +2017,7 @@ setup_open_release() {
     setup_sorry "Version $1 could not be verified, so nothing of it was installed. ${setup_log} says why."
   [[ -x "$there/deploy/ekklesia-setup" ]] || setup_sorry "Version $1 can't be set up in the browser."
   say "$1, verified."
-  exec "$there/deploy/ekklesia-setup" open --release "$1"
+  exec "$there/deploy/ekklesia-setup" open --release "$@"
 }
 
 # setup_only_one: the page is about one installation, and never asks which.
@@ -2013,21 +2027,22 @@ setup_only_one() {
   ((${#found[@]} < 2)) || setup_sorry "This server has more than one installation. Use the terminal for them. Nothing was changed."
 }
 
-# setup_open_finished: the page of an installation that is done, by the version it runs with: a release that
-# was verified again if it is not here any more, or for a development build the checkout it was made from.
+# setup_open_finished [option...]: the page of an installation that is done, by the version it runs with: a
+# release that was verified again if it is not here any more, or for a development build the checkout it was
+# made from.
 setup_open_finished() {
   local there
   install -d -m 700 "$setup_home" "$setup_home/logs"
   install -d -m 755 "$setup_releases"
   if [[ "$(recorded_composition kind)" == release ]]; then
     setup_doing "Getting the version this server runs"
-    setup_open_release "$(recorded_composition version)"
+    setup_open_release "$(recorded_composition version)" "$@"
   fi
   there="$(marker_get "$(installed_with_file)" installer)"
   there="${there%/ekklesia-install}"
   [[ -x "$there/ekklesia-setup" && "$(git -C "$there" rev-parse HEAD 2>/dev/null)" == "$(recorded_composition revision)" ]] ||
     setup_sorry "This server runs a development build, and the checkout it was made from isn't there any more, or has changed."
-  exec "$there/ekklesia-setup" open --development
+  exec "$there/ekklesia-setup" open --development "$@"
 }
 
 # setup_go_on: a setup that was begun goes on with the version it was begun with. One that has only been
@@ -2154,17 +2169,21 @@ $nrconf{override_rc}{qr(^ekklesia-)} = 0;
 CONF
 }
 
-# command_open [--address ADDRESS] [--release VERSION | --development]: a new code, which ends whatever an
-# earlier one opened.
+# command_open [--address ADDRESS] [--release VERSION | --development] [--tell ID]: a new code, which ends
+# whatever an earlier one opened. It is shown here, or told to the Dashboard, which asked for it by that id.
 command_open() {
-  local address="" option image revision release="" code
+  local address="" option image revision release="" code tell="" dashboard=""
   require_root
   while (($# > 0)); do
     option="$1"
     case "$option" in
-    --address | --release)
+    --address | --release | --tell)
       [[ $# -ge 2 ]] || setup_usage
-      if [[ "$option" == --address ]]; then address="$2"; else release="$2"; fi
+      case "$option" in
+      --address) address="$2" ;;
+      --release) release="$2" ;;
+      *) tell="$2" dashboard=yes ;;
+      esac
       shift
       ;;
     --development) release=development ;;
@@ -2200,9 +2219,14 @@ command_open() {
   rm -f -- "${setup_home:?}/release"
   [[ "$release" == development ]] || printf '%s\n' "$release" | write_file "$setup_home/release" 600 root:root
   code="$(setup_pairing_code)" || die "a pairing code could not be made."
+  setup_told_nothing
   setup_open_door "$code"
   say "done."
-  setup_say_how "$address" "$code"
+  if [[ -n "$tell" ]]; then
+    printf '{"address":"%s/#%s","code":"%s"}\n' "$SETUP_PAGE" "$address" "$code" | setup_tell "$tell"
+  else
+    setup_say_how "$address" "$code"
+  fi
 }
 
 # setup_say_how <address> <code>: how to get to setup, on this server's own screen. The link and its code
@@ -2322,6 +2346,8 @@ request_paired() {
   printf '{"registration":"%s","setup":"%s"}\n' "${asked[registration]}" "${asked[setup]}" |
     write_file "$setup_home/pairing" 600 root:root
   setup_connector
+  # The code has been used, so what the Dashboard was told is worth nothing any more.
+  setup_told_nothing
   write_file "$setup_system_units/$SETUP_AGAIN" 644 root:root <<UNIT
 [Unit]
 Description=Brings the guided setup back once this server has started again
@@ -2366,6 +2392,8 @@ setup_opening() {
   elif [[ "$(setup_fact stage)" == working ]] && ! setup_working; then
     setup_facts_set stage stopped problem interrupted details ""
   fi
+  # Whoever came through the Dashboard has shown a password, and no more than that (ADR 0135 §8).
+  [[ -z "${1-}" ]] || setup_facts_set dashboard "${dashboard-}"
   if [[ -n "${1-}" && "$(recorded_move state)" != cancelling ]] && ! setup_working; then
     # The kit that was given for its return was another person's.
     if setup_return_open; then
@@ -2377,6 +2405,7 @@ setup_opening() {
     if setup_finished; then
       setup_follow
       setup_here
+      setup_for_dashboard
     fi
   fi
   setup_show
@@ -2418,6 +2447,64 @@ setup_installed() {
   done < <(compgen -G "$setup_installations/*/.ekklesia-installation")
 }
 
+# --- Command: dashboard ----------------------------------------------------------------------------
+# A platform owner can have setup opened from the Dashboard (ADR 0135 §8). The API can ask for that one
+# thing: a file in `asked`, the one directory of this that it can write, whose name is the request's id.
+# Root reads those names and no file. What the API is told is in `told`, which it can only read: `ready`,
+# for as long as this server listens, and for a request the link and its new code, until somebody uses it.
+
+setup_asked() { printf '%s/asked' "$(setup_directory)"; }
+setup_told() { printf '%s/told' "$(setup_directory)"; }
+
+# setup_for_dashboard: this server listens for the Dashboard from here on. Only with a checkout that is
+# root's alone, as setup's own are: root runs what is in it without a person there.
+setup_for_dashboard() {
+  local unit="$setup_system_units/$SETUP_DASHBOARD"
+  if [[ ! -d "$(setup_asked)" ]] || ! root_only_path "$self_directory"; then return 0; fi
+  write_file "$unit.service" 644 root:root <<UNIT
+[Unit]
+Description=Opens the guided setup for an owner in the Dashboard
+Requires=docker.service
+After=network-online.target docker.service
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+ExecStart=$setup_command dashboard
+StandardInput=null
+TimeoutStartSec=30min
+UNIT
+  write_file "$unit.path" 644 root:root <<UNIT
+[Unit]
+Description=Whether an owner in the Dashboard wants the guided setup opened
+[Path]
+DirectoryNotEmpty=$(setup_asked)
+[Install]
+WantedBy=multi-user.target
+UNIT
+  systemctl daemon-reload
+  systemctl --quiet enable --now "$SETUP_DASHBOARD.path"
+  printf 'yes\n' | setup_tell ready
+}
+
+# setup_tell <id | ready>: standard input, for the API to read and nobody else.
+setup_tell() { write_file "$(setup_told)/$1" 640 root:1000; }
+setup_told_nothing() { rm -f -- "${setup_states:?}"/*/setup/told/[0-9a-f]*; }
+
+# One that was asked a while ago is nobody's any more: this server was off, or was not listening.
+command_dashboard() {
+  local id
+  require_root
+  id="$(find "$(setup_asked)" -mindepth 1 -maxdepth 1 -type f -mmin "-$SETUP_DASHBOARD_MINUTES" -printf '%T@ %f\n' |
+    sort -rn | sed -n -E 's/^[0-9.]+ ([0-9a-f]{32})$/\1/p' | sed -n 1p)"
+  find "$(setup_asked)" -mindepth 1 -delete
+  [[ -n "$id" ]] || return 0
+  install -d -m 700 "$setup_home" "$setup_home/logs"
+  setup_log="$setup_home/logs/$(date -u +%Y%m%dT%H%M%SZ)-dashboard.log"
+  if ! setup_finished || ! (setup_only_one && setup_open_finished --tell "$id") >>"$setup_log" 2>&1; then
+    printf '{"problem":"server"}\n' | setup_tell "$id"
+  fi
+}
+
 # --- Command: close -------------------------------------------------------------------------------
 
 # Ends setup: the connector, its socket, its units and every pairing secret, and then looks that nothing
@@ -2429,6 +2516,7 @@ command_close() {
   docker rm --force "$SETUP_NAME" "$SETUP_TRIAL" >/dev/null 2>&1 || true
   systemctl --quiet disable "$SETUP_AGAIN" 2>/dev/null || true
   rm -f -- "${setup_system_units:?}/${SETUP_AGAIN:?}" "${setup_home:?}/pairing"
+  setup_told_nothing
   if ! setup_working; then
     for unit in "${SETUP_UNITS[@]}"; do rm -f -- "${setup_units:?}/${unit:?}"; done
     rm -f -- "${setup_restarts:?}/ekklesia-setup.conf"
@@ -2456,7 +2544,7 @@ setup_main() {
   case "$command" in
   start | open) "command_$command" "$@" ;;
   close | rest | resume) "command_$command" ;;
-  request | share | work | stopped)
+  request | share | work | stopped | dashboard)
     resolve_setup_instance
     "command_$command" "$@"
     ;;

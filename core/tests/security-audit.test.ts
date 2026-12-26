@@ -255,6 +255,8 @@ describe("Core's action schemas", () => {
       // recipient, the relay, or anything else from the settings.
       "settings.mail.test": ["attemptId:identifier", "source:enum", "revision:identifier"],
       "settings.mail.test.result": ["attemptId:identifier", "result:enum", "code:enum"],
+      // ADR 0135 §8: an owner had this server open the guided setup.
+      "settings.setup.open": [],
       "access.inspect": ["view:enum"],
       "account.deactivated": [],
       "account.reactivated": [],

@@ -12306,7 +12306,7 @@ resources_content() {
     printf '  %s:\n    labels:\n%s\n' "$service" "$labels"
     printf '    deploy:\n      resources:\n        limits:\n          cpus: "%s"\n          memory: %s\n' \
       "${answers[$(limit_key "$service" cpus)]}" "${answers[$(limit_key "$service" memory)]}"
-    [[ "$service" != migrate && "$service" != api ]] || report_mount_content
+    [[ "$service" != migrate && "$service" != api ]] || report_mount_content "$service"
   done
   printf 'volumes:\n'
   for service in postgres-data object-storage-data; do
@@ -12365,9 +12365,10 @@ act_compose() {
   fi
   # The managed proxy's configurations first: the overlay that starts it comes after.
   [[ "${answers[PROXY]}" != caddy ]] || act_managed_compose
-  # Before resources.yaml too: Compose never creates the report's directory, and refuses to start
-  # `migrate` or `api` without it.
+  # Before resources.yaml too: Compose never creates the report's directory, or the setup's, and refuses
+  # to start `migrate` or `api` without them.
   ensure_installation_report
+  ensure_setup_directory
   write_if_changed "$etc_directory/resources.yaml" 600 root:root "$(resources_content)"
 }
 
@@ -12385,7 +12386,7 @@ verify_compose() {
     { ((!restore_isolating)) || [[ "$(cat -- "$(isolation_file)" 2>/dev/null)" == "$(isolation_content)" ]]; } &&
     cmp -s -- "$etc_directory/compose/compose.yaml" "$checkout/deploy/compose.yaml" &&
     cmp -s -- "$etc_directory/compose/postgres/pg_hba.conf" "$checkout/deploy/postgres/pg_hba.conf" &&
-    [[ -f "$(report_directory)/$REPORT_NAME" ]] &&
+    [[ -f "$(report_directory)/$REPORT_NAME" && -d "$(setup_directory)/told" ]] &&
     docker compose "${compose_args[@]}" --profile ops config --quiet >/dev/null 2>&1
 }
 
@@ -12649,6 +12650,7 @@ readonly STORAGE_VOLUMES=(postgres-data object-storage-data)
 readonly STORAGE_INSPECTION_SECONDS=120
 readonly REPORT_TARGET=/run/ekklesia/report
 readonly REPORT_NAME=installation-report.json
+readonly SETUP_TARGET=/run/ekklesia/setup
 readonly EMPTY_REPORT='{"format":"ekklesia-installation-report","version":1}'
 # What Doctor's report reader accepts for an operator's own words (installation-report.ts).
 readonly CONFIRMATION_BY_MAX=120
@@ -12664,11 +12666,36 @@ report_directory() { printf '%s/report' "$state_directory"; }
 # The report, read-only, where it is read: in `migrate` for Doctor, and in `api` for Settings → System
 # (ADR 0130), which shows the platform owner its backups' and certificates' states. Both load module
 # code, so each is given this credential-free file and no other part of the installer's state. A
-# changed report needs no restart: the directory is mounted, and the API reads the file afresh.
-report_mount_content() {
+# changed report needs no restart: the directory is mounted, and the API reads the file afresh. `api` is
+# given the setup's directory (below) beside it.
+report_mount_content() { # <service>
   printf '    environment:\n      EKKLESIA_INSTALLATION_REPORT_FILE: %s/%s\n' "$REPORT_TARGET" "$REPORT_NAME"
+  [[ "$1" != api ]] || printf '      EKKLESIA_SETUP_DIR: %s\n' "$SETUP_TARGET"
   printf '    volumes:\n      - type: bind\n        source: %s\n        target: %s\n' "$(report_directory)" "$REPORT_TARGET"
   printf '        read_only: true\n        bind:\n          create_host_path: false\n'
+  [[ "$1" != api ]] ||
+    printf '      - type: bind\n        source: %s\n        target: %s\n        bind:\n          create_host_path: false\n' \
+      "$(setup_directory)" "$SETUP_TARGET"
+}
+
+# Where an owner in the Dashboard asks this server to open the guided setup, and is told how to reach it
+# (ADR 0135 §8; deploy/ekklesia-setup, `dashboard`). The API writes in `asked` alone, and only reads
+# `told`: root never reads or replaces a file where the API could have put another.
+setup_directory() { printf '%s/setup' "$state_directory"; }
+ensure_setup_directory() {
+  ensure_directory 755 root:root "$(setup_directory)"
+  ensure_directory 700 1000:1000 "$(setup_directory)/asked"
+  ensure_directory 750 root:1000 "$(setup_directory)/told"
+}
+
+# remove_setup_units: the pair that listens there, when it is this installation's.
+remove_setup_units() {
+  local unit="${systemd_directory:?}/ekklesia-setup-dashboard"
+  grep -qsxF "DirectoryNotEmpty=$(setup_directory)/asked" "$unit.path" || return 0
+  systemctl disable --now --quiet ekklesia-setup-dashboard.path ||
+    die "ekklesia-setup-dashboard.path could not be stopped and disabled; run this again. Nothing more was removed."
+  rm -f -- "$unit.path" "$unit.service"
+  systemctl daemon-reload || true
 }
 
 # valid_operator_text <text> <maximum>: one line of printable ASCII, without spaces at either end.
@@ -23762,7 +23789,10 @@ command_discard() {
   # on the share. A unit this installation did not write is never removed: with a destination
   # recorded, it stopped the discard above; without one, it is left as it is.
   # The nightly timer before the service it starts: a tick never begins a backup during a discard.
-  ! command -v systemctl >/dev/null 2>&1 || remove_maintenance_units
+  if command -v systemctl >/dev/null 2>&1; then
+    remove_maintenance_units
+    remove_setup_units
+  fi
   remove_backup_service
   [[ -z "$backup_unit" ]] || remove_backup_mount "$backup_unit"
   for directory in "$(routing_endpoint_directory)" "${state_root}/.routing/.${instance}.installing" \

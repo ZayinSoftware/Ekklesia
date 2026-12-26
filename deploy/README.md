@@ -238,6 +238,15 @@ version it was begun with. After a restart of the server, setup comes back by it
 computer that was paired. It closes when it is finished, after a day without use, or with
 `sudo /opt/ekklesia/<version>/deploy/ekklesia-setup close`, which never touches an installation.
 
+**From the Dashboard,** a platform owner can open setup on an installation that is there: *Set up
+backups* on the Overview, or *Open setup* on **Settings → System**, with their password again. The
+Dashboard then shows the link and its code. A systemd path unit of its own, `ekklesia-setup-dashboard`,
+waits for that request, in `/var/lib/ekklesia/<instance>/setup`: setup makes it once an installation is
+done, and `discard` removes it. Only a checkout that is root's alone gets one, as those in
+`/opt/ekklesia` are. The Dashboard asks for nothing else of the server, and setup still asks for the
+password or the kit for what it does. Opened this way, it makes a new recovery kit with the old one
+only: without that, run the line on the server.
+
 **A web server, a tunnel or names you already have** stay yours. *We already have something* on the page
 makes the installation's own side, shows what to add on yours, and goes on once the installation
 answers there. It changes nothing of yours and asks for no key that could:

@@ -614,7 +614,17 @@ installation-report)
     if [[ "$wiring" == *"$state/report"* || "$wiring" == *EKKLESIA_INSTALLATION_REPORT_FILE* ]]; then
       fail "${service} is given the installation report."
     fi
+    if [[ "$wiring" == *"$state/setup"* || "$wiring" == *EKKLESIA_SETUP_DIR* ]]; then
+      fail "${service} is given the setup's directory."
+    fi
   done
+  # Opening the guided setup from the Dashboard (ADR 0135 §8): the running API can ask, in the one
+  # directory it can write, and can only read what it is told.
+  inside="$(compose_for "$etc" "$instance" exec -T api sh -c '
+    cd "$EKKLESIA_SETUP_DIR" && : >asked/look && rm asked/look && ls told >/dev/null && echo asks
+    if (: >told/look) 2>/dev/null || (: >look) 2>/dev/null || mv told other 2>/dev/null; then echo writable; fi')" ||
+    fail "api could not look at the setup's directory."
+  [[ "$inside" == asks ]] || fail "api cannot ask for the guided setup, or can write more than that."
   echo "ok   the report is root's, the record's last inspection, backups section and certificates, holds no path or storage identity, and reaches migrate and api alone, read-only"
   ;;
 
@@ -625,10 +635,12 @@ installation-report)
 # mount, which nothing runs with, so `api` is all that changes for either.)
 before-the-report)
   etc="${1:?}" state="${2:?}" instance="${3:?}"
-  sed '/^    environment:$/,/^          create_host_path: false$/d' "$etc/resources.yaml" >"$etc/resources.yaml.next"
+  # `api` has the setup's directory after the report's (ADR 0135 §8).
+  sed -e '/^    environment:$/,/^          create_host_path: false$/d' \
+    -e '/^      - type: bind$/,/^          create_host_path: false$/d' "$etc/resources.yaml" >"$etc/resources.yaml.next"
   chmod 600 "$etc/resources.yaml.next"
   mv -f "$etc/resources.yaml.next" "$etc/resources.yaml"
-  ! grep -q EKKLESIA_INSTALLATION_REPORT_FILE "$etc/resources.yaml" || fail "the report's mount is still in resources.yaml."
+  ! grep -q -e /run/ekklesia -e 'type: bind' "$etc/resources.yaml" || fail "the report's mount is still in resources.yaml."
   compose_for "$etc" "$instance" up --detach --no-deps --wait --wait-timeout 300 api >/dev/null 2>&1 ||
     fail "api did not start again without the report's mount."
   id="$(compose_for "$etc" "$instance" ps --quiet api)"
@@ -640,7 +652,7 @@ before-the-report)
     printf 'inputs=sha256:%s\n' "$(printf 'before the report: %s' "$step" | sha256sum | cut -d ' ' -f 1)" >"$state/steps/$step"
   done
   rm -f -- "$state/report/installation-report.json" "$state/storage-encryption.inspection"
-  rmdir -- "$state/report"
+  rmdir -- "$state/report" "$state/setup/asked" "$state/setup/told" "$state/setup"
   echo "ok   the installation now looks as one made before the report"
   ;;
 

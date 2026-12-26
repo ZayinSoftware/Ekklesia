@@ -284,6 +284,12 @@ describe("what the server says", () => {
     expect(arrives({ minutes: "0x20", since: "today", stage: "moved" })).toEqual({
       stage: "moved",
     });
+    expect(arrives({ backups: "yes", dashboard: "yes", stage: "server" })).toEqual({
+      backups: true,
+      dashboard: true,
+      stage: "server",
+    });
+    expect(arrives({ dashboard: "no", stage: "server" })).toEqual({ stage: "server" });
   });
 
   it("names the backup place, when there is one", () => {

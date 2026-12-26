@@ -1079,6 +1079,34 @@ export const SHELL_STYLESHEET = `
   min-width: 0;
 }
 
+.ek-shell-notice__action {
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+  padding: 0;
+}
+
+.ek-shell-setup__open {
+  text-decoration: none;
+}
+
+.ek-shell-setup__text {
+  color: ${designToken("text.secondary")};
+  margin: 0;
+}
+
+.ek-shell-setup__line {
+  background: ${designToken("background.inset")};
+  border-radius: ${designToken("radius.sm")};
+  display: block;
+  font-size: ${designToken("typography.size-sm")};
+  margin-block-start: ${designToken("spacing.sm")};
+  overflow-wrap: anywhere;
+  padding: ${designToken("spacing.sm")} ${designToken("spacing.md")};
+  user-select: all;
+}
+
 .ek-shell-notice__title {
   color: ${designToken("text.primary")};
   font-size: ${designToken("typography.size-md")};

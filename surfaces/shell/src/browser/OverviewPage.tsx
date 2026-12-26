@@ -10,6 +10,7 @@ import {
 import { readInstallationMail } from "../mail-protocol.js";
 import { DashboardLink } from "./DashboardLink.js";
 import type { HostHistory } from "./host-history.js";
+import { SetupDialog } from "./SetupDialog.js";
 import { settingsSectionDestination } from "./settings-catalog.js";
 import { ShellPage } from "./settings-layout.js";
 import { ShellIcon, type ShellIconName } from "./shell-icons.js";
@@ -31,6 +32,8 @@ interface Item {
 interface Overview {
   readonly backups?: InstallationSystem["backups"];
   readonly modules?: number;
+  /** Whether this server can open the guided setup from here. */
+  readonly setup?: boolean;
   readonly left: readonly Item[];
 }
 
@@ -78,12 +81,19 @@ async function readOverview(
       to: settingsSectionDestination("displays"),
     });
   }
-  return { left, ...(system ? { backups: system.backups, modules: system.modules.length } : {}) };
+  return {
+    left,
+    ...(system
+      ? { backups: system.backups, modules: system.modules.length, setup: system.setup }
+      : {}),
+  };
 }
 
 function Notice(props: {
   readonly history: HostHistory;
   readonly notice: BackupsNotice;
+  /** Opens the guided setup, where backups are set up. */
+  readonly setUp: (() => void) | undefined;
 }): ReactElement {
   const headingId = useId();
   return (
@@ -94,15 +104,26 @@ function Notice(props: {
           {props.notice.title}
         </h2>
         <p className="ek-shell-notice__text">{props.notice.text}</p>
-        <DashboardLink
-          className="ek-shell-summary__link"
-          data-testid="overview-backups-action"
-          history={props.history}
-          to={settingsSectionDestination("system")}
-          variant="text"
-        >
-          What to check
-        </DashboardLink>
+        {props.setUp ? (
+          <button
+            className="ek-shell-summary__link ek-shell-notice__action"
+            data-testid="overview-backups-action"
+            onClick={props.setUp}
+            type="button"
+          >
+            Set up backups
+          </button>
+        ) : (
+          <DashboardLink
+            className="ek-shell-summary__link"
+            data-testid="overview-backups-action"
+            history={props.history}
+            to={settingsSectionDestination("system")}
+            variant="text"
+          >
+            What to check
+          </DashboardLink>
+        )}
       </div>
     </section>
   );
@@ -192,6 +213,7 @@ export function OverviewPage(props: {
 }): ReactElement {
   const { config, history, presentation, sections } = props;
   const [round, setRound] = useState(0);
+  const [settingUp, setSettingUp] = useState(false);
   const load = useCallback(
     (signal: AbortSignal) => {
       void round;
@@ -200,7 +222,12 @@ export function OverviewPage(props: {
     [config, sections, round],
   );
   const overview = useSummary(true, load);
-  const { backups, left: others = [], modules } = overview.kind === "ready" ? overview.value : {};
+  const {
+    backups,
+    left: others = [],
+    modules,
+    setup,
+  } = overview.kind === "ready" ? overview.value : {};
   const { logo, name } = presentation;
   const left = [
     ...(sections.includes("branding") && (name === null || logo === null)
@@ -227,7 +254,16 @@ export function OverviewPage(props: {
   return (
     <ShellPage testId="host-overview" width="full">
       <PageHeader title="Overview" />
-      {notice && <Notice history={history} notice={notice} />}
+      {notice && (
+        <Notice
+          history={history}
+          notice={notice}
+          setUp={setup && backups?.state === "not-set-up" ? () => setSettingUp(true) : undefined}
+        />
+      )}
+      {settingUp && (
+        <SetupDialog config={config} onDismiss={() => setSettingUp(false)} title="Set up backups" />
+      )}
       {finish && (
         <FinishPanel
           history={history}

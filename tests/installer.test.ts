@@ -1294,8 +1294,8 @@ describe("searching command output in the installer test (#352)", () => {
 /**
  * A compatibility fixture's golden.txt as this installer prints it: since S10c, `migrate` mounts the
  * installation report read-only (ADR 0102 §16, D4), and since ADR 0130 `api` does too, for Settings →
- * System, in resources.yaml and so in the compose step's inputs. That is the one difference a fixture
- * allows. The next run rewrites resources.yaml; `migrate` never runs as a service, and `api` is
+ * System, in resources.yaml and so in the compose step's inputs. `api` has the setup's directory beside
+ * it (ADR 0135 §8). Those are the one difference a fixture allows. The next run rewrites resources.yaml; `migrate` never runs as a service, and `api` is
  * recreated once to gain the mount (scripts/test-installer.sh, "an installation from before the
  * report"). `count` is how many `migrate` definitions the fixture prints, and as many `api` ones.
  */
@@ -1305,22 +1305,31 @@ function withReportMount(golden: string, count: number): string {
   const found = golden.match(mounted) ?? [];
   expect(found.filter((definition) => definition.startsWith("  migrate:"))).toHaveLength(count);
   expect(found.filter((definition) => definition.startsWith("  api:"))).toHaveLength(count);
-  return golden.replaceAll(
-    mounted,
-    (_, definition: string, instance: string) =>
-      `${definition}${[
-        "    environment:",
-        "      EKKLESIA_INSTALLATION_REPORT_FILE: /run/ekklesia/report/installation-report.json",
-        "    volumes:",
-        "      - type: bind",
-        `        source: <work>/state/${instance}/report`,
-        "        target: /run/ekklesia/report",
-        "        read_only: true",
-        "        bind:",
-        "          create_host_path: false",
-        "",
-      ].join("\n")}`,
-  );
+  return golden.replaceAll(mounted, (_, definition: string, instance: string) => {
+    const api = definition.startsWith("  api:");
+    return `${definition}${[
+      "    environment:",
+      "      EKKLESIA_INSTALLATION_REPORT_FILE: /run/ekklesia/report/installation-report.json",
+      ...(api ? ["      EKKLESIA_SETUP_DIR: /run/ekklesia/setup"] : []),
+      "    volumes:",
+      "      - type: bind",
+      `        source: <work>/state/${instance}/report`,
+      "        target: /run/ekklesia/report",
+      "        read_only: true",
+      "        bind:",
+      "          create_host_path: false",
+      ...(api
+        ? [
+            "      - type: bind",
+            `        source: <work>/state/${instance}/setup`,
+            "        target: /run/ekklesia/setup",
+            "        bind:",
+            "          create_host_path: false",
+          ]
+        : []),
+      "",
+    ].join("\n")}`;
+  });
 }
 
 /**

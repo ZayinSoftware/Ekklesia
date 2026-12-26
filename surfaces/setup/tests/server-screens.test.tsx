@@ -136,6 +136,25 @@ describe("a new recovery kit", () => {
     expect(text()).toContain("The new kit works. Destroy the old one.");
   });
 
+  it("takes the old one when setup was opened from the Dashboard, or the line on the server", async () => {
+    await show({ ...SERVER, dashboard: true });
+    await press("Make a new recovery kit");
+    expect(heading()).toBe("Your recovery kit");
+    expect(text()).toContain(SETUP_LINE);
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+    await press("Type it from paper");
+    expect(text()).toContain(SETUP_LINE);
+    await typeCode();
+    expect(asked).toEqual([{ ask: "owner-kit", code: KIT.code, what: "kit" }]);
+
+    // The rest is an owner's as before.
+    await goBack();
+    await goBack();
+    await press("Move to a new server");
+    expect(heading()).toBe("Confirm it's you");
+    expect(text()).not.toContain(SETUP_LINE);
+  });
+
   it("can be left alone, since the old one works", async () => {
     await show(KIT_STAGE);
     await press("Cancel");

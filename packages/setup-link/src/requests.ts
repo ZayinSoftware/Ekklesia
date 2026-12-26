@@ -573,6 +573,8 @@ export interface SetupState {
   readonly installed?: true;
   /** Whether that installation has backups, and a kit that opens them. */
   readonly backups?: true;
+  /** An owner had this opened from the Dashboard: a new kit then takes the old one, not a password. */
+  readonly dashboard?: true;
 }
 
 const OLD_SERVERS = ["off", "running", "stops", "agreed"] as const;
@@ -591,7 +593,7 @@ const isYes = (value: unknown): boolean => value === "yes" || value === true;
 export function readSetupState(value: unknown): SetupState | undefined {
   const given = record(value) ?? {};
   const { address, backup, details, job, minutes, old, place, problem, reach, since } = given;
-  const { backups, installed, stage, step } = given;
+  const { backups, dashboard, installed, stage, step } = given;
   if (!(STAGES as readonly unknown[]).includes(stage)) {
     return undefined;
   }
@@ -613,6 +615,7 @@ export function readSetupState(value: unknown): SetupState | undefined {
     ...(isMoment(since) ? { since } : {}),
     ...(isYes(installed) ? { installed: true } : {}),
     ...(isYes(backups) ? { backups: true } : {}),
+    ...(isYes(dashboard) ? { dashboard: true } : {}),
   };
 }
 

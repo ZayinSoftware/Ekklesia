@@ -273,6 +273,16 @@ export function ServerWorkScreen(props: ServerProps & { readonly job: ServerJob 
   );
 }
 
+/** A new kit without the old one takes more than an account: the server's own screen. */
+function WithoutKit(): ReactElement {
+  return (
+    <>
+      <p>Lost it? Run this on the server instead.</p>
+      <p className="setup-line">{SETUP_LINE}</p>
+    </>
+  );
+}
+
 /** What an owner can begin, by where the installation is. */
 const WORK: Readonly<Partial<Record<SetupStage, readonly OwnersWork[]>>> = {
   moved: ["cancel"],
@@ -289,13 +299,16 @@ export function ServerScreens(props: ServerProps): ReactElement {
   const { ask, state } = props;
   const { open, replace, screen } = useScreen(confirming);
   const taken = (): void => replace(undefined);
-  const confirm = (what: OwnersWork): void => open(`owner-${what}`);
+  const kitAlone = (what: OwnersWork): boolean => what === "kit" && state.dashboard === true;
+  const confirm = (what: OwnersWork): void =>
+    open(kitAlone(what) ? `owner-kit-${what}` : `owner-${what}`);
   const what = WORK[state.stage]?.find((one) => screen?.endsWith(`-${one}`));
   if (what !== undefined) {
     return screen === `owner-kit-${what}` ? (
       <KitAskScreen
         ask={ask}
         current=""
+        otherwise={kitAlone(what) && <WithoutKit />}
         request={(code) => ({ ask: "owner-kit", code, what })}
         steps={[]}
         taken={taken}

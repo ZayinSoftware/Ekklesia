@@ -8,7 +8,10 @@ import {
   moduleIdSchema,
 } from "@ekklesia/contracts";
 import { createAccountDirectory, createAccountStore } from "@ekklesia/core/account";
-import type { SecurityAuditBoundaryRecorder } from "@ekklesia/core/audit";
+import {
+  appendSecurityAuditRecord,
+  type SecurityAuditBoundaryRecorder,
+} from "@ekklesia/core/audit";
 import {
   createAccessInspection,
   createAuthorizationEvaluator,
@@ -40,6 +43,7 @@ import {
   describePasswordListFailure,
   type IdentityNotificationReporter,
   type IdentityRateLimitOverride,
+  isPasswordOf,
   PASSWORD_BREACH_CHECK_OFF,
   type PasswordBreachChecker,
   PasswordBreachCheckSettingError,
@@ -71,6 +75,7 @@ import {
   startDiscoveredModuleRuntime,
   startModuleInventoryReconciliation,
 } from "@ekklesia/core/modules";
+import { createSetupOpener } from "@ekklesia/core/setup";
 import {
   createModuleStorageLookup,
   createS3StorageProvider,
@@ -260,6 +265,9 @@ export interface StartApiOptions {
    * System reads on each request (ADR 0130). Unset reads as no report, as in a manual deployment.
    */
   readonly installationReportFile?: string | undefined;
+  /** The deployment's raw `EKKLESIA_SETUP_DIR`: how an owner has this server open the guided setup (ADR
+   * 0135 §8). Unset, the Dashboard doesn't offer it. */
+  readonly setupDirectory?: string | undefined;
   /** The image's own revision (`EKKLESIA_BUILD_REVISION`, ADR 0082), named beside a development
    * build's version in Settings → System. */
   readonly buildRevision?: string | undefined;
@@ -957,6 +965,14 @@ export async function startApi(
       system: {
         build: buildIdentity(platformVersion, options.buildRevision),
         readInstallationReport: () => readInstallationReportFile(options.installationReportFile),
+        setup: createSetupOpener(options.setupDirectory),
+      },
+      // Opening the guided setup from the Dashboard (ADR 0135 §8), for an owner who gives the password.
+      setup: {
+        isPasswordOf: (accountId, password) =>
+          isPasswordOf(databaseHandle.identity, accountId, password),
+        opener: createSetupOpener(options.setupDirectory),
+        record: (record) => appendSecurityAuditRecord(databaseHandle.identity, record),
       },
       // Settings → Email (ADR 0107): the source this process resolved, the server's settings to show
       // read-only, Dashboard mail's store, and the provider for the owner's test message.
@@ -1176,6 +1192,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
   readonly moduleSecrets: ModuleSecretSource;
   readonly modulesDirectory: string | undefined;
   readonly installationReportFile: string | undefined;
+  readonly setupDirectory: string | undefined;
   readonly buildRevision: string | undefined;
 } {
   const host = loadHostConfiguration(processEnvironment);
@@ -1205,6 +1222,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
     moduleSecrets: host.moduleSecrets,
     modulesDirectory: host.modulesDirectory,
     installationReportFile: host.installationReportFile,
+    setupDirectory: host.setupDirectory,
     buildRevision: processEnvironment.EKKLESIA_BUILD_REVISION,
   };
 }
@@ -1216,6 +1234,7 @@ export async function main(): Promise<void> {
     moduleSecrets,
     modulesDirectory,
     installationReportFile,
+    setupDirectory,
     buildRevision,
   } = readConfigFromEnvironment(process.env);
   const config = createApiRuntimeConfig(input, { environment });
@@ -1224,6 +1243,7 @@ export async function main(): Promise<void> {
     configuredModulesDirectory: modulesDirectory,
     installationReportFile,
     moduleSecrets,
+    setupDirectory,
   });
 
   const address = running.server.address();

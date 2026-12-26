@@ -56,6 +56,7 @@ const DONE = {
     { id: "signage", name: "Signage", restartRequired: false, state: "running", version: "0.3.0" },
   ],
   name: "Grace Community Church" as string | null,
+  setup: false,
 };
 const NEW = {
   ...DONE,
@@ -83,6 +84,7 @@ async function render(
         certificates: { state: "ok" },
         channel: "release",
         modules: it.modules,
+        setup: it.setup,
         version: "0.2.12",
       }),
   };
@@ -149,6 +151,18 @@ describe("the Overview", () => {
     expect(query("overview-backups")?.textContent).toContain("Nothing is backed up.");
     expect(query("overview-finish")?.textContent).not.toContain("Recovery kit");
     expect(query("overview-finish")?.textContent).not.toContain("Backup");
+  });
+
+  it("sets backups up in the guided setup, where the server can open it", async () => {
+    await render({ backups: { state: "not-set-up" }, setup: true });
+    const action = query("overview-backups-action") as HTMLButtonElement;
+    expect(action.textContent).toBe("Set up backups");
+    await act(async () => action.click());
+    expect(query("setup-dialog")?.textContent).toContain("Set up backups");
+    expect(query("setup-password")).not.toBeNull();
+    // Backups that are there and fail are looked at first.
+    await render({ backups: { problem: "backup", state: "failed" }, setup: true });
+    expect(query("overview-backups-action")?.textContent).toBe("What to check");
   });
 
   it.each([

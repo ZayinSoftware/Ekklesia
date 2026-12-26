@@ -9,6 +9,7 @@ import {
   rename,
   rm,
   stat,
+  symlink,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -65,6 +66,7 @@ async function installer(...lines: string[]): Promise<void> {
 const FAKES = `
 setup_run="$WORK/run" setup_home="$WORK/home" setup_units="$WORK/units" setup_system_units="$WORK/system"
 setup_restarts="$WORK/restarts"
+setup_states="$WORK"
 setup_installer="$WORK/ekklesia-install"
 require_root() { :; }
 chown() { :; }
@@ -2292,6 +2294,120 @@ compose() {
     });
   });
 
+  describe("and is asked for in the Dashboard", () => {
+    const ID = "0123456789abcdef0123456789abcdef";
+    const asked = (name: string) => path.join(work, "state", "setup", "asked", name);
+    const told = (name: string) => read(`state/setup/told/${name}`);
+    /** The version this server runs: its setup is a script that says how it was opened. */
+    const RELEASE = `root_only_path() { [[ ! -f "$WORK/not-roots" ]]; }
+mkdir -p "$setup_home"; setup_releases="$WORK/opt" setup_installations="$WORK/installations"
+printf 'kind=release\\nversion=0.2.13\\n' >"$etc_directory/composition"
+`;
+    const dashboard = () => run(`${HERE}\n${RELEASE}\ncommand_dashboard`);
+    beforeEach(async () => {
+      await mkdir(path.join(work, "state", "setup", "asked"), { recursive: true });
+      await mkdir(path.join(work, "state", "setup", "told"));
+      await installer(
+        `mkdir -p "\${*: -1}/deploy"; printf '#!/bin/bash\\necho "$*" >"${work}/opened"\\n' >"\${*: -1}/deploy/ekklesia-setup"`,
+        `chmod +x "\${*: -1}/deploy/ekklesia-setup"`,
+      );
+    });
+
+    it("listens for that once it is done, with a checkout that is root's alone", async () => {
+      const units = () => readdir(path.join(work, "system"));
+      await writeFile(path.join(work, "not-roots"), "");
+      await opened(RELEASE);
+      expect(await units()).toEqual([]);
+      expect(await told("ready")).toBe("");
+      await rm(path.join(work, "not-roots"));
+      await opened(RELEASE);
+      expect(await units()).toEqual([
+        "ekklesia-setup-dashboard.path",
+        "ekklesia-setup-dashboard.service",
+      ]);
+      expect(await read("system/ekklesia-setup-dashboard.path")).toContain(
+        `\nDirectoryNotEmpty=${work}/state/setup/asked\n`,
+      );
+      expect(await read("system/ekklesia-setup-dashboard.service")).toContain(
+        `\nExecStart=${checkout}/deploy/ekklesia-setup dashboard\n`,
+      );
+      expect(await did()).toEqual([
+        "systemctl daemon-reload",
+        "systemctl --quiet enable --now ekklesia-setup-dashboard.path",
+      ]);
+      expect(await told("ready")).toBe("yes\n");
+    });
+
+    it("until this installation is removed, and not for another one's", async () => {
+      await opened(RELEASE);
+      const remove = 'systemd_directory="$WORK/system"';
+      const units = path.join(work, "system");
+      const others = await run(`${remove}\nstate_directory="$WORK/other"\nremove_setup_units`);
+      expect(others.code, others.err).toBe(0);
+      expect(await readdir(units)).toHaveLength(2);
+      await rm(path.join(work, "did"));
+      const result = await run(`${remove}\nremove_setup_units`);
+      expect(result.code, result.err).toBe(0);
+      expect(await readdir(units)).toEqual([]);
+      expect(await did()).toEqual([
+        "systemctl disable --now --quiet ekklesia-setup-dashboard.path",
+        "systemctl daemon-reload",
+      ]);
+      expect((await run(`${remove}\nremove_setup_units`)).code).toBe(0);
+    });
+
+    it("opens with the version it runs, for the last one who asked", async () => {
+      await writeFile(asked("f".repeat(32)), "");
+      await utimes(asked("f".repeat(32)), new Date(), new Date(Date.now() - 30_000));
+      await writeFile(asked(ID), "");
+      const result = await dashboard();
+      expect(result.code, result.err).toBe(0);
+      expect(await read("opened")).toBe(`open --release 0.2.13 --tell ${ID}\n`);
+      expect(await readdir(path.join(work, "state", "setup", "asked"))).toEqual([]);
+      expect(await readdir(path.join(work, "state", "setup", "told"))).toEqual([]);
+    });
+
+    it("takes nothing but a new request's name, and never follows one", async () => {
+      await writeFile(asked(ID), "");
+      const before = new Date(Date.now() - 180_000);
+      await utimes(asked(ID), before, before);
+      await writeFile(asked("$(id)"), "");
+      await writeFile(asked(`${ID}.old`), "");
+      await mkdir(asked("a".repeat(32)));
+      await writeFile(path.join(asked("a".repeat(32)), "more"), "");
+      await symlink(path.join(work, "home", "release"), asked("b".repeat(32)));
+      await symlink(path.join(work, "home"), asked("c".repeat(32)));
+      const result = await dashboard();
+      expect(result.code, result.err).toBe(0);
+      expect(await read("opened")).toBe("");
+      expect(await readdir(path.join(work, "state", "setup", "asked"))).toEqual([]);
+      expect(await read("home/release")).toBe("0.2.12\n");
+    });
+
+    it("says that it couldn't, and keeps why for the server", async () => {
+      await writeFile(asked(ID), "");
+      await installer("echo 'the release is not what it was.' >&2", "exit 1");
+      const result = await dashboard();
+      expect(result.code, result.err).toBe(0);
+      expect(await told(ID)).toBe('{"problem":"server"}\n');
+      const [log = ""] = await readdir(path.join(work, "home", "logs"));
+      expect(await read(`home/logs/${log}`)).toContain("could not be verified");
+    });
+
+    it("takes the old kit for a new one, since the account was all it needed so far", async () => {
+      const kit = { ...OWNER, what: "kit" };
+      const HAS = "backups_set_up() { :; }";
+      await writeFile(path.join(work, "etc", "backup", "recovery"), "kit=1\nkit-check=AAAAAA\n");
+      await state("stage=ready");
+      expect(await opened(`${HAS}; dashboard=yes`)).toMatchObject({ dashboard: "yes" });
+      expect(await asks(kit)).toEqual({ ok: false, problem: "stage" });
+      expect(await read("typed")).toBe("");
+      // Opened on the server itself again, a password is enough.
+      expect(await opened(HAS)).not.toHaveProperty("dashboard");
+      expect(await asks(kit)).toEqual({ ok: true });
+    });
+  });
+
   describe("and gets its backups later", () => {
     const saved = (...lines: string[]) =>
       writeFile(
@@ -2729,6 +2845,31 @@ git() { [[ "$*" != *rev-parse* ]] || echo 0123456789abcdef; }
     // Another version's setup would answer for this one's work.
     await writeFile(path.join(work, "home", "checkout"), "/opt/ekklesia/0.2.11\n");
     expect(await open("--release", "0.2.12")).toMatchObject({ code: 1, out: "" });
+  });
+
+  it("for the Dashboard tells it the link and the code, until somebody has used them", async () => {
+    const told = path.join(work, "state", "setup", "told");
+    await mkdir(told, { recursive: true });
+    await writeFile(path.join(told, "ready"), "yes\n");
+    const id = "0123456789abcdef0123456789abcdef";
+    const tell = async () => {
+      const { err, out } = await open("--release", "0.2.12", "--tell", id);
+      expect(err).toBe("");
+      const { code } = JSON.parse(await read("run/connector.json"));
+      // Its log is kept, so the code isn't in it.
+      expect(out).toBe("Opening setup ... done.\n");
+      expect(JSON.parse(await read(`state/setup/told/${id}`))).toEqual({
+        address: "https://zayinsoftware.github.io/Ekklesia/#192.168.1.20",
+        code,
+      });
+      expect((await stat(path.join(told, id))).mode & 0o777).toBe(0o640);
+    };
+    await tell();
+    await ask({ ask: "paired", registration: "a-B_9", setup: "Zz0" });
+    expect(await readdir(told)).toEqual(["ready"]);
+    await tell();
+    expect((await run("command_close")).code).toBe(0);
+    expect(await readdir(told)).toEqual(["ready"]);
   });
 
   it("is for a development build under the page of main", async () => {

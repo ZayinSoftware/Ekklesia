@@ -21,8 +21,8 @@ import type {
   RoleStore,
 } from "@ekklesia/core/authorization";
 import type { DashboardStore } from "@ekklesia/core/dashboard";
-import type { BuildIdentity, InstallationReportReading } from "@ekklesia/core/diagnostics";
 import type { DeviceStore } from "@ekklesia/core/devices";
+import type { BuildIdentity, InstallationReportReading } from "@ekklesia/core/diagnostics";
 import { type EkklesiaIdentityRuntime, IdentityRuntimeError } from "@ekklesia/core/identity";
 import type { InstallationStore } from "@ekklesia/core/installation";
 import type {
@@ -38,6 +38,7 @@ import type {
   ModuleStorageLookup,
   ModuleUiPublicationRegistry,
 } from "@ekklesia/core/modules";
+import type { SetupOpener } from "@ekklesia/core/setup";
 import type { Context, MiddlewareHandler } from "hono";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -63,6 +64,10 @@ import {
 } from "./installation-mail-routes.js";
 import { createInstallationRoutes } from "./installation-routes.js";
 import { createInstallationSettingsRoutes } from "./installation-settings-routes.js";
+import {
+  createInstallationSetupRoutes,
+  type InstallationSetupOptions,
+} from "./installation-setup-routes.js";
 import { createInstallationSystemRoutes } from "./installation-system-routes.js";
 import { createModuleConfigurationRoutes } from "./module-configuration-routes.js";
 import { mountModuleDisplayRoutes } from "./module-display-routes.js";
@@ -248,9 +253,16 @@ export interface CreateApiAppOptions {
   readonly system?: {
     readonly build: BuildIdentity;
     readonly readInstallationReport: () => Promise<InstallationReportReading>;
+    /** Whether this server can open the guided setup for the Dashboard. */
+    readonly setup: Pick<SetupOpener, "listens">;
     /** For tests: the clock the report's dates are judged against. */
     readonly now?: () => Date;
   };
+  /**
+   * Opening the guided setup from the Dashboard (ADR 0135 §8), for an owner who gives the password
+   * again. Optional as `system` is. See `./installation-setup-routes.js`.
+   */
+  readonly setup?: InstallationSetupOptions;
   /**
    * The built Dashboard's two files, read once by production startup (ADR 0044). Required rather
    * than optional, unlike `displayHostAssets`: every installation has a Dashboard, and a missing
@@ -810,6 +822,19 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         platformOwners: options.authorization.store,
         readInstallationReport: options.system.readInstallationReport,
         runtime,
+        setup: options.system.setup,
+      }),
+    );
+  }
+
+  if (options.setup !== undefined) {
+    app.route(
+      "/",
+      createInstallationSetupRoutes({
+        platformOwners: options.authorization.store,
+        runtime,
+        setup: options.setup,
+        trustedOrigins: allowedOrigins,
       }),
     );
   }
