@@ -335,7 +335,7 @@ describe("a backup run", () => {
       ["step_recorded_inputs() { :; }", "the backup job is not set up yet", async () => {}],
       [
         "backup_recovery_enrolled() { return 1; }",
-        "the recovery keys are not enrolled yet",
+        "the recovery kit is not made yet",
         async () => {},
       ],
       [

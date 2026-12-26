@@ -1168,14 +1168,31 @@ owner's alone**, through the one owner gate, behind the cross-site refusal, and 
 | --- | --- |
 | `version`, `channel` | The build (ADR 0082): a release's version, or a development build's with its revision, and which it is. |
 | `modules` | Each installed module's `id`, `name`, `version`, `state` (`running`, `disabled` or `blocked`, as this process left it) and `restartRequired`, by name. |
-| `backups` | `state`: `ok`, `attention`, `not-set-up` or `not-reported`; `lastSuccessAt` when a backup has succeeded. |
+| `backups` | `state` (below); `problem`, `backup` or `check`, with `failed` and `overdue`; `lastSuccessAt` when a backup has succeeded. |
 | `certificates` | `state`: `ok`, `attention` or `not-reported`; `validUntil`, the earliest expiry, when known. |
 
-The two states come from Core's `installationSystemSummary`, which reads the installer's report with
-Doctor's own checks (`backup.recent`, `certificates.internal`, `certificates.public`), so System never
-says something Doctor doesn't. The API reads the report named by `EKKLESIA_INSTALLATION_REPORT_FILE`
-on each request, mounted read-only by the installer; with none, both are `not-reported`, and an
-unreadable one is `attention`. Nothing of the report itself, no reason, path or run, is in the answer.
+**The six states of backups** (ADR 0135 §9). Only a backup that was restored once to check it protects
+the installation:
+
+| `state` | Means |
+| --- | --- |
+| `not-set-up` | There is no backup place. |
+| `place-set` | There is one, and no backup has started. |
+| `first-running` | The first backup is being made, or has not been checked yet. |
+| `backed-up` | The newest backup succeeded and is recent, and a backup was restored to check it. |
+| `failed` | The newest backup, or the newest check of one, failed. |
+| `overdue` | No backup, or no check of one, has succeeded for longer than it may. |
+
+`not-reported` and `unreadable` say nothing about backups: there is no report, as in a manual
+deployment, or there is one that can't be read.
+
+Both parts come from Core's `installationSystemSummary`, which reads the installer's report as Doctor
+does. One function, `backupStanding`, judges backups for System and for Doctor's `backup.recent`, and
+certificates are judged by Doctor's own checks (`certificates.internal`, `certificates.public`), so
+System never says something Doctor doesn't. The API reads the report named by
+`EKKLESIA_INSTALLATION_REPORT_FILE` on each request, mounted read-only by the installer; with none,
+both are `not-reported`, and with an unreadable one backups are `unreadable` and certificates
+`attention`. Nothing of the report itself, no reason, path or run, is in the answer.
 A failure to read the module records is `503 INSTALLATION_SYSTEM_READ_FAILED`.
 
 `apps/api/tests/installation-system-routes.test.ts` covers each answer, and

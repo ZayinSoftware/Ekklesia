@@ -12,6 +12,8 @@ export interface SystemFact {
   readonly badge: { readonly tone: EkklesiaStatusTone; readonly label: string };
   /** One short line beside it, or nothing. */
   readonly detail?: string;
+  /** Someone has to look at it: the card then says where the reason is. */
+  readonly attention?: true;
 }
 
 /** Shown when the server records something that needs looking at: where the reason is. */
@@ -26,16 +28,40 @@ export function backupsFact(
     backups.lastSuccessAt === undefined
       ? undefined
       : `Last backup ${lastSeenPhrase(new Date(backups.lastSuccessAt), now, locale)}`;
+  const checked = backups.problem === "check";
   switch (backups.state) {
-    case "ok":
-      return { badge: { label: "Backed up", tone: "success" }, ...(last ? { detail: last } : {}) };
-    case "attention":
+    case "not-set-up":
+      return { badge: { label: "Not set up", tone: "warning" }, detail: "Not protected yet" };
+    case "place-set":
       return {
-        badge: { label: "Needs attention", tone: "warning" },
+        badge: { label: "Backup place set", tone: "warning" },
+        detail: "Not protected yet. The first backup starts by itself.",
+      };
+    case "first-running":
+      // A backup that was not restored once to check it protects nothing yet.
+      return {
+        badge: {
+          label: last === undefined ? "First backup running" : "Backup not checked yet",
+          tone: "warning",
+        },
+        detail: "Not protected yet",
+      };
+    case "backed-up":
+      return { badge: { label: "Backed up", tone: "success" }, ...(last ? { detail: last } : {}) };
+    case "failed":
+      return {
+        attention: true,
+        badge: { label: checked ? "Backup check failed" : "Backup failed", tone: "warning" },
         detail: last ?? "No backup yet",
       };
-    case "not-set-up":
-      return { badge: { label: "Not set up", tone: "neutral" } };
+    case "overdue":
+      return {
+        attention: true,
+        badge: { label: checked ? "Backup check overdue" : "Backups overdue", tone: "warning" },
+        detail: last ?? "No backup yet",
+      };
+    case "unreadable":
+      return { attention: true, badge: { label: "Not known", tone: "warning" } };
     case "not-reported":
       return {
         badge: { label: "Not reported", tone: "neutral" },
@@ -57,6 +83,7 @@ export function certificatesFact(
       return { badge: { label: "Valid", tone: "success" }, ...(until ? { detail: until } : {}) };
     case "attention":
       return {
+        attention: true,
         badge: { label: "Needs attention", tone: "warning" },
         ...(until ? { detail: until } : {}),
       };
@@ -82,8 +109,8 @@ export function moduleBadge(module: SystemModule): SystemFact["badge"] {
 /** The Settings landing page's line for System: the version, and anything that needs attention. */
 export function systemLandingLine(system: InstallationSystem): string {
   const attention = [
-    ...(system.backups.state === "attention" ? ["backups"] : []),
-    ...(system.certificates.state === "attention" ? ["certificates"] : []),
+    ...(backupsFact(system.backups, new Date()).attention ? ["backups"] : []),
+    ...(certificatesFact(system.certificates).attention ? ["certificates"] : []),
   ];
   const version = `Version ${system.version}`;
   return attention.length === 0

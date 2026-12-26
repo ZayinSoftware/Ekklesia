@@ -211,6 +211,8 @@ export interface BackupCheckPass {
 export interface BackupRuns {
   /** BACKUP_WARN_HOURS: how old the last successful backup may be before Doctor warns. */
   readonly warnAfterHours: number;
+  /** When the first backup of all started; only until a run has ended (ADR 0135 §9). */
+  readonly firstStartedAt?: string | undefined;
   /** Absent before the first run. */
   readonly last?: BackupRun | undefined;
   /** Absent before the first successful run; carried forward through runs that fail after it. */
@@ -1085,7 +1087,15 @@ function backupRuns(value: unknown): BackupRuns {
   const entry = exactObject(
     value,
     ["warnAfterHours", "stagingLeft"],
-    ["last", "lastSuccess", "checkSchedule", "checkScheduledAt", "lastCheck", "lastCheckPass"],
+    [
+      "firstStartedAt",
+      "last",
+      "lastSuccess",
+      "checkSchedule",
+      "checkScheduledAt",
+      "lastCheck",
+      "lastCheckPass",
+    ],
   );
   const hours = entry.warnAfterHours;
   if (
@@ -1121,6 +1131,10 @@ function backupRuns(value: unknown): BackupRuns {
     invalid("backups");
   }
   if (entry.stagingLeft && last === undefined) invalid("backups");
+  // The first backup is under way only while no run has ended.
+  if (entry.firstStartedAt !== undefined && last !== undefined) invalid("backups");
+  const firstStartedAt =
+    entry.firstStartedAt === undefined ? undefined : backupTimestamp(entry.firstStartedAt);
   let checkSchedule: string | undefined;
   if (entry.checkSchedule !== undefined) {
     if (
@@ -1168,6 +1182,7 @@ function backupRuns(value: unknown): BackupRuns {
   }
   return Object.freeze({
     warnAfterHours: hours,
+    ...(firstStartedAt === undefined ? {} : { firstStartedAt }),
     ...(last === undefined ? {} : { last }),
     ...(lastSuccess === undefined ? {} : { lastSuccess }),
     stagingLeft: entry.stagingLeft,

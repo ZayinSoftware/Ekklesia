@@ -430,13 +430,25 @@ export interface SystemModule {
   readonly restartRequired: boolean;
 }
 
-export type SystemBackupsState = "ok" | "attention" | "not-set-up" | "not-reported";
-const SYSTEM_BACKUPS_STATES: readonly SystemBackupsState[] = [
-  "ok",
-  "attention",
+/** How well backups protect the installation (ADR 0135 §9), and two that say nothing about them. */
+const SYSTEM_BACKUPS_STATES = [
   "not-set-up",
+  "place-set",
+  "first-running",
+  "backed-up",
+  "failed",
+  "overdue",
   "not-reported",
-];
+  "unreadable",
+] as const;
+export type SystemBackupsState = (typeof SYSTEM_BACKUPS_STATES)[number];
+
+export interface SystemBackups {
+  readonly state: SystemBackupsState;
+  /** With `failed` and `overdue`, and only then: the backup itself, or the check of one. */
+  readonly problem?: "backup" | "check";
+  readonly lastSuccessAt?: string;
+}
 export type SystemCertificatesState = "ok" | "attention" | "not-reported";
 const SYSTEM_CERTIFICATES_STATES: readonly SystemCertificatesState[] = [
   "ok",
@@ -449,7 +461,7 @@ export interface InstallationSystem {
   readonly version: string;
   readonly channel: "release" | "development";
   readonly modules: readonly SystemModule[];
-  readonly backups: { readonly state: SystemBackupsState; readonly lastSuccessAt?: string };
+  readonly backups: SystemBackups;
   readonly certificates: { readonly state: SystemCertificatesState; readonly validUntil?: string };
 }
 
@@ -513,20 +525,31 @@ function parseSystemModule(value: unknown): SystemModule {
   });
 }
 
+function parseSystemBackups(value: unknown): SystemBackups {
+  const backups = within(value, ["state"], ["problem", "lastSuccessAt"]);
+  const state = oneOf(backups.state, SYSTEM_BACKUPS_STATES);
+  if ((backups.problem !== undefined) !== (state === "failed" || state === "overdue")) {
+    throw invalid();
+  }
+  return Object.freeze({
+    ...(backups.lastSuccessAt === undefined
+      ? {}
+      : { lastSuccessAt: instant(backups.lastSuccessAt) }),
+    ...(backups.problem === undefined
+      ? {}
+      : { problem: oneOf(backups.problem, ["backup", "check"] as const) }),
+    state,
+  });
+}
+
 export function parseInstallationSystem(value: unknown): InstallationSystem {
   const record = exact(value, ["version", "channel", "modules", "backups", "certificates"]);
   if (!Array.isArray(record.modules) || record.modules.length > 500) {
     throw invalid();
   }
-  const backups = within(record.backups, ["state"], ["lastSuccessAt"]);
   const certificates = within(record.certificates, ["state"], ["validUntil"]);
   return Object.freeze({
-    backups: Object.freeze({
-      state: oneOf(backups.state, SYSTEM_BACKUPS_STATES),
-      ...(backups.lastSuccessAt === undefined
-        ? {}
-        : { lastSuccessAt: instant(backups.lastSuccessAt) }),
-    }),
+    backups: parseSystemBackups(record.backups),
     certificates: Object.freeze({
       state: oneOf(certificates.state, SYSTEM_CERTIFICATES_STATES),
       ...(certificates.validUntil === undefined

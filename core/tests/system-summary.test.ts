@@ -93,10 +93,10 @@ describe("Settings → System's backups (ADR 0130)", () => {
     });
   });
 
-  it("needs attention when the report can't be used, and says no date", () => {
+  it("is unreadable when the report can't be used, and says no date", () => {
     expect(
       installationSystemSummary({ kind: "unreadable", problem: "not-json" }, NOW).backups,
-    ).toEqual({ state: "attention" });
+    ).toEqual({ state: "unreadable" });
   });
 
   it("is not set up without a backup destination", () => {
@@ -106,31 +106,45 @@ describe("Settings → System's backups (ADR 0130)", () => {
     ).toEqual({ state: "not-set-up" });
   });
 
-  it("is fine exactly when Doctor's backup.recent passes, with the last checked backup's time", () => {
-    const reading = read(backups(runs("succeeded", -0.4)));
-    expect(backupRecentCheck(reading, NOW.getTime()).status).toBe("pass");
-    expect(installationSystemSummary(reading, NOW).backups).toEqual({
+  it("is backed up once a backup was restored to check it, with the last backup's time", () => {
+    const unchecked = read(backups(runs("succeeded", -0.4)));
+    expect(installationSystemSummary(unchecked, NOW).backups).toEqual({
       lastSuccessAt: at(-0.4),
-      state: "ok",
+      state: "first-running",
+    });
+    const pass = { check: "20270603T030000Z-0000000c", completedAt: at(-0.3) };
+    const run = "20270601T020000Z-0000000b";
+    const checked = read(
+      backups({
+        ...runs("succeeded", -0.4),
+        lastCheck: { ...pass, result: "passed", run },
+        lastCheckPass: { ...pass, run },
+      }),
+    );
+    expect(backupRecentCheck(checked, NOW.getTime()).status).toBe("pass");
+    expect(installationSystemSummary(checked, NOW).backups).toEqual({
+      lastSuccessAt: at(-0.4),
+      state: "backed-up",
     });
   });
 
-  it("needs attention when the last run failed, keeping the last success's time", () => {
+  it("failed when the last run did, keeping the last success's time", () => {
     const reading = read(backups(runs("failed", -1.4)));
     expect(backupRecentCheck(reading, NOW.getTime()).status).toBe("warning");
     expect(installationSystemSummary(reading, NOW).backups).toEqual({
       lastSuccessAt: at(-1.4),
-      state: "attention",
+      problem: "backup",
+      state: "failed",
     });
   });
 
-  it("needs attention when the last success is too old, or no schedule is set up yet", () => {
+  it("is overdue when the last success is too old, and only a place before the schedule is", () => {
     expect(installationSystemSummary(read(backups(runs("succeeded", -3))), NOW).backups.state).toBe(
-      "attention",
+      "overdue",
     );
     const unscheduled = read(backups());
     expect(backupRecentCheck(unscheduled, NOW.getTime()).status).toBe("warning");
-    expect(installationSystemSummary(unscheduled, NOW).backups).toEqual({ state: "attention" });
+    expect(installationSystemSummary(unscheduled, NOW).backups).toEqual({ state: "place-set" });
   });
 });
 
@@ -202,7 +216,7 @@ describe("Settings → System's certificates (ADR 0130)", () => {
       read({ ...backups(runs("failed", -1.4)), ...certificates(5) }),
       NOW,
     );
-    expect(Object.keys(summary.backups).sort()).toEqual(["lastSuccessAt", "state"]);
+    expect(Object.keys(summary.backups).sort()).toEqual(["lastSuccessAt", "problem", "state"]);
     expect(Object.keys(summary.certificates).sort()).toEqual(["state", "validUntil"]);
   });
 });
