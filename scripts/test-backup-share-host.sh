@@ -269,8 +269,8 @@ cleanup() {
   docker volume ls --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker volume rm >/dev/null 2>&1 || true
   docker network ls --quiet --filter label=com.docker.compose.project=ekklesia-service_check | xargs -r docker network rm >/dev/null 2>&1 || true
   # Section 8's timers, section 15's, and the tunnel part's, before anything they could start.
-  for unit in /etc/systemd/system/ekklesia-{*-0f3c2a1b,managed-*,rebound-*}-{maintenance,anchors}.timer \
-    /etc/systemd/system/ekklesia-{*-0f3c2a1b,managed-*,rebound-*}-{maintenance,anchors}.service; do
+  for unit in /etc/systemd/system/ekklesia-{*-0f3c2a1b,managed-*,rebound-*}-{maintenance,anchors,claims}.timer \
+    /etc/systemd/system/ekklesia-{*-0f3c2a1b,managed-*,rebound-*}-{maintenance,anchors,claims}.service; do
     [[ -f "$unit" ]] || continue
     systemctl disable --now --quiet "$(basename -- "$unit")" 2>/dev/null || true
     rm -f -- "$unit"

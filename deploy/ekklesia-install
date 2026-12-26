@@ -65,6 +65,8 @@
 # the credential set), discard:fenced, the tunnel's local close (tunnel-close:start, :fenced,
 # :cleared, :closing and :stopped), tunnel-remove:token, tunnel-provision:generation, :stored and :cleared,
 # rotate:staged, :committed, :stopped, :files, :provisioned, :services, :trust, :backup, :recorded and :ended,
+# claims:taken (a takeover in charge, still isolated), claims-stop:containers, :locked, :noted and :recorded
+# (a server stopping because another is in charge),
 # and tunnel:provisioned (a managed tunnel's client finished, its connector token not yet stored).
 # EKKLESIA_INSTALL_FAULT=cloudflare:<point> kills a managed tunnel's API client at one of its own points
 # instead (deploy/scripts/cloudflare-tunnel.mjs), such as cloudflare:tunnel:answered.
@@ -191,10 +193,13 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install maintenance certificates [--answers FILE] [--instance NAME] [--reissue NAME]
        ekklesia-install maintenance prune [--answers FILE] [--instance NAME]
        ekklesia-install maintenance anchors [--answers FILE] [--instance NAME]
+       ekklesia-install maintenance claims [--answers FILE] [--instance NAME]
        ekklesia-install maintenance keys [--answers FILE] [--instance NAME]
        ekklesia-install maintenance kit [--answers FILE] [--instance NAME]
        ekklesia-install restore --answers FILE --mode proof|takeover [--run RUN] [--plan]
+                        [--even-if-running]
        ekklesia-install restore --answers FILE --mode takeover --kit FILE [--run RUN]
+                        [--even-if-running]
                         (--confirm NAME | --plan [--facts FILE])
        ekklesia-install restore --answers FILE --mode takeover --compromised-from TIME [--run RUN] [--plan]
        ekklesia-install restore --mode in-place [--answers FILE] [--instance NAME] [--run RUN] [--plan]
@@ -14477,7 +14482,7 @@ remove_backup_service() {
 #   - object storage started with that file, by a Compose overlay of the installation's own project,
 #     `<ETC_ROOT>/<instance>/backup-storage.yaml`, which also holds the job's export service. It is in
 #     every Compose command once written, and only an installation with a share has it, so one without
-#     is never recreated;
+#     is never recreated. The gate at the start of `api` and `audit` is in it too (ADR 0136 §2, below);
 #   - restic's binary, copied once out of the pinned restic image, for the job's container, which is
 #     the pinned PostgreSQL image (compose.backup.yaml, `job`).
 
@@ -14549,6 +14554,7 @@ backup_overlay_content() {
     "$etc_directory/tls/ca.crt" /run/ekklesia/tls/ca.crt "$(backup_storage_credentials_file)" /run/ekklesia/backup/credentials
   printf '    networks:\n      storage: {}\n'
   printf '    command: ["node", "core/dist/cli/storage-export.js", "--to", "/export"]\n'
+  claims_gate_overlay
 }
 
 # add_backup_overlay: once written, in every Compose command of the installation's own project.
@@ -14622,10 +14628,12 @@ act_backup_job() {
   ensure_backup_storage_identity
   ensure_backup_identities
   ensure_restic_binary
+  # Before the services that wait for it start again with the overlay (ADR 0136 §2).
+  claims_gate_open
   write_if_changed "$(backup_overlay_file)" 600 root:root "$(backup_overlay_content)"
   add_backup_overlay
-  compose_up backup-job object-storage ||
-    die "object storage did not start again with the backup's storage identity."
+  compose_up backup-job object-storage api audit ||
+    die "object storage, the API and the audit worker did not start again with the backup's settings."
 }
 
 verify_backup_job() {
@@ -14643,6 +14651,647 @@ verify_backup_job() {
   [[ -n "$container" && "$container" != *$'\n'* ]] || return 1
   [[ "$(docker inspect --format "{{index .Config.Labels \"${BACKUP_STORAGE_LABEL}\"}}" "$container" 2>/dev/null)" == "$(backup_identities_content | digest_of)" ]]
 }
+
+# --- Who is in charge: claims (ADR 0136 §1, §2, §4) -----------------------------------------------
+# One server at a time runs an installation. Which one is written on the backup share, as claims:
+#
+#   ekklesia-claims/<installation id>/00000001.claim    a claim: this server is in charge, or has let go
+#   ekklesia-claims/<installation id>/<server>.alive    a server's sign of life, written every minute
+#   ekklesia-claims/<installation id>/<server>.stopped  a server's note that it has stopped for a claim
+#
+# Claims are numbered, each number exists once, and the highest counts. A claim is made by creating its
+# file, which the share's server does for one server alone (SMB's create, only where nothing is), so two
+# servers that claim at once never both succeed. None is ever changed or removed. Each is authenticated
+# with a key of the installation's own (<ETC_ROOT>/<instance>/claims.key), made with the first claim and
+# in every backup, so the server that restores one can claim after it; a file that does not check out
+# never counts.
+#
+# `maintenance claims`, by a timer of its own every minute, reads the highest claim. While it is this
+# server's, it leaves the sign of life. Once it is another's, this server stops itself: a restore has
+# made that one the installation, and two would each take what people enter. Nothing is deleted.
+#
+# A server that was off when that happened must find out before it does anything. So the two services
+# that act on their own, `api` and `audit`, wait at every start (the gate, in the backup overlay's
+# entrypoint) until the claims were read since this host started, or five minutes: a share that is down
+# never keeps a church offline (ADR 0102 §11). A backup and a copy of the anchors look too, before they
+# add anything.
+#
+# How long ago a server gave its last sign of life is told by the share's own clock, never by comparing
+# two servers' clocks: a directory is made there, and its time and the sign's are both that clock's.
+#
+# An installation without a backup share has no claims, and works as it did.
+
+readonly CLAIMS_TICK="*:0/1"
+# One access of the share, at most; and writing one claim.
+readonly CLAIMS_READ_SECONDS=30 CLAIMS_WRITE_SECONDS=30
+# A server whose last sign of life is younger runs; one whose sign is older has stopped.
+readonly CLAIMS_RUNNING_SECONDS=180 CLAIMS_STOPPED_SECONDS=300
+# How long `api` and `audit` wait at a start for the claims to be read.
+readonly CLAIMS_GATE_SECONDS=300
+readonly CLAIMS_GATE_TARGET=/run/ekklesia/start
+boot_id_file=/proc/sys/kernel/random/boot_id
+uptime_file=/proc/uptime
+
+# The key that authenticates the claims: this installation's, or, before a restore has put it back, the
+# chosen run's (claims_key_value).
+claims_key_file() { printf '%s/claims.key' "$etc_directory"; }
+claims_key_value=""
+claims_key() {
+  if [[ -n "$claims_key_value" ]]; then
+    printf '%s' "$claims_key_value"
+  else
+    cat -- "$(claims_key_file)" 2>/dev/null
+  fi
+}
+claims_state_file() { printf '%s/claims' "$state_directory"; }
+recorded_claims() { marker_get "$(claims_state_file)" "$1"; }
+# A random number of this server's own, in no backup: with the machine's identity, it is the server.
+claims_server_file() { printf '%s/claims-server' "$state_directory"; }
+claims_lock_file() { printf '%s/claims.lock' "$state_directory"; }
+claims_gate_directory() { printf '%s/start' "$state_directory"; }
+claims_unit_base() { printf 'ekklesia-%s-%s-claims' "$instance" "${install_id:0:8}"; }
+claims_units_file() { printf '%s/claims-units' "$(backup_directory)"; }
+claims_units_state() { units_state "$(claims_unit_base)" "$(claims_units_file)"; }
+
+# Where the share is mounted for what reads or writes claims: this installation's own mount, or one of
+# claims_open's.
+claims_root=""
+claims_mount_owned=0
+claims_directory() { printf '%s/ekklesia-claims/%s' "$claims_root" "$install_id"; }
+
+# claims_server: this server, as claims name it: 32 hex digits, of its machine's identity and its own
+# random number. Nothing before its first claim, which makes that number.
+claims_server() {
+  [[ -s "$(claims_server_file)" ]] || return 0
+  { host_identity && cat -- "$(claims_server_file)"; } | openssl dgst -sha256 -r | cut -c 1-32
+}
+
+# claims_server_name: what a person knows this server by, or `server` when its name is not plain.
+claims_server_name() {
+  local name
+  name="$(uname -n)"
+  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ ]] || name=server
+  printf '%s' "$name"
+}
+
+claims_moment_pattern='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+
+# claims_checked <number> <content>: the claim, when it is one of this installation's: its last line is
+# the others' HMAC under the installation's key, and each says what a claim's may. Sets claim_read.
+declare -A claim_read=()
+claims_checked() {
+  local body="${2%$'\n'*}" mac="${2##*$'\n'}" key field
+  claim_read=()
+  key="$(claims_key)" && [[ "$key" =~ ^[0-9a-f]{64}$ && "$mac" =~ ^mac=[0-9a-f]{64}$ ]] || return 1
+  [[ "${mac#mac=}" == "$(printf '%s\n' "$body" | hmac_sha256 "$key")" ]] || return 1
+  for field in format installation number state server name at reason run previous; do
+    claim_read[$field]="$(env_get - "$field" <<<"$body")"
+  done
+  [[ "${claim_read[format]}" == ekklesia-claim-1 && "${claim_read[installation]}" == "$install_id" &&
+    "${claim_read[number]}" == "$1" && "${claim_read[state]}" =~ ^(in-charge|released)$ &&
+    "${claim_read[server]}" =~ ^[0-9a-f]{32}$ && "${claim_read[name]}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$ &&
+    "${claim_read[at]}" =~ $claims_moment_pattern ]]
+}
+
+# claims_read: the claims on the share at claims_root, read afresh. `claim` is the highest that checks
+# out, or empty; claim_highest the highest number there is, checked or not (0 without any);
+# claim_unchecked how many above `claim` do not check out. Fails when the share cannot be read, which
+# is never taken for one without claims.
+declare -A claim=()
+claim_highest=0
+claim_digest=""
+claim_unchecked=0
+claims_read() {
+  local listing name number content field
+  claim=() claim_highest=0 claim_digest="" claim_unchecked=0
+  listing="$(timeout -k 5 "$CLAIMS_READ_SECONDS" sh -c '
+    cd -- "$1" || exit 1
+    for name in ekklesia-claims "$2"; do
+      there="$(find . -mindepth 1 -maxdepth 1 -name "$name" -printf x)" || exit 1
+      [ -n "$there" ] || exit 0
+      cd -- "$name" || exit 1
+    done
+    find . -mindepth 1 -maxdepth 1 -name "*.claim" -printf "%f\n"' sh "$claims_root" "$install_id" 2>/dev/null)" ||
+    return 1
+  while IFS= read -r name; do
+    number=$((10#${name%.claim}))
+    ((claim_highest)) || claim_highest="$number"
+    content="$(timeout -k 5 "$CLAIMS_READ_SECONDS" head -c 4096 -- "$(claims_directory)/${name}" 2>/dev/null | tr -d '\0')" ||
+      return 1
+    if claims_checked "$number" "$content"; then
+      for field in "${!claim_read[@]}"; do claim[$field]="${claim_read[$field]}"; done
+      claim_digest="$(printf '%s\n' "$content" | digest_of)"
+      return 0
+    fi
+    claim_unchecked=$((claim_unchecked + 1))
+    ((claim_unchecked < 100)) || return 0
+  done < <(grep -E '^[0-9]{8}\.claim$' <<<"$listing" | sort -r)
+  return 0
+}
+
+# claims_ours [<state>]: the highest claim is this server's, and says that it is in charge (or <state>).
+claims_ours() {
+  local server
+  server="$(claims_server)"
+  [[ -n "$server" && "${claim[server]-}" == "$server" && "${claim[state]-}" == "${1:-in-charge}" ]]
+}
+
+# claims_make <state> <reason> [<run>]: this server's claim, with the number after the highest there is
+# (claims_read's). 0 once it is there and is this server's; 3 when another server's is there instead; 1
+# when it could not be written. A number another run or server took without a claim in it is passed over,
+# once whoever took it had time to write it.
+claims_make() {
+  local before="${claim[number]:-0}" number file content body try
+  [[ -s "$(claims_server_file)" ]] ||
+    openssl rand -hex 16 | write_file "$(claims_server_file)" 600 root:root
+  timeout -k 5 "$CLAIMS_READ_SECONDS" mkdir -p -- "$(claims_directory)" 2>/dev/null || return 1
+  for try in 1 2 3; do
+    number=$((claim_highest + 1))
+    printf -v file '%s/%08d.claim' "$(claims_directory)" "$number"
+    body="$(
+      printf 'format=ekklesia-claim-1\ninstallation=%s\nnumber=%s\nstate=%s\nserver=%s\nname=%s\nat=%s\n' \
+        "$install_id" "$number" "$1" "$(claims_server)" "$(claims_server_name)" "$(now_moment)"
+      printf 'reason=%s\nrun=%s\nprevious=%s\n' "$2" "${3:--}" "${claim_digest:--}"
+    )"
+    content="${body}"$'\n'"mac=$(printf '%s\n' "$body" | hmac_sha256 "$(claims_key)")"
+    # noclobber: the file is created only where there is none, in one step on the share's server.
+    timeout -k 5 "$CLAIMS_WRITE_SECONDS" sh -c 'set -C; cat >"$1" && sync -- "$1"' sh "$file" \
+      <<<"$content" 2>/dev/null || true
+    # What is there says whose it is, whatever the write said.
+    claims_read || return 1
+    if [[ "${claim[number]:-0}" == "$number" ]] && claims_ours "$1"; then
+      if [[ "$1" == in-charge ]]; then
+        rm -f -- "$(claims_directory)/$(claims_server).stopped" 2>/dev/null || true
+        claims_record here
+      else
+        claims_record elsewhere
+      fi
+      return 0
+    fi
+    # Whoever took the number has this long to write its claim, and gives up before.
+    for _ in {1..12}; do
+      ((${claim[number]:-0} == before)) || return 3
+      ((claim_highest >= number)) || return 1
+      without_lock sleep 5
+      claims_read || return 1
+    done
+  done
+  return 1
+}
+
+# claims_record <here|elsewhere|none|unread>: what the claims said, for status and the next run, written
+# when it changes. The highest number ever seen stays: a share whose claims went down since has lost
+# some, or somebody removed them, and status says so.
+claims_record() {
+  local highest line content file
+  file="$(claims_state_file)"
+  highest="$(recorded_claims highest)"
+  [[ "$highest" =~ ^[0-9]+$ ]] || highest=0
+  if [[ "$1" == unread ]]; then
+    [[ "$(recorded_claims result)" != unread ]] || return 0
+    content="$(printf 'result=unread\nunread-since=%s\n' "$(now_moment)" && sed '/^result=/d' "$file" 2>/dev/null || true)"
+  else
+    ((claim_highest <= highest)) || highest="$claim_highest"
+    content="result=${1}"$'\n'"highest=${highest}"
+    ((claim_highest >= highest)) || content+=$'\n'"missing=yes"
+    ((claim_unchecked == 0)) || content+=$'\n'"unchecked=${claim_unchecked}"
+    for line in number state server name at reason; do
+      [[ -z "${claim[$line]-}" ]] || content+=$'\n'"claim-${line}=${claim[$line]}"
+    done
+  fi
+  write_if_changed "$file" 600 root:root "$content"
+}
+
+# claims_alive: this server's sign of life.
+claims_alive() {
+  timeout -k 5 "$CLAIMS_READ_SECONDS" sh -c 'printf "%s\n" "$2" >"$1" && sync -- "$1"' sh \
+    "$(claims_directory)/$(claims_server).alive" "$(now_moment)" 2>/dev/null
+}
+
+# claims_silence: a fenced server's sign of life goes from the share, so that a restore elsewhere need not
+# wait until it is old. Best effort: a share that is away only leaves that wait.
+claims_silence() {
+  local server
+  server="$(claims_server)"
+  answers[BACKUP_SHARE]="$(recorded_backup share)"
+  claims_root="$(backup_mount_point)"
+  [[ -n "$server" && "$(backup_transport)" == encrypted ]] || return 0
+  # A look at the claims under way would write it again.
+  claims_lock || true
+  timeout -k 5 "$CLAIMS_READ_SECONDS" rm -f -- "$(claims_directory)/${server}.alive" 2>/dev/null || true
+}
+
+# claims_age <server>: the seconds since its last sign of life, by the share's own clock; nothing when
+# it never gave one. Fails when the share would not say.
+claims_age() {
+  local times now seen
+  times="$(timeout -k 5 "$CLAIMS_READ_SECONDS" sh -c '
+    clock="$1/.clock-$3"
+    mkdir -- "$clock" && now="$(stat -c %Y -- "$clock")" || exit 1
+    rmdir -- "$clock"
+    seen="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf "%Ts")" || exit 1
+    echo "$now ${seen:--}"' sh "$(claims_directory)" "$1" "$(openssl rand -hex 8)" 2>/dev/null)" || return 1
+  read -r now seen <<<"$times"
+  [[ "$now" =~ ^[0-9]+$ ]] || return 1
+  [[ "$seen" =~ ^[0-9]+$ ]] || return 0
+  printf '%s' "$((now > seen ? now - seen : 0))"
+}
+
+# claims_stopped_note <server> <number>: it has left word that it stopped for that claim, or a later one.
+claims_stopped_note() {
+  local noted
+  noted="$(timeout -k 5 "$CLAIMS_READ_SECONDS" head -c 200 -- "$(claims_directory)/${1}.stopped" 2>/dev/null |
+    env_get - claim)" || return 1
+  [[ "$noted" =~ ^[0-9]{1,8}$ ]] && ((10#$noted >= $2))
+}
+
+# claims_old_server [now]: the server the highest claim names, when it is not this one: `none` (no
+# claim), `here`, `released`, `off`, `running`, or `unknown` when the share would not say. A server that
+# is in charge runs while its sign of life is young. An account that can only read the share tells no
+# time, so the sign is then watched for three minutes: one that changes is alive. Not with `now`.
+claims_old_server() {
+  local age first
+  if [[ -z "${claim[number]-}" ]]; then
+    printf 'none'
+  elif claims_ours; then
+    printf 'here'
+  elif [[ "${claim[state]}" == released ]]; then
+    printf 'released'
+  elif age="$(claims_age "${claim[server]}")"; then
+    if [[ -n "$age" ]] && ((age < CLAIMS_RUNNING_SECONDS)); then printf 'running'; else printf 'off'; fi
+  elif [[ "${1-}" == now ]]; then
+    printf 'unknown'
+  else
+    first="$(claims_sign "${claim[server]}")" || { printf 'unknown'; return 0; }
+    for ((age = 0; age < CLAIMS_RUNNING_SECONDS; age += 15)); do
+      without_lock sleep 15
+      [[ "$(claims_sign "${claim[server]}")" == "$first" ]] || { printf 'running'; return 0; }
+    done
+    printf 'off'
+  fi
+}
+
+claims_sign() {
+  timeout -k 5 "$CLAIMS_READ_SECONDS" sh -c '
+    there="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf x)" || exit 1
+    [ -z "$there" ] || head -c 200 -- "$1/$2.alive"' sh "$(claims_directory)" "$1" 2>/dev/null
+}
+
+# claims_gate_open: `api` and `audit` may start: the claims were read since this host started, and
+# another server is not in charge, or they could not be read for as long as a start waits for them.
+claims_gate_open() {
+  ensure_directory 755 root:root "$(claims_gate_directory)"
+  write_if_changed "$(claims_gate_directory)/boot" 644 root:root "$(cat -- "$boot_id_file")"
+}
+
+# claims_share_mounted: this installation's own share is mounted, encrypted, at its mount point. One
+# that is not, because it was away when the host started, is mounted as soon as it is back.
+claims_share_mounted() {
+  local unit
+  [[ "$(backup_transport)" != encrypted ]] || return 0
+  unit="$(recorded_backup unit)"
+  [[ "$(backup_transport)" == not-mounted && -n "$unit" && "$(backup_unit_state "$unit")" == ours ]] &&
+    backup_unit_loaded "$unit" || return 1
+  timeout "$BACKUP_MOUNT_SECONDS" systemctl start "$unit" >/dev/null 2>&1 || return 1
+  [[ "$(backup_transport)" == encrypted ]]
+}
+
+# claims_check: who is in charge, by this installation's own share: claims_verdict is `here`,
+# `elsewhere`, `none` (no claim there) or `unread`.
+claims_verdict=""
+claims_check() {
+  claims_verdict=unread
+  claims_root="$(backup_mount_point)"
+  if claims_share_mounted && claims_read; then
+    if [[ -z "${claim[number]-}" ]]; then
+      claims_verdict=none
+    elif claims_ours; then
+      claims_verdict=here
+    else
+      claims_verdict=elsewhere
+    fi
+  fi
+  claims_record "$claims_verdict"
+}
+
+claims_expected() { backup_configured && [[ -s "$(claims_key_file)" ]]; }
+
+# refuse_claimed_elsewhere <consequence>: before what would add to the backups, or start the
+# installation: refused while another server is in charge. A share that cannot be read refuses nothing:
+# what needs it says so itself.
+refuse_claimed_elsewhere() {
+  claims_expected || return 0
+  answers[BACKUP_SHARE]="$(recorded_backup share)"
+  claims_check
+  [[ "$claims_verdict" != elsewhere ]] ||
+    die "$(claims_elsewhere_words) ${1}"
+}
+claims_elsewhere_words() {
+  if [[ "${claim[state]}" == released ]]; then
+    printf 'instance %s was moved away from server %s on %s, so it does not run here.' "$instance" "${claim[name]}" "${claim[at]}"
+  else
+    printf 'server %s has been in charge of instance %s since %s, so it does not run here.' "${claim[name]}" "$instance" "${claim[at]}"
+  fi
+}
+
+# claims_first: the installation's first claim, and its key, made with its backups' schedule: a new
+# installation's, or that of one set up before there were claims. Nothing once there is one.
+claims_first() {
+  claims_root="$(backup_mount_point)"
+  if [[ ! -s "$(claims_key_file)" ]]; then
+    openssl rand -hex 32 | write_file "$(claims_key_file)" 600 root:root
+  fi
+  claims_read ||
+    die "the backup share could not be read to see which server is in charge of this installation. Check the share, then run the installer again."
+  if claims_ours; then
+    claims_record here
+  elif [[ -n "${claim[number]-}" ]]; then
+    die "$(claims_elsewhere_words) Nothing more was changed."
+  else
+    claims_make in-charge backups ||
+      die "the note that this server is in charge could not be written on the backup share. Check the share, then run the installer again."
+  fi
+  claims_alive || die "the backup share could not be written to. Check the share, then run the installer again."
+}
+
+# The claims' pair of units: every minute, `maintenance claims`. An earlier release's installer, which a
+# rollback puts back, knows no such task: then the service does nothing.
+claims_service_content() {
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=Which server is in charge of Ekklesia instance %s\n' "$instance"
+  printf 'Wants=network-online.target\nAfter=network-online.target docker.service %s\n\n' "$(recorded_backup unit)"
+  printf '[Service]\nType=oneshot\nUser=root\n'
+  printf 'ExecCondition=/bin/grep -qs ^command_maintenance_claims %s\n' "$(systemd_path "$(maintenance_runner_installer)")"
+  printf 'ExecStart=%s maintenance claims --answers %s\n' "$(systemd_path "$(maintenance_runner_installer)")" \
+    "$(systemd_path "$(maintenance_answers_file)")"
+  # A line a minute would say nothing: only what the task itself says is kept.
+  printf 'SyslogLevel=notice\nLogLevelMax=notice\nTimeoutStartSec=30min\n'
+}
+
+claims_timer_content() {
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=Which server is in charge of Ekklesia instance %s, looked at every minute\n\n' "$instance"
+  printf '[Timer]\nOnBootSec=5s\nOnCalendar=%s\nAccuracySec=5s\nUnit=%s.service\n\n' "$CLAIMS_TICK" "$(claims_unit_base)"
+  printf '[Install]\nWantedBy=timers.target\n'
+}
+
+# claims_gate_overlay: `api` and `audit` as the backup overlay changes them: their start waits for the
+# gate. An entrypoint of Compose's drops the image's command, so each names its own.
+claims_gate_overlay() {
+  local service command
+  while IFS='|' read -r service command; do
+    printf '  %s:\n    entrypoint:\n      - /bin/sh\n      - -euc\n      - |\n' "$service"
+    printf '        waited=0\n'
+    printf '        while [ "$$waited" -lt %s ] && [ "$$(cat %s/boot 2>/dev/null)" != "$$(cat /proc/sys/kernel/random/boot_id)" ]; do\n' \
+      "$CLAIMS_GATE_SECONDS" "$CLAIMS_GATE_TARGET"
+    printf '          sleep 2\n          waited=$$((waited + 2))\n        done\n        exec "$$@"\n      - start\n'
+    printf '    command: ["node", "%s"]\n' "$command"
+    printf '    volumes:\n      - type: bind\n        source: %s\n        target: %s\n        read_only: true\n        bind:\n          create_host_path: false\n' \
+      "$(claims_gate_directory)" "$CLAIMS_GATE_TARGET"
+  done <<'SERVICES'
+api|apps/api/dist/server.js
+audit|core/dist/cli/audit-worker.js
+SERVICES
+}
+
+# command_maintenance_claims: the timer's tick, every minute, under a lock of its own: what it must do
+# never waits for a backup or an install run to end.
+command_maintenance_claims() {
+  local up
+  require_root
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  exec {claims_lock_fd}>>"$(claims_lock_file)"
+  flock -n "$claims_lock_fd" || return 0
+  case "$(recorded_fence state)" in
+  "") ;;
+  stopping | stopped)
+    claims_stop
+    return 0
+    ;;
+  *) return 0 ;;
+  esac
+  claims_expected || return 0
+  answers[BACKUP_SHARE]="$(recorded_backup share)"
+  claims_check
+  case "$claims_verdict" in
+  elsewhere) claims_stop ;;
+  here)
+    claims_gate_open
+    claims_alive || true
+    ;;
+  none) claims_gate_open ;;
+  unread)
+    read -r up _ <"$uptime_file"
+    ((${up%.*} < CLAIMS_GATE_SECONDS)) || claims_gate_open
+    ;;
+  esac
+}
+
+# claims_stop: another server is in charge, so this one stops, as fence stops one (command_fence), but
+# not for good: the record says why, and nothing of it is deleted. What people could still reach stops
+# at once, before the locks: a backup or an installer's run under way does not keep it going. Then with
+# the locks, so nothing it stops is started again. Its own timer goes last, so whatever interrupts this
+# the next tick finishes.
+claims_stop() {
+  local waited=0 number
+  if [[ -z "$(recorded_fence state)" ]]; then
+    printf 'state=stopping\nat=%s\nclaim=%s\nserver=%s\nname=%s\nsince=%s\nmoved=%s\n' "$(now_moment)" "${claim[number]}" \
+      "${claim[server]}" "${claim[name]}" "${claim[at]}" "$([[ "${claim[state]}" == released ]] && echo yes || echo no)" |
+      write_file "$(fenced_file)" 600 root:root
+    say "$(claims_elsewhere_words) It is stopping. Nothing is deleted."
+  fi
+  number="$(recorded_fence claim)"
+  rm -f -- "$(claims_gate_directory)/boot"
+  if [[ "$(recorded_fence state)" == stopping ]]; then
+    add_ingress_overlay
+    add_backup_overlay
+    refuse_foreign_resources
+    stop_again="Its next look at the claims, within a minute, goes on with it."
+    fence_stop_project "$project" "the installation"
+    fence_stop_project "$(backup_project)" "the backup service"
+    fault_point claims-stop containers
+    exec {lock_fd}>>"$lock_file"
+    until flock -n "$lock_fd"; do
+      ((waited < 900)) || die "another run of the installer still holds instance ${instance}'s lock; its services are stopped, and the rest follows."
+      sleep 5
+      waited=$((waited + 5))
+    done
+    take_anchors_lock
+    if [[ "$(recorded_network proxy)" == tunnel ]]; then
+      answers[TUNNEL]="$(recorded_network tunnel)"
+      close_tunnel
+    fi
+    fence_stop_project "$project" "the installation"
+    fence_stop_project "$(backup_project)" "the backup service"
+    fault_point claims-stop locked
+    # Word for the server in charge, which waits for it: nothing here takes anything any more.
+    answers[BACKUP_SHARE]="$(recorded_backup share)"
+    claims_root="$(backup_mount_point)"
+    [[ "$(backup_transport)" != encrypted ]] ||
+      timeout -k 5 "$CLAIMS_READ_SECONDS" sh -c 'printf "claim=%s\nat=%s\n" "$2" "$3" >"$1" && sync -- "$1"' sh \
+        "$(claims_directory)/$(claims_server).stopped" "$number" "$(now_moment)" 2>/dev/null || true
+    fault_point claims-stop noted
+    [[ -z "$(recorded_backup unit)" ]] || remove_backup_mount "$(recorded_backup unit)"
+    { cat -- "$(fenced_file)" && printf 'completed=%s\n' "$(now_moment)"; } | env_set state stopped |
+      write_file "$(fenced_file)" 600 root:root
+    say "Instance ${instance} has stopped here. Its data and settings stay on this server."
+  fi
+  fault_point claims-stop recorded
+  remove_maintenance_units
+}
+
+# --- Taking over ---
+
+# claims_mount_line: what is mounted at claims_open's own mount point now, as backup_mount_read gives it.
+claims_mount_point() { printf '%s/.restore/%s.claims' "$state_root" "$instance"; }
+claims_mount_line() (
+  backup_mount_point() { claims_mount_point; }
+  backup_mount_read
+)
+
+# claims_open <share> <credentials file>: claims_root is where the share is mounted to write: this
+# installation's own mount, once it has one, or one made for this, over SMB 3 with encryption required,
+# which claims_close removes. Fails when it could not be mounted so.
+claims_open() {
+  local point
+  if backup_configured; then
+    claims_root="$(backup_mount_point)"
+    claims_share_mounted
+    return
+  fi
+  point="$(claims_mount_point)"
+  claims_close || return 1
+  [[ "$(realpath -m -- "$point")" == "$point" && ! -L "$point" ]] || return 1
+  [[ -d "$state_root" ]] || install -d -m 755 -o root -g root -- "$state_root"
+  ensure_directory 700 root:root "${state_root}/.restore"
+  ensure_directory 700 root:root "$point"
+  [[ -z "$(directory_entries "$point")" ]] || return 1
+  claims_mount_owned=1
+  timeout "$BACKUP_MOUNT_SECONDS" mount -t cifs -o "$(backup_mount_options "$2")" -- "$1" "$point" >/dev/null 2>&1 ||
+    return 1
+  [[ "$(claims_mount_transport "$1")" == encrypted ]] || return 1
+  claims_root="$point"
+}
+
+# claims_mount_transport <share>: what backup_transport says of claims_open's own mount.
+claims_mount_transport() (
+  answers[BACKUP_SHARE]="$1"
+  backup_mount_point() { claims_mount_point; }
+  backup_transport
+)
+
+# claims_close: the mount claims_open made, or one an interrupted run left, unmounted.
+claims_close() {
+  local point found
+  point="$(claims_mount_point)"
+  claims_root=""
+  [[ -e "$point" ]] || return 0
+  found="$(claims_mount_line)" || return 1
+  if [[ -n "$found" ]]; then
+    timeout "$BACKUP_MOUNT_SECONDS" umount -- "$point" >/dev/null 2>&1 || true
+    found="$(claims_mount_line)" && [[ -z "$found" ]] || return 1
+  fi
+  claims_mount_owned=0
+  rmdir -- "$point" 2>/dev/null || true
+  rmdir -- "${state_root}/.restore" 2>/dev/null || true
+}
+
+# claims_look: for a takeover restore, the share mounted and its run chosen: which server the claims say
+# is in charge, as `<number> <what of it> <server name> <at> <run>`, in claims_old_server's words. `0
+# none` without a claim this run's key opens, as in a backup made before there were claims. The share is
+# mounted once more, to write, for its clock; when it cannot be, the restore's own mount is read.
+claims_look() (
+  trap 'claims_close || true' EXIT
+  claims_key_value="$(restore_chosen_file etc/claims.key)" || claims_key_value=""
+  [[ "$claims_key_value" =~ ^[0-9a-f]{64}$ ]] || {
+    printf '0 none\n'
+    return 0
+  }
+  install_id="${restore_chosen[installation]}"
+  claims_open "${answers[RESTORE_SHARE]}" "${answers[RESTORE_SHARE_CREDENTIALS]}" || claims_root="$(restore_mount_point)"
+  if ! claims_read; then
+    printf '0 unknown\n'
+  elif [[ -z "${claim[number]-}" ]]; then
+    printf '0 none\n'
+  else
+    printf '%s %s %s %s %s\n' "${claim[number]}" "$(claims_old_server)" "${claim[name]}" "${claim[at]}" "${claim[run]}"
+  fi
+)
+
+# restore_claims_check: a takeover's look before anything is made. A server that still runs keeps taking
+# what people enter, which this run does not hold: refused, unless --even-if-running says to go on.
+restore_claims_check() {
+  local number old name at
+  restore_claim="$(claims_look)" || restore_claim="0 unknown"
+  read -r number old name at _ <<<"$restore_claim"
+  case "$old" in
+  running)
+    ((restore_even_if_running)) ||
+      die "server ${name}, in charge of this installation since ${at}, is still running. What was added there since run ${restore_chosen[run]} (${restore_chosen[completed]}) would be lost. Turn it off and wait three minutes, or give --even-if-running: then it stops by itself once this one takes over. Nothing was changed."
+    say "Server ${name} is still running: it stops once this one takes over. What was added there since this run is lost."
+    ;;
+  off) say "Server ${name}, in charge since ${at}, gives no sign of life. Should it start again, it stops by itself." ;;
+  released) say "The installation was moved away from server ${name} on ${at}." ;;
+  esac
+}
+
+# claims_take_over: a verified takeover becomes the server in charge, before anything of it leaves
+# isolation. It is one claim, the next after what the restore saw: when another server has claimed since,
+# this one changes nothing and stays isolated. An old server that ran then is waited for, until it says
+# that it has stopped, or gives no sign of life for five minutes. Run again, it goes on where it was.
+claims_take_over() (
+  trap 'claims_close || true' EXIT
+  local number old waiting="$state_directory/claims-waiting" server name age waited=0 status=0
+  if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
+    note "no backup share is set up, so no other server can see that this one is now in charge. Keep the old server off."
+    return 0
+  fi
+  [[ -s "$(claims_key_file)" ]] || openssl rand -hex 32 | write_file "$(claims_key_file)" 600 root:root
+  claims_open "${answers[BACKUP_SHARE]}" "${answers[BACKUP_SHARE_CREDENTIALS]-}" ||
+    die "the backup share could not be mounted to write on it, so this server could not note there that it is now in charge. Check BACKUP_SHARE and its account; the instance is still isolated, and nothing was changed."
+  claims_read ||
+    die "the backup share could not be read to see which server is in charge. Check it, then run the installer again; the instance is still isolated, and nothing was changed."
+  if ! claims_ours; then
+    read -r number old _ <<<"$(recorded_restore claim)" || true
+    if [[ -n "${claim[number]-}" ]]; then
+      [[ ! "${number-}" =~ ^[0-9]+$ || "$old" == unknown || "${claim[number]}" == "$number" ]] ||
+        die "server ${claim[name]} has been in charge of this installation since ${claim[at]}, after this restore was made. This one stays isolated, and nothing was changed. Restore the newest backup instead."
+      if [[ "${claim[state]}" == in-charge ]]; then
+        case "$(claims_old_server)" in
+        running)
+          [[ "${old-}" == running ]] ||
+            die "server ${claim[name]}, in charge of this installation, is running again. This one stays isolated, and nothing was changed. Turn that one off, wait three minutes, then run the installer again."
+          printf '%s %s\n' "${claim[server]}" "${claim[name]}" | write_file "$waiting" 600 root:root
+          ;;
+        esac
+      fi
+    elif ((claim_unchecked > 0)); then
+      note "the share holds claims this installation's key does not open. If the old server still runs, turn it off: it cannot see that this one is now in charge."
+    fi
+    claims_make in-charge restore "$(recorded_restore run)" || status=$?
+    ((status != 3)) ||
+      die "server ${claim[name]-another} took charge of this installation just now. This one stays isolated, and nothing was changed."
+    ((status == 0)) ||
+      die "this server could not note on the backup share that it is now in charge. Check the share and its account's right to write, then run the installer again; the instance is still isolated."
+  fi
+  fault_point claims taken
+  claims_alive || true
+  if [[ -f "$waiting" ]]; then
+    read -r server name <"$waiting"
+    say "This server is now in charge. Waiting for ${name} to stop, five minutes at most:"
+    until claims_stopped_note "$server" "${claim[number]}"; do
+      age="$(claims_age "$server")" || age=0
+      [[ -n "$age" ]] && ((age < CLAIMS_STOPPED_SECONDS)) && ((waited < 2 * CLAIMS_STOPPED_SECONDS)) || break
+      without_lock sleep 10
+      waited=$((waited + 10))
+      claims_alive || true
+    done
+    say "    ${name} has stopped."
+    rm -f -- "$waiting"
+  fi
+)
 
 # --- Step: backup-schedule (ADR 0102 §11; decision B4; slice S6b) --------------------------------
 # The host timer that runs the nightly backup (decision B4: configurable defaults, the installation's
@@ -14967,11 +15616,12 @@ units_loaded() {
   done
 }
 
-# remove_maintenance_units: both pairs, the nightly maintenance's and the anchors', each only if it
-# is this installation's.
+# remove_maintenance_units: the three pairs, the nightly maintenance's, the anchors' and the claims',
+# each only if it is this installation's.
 remove_maintenance_units() {
   remove_units "$(anchors_unit_base)" "$(anchors_claim_file)"
   remove_units "$(maintenance_unit_base)" "$(maintenance_claim_file)"
+  remove_units "$(claims_unit_base)" "$(claims_units_file)"
   rm -f -- "$(maintenance_answers_file)"
   rm -rf -- "$(maintenance_runner_directory)" "$(maintenance_runner_directory).next" "$(maintenance_runner_directory).previous"
 }
@@ -15033,6 +15683,8 @@ inputs_backup_schedule() {
       maintenance_timer_content
       anchors_service_content
       anchors_timer_content
+      claims_service_content
+      claims_timer_content
       backup_schedule_content
       maintenance_runner_revision
     } | digest_of
@@ -15040,16 +15692,21 @@ inputs_backup_schedule() {
 }
 
 act_backup_schedule() {
-  local base named anchors claim
+  local base named anchors claims owned
   if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
     ! command -v systemctl >/dev/null 2>&1 || remove_maintenance_units
     return 0
   fi
   base="$(maintenance_unit_base)"
   anchors="$(anchors_unit_base)"
-  for named in "$base" "$anchors"; do
-    if [[ "$named" == "$base" ]]; then claim="$(maintenance_claim_file)"; else claim="$(anchors_claim_file)"; fi
-    [[ "$(units_state "$named" "$claim")" != foreign ]] ||
+  claims="$(claims_unit_base)"
+  for named in "$base" "$anchors" "$claims"; do
+    case "$named" in
+    "$base") owned="$(maintenance_claim_file)" ;;
+    "$anchors") owned="$(anchors_claim_file)" ;;
+    *) owned="$(claims_units_file)" ;;
+    esac
+    [[ "$(units_state "$named" "$owned")" != foreign ]] ||
       die "a unit named ${named}.timer or .service exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere); it was left as it is. Remove it, then run the installer again."
   done
   # Called plainly, before anything is written: a die inside the units' $(...) would end only that.
@@ -15071,7 +15728,9 @@ act_backup_schedule() {
   fi
   write_if_changed "$(backup_schedule_file)" 600 root:root "$(backup_schedule_content)"
   write_if_changed "$(maintenance_answers_file)" 600 root:root "$(maintenance_answers_content)"
-  # What the service runs, before the units that name it.
+  # The installation's first claim (ADR 0136 §1), before the timer that reads it.
+  claims_first
+  # What the services run, before the units that name it.
   write_maintenance_runner
   # The claim first, so the units are this installation's whenever they exist.
   write_if_changed "$(maintenance_claim_file)" 600 root:root "$base"
@@ -15080,35 +15739,44 @@ act_backup_schedule() {
   write_if_changed "$(anchors_claim_file)" 600 root:root "$anchors"
   write_if_changed "${systemd_directory}/${anchors}.service" 644 root:root "$(anchors_service_content)"
   write_if_changed "${systemd_directory}/${anchors}.timer" 644 root:root "$(anchors_timer_content)"
+  write_if_changed "$(claims_units_file)" 600 root:root "$claims"
+  write_if_changed "${systemd_directory}/${claims}.service" 644 root:root "$(claims_service_content)"
+  write_if_changed "${systemd_directory}/${claims}.timer" 644 root:root "$(claims_timer_content)"
   systemctl daemon-reload
-  for named in "$base" "$anchors"; do
+  for named in "$base" "$anchors" "$claims"; do
     units_loaded "$named" ||
       die "systemd loads ${named}.timer or .service from somewhere other than this installation's files, or adds drop-ins to it; nothing was enabled. Remove the other unit or its drop-ins, then run the installer again."
   done
   systemctl enable --now --quiet "${base}.timer" || die "the nightly backup's timer (${base}.timer) could not be started."
   systemctl enable --now --quiet "${anchors}.timer" || die "the anchors' timer (${anchors}.timer) could not be started."
+  systemctl enable --now --quiet "${claims}.timer" || die "the claims' timer (${claims}.timer) could not be started."
 }
 
 verify_backup_schedule() {
-  local base anchors named
+  local base anchors claims named
   base="$(maintenance_unit_base)"
   if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
     ! command -v systemctl >/dev/null 2>&1 ||
-      [[ "$(maintenance_units_state)" == absent && "$(anchors_units_state)" == absent ]] || return 1
+      [[ "$(maintenance_units_state)" == absent && "$(anchors_units_state)" == absent &&
+        "$(claims_units_state)" == absent ]] || return 1
     [[ ! -e "$(maintenance_runner_directory)" ]]
     return
   fi
   anchors="$(anchors_unit_base)"
-  [[ "$(maintenance_units_state)" == ours && "$(anchors_units_state)" == ours ]] &&
-    units_loaded "$base" && units_loaded "$anchors" || return 1
+  claims="$(claims_unit_base)"
+  [[ "$(maintenance_units_state)" == ours && "$(anchors_units_state)" == ours && "$(claims_units_state)" == ours ]] &&
+    units_loaded "$base" && units_loaded "$anchors" && units_loaded "$claims" || return 1
+  [[ -s "$(claims_key_file)" && "$(recorded_claims claim-server)" == "$(claims_server)" ]] || return 1
   maintenance_runner_intact || return 1
   cmp -s -- "$(backup_schedule_file)" <(backup_schedule_content) &&
     cmp -s -- "$(maintenance_answers_file)" <(maintenance_answers_content) &&
     cmp -s -- "${systemd_directory}/${base}.service" <(maintenance_service_content) &&
     cmp -s -- "${systemd_directory}/${base}.timer" <(maintenance_timer_content) &&
     cmp -s -- "${systemd_directory}/${anchors}.service" <(anchors_service_content) &&
-    cmp -s -- "${systemd_directory}/${anchors}.timer" <(anchors_timer_content) || return 1
-  for named in "$base" "$anchors"; do
+    cmp -s -- "${systemd_directory}/${anchors}.timer" <(anchors_timer_content) &&
+    cmp -s -- "${systemd_directory}/${claims}.service" <(claims_service_content) &&
+    cmp -s -- "${systemd_directory}/${claims}.timer" <(claims_timer_content) || return 1
+  for named in "$base" "$anchors" "$claims"; do
     [[ "$(systemctl is-enabled -- "${named}.timer" 2>/dev/null)" == enabled &&
       "$(systemctl is-active -- "${named}.timer" 2>/dev/null)" == active ]] || return 1
   done
@@ -15135,6 +15803,7 @@ command_maintenance() {
   due) maintenance_due ;;
   prune) command_maintenance_prune ;;
   anchors) command_maintenance_anchors ;;
+  claims) command_maintenance_claims ;;
   keys) command_maintenance_keys ;;
   kit) command_maintenance_kit ;;
   *) usage ;;
@@ -16777,7 +17446,7 @@ refuse_discard_with_backups() {
 # but for what BACKUP_NEVER names.
 readonly BACKUP_CONFIGURATION_FILES=(
   "$MARKER_NAME" compose.env resources.yaml composition network modules first-use
-  storage-encryption.verifications ingress.yaml routing.yaml backup-storage.yaml
+  storage-encryption.verifications ingress.yaml routing.yaml backup-storage.yaml claims.key
 )
 readonly BACKUP_CONFIGURATION_DIRECTORIES=(tls compose routes routing)
 # Never in a backup, whatever the lists above name: the audit signing key's directory (ADR 0080, ADR
@@ -17057,6 +17726,7 @@ backup_ready() {
     write_backup_report
     die "the backup share is not mounted with encryption required; nothing was backed up."
   }
+  refuse_claimed_elsewhere "Nothing was backed up."
   require_local_docker "A backup share" - "$(backup_mount_point)"
   # The backup command runs no install-time checks: the backup project is checked here, before `up`.
   refuse_foreign_backup_resources
@@ -18536,6 +19206,7 @@ command_maintenance_anchors() {
   refuse_rotating_instance
   # Nothing to do until the anchors repository is made (the backup-repositories step).
   backup_configured && [[ -f "$(backup_repositories_file)" && -f "$(backup_credentials anchors)/key" ]] || return 0
+  refuse_claimed_elsewhere "Nothing was copied."
   set +e
   (
     set -e
@@ -18648,6 +19319,10 @@ restore_compromised_from=""
 # What a takeover's record says of the site CA (site-ca=, restore_site_kind, restore_site_made): kept by
 # every later record of the restore, the install run's included, unless set again.
 restore_site_ca=""
+# Which server the claims said is in charge as a takeover restore began (claims_look), kept by its
+# records: the one its install run may take over from (claims_take_over). 1 with --even-if-running.
+restore_claim=""
+restore_even_if_running=0
 restore_problem=""
 restore_passed_over=()
 # 1 from the moment this run mounts the share where nothing was mounted, until it has unmounted it:
@@ -19209,9 +19884,11 @@ restore_env_host() {
 # restore_write_facts: what a plan found, for the setup page (`--facts FILE`), as `name=value` lines: the
 # run as its manifest says; how it was reached, from the configuration in its files snapshot: its two
 # host names and each line of its network record, named network-<key>; whether its anchors are whole,
-# without which a restore stops; and every other complete run, newest first. No secret is in them.
+# without which a restore stops; the server the claims say is in charge (claims_look), with the key they
+# are checked by, so the page can look again; and every other complete run, newest first. That key opens
+# nothing, and no other secret is in them.
 restore_write_facts() {
-  local network settings hostname storage name run word anchors=whole
+  local network settings hostname storage name run word anchors=whole claimed number old at
   local -a words=()
   network="$(restore_chosen_file etc/network)" && settings="$(restore_chosen_file etc/env/ekklesia.env)" &&
     hostname="$(restore_env_host EKKLESIA_IDENTITY_BASE_URL <<<"$settings")" &&
@@ -19219,7 +19896,12 @@ restore_write_facts() {
     die "run ${restore_chosen[run]}'s record of how it was reached could not be read; nothing was changed."
   [[ "${restore_chosen[anchors-copies]}" =~ ^[1-9][0-9]*$ && "${restore_chosen[anchors-own]}" != missing ]] ||
     anchors=missing
+  claimed="$(claims_look)" || claimed="0 unknown"
+  read -r number old name at run <<<"$claimed"
   {
+    printf 'old=%s\n' "$old"
+    ((number == 0)) ||
+      printf 'old-name=%s\nold-at=%s\nold-run=%s\nclaims-key=%s\n' "$name" "$at" "$run" "$(restore_chosen_file etc/claims.key)"
     for name in run completed composition version revision installation; do
       printf '%s=%s\n' "$name" "${restore_chosen[$name]-}"
     done
@@ -19407,13 +20089,15 @@ restore_staged_etc() { printf '%s/etc' "$(restore_staged configuration)"; }
 # what it set aside, and how it was checked, is kept from one result to the next unless given again.
 write_restore_record() {
   local computer="${answers[RESTORE_COMPUTER]:-}" repository identity repositories="" record key line carried=""
-  local compromised="$restore_compromised_from" site="$restore_site_ca"
+  local compromised="$restore_compromised_from" site="$restore_site_ca" claimed="$restore_claim"
   record="$(restore_own_record)"
   [[ -n "$computer" || ! -f "$record" ]] || computer="$(marker_get "$record" computer)"
   # A compromise recovery's T, kept by every later record of the restore, the install run's included.
   [[ -n "$compromised" || ! -f "$record" ]] || compromised="$(marker_get "$record" compromised-from)"
   # So is what it says of the site CA, until the install run taking it over makes one (restore_site_made).
   [[ -n "$site" || ! -f "$record" ]] || site="$(marker_get "$record" site-ca)"
+  # And which server was in charge when the restore began (restore_claims_check).
+  [[ -n "$claimed" || ! -f "$record" ]] || claimed="$(marker_get "$record" claim)"
   for repository in "${RESTORE_REPOSITORIES[@]}"; do
     identity="${restore_identities[$repository]-}"
     [[ -n "$identity" || ! -f "$record" ]] || identity="$(marker_get "$record" "${repository}-repository")"
@@ -19433,6 +20117,7 @@ write_restore_record() {
       "$install_id" "$computer" "$repositories"
     [[ -z "$compromised" ]] || printf 'compromised-from=%s\n' "$compromised"
     [[ -z "$site" ]] || printf 'site-ca=%s\n' "$site"
+    [[ -z "$claimed" ]] || printf 'claim=%s\n' "$claimed"
     printf 'result=%s\nat=%s\n%s' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$carried"
     shift
     (($# == 0)) || printf '%s\n' "$@"
@@ -19959,6 +20644,10 @@ act_restore_configuration() {
   cp -a -- "$(restore_staged modules)/." "$storage/"
   # A managed tunnel's journal and ledger, by a takeover alone (ADR 0123 §3).
   [[ "$restore_mode" != takeover ]] || restore_managed_tunnel "$etc"
+  # The claims' key, by a takeover alone: a proof never claims, and a compromised host had this one.
+  if [[ "$restore_mode" == takeover && -z "$restore_compromised_from" && -f "$etc/claims.key" && ! -L "$etc/claims.key" ]]; then
+    copy_if_changed "$etc/claims.key" "$(claims_key_file)" 600 root:root
+  fi
   # The storage-encryption verifications, voided for good as soon as they are back (#101): as a
   # recovery's in a compromise recovery, a restore's otherwise.
   if [[ -f "$etc/storage-encryption.verifications" && ! -L "$etc/storage-encryption.verifications" ]]; then
@@ -21873,6 +22562,9 @@ restore_mounted() {
   restore_choose_run
   restore_read_anchors
   restore_kit_repositories
+  if ((!restore_plan)) && [[ "$restore_mode" == takeover && -z "$restore_compromised_from" ]]; then
+    restore_claims_check
+  fi
   if ((restore_plan)); then
     [[ -z "$restore_facts_file" ]] || restore_write_facts
     restore_r="" restore_r_prime="" kit_code=""
@@ -22222,6 +22914,11 @@ install_run() {
   resolve_network_answers
   resolve_backup_answers
   add_backup_overlay
+  # Another server is in charge: nothing starts here. What waits for the claims at a start may start.
+  if claims_expected; then
+    refuse_claimed_elsewhere "Nothing was changed."
+    claims_gate_open
+  fi
   refuse_used_hostnames
   refuse_used_listen_address
   verify_composition
@@ -22263,6 +22960,8 @@ install_run() {
   # directories step claims what was checked here.
   if [[ -f "$(restore_record_file)" ]] && [[ "$(recorded_restore result)" =~ ^(verified|taking-over)$ ]]; then
     plan_hostname_claim
+    # In charge first (ADR 0136 §4): from here no other server is, and until here nothing has changed.
+    claims_take_over
     # The claim checked under the lock is recorded, with how the installation is reached (its PROXY, in
     # place of the restore's none), before anything stops: from here a run that continues the takeover is
     # held to them, and the directories step finds its subnets recorded, never choosing them again.
@@ -22432,8 +23131,11 @@ command_status() {
   [[ ! -f "$(in_place_record_file)" ]] || say "In place:      restore $(in_place_status_words)"
   case "$(recorded_fence state)" in
   fenced) say "Fenced:        since $(recorded_fence at): nothing of it runs, ticks or holds the backup share here; only a restore brings it back" ;;
+  stopping) say "In charge:     NOT this server: $(claims_stopped_words). It is stopping here" ;;
+  stopped) say "In charge:     NOT this server: $(claims_stopped_words). Nothing of it runs here; its data stays" ;;
   fencing) say "Fenced:        INTERRUPTED at $(recorded_fence at): run ekklesia-install fence again to finish it" ;;
   esac
+  [[ -n "$(recorded_fence state)" ]] || status_claims
   ! upgrade_under_way || say "Upgrade:       UNDER WAY, $(upgrade_status_words)"
   rollback_begun || ! rollback_possible || say "Roll back:     $(rollback_next_command)"
   if [[ -f "$(rotate_journal)" ]]; then
@@ -22463,6 +23165,20 @@ command_status() {
     compose run --rm --no-deps -T migrate node core/dist/cli/doctor.js --require "$DOCTOR_GATE" 2>&1 |
       grep -E '^(Result:|Required check)' || true
   fi
+}
+
+# status_claims: which server is in charge, as this one last read it (claims_record).
+status_claims() {
+  case "$(recorded_claims result)" in
+  here) say "In charge:     this server, since $(recorded_claims claim-at)" ;;
+  elsewhere) say "In charge:     server $(recorded_claims claim-name), since $(recorded_claims claim-at): this one is about to stop" ;;
+  unread) say "In charge:     the backup share has not been readable since $(recorded_claims unread-since), so another server's claim would not be seen" ;;
+  none) say "In charge:     the backup share holds no claim of this server's any more: run the installer again to make one" ;;
+  esac
+  [[ "$(recorded_claims missing)" != yes ]] ||
+    say "               claims are missing on the backup share: somebody removed them, or the share lost them"
+  [[ -z "$(recorded_claims unchecked)" ]] ||
+    say "               the backup share holds claims that are not this installation's: they do not count"
 }
 
 # status_remote: the listener for proxies on other machines, and V1's comparison (ADR 0114 §3). A change
@@ -22729,23 +23445,38 @@ recorded_fence() { marker_get "$(fenced_file)" "$1"; }
 refuse_fenced_instance() {
   refuse_in_place_instance
   [[ -f "$(fenced_file)" ]] || return 0
+  if [[ "$(recorded_fence state)" == stop* ]]; then
+    die "instance ${instance} stopped here on $(recorded_fence at), because $(claims_stopped_words). This command would start or change it; nothing was changed."
+  fi
   die "instance ${instance} is fenced (since $(recorded_fence at)): another host is, or is becoming, the live installation, so nothing of it runs, ticks or holds the backup share here (ADR 0102 §15). This command would start or change it; nothing was changed. It comes back only by a restore; discard removes it."
 }
+
+# claims_stopped_words: why the claims stopped this server, as its record says (claims_stop).
+claims_stopped_words() {
+  if [[ "$(recorded_fence moved)" == yes ]]; then
+    printf 'it was moved away from server %s on %s' "$(recorded_fence name)" "$(recorded_fence since)"
+  else
+    printf 'server %s has been in charge of it since %s' "$(recorded_fence name)" "$(recorded_fence since)"
+  fi
+}
+
+# What goes on with a stop that could not be finished: the fence, unless the claims stopped the server.
+stop_again="The fence is recorded; run ekklesia-install fence again to finish it."
 
 # fence_stop_project <project> <what>: every running container of a Compose project, stopped, never
 # removed. Docker keeps a stopped container stopped across its own restart (`unless-stopped`).
 fence_stop_project() {
   local ids id
   ids="$(docker ps --quiet --no-trunc --filter "label=${COMPOSE_PROJECT_LABEL}=$1")" ||
-    die "Docker could not list ${2}'s containers. The fence is recorded; run ekklesia-install fence again to finish it."
+    die "Docker could not list ${2}'s containers. ${stop_again}"
   for id in $ids; do
     docker stop --time 60 "$id" >/dev/null ||
-      die "a container of ${2} (${id:0:12}) could not be stopped. The fence is recorded; run ekklesia-install fence again to finish it."
+      die "a container of ${2} (${id:0:12}) could not be stopped. ${stop_again}"
   done
   ids="$(docker ps --quiet --filter "label=${COMPOSE_PROJECT_LABEL}=$1")" ||
-    die "Docker could not list ${2}'s containers. The fence is recorded; run ekklesia-install fence again to finish it."
+    die "Docker could not list ${2}'s containers. ${stop_again}"
   [[ -z "$ids" ]] ||
-    die "${2} still runs a container. The fence is recorded; run ekklesia-install fence again to finish it."
+    die "${2} still runs a container. ${stop_again}"
 }
 
 command_fence() {
@@ -22788,8 +23519,9 @@ command_fence() {
   say "    Every service is stopped, the backup service's too. Their data, configuration and logs stay."
   fault_point fence services
   if [[ -n "$(recorded_backup unit)" ]]; then
+    claims_silence
     remove_backup_mount "$(recorded_backup unit)"
-    say "    The backup share is unmounted, and its unit removed. Nothing on the share was changed."
+    say "    The backup share is unmounted, and its unit removed. No backup on it was changed."
   fi
   fault_point fence share
   printf 'state=fenced\nat=%s\ncompleted=%s\n' "$at" "$(now_moment)" | write_file "$(fenced_file)" 600 root:root
@@ -24949,7 +25681,7 @@ main() {
     ;;
   backup | restore) ;;
   maintenance)
-    [[ "${1-}" =~ ^(certificates|due|prune|anchors|keys|kit)$ ]] || usage
+    [[ "${1-}" =~ ^(certificates|due|prune|anchors|claims|keys|kit)$ ]] || usage
     subject="$1"
     shift
     ;;
@@ -25105,6 +25837,10 @@ main() {
     --put-back | --remove-replaced)
       [[ "$command" == restore && -z "$in_place_action" ]] || usage
       in_place_action="${option#--}"
+      ;;
+    --even-if-running)
+      [[ "$command" == restore ]] || usage
+      restore_even_if_running=1
       ;;
     --compromised-from)
       [[ "$command" == restore && $# -ge 2 && -n "$2" && -z "$restore_compromised_from" ]] || usage

@@ -94,6 +94,8 @@ export type SetupRequest =
   | { readonly ask: "run"; readonly run: string }
   /** Whether the server the backup is from still answers. */
   | { readonly ask: "old" }
+  /** It does, and may: it stops once this one takes over. */
+  | { readonly ask: "anyway" }
   /** Brings back the backup that was found. */
   | { readonly ask: "restore" };
 
@@ -171,6 +173,7 @@ const isRun = (value: unknown): value is string =>
 const REQUESTS: Readonly<Record<SetupRequest["ask"], Fields>> = {
   account: { email: line(254), password: line(1024) },
   again: {},
+  anyway: {},
   backups: PLACE,
   certificate: {},
   cloudflare: { key: isCloudflareKey },
@@ -518,9 +521,15 @@ export interface SetupState {
   readonly place?: string;
   /** When the backup was made that is brought back. */
   readonly backup?: string;
-  /** Whether the server that backup is from still answers. */
-  readonly old?: "off" | "running";
+  readonly old?: OldServer;
 }
+
+const OLD_SERVERS = ["off", "running", "stops", "agreed"] as const;
+/**
+ * The server a backup is from. One that still runs has to be turned off first (`running`), or stops by
+ * itself once this one takes over (`stops`), which the person can agree to (`agreed`).
+ */
+export type OldServer = (typeof OLD_SERVERS)[number];
 
 export function readSetupState(value: unknown): SetupState | undefined {
   const { address, backup, details, job, old, place, problem, reach, stage, step } =
@@ -541,7 +550,7 @@ export function readSetupState(value: unknown): SetupState | undefined {
       : {}),
     ...(line(120)(place) ? { place: String(place) } : {}),
     ...(isMoment(backup) ? { backup } : {}),
-    ...(old === "off" || old === "running" ? { old } : {}),
+    ...((OLD_SERVERS as readonly unknown[]).includes(old) ? { old: old as OldServer } : {}),
   };
 }
 

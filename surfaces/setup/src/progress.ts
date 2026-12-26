@@ -29,14 +29,14 @@ const STEPS: readonly (readonly [step: string, part: Part, share: number])[] = [
   ["services", "data", 9],
   ["ingress", "address", 4],
   ["tunnel", "address", 1],
-  ["backup-destination", "backups", 1],
-  ["backup-service", "backups", 1],
-  ["backup-repositories", "backups", 1],
-  ["backup-job", "backups", 1],
-  ["backup-schedule", "backups", 1],
-  ["doctor", "backups", 5],
+  ["backup-destination", "backups", 3],
+  ["backup-service", "backups", 3],
+  ["backup-repositories", "backups", 5],
+  ["backup-job", "backups", 4],
+  ["backup-schedule", "backups", 4],
+  ["doctor", "backups", 8],
   ["owner", "backups", 1],
-  ["backup-recovery", "backups", 1],
+  ["backup-recovery", "backups", 6],
   ["publish", "backups", 1],
 ];
 const MINUTES = 6;
@@ -69,7 +69,7 @@ const RESTORE_STEPS: readonly (readonly [step: string, part: RestorePart, share:
   ["restore-anchors", "files", 1],
   ["restore-check", "files", 4],
   ["services", "files", 9],
-  ["doctor", "files", 5],
+  ["doctor", "files", 8],
 ];
 /** The installation that is there then takes its address over: an install run, with nothing to download. */
 const TAKEOVER = "takeover ";

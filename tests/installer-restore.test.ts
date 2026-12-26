@@ -792,6 +792,7 @@ describe("restore --plan: the share, read-only, without the backup service", () 
     expect(result.output).toContain(`Restore plan: run ${NEWEST}`);
     expect((await stat(facts)).mode & 0o777).toBe(0o600);
     expect((await readFile(facts, "utf8")).trimEnd().split("\n")).toEqual([
+      "old=none",
       `run=${NEWEST}`,
       "completed=2026-12-07T02:31:40Z",
       "composition=release",

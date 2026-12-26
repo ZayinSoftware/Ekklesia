@@ -1,0 +1,739 @@
+import { execFile } from "node:child_process";
+import {
+  chmod,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { afterAll, describe, expect, it } from "vitest";
+import {
+  INSTALLATION,
+  Installation,
+  removeScratch,
+  repositoryRoot,
+  SHARE,
+} from "./backup-test-support.js";
+
+/**
+ * Who is in charge (ADR 0136 §1, §2, §4): the claims two servers of one installation write on one
+ * backup share, here one directory that both have at their mount point. What a claim is and which
+ * counts; that two servers that claim at once never both succeed; what the minute's tick does while
+ * this server is in charge, while another is, and while the share is away; the gate `api` and `audit`
+ * wait at; and a takeover, which claims before it leaves isolation. The share's own rules, on a real
+ * SMB server, are scripts/test-backup-share-host.sh's.
+ */
+
+const execFileAsync = promisify(execFile);
+const shares: string[] = [];
+afterAll(async () => {
+  await removeScratch();
+  await Promise.all(shares.map((share) => rm(share, { recursive: true, force: true })));
+});
+
+const CLAIMS = `ekklesia-claims/${INSTALLATION}`;
+const BOOT = "5d0f1c6e-0000-4000-8000-000000000001";
+
+/** Two servers, each with its own machine and state, and one share. */
+async function servers(): Promise<{ old: Server; new: Server; share: string }> {
+  const share = await mkdtemp(path.join(tmpdir(), "ekklesia-share-"));
+  shares.push(share);
+  return { old: await Server.on(share, "old"), new: await Server.on(share, "new"), share };
+}
+
+class Server {
+  private constructor(
+    readonly installation: Installation,
+    readonly name: string,
+    readonly share: string,
+  ) {}
+
+  static async on(share: string, name: string): Promise<Server> {
+    const installation = await Installation.create();
+    await installation.recordDestination();
+    const point = path.join(installation.work, "state-root", ".backup", "main");
+    await rm(point, { recursive: true });
+    await symlink(share, point);
+    await writeFile(path.join(installation.work, "boot-id"), `${BOOT}\n`);
+    await writeFile(path.join(installation.work, "uptime"), "20.00 10.00\n");
+    return new Server(installation, name, share);
+  }
+
+  run(script: string, answers?: Record<string, string>) {
+    return this.installation.run(
+      [
+        `host_identity() { printf 'sha256:%s' ${this.name}; }; uname() { echo ${this.name}-server; }`,
+        'boot_id_file="$WORK/boot-id"; uptime_file="$WORK/uptime"',
+        "without_lock() { :; }",
+        script,
+      ].join("\n"),
+      answers === undefined ? {} : { answers },
+    );
+  }
+
+  /** The first claim, or the next one, whatever there is. */
+  async claim(state = "in-charge", reason = "backups"): Promise<void> {
+    const result = await this.run(
+      `claims_root="$(backup_mount_point)"; claims_read; claims_make ${state} ${reason} && claims_alive`,
+    );
+    expect(result.code, result.output).toBe(0);
+  }
+
+  /** The other server's key, as a restore brings it. */
+  async keyFrom(other: Server): Promise<void> {
+    await writeFile(
+      path.join(this.installation.work, "etc", "claims.key"),
+      (await other.installation.read("etc/claims.key")) ?? "",
+    );
+  }
+
+  async state(key: string): Promise<string | undefined> {
+    return new RegExp(`^${key}=(.*)$`, "mu").exec(
+      (await this.installation.read("state/claims")) ?? "",
+    )?.[1];
+  }
+
+  async id(): Promise<string> {
+    return (await this.run("claims_server")).output.trim();
+  }
+}
+
+async function claimFiles(share: string): Promise<string[]> {
+  return (await readdir(path.join(share, CLAIMS)).catch(() => [])).filter((name) =>
+    name.endsWith(".claim"),
+  );
+}
+
+function field(content: string, key: string): string | undefined {
+  return new RegExp(`^${key}=(.*)$`, "mu").exec(content)?.[1];
+}
+
+/** An old server in charge, and a new one with its key. */
+async function moved(): Promise<{ old: Server; new: Server; share: string }> {
+  const both = await servers();
+  const first = await both.old.run("claims_first");
+  expect(first.code, first.output).toBe(0);
+  await both.new.keyFrom(both.old);
+  return both;
+}
+
+describe("a claim", () => {
+  it("is made once with the installation's key, says who and since when, and is authenticated", async () => {
+    const { old, share } = await servers();
+    const first = await old.run("claims_first");
+    expect(first.code, first.output).toBe(0);
+    expect(await old.installation.mode("etc/claims.key")).toBe("600");
+    expect(await old.installation.read("etc/claims.key")).toMatch(/^[0-9a-f]{64}\n$/u);
+    expect(await claimFiles(share)).toEqual(["00000001.claim"]);
+    const claim = await readFile(path.join(share, CLAIMS, "00000001.claim"), "utf8");
+    expect(claim).toMatch(
+      new RegExp(
+        `^format=ekklesia-claim-1\\ninstallation=${INSTALLATION}\\nnumber=1\\nstate=in-charge\\nserver=[0-9a-f]{32}\\nname=old-server\\nat=\\S+Z\\nreason=backups\\nrun=-\\nprevious=-\\nmac=[0-9a-f]{64}\\n$`,
+        "u",
+      ),
+    );
+    expect(field(claim, "server")).toBe(await old.id());
+    // No secret on the share: neither the key nor this server's own number.
+    expect(claim).not.toContain(((await old.installation.read("etc/claims.key")) ?? "x").trim());
+    expect(claim).not.toContain(
+      ((await old.installation.read("state/claims-server")) ?? "x").trim(),
+    );
+    // A later run changes nothing, and its sign of life is there.
+    expect((await old.run("claims_first")).code).toBe(0);
+    expect(await claimFiles(share)).toEqual(["00000001.claim"]);
+    expect(await readdir(path.join(share, CLAIMS))).toContain(`${await old.id()}.alive`);
+    expect(await old.state("result")).toBe("here");
+  });
+
+  it("follows the one before by its digest, and the highest counts", async () => {
+    const { old, new: next, share } = await moved();
+    await next.claim("in-charge", "restore");
+    const [first, second] = await Promise.all(
+      ["00000001.claim", "00000002.claim"].map((name) =>
+        execFileAsync("sha256sum", [path.join(share, CLAIMS, name)]).then(async ({ stdout }) => ({
+          digest: stdout.slice(0, 64),
+          content: await readFile(path.join(share, CLAIMS, name), "utf8"),
+        })),
+      ),
+    );
+    expect(field(second?.content ?? "", "previous")).toBe(`sha256:${first?.digest}`);
+    const read = await old.run(
+      'answers[BACKUP_SHARE]="$(recorded_backup share)"; claims_check; echo "$claims_verdict ${claim[number]} ${claim[name]}"',
+    );
+    expect(read.output).toBe("elsewhere 2 new-server\n");
+  });
+
+  it("counts only when it is this installation's, whole and under its own number", async () => {
+    const { old, new: next, share } = await moved();
+    const verdict = async () =>
+      (
+        await old.run(
+          'answers[BACKUP_SHARE]="$(recorded_backup share)"; claims_check; echo "$claims_verdict ${claim[number]} $claim_highest $claim_unchecked"',
+        )
+      ).output.trim();
+    // Another key's: a server that never had this installation's.
+    await writeFile(path.join(next.installation.work, "etc", "claims.key"), `${"ab".repeat(32)}\n`);
+    const foreign = await next.run(
+      'claims_root="$(backup_mount_point)"; claims_read; claim_highest=1; claims_make in-charge restore || true',
+    );
+    expect(foreign.code, foreign.output).toBe(0);
+    expect(await claimFiles(share)).toContain("00000002.claim");
+    expect(await verdict()).toBe("here 1 2 1");
+    expect((await old.run("status_claims")).output).toContain(
+      "the backup share holds claims that are not this installation's: they do not count",
+    );
+    // A copy of a genuine one under a higher number, one changed, an empty one and one cut short.
+    const genuine = await readFile(path.join(share, CLAIMS, "00000001.claim"), "utf8");
+    await writeFile(path.join(share, CLAIMS, "00000003.claim"), genuine);
+    await writeFile(
+      path.join(share, CLAIMS, "00000004.claim"),
+      genuine.replace("state=in-charge", "state=released").replace("number=1", "number=4"),
+    );
+    await writeFile(path.join(share, CLAIMS, "00000005.claim"), "");
+    await writeFile(path.join(share, CLAIMS, "00000006.claim"), genuine.slice(0, 120));
+    await writeFile(path.join(share, CLAIMS, "7.claim"), genuine);
+    expect(await verdict()).toBe("here 1 6 5");
+  });
+
+  it("is never taken for missing when the share cannot be read, and one that is gone is reported", async () => {
+    const { old, share } = await moved();
+    await old.claim();
+    expect(await old.state("highest")).toBe("2");
+    const away = await old.run(
+      'answers[BACKUP_SHARE]="$(recorded_backup share)"; timeout() { [[ "$*" != *"find ."* ]] || return 124; command timeout "$@"; }; claims_check; echo "$claims_verdict"',
+    );
+    expect(away.output).toBe("unread\n");
+    expect(await old.state("result")).toBe("unread");
+    expect(await old.state("claim-number")).toBe("2");
+    expect((await old.run("status_claims")).output).toContain(
+      "the backup share has not been readable since",
+    );
+    await rm(path.join(share, CLAIMS, "00000002.claim"));
+    const gone = await old.run(
+      'answers[BACKUP_SHARE]="$(recorded_backup share)"; claims_check; echo "$claims_verdict"; status_claims',
+    );
+    expect(gone.output).toContain("here\n");
+    expect(gone.output).toContain("claims are missing on the backup share");
+    expect(await old.state("highest")).toBe("2");
+  });
+});
+
+describe("a server that was fenced", () => {
+  const FENCE = `${STOPS}\nadd_isolation_overlay() { :; }; release_anchors_lock() { :; }; compose() { :; }
+    fence_stop_project() { :; }; remove_backup_mount() { ls "$claims_root/ekklesia-claims/$install_id" >"$WORK/left"; }
+    confirm_name=main; command_fence`;
+  const LOOK = 'claims_root="$(backup_mount_point)"; claims_read; claims_old_server';
+
+  it("gives no sign of life any more, so another need not wait to take over", async () => {
+    const { old, new: next, share } = await moved();
+    expect((await next.run(LOOK)).output).toBe("running");
+    const fenced = await old.run(FENCE);
+    expect(fenced.code, fenced.output).toBe(0);
+    expect(fenced.output).toContain("No backup on it was changed.");
+    expect(await old.installation.lines("left")).toEqual(["00000001.claim"]);
+    expect((await next.run(LOOK)).output).toBe("off");
+    expect(await claimFiles(share)).toEqual(["00000001.claim"]);
+  });
+
+  it("is fenced all the same when the share takes nothing", async () => {
+    const { old } = await moved();
+    const fenced = await old.run(
+      `timeout() { [[ "$*" != *.alive ]] || return 124; command timeout "$@"; }\n${FENCE}`,
+    );
+    expect(fenced.code, fenced.output).toBe(0);
+    expect(await old.installation.read("state/fenced")).toMatch(/^state=fenced\n/u);
+  });
+});
+
+describe("two servers that claim at once", () => {
+  it("never both succeed, and one always does", async () => {
+    const { old, new: next, share } = await moved();
+    await old.claim("released", "move");
+    for (let round = 0; round < 12; round += 1) {
+      const before = (await claimFiles(share)).length;
+      const contend = (server: Server) =>
+        server.run(
+          [
+            'claims_root="$(backup_mount_point)"; claims_read',
+            // Both have read before either writes.
+            `: >"$claims_root/ready-${round}-${server.name}"`,
+            `until [[ -e "$claims_root/ready-${round}-old" && -e "$claims_root/ready-${round}-new" ]]; do :; done`,
+            `status=0; claims_make in-charge cancel || status=$?; echo "$status"`,
+          ].join("\n"),
+        );
+      const results = await Promise.all([contend(old), contend(next)]);
+      expect(results.map(({ output }) => output.trim()).sort(), `round ${round}`).toEqual([
+        "0",
+        "3",
+      ]);
+      expect((await claimFiles(share)).length).toBe(before + 1);
+    }
+  });
+
+  it("pass over a number that was taken but never written, once its taker had its time", async () => {
+    const { old, share } = await moved();
+    await writeFile(path.join(share, CLAIMS, "00000002.claim"), "");
+    const result = await old.run(
+      'without_lock() { echo "$*" >>"$WORK/waits"; }; claims_root="$(backup_mount_point)"; claims_read; claim_highest=1; claims_make in-charge cancel && echo "${claim[number]}"',
+    );
+    expect(result.output, result.output).toBe("3\n");
+    // A minute: longer than a claim may take to be written, after which its writer has given up.
+    expect((await old.installation.lines("waits")).length).toBe(12);
+  });
+
+  it("make none when the share takes nothing", async () => {
+    const { old, share } = await moved();
+    const result = await old.run(
+      'timeout() { [[ "$*" != *"set -C"* ]] || return 1; command timeout "$@"; }; claims_root="$(backup_mount_point)"; claims_read; status=0; claims_make in-charge cancel || status=$?; echo "$status"',
+    );
+    expect(result.output).toBe("1\n");
+    expect(await claimFiles(share)).toEqual(["00000001.claim"]);
+  });
+});
+
+/** The tick, with what it stops standing in for itself: each logs its name. */
+const STOPS = [
+  'calls() { printf "%s\\n" "$*" >>"$WORK/calls"; }',
+  "add_ingress_overlay() { :; }; add_backup_overlay() { :; }; refuse_foreign_resources() { :; }",
+  'fence_stop_project() { calls "stop $1 $(recorded_fence state)"; }',
+  "take_anchors_lock() { calls anchors-lock; }; close_tunnel() { calls tunnel; }",
+  'recorded_network() { [[ "$1" != proxy ]] || cat "$WORK/proxy" 2>/dev/null || true; }',
+  'remove_backup_mount() { calls "unmount $(recorded_fence state)"; }',
+  'remove_maintenance_units() { calls "timers $(recorded_fence state)"; }',
+  'lock_file="$WORK/instance.lock"; state_present() { :; }',
+].join("\n");
+const TICK = `${STOPS}\ncommand_maintenance_claims`;
+
+describe("the minute's look at the claims", () => {
+  it("leaves a sign of life and opens the gate while this server is in charge", async () => {
+    const { old, share } = await moved();
+    const alive = path.join(share, CLAIMS, `${await old.id()}.alive`);
+    await rm(alive);
+    const result = await old.run(TICK);
+    expect(result.code, result.output).toBe(0);
+    // Nothing to say, every minute of the year.
+    expect(result.output).toBe("");
+    expect(await readFile(alive, "utf8")).toMatch(/^\S+Z\n$/u);
+    expect(await old.installation.read("state/start/boot")).toBe(`${BOOT}\n`);
+    expect(await old.installation.lines("calls")).toEqual([]);
+  });
+
+  it("stops this server once another is in charge: services first, then all else, word left, timers last", async () => {
+    const { old, new: next, share } = await moved();
+    await old.run(TICK);
+    await writeFile(path.join(old.installation.work, "proxy"), "tunnel\n");
+    await next.claim("in-charge", "restore");
+    const result = await old.run(TICK);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toMatch(
+      /^server new-server has been in charge of instance main since \S+Z, so it does not run here\. It is stopping\. Nothing is deleted\.$/mu,
+    );
+    expect(await old.installation.lines("calls")).toEqual([
+      "stop ekklesia-main stopping",
+      "stop ekklesia-main_backup stopping",
+      "anchors-lock",
+      "tunnel",
+      "stop ekklesia-main stopping",
+      "stop ekklesia-main_backup stopping",
+      "unmount stopping",
+      "timers stopped",
+    ]);
+    // Nothing that starts again by itself passes the gate.
+    expect(await old.installation.exists("state/start/boot")).toBe(false);
+    expect(await readFile(path.join(share, CLAIMS, `${await old.id()}.stopped`), "utf8")).toMatch(
+      /^claim=2\nat=\S+Z\n$/u,
+    );
+    const record = (await old.installation.read("state/fenced")) ?? "";
+    expect(record).toMatch(
+      /^state=stopped\nat=\S+\nclaim=2\nserver=[0-9a-f]{32}\nname=new-server\nsince=\S+\nmoved=no\ncompleted=\S+\n$/u,
+    );
+    // From then on every command that would start or change it says why.
+    const refused = await old.run("refuse_fenced_instance");
+    expect(refused.code).toBe(1);
+    expect(refused.output).toMatch(
+      /instance main stopped here on \S+, because server new-server has been in charge of it since \S+\. This command would start or change it; nothing was changed\./u,
+    );
+  });
+
+  it("is finished by the next one, wherever it was interrupted", async () => {
+    for (const fault of ["containers", "locked", "noted", "recorded"]) {
+      const { old, new: next } = await moved();
+      await next.claim("in-charge", "restore");
+      const cut = await old.run(`EKKLESIA_INSTALL_FAULT=claims-stop:${fault}\n${TICK}`);
+      expect(cut.code, fault).not.toBe(0);
+      expect(await old.installation.lines("calls"), fault).not.toContain("timers stopped");
+      const again = await old.run(TICK);
+      expect(again.code, again.output).toBe(0);
+      expect((await old.installation.lines("calls")).at(-1), fault).toBe("timers stopped");
+      expect(await old.installation.read("state/fenced"), fault).toMatch(/^state=stopped\n/u);
+    }
+  });
+
+  it("stops nothing while the share is away, and lets a start go on after five minutes", async () => {
+    const { old } = await moved();
+    await writeFile(path.join(old.installation.work, "mountinfo"), "");
+    const early = await old.run(TICK);
+    expect(early.code, early.output).toBe(0);
+    expect(await old.installation.exists("state/start/boot")).toBe(false);
+    await writeFile(path.join(old.installation.work, "uptime"), "300.41 10.00\n");
+    expect((await old.run(TICK)).code).toBe(0);
+    expect(await old.installation.read("state/start/boot")).toBe(`${BOOT}\n`);
+    expect(await old.installation.lines("calls")).toEqual([]);
+    // Back with another server's claim: it stops, however long it ran.
+    const back = await old.run(
+      `claims_share_mounted() { :; }; claims_read() { claim=([number]=2 [state]=in-charge [server]=${"0".repeat(32)} [name]=new-server [at]=2026-12-26T00:00:00Z); claim_highest=2; }\n${TICK}`,
+    );
+    expect(back.code, back.output).toBe(0);
+    expect(await old.installation.lines("calls")).toContain("timers stopped");
+  });
+
+  it("mounts the share again, through this installation's own unit alone, when it was away at the start", async () => {
+    const { old } = await moved();
+    const mounted = (await old.installation.read("mountinfo")) ?? "";
+    await writeFile(path.join(old.installation.work, "mountinfo"), "");
+    await writeFile(path.join(old.installation.work, "mounted"), mounted);
+    const systemd = path.join(old.installation.work, "bin", "systemctl");
+    await writeFile(
+      systemd,
+      '#!/bin/sh\necho "$*" >>"$WORK/systemctl-calls"\n[ "$1" = start ] && cp "$WORK/mounted" "$WORK/mountinfo"\n',
+    );
+    await chmod(systemd, 0o755);
+    const unit = "state\\x2droot-.backup-main.mount";
+    const foreign = await old.run(
+      `backup_unit_state() { echo foreign; }; backup_unit_loaded() { :; }\n${TICK}`,
+    );
+    expect(foreign.code, foreign.output).toBe(0);
+    expect(await old.installation.lines("systemctl-calls")).toEqual([]);
+    const ours = await old.run(
+      `backup_unit_state() { echo ours; }; backup_unit_loaded() { :; }\n${TICK}`,
+    );
+    expect(ours.code, ours.output).toBe(0);
+    expect(await old.installation.lines("systemctl-calls")).toEqual([`start ${unit}`]);
+    expect(await old.state("result")).toBe("here");
+  });
+
+  it("does nothing for an installation without claims, a fenced one, or while another look is under way", async () => {
+    const { old } = await servers();
+    expect((await old.run(TICK)).code).toBe(0);
+    expect(await old.installation.exists("state/claims")).toBe(false);
+    const { old: fenced, new: next } = await moved();
+    await next.claim();
+    await writeFile(path.join(fenced.installation.work, "state", "fenced"), "state=fenced\n");
+    expect((await fenced.run(TICK)).code).toBe(0);
+    expect(await fenced.installation.lines("calls")).toEqual([]);
+    await rm(path.join(fenced.installation.work, "state", "fenced"));
+    const busy = await fenced.run(
+      `exec {held}>>"$(claims_lock_file)"; flock -n "$held"\n( ${TICK} )`,
+    );
+    expect(busy.code, busy.output).toBe(0);
+    expect(await fenced.installation.lines("calls")).toEqual([]);
+  });
+
+  it("is looked at before anything is added to the backups or started", async () => {
+    const { old, new: next } = await moved();
+    const allowed = await old.run('refuse_claimed_elsewhere "Nothing was backed up." && echo ON');
+    expect(allowed.output).toBe("ON\n");
+    await next.claim("in-charge", "restore");
+    const refused = await old.run('refuse_claimed_elsewhere "Nothing was backed up."');
+    expect(refused.code).toBe(1);
+    expect(refused.output).toMatch(
+      /server new-server has been in charge of instance main since \S+Z, so it does not run here\. Nothing was backed up\./u,
+    );
+    const source = await readFile(path.join(repositoryRoot, "deploy", "ekklesia-install"), "utf8");
+    const body = (name: string) => {
+      const start = source.indexOf(`\n${name}() {`);
+      expect(start, name).toBeGreaterThan(0);
+      return source.slice(start, source.indexOf("\n}\n", start));
+    };
+    const before: Array<[string, string]> = [
+      ["backup_ready", "backup_compose up"],
+      ["command_maintenance_anchors", "    anchors_upload"],
+      ["install_run", "verify_composition"],
+    ];
+    for (const [name, act] of before) {
+      const text = body(name);
+      expect(text.indexOf("refuse_claimed_elsewhere"), name).toBeGreaterThan(0);
+      expect(text.indexOf("refuse_claimed_elsewhere"), name).toBeLessThan(text.indexOf(act));
+    }
+  });
+});
+
+describe("the gate api and audit wait at", () => {
+  it("changes their start alone: the same commands the image and compose.yaml give", async () => {
+    const { old } = await servers();
+    const overlay = (await old.run("claims_gate_overlay")).output;
+    const dockerfile = await readFile(path.join(repositoryRoot, "deploy", "Dockerfile"), "utf8");
+    const compose = await readFile(path.join(repositoryRoot, "deploy", "compose.yaml"), "utf8");
+    const image = /^CMD (\[.*\])$/mu.exec(dockerfile)?.[1];
+    expect(overlay).toContain(`  api:\n`);
+    expect(overlay).toContain(`    command: ${image}\n`);
+    const audit = /\n {2}audit:\n[\s\S]*?\n {4}command: (\[.*\])\n/u.exec(compose)?.[1];
+    expect(audit).toContain("audit-worker.js");
+    expect(overlay.slice(overlay.indexOf("  audit:\n"))).toContain(`    command: ${audit}\n`);
+  });
+
+  /** The gate as Compose gives it to the container, with its two files and its clock given here. */
+  async function gate(server: Server): Promise<string> {
+    const overlay = (await server.run("claims_gate_overlay")).output;
+    const script = /- \|\n([\s\S]*?)\n {6}- start\n/u.exec(overlay)?.[1] ?? "";
+    expect(script).toContain('exec "$$@"');
+    return script
+      .replaceAll("$$", "$")
+      .replaceAll("/run/ekklesia/start", path.join(server.installation.work, "state/start"))
+      .replaceAll("/proc/sys/kernel/random/boot_id", path.join(server.installation.work, "boot-id"))
+      .replaceAll("sleep 2", ":");
+  }
+
+  it("opens once the claims were read since the host started, and by itself after five minutes", async () => {
+    const { old } = await servers();
+    const script = await gate(old);
+    const start = () =>
+      execFileAsync("/bin/sh", [
+        "-euc",
+        `${script.replace("waited=0", "waited=0; count() { :; }")}`,
+        "start",
+        "sh",
+        "-c",
+        "echo STARTED",
+      ]);
+    // Never read: five minutes, then it starts all the same.
+    const closed = await execFileAsync("/bin/sh", [
+      "-euc",
+      script.replace('exec "$@"', 'echo "after $waited"'),
+      "start",
+    ]);
+    expect(closed.stdout).toBe("after 300\n");
+    expect((await old.run("claims_gate_open")).code).toBe(0);
+    expect((await start()).stdout).toBe("STARTED\n");
+    const open = await execFileAsync("/bin/sh", [
+      "-euc",
+      script.replace('exec "$@"', 'echo "after $waited"'),
+      "start",
+    ]);
+    expect(open.stdout).toBe("after 0\n");
+    // A host that started again since has another boot: what was read before does not count.
+    await writeFile(path.join(old.installation.work, "boot-id"), "another\n");
+    const again = await execFileAsync("/bin/sh", [
+      "-euc",
+      script.replace('exec "$@"', 'echo "after $waited"'),
+      "start",
+    ]);
+    expect(again.stdout).toBe("after 300\n");
+  });
+});
+
+describe("whether the old server still runs", () => {
+  const LOOK =
+    'claims_root="$(backup_mount_point)"; claims_read; claims_old_server; echo; claims_age "${claim[server]-}"';
+
+  it("is told by the share's own clock", async () => {
+    const { old, new: next, share } = await moved();
+    const alive = path.join(share, CLAIMS, `${await old.id()}.alive`);
+    expect((await next.run(LOOK)).output).toMatch(/^running\n[0-9]$/u);
+    const ago = async (seconds: number) => {
+      const moment = new Date(Date.now() - seconds * 1000);
+      await utimes(alive, moment, moment);
+    };
+    await ago(170);
+    expect((await next.run(LOOK)).output).toMatch(/^running\n17[0-9]$/u);
+    await ago(200);
+    expect((await next.run(LOOK)).output).toMatch(/^off\n20[0-9]$/u);
+    // A clock that was set back since: alive, never off.
+    await ago(-4000);
+    expect((await next.run(LOOK)).output).toBe("running\n0");
+    await rm(alive);
+    expect((await next.run(LOOK)).output).toBe("off\n");
+    // Nothing is left of the look.
+    expect(
+      (await readdir(path.join(share, CLAIMS))).filter((name) => name.startsWith(".")),
+    ).toEqual([]);
+  });
+
+  it("is watched for three minutes by an account that may not write", async () => {
+    const { old, new: next, share } = await moved();
+    const alive = path.join(share, CLAIMS, `${await old.id()}.alive`);
+    const readOnly = 'claims_age() { return 1; }; without_lock() { echo "$*" >>"$WORK/waits"; }';
+    const still = await next.run(`${readOnly}\n${LOOK.split("; echo;")[0]}`);
+    expect(still.output).toBe("off");
+    expect((await next.installation.lines("waits")).length).toBe(12);
+    const signs = await next.run(
+      `claims_age() { return 1; }; without_lock() { echo again >${JSON.stringify(alive)}; }\n${LOOK.split("; echo;")[0]}`,
+    );
+    expect(signs.output).toBe("running");
+  });
+
+  it("is nothing to ask of an installation that let go, or never claimed", async () => {
+    const { old, new: next } = await moved();
+    await old.claim("released", "move");
+    expect((await next.run(LOOK)).output).toMatch(/^released\n/u);
+    const { new: fresh } = await servers();
+    expect((await fresh.run(`${LOOK.split("; echo;")[0]}`)).output).toBe("none");
+  });
+
+  it("is what a restore finds, with the run's own key, before anything is made", async () => {
+    const { old, new: next } = await moved();
+    const key = ((await old.installation.read("etc/claims.key")) ?? "").trim();
+    await rm(path.join(next.installation.work, "etc", "claims.key"));
+    const look = (script: string) =>
+      next.run(
+        [
+          `restore_chosen_file() { [[ "$1" == etc/claims.key ]] && printf '%s\\n' ${key}; }`,
+          `restore_chosen[installation]=${INSTALLATION}; restore_chosen[run]=20261226T000000Z-0a0b0c0d; restore_chosen[completed]=2026-12-26T00:00:00Z`,
+          `answers[RESTORE_SHARE]=${SHARE}; answers[RESTORE_SHARE_CREDENTIALS]=/unused; install_id=other`,
+          script,
+        ].join("\n"),
+      );
+    expect((await look("claims_look")).output).toMatch(/^1 running old-server \S+Z -\n$/u);
+    // Without the key, as in a run made before there were claims.
+    expect((await look("restore_chosen_file() { return 1; }; claims_look")).output).toBe(
+      "0 none\n",
+    );
+    const refused = await look("restore_claims_check");
+    expect(refused.code).toBe(1);
+    expect(refused.output).toMatch(
+      /server old-server, in charge of this installation since \S+Z, is still running\. What was added there since run 20261226T000000Z-0a0b0c0d \(2026-12-26T00:00:00Z\) would be lost\./u,
+    );
+    const anyway = await look(
+      'restore_even_if_running=1; restore_claims_check; echo "$restore_claim"',
+    );
+    expect(anyway.code, anyway.output).toBe(0);
+    expect(anyway.output).toMatch(/\n1 running old-server \S+Z -\n$/u);
+  });
+});
+
+describe("a takeover claims before it leaves isolation", () => {
+  const RUN = "20261226T000000Z-0a0b0c0d";
+  const TAKE = "claims_take_over && echo IN-CHARGE";
+  const restored = (server: Server, claim: string) =>
+    writeFile(
+      path.join(server.installation.work, "state", "restore"),
+      `mode=takeover\nrun=${RUN}\n${claim === "" ? "" : `claim=${claim}\n`}result=verified\n`,
+    );
+
+  it("after a server that let go, or gives no sign of life", async () => {
+    for (const how of ["released", "off"] as const) {
+      const { old, new: next, share } = await moved();
+      let number = 1;
+      if (how === "released") {
+        await old.claim("released", "move");
+        number = 2;
+      } else {
+        await rm(path.join(share, CLAIMS, `${await old.id()}.alive`));
+      }
+      await restored(next, `${number} ${how} old-server`);
+      const result = await next.run(TAKE);
+      expect(result.code, result.output).toBe(0);
+      expect(result.output).toBe("IN-CHARGE\n");
+      const claim = await readFile(path.join(share, CLAIMS, `0000000${number + 1}.claim`), "utf8");
+      expect(field(claim, "state")).toBe("in-charge");
+      expect(field(claim, "reason")).toBe("restore");
+      expect(field(claim, "run")).toBe(RUN);
+      expect(field(claim, "server")).toBe(await next.id());
+      // Run again, as after an interruption: it is in charge already.
+      expect((await next.run(TAKE)).output).toBe("IN-CHARGE\n");
+      expect((await claimFiles(share)).length).toBe(number + 1);
+    }
+  });
+
+  it("waits for a server that still ran, until it says that it has stopped", async () => {
+    const { old, new: next, share } = await moved();
+    await restored(next, "1 running old-server");
+    const stopped = path.join(share, CLAIMS, `${await old.id()}.stopped`);
+    const result = await next.run(
+      [
+        // The old server notices at its third look.
+        `without_lock() { echo "$*" >>"$WORK/waits"; (($(wc -l <"$WORK/waits") < 3)) || printf 'claim=2\\nat=now\\n' >${JSON.stringify(stopped)}; }`,
+        TAKE,
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("Waiting for old-server to stop, five minutes at most:");
+    expect(result.output).toContain("    old-server has stopped.\nIN-CHARGE\n");
+    expect(await next.installation.lines("waits")).toEqual(["sleep 10", "sleep 10", "sleep 10"]);
+    expect(await next.installation.exists("state/claims-waiting")).toBe(false);
+  });
+
+  it("waits no longer than five minutes without a sign of life, and again after an interruption", async () => {
+    const { old, new: next, share } = await moved();
+    await restored(next, "1 running old-server");
+    const cut = await next.run(`EKKLESIA_INSTALL_FAULT=claims:taken\n${TAKE}`);
+    expect(cut.code).not.toBe(0);
+    expect(await next.installation.read("state/claims-waiting")).toMatch(
+      /^[0-9a-f]{32} old-server\n$/u,
+    );
+    const alive = path.join(share, CLAIMS, `${await old.id()}.alive`);
+    const again = await next.run(
+      [
+        // The power went on the old one: its last sign grows older.
+        `without_lock() { echo "$*" >>"$WORK/waits"; touch -d "$((100 * $(wc -l <"$WORK/waits"))) seconds ago" ${JSON.stringify(alive)}; }`,
+        TAKE,
+      ].join("\n"),
+    );
+    expect(again.code, again.output).toBe(0);
+    expect(again.output).toContain("IN-CHARGE");
+    expect((await next.installation.lines("waits")).length).toBe(3);
+    expect((await claimFiles(share)).length).toBe(2);
+  });
+
+  it("changes nothing when the old server came back, or another took charge since", async () => {
+    const { old, new: next, share } = await moved();
+    await restored(next, "1 off old-server");
+    const back = await next.run(TAKE);
+    expect(back.code).toBe(1);
+    expect(back.output).toContain(
+      "server old-server, in charge of this installation, is running again. This one stays isolated, and nothing was changed.",
+    );
+    // A move that was cancelled there: the number is its own again.
+    await old.claim("released", "move");
+    await restored(next, "2 released old-server");
+    await old.claim("in-charge", "cancel");
+    const cancelled = await next.run(TAKE);
+    expect(cancelled.code).toBe(1);
+    expect(cancelled.output).toMatch(
+      /server old-server has been in charge of this installation since \S+Z, after this restore was made\. This one stays isolated, and nothing was changed\./u,
+    );
+    expect((await claimFiles(share)).length).toBe(3);
+    // Lost in the same moment.
+    await restored(next, "3 running old-server");
+    const lost = await next.run(`claims_make() { claim[name]=old-server; return 3; }\n${TAKE}`);
+    expect(lost.code).toBe(1);
+    expect(lost.output).toContain("server old-server took charge of this installation just now.");
+  });
+
+  it("claims for an installation that never did, and says what no share, or another key, leaves unseen", async () => {
+    const { new: next, share } = await servers();
+    await restored(next, "0 none");
+    expect((await next.run(TAKE)).output).toBe("IN-CHARGE\n");
+    expect(await claimFiles(share)).toEqual(["00000001.claim"]);
+    expect(await next.installation.mode("etc/claims.key")).toBe("600");
+    // A run from before there were claims, on a share where the old server has made some since.
+    const { old, new: other, share: second } = await servers();
+    expect((await old.run("claims_first")).code).toBe(0);
+    await restored(other, "0 none");
+    const unseen = await other.run(TAKE);
+    expect(unseen.code, unseen.output).toBe(0);
+    expect(unseen.output).toContain("claims this installation's key does not open");
+    expect((await claimFiles(second)).length).toBe(2);
+    const later = await other.run(TAKE, { BACKUP_SHARE: "later" });
+    expect(later.code, later.output).toBe(0);
+    expect(later.output).toContain("no backup share is set up");
+  });
+
+  it("is made after every check that can refuse the run, and before anything stops", async () => {
+    const source = await readFile(path.join(repositoryRoot, "deploy", "ekklesia-install"), "utf8");
+    const install = source.slice(
+      source.indexOf("\ninstall_run() {"),
+      source.indexOf("\n}\n", source.indexOf("\ninstall_run() {")),
+    );
+    const taking = install.indexOf("    claims_take_over\n");
+    expect(taking).toBeGreaterThan(install.indexOf("    plan_hostname_claim\n"));
+    expect(taking).toBeLessThan(install.indexOf('    write_network "${claimed_subnets[@]}"\n'));
+    expect(taking).toBeLessThan(install.indexOf("    restore_leave_isolation\n"));
+  });
+});

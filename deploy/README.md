@@ -1340,6 +1340,39 @@ systemctl list-timers 'ekklesia-*-anchors.timer'          # when the next copy i
 sudo deploy/ekklesia-install maintenance anchors --instance main   # copy now, if the file changed
 ```
 
+#### Which server is in charge
+
+One server at a time runs an installation. With a share, which one is written there, as **claims**
+(ADR 0136), so an old server that is switched on after another took over stops by itself:
+
+- **In `ekklesia-claims/<installation id>/` on the share,** beside the repositories and outside them.
+  Each claim is one small file with a number, and says which server is in charge, or has let go, since
+  when and why. A number is taken by creating its file, which the share's server does for one server
+  alone, so two that claim at once never both succeed. The highest counts, and none is ever changed or
+  removed. Each is authenticated with the installation's own key (`<ETC_ROOT>/<instance>/claims.key`),
+  which every backup holds. Claims hold no secret.
+- **The first claim** is made with the nightly backup's schedule, by the first install run of an
+  installer that knows them, on an installation set up before as well.
+- **Every minute,** `ekklesia-<instance>-<installation>-claims.timer` runs `ekklesia-install
+  maintenance claims`. While this server is in charge, it leaves a sign of life beside the claims, and
+  mounts the share again if it was away when the host started.
+- **Once another server is in charge, this one stops,** as `fence` stops one, but not for good: its
+  services, tunnel, timers and backup service stop, the share is unmounted, and nothing is deleted. It
+  leaves word on the share that it has stopped. `status` says which server is in charge, and from then
+  on `install`, `backup` and every other command that would start or change it refuses.
+- **At a start, `api` and `audit` wait** until the claims were read since this host started, so a
+  server that was off finds out before it does anything. With the share away they start after five
+  minutes: a storage that is down never keeps the installation offline. A running server goes on
+  without the share, and stops when it is back and says that another is in charge.
+- **A backup and a copy of the anchors** look at the claims first, so an old server never adds to the
+  repositories of the one in charge.
+
+What it does not do: a server that cannot reach the share cannot know, and keeps running. An
+installation without a share has no claims. A copy of a virtual machine passes for its original: switch
+one of them off. And whoever can write to the share can remove claims; the servers go on, and `status`
+says that some are missing. It guards against accidents, not against a stolen server: that needs
+[recovering from a compromise](#recovering-from-a-compromise).
+
 #### Planning a restore
 
 A restore rebuilds an installation from a complete backup run, isolated, and lets it out of isolation
@@ -1510,6 +1543,12 @@ differences, and then `install` takes it over.
   the share ended there, the old host cut off from the network or stopped, and nothing of the
   installation served by it (its DNS name, tunnel connector or ingress gone or moved). The installer
   cannot see the storage server: this is your confirmation, and the restore stops without it.
+- **An old server that still runs is seen** by its claim on the share ([Which server is in
+  charge](#which-server-is-in-charge)): it gave a sign of life in the last three minutes. The restore
+  then stops before anything is made, since what was added there since the run would be lost. Fence it,
+  or turn it off and wait three minutes, or give `--even-if-running`: it then stops by itself once this
+  one takes over. An account that can only read the share works too, and takes three minutes longer to
+  tell. A run from before there were claims says nothing of it.
 - **The installation's own names.** `HOSTNAME` and `STORAGE_HOSTNAME` must be the run's: a takeover
   becomes the installation. A new name is a change of its own, once the takeover is done.
 - **The live signing key.** Proved by its fingerprint as in a proof, then restored into
@@ -1520,11 +1559,12 @@ differences, and then `install` takes it over.
   installation's own answers: its `PROXY`, `PRIVATE` and ingress, and its `BACKUP_SHARE` with
   `BACKUP_SHARE_CREDENTIALS` holding the share's new password. The run makes every check that can
   refuse it first (the tunnel and proxy checks, and the host names claimed under the host name lock),
-  and records how the installation is reached (its `PROXY` replaces the restore's `none`, and its
+  claims the installation on the share, waits for an old server that still ran to stop (five minutes
+  at most), and records how the installation is reached (its `PROXY` replaces the restore's `none`, and its
   `PRIVATE` the one recorded with it, which decided nothing there). Only then does it stop the
   isolated services and remove the isolation overlay, and it brings the instance onto the network
   through its normal steps, under their normal authorization. A refused run leaves it isolated and
-  `verified`. Until every step has run, `status` shows it as being taken over, not yet the live
+  `verified`, and so does one that finds that another server took charge since the restore began. Until every step has run, `status` shows it as being taken over, not yet the live
   installation, and only `install` continues it, held to the `PROXY` and `PRIVATE` it began with; then
   it is recorded `taken-over`.
 - **Its backups continue in the run's repositories, and only in them.** The restore records each
@@ -1578,7 +1618,7 @@ sudo deploy/ekklesia-install fence --answers answers.env
   `tunnel-provision`, `ca-rotate` and `proxy-client` (all but `list`) refuse the instance, so nothing
   starts again what the fence stops.
 - **Then, in order,** it closes the tunnel's path (for `PROXY=tunnel`), removes the nightly
-  maintenance's and the anchors' timers, stops every container of the installation and of its backup
+  maintenance's, the anchors' and the claims' timers, stops every container of the installation and of its backup
   service, and unmounts the backup share and removes its unit.
 - **It reports only what it confirmed.** A timer counts as removed once systemd answers that it is
   stopped and no longer loaded, and the share as unmounted once the kernel's mount table, read whole,

@@ -151,6 +151,7 @@ caddy() { cat "$WORK/caddy-version" 2>/dev/null; }
 refuse_public_proxy() { [[ ! -f "$WORK/web-public" ]] || die "it is public."; }
 tunnel_check() { cat "$WORK/connector" 2>/dev/null; }
 timeout() {
+  [[ "$1" != -k ]] || shift 2
   shift
   if [[ "$1" == bash ]]; then
     printf '%s\n' "$5" >"$WORK/knocked"
@@ -174,6 +175,9 @@ curl() {
   [[ "$*" != *OPTIONS* ]] || { cat "$WORK/files-say" 2>/dev/null; return 0; }
   if [[ -f "$WORK/answers" ]] && grep -qxF -- "\${*: -2:1} \${*: -1}" "$WORK/answers"; then printf 200; else printf 000; fi
 }
+# The claims on the backup place (ADR 0136), where a test has put some.
+claims_open() { printf '%s\n' "$*" >"$WORK/claims-asked"; [[ -d "$WORK/share" ]] && claims_root="$WORK/share"; }
+claims_close() { :; }
 df() { printf 'x\nx %s x %s\n' 9000000 "$(cat "$WORK/free" 2>/dev/null || echo 5000000)"; }
 mountinfo_file="$WORK/mountinfo"
 exec {operator_input}<&0 </dev/null
@@ -1488,6 +1492,83 @@ describe("bringing an installation back", () => {
     expect(await ask({ ask: "old" })).toEqual({ ok: false, problem: "server" });
     expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "server" });
     expect((await did()).filter((line) => line === START)).toHaveLength(1);
+  });
+
+  describe("from a server that would see this one take over", () => {
+    const CLAIMS_KEY = "ab".repeat(32);
+    /** The old server's claim on the backup place, and its sign of life, so many seconds ago. */
+    async function claims(state: string, ago: number): Promise<void> {
+      await mkdir(path.join(work, "share"), { recursive: true });
+      const made = await run(
+        [
+          'mkdir -p "$state_directory"; claims_root="$WORK/share"',
+          `claims_key_value=${CLAIMS_KEY}; install_id=${BACKUP.installation}`,
+          `claims_read; claims_make ${state} backups; claims_alive; claims_server >"$WORK/old-server"`,
+          'rm -r "$state_directory"',
+        ].join("\n"),
+      );
+      expect(made.code, made.err).toBe(0);
+      const alive = path.join(
+        work,
+        "share/ekklesia-claims",
+        BACKUP.installation,
+        `${(await read("old-server")).trim()}.alive`,
+      );
+      const moment = new Date(Date.now() - ago * 1000);
+      await utimes(alive, moment, moment);
+    }
+    const STOPS = { ...FOUND, old: "stops" };
+    const seen = { "claims-key": CLAIMS_KEY } as Parameters<typeof finds>[0];
+
+    it("asks to move, or to have it stop, and says so to the installer", async () => {
+      await backups();
+      await claims("in-charge", 20);
+      await ask(FIND);
+      expect(await finds(seen)).toEqual(STOPS);
+      expect(await read("claims-asked")).toBe(
+        `//192.168.1.40/backups ${work}/home/share.credentials\n`,
+      );
+      expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "running" });
+      expect(await ask({ ask: "anyway" })).toEqual({ ok: true });
+      expect(await shown()).toEqual({ ...FOUND, old: "agreed" });
+      expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+      await restores();
+      await run("command_work");
+      expect((await read("asked")).trim().split("\n")).toEqual([
+        `${ASKED.restore()} --even-if-running`,
+        ASKED.install(),
+      ]);
+    });
+
+    it("goes on once it gives no more sign of life, or was moved from", async () => {
+      await backups();
+      await claims("in-charge", 400);
+      await ask(FIND);
+      expect(await finds(seen)).toEqual(FOUND);
+      expect(await ask({ ask: "anyway" })).toEqual({ ok: false, problem: "stage" });
+      await claims("in-charge", 0);
+      expect(await ask({ ask: "old" })).toEqual({ ok: true });
+      expect(await shown()).toEqual(STOPS);
+      await claims("released", 0);
+      expect(await ask({ ask: "old" })).toEqual({ ok: true });
+      expect(await shown()).toEqual(FOUND);
+      expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+    });
+
+    it("has to be turned off when it can't see the backup place", async () => {
+      await backups();
+      await claims("in-charge", 400);
+      await writeFile(path.join(work, "names"), "grace.local 192.168.1.10\n");
+      await ask(FIND);
+      expect(await finds(seen)).toEqual({ ...FOUND, old: "running" });
+      expect(await ask({ ask: "anyway" })).toEqual({ ok: false, problem: "stage" });
+      // Agreed while it could, and it can't any more.
+      await claims("in-charge", 0);
+      await ask({ ask: "old" });
+      expect(await ask({ ask: "anyway" })).toEqual({ ok: true });
+      await claims("in-charge", 400);
+      expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "running" });
+    });
   });
 
   /** An installer that keeps what it is asked, and records what a restore and an install run do. */
