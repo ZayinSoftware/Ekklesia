@@ -17,6 +17,7 @@ const BACKUPS = {
   username: "CHURCH\\backups",
 };
 const CODE = "ABCADEFDGHI3JKL2MNOGPQR7STUJVWXH";
+const RUN = "20261225T083000Z-4d4d4d4d";
 const ACCOUNT = { ask: "account", email: "pat@example.org", password: "seven quiet lanterns" };
 
 const KEY = "TEST-ONLY-key-0123456789abcdef";
@@ -44,6 +45,11 @@ describe("what the page may ask", () => {
       { address: "gracechurch.example", ask: "router" },
       { address: "app.xn--gracekirche-abc.xn--p1ai", ask: "ports" },
       { ask: "leave" },
+      { ...BACKUPS, ask: "find", code: CODE },
+      { ask: "older" },
+      { ask: "run", run: RUN },
+      { ask: "old" },
+      { ask: "restore" },
     ]) {
       expect(readSetupRequest(request)).toEqual(request);
     }
@@ -114,6 +120,17 @@ describe("what the page may ask", () => {
       { ask: "kept", last: "MN231" },
       { ask: "code", code: "A".repeat(32) },
       { ask: "code", code: "MN23" },
+      { ...BACKUPS, ask: "find" },
+      { ...BACKUPS, ask: "find", code: "A".repeat(32) },
+      { ...BACKUPS, code: CODE },
+      { ask: "find", code: CODE },
+      ...["", "latest", `${RUN}\n`, `${RUN} --force`, "../20261225T083000Z-4d4d4d4d"].map(
+        (run) => ({
+          ask: "run",
+          run,
+        }),
+      ),
+      { ask: "restore", run: RUN },
     ]) {
       expect(readSetupRequest(value), JSON.stringify(value)).toBeUndefined();
     }

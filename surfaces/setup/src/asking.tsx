@@ -5,10 +5,13 @@ import { REFUSED } from "./copy.js";
 export type Ask = (request: SetupRequest) => Promise<SetupAnswer | undefined>;
 export type Refusal = Extract<SetupAnswer, { ok: false }>;
 
-/** Asks, and holds the button until there is an answer. What was refused is said beside it. */
-export function useAsk(ask: Ask) {
+/**
+ * Asks, and holds the button until there is an answer. What was refused is said beside it, and `before`
+ * is what another screen was refused already.
+ */
+export function useAsk(ask: Ask, before?: Refusal) {
   const [asking, setAsking] = useState(false);
-  const [refused, setRefused] = useState<Refusal>();
+  const [refused, setRefused] = useState(before);
   const forget = useCallback(() => setRefused(undefined), []);
   const send = useCallback(
     async (request: SetupRequest): Promise<SetupAnswer | undefined> => {

@@ -11,7 +11,7 @@ import { isKitCode } from "./recovery-kit.js";
  */
 export type SetupReach = "church" | "cloudflare" | "router" | "trial";
 
-/** Where backups go (ADR 0135 §9), and the login for it. */
+/** Where backups go, or are (ADR 0135 §9, §10), and the login for it. */
 export interface BackupPlace {
   /** What the person knows it by: the name it was found under, or what they typed. */
   readonly label: string;
@@ -58,7 +58,17 @@ export type SetupRequest =
   /** The certificate a device has to trust before it can open the installation. */
   | { readonly ask: "certificate" }
   /** Setup is over: nothing listens any more. */
-  | { readonly ask: "leave" };
+  | { readonly ask: "leave" }
+  /** Looks for the newest backup that this kit opens there (ADR 0135 §10). */
+  | ({ readonly ask: "find"; readonly code: string } & BackupPlace)
+  /** The other backups there. */
+  | { readonly ask: "older" }
+  /** Another backup than the newest. */
+  | { readonly ask: "run"; readonly run: string }
+  /** Whether the server the backup is from still answers. */
+  | { readonly ask: "old" }
+  /** Brings back the backup that was found. */
+  | { readonly ask: "restore" };
 
 type Check = (value: unknown) => boolean;
 
@@ -111,27 +121,38 @@ const REACHES: Readonly<Record<SetupReach, Fields>> = {
 const isReach = (value: unknown): value is SetupReach =>
   typeof value === "string" && Object.hasOwn(REACHES, value);
 
+const PLACE: Fields = {
+  folder: isStorageFolder,
+  label: line(120),
+  password: line(256),
+  server: isStorageServer,
+  username: line(256),
+};
+const isCode: Check = (value) => typeof value === "string" && isKitCode(value);
+/** A backup's own name, which says when it was begun. */
+const isRun = (value: unknown): value is string =>
+  typeof value === "string" && /^\d{8}T\d{6}Z-[0-9a-f]{8}$/.test(value);
+
 /** Every request there is, and all of its fields but those of the way of being reached. */
 const REQUESTS: Readonly<Record<SetupRequest["ask"], Fields>> = {
   account: { email: line(254), password: line(1024) },
   again: {},
-  backups: {
-    folder: isStorageFolder,
-    label: line(120),
-    password: line(256),
-    server: isStorageServer,
-    username: line(256),
-  },
+  backups: PLACE,
   certificate: {},
   cloudflare: { key: isCloudflareKey },
-  code: { code: (value) => typeof value === "string" && isKitCode(value) },
+  code: { code: isCode },
+  find: { ...PLACE, code: isCode },
   kept: { last: (value) => typeof value === "string" && /^[A-Z2-7]{4}$/.test(value) },
   kit: {},
   leave: {},
   "no-backups": {},
+  old: {},
+  older: {},
   ports: { address: isWebAddress },
   reach: { reach: isReach },
+  restore: {},
   router: { address: isWebAddress },
+  run: { run: isRun },
   storage: {},
 };
 
@@ -191,6 +212,14 @@ const PROBLEMS = [
   "readonly",
   "space",
   "unreachable",
+  // About a backup to bring back.
+  "backup",
+  "empty",
+  "history",
+  "reach",
+  "restore",
+  "running",
+  "version",
   // About work that stopped.
   "address",
   "backups",
@@ -251,6 +280,12 @@ export interface KitPage {
   readonly byHand: readonly KitValue[];
 }
 
+/** A backup that can be brought back, and when it was made. */
+export interface OlderBackup {
+  readonly run: string;
+  readonly at: string;
+}
+
 /** An answer, with what the request asked for in fields of its own. */
 export type SetupAnswer =
   | {
@@ -258,6 +293,7 @@ export type SetupAnswer =
       readonly certificate?: string;
       readonly kit?: KitPage;
       readonly names?: PublicNames;
+      readonly older?: readonly OlderBackup[];
       readonly ports?: PublicPorts;
       readonly storage?: readonly StorageServer[];
       readonly zones?: readonly string[];
@@ -318,8 +354,22 @@ function readPorts(value: unknown): PublicPorts | undefined {
   return known(web) && known(secure) ? { "443": secure, "80": web } : undefined;
 }
 
+/** A moment as the installer writes one, in UTC. */
+const isMoment = (value: unknown): value is string =>
+  typeof value === "string" &&
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(value) &&
+  !Number.isNaN(Date.parse(value));
+
+const readOlder = (value: unknown): OlderBackup[] | undefined =>
+  Array.isArray(value)
+    ? value.flatMap((backup) => {
+        const { at, run } = record(backup) ?? {};
+        return isRun(run) && isMoment(at) ? [{ at, run }] : [];
+      })
+    : undefined;
+
 export function readSetupAnswer(value: unknown): SetupAnswer | undefined {
-  const { certificate, free, kit, names, needed, ok, ports, problem, storage, zones } =
+  const { certificate, free, kit, names, needed, ok, older, ports, problem, storage, zones } =
     record(value) ?? {};
   if (ok === false) {
     return {
@@ -335,11 +385,13 @@ export function readSetupAnswer(value: unknown): SetupAnswer | undefined {
   const found = readStorage(storage);
   const publicNames = readNames(names);
   const publicPorts = readPorts(ports);
+  const backups = readOlder(older);
   return {
     ok,
     ...(typeof certificate === "string" ? { certificate } : {}),
     ...(page ? { kit: page } : {}),
     ...(publicNames ? { names: publicNames } : {}),
+    ...(backups ? { older: backups } : {}),
     ...(publicPorts ? { ports: publicPorts } : {}),
     ...(found ? { storage: found } : {}),
     ...(Array.isArray(zones) ? { zones: zones.filter(isWebAddress) } : {}),
@@ -349,6 +401,7 @@ export function readSetupAnswer(value: unknown): SetupAnswer | undefined {
 const STAGES = [
   "start",
   "backups",
+  "found",
   "working",
   "stopped",
   "account",
@@ -357,7 +410,7 @@ const STAGES = [
   "ready",
 ] as const;
 export type SetupStage = (typeof STAGES)[number];
-const JOBS = ["install", "account", "kit"] as const;
+const JOBS = ["install", "account", "kit", "find", "restore", "takeover"] as const;
 export type SetupJob = (typeof JOBS)[number];
 
 /** How far setup is, as the server knows it. The page shows this, and keeps nothing of its own. */
@@ -375,10 +428,15 @@ export interface SetupState {
   readonly address?: string;
   /** Where backups go, as the person knows it. An installation without backups has none. */
   readonly place?: string;
+  /** When the backup was made that is brought back. */
+  readonly backup?: string;
+  /** Whether the server that backup is from still answers. */
+  readonly old?: "off" | "running";
 }
 
 export function readSetupState(value: unknown): SetupState | undefined {
-  const { address, details, job, place, problem, reach, stage, step } = record(value) ?? {};
+  const { address, backup, details, job, old, place, problem, reach, stage, step } =
+    record(value) ?? {};
   if (!(STAGES as readonly unknown[]).includes(stage)) {
     return undefined;
   }
@@ -394,6 +452,8 @@ export function readSetupState(value: unknown): SetupState | undefined {
       ? { address }
       : {}),
     ...(line(120)(place) ? { place: String(place) } : {}),
+    ...(isMoment(backup) ? { backup } : {}),
+    ...(old === "off" || old === "running" ? { old } : {}),
   };
 }
 

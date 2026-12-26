@@ -98,10 +98,7 @@ export function Choices<Value extends string>(props: {
       {props.choices.map(({ hint, icon, title, value }) => (
         <label className="setup-choice" key={value}>
           <Icon name={icon} size={24} />
-          <span className="setup-choice__words">
-            <span className="setup-choice__title">{title}</span>
-            {hint === undefined ? undefined : <span className="setup-choice__hint">{hint}</span>}
-          </span>
+          <Words hint={hint} title={title} />
           <input
             checked={props.value === value}
             className="ek-radio__input ek-focusable"
@@ -116,10 +113,63 @@ export function Choices<Value extends string>(props: {
   );
 }
 
+/** Where somebody can go, each a card. */
+export function Doors<Value extends string>(props: {
+  readonly doors: readonly Choice<Value>[];
+  readonly open: (value: Value) => void;
+}): ReactElement {
+  return (
+    <div className="setup-choices">
+      {props.doors.map(({ hint, icon, title, value }) => (
+        <button
+          className="setup-choice setup-choice--door ek-focusable"
+          key={value}
+          onClick={() => props.open(value)}
+          type="button"
+        >
+          <Icon name={icon} size={24} />
+          <Words hint={hint} title={title} />
+          <Icon name="goes" />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Words(props: {
+  readonly hint?: string | undefined;
+  readonly title: string;
+}): ReactElement {
+  return (
+    <span className="setup-choice__words">
+      <span className="setup-choice__title">{props.title}</span>
+      {props.hint === undefined ? undefined : (
+        <span className="setup-choice__hint">{props.hint}</span>
+      )}
+    </span>
+  );
+}
+
+/** One thing there is: a backup, a server, an address. */
+export function Panel(props: {
+  readonly children?: ReactNode;
+  readonly hint?: string | undefined;
+  readonly icon: IconName;
+  readonly title: string;
+}): ReactElement {
+  return (
+    <div className="setup-panel setup-thing">
+      <Icon name={props.icon} size={24} />
+      <Words hint={props.hint} title={props.title} />
+      {props.children}
+    </div>
+  );
+}
+
 /** Something that went wrong: what, what now, and the installer's own words for whoever helps. */
 export function Problem(props: {
   readonly title: string;
-  readonly advice: string;
+  readonly advice: ReactNode;
   readonly details?: string | undefined;
 }): ReactElement {
   return (

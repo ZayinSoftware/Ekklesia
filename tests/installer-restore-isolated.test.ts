@@ -1010,8 +1010,29 @@ describe("restore: a proof, stopped or proved", () => {
     );
     result = await installation.run([TARGET, "proof_restore_copy || echo NOT-A-COPY"].join("\n"));
     expect(result.output).toContain("NOT-A-COPY");
+    // A takeover's is one until an install run takes it over: from then on it is the installation.
+    for (const [mode, state, copy] of [
+      ["takeover", "in-progress", true],
+      ["takeover", "stopped", true],
+      ["takeover", "verified", true],
+      ["takeover", "taking-over", false],
+      ["takeover", "taken-over", false],
+      ["in-place", "stopped", false],
+    ] as const) {
+      await writeFile(
+        path.join(installation.work, "new/state/restored/restore"),
+        `mode=${mode}\nrun=${RUN}\ninstallation=${INSTALLATION}\nresult=${state}\n`,
+      );
+      result = await installation.run(
+        [TARGET, "takeover_copy && echo COPY || echo KEPT"].join("\n"),
+      );
+      expect(result.output, `${mode} ${state}`).toContain(copy ? "COPY" : "KEPT");
+    }
     const code = await readFile(path.join(repositoryRoot, "deploy", "ekklesia-install"), "utf8");
     const discard = code.slice(code.indexOf("command_discard() {"));
+    expect(discard.indexOf("if takeover_copy; then")).toBeLessThan(
+      discard.indexOf("start_account_fence"),
+    );
     const present = discard.slice(discard.indexOf("accounts=present)"));
     expect(present.indexOf("if proof_restore_copy; then")).toBeLessThan(
       present.indexOf("It is never discarded (ADR 0102 §5)"),

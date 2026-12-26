@@ -1,11 +1,15 @@
-import { isWebAddress, type PublicNames, type PublicPorts } from "@ekklesia/setup-link";
+import {
+  isWebAddress,
+  type PublicNames,
+  type PublicPorts,
+  type SetupRequest,
+} from "@ekklesia/setup-link";
 import { Button, Field, TextInput } from "@ekklesia/ui";
 import { type FormEvent, type ReactElement, type ReactNode, useEffect, useState } from "react";
 import { type Ask, type Refusal, Refused, useAsk } from "./asking.js";
 import { NAME_PROBLEM } from "./copy.js";
 import { Icon } from "./icons.js";
-import { Actions, Step } from "./layout.js";
-import { STEPS } from "./steps.js";
+import { Actions, Panel, Step } from "./layout.js";
 
 /** Between two looks, and after the last key: long enough for a person, short for a page that waits. */
 const LOOK_AGAIN_MS = 5000;
@@ -143,9 +147,16 @@ function ToAdd(props: { readonly names: PublicNames; readonly ports?: PublicPort
 export function RouterScreen(props: {
   readonly address: string;
   readonly ask: Ask;
-  readonly change: (address: string) => void;
-  readonly named: () => void;
+  /** Without it the address stays: it is the one of the installation that is brought back. */
+  readonly change?: (address: string) => void;
+  readonly current: string;
+  /** What is asked for once visitors reach this server, and what the button says. */
+  readonly go: (address: string) => SetupRequest;
+  readonly label: string;
+  readonly steps: readonly string[];
+  readonly taken?: () => void;
 }): ReactElement {
+  const { change } = props;
   const address = readAddress(props.address);
   const [tried, setTried] = useState(false);
   const look = useLook(props.ask, address);
@@ -155,38 +166,42 @@ export function RouterScreen(props: {
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setTried(true);
-    if (ready && (await send({ address, ask: "reach", reach: "router" }))?.ok) {
-      props.named();
+    if (ready && (await send(props.go(address)))?.ok) {
+      props.taken?.();
     }
   }
   return (
-    <Step current="Address" steps={STEPS} title="Web address">
+    <Step current={props.current} steps={props.steps} title="Web address">
       <form className="setup-form" noValidate onSubmit={(event) => void submit(event)}>
-        <Field
-          error={tried && !isWebAddress(address) ? NAME_PROBLEM.address : undefined}
-          label="Address"
-        >
-          {(control) => (
-            <TextInput
-              {...control}
-              autoCapitalize="none"
-              autoComplete="off"
-              autoCorrect="off"
-              inputMode="url"
-              onBlur={() => {
-                props.change(address);
-                setTried(address !== "");
-              }}
-              onChange={({ target }) => {
-                props.change(target.value);
-                setTried(false);
-              }}
-              placeholder="app.yourchurch.org"
-              spellCheck={false}
-              value={props.address}
-            />
-          )}
-        </Field>
+        {change === undefined ? (
+          <Panel icon="anywhere" title={address} />
+        ) : (
+          <Field
+            error={tried && !isWebAddress(address) ? NAME_PROBLEM.address : undefined}
+            label="Address"
+          >
+            {(control) => (
+              <TextInput
+                {...control}
+                autoCapitalize="none"
+                autoComplete="off"
+                autoCorrect="off"
+                inputMode="url"
+                onBlur={() => {
+                  change(address);
+                  setTried(address !== "");
+                }}
+                onChange={({ target }) => {
+                  change(target.value);
+                  setTried(false);
+                }}
+                placeholder="app.yourchurch.org"
+                spellCheck={false}
+                value={props.address}
+              />
+            )}
+          </Field>
+        )}
         {look.names && <ToAdd names={look.names} {...(look.ports ? { ports: look.ports } : {})} />}
         {isWebAddress(address) && (
           <p aria-live="polite">
@@ -207,7 +222,7 @@ export function RouterScreen(props: {
         <Refused refusal={refused ?? look.refused} />
         <Actions>
           <Button disabled={!ready || asking} size="lg" type="submit" variant="primary">
-            Continue
+            {props.label}
           </Button>
         </Actions>
       </form>

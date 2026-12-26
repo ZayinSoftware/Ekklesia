@@ -4,7 +4,7 @@ import { type FormEvent, type ReactElement, useRef, useState } from "react";
 import { type Ask, Refused, useAsk } from "./asking.js";
 import { KEY_PROBLEM, NAME_PROBLEM } from "./copy.js";
 import { Icon } from "./icons.js";
-import { Actions, Step } from "./layout.js";
+import { Actions, Panel, Step } from "./layout.js";
 import { type SetupStep, STEPS } from "./steps.js";
 
 export const KEYS_AT_CLOUDFLARE = "https://dash.cloudflare.com/profile/api-tokens";
@@ -233,6 +233,65 @@ export function AnotherKeyScreen(props: {
         <Actions>
           <Button disabled={asking} size="lg" type="submit" variant="primary">
             Continue
+          </Button>
+        </Actions>
+      </form>
+    </Step>
+  );
+}
+
+/** A key for the address of an installation that is brought back, which stays the one it had. */
+export function RestoreKeyScreen(props: {
+  readonly address: string;
+  readonly ask: Ask;
+  readonly current: string;
+  readonly steps: readonly string[];
+}): ReactElement {
+  const [key, setKey] = useState("");
+  const [zone, setZone] = useState<string>();
+  const [tried, setTried] = useState(false);
+  const { asking, forget, refused, send } = useAsk(props.ask);
+  const latest = useRef(key);
+  const problem = refused?.problem;
+
+  async function tryKey(typed: string): Promise<void> {
+    latest.current = typed;
+    setKey(typed);
+    setZone(undefined);
+    setTried(false);
+    forget();
+    if (isCloudflareKey(typed)) {
+      const answer = await send({ ask: "cloudflare", key: typed });
+      if (latest.current === typed) {
+        setZone((answer?.ok && answer.zones?.[0]) || undefined);
+      }
+    }
+  }
+  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (zone === undefined) {
+      await tryKey(key);
+      setTried(true);
+    } else {
+      await send({ ask: "restore" });
+    }
+  }
+  return (
+    <Step current={props.current} steps={props.steps} title="Web address">
+      <Panel icon="anywhere" title={props.address} />
+      <form className="setup-form" noValidate onSubmit={(event) => void submit(event)}>
+        <KeyField
+          change={(typed) => void tryKey(typed)}
+          checking={asking && zone === undefined}
+          problem={problem}
+          tried={tried}
+          value={key}
+          works={zone}
+        />
+        <Refused refusal={problem && problem in KEY_PROBLEM ? undefined : refused} />
+        <Actions>
+          <Button disabled={asking} size="lg" type="submit" variant="primary">
+            Restore
           </Button>
         </Actions>
       </form>
