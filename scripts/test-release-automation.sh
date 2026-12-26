@@ -78,6 +78,11 @@ current_version="$(node -p 'JSON.parse(require("fs").readFileSync(process.argv[1
 if [[ "$current_version" != "$base_version" ]]; then
   (cd "$seed" && node "$repository_root/scripts/release-version.ts" 0.2 >/dev/null)
 fi
+# The fake GitHub starts with none of this repository's own releases, so the seed starts with none of
+# its records of versions resolved unfinished either (ADR 0108 §20): only the record's description is
+# kept, and the proof writes the records its own history needs. A real record, such as 0.2.11
+# abandoned, would otherwise spend the versions the proof releases.
+sed -i '/^[^#]/d' "$seed/.github/unfinished-releases.txt"
 
 echo "==> Fetching npm $NPM_STAGING_NPM_VERSION and checking it against its published integrity"
 npm_staging_fetch_npm "$work"
