@@ -70,6 +70,49 @@ export function backupsFact(
   }
 }
 
+/** The first backup, for as long as it is not done and checked: nothing is protected before that. */
+export function firstBackup(backups: InstallationSystem["backups"]): string | undefined {
+  switch (backups.state) {
+    case "place-set":
+      return "First backup starts by itself";
+    case "first-running":
+      return backups.lastSuccessAt === undefined
+        ? "First backup running"
+        : "First backup being checked";
+    default:
+      return undefined;
+  }
+}
+
+/** What the Overview says while something is wrong with the backups (ADR 0135 §9). */
+export interface BackupsNotice {
+  readonly title: string;
+  readonly text: string;
+  /** Whether there is a recovery kit already. */
+  readonly kit: boolean;
+}
+
+export function backupsNotice(
+  backups: InstallationSystem["backups"],
+  now: Date,
+  locale?: string,
+): BackupsNotice | undefined {
+  if (backups.state === "not-set-up") {
+    return {
+      kit: false,
+      text: "Nothing is backed up. If this server is lost, everything on it is lost.",
+      title: "Not protected yet",
+    };
+  }
+  const { attention, badge, detail } = backupsFact(backups, now, locale);
+  if (attention === undefined) {
+    return undefined;
+  }
+  return backups.state === "unreadable"
+    ? { kit: false, text: SYSTEM_ATTENTION_HINT, title: "Backups can't be checked" }
+    : { kit: true, text: `${detail}.`, title: badge.label };
+}
+
 export function certificatesFact(
   certificates: InstallationSystem["certificates"],
   locale?: string,

@@ -5,6 +5,7 @@ import {
   Blocks,
   Check,
   ChevronRight,
+  CircleAlert,
   CircleUserRound,
   Compass,
   DatabaseBackup,
@@ -18,6 +19,7 @@ import {
   ImagePlus,
   KeyRound,
   LayoutDashboard,
+  LoaderCircle,
   LockKeyhole,
   LogOut,
   type LucideIcon,
@@ -59,11 +61,16 @@ export const SHELL_ICONS = Object.freeze({
   /** Leaving a module's own navigation for the list of every module. */
   allModules: ArrowLeft,
   appearance: SunMoon,
+  /** Something is wrong, or missing, beside the words that say what. */
+  attention: CircleAlert,
   closeNavigation: X,
   collapseSidebar: PanelLeftClose,
   /** A navigation item that opens in place into the pages beneath it: points right while closed,
    * down while open. */
   disclosure: ChevronRight,
+  /** On the Overview: a part of setup that is done, and one that is under way. */
+  done: Check,
+  running: LoaderCircle,
   /** Grabbing an item to drag it to a new place (Settings → Navigation). */
   dragHandle: GripVertical,
   /** Opening a menu of actions on one item. */
