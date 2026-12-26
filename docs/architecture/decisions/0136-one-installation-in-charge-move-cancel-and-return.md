@@ -118,7 +118,8 @@ as before; after it, it stays offline until it is cancelled.
    passed. It takes over from the claim it found in step 2 alone: when another server has claimed since,
    or the old one runs again, this one stays isolated, says so, and has changed nothing.
 4. **If the old server was still running,** it waits for its note that it has stopped, or for its sign
-   of life to stay still for five minutes.
+   of life to stay still for five minutes. Its `.local` names (0135 §6) are free from then on, so they
+   are looked for here, not before the claim.
 5. **Only then does it leave isolation,** change the name's records or make its tunnel, publish, and
    take its first own backup at once.
 
