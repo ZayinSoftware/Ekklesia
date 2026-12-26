@@ -93,6 +93,7 @@ lab_end() {
   set +e
   for server in "${!lab_pid[@]}"; do
     lab_keep "$server"
+    ((status == 0)) || lab_why "$server"
     kill -KILL "${lab_pid[$server]}" 2>/dev/null
     wait "${lab_pid[$server]}" 2>/dev/null
     ip link delete "$(lab_tap "$server")" 2>/dev/null
@@ -121,6 +122,16 @@ lab_keep() {
   lab_run "$1" 'journalctl --no-pager --output short-iso' >"$to/journal.log"
   lab_run "$1" 'docker ps --all; systemctl list-timers --all --no-pager; cat /var/lib/ekklesia-setup/state' >"$to/state.log" 2>&1
   lab_run "$1" 'tar -C / -c var/lib/ekklesia-setup/logs 2>/dev/null' | tar -x -C "$to" --strip-components 3
+}
+
+# lab_why <server>: the ends of its records, for whoever reads the run's own log alone.
+lab_why() {
+  local to="${lab_evidence}/$1" last
+  last="$(find "$to/logs" -type f 2>/dev/null | sort | tail -n 1)"
+  lab_say "What ${1}'s own records end with"
+  [[ -z "$last" ]] || tail -n 30 "$last"
+  grep -E ' (containerd|docker|dockerd|systemd)\[' "$to/journal.log" 2>/dev/null | grep -iE 'docker|containerd|ekklesia|fail' | tail -n 40
+  cat "$to/state.log" 2>/dev/null
 }
 
 lab_tap() { printf 'ekl%s%s' "$(($$ % 100000))" "$1" | cut -c1-15; }
@@ -195,7 +206,7 @@ lab_run() { lab_ssh "$1" 30 "$2"; }
 lab_code() {
   [[ -d "$lab/code" ]] ||
     git -c "safe.directory=*" clone --quiet --depth 1 "file://${lab_repository}" "$lab/code"
-  tar -C "$lab/code" --owner 0 --group 0 -c . | lab_run "$1" 'mkdir -p /root/ekklesia && tar -C /root/ekklesia -x'
+  tar -C "$lab/code" --owner 0 --group 0 -c . | lab_run "$1" 'mkdir -p /root/ekklesia && tar -C /root/ekklesia -x --warning=no-timestamp'
 }
 
 # lab_setup <server>: the line that a church runs there, from this commit. Sets lab_link and lab_code_shown.
