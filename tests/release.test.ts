@@ -2349,6 +2349,26 @@ describe("record: the draft, the branch and the tag, before any npm step (ADR 01
     expect(manifests?.[0]?.digest).toBe(`sha256:${first.state.releaseManifest.sha256}`);
   });
 
+  it("keeps the draft's tag through every edit, which GitHub drops from an edit that does not name it", async () => {
+    // What GitHub does, and the 0.2.11 release run met: a draft edited without `tag_name` becomes
+    // `untagged-<hash>`, and the next step's lookup by tag finds no release.
+    const unbound = await adminRelease({ draft: true, tag_name: "v9.9.9" });
+    await fetch(`${bench.origins.api}/repos/${REPOSITORY}/releases/${unbound.id}`, {
+      body: JSON.stringify({ body: "edited" }),
+      headers: { Authorization: `Bearer ${bench.admin}`, "Content-Type": "application/json" },
+      method: "PATCH",
+    });
+    expect(draftsFor("v9.9.9")).toHaveLength(0);
+
+    const prepared = await prepare();
+    const { draftId } = await record(prepared);
+    expect(draftsFor("v0.2.11").map((draft) => draft.id)).toEqual([draftId]);
+    // A run again edits the draft once more, and still finds it by its tag.
+    await record(prepared);
+    expect(draftsFor("v0.2.11").map((draft) => draft.id)).toEqual([draftId]);
+    expect(await pullEvidence(appEnv(), prepared.state, undefined)).toBeUndefined();
+  });
+
   it("keeps the notes a maintainer wrote in the draft over generated ones", async () => {
     await adminRelease({ body: "Written by a person.", draft: true, tag_name: "v0.2.11" });
     const prepared = await prepare();
@@ -2569,6 +2589,30 @@ describe("finalize: published, immutable and complete (ADR 0108 §10)", () => {
       settle: noWait,
       stagingEvidence: records.staging,
     });
+
+  it("names the tag in the edit that publishes the draft, as in every edit of it", async () => {
+    const prepared = await ready();
+    const records = await authorizedTrain(prepared);
+    const edits: Record<string, unknown>[] = [];
+    const plain = appEnv().fetch;
+    const watched: typeof fetch = async (input, init) => {
+      if (init?.method === "PATCH" && /\/releases\/[0-9]+$/u.test(String(input))) {
+        edits.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      }
+      return plain(input, init);
+    };
+    await finalizeRelease(appEnv({ fetch: watched }), prepared.state, prepared.out, {
+      actors: ACTORS,
+      authorization: records.authorization,
+      promotionRecord: records.promotion,
+      provenanceRecord: records.provenance,
+      publicationRecord: records.publication,
+      settle: noWait,
+      stagingEvidence: records.staging,
+    });
+    expect(edits.some((edit) => edit.draft === false)).toBe(true);
+    for (const edit of edits) expect(edit.tag_name).toBe("v0.2.11");
+  });
 
   it("publishes a pre-release that anyone can read, immutable, with every authorized file and the authorization", async () => {
     const prepared = await ready();

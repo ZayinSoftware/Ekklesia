@@ -53,7 +53,9 @@ and serves until it is stopped. The same control methods are called with `POST
   that already exists. With the repository's immutable-releases setting on, a published release
   becomes immutable: its assets, its tag and its draft state are locked, while its notes, title and
   pre-release flag stay editable. Deleting an immutable release reserves its tag name for good.
-  Assets carry a `sha256:` digest.
+  An edit that leaves a draft a draft without naming its `tag_name` unbinds the tag, as GitHub
+  does: the draft becomes `untagged-<hash>` and a lookup by tag no longer finds it. Assets carry a
+  `sha256:` digest.
 - **Downloads.** A release download, and an asset read with `accept: application/octet-stream`,
   redirect once to a short-lived URL on the object host. The object host refuses a request that
   carries credentials, as GitHub's storage does.
@@ -84,5 +86,7 @@ and serves until it is stopped. The same control methods are called with `POST
 - Which release is `latest` when none was marked: publishing a non-prerelease marks it unless
   `make_latest` is `false`, and deleting the latest leaves none.
 - Several drafts may name the same tag. Only one published release may.
+- What GitHub does with an edit that publishes a draft without naming its tag: here it keeps the
+  tag. The release tool names the tag in every edit, so it relies on neither.
 - Sigstore. The fake neither signs nor verifies attestations. The installer's tests bring their own
   test Sigstore instance (ADR 0108 §18).
