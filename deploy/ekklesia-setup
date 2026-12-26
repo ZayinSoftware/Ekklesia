@@ -1,0 +1,584 @@
+#!/usr/bin/env bash
+# The installer's side of the guided setup in the browser (ADR 0135 §3): root's, on the server.
+#
+#   ekklesia-setup open  [--address ADDRESS] [--development]   opens setup, and prints its link and code
+#   ekklesia-setup close                                       ends it, and leaves nothing listening
+#
+# Four more are its own units', never a person's: `request`, one request from the connector; `work`, the
+# long work a request started; `stopped`, once that work has ended; and `rest`, which closes a setup that
+# nobody has used for a day.
+#
+# It installs nothing by itself. It keeps the answers the page collects and hands them to
+# `ekklesia-install`, whose every check, step and refusal stays its own, and it says how far that is.
+#
+# Who is trusted (ADR 0135 §3):
+#   - The connector is the only part the network reaches: a container that is not root, has no
+#     capability and no writable directory, and sees one directory of the host, read-only: the socket it
+#     asks on, which only its user can open, and the file that says how far setup is.
+#   - What it asks is one of REQUESTS below. Nothing it sends is trusted: a program of its own
+#     (apps/setup/src/read-request.ts) reads each request in a container with no network, by a fixed
+#     list of names and fields, and the installer checks every value again as it checks an answers file.
+#   - Long work is a unit of its own, so nothing the browser, the network or the connector does stops it.
+#   - A password is in a file of root's in memory (`/run`) for as long as it is needed: never in an
+#     argument, the environment, a log or an answers file.
+
+# The installer's functions: its answers' checks, its files, its records. Reading it runs none of it.
+# shellcheck source=deploy/ekklesia-install
+source "$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/ekklesia-install"
+
+readonly SETUP_NAME=ekklesia-setup
+readonly SETUP_PORT=8443
+# The connector's own user: one no distribution gives a person, a service or a container (systemd's
+# UIDS-GIDS). A person's would let any program of that person's ask here.
+readonly SETUP_USER=60788
+readonly SETUP_REQUEST_BYTES=65536
+readonly SETUP_REQUEST_SECONDS=15
+readonly SETUP_REST_SECONDS=86400
+readonly SETUP_UNITS=(
+  ekklesia-setup.socket ekklesia-setup@.service ekklesia-setup-work.service ekklesia-setup-connector.service
+  ekklesia-setup-rest.timer ekklesia-setup-rest.service
+)
+
+setup_run=/run/ekklesia-setup
+setup_home=/var/lib/ekklesia-setup
+setup_units=/run/systemd/system
+setup_command="$self_directory/ekklesia-setup"
+setup_installer="$self_directory/ekklesia-install"
+
+setup_usage() {
+  cat >&2 <<'USAGE'
+Usage: ekklesia-setup open [--address ADDRESS] [--development]
+       ekklesia-setup close
+USAGE
+  exit "${1:-2}"
+}
+
+# --- What setup knows -----------------------------------------------------------------------------
+# Kept in `state`, `name=value` lines, and shown to the connector as JSON in `door/state.json`. It never
+# holds a secret, and nothing about the church's network but what its own page has to show:
+#   stage             start | working | stopped | account | ready
+#   job               the work under way or stopped: install | account
+#   step              the installer's step it is at
+#   problem, details  why it stopped: a word the page knows, and the installer's sentence
+#   reach, address    what was chosen, and where the installation is
+readonly SETUP_FACTS="stage job step problem details reach address"
+
+setup_fact() { marker_get "$setup_home/state" "$1"; }
+
+# setup_facts_set <name> <value> ...: changes these, keeps the others, and shows them. An empty value
+# forgets one.
+setup_facts_set() {
+  local name file="$setup_home/state"
+  local -A facts=()
+  for name in $SETUP_FACTS; do facts[$name]="$(marker_get "$file" "$name")"; done
+  while (($# > 0)); do
+    [[ " $SETUP_FACTS " == *" $1 "* && "$2" != *$'\n'* ]] || die "setup has no fact named $1."
+    facts[$1]="$2"
+    shift 2
+  done
+  for name in $SETUP_FACTS; do
+    [[ -z "${facts[$name]}" ]] || printf '%s=%s\n' "$name" "${facts[$name]}"
+  done | write_file "$file" 600 root:root
+  setup_show
+}
+
+# setup_show: `door/state.json`, which the connector may read and never write.
+setup_show() {
+  local name value separator=""
+  {
+    printf '{'
+    for name in $SETUP_FACTS; do
+      value="$(setup_fact "$name")"
+      [[ -n "$value" ]] || continue
+      printf '%s"%s":' "$separator" "$name"
+      setup_json_text "$value"
+      separator=,
+    done
+    printf '}\n'
+  } | write_file "$setup_run/door/state.json" 640 "root:${SETUP_USER}"
+}
+
+# setup_json_text <text>: as JSON, on one line, with anything that is not printable taken out.
+setup_json_text() { json_text "$(printf '%s' "$1" | tr -d '\000-\037\177')"; }
+
+# --- Answers to a request -------------------------------------------------------------------------
+# One JSON object on one line, on standard output, which is the connector's socket.
+
+setup_answer() { # <name> <JSON value> ...
+  printf '{"ok":true'
+  while (($# > 0)); do
+    printf ',"%s":%s' "$1" "$2"
+    shift 2
+  done
+  printf '}\n'
+}
+setup_refuse() { # <problem>
+  printf '{"ok":false,"problem":"%s"}\n' "$1"
+}
+
+# --- Command: request -----------------------------------------------------------------------------
+
+# Every request there is, each with a function of its own below. packages/setup-link/src/requests.ts has
+# their fields.
+readonly REQUESTS="install account again certificate leave"
+
+declare -A asked=()
+
+command_request() {
+  local line="" name value whole=0
+  require_root
+  # The connector's socket. Anything else that is said goes to the journal, never into an answer.
+  exec {setup_socket}>&1 1>&2
+  IFS= read -r -t "$SETUP_REQUEST_SECONDS" -n "$SETUP_REQUEST_BYTES" -u "$operator_input" line || [[ -n "$line" ]] || return 0
+  while IFS= read -r -d '' name && IFS= read -r -d '' value; do
+    if [[ -z "$name" ]]; then whole=1; else asked[$name]="$value"; fi
+  done < <(printf '%s' "$line" | setup_read_request || true)
+  line=""
+  if ((!whole)) || [[ " $REQUESTS " != *" ${asked[ask]-} "* ]]; then
+    setup_refuse request >&"$setup_socket"
+    return 0
+  fi
+  touch "$setup_run/used"
+  # One at a time: a request sent twice finds the first one's outcome.
+  exec {setup_lock}>>"$setup_run/lock"
+  flock -w "$SETUP_REQUEST_SECONDS" "$setup_lock" || {
+    setup_refuse busy >&"$setup_socket"
+    return 0
+  }
+  "request_${asked[ask]//-/_}" >&"$setup_socket"
+}
+
+# setup_read_request: a request's checked fields, each name and value ended by a NUL, and an empty pair
+# at the end; nothing when it is not one.
+setup_read_request() {
+  docker run --rm -i --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --user "${SETUP_USER}:${SETUP_USER}" --pids-limit 64 --memory 128m \
+    "$(cat "$setup_run/image")" node apps/setup/dist/read-request.js 2>/dev/null
+}
+
+# setup_working: whether long work is under way. Its unit says so, never the state file alone.
+setup_working() { [[ "$(systemctl show --property ActiveState --value ekklesia-setup-work.service 2>/dev/null)" =~ ^(active|activating|deactivating)$ ]]; }
+
+# setup_start <job>: the long work, as a unit of its own.
+setup_start() {
+  if setup_working; then
+    setup_refuse busy
+    return 0
+  fi
+  printf '%s\n' "$1" | write_file "$setup_run/job" 600 root:root
+  setup_facts_set stage working job "$1" step "" problem "" details ""
+  systemctl reset-failed ekklesia-setup-work.service 2>/dev/null || true
+  systemctl start --no-block ekklesia-setup-work.service || {
+    setup_facts_set stage stopped problem server
+    setup_refuse server
+    return 0
+  }
+  setup_answer
+}
+
+# The installation's choices, once: its answers file, which the installer reads. What the page decides
+# by itself is in it as if it had been given.
+request_install() {
+  local name files taken
+  [[ "$(setup_fact stage)" == start || ("$(setup_fact stage)" == stopped && "$(setup_fact job)" == install) ]] || {
+    setup_refuse stage
+    return 0
+  }
+  case "${asked[reach]}" in
+  trial)
+    setup_answers_write ADDRESS_ONLY yes LISTEN_ADDRESS "$(cat "$setup_run/address")" BACKUP_SHARE later
+    setup_facts_set reach trial address "https://$(cat "$setup_run/address")"
+    ;;
+  church)
+    name="${asked[name]}.local" files="${asked[name]}-files.local"
+    # Asked here too, not only by the installer: the page is still where another can be typed.
+    taken="$(names_on_network "$(cat "$setup_run/image")" "$(cat "$setup_run/address")" "$name" "$files")" || {
+      setup_refuse server
+      return 0
+    }
+    [[ -z "$taken" ]] || {
+      setup_refuse name
+      return 0
+    }
+    setup_answers_write HOSTNAME "$name" STORAGE_HOSTNAME "$files" ANNOUNCE yes PRIVATE yes PROXY caddy \
+      CERTIFICATES private-ca LISTEN_ADDRESS "$(cat "$setup_run/address")" BACKUP_SHARE later
+    setup_facts_set reach church address "https://${name}"
+    ;;
+  *)
+    setup_refuse request
+    return 0
+    ;;
+  esac
+  setup_start install
+}
+
+setup_answers_file() { printf '%s/answers' "$setup_home"; }
+
+# setup_answers_write <key> <value> ...: the answers file, whole, with what every setup has.
+setup_answers_write() {
+  local reason index
+  local -a pairs=(INSTANCE main "$@" OWNER_EMAIL later PASSWORD_BREACH_CHECK off CONFIRM_MIGRATIONS yes)
+  if [[ -f "$setup_run/development" ]]; then
+    pairs+=(COMPOSITION development)
+  else
+    pairs+=(COMPOSITION release RELEASE "$(cat "$setup_run/release")")
+  fi
+  for ((index = 0; index < ${#pairs[@]}; index += 2)); do
+    reason="$(valid_answer "${pairs[index]}" "${pairs[index + 1]}")" || die "$reason"
+  done
+  for ((index = 0; index < ${#pairs[@]}; index += 2)); do
+    printf '%s=%s\n' "${pairs[index]}" "${pairs[index + 1]}"
+  done | write_file "$(setup_answers_file)" 600 root:root
+}
+
+# setup_answer_set <key> <value>: one answer of the file, changed.
+setup_answer_set() {
+  local reason content
+  reason="$(valid_answer "$1" "$2")" || die "$reason"
+  content="$(grep -v "^$1=" "$(setup_answers_file)")"
+  printf '%s\n%s=%s\n' "$content" "$1" "$2" | write_file "$(setup_answers_file)" 600 root:root
+}
+
+# The first account. The installer never sees the password: it goes from this file in memory to the
+# command that makes the account, on standard input.
+request_account() {
+  [[ "$(setup_fact stage)" == account ]] || {
+    setup_refuse stage
+    return 0
+  }
+  valid_answer OWNER_EMAIL "${asked[email]}" >/dev/null && [[ "${asked[email]}" != later ]] || {
+    setup_refuse email
+    return 0
+  }
+  setup_answer_set OWNER_EMAIL "${asked[email],,}"
+  printf '%s' "${asked[password]}" | write_file "$setup_run/password" 600 root:root
+  asked[password]=""
+  setup_start account
+}
+
+# What stopped, again: the same work with the same answers.
+request_again() {
+  [[ "$(setup_fact stage)" == stopped ]] || {
+    setup_refuse stage
+    return 0
+  }
+  setup_start "$(setup_fact job)"
+}
+
+# What each device has to trust once (ADR 0112 §3a): the installation's own public certificate, and
+# never its key.
+request_certificate() {
+  local file
+  [[ "$(setup_fact stage)" == ready && "$(recorded_network certificates)" == private-ca ]] || {
+    setup_refuse stage
+    return 0
+  }
+  file="$(site_ca_to_trust)"
+  [[ "$(openssl x509 -in "$file" -outform PEM 2>/dev/null)" == "-----BEGIN CERTIFICATE-----"* ]] || {
+    setup_refuse server
+    return 0
+  }
+  setup_answer certificate "\"$(openssl x509 -in "$file" -outform PEM | awk '{ printf "%s\\n", $0 }')\""
+}
+
+# The end of setup, once everything is done: nothing listens any more.
+request_leave() {
+  [[ "$(setup_fact stage)" == ready ]] || {
+    setup_refuse stage
+    return 0
+  }
+  setup_answer
+  # Once this answer has left: ending the socket's units from inside one of them would cut it off.
+  systemd-run --quiet --collect --on-active=2 --timer-property=AccuracySec=100ms "$setup_command" close
+}
+
+# --- Command: work --------------------------------------------------------------------------------
+
+command_work() {
+  local job status=0
+  require_root
+  job="$(cat "$setup_run/job")"
+  install -d -m 700 "$setup_home/logs"
+  setup_log="$setup_home/logs/$(date -u +%Y%m%dT%H%M%SZ)-${job}.log"
+  : >"$setup_log"
+  case "$job" in
+  install) setup_install </dev/null || status=$? ;;
+  account)
+    setup_install <"$setup_run/password" || status=$?
+    rm -f -- "${setup_run:?}/password"
+    ;;
+  *) die "setup has no work named ${job}." ;;
+  esac
+  setup_worked "$job" "$status"
+  touch "$setup_run/used"
+}
+
+# setup_install [option...]: the installer, with the page's answers. Its steps are how far it is, its
+# last sentence is why it stopped, and all it says is in root's log. The installer's exit status.
+setup_install() {
+  local line statuses
+  "$setup_installer" install --answers "$(setup_answers_file)" "$@" 2>&1 | while IFS= read -r line; do
+    printf '%s\n' "$line" >>"$setup_log"
+    if [[ "$line" =~ ^'==> ['[0-9]+/[0-9]+'] '([a-z-]+)': ' ]]; then
+      setup_facts_set step "${BASH_REMATCH[1]}"
+    fi
+  done || {
+    statuses=("${PIPESTATUS[@]}")
+    return "${statuses[0]}"
+  }
+}
+
+# setup_worked <job> <the installer's exit status>: what comes next.
+setup_worked() {
+  local job="$1" status="$2" reason
+  if ((status == 0 || status == OWNER_PENDING_STATUS)); then
+    setup_facts_set stage "$(setup_next)" job "" step ""
+    return 0
+  fi
+  reason="$(setup_sanitized "$(sed -n 's/^ekklesia-install: //p' "$setup_log" | tail -n 1)")"
+  if [[ "$job" == account ]]; then
+    # The account is asked for again: its password may be what was wrong, and is not kept.
+    setup_facts_set stage account problem "$(setup_account_problem)" details "$reason" job ""
+    return 0
+  fi
+  setup_facts_set stage stopped problem "$(setup_problem "$(setup_fact step)")" details "$reason"
+}
+
+# setup_next: where the installation is, from its own records.
+setup_next() {
+  if [[ "$(recorded_first_use owner-email)" == later ]]; then
+    printf account
+  else
+    printf ready
+  fi
+}
+
+# setup_problem <the installer's step>: the word the page has a sentence for.
+setup_problem() {
+  case "$1" in
+  "") printf checks ;;
+  image | modules) printf download ;;
+  data-services | cluster-isolation | provision | migrations | superuser-password) printf database ;;
+  services | doctor) printf health ;;
+  ingress | tunnel | publish) printf address ;;
+  backup-*) printf backups ;;
+  *) printf server ;;
+  esac
+}
+
+# setup_account_problem: whether it was the password that was refused, by what the account's own command
+# said, or something else.
+setup_account_problem() {
+  if [[ "$(setup_fact step)" == owner ]] && ! sed -n '/^==> \[[0-9/]*\] owner:/,$p' "$setup_log" | grep -q '^\['; then
+    printf password
+  else
+    setup_problem "$(setup_fact step)"
+  fi
+}
+
+# setup_sanitized <the installer's sentence>: without the church's addresses, for Details (ADR 0135 §11).
+setup_sanitized() {
+  printf '%s' "$1" | sed -E 's#//[A-Za-z0-9.-]+/[^ ,;:)]*#the backup place#g; s#([0-9]{1,3}\.){3}[0-9]{1,3}#this address#g' | cut -c 1-600
+}
+
+# The work's unit ended without saying how: it was killed, or the server went off.
+command_stopped() {
+  [[ "$(setup_fact stage)" != working ]] || setup_facts_set stage stopped problem interrupted details ""
+}
+
+# --- Command: open --------------------------------------------------------------------------------
+
+setup_unit() { write_file "$setup_units/$1" 644 root:root; }
+
+command_open() {
+  local address="" option image revision code development=0
+  require_root
+  while (($# > 0)); do
+    option="$1"
+    case "$option" in
+    --address)
+      [[ $# -ge 2 ]] || setup_usage
+      address="$2"
+      shift
+      ;;
+    --development) development=1 ;;
+    *) setup_usage ;;
+    esac
+    shift
+  done
+  for option in docker git systemctl flock; do
+    command -v "$option" >/dev/null 2>&1 || die "${option} is needed for the setup in the browser."
+  done
+  [[ -n "$address" ]] || address="$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
+  valid_answer LISTEN_ADDRESS "$address" >/dev/null ||
+    die "this server's address on the church's network could not be found: give it with --address."
+  ! setup_working || die "setup is at work. Its page shows how far; run this again once it is done."
+  command_close
+  revision="$(git -C "$checkout" rev-parse HEAD)" || die "the installer's checkout has no commit."
+  image="${SETUP_NAME}:${revision:0:12}"
+  # From exactly the commit being installed, like the platform's image.
+  docker image inspect "$image" >/dev/null 2>&1 ||
+    git -C "$checkout" archive HEAD |
+    docker build --quiet --file deploy/setup-connector.Dockerfile --tag "$image" - >/dev/null ||
+    die "the setup's connector could not be built. This server needs the internet for it."
+
+  install -d -m 700 "$setup_run" "$setup_home"
+  install -d -m 710 -g "$SETUP_USER" "$setup_run/door"
+  printf '%s\n' "$image" | write_file "$setup_run/image" 600 root:root
+  printf '%s\n' "$address" | write_file "$setup_run/address" 600 root:root
+  ((!development)) || printf 'yes\n' | write_file "$setup_run/development" 600 root:root
+  touch "$setup_run/used"
+  setup_opening
+
+  code="$(setup_pairing_code)" || die "a pairing code could not be made."
+  printf '{"code":"%s","page":"main"}\n' "$code" | write_file "$setup_run/connector.json" 600 root:root
+  setup_unit ekklesia-setup.socket <<UNIT
+[Unit]
+Description=Requests of the guided setup
+[Socket]
+ListenStream=$setup_run/door/requests.sock
+SocketMode=0600
+# SocketUser= takes only a user the server knows.
+ExecStartPost=$(type -P chown) $SETUP_USER:$SETUP_USER $setup_run/door/requests.sock
+Accept=yes
+MaxConnections=8
+UNIT
+  setup_unit ekklesia-setup@.service <<UNIT
+[Unit]
+Description=One request of the guided setup
+CollectMode=inactive-or-failed
+[Service]
+ExecStart=$setup_command request
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=300
+UNIT
+  setup_unit ekklesia-setup-work.service <<UNIT
+[Unit]
+Description=The guided setup's installation work
+[Service]
+Type=oneshot
+ExecStart=$setup_command work
+ExecStopPost=$setup_command stopped
+StandardInput=null
+TimeoutStartSec=infinity
+UNIT
+  setup_unit ekklesia-setup-connector.service <<UNIT
+[Unit]
+Description=The guided setup's connector, the one part the network reaches
+Requires=ekklesia-setup.socket docker.service
+After=ekklesia-setup.socket docker.service
+[Service]
+Type=exec
+StandardInput=file:$setup_run/connector.json
+ExecStart=$(type -P docker) run --rm --interactive --pull never --name $SETUP_NAME --read-only --cap-drop ALL \\
+  --security-opt no-new-privileges --pids-limit 128 --memory 384m --user $SETUP_USER:$SETUP_USER \\
+  --publish $address:$SETUP_PORT:$SETUP_PORT/udp --volume $setup_run/door:/run/setup:ro $image
+ExecStop=-$(type -P docker) stop --time 5 $SETUP_NAME
+UNIT
+  setup_unit ekklesia-setup-rest.timer <<UNIT
+[Unit]
+Description=Looks whether the guided setup is still used
+[Timer]
+OnActiveSec=1h
+OnUnitActiveSec=1h
+UNIT
+  setup_unit ekklesia-setup-rest.service <<UNIT
+[Unit]
+Description=Closes a guided setup that nobody has used for a day
+[Service]
+Type=oneshot
+ExecStart=$setup_command rest
+UNIT
+  systemctl daemon-reload
+  systemctl start ekklesia-setup.socket ekklesia-setup-connector.service ekklesia-setup-rest.timer && setup_listening || {
+    command_close
+    die "setup could not be opened on ${address}, port ${SETUP_PORT}. The journal of ekklesia-setup-connector says why."
+  }
+  say "Open this on a phone or computer on the church's network:"
+  say ""
+  say "  https://zayinsoftware.github.io/Ekklesia/#${address}"
+  say "  Code  ${code:0:4}-${code:4}"
+  say ""
+  say "The code works for 60 minutes."
+}
+
+# setup_opening: where setup goes on from: the start, or what an earlier one reached.
+setup_opening() {
+  resolve_setup_instance
+  if [[ ! -f "$setup_home/state" ]]; then
+    printf 'stage=start\n' | write_file "$setup_home/state" 600 root:root
+  elif [[ "$(setup_fact stage)" == working ]]; then
+    setup_facts_set stage stopped problem interrupted details ""
+  fi
+  setup_show
+}
+
+setup_pairing_code() {
+  local code
+  code="$(openssl rand 5 | base32 -w 0)"
+  [[ "$code" =~ ^[A-Z2-7]{8}$ ]] && printf '%s' "$code"
+}
+
+setup_listening() {
+  local attempt
+  for ((attempt = 0; attempt < 60; attempt++)); do
+    ! docker logs "$SETUP_NAME" 2>/dev/null | grep -q '"event":"listening"' || return 0
+    sleep 0.5
+  done
+  return 1
+}
+
+# The one installation a server has.
+resolve_setup_instance() {
+  answers[INSTANCE]=main
+  resolve_instance
+  set_installation_id "$(installation_id)"
+}
+
+# --- Command: close -------------------------------------------------------------------------------
+
+# Ends setup: the connector, its socket, its units and every pairing secret, and then looks that nothing
+# listens. What is being installed goes on, and an unfinished setup's answers stay for the next.
+command_close() {
+  local unit
+  require_root
+  systemctl stop ekklesia-setup-connector.service ekklesia-setup.socket ekklesia-setup-rest.timer 2>/dev/null || true
+  docker rm --force "$SETUP_NAME" >/dev/null 2>&1 || true
+  if ! setup_working; then
+    for unit in "${SETUP_UNITS[@]}"; do rm -f -- "${setup_units:?}/${unit:?}"; done
+    rm -rf -- "${setup_run:?}"
+    systemctl daemon-reload
+  fi
+  [[ -z "$(docker ps --quiet --filter "name=^${SETUP_NAME}\$")" ]] || die "setup's connector is still running."
+}
+
+# An unfinished setup that nobody has used for a day is closed. The setup line opens it again.
+command_rest() {
+  if setup_working || [[ ! -f "$setup_run/used" ]] ||
+    (($(date +%s) - $(stat -c %Y -- "$setup_run/used") < SETUP_REST_SECONDS)); then
+    return 0
+  fi
+  command_close
+}
+
+setup_main() {
+  local command="${1-}"
+  [[ -n "$command" ]] || setup_usage
+  shift
+  # Every child gets /dev/null; only a request reads standard input.
+  exec {operator_input}<&0 </dev/null
+  case "$command" in
+  open) command_open "$@" ;;
+  close) command_close ;;
+  rest) command_rest ;;
+  request | work | stopped)
+    resolve_setup_instance
+    "command_$command"
+    ;;
+  *) setup_usage ;;
+  esac
+}
+
+[[ "${BASH_SOURCE[0]}" != "$0" ]] || setup_main "$@"

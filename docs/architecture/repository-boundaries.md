@@ -108,7 +108,10 @@ These rules map platform ownership to filesystem and package boundaries. The exe
   packages and `setup-link`; the connector only `setup-link`; and `setup-link` nothing of this
   repository. Nothing else may use any of the three. The connector never holds platform code, and no
   platform process takes part in pairing. `setup-stands-alone` enforces both directions, and neither
-  the connector nor the page is in the platform image.
+  the connector nor the page is in the platform image. The installer's side, `deploy/ekklesia-setup`,
+  is root's: it answers a fixed list of requests, `packages/setup-link/src/requests.ts`, read by a
+  program of the connector's image in a container without a network, and it hands every answer to
+  `deploy/ekklesia-install`, which stays the only thing that installs.
 - Dashboard navigation configuration is **Core-owned platform state**, never module-owned: Core
   stores groups and placements and resolves the view, `apps/api` exposes it, and `surfaces/shell`
   renders it. A group is presentation configuration and never module structure — it has no manifest,

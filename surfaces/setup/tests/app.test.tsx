@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import type { SetupAnswer, SetupState } from "@ekklesia/setup-link";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,14 +22,21 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function show(view: SetupView) {
-  const session = { confirm: vi.fn(), enter: vi.fn(), retry: vi.fn() };
+function show(view: SetupView, state?: SetupState) {
+  const session = {
+    ask: vi.fn(async (): Promise<SetupAnswer> => ({ ok: true })),
+    confirm: vi.fn(),
+    enter: vi.fn(),
+    leave: vi.fn(),
+    retry: vi.fn(),
+  };
   act(() =>
     root.render(
       <App
         session={
           {
             ...session,
+            state: () => (view.kind === "paired" ? view.state : state),
             subscribe: () => () => undefined,
             view: () => view,
           } as unknown as SetupSession
@@ -46,7 +54,9 @@ function type(value: string): void {
   const input = container.querySelector("input") as HTMLInputElement;
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
-    input.setSelectionRange(value.length, value.length);
+    if (input.type === "text") {
+      input.setSelectionRange(value.length, value.length);
+    }
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
@@ -114,8 +124,21 @@ describe("the setup page's screens", () => {
 
   it("moves a screen reader to each new screen's heading", () => {
     show({ again: false, kind: "connecting", server: SERVER });
-    show({ kind: "paired", server: SERVER });
-    expect(heading()).toBe("Connected");
+    show({ kind: "paired", server: SERVER, state: { stage: "start" } });
+    expect(heading()).toBe("Who can open it?");
     expect(document.activeElement).toBe(container.querySelector("h1"));
+  });
+
+  it("keeps what is being typed while the connection is away", () => {
+    const account: SetupState = { stage: "account" };
+    show({ kind: "paired", server: SERVER, state: account });
+    type("pat@example.org");
+    show({ again: true, kind: "connecting", server: SERVER }, account);
+    const shown = [...container.querySelectorAll("h1")].filter(
+      (title) => !title.closest("[hidden]"),
+    );
+    expect(shown.map((title) => title.textContent)).toEqual(["Reconnecting"]);
+    show({ kind: "paired", server: SERVER, state: account });
+    expect(container.querySelector("input")?.value).toBe("pat@example.org");
   });
 });

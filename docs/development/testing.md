@@ -1886,14 +1886,23 @@ These need Docker and build images locally; nothing is pushed or published.
 
   It then builds again from the same checkout with a populated `modules/` directory, and requires
   the same checks and an identical runtime file system. CI's `image-build` job runs it.
-- `bash scripts/test-setup-page.sh` proves the browser setup's pairing (ADR 0135 §4) as a person meets
-  it. It builds the setup connector's image, runs it as the installer does (unprivileged, read-only,
+- `bash scripts/test-setup-page.sh` proves the browser setup's page and its pairing (ADR 0135 §3, §4)
+  as a person meets them. It builds the setup connector's image, runs it as the installer does (unprivileged, read-only,
   no capabilities, one published UDP port) and pairs the built page with it in Chromium, Firefox and
   WebKit: the code typed and scanned, a wrong code, five wrong codes, a second browser, a second tab, a
   reload, a lost connection, a release's own page, no server at all, and, on a computer with IPv6, a
-  page that came over it. The browsers are Playwright's own image, by digest. CI's `image-build` job
+  page that came over it. It then goes through a trial installation on the page, with the installer's
+  side played by the test: the choice, the browser's Back, progress, work that stopped and is tried
+  again, a refused password, the certificate, and the end. The browsers are Playwright's own image, by digest. CI's `image-build` job
   runs it. Real Safari, on a Mac and an iPhone, is checked by hand before a release that changes the
-  pairing.
+  pairing. The installer's real side is proved without a browser by `tests/installer-setup.test.ts`.
+
+  To go through it by hand on a server of your own, with a checkout whose changes are committed:
+  `sudo deploy/ekklesia-setup open --development` prints the server's address and the code. Build the
+  page from the same commit (`node surfaces/setup/scripts/build-page.mjs --out <directory>`), serve that
+  directory on your own computer (`python3 -m http.server --bind 127.0.0.1 --directory <directory>`),
+  and open it with `#` and the server's address at the end. `sudo deploy/ekklesia-setup close` ends it,
+  and never touches an installation.
 - `pnpm deploy:smoke` (`scripts/smoke-deploy.sh`) runs the reference deployment end to end on the
   generic image with empty module storage. With `EKKLESIA_SMOKE_TOPOLOGY=split`, the same image also
   runs the installed-module lifecycle:

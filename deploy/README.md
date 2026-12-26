@@ -401,6 +401,7 @@ secret.
 | `PROXY_PORTS` | With `PROXY=other`: the ports your proxy listens on besides 80 and 443, separated by spaces, for private mode's check. Recorded; a run that gives it replaces the list | none |
 | `PROXY_LISTEN` | With `PROXY=other`, for reverse proxies on other machines: `<IPv4 address>:<port>`, an address of this host's own, where the installation's one published listener answers ([A proxy on another machine](#a-proxy-on-another-machine)). With `PRIVATE=yes`, a private address. IPv6 is deferred. Recorded; an install run never changes it | none |
 | `CERTIFICATES` | With `PROXY=caddy`: how its certificates are obtained, chosen explicitly. `http-01`: from Let's Encrypt, which reaches this host on port 80, so public only (`PRIVATE=no`). `dns-01`: from Let's Encrypt, through a TXT record the DNS provider's API writes, public or private ([Certificates through DNS-01](#certificates-through-dns-01)). `private-ca`: from the installation's own site CA, which each device trusts once, private only (`PRIVATE=yes`) ([Certificates from the installation's own site CA](#certificates-from-the-installations-own-site-ca)). Recorded; an install run never changes it | asked with `caddy` |
+| `ANNOUNCE` | With `CERTIFICATES=private-ca`: `yes` makes this server answer for its own host names on its own network, so that they need no DNS. Each is then one word and `.local`, such as `church.local` ([Names on your own network](#names-on-your-own-network)). Recorded; an install run never changes it | `no` |
 | `DNS_PROVIDER` | With `CERTIFICATES=dns-01`: the DNS provider whose API answers the challenges. `cloudflare`, the one reviewed. Recorded | asked with `dns-01` |
 | `DNS_TOKEN_FILE` | With `CERTIFICATES=dns-01`: a file, root's and mode 600, holding the provider's API token alone on one line. Stored as a copy; a run that gives another replaces it. Never deleted by the installer | asked while none is stored |
 | `DNS_CHALLENGE_DOMAIN` | With `CERTIFICATES=dns-01`, optional: a zone of its own where the challenges are answered, each host name's `_acme-challenge` a CNAME into it. Recorded with the first install; an install run never moves it | none |
@@ -414,7 +415,7 @@ secret.
 | `RELEASE_REPOSITORY` | The release repository on GitHub, exactly `https://github.com/<owner>/<repository>`: no other server is trusted. Part of the composition: never changed by a re-run | `https://github.com/ZayinSoftware/Ekklesia`, or the recorded one |
 | `RELEASE_CA_FILE` | A PEM file of the CAs that sign GitHub's certificates, only where a private CA re-signs them (an inspecting proxy). Validation stays on: these CAs replace the system's, for GitHub alone, and for fetching the pinned verifier | the system's CAs |
 | `BUILDER`, `BUILD_CPUS`, `BUILD_MEMORY` | The image builder's name and limits | `ekklesia-install`, `2`, `4G` |
-| `OWNER_EMAIL` | The address the initial owner is bootstrapped with. Recorded as the bootstrap's setting, which an install run keeps; it places no restriction on the owner's Account email afterwards | asked |
+| `OWNER_EMAIL` | The address the initial owner is bootstrapped with. Recorded as the bootstrap's setting, which an install run keeps; it places no restriction on the owner's Account email afterwards. `later` leaves the `owner` step pending until a run is given an address, which is recorded once its account exists | asked |
 | `PASSWORD_BREACH_CHECK` | `off`, `haveibeenpwned`, or your range server's `https://` address ([The password breach check](#the-password-breach-check-optional)). Recorded; an install run never changes it, `configure` does | asked on a terminal, after saying what it sends; otherwise `off` |
 | `MODULE_1` to `MODULE_9` | A first module's pin: `<id> <version> <target> <repository on GitHub, https://github.com/<owner>/<repository>> <SHA-256 of the package>`, and `prerelease` to accept one its signed release manifest classifies as a prerelease. Recorded once installed | none |
 | `MODULE_CA_FILE` | A PEM file of the CAs that sign GitHub's certificates, only where a private CA re-signs them, for the modules' releases. Validation stays on | the system's CAs |
@@ -453,7 +454,7 @@ secret.
 | `migrations` | Plans, shows the plan, asks, applies | First boot 7 |
 | `superuser-password` | `remove-superuser-password.sh`, then removes `POSTGRES_PASSWORD` from `postgres.env` and recreates `postgres` | (installer only, below) |
 | `services` | Starts everything | First boot 8 |
-| `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run. With `PROXY_LISTEN`, that one binding alone is published, and its listener's container is made with its gate closed; any other binding closes it | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
+| `ingress` | Nothing of the installation publishes a port or uses the host's network, but for the managed proxy's ports and `ANNOUNCE=yes`'s one container: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run. With `PROXY_LISTEN`, that one binding alone is published, and its listener's container is made with its gate closed; any other binding closes it | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
 | `tunnel` | With `PROXY=tunnel`: the connector token stored, the tunnel's journal and host binding, the exposure gate's configuration, and the routing service's tunnel listener checked from the gate. With `TUNNEL=existing`, prints your routes' origin settings, and nothing is opened. With `TUNNEL=managed`, first makes the tunnel at Cloudflare with its routes closed and fetches its connector token, then lets the connector connect: nothing is public. With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel), [A tunnel the installer makes](#a-tunnel-the-installer-makes) |
 | (before `doctor`) | The storage under each location inspected for encryption, and the installation report written: reported, never required ([Storage encryption](#storage-encryption)) | `storage-encryption.sh` |
 | `backup-destination` | With `BACKUP_SHARE` a share: its mount, a systemd unit, mounted over SMB 3 with encryption required by the client and read back from the live mount; then the destination is recorded. With `later`, nothing | [The backup destination](#the-backup-destination) |
@@ -2352,7 +2353,12 @@ installations started at once cannot both take one, and discarding an installati
   With `PROXY=other` it checks this host's TCP and UDP listeners on ports 80, 443 and `PROXY_PORTS`
   the same way (UDP 443 is HTTP/3). That is all it verifies: your proxy's other ports, and anything
   beyond this host (a firewall, NAT, port forwarding), are yours, and the run says so. Otherwise the
-  run stops and says which address is public.
+  run stops and says which address is public. With `PROXY=caddy` the managed proxy also closes the
+  connection of every visitor whose address is not a private network's, whatever they ask for, on
+  every port it listens on (ADR 0135 §6): RFC 1918's ranges, 100.64.0.0/10, which many VPNs use,
+  link-local and this host's own are private. So a port forwarded on the router by mistake opens
+  nothing: such a visitor learns the certificate's host names at most. A router that puts its own
+  address in the place of a visitor's hides them from this check.
 - **`PRIVATE=no`** makes a proxy path public, which needs `PUBLIC_HOSTNAMES` naming exactly the
   installation's host names. It is checked on every run, and refused when nothing is public.
 - A database port, or an infrastructure or administrative endpoint, is never published, in any mode.
@@ -3830,6 +3836,10 @@ public, so it needs `PRIVATE=no` and `PUBLIC_HOSTNAMES` naming exactly the insta
 Everything of [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) about how it is reached,
 the guard, the exposure gate, the clearance and the fence holds for it too.
 
+**Not tried on a real Cloudflare account yet.** It has only been tested against a stand-in for
+Cloudflare's API. Don't rely on it for an installation in real use until that has been done
+(ADR 0123 §7).
+
 **The installer provisions, publishes, removes and reprovisions it:** the tunnel, with its routes
 closed, and its connector, at `tunnel`; its routes and DNS records at `publish`; everything it made at
 Cloudflare taken down by `tunnel-remove`; a new tunnel by `tunnel-provision`. `discard` never changes
@@ -4308,7 +4318,7 @@ PRIVATE=yes
 **The site CA** is made by the first install, in `<ETC_ROOT>/<instance>/routing/site-ca/`:
 - It is a CA of its own, never the installation CA that the database, object storage and the routing
   hops verify each other with.
-- Its certificate is named *Site CA for* the installation's first host name, and lasts 10 years. A
+- Its certificate is named *Site CA for* the installation's host name (`HOSTNAME`), and lasts 10 years. A
   certificate's name holds at most 64 characters, so a longer one is cut at its end behind `...`; its
   Name Constraints, below, always name every host name in full.
 - It carries a critical **Name Constraints** extension permitting exactly the installation's host
@@ -4450,6 +4460,46 @@ CA for any other name or for an IP address; each platform above is confirmed in 
 acceptance (S11). Until a platform is confirmed, treat the constraint as defence in depth: install the
 site CA only on devices the church manages, and keep its key where the installer keeps it.
 
+#### Names on your own network
+
+Phones and computers look for a name ending in `.local` by asking the network they are on (multicast
+DNS). With `ANNOUNCE=yes` this server answers them itself (ADR 0135 §6), so an installation can have
+names with no domain, no DNS server and nothing typed into a router:
+
+```text
+HOSTNAME=church.local
+STORAGE_HOSTNAME=church-files.local
+PROXY=caddy
+CERTIFICATES=private-ca
+PRIVATE=yes
+LISTEN_ADDRESS=192.168.1.10
+ANNOUNCE=yes
+```
+
+- **Every host name is one word and `.local`.** Many Linux computers do not ask the network for a name
+  with more, such as `storage.church.local`.
+- **The names must be free.** At the first install the network is asked whether another device already
+  answers for one of them. If one does, the installer names it and stops before anything is made.
+- **Only on the network of `LISTEN_ADDRESS`,** and only once the installation is published. A device on
+  another network, such as a guest Wi-Fi or a VPN, does not find the names.
+- **The `announce` container answers.** It is the installation's one container on the host's own
+  network, because these questions reach nothing else. It has no root, no capability, nothing it can
+  write and no secret: it reads its own program and whether the installation is published, and it talks
+  on UDP port 5353 alone. It runs beside Avahi, if the server has it. The checks that no container uses
+  the host's network allow this one alone, made exactly so.
+- **It gives way.** If another device answers for a name later, it stops answering for that name, tries
+  again every minute, and every install run and `status` say which device it is. A browser led to that
+  device shows a certificate warning: only this server has a certificate from the site CA.
+- **A firewall on this server** has to let UDP port 5353 in. Ubuntu's own (`ufw`) does as it comes.
+
+`status` says whether the names are found, and lead here:
+
+```text
+Names on your network: church-files.local, church.local, found, and leading here.
+```
+
+The server itself may not find them, so the last check is a phone or another computer on that network.
+
 #### Trying it on your own network: reached by its address alone
 
 To look at Ekklesia on a spare machine at home or at church, you need no domain name, no DNS and no
@@ -4530,7 +4580,7 @@ deployment:
 | # | Item | Where it is met |
 | --- | --- | --- |
 | 1 | The proxy forwards the Dashboard and `/api` on the intended origin | `Caddyfile.example` routes `/`, `/api/*`, `/display/*`, `/assets/*`, and every module-shaped top-level path (the Dashboard's pages) on one hostname to `api`; the API serves the Dashboard itself. In the split topology, `Caddyfile.split.example` gives each hostname exactly its own paths and the exact trusted-origin CORS of ADR 0045 covers the rest. |
-| 2 | The origin port is unreachable from the Internet | The base publishes no port; only `proxy` publishes 80 and 443. An installation made by the installer is checked on every run: nothing of it publishes a port or uses the host's network, and with `PRIVATE=yes` an existing proxy listens only on private addresses ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). |
+| 2 | The origin port is unreachable from the Internet | The base publishes no port; only `proxy` publishes 80 and 443. An installation made by the installer is checked on every run: nothing of it publishes a port or uses the host's network (but for the managed proxy's own ports, and the container that answers for `.local` names), and with `PRIVATE=yes` an existing proxy listens only on private addresses, and the managed proxy closes the connection of a visitor from a public one ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). |
 | 3 | The origin port is unreachable from untrusted networks | `api` is reachable only on Docker networks; `EKKLESIA_PUBLISH_ADDRESS` limits the proxy to one interface. Firewall the host itself. |
 | 4 | The proxy overwrites the trusted client-IP header | `header_up X-Forwarded-For {client_ip}` in `Caddyfile.example`. |
 | 5 | Rotating forwarding headers cannot rotate the rate-limit bucket | The same, plus stripping `CF-Connecting-IP`, `X-Real-IP`, `Forwarded`, and `True-Client-IP`; the API overwrites its internal header. Proven by the smoke test. |

@@ -4,7 +4,10 @@ import {
   type PairingSecretKind,
   readSetupLink,
   type ServerLink,
+  type SetupAnswer,
+  type SetupRequest,
   type SetupServer,
+  type SetupState,
 } from "@ekklesia/setup-link";
 import { type Connect, UnreachableError, UnsupportedBrowserError } from "./connection.js";
 import type { ReturnKeys } from "./return-keys.js";
@@ -21,7 +24,7 @@ export type SetupView =
       readonly server: SetupServer;
       readonly problem: "busy" | "elsewhere" | "lost" | "storage" | "unreachable" | "unsupported";
     }
-  | { readonly kind: "paired"; readonly server: SetupServer };
+  | { readonly kind: "paired"; readonly server: SetupServer; readonly state: SetupState };
 
 export interface SetupSessionOptions {
   readonly connect: Connect;
@@ -37,8 +40,8 @@ export interface SetupSessionOptions {
 const RETRY_DELAYS_MS = [0, 1000, 3000, 5000, 10_000];
 
 /**
- * One visit to the setup page, up to a working connection: which server, whether to ask for the code,
- * and what went wrong. It holds no state of the setup itself, which the server has.
+ * One visit to the setup page: which server, whether to ask for the code, what went wrong, and the
+ * working connection. How far setup is, the server says: nothing of it is kept here.
  */
 export class SetupSession {
   readonly #options: SetupSessionOptions;
@@ -48,12 +51,21 @@ export class SetupSession {
   #waiting: { server: SetupServer; code?: string } | undefined;
   /** The return key, also where this browser would not keep it. */
   #returnKey: string | undefined;
+  #link: ServerLink | undefined;
+  #state: SetupState | undefined;
+  #left = false;
 
   constructor(options: SetupSessionOptions) {
     this.#options = options;
   }
 
   readonly view = (): SetupView => this.#view;
+
+  /**
+   * How far setup was when it was last heard, also while the connection is away: what a person is
+   * typing stays on its screen until the browser is back.
+   */
+  readonly state = (): SetupState | undefined => this.#state;
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.#listeners.add(listener);
@@ -64,6 +76,8 @@ export class SetupSession {
   open(fragment: string): void {
     this.#attempt?.abort();
     this.#returnKey = undefined;
+    this.#state = undefined;
+    this.#left = false;
     const link = readSetupLink(fragment);
     if (!link) {
       this.#show({ kind: "no-server" });
@@ -103,6 +117,30 @@ export class SetupSession {
       void this.#pair(this.#view.server, "code", code);
     }
   }
+
+  /**
+   * Asks the installer for something. `undefined` when the connection ended before the answer: the
+   * browser comes back by itself, and the state says what became of it.
+   */
+  readonly ask = async (request: SetupRequest): Promise<SetupAnswer | undefined> =>
+    this.#link?.ask(request).catch(() => undefined);
+
+  /**
+   * Setup is over. The page stays as it is, and the connection that ends now is not missed. A server
+   * that did not hear it can still be told: opening the page again finds the way back.
+   */
+  readonly leave = (): void => {
+    const view = this.#view;
+    if (view.kind !== "paired") {
+      return;
+    }
+    this.#left = true;
+    void this.ask({ ask: "leave" }).then((answer) => {
+      if (answer?.ok) {
+        this.#options.returnKeys.forget(view.server);
+      }
+    });
+  };
 
   /** Tries again after trouble, with what this browser has. */
   retry(): void {
@@ -188,9 +226,15 @@ export class SetupSession {
       this.#options.openPage(page, server);
       return;
     }
-    this.#show({ kind: "paired", server });
+    this.#link = link;
+    link.watch((state) => {
+      if (!attempt.signal.aborted) {
+        this.#state = state;
+        this.#show({ kind: "paired", server, state });
+      }
+    });
     void link.over.then((how) => {
-      if (attempt.signal.aborted) {
+      if (attempt.signal.aborted || this.#left) {
         return;
       }
       if (how === "replaced") {

@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { readConfiguration } from "../src/index.js";
 
-const GOOD = { address: "192.168.1.20", code: "R3HNV6EC", page: "main", port: 8443 };
+const GOOD = {
+  address: "192.168.1.20",
+  code: "R3HNV6EC",
+  door: "/tmp/door",
+  page: "main",
+  port: 8443,
+};
 const read = (value: unknown) => readConfiguration(JSON.stringify(value), () => "172.18.0.2");
 
 describe("the connector's configuration", () => {
@@ -10,6 +16,7 @@ describe("the connector's configuration", () => {
     expect(read({ code: GOOD.code, page: "0.2.12" })).toEqual({
       address: "172.18.0.2",
       code: GOOD.code,
+      door: "/run/setup",
       page: "0.2.12",
       port: 8443,
     });
@@ -25,6 +32,8 @@ describe("the connector's configuration", () => {
       ["code", "r3hnv6ec"],
       ["code", "R3HN-V6EC"],
       ["code", undefined],
+      ["door", "../door"],
+      ["door", 7],
       ["page", "../main"],
       ["page", "https://example.org"],
       ["page", undefined],

@@ -357,7 +357,7 @@ answer_known() {
   PROXY | ORIGINS | DASHBOARD_HOSTNAME | PRIVATE | PUBLIC_HOSTNAMES | PROXY_CA_FILE | PROXY_GROUP | PROXY_PORTS) return 0 ;;
   PROXY_LISTEN | PROXY_CLIENTS) return 0 ;;
   CERTIFICATES | LISTEN_ADDRESS | DNS_PROVIDER | "$DNS_TOKEN_ANSWER" | DNS_CHALLENGE_DOMAIN) return 0 ;;
-  ADDRESS_ONLY | STORAGE_PORT) return 0 ;;
+  ADDRESS_ONLY | STORAGE_PORT | ANNOUNCE) return 0 ;;
   TUNNEL | "$TUNNEL_TOKEN_ANSWER" | CLOUDFLARE_ACCOUNT_ID | CLOUDFLARE_ZONE_ID | "$CLOUDFLARE_TOKEN_ANSWER") return 0 ;;
   LEAVE_CLOUDFLARE_RESOURCES) return 0 ;;
   MODULE_[1-9]) return 0 ;;
@@ -456,7 +456,9 @@ valid_answer() {
     }
     ;;
   OWNER_EMAIL | RECOVERY_OWNER_EMAIL)
-    ((${#value} <= 254)) && [[ "$value" =~ ^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || {
+    # The setup page asks for the first account last (deploy/ekklesia-setup).
+    [[ "$key" == OWNER_EMAIL && "$value" == later ]] ||
+      { ((${#value} <= 254)) && [[ "$value" =~ ^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; } || {
       echo "${key} must be an email address, such as owner@example.org."
       return 1
     }
@@ -468,7 +470,7 @@ valid_answer() {
       return 1
     }
     ;;
-  CONFIRM_MIGRATIONS | PRERELEASE | PRIVATE | ADDRESS_ONLY)
+  CONFIRM_MIGRATIONS | PRERELEASE | PRIVATE | ADDRESS_ONLY | ANNOUNCE)
     [[ "$value" == yes || "$value" == no ]] || {
       echo "${key} must be yes or no."
       return 1
@@ -1141,6 +1143,7 @@ resolve_network_answers() {
   if [[ "${answers[PROXY]}" != caddy ]]; then
     [[ -z "${answers[CERTIFICATES]+set}" ]] || die "CERTIFICATES is only for PROXY=caddy, the managed proxy (ADR 0112 §1)."
     [[ -z "${answers[LISTEN_ADDRESS]+set}" ]] || die "LISTEN_ADDRESS is only for PROXY=caddy, the managed proxy (ADR 0112 §2)."
+    [[ -z "${answers[ANNOUNCE]+set}" ]] || die "ANNOUNCE is only for PROXY=caddy, the managed proxy (ADR 0135 §6)."
   fi
   if [[ "${answers[PROXY]}" != caddy ]]; then
     local key
@@ -1345,6 +1348,8 @@ write_network() {
   # Only one reached by its address alone that, and object storage's port (ADR 0125 §1).
   [[ "${answers[ADDRESS_ONLY]:-no}" != yes ]] ||
     content+=$'\n'"address-only=yes"$'\n'"storage-port=${answers[STORAGE_PORT]}"
+  # Only one whose names this server answers for that (ADR 0135 §6).
+  [[ "${answers[ANNOUNCE]:-no}" != yes ]] || content+=$'\n'"announce=yes"
   # With DNS-01, its provider and the zone its challenges are delegated to, if any (ADR 0112 §5).
   [[ "${answers[PROXY]}" != caddy || "${answers[CERTIFICATES]}" != dns-01 ]] ||
     content+=$'\n'"dns-provider=${answers[DNS_PROVIDER]}"$'\n'"dns-challenge-domain=${answers[DNS_CHALLENGE_DOMAIN]:-}"
@@ -6062,6 +6067,7 @@ managed_caddyfile_content() {
     printf '\t}\n'
     [[ -z "$(acme_endpoint renew-interval)" ]] || printf '\trenew_interval %s\n' "$(acme_endpoint renew-interval)"
   fi
+  ! managed_private || printf '\t# Refused before anything else is looked at.\n\torder abort first\n'
   printf '\n\tservers {\n'
   printf '\t\t# No forwarding header is trusted from any peer (ADR 0112 §2): the client address is the\n'
   printf "\t\t# TCP peer's. HTTP/1.1 and HTTP/2 over TLS: no HTTP/3 (UDP) listener.\n"
@@ -6077,15 +6083,52 @@ http://127.0.0.1:2020 {
 }
 
 HEALTH
+  ! managed_private || own_network_content
   if managed_dns; then
-    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | dns_site_issuers
+    managed_sites | dns_site_issuers
   elif managed_private_ca && address_only; then
-    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | site_certificate_lines | address_storage_lines
+    managed_sites | site_certificate_lines | address_storage_lines
   elif managed_private_ca; then
-    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | site_certificate_lines
+    managed_sites | site_certificate_lines
   else
-    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt
+    managed_sites
   fi
+}
+managed_sites() {
+  caddyfile_sites "$(routing_example)" api object-storage /etc/caddy/ekklesia-ca.crt | own_network_lines
+}
+
+# PRIVATE=yes, enforced by the managed proxy itself (ADR 0135 §6): a visitor whose address is not one of
+# a private network's (private_address: RFC 1918, 100.64.0.0/10, which VPNs use, link-local and the
+# host's own) has the connection closed, whatever it asks for. So a port forwarded on the router by
+# mistake opens nothing. A router that hides where a visitor comes from hides it from this too.
+readonly OWN_NETWORK_RANGES="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8 fc00::/7 fe80::/10 ::1/128"
+managed_private() { [[ "${answers[PRIVATE]:-$(recorded_network private)}" == yes ]]; }
+own_network_content() {
+  cat <<CADDY
+# PRIVATE=yes: only visitors on a private network are answered (ADR 0135 §6), on port 80 too, which
+# otherwise only sends them to HTTPS.
+(own_network) {
+	@elsewhere not remote_ip ${OWN_NETWORK_RANGES}
+	abort @elsewhere
+}
+http:// {
+	import own_network
+}
+
+CADDY
+}
+# own_network_lines: standard input, with that in every site, when PRIVATE=yes.
+own_network_lines() {
+  local line
+  if ! managed_private; then
+    cat
+    return 0
+  fi
+  while IFS= read -r line; do
+    printf '%s\n' "$line"
+    [[ ! "$line" =~ ^[a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?\ \{$ ]] || printf '\timport own_network\n'
+  done
 }
 
 # managed_start: the routing service's command. The marker, read when it starts, chooses the
@@ -6229,7 +6272,7 @@ $(managed_port_lines)
         limits:
           cpus: "0.5"
           memory: 256M
-          pids: 128
+          pids: 128$(! announced || printf '\n%s' "$(announce_content)")
 volumes:
   acme-data:
     labels:
@@ -6268,6 +6311,7 @@ act_managed_compose() {
   fi
   write_if_changed "$(managed_directory)/challenge.json" 644 root:root "$(managed_challenge_content)"
   write_if_changed "$(managed_directory)/Caddyfile" 644 root:root "$(managed_caddyfile_content)"
+  ! announced || copy_if_changed "$scripts_directory/announce-names.mjs" "$(announce_script)" 644 root:root
   if [[ -n "$(acme_endpoint directory-roots)" ]]; then
     copy_if_changed "$checkout/$(acme_endpoint directory-roots)" "$(managed_directory)/directory-roots.pem" 644 root:root
   else
@@ -6282,6 +6326,7 @@ verify_managed_compose() {
     [[ -d "$(managed_directory)" && ! -L "$(managed_directory)" ]] &&
     [[ "$(cat -- "$(managed_directory)/challenge.json" 2>/dev/null)" == "$(managed_challenge_content)" ]] &&
     [[ "$(cat -- "$(managed_directory)/Caddyfile" 2>/dev/null)" == "$(managed_caddyfile_content)" ]] &&
+    { ! announced || cmp -s -- "$scripts_directory/announce-names.mjs" "$(announce_script)"; } &&
     { if [[ -n "$(acme_endpoint directory-roots)" ]]; then
       cmp -s -- "$checkout/$(acme_endpoint directory-roots)" "$(managed_directory)/directory-roots.pem"
     else
@@ -6357,6 +6402,158 @@ resolve_managed_answers() {
   problem="$(listen_address_problem "$hosts" "$networks")"
   [[ -z "$problem" ]] || die "${problem} (ADR 0112 §2). Nothing was changed."
   ((first == 0)) || refuse_taken_listen_address
+  resolve_announce "$first"
+}
+
+# --- Names on the local network (ADR 0135 §6) -----------------------------------------------------
+# ANNOUNCE=yes: this server itself answers for the installation's names, which end in `.local`, on the
+# network LISTEN_ADDRESS is on: phones and computers ask their own network for such a name, so it needs
+# no DNS server, no router's setting and nothing on the internet. deploy/scripts/announce-names.mjs
+# answers, as the service `announce`, only while the installation is published, and never for a name
+# another device answers for.
+#
+# Multicast DNS does not pass a container's own network, so this one service uses the host's (amending
+# ADR 0104 §9). It has nothing else: no root, no capability, no writable directory and no secret.
+
+readonly ANNOUNCE_USER=65534
+readonly ANNOUNCE_CONTAINER_DIRECTORY=/run/ekklesia-announce
+readonly ANNOUNCE_WAIT_SECONDS=20
+
+announced() { [[ "${answers[ANNOUNCE]:-$(recorded_network announce)}" == yes ]]; }
+
+# resolve_announce <1 at a first install>: ANNOUNCE, as given, else as recorded, else no. An install run
+# never changes it. At a first install, the names must be free.
+resolve_announce() {
+  local own recorded="" taken
+  if ((!$1)); then
+    recorded="$(recorded_network announce)"
+    recorded="${recorded:-no}"
+  fi
+  if [[ -n "${answers[ANNOUNCE]+set}" ]]; then
+    answer ANNOUNCE ""
+    [[ -z "$recorded" || "$recorded" == "${answers[ANNOUNCE]}" ]] ||
+      die "ANNOUNCE differs from what instance ${instance} was installed with (${recorded}); an install run never changes how it is reached. Nothing was changed."
+  else
+    answers[ANNOUNCE]="${recorded:-no}"
+  fi
+  [[ "${answers[ANNOUNCE]}" == yes ]] || return 0
+  ! address_only ||
+    die "ANNOUNCE=yes is refused with ADDRESS_ONLY=yes, which is reached by its address alone, with no name to answer for. Nothing was changed."
+  managed_private_ca ||
+    die "ANNOUNCE=yes is for names on your own network alone, which no public authority gives a certificate for: it needs CERTIFICATES=private-ca. Nothing was changed."
+  while IFS= read -r own; do
+    # More than one label before it, and many devices would not ask their network for it.
+    [[ "$own" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.local$ ]] ||
+      die "with ANNOUNCE=yes every host name is one word and .local, such as church.local and church-files.local: ${own} is not. Nothing was changed."
+  done < <(installation_hostnames)
+  (($1)) || return 0
+  # shellcheck disable=SC2046 # one argument per host name
+  taken="$(names_on_network "$(pinned_node_image)" "${answers[LISTEN_ADDRESS]}" $(installation_hostnames))" ||
+    die "this server's network could not be asked whether its names are free (see above). Nothing was changed."
+  [[ -z "$taken" ]] ||
+    die "another device on your network already answers for a name: $(announce_words <<<"$taken"). Choose another. Nothing was changed."
+}
+
+# names_on_network <image> <address> <name...>: `<name> <address>` for each device on that address'
+# network that answers for one of them.
+names_on_network() {
+  local image="$1"
+  shift
+  docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --user "$ANNOUNCE_USER:$ANNOUNCE_USER" --memory 128m --pids-limit 64 --label "${INSTANCE_LABEL}=${instance}" \
+    -v "$scripts_directory/announce-names.mjs:/run/announce-names.mjs:ro" --entrypoint node "$image" \
+    /run/announce-names.mjs ask "$@"
+}
+# announce_words: `<name> <address>` lines as a sentence's part.
+announce_words() { sed 's/ / at /' | paste -sd, - | sed 's/,/, /g'; }
+
+# announce_problem: why the installation's names are not all found on the network, as leading here
+# alone; empty when they are.
+announced_names() { recorded_network hostnames | tr ' ' '\n'; } # as installed, which status needs no answer for
+announce_problem() {
+  local found own
+  # shellcheck disable=SC2046 # one argument per host name
+  found="$(names_on_network "$image_tag" "$(listen_address)" $(announced_names) 2>/dev/null)" || {
+    echo "the network could not be asked"
+    return 0
+  }
+  while IFS= read -r own; do
+    if grep "^${own} " <<<"$found" | grep -vxq "${own} $(listen_address)"; then
+      printf 'another device answers for %s\n' "$(grep "^${own} " <<<"$found" | grep -vx "${own} $(listen_address)" | announce_words)"
+    elif ! grep -xq "${own} $(listen_address)" <<<"$found"; then
+      printf '%s is not found\n' "$own"
+    fi
+  done < <(announced_names)
+}
+# announce_status: the same, as status and an install run say it.
+announce_status() {
+  local problem
+  if ! managed_published; then
+    printf 'Names on your network: %s, answered for from publish on' "$(announced_names | paste -sd, - | sed 's/,/, /g')"
+    return 0
+  fi
+  problem="$(announce_problem | paste -sd';' - | sed 's/;/; /g')"
+  if [[ -z "$problem" ]]; then
+    printf 'Names on your network: %s, found, and leading here' "$(announced_names | paste -sd, - | sed 's/,/, /g')"
+  else
+    printf 'Names on your network: NOT all found: %s' "$problem"
+  fi
+}
+announce_wait() {
+  local deadline
+  deadline="$(deadline_now "$ANNOUNCE_WAIT_SECONDS")"
+  while [[ -n "$(announce_problem)" ]]; do
+    deadline_left "$deadline" 2 || return 1
+    without_lock sleep 2
+  done
+}
+
+announce_script() { printf '%s/announce-names.mjs' "$(managed_directory)"; }
+# announce_content: the service, in the managed proxy's overlay. The marker publish writes tells it when
+# to answer.
+announce_content() {
+  cat <<YAML
+  # Answers for the installation's names on the network of $(listen_address) (ADR 0135 §6), which only
+  # the host's own network reaches. No root, no capability, nothing writable, and no secret.
+  announce:
+    image: \${EKKLESIA_IMAGE}
+    restart: unless-stopped
+    user: "${ANNOUNCE_USER}:${ANNOUNCE_USER}"
+    read_only: true
+    network_mode: host
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      ${ID_LABEL}: "${install_id}"
+      ${INSTANCE_LABEL}: "${instance}"
+      org.ekklesia.install.announce: "$(file_digest "$scripts_directory/announce-names.mjs")"
+    entrypoint: ["node", "${ANNOUNCE_CONTAINER_DIRECTORY}/announce-names.mjs", "serve", "$(listen_address)", "${ANNOUNCE_CONTAINER_DIRECTORY}/published"$(installation_hostnames | sed 's/.*/, "&"/' | tr -d '\n')]
+    volumes:
+$(tunnel_bind "$(managed_directory)" "$ANNOUNCE_CONTAINER_DIRECTORY")
+    # That it listens to 224.0.0.251, port 5353. Whether the names are found is asked of the network
+    # (announce_problem).
+    healthcheck:
+      test: ["CMD", "grep", "-q", "FB0000E0:14E9", "/proc/net/udp"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    pids_limit: 64
+    deploy:
+      resources:
+        limits:
+          cpus: "0.1"
+          memory: 96M
+          pids: 64
+YAML
+}
+# announce_container_as_made <container id>: whether the one container that may use the host's network
+# has only that.
+announce_container_as_made() {
+  [[ "$(docker inspect --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.Privileged}} {{json .HostConfig.CapDrop}} {{json .HostConfig.CapAdd}} {{range .Mounts}}{{.RW}} {{end}}' "$1" 2>/dev/null)" == \
+    "${ANNOUNCE_USER}:${ANNOUNCE_USER} true false [\"ALL\"] null false " ]]
 }
 
 # listen_address_problem <host addresses> <Docker networks>: why LISTEN_ADDRESS cannot be used, or nothing.
@@ -6756,6 +6953,10 @@ act_managed_publish() {
     printf 'published-at=%s\n' "$(now_moment)" | write_file "$(managed_published_file)" 644 root:root
   fault_point publish marked
   restart_managed_routing
+  if announced && ! announce_wait; then
+    announce_problem | sed 's/^/      /' >&2
+    die "the installation's names are not all found on your network as leading here (see above). Nothing was closed again; run the installer again, which looks again."
+  fi
   managed_check_served ||
     die "the listener did not serve the installation's certificates, or the installation, as it must (see above). Nothing was closed again; run the installer again, which checks again."
   managed_published_now=1
@@ -6831,7 +7032,7 @@ managed_ingress_check() { ingress_check host "$(listen_address)" "$(managed_test
 
 verify_managed_publish() {
   managed_published && healthy routing && managed_served "$(managed_served_lines)" &&
-    managed_ingress_check >/dev/null
+    managed_ingress_check >/dev/null && { ! announced || announce_wait; }
 }
 
 # --- Readiness and status ---------------------------------------------------------------------------
@@ -6879,6 +7080,7 @@ report_managed_readiness() {
   say_failures "  "
   ! managed_dns || say "$(dns_words)"
   ! managed_private_ca || say "$(site_words)"
+  ! announced || say "$(announce_status)."
   say "Client addresses: $(managed_client_address_words)."
   managed_record_events || true
   refresh_managed_report "$output"
@@ -6890,6 +7092,13 @@ report_managed_readiness() {
       say "Local readiness: NOT verified through the listener:"
     fi
     sed 's/^/  /' <<<"$output"
+  fi
+  if announced; then
+    # A server need not find .local names itself, so what it says of them proves nothing.
+    output="${answers[HOSTNAME]}"
+    [[ "${answers[ORIGINS]}" != split ]] || output="${answers[DASHBOARD_HOSTNAME]}"
+    say "Not verified from another device: open https://${output} on one, on this server's network."
+    return 0
   fi
   if output="$(ingress_check host "" "$(managed_test_roots)")"; then
     say "Externally verified, from this host by the installation's host names."
@@ -6952,6 +7161,7 @@ status_managed() {
   say_failures "               "
   ! managed_dns || say "               $(dns_words)"
   ! managed_private_ca || say "               $(site_words)"
+  ! announced || say "               $(announce_status)."
   say "               $(managed_client_address_words)."
 }
 
@@ -8128,12 +8338,14 @@ managed_private_ca() { managed_proxy && [[ "${answers[CERTIFICATES]:-$(recorded_
 site_ca_directory() { printf '%s/site-ca' "$(routing_directory)"; }
 site_directory() { printf '%s/site' "$(routing_directory)"; }
 # The site CA's name, as a member's device shows it among its trusted certificates: the installation's
-# first host name, never the product's (ADR 0046). A CA's name is made with fitted_common_name, which a
-# long host name needs.
+# own host name (HOSTNAME), else the first of those it is recorded with, never the product's (ADR
+# 0046). A CA's name is made with fitted_common_name, which a long host name needs.
 site_ca_common_name() {
-  local names
+  local names name
   mapfile -t names < <(leaf_hostnames)
-  printf 'Site CA for %s' "${names[0]}"
+  name="${names[0]}"
+  [[ " ${names[*]} " != *" ${answers[HOSTNAME]:-} "* ]] || name="${answers[HOSTNAME]:-$name}"
+  printf 'Site CA for %s' "$name"
 }
 
 # fitted_common_name <name> [<suffix>]: the name, then the suffix, within the 64 characters a
@@ -8399,7 +8611,8 @@ publication_problems() {
     }
     IFS='|' read -r name mode bindings ports service configured published <<<"$line"
     name="${name#/}"
-    [[ "$mode" != host ]] || echo "${name} uses the host's network"
+    [[ "$mode" != host ]] || { [[ "$service" == announce ]] && announced && announce_container_as_made "$id"; } ||
+      echo "${name} uses the host's network"
     expected=""
     if [[ "$service" == routing-remote ]] && remote_enabled; then
       expected="$(remote_expected_binding) "
@@ -8985,7 +9198,7 @@ run_step() {
 # --- Preflight -----------------------------------------------------------------------------------
 
 compose_version_supported() {
-  [[ "$1" =~ ^v?([0-9]+)\.([0-9]+)(\.[0-9]+)?([-+.][0-9A-Za-z.+-]*)?$ ]] || return 1
+  [[ "$1" =~ ^v?([0-9]+)\.([0-9]+)(\.[0-9]+)?([-+.~][0-9A-Za-z.+~-]*)?$ ]] || return 1
   local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}"
   ((10#$major > 2 || (10#$major == 2 && 10#$minor >= 24)))
 }
@@ -12345,6 +12558,7 @@ verify_services() {
   healthy api audit postgres object-storage &&
     { [[ "${answers[PROXY]}" != other && "${answers[PROXY]}" != caddy ]] || healthy routing; } &&
     { ! managed_dns || dns_token_running; } &&
+    { ! announced || healthy announce; } &&
     { ! remote_enabled || healthy routing-remote; } &&
     { [[ "${answers[PROXY]}" != tunnel ]] || verify_tunnel_services; }
 }
@@ -20705,7 +20919,9 @@ resolve_first_use() {
   fi
   # As the initial-owner command stores it.
   answers[OWNER_EMAIL]="${answers[OWNER_EMAIL],,}"
-  [[ -z "$recorded" || "$recorded" == "${answers[OWNER_EMAIL]}" ]] ||
+  # `later` waits for an address, and never takes the place of one.
+  [[ "${answers[OWNER_EMAIL]}" != later || -z "$recorded" ]] || answers[OWNER_EMAIL]="$recorded"
+  [[ -z "$recorded" || "$recorded" == later || "$recorded" == "${answers[OWNER_EMAIL]}" ]] ||
     die "OWNER_EMAIL differs from the address this installation's initial owner was bootstrapped with, which is kept as a record of the bootstrap. Omit OWNER_EMAIL, or give that address; the owner's Account email may still change in the Dashboard. Nothing was changed."
   recorded="$(recorded_first_use password-breach-check)"
   if [[ -n "${answers[PASSWORD_BREACH_CHECK]+set}" ]]; then
@@ -20726,7 +20942,7 @@ resolve_first_use() {
 }
 
 write_first_use() {
-  [[ -f "$(first_use_file)" ]] && return 0
+  [[ -f "$(first_use_file)" && "${1-}" != owner ]] && return 0
   printf 'owner-email=%s\npassword-breach-check=%s\n' "${answers[OWNER_EMAIL]}" "${answers[PASSWORD_BREACH_CHECK]}" |
     write_file "$(first_use_file)" 600 root:root
 }
@@ -20781,6 +20997,12 @@ inputs_owner() { printf 'owner %s' "${answers[OWNER_EMAIL]}" | digest_of; }
 
 verify_owner() { [[ "$(database_state owner-bootstrap)" == completed ]] && ! compromise_owner_due; }
 
+# record_owner_email: the address that was still to come (OWNER_EMAIL=later), once its account exists.
+# Until then it is not recorded, so an address mistyped beside a refused password can be corrected.
+record_owner_email() {
+  [[ "$(recorded_first_use owner-email)" != later || "${answers[OWNER_EMAIL]}" == later ]] || write_first_use owner
+}
+
 act_owner() {
   local bootstrap status=0 terminal=(-T)
   bootstrap="$(database_state owner-bootstrap)"
@@ -20791,18 +21013,24 @@ act_owner() {
       return 0
     fi
     say "    The initial owner's bootstrap has already completed; nothing is asked for."
+    record_owner_email
     return 0
     ;;
   none) ;;
   *) die "whether this installation has an initial owner cannot be established; nothing was changed." ;;
   esac
+  if [[ "${answers[OWNER_EMAIL]}" == later ]]; then
+    owner_pending=1
+    say "    OWNER_EMAIL=later: the owner step stays pending, and nothing was created."
+    return 0
+  fi
   breach_check_notice
   [[ ! -t "$operator_input" ]] || terminal=()
   command docker compose "${compose_args[@]}" run --rm --no-deps "${terminal[@]}" migrate \
     node core/dist/cli/create-initial-owner.js --email "${answers[OWNER_EMAIL]}" \
     <&"$operator_input" {operator_input}<&- {lock_fd}>&- || status=$?
   case "$status" in
-  0) ;;
+  0) record_owner_email ;;
   3)
     owner_pending=1
     say "    No password was given: the owner step stays pending, and nothing was created."
@@ -23858,4 +24086,6 @@ main() {
   esac
 }
 
+# The setup's own side (deploy/ekklesia-setup) reads this file for its functions, and runs none of it.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 main "$@"

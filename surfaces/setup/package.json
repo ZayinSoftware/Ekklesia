@@ -18,6 +18,7 @@
     "@ekklesia/design-tokens": "workspace:*",
     "@ekklesia/setup-link": "workspace:*",
     "@ekklesia/ui": "workspace:*",
+    "lucide-react": "1.48.0",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },

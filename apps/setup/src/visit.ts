@@ -1,14 +1,18 @@
 import {
+  type Answered,
   isKept,
   MAX_HANDSHAKE_MESSAGE,
   openSecureChannel,
   type Ready,
   type Replaced,
+  readAsked,
   readPairingFinish,
   readPairingStart,
   type SecureChannel,
+  type StateChanged,
   type Welcome,
 } from "@ekklesia/setup-link";
+import type { SetupDoor } from "./door.js";
 import type { PairingDesk, PairingTry, ReturnKeyOffer } from "./pairing-desk.js";
 
 /** How long a browser has from its first packet until it is paired. */
@@ -25,6 +29,7 @@ export interface VisitWire {
 
 export interface VisitOptions {
   readonly desk: PairingDesk;
+  readonly door: SetupDoor;
   /** The page this server needs. */
   readonly page: string;
   readonly wire: VisitWire;
@@ -47,6 +52,7 @@ export class Visit {
   #channel: SecureChannel | undefined;
   #texts = 0;
   #paired = false;
+  #unwatch: (() => void) | undefined;
   #closed = false;
 
   constructor(options: VisitOptions) {
@@ -93,6 +99,7 @@ export class Visit {
     }
     this.#closed = true;
     clearTimeout(this.#deadline);
+    this.#unwatch?.();
     this.#try?.abandon();
     this.#options.wire.close();
   }
@@ -145,8 +152,11 @@ export class Visit {
   }
 
   async #receive(message: unknown): Promise<void> {
-    if (this.#paired || !isKept(message) || (this.#offer && !this.#offer.keep())) {
-      // Requests come with the page's frame; until then a paired browser has nothing to ask.
+    if (this.#paired) {
+      await this.#asked(message);
+      return;
+    }
+    if (!isKept(message) || (this.#offer && !this.#offer.keep())) {
       this.close();
       return;
     }
@@ -154,6 +164,29 @@ export class Visit {
     this.#paired = true;
     this.#options.paired(this);
     await this.#channel?.send({ kind: "ready" } satisfies Ready);
+    this.#unwatch = this.#options.door.watch((state) => this.#say({ kind: "state", state }));
+    if (this.#closed) {
+      this.#unwatch();
+    }
+  }
+
+  /** A paired browser's request. The next one waits until this one is answered. */
+  async #asked(message: unknown): Promise<void> {
+    const asked = readAsked(message);
+    if (!asked) {
+      // Only something that is not the page asks for what does not exist.
+      this.close();
+      return;
+    }
+    const answer = await this.#options.door.ask(asked.request);
+    this.#say({ answer, id: asked.id, kind: "answer" });
+  }
+
+  #say(message: Answered | StateChanged): void {
+    if (!this.#closed) {
+      // A connection that ended meanwhile: the browser hears it again when it is back.
+      this.#channel?.send(message).catch(() => undefined);
+    }
   }
 
   #sendText(message: object): void {

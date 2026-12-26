@@ -74,7 +74,8 @@ body {
   }
 }
 
-.setup-card h1 {
+.setup-page h1,
+.setup-steps h1 {
   font-size: ${designToken("typography.size-heading-1")};
   font-weight: ${designToken("typography.weight-bold")};
   line-height: ${designToken("typography.line-height-tight")};
@@ -82,18 +83,27 @@ body {
   outline: none;
 }
 
-.setup-card p {
+.setup-page p,
+.setup-steps p {
   color: ${designToken("text.secondary")};
   margin: 0;
 }
 
-.setup-card p:empty {
+.setup-page p:empty,
+.setup-steps p:empty {
   display: none;
 }
 
-.setup-card .ek-button {
+.setup-page .ek-button--lg,
+.setup-steps .ek-button--lg {
   font-weight: ${designToken("typography.weight-bold")};
+  height: 3rem;
+  text-decoration: none;
   width: 100%;
+}
+
+.setup-page .ek-button--secondary {
+  font-weight: ${designToken("typography.weight-medium")};
 }
 
 .setup-card .setup-code {
@@ -104,8 +114,19 @@ body {
   text-align: center;
 }
 
-.setup-card .ek-field__error {
+.setup-page .ek-field__error,
+.setup-steps .ek-field__error,
+.setup-steps .ek-field__hint {
   font-size: ${designToken("typography.size-sm")};
+}
+
+.setup-steps .ek-field {
+  gap: 0.375rem;
+}
+
+.setup-steps .ek-control {
+  font-size: ${designToken("typography.size-md")};
+  height: 3rem;
 }
 
 .setup-connecting {
@@ -118,6 +139,415 @@ body {
   color: ${designToken("text.primary")};
   font-weight: ${designToken("typography.weight-medium")};
   overflow-wrap: anywhere;
+}
+
+/* A step on a phone: a bar in as many parts as there are steps, then the page, with what goes on at the
+   bottom of the screen. */
+.setup-steps {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+  padding: calc(1rem + env(safe-area-inset-top)) calc(1.25rem + env(safe-area-inset-right))
+    calc(1.25rem + env(safe-area-inset-bottom)) calc(1.25rem + env(safe-area-inset-left));
+}
+
+.setup-rail {
+  display: flex;
+  gap: 0.375rem;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.setup-rail li {
+  background: ${designToken("background.placeholder")};
+  border-radius: ${designToken("radius.pill")};
+  flex: 1;
+  height: 0.3125rem;
+}
+
+.setup-rail li[data-done],
+.setup-rail li[aria-current] {
+  background: ${designToken("accent.strong")};
+}
+
+.setup-rail__number,
+.setup-rail__name {
+  border: 0;
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  width: 1px;
+}
+
+.setup-steps .setup-count {
+  color: ${designToken("text.muted")};
+  font-size: ${designToken("typography.size-sm")};
+  font-weight: ${designToken("typography.weight-medium")};
+  margin-block-start: 0.625rem;
+}
+
+.setup-main,
+.setup-column,
+.setup-column > .setup-form {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.setup-column {
+  gap: 1.375rem;
+  padding-block-start: 0.75rem;
+}
+
+.setup-actions {
+  display: grid;
+  gap: ${designToken("spacing.sm")};
+  margin-block-start: auto;
+}
+
+/* A window with room for them: the steps beside the page. */
+@media (min-width: 52rem) {
+  .setup-steps {
+    flex-direction: row;
+    padding: 0;
+  }
+
+  .setup-steps nav {
+    background: ${designToken("background.canvas")};
+    border-inline-end: ${designToken("border.width")} solid ${designToken("border.base")};
+    flex: 0 0 17rem;
+    padding: 2.5rem 1.5rem;
+  }
+
+  .setup-rail {
+    flex-direction: column;
+  }
+
+  .setup-rail li {
+    align-items: center;
+    background: none;
+    border-radius: ${designToken("radius.md")};
+    color: ${designToken("text.muted")};
+    display: flex;
+    flex: none;
+    font-size: 0.9375rem;
+    font-weight: ${designToken("typography.weight-medium")};
+    gap: ${designToken("spacing.md")};
+    height: 2.75rem;
+    padding-inline: ${designToken("spacing.md")};
+  }
+
+  .setup-rail li[data-done] {
+    background: none;
+    color: ${designToken("text.primary")};
+  }
+
+  .setup-rail li[aria-current] {
+    background: ${designToken("state.selected-background")};
+    color: ${designToken("state.selected-foreground")};
+  }
+
+  .setup-rail__number,
+  .setup-rail__name {
+    clip-path: none;
+    height: auto;
+    overflow: visible;
+    position: static;
+    width: auto;
+  }
+
+  .setup-rail__number {
+    align-items: center;
+    border: 1.5px solid ${designToken("border.control")};
+    border-radius: ${designToken("radius.pill")};
+    display: flex;
+    flex: 0 0 auto;
+    font-size: 0.8125rem;
+    height: 1.625rem;
+    justify-content: center;
+    width: 1.625rem;
+  }
+
+  .setup-rail li[data-done] .setup-rail__number {
+    background: ${designToken("status.success-background")};
+    border-color: ${designToken("status.success-border")};
+    color: ${designToken("text.success")};
+  }
+
+  .setup-rail li[aria-current] .setup-rail__number {
+    background: ${designToken("accent.base")};
+    border-color: ${designToken("accent.base")};
+    color: ${designToken("accent.foreground")};
+  }
+
+  .setup-steps .setup-count {
+    display: none;
+  }
+
+  .setup-main {
+    align-items: center;
+    padding: 3.5rem 2.5rem;
+  }
+
+  .setup-column {
+    flex: none;
+    gap: 1.5rem;
+    max-width: 32.5rem;
+    padding: 0;
+    width: 100%;
+  }
+
+  .setup-actions {
+    margin-block-start: 0;
+  }
+}
+
+.setup-column > .setup-form {
+  gap: 1.375rem;
+}
+
+.setup-icon {
+  flex: 0 0 auto;
+}
+
+.setup-icon--busy {
+  animation: ek-spin calc(${designToken("motion.duration-ambient")} * 0.625) linear infinite;
+}
+
+.setup-choices {
+  border: 0;
+  display: grid;
+  gap: 0.75rem;
+  margin: 0;
+  min-width: 0;
+  padding: 0;
+}
+
+.setup-choice,
+.setup-panel {
+  background: ${designToken("background.surface")};
+  border: ${designToken("border.width")} solid ${designToken("border.base")};
+  border-radius: ${designToken("radius.lg")};
+  box-shadow: ${designToken("shadow.sm")};
+}
+
+.setup-choice {
+  align-items: center;
+  cursor: pointer;
+  display: flex;
+  gap: 1rem;
+  min-height: 4.75rem;
+  padding: 1rem 1.125rem;
+}
+
+/* The second pixel is a shadow, so that nothing moves when it is chosen. */
+.setup-choice:has(input:checked) {
+  background: ${designToken("accent.subtle")};
+  border-color: ${designToken("accent.strong")};
+  box-shadow: inset 0 0 0 ${designToken("border.width")} ${designToken("accent.strong")};
+}
+
+.setup-choice > .setup-icon {
+  color: ${designToken("accent.strong")};
+}
+
+.setup-choice__words {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+
+.setup-choice__title {
+  font-weight: ${designToken("typography.weight-bold")};
+}
+
+.setup-choice__hint {
+  color: ${designToken("text.secondary")};
+  font-size: ${designToken("typography.size-sm")};
+}
+
+.setup-choice .ek-radio__input {
+  --ek-choice-size: 1.375rem;
+}
+
+.setup-notes,
+.setup-parts,
+.setup-trust {
+  list-style: none;
+  margin: 0;
+  padding: 0.625rem 1.25rem;
+}
+
+.setup-notes li,
+.setup-parts li {
+  align-items: center;
+  display: flex;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+}
+
+.setup-notes .setup-icon {
+  color: ${designToken("text.secondary")};
+}
+
+.setup-parts li[aria-current] {
+  font-weight: ${designToken("typography.weight-bold")};
+}
+
+.setup-parts li[data-later] {
+  color: ${designToken("text.muted")};
+}
+
+.setup-parts .setup-icon--done {
+  color: ${designToken("text.success")};
+}
+
+.setup-parts .setup-icon--busy,
+.setup-waiting .setup-icon {
+  color: ${designToken("accent.strong")};
+}
+
+.setup-parts__later {
+  background: ${designToken("border.control")};
+  border-radius: ${designToken("radius.pill")};
+  height: 0.5rem;
+  margin: 0.375rem;
+  width: 0.5rem;
+}
+
+/* The bar's length is a shape's, because the page's policy allows no style of an element's own. */
+.setup-track {
+  background: ${designToken("background.placeholder")};
+  border-radius: ${designToken("radius.pill")};
+  height: 0.5rem;
+  overflow: hidden;
+}
+
+.setup-track svg {
+  display: block;
+  fill: ${designToken("accent.strong")};
+  height: 100%;
+  width: 100%;
+}
+
+.setup-waiting {
+  align-items: center;
+  display: flex;
+  gap: 0.75rem;
+}
+
+.setup-problem {
+  border-color: ${designToken("text.danger")};
+  display: grid;
+  gap: 0.75rem;
+  padding: 1.25rem;
+}
+
+.setup-steps .setup-problem__title,
+.setup-page .setup-refused,
+.setup-steps .setup-refused {
+  color: ${designToken("text.danger")};
+}
+
+.setup-steps .setup-problem__title {
+  align-items: center;
+  display: flex;
+  font-weight: ${designToken("typography.weight-bold")};
+  gap: 0.5rem;
+}
+
+.setup-problem summary {
+  color: ${designToken("text.secondary")};
+  cursor: pointer;
+  font-size: ${designToken("typography.size-sm")};
+  font-weight: ${designToken("typography.weight-medium")};
+  padding-block: 0.375rem;
+}
+
+.setup-steps .setup-problem__details {
+  background: ${designToken("background.inset")};
+  border: ${designToken("border.width")} solid ${designToken("border.base")};
+  border-radius: ${designToken("radius.md")};
+  font-family: ${designToken("typography.family-mono")};
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+  padding: 0.75rem 0.875rem;
+}
+
+.setup-password {
+  display: grid;
+}
+
+.setup-password > * {
+  grid-area: 1 / 1;
+}
+
+.setup-password .ek-control {
+  padding-inline-end: 3rem;
+}
+
+.setup-password .ek-icon-button {
+  align-self: center;
+  background: none;
+  justify-self: end;
+  margin-inline-end: 0.375rem;
+}
+
+.setup-password .ek-icon-button[aria-pressed="true"] {
+  color: ${designToken("text.primary")};
+}
+
+.setup-name {
+  align-items: center;
+  color: ${designToken("text.primary")};
+  display: flex;
+  font-weight: ${designToken("typography.weight-medium")};
+  gap: 0.5rem;
+}
+
+.setup-name .ek-control {
+  inline-size: 9.375rem;
+}
+
+.setup-good {
+  align-items: center;
+  color: ${designToken("text.success")};
+  display: flex;
+  font-weight: ${designToken("typography.weight-medium")};
+  gap: 0.375rem;
+}
+
+.setup-trust {
+  counter-reset: step;
+}
+
+.setup-trust li {
+  color: ${designToken("text.secondary")};
+  counter-increment: step;
+  display: grid;
+  font-size: 0.9375rem;
+  gap: 0.1875rem;
+  grid-template-columns: 1.625rem minmax(0, 1fr);
+  padding-block: 0.75rem;
+}
+
+.setup-trust li::before {
+  color: ${designToken("accent.strong")};
+  content: counter(step);
+  font-weight: ${designToken("typography.weight-bold")};
+}
+
+.setup-trust li > * {
+  grid-column: 2;
+}
+
+.setup-trust__title {
+  color: ${designToken("text.primary")};
+  font-size: ${designToken("typography.size-md")};
+  font-weight: ${designToken("typography.weight-bold")};
 }
 `;
 

@@ -1,5 +1,12 @@
 import { isReady, isReplaced, type Kept, readWelcome, type Welcome } from "./conversation.js";
 import { type PairingSecretKind, readPairingAnswer, startPairing } from "./pairing.js";
+import {
+  type Asked,
+  readServerMessage,
+  type SetupAnswer,
+  type SetupRequest,
+  type SetupState,
+} from "./requests.js";
 import { openSecureChannel, type SecureChannel, SecureChannelError } from "./secure-channel.js";
 
 /**
@@ -38,6 +45,13 @@ export interface ServerLink {
    * the code for it. Rejects when the connection ends first: the code then still works.
    */
   kept(): Promise<void>;
+  /**
+   * Asks the installer for something. Rejects when the connection ends before the answer: the request
+   * may have been carried out all the same, and the next state says so.
+   */
+  ask(request: SetupRequest): Promise<SetupAnswer>;
+  /** Calls the listener with how far setup is, as soon as it is known and each time it changes. */
+  watch(listener: (state: SetupState) => void): void;
   /** Resolves when the connection has ended: lost, or `replaced` by this browser's own newer one. */
   readonly over: Promise<"lost" | "replaced">;
   close(): void;
@@ -78,6 +92,10 @@ export function pairOver(
   isUsed.catch(() => undefined);
   let done = false;
   let channel: SecureChannel | undefined;
+  let state: SetupState | undefined;
+  let watching: ((state: SetupState) => void) | undefined;
+  let asked = 0;
+  const waiting = new Map<number, { yes: (answer: SetupAnswer) => void; no: () => void }>();
   let answered = false;
 
   const end = (reason: PairingFailure, how: "lost" | "replaced" = "lost"): void => {
@@ -86,6 +104,10 @@ export function pairOver(
       reject(new PairingError(reason));
       notReady(new PairingError(reason));
       finishOver(how);
+      for (const { no } of waiting.values()) {
+        no();
+      }
+      waiting.clear();
       transport.close();
     }
   };
@@ -102,14 +124,43 @@ export function pairOver(
     }
     const open = channel;
     resolve({
+      ask: (request) =>
+        new Promise((yes, no) => {
+          if (done) {
+            no(new PairingError("lost"));
+            return;
+          }
+          asked += 1;
+          waiting.set(asked, { no: () => no(new PairingError("lost")), yes });
+          // A connection that could not send it ends, and that is what is heard.
+          open.send({ id: asked, kind: "ask", request } satisfies Asked).catch(() => undefined);
+        }),
       close: () => end("lost"),
       kept: async () => {
         await open.send({ kind: "kept" } satisfies Kept);
         await isUsed;
       },
       over,
+      watch: (listener) => {
+        watching = listener;
+        if (state) {
+          listener(state);
+        }
+      },
       welcome,
     });
+  }
+
+  /** What the server says once this browser is the one doing the setup. */
+  function heard(message: unknown): void {
+    const said = readServerMessage(message);
+    if (said?.kind === "state") {
+      state = said.state;
+      watching?.(state);
+    } else if (said) {
+      waiting.get(said.id)?.yes(said.answer);
+      waiting.delete(said.id);
+    }
   }
 
   async function answer(text: string): Promise<void> {
@@ -138,6 +189,8 @@ export function pairOver(
           ready();
         } else if (isReplaced(received)) {
           end("lost", "replaced");
+        } else {
+          heard(received);
         }
       },
       send: (piece) => transport.sendPiece(piece),

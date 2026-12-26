@@ -5,6 +5,25 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Before you use it: what has not been tried yet (ADR 0102, slice S11; ADR 0123 §7)
+
+This entry stays, shortened, until each check below is recorded on #50.
+
+- **Installing from the documentation alone has not been proven.** In the hands-on test, the server and
+  the settings files were prepared for the person installing it, and most checks were run for them.
+- **Moving to a new server is hard.** The restore works, but the whole move asks for long recovery keys
+  14 times. In a hands-on test, a person with step-by-step help could not finish it. Once the old
+  server is shut down for the move with `fence`, it can't be started again, so have both recovery
+  records at hand first. A simpler way is being designed (#328).
+- **A Cloudflare tunnel made by the installer has not been tried on a real Cloudflare account,** only
+  against a stand-in for Cloudflare's API. Don't rely on it yet. Certificates through Cloudflare's DNS
+  were tested for real, and worked.
+- **No upgrade between two published releases has been done yet.** Upgrade and rollback have only been
+  tested automatically, between test releases.
+- **Backups have not been tried on a real NAS.** The share must support SMB 3 with encryption, and the
+  installer refuses one that doesn't.
+- **Recovering after a break-in** has only been tested automatically.
+
 ## A quiesced backup no longer refuses when a stopped service is found running (#231)
 
 **For operators:** a quiesced backup (`backup --quiesced`, and every upgrade's restore point) could,
@@ -814,3 +833,31 @@ identifiers were never affected.
   gives it a temporary one through the socket for recovery mode, and removes it again afterwards.
 
 No migration, permission, or contract changes.
+
+## Names on your own network, with no DNS
+
+**For operators:** a new answer, `ANNOUNCE=yes`, with `CERTIFICATES=private-ca`. The server then answers
+for its own host names on its own network, so phones and computers there find `church.local` with no
+domain and nothing typed into a router. Every host name is one word and `.local`, and the first install
+refuses a name another device already answers for. One small container, `announce`, does it: the
+installation's only one on the host's own network, with no root and nothing it can write
+([deploy/README.md](../../deploy/README.md#names-on-your-own-network)).
+
+An installation that exists stays as it is: nothing answers unless `ANNOUNCE=yes` was given at its
+first install.
+
+A new site CA is now named for the installation's `HOSTNAME`, not for whichever of its host names
+sorts first. One that exists keeps its name until it is replaced.
+
+## A private installation refuses visitors from the internet itself
+
+**For operators:** with `PROXY=caddy` and `PRIVATE=yes`, the managed proxy now closes the connection of
+every visitor whose address is not a private network's (RFC 1918, 100.64.0.0/10, link-local). A port
+forwarded on the router by mistake no longer opens the installation. An existing installation gets
+this with its next install or upgrade run, which restarts the proxy once.
+
+**If people reach a `PRIVATE=yes` installation from the internet on purpose, they no longer will.** It
+was never meant to be public. Reaching it that way needs `PRIVATE=no`, chosen at an installation's
+first install, or a VPN.
+
+No migration, and no API, permission, or module contract changes.
