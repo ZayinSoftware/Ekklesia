@@ -1330,6 +1330,17 @@ paints it over the sidebar's flyouts.
 .calendar-menu { position: fixed; z-index: var(--ekklesia-layer-popover); }
 ```
 
+**Build forms from the shared controls.** Put each one in a `Field`, which ties its label, hint, and
+error to it: `TextInput` for one line, `TextArea` for a message or a description, `Select` or
+`SelectMenu` for a choice, and `Checkbox`. For a date or a time, use `TextInput` with `type="date"` or
+`type="time"`: the browser's own picker, in the shared look.
+
+```tsx
+<Field hint="Shown on the church's displays." label="Message">
+  {(control) => <TextArea {...control} name="message" rows={6} />}
+</Field>
+```
+
 **Animate for a motion token, not a literal duration.** `motion.duration-short` (transitions) and
 `motion.duration-ambient` (a gentle, continuous indication) are zero when motion is reduced — by the
 system or by the person's preference — so an animation that uses them needs no
