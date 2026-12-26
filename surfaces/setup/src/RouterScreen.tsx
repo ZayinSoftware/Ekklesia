@@ -25,6 +25,9 @@ export const readAddress = (typed: string): string =>
     .replace(/^https?:\/\//, "")
     .replace(/[/.]+$/, "");
 
+/** How visitors come: through the church's router, or only on its own network. */
+type Way = "network" | "router";
+
 interface Look {
   /** The address it is about. */
   readonly address: string;
@@ -40,19 +43,21 @@ const namesReady = ({ names }: Look): boolean =>
   names !== undefined && settled(names.names.map(({ state }) => state));
 const portsReady = ({ ports }: Look): boolean =>
   ports !== undefined && settled(Object.values(ports));
+const ready = (look: Look, way: Way): boolean =>
+  namesReady(look) && (way === "network" || portsReady(look));
 const seen = ({ names, ports }: Look): boolean =>
   [...(names?.names.map(({ state }) => state) ?? []), ...Object.values(ports ?? {})].every(
     (state) => state === "ready",
   );
 
-/** Looks at the address and the router until both are ready, or something else is typed. */
-function useLook(ask: Ask, address: string): Look {
+/** Looks at the names, and at the router if visitors come through it, until all is ready or something else is typed. */
+function useLook(ask: Ask, address: string, way: Way): Look {
   const [look, setLook] = useState<Look>({ address });
   useEffect(() => {
     let here = isWebAddress(address);
     let later: ReturnType<typeof setTimeout>;
     async function next(): Promise<void> {
-      const named = await ask({ address, ask: "router" });
+      const named = await ask({ address, ask: way });
       if (!here) {
         return;
       }
@@ -62,7 +67,7 @@ function useLook(ask: Ask, address: string): Look {
         ...(named?.ok === false ? { refused: named } : {}),
       };
       // The ports of a name that leads elsewhere are somebody else's.
-      if (namesReady(now)) {
+      if (way === "router" && namesReady(now)) {
         setLook((before) => ({ ...before, ...now }));
         const tried = await ask({ address, ask: "ports" });
         if (!here) {
@@ -75,7 +80,7 @@ function useLook(ask: Ask, address: string): Look {
         };
       }
       setLook(now);
-      if (!portsReady(now)) {
+      if (!ready(now, way)) {
         later = setTimeout(() => void next(), namesReady(now) ? TRY_AGAIN_MS : LOOK_AGAIN_MS);
       }
     }
@@ -86,7 +91,7 @@ function useLook(ask: Ask, address: string): Look {
       here = false;
       clearTimeout(later);
     };
-  }, [address, ask]);
+  }, [address, ask, way]);
   return look.address === address ? look : { address };
 }
 
@@ -111,12 +116,19 @@ function Row(props: {
   );
 }
 
-function ToAdd(props: { readonly names: PublicNames; readonly ports?: PublicPorts }): ReactElement {
-  const { names, public: here, server, zone } = props.names;
+function ToAdd(props: {
+  readonly names: PublicNames;
+  readonly ports?: PublicPorts;
+  readonly way: Way;
+}): ReactElement {
+  const { names, public: seenAs, server, zone } = props.names;
+  const here = props.way === "network" ? server : seenAs;
   const missing = (["80", "443"] as const).filter((port) => props.ports?.[port] === "waiting");
   return (
     <div className="setup-panel setup-add">
-      <h2>Add at {zone ?? "your web address"}</h2>
+      <h2>
+        {props.way === "network" ? "Add on your network" : `Add at ${zone ?? "your web address"}`}
+      </h2>
       <ul>
         {names.map(({ at, name, state }) => (
           <Row
@@ -129,21 +141,25 @@ function ToAdd(props: { readonly names: PublicNames; readonly ports?: PublicPort
           </Row>
         ))}
       </ul>
-      <h2>{here === server ? "Open on your firewall" : "Forward on your router"}</h2>
-      <ul>
-        <Row
-          name="80 and 443"
-          note={missing.length === 1 ? `Port ${missing[0]} doesn't get here yet` : undefined}
-          ready={props.ports !== undefined && missing.length === 0}
-        >
-          {server}
-        </Row>
-      </ul>
+      {props.way === "router" && (
+        <>
+          <h2>{here === server ? "Open on your firewall" : "Forward on your router"}</h2>
+          <ul>
+            <Row
+              name="80 and 443"
+              note={missing.length === 1 ? `Port ${missing[0]} doesn't get here yet` : undefined}
+              ready={props.ports !== undefined && missing.length === 0}
+            >
+              {server}
+            </Row>
+          </ul>
+        </>
+      )}
     </div>
   );
 }
 
-/** A web address whose visitors the church's own router lets in. */
+/** A web address whose visitors the church's own router lets in, or that only its own network knows. */
 export function RouterScreen(props: {
   readonly address: string;
   readonly ask: Ask;
@@ -155,18 +171,19 @@ export function RouterScreen(props: {
   readonly label: string;
   readonly steps: readonly string[];
   readonly taken?: () => void;
+  readonly way?: Way;
 }): ReactElement {
-  const { change } = props;
+  const { change, way = "router" } = props;
   const address = readAddress(props.address);
   const [tried, setTried] = useState(false);
-  const look = useLook(props.ask, address);
+  const look = useLook(props.ask, address, way);
   const { asking, refused, send } = useAsk(props.ask);
-  const ready = namesReady(look) && portsReady(look);
+  const good = ready(look, way);
 
   async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setTried(true);
-    if (ready && (await send(props.go(address)))?.ok) {
+    if (good && (await send(props.go(address)))?.ok) {
       props.taken?.();
     }
   }
@@ -195,19 +212,21 @@ export function RouterScreen(props: {
                   change(target.value);
                   setTried(false);
                 }}
-                placeholder="app.yourchurch.org"
+                placeholder={way === "network" ? "app.yourchurch.lan" : "app.yourchurch.org"}
                 spellCheck={false}
                 value={props.address}
               />
             )}
           </Field>
         )}
-        {look.names && <ToAdd names={look.names} {...(look.ports ? { ports: look.ports } : {})} />}
+        {look.names && (
+          <ToAdd names={look.names} way={way} {...(look.ports ? { ports: look.ports } : {})} />
+        )}
         {isWebAddress(address) && (
           <p aria-live="polite">
-            <span className={ready && seen(look) ? "setup-good" : "setup-checking"}>
-              {ready && !seen(look) ? undefined : <Icon name={ready ? "done" : "busy"} size={18} />}
-              {ready
+            <span className={good && seen(look) ? "setup-good" : "setup-checking"}>
+              {good && !seen(look) ? undefined : <Icon name={good ? "done" : "busy"} size={18} />}
+              {good
                 ? seen(look)
                   ? "Both work"
                   : "This can't be checked from here. You can go on."
@@ -221,7 +240,7 @@ export function RouterScreen(props: {
         )}
         <Refused refusal={refused ?? look.refused} />
         <Actions>
-          <Button disabled={!ready || asking} size="lg" type="submit" variant="primary">
+          <Button disabled={!good || asking} size="lg" type="submit" variant="primary">
             {props.label}
           </Button>
         </Actions>

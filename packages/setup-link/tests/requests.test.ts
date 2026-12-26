@@ -21,6 +21,7 @@ const RUN = "20261225T083000Z-4d4d4d4d";
 const ACCOUNT = { ask: "account", email: "pat@example.org", password: "seven quiet lanterns" };
 
 const KEY = "TEST-ONLY-key-0123456789abcdef";
+const TOKEN = `eyJhIjoiVEVTVC1PTkxZIiwidCI6${"a1B2".repeat(12)}`;
 
 describe("what the page may ask", () => {
   it("is one of a fixed list, with exactly its own fields", () => {
@@ -50,6 +51,13 @@ describe("what the page may ask", () => {
       { ask: "run", run: RUN },
       { ask: "old" },
       { ask: "restore" },
+      { address: "app.grace.lan", ask: "network" },
+      { address: "app.grace.lan", ask: "reach", reach: "network" },
+      { address: "app.grace.lan", ask: "reach", open: "church", reach: "server" },
+      { address: "app.gracechurch.example", ask: "reach", open: "anywhere", reach: "server" },
+      { address: "app.gracechurch.example", ask: "reach", reach: "tunnel", token: TOKEN },
+      { ask: "own" },
+      { ask: "token", token: TOKEN },
     ]) {
       expect(readSetupRequest(request)).toEqual(request);
     }
@@ -76,6 +84,10 @@ describe("what the page may ask", () => {
       { ask: "reach", name: "app", reach: "cloudflare" },
       { ask: "reach", name: "app.church", reach: "cloudflare", zone: "gracechurch.example" },
       { address: "app.gracechurch.example", ask: "reach", name: "app", reach: "router" },
+      { address: "app.grace.lan", ask: "reach", open: "everybody", reach: "server" },
+      { address: "app.grace.lan", ask: "reach", reach: "server" },
+      { address: "app.grace.lan", ask: "reach", reach: "tunnel", token: `sudo ${TOKEN}` },
+      { address: "192.168.1.20", ask: "network" },
       ...[
         "",
         "church",

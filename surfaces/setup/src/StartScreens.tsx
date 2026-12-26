@@ -19,10 +19,11 @@ import { NAME_PROBLEM, PLACE_PROBLEM, TRIAL_LIMITS } from "./copy.js";
 import { Icon } from "./icons.js";
 import { type GivenKit, KitFileScreen, KitPaperScreen, NO_GROUPS } from "./KitGiven.js";
 import { Actions, Card, type Choice, Choices, Doors, Step } from "./layout.js";
+import { OwnServerScreen, OwnTunnelScreen, TokenScreen } from "./OwnScreens.js";
 import { PlaceScreen } from "./PlaceScreen.js";
 import { FoundScreen, NotFoundScreen, OlderScreen } from "./RestoreScreens.js";
 import { RouterScreen } from "./RouterScreen.js";
-import { restoreSteps, STEPS, stepsOf } from "./steps.js";
+import { asksAddress, restoreSteps, STEPS, stepsOf } from "./steps.js";
 
 /** The screens before anything has begun. Each is a page of this browser's history, so Back works. */
 const SCREENS = [
@@ -34,6 +35,13 @@ const SCREENS = [
   "ways",
   "router",
   "trial",
+  // What the church already has, for either.
+  "church-own",
+  "church-server",
+  "network",
+  "anywhere-own",
+  "anywhere-server",
+  "tunnel",
   "backups",
   // One that is brought back. `found` is also why none was.
   "kit",
@@ -115,6 +123,23 @@ const WAYS: readonly Choice<Before>[] = [
     title: "Through your router",
     value: "router",
   },
+  {
+    hint: "Your own web server or tunnel",
+    icon: "server",
+    title: "We already have something",
+    value: "anywhere-own",
+  },
+];
+
+const SERVER = { hint: "Caddy, nginx or another", icon: "server", title: "A web server" } as const;
+/** Each keeps to who can open it: a tunnel is for everybody, and names on a network for that network. */
+const OWN_AT_CHURCH: readonly Choice<Before>[] = [
+  { ...SERVER, value: "church-server" },
+  { icon: "elsewhere", title: "Names on our network or VPN", value: "network" },
+];
+const OWN_ANYWHERE: readonly Choice<Before>[] = [
+  { ...SERVER, value: "anywhere-server" },
+  { icon: "cloudflare", title: "A Cloudflare tunnel", value: "tunnel" },
 ];
 
 const TRIAL_STEPS = stepsOf({ reach: "trial", stage: "start" });
@@ -151,6 +176,7 @@ function ChurchScreen(props: {
   readonly address: string | undefined;
   readonly ask: Ask;
   readonly named: () => void;
+  readonly own: () => void;
 }): ReactElement {
   // The one that was chosen, when this is a way back.
   const chosen = /^https:\/\/([a-z0-9-]+)\.local$/.exec(props.address ?? "")?.[1];
@@ -204,6 +230,9 @@ function ChurchScreen(props: {
           <Button disabled={asking} size="lg" type="submit" variant="primary">
             Continue
           </Button>
+          <Button disabled={asking} onClick={props.own} size="lg" type="button" variant="quiet">
+            We already have something for this
+          </Button>
         </Actions>
       </form>
     </Step>
@@ -213,6 +242,7 @@ function ChurchScreen(props: {
 function ChooseScreen(props: {
   readonly choices: readonly Choice<Before>[];
   readonly label: string;
+  readonly note?: string;
   readonly open: (screen: Before) => void;
   readonly title: string;
 }): ReactElement {
@@ -220,6 +250,7 @@ function ChooseScreen(props: {
   return (
     <Step current="Address" steps={STEPS} title={props.title}>
       <Choices choices={props.choices} choose={choose} label={props.label} value={chosen} />
+      {props.note === undefined ? undefined : <p>{props.note}</p>}
       <Actions>
         <Button
           disabled={chosen === undefined}
@@ -328,10 +359,26 @@ function RestoreStart(props: {
           current: "Web address",
           steps,
         };
-        return state.reach === "cloudflare" ? (
-          <RestoreKeyScreen {...its} />
-        ) : (
-          <RouterScreen {...its} go={() => ({ ask: "restore" })} label="Restore" />
+        if (state.reach === "cloudflare") {
+          return <RestoreKeyScreen {...its} />;
+        }
+        if (state.reach === "tunnel") {
+          return (
+            <TokenScreen
+              {...its}
+              label="Restore"
+              taken={() => send({ ask: "restore" })}
+              title="Your tunnel"
+            />
+          );
+        }
+        return (
+          <RouterScreen
+            {...its}
+            go={() => ({ ask: "restore" })}
+            label="Restore"
+            way={state.reach === "network" ? "network" : "router"}
+          />
         );
       }
       break;
@@ -340,7 +387,7 @@ function RestoreStart(props: {
     return (
       <FoundScreen
         ask={ask}
-        next={state.reach === "church" ? undefined : () => open("address")}
+        next={asksAddress(state.reach) ? () => open("address") : undefined}
         older={() => open("older")}
         state={state}
       />
@@ -388,6 +435,7 @@ export function StartScreens(props: {
   // Kept here, so that the way back has what was typed.
   const [cloudflare, setCloudflare] = useState<CloudflareChoice>(NO_KEY);
   const [router, setRouter] = useState("");
+  const [network, setNetwork] = useState("");
   // Backups come once the server has the rest, and from then on that is where setup is. Its news comes
   // a moment after its answer, and what was asked stays until then.
   const [named, setNamed] = useState(false);
@@ -404,7 +452,54 @@ export function StartScreens(props: {
   }
   switch (at) {
     case "church":
-      return <ChurchScreen address={state.address} ask={ask} named={isNamed} />;
+      return (
+        <ChurchScreen
+          address={state.address}
+          ask={ask}
+          named={isNamed}
+          own={() => open("church-own")}
+        />
+      );
+    case "church-own":
+    case "anywhere-own":
+      return (
+        <ChooseScreen
+          choices={at === "church-own" ? OWN_AT_CHURCH : OWN_ANYWHERE}
+          key={at}
+          label="What you have"
+          note="We show you what to add. We never change yours."
+          open={open}
+          title="What do you have?"
+        />
+      );
+    case "church-server":
+    case "anywhere-server":
+      return (
+        <OwnServerScreen
+          ask={ask}
+          current="Address"
+          key={at}
+          named={isNamed}
+          open={at === "church-server" ? "church" : "anywhere"}
+          steps={STEPS}
+        />
+      );
+    case "network":
+      return (
+        <RouterScreen
+          address={network}
+          ask={ask}
+          change={setNetwork}
+          current="Address"
+          go={(address) => ({ address, ask: "reach", reach: "network" })}
+          label="Continue"
+          steps={STEPS}
+          taken={isNamed}
+          way="network"
+        />
+      );
+    case "tunnel":
+      return <OwnTunnelScreen ask={ask} named={isNamed} steps={STEPS} />;
     case "cloudflare":
       return (
         <CloudflareScreen

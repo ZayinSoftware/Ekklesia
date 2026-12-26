@@ -18,6 +18,7 @@ import { Icon } from "./icons.js";
 import { KitAgainScreen } from "./KitGiven.js";
 import { KitScreen } from "./KitScreen.js";
 import { Actions, Card, Problem, Step } from "./layout.js";
+import { OwnSideScreen } from "./OwnScreens.js";
 import { PasswordField } from "./PasswordField.js";
 import { ProgressScreen } from "./ProgressScreen.js";
 import { progressAt, restoreProgressAt } from "./progress.js";
@@ -202,6 +203,7 @@ const WORK: Readonly<
   kit: { step: "Recovery kit", title: "Turning on backups" },
   restore: { step: "Restoring", stopped: "The restore didn't finish", title: "Restoring" },
   takeover: { step: "Restoring", stopped: "The restore didn't finish", title: "Restoring" },
+  tunnel: { step: "Address", title: "Connecting your tunnel" },
 };
 
 const isRestore = (job: SetupJob | undefined): boolean =>
@@ -213,7 +215,7 @@ const stepsIn = (state: SetupState): readonly string[] =>
 
 function WorkingScreen(props: SetupScreensProps): ReactElement {
   const { job = "install", place, step } = props.state;
-  if (job === "account" || job === "find" || job === "kit") {
+  if (job === "account" || job === "find" || job === "kit" || job === "tunnel") {
     return <ShortWorkScreen {...props} job={job} />;
   }
   return (
@@ -356,13 +358,16 @@ function TrustScreen(props: SetupScreensProps): ReactElement {
 
 /** Whether its certificate is one that everybody's devices trust. */
 const isPublic = (reach: SetupState["reach"]): boolean =>
-  reach === "cloudflare" || reach === "router";
+  reach !== "church" && reach !== "network" && reach !== "trial";
 
 /** Everything after the connection. Which screen it is, the server's state says. */
 export function SetupScreens(props: SetupScreensProps): ReactElement {
   const { backup, job, reach, stage } = props.state;
   // Kept while the account is being made, so a refused password does not cost the address too.
   const [email, setEmail] = useState("");
+  // The church's own web server or tunnel leads here, or is left for later.
+  const [led, setLed] = useState(false);
+  const leads = useCallback(() => setLed(true), []);
   switch (stage) {
     case "start":
     case "backups":
@@ -385,6 +390,9 @@ export function SetupScreens(props: SetupScreensProps): ReactElement {
         />
       );
     case "ready":
+      if (!led && (reach === "server" || reach === "tunnel")) {
+        return <OwnSideScreen ask={props.ask} done={leads} state={props.state} />;
+      }
       if (backup !== undefined) {
         return <RestoredScreen {...props} />;
       }

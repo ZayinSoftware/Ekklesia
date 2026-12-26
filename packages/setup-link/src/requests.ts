@@ -9,7 +9,15 @@ import { isKitCode } from "./recovery-kit.js";
  * connector and the installer's own reader (`apps/setup/src/read-request.ts`) with `readSetupRequest`,
  * and the installer with the checks it has for an answers file.
  */
-export type SetupReach = "church" | "cloudflare" | "router" | "trial";
+export type SetupReach =
+  | "church"
+  | "cloudflare"
+  /** The church's own names, web server or Cloudflare tunnel: setup never changes those. */
+  | "network"
+  | "router"
+  | "server"
+  | "trial"
+  | "tunnel";
 
 /** Where backups go, or are (ADR 0135 §9, §10), and the login for it. */
 export interface BackupPlace {
@@ -33,6 +41,25 @@ export type SetupRequest =
     }
   | { readonly ask: "reach"; readonly reach: "router"; readonly address: string }
   | { readonly ask: "reach"; readonly reach: "trial" }
+  | { readonly ask: "reach"; readonly reach: "network"; readonly address: string }
+  | {
+      readonly ask: "reach";
+      readonly reach: "server";
+      readonly address: string;
+      readonly open: "anywhere" | "church";
+    }
+  | {
+      readonly ask: "reach";
+      readonly reach: "tunnel";
+      readonly address: string;
+      readonly token: string;
+    }
+  /** Whether an address leads here on the church's own network, and what to add for it. */
+  | { readonly ask: "network"; readonly address: string }
+  /** What is left to add to the church's own web server or tunnel, and whether it leads here by now. */
+  | { readonly ask: "own" }
+  /** Another token for the church's own tunnel, or the first one for an installation that comes back. */
+  | { readonly ask: "token"; readonly token: string }
   /** Tries a key from Cloudflare: the web addresses it opens. */
   | { readonly ask: "cloudflare"; readonly key: string }
   /** Whether an address leads here from the internet, and what to add for it. */
@@ -99,6 +126,10 @@ export const isWebAddress = (value: unknown): value is string =>
 export const isCloudflareKey = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9_-]{20,256}$/.test(value);
 
+/** The token of a tunnel, which Cloudflare shows in a command: base64 of an object. */
+export const isTunnelToken = (value: unknown): value is string =>
+  typeof value === "string" && /^eyJ[A-Za-z0-9+/=_-]{40,2000}$/.test(value);
+
 /** A name or address, as `deploy/ekklesia-install` takes it in an answers file. */
 export const isStorageServer = (value: unknown): value is string =>
   typeof value === "string" && /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/.test(value);
@@ -115,8 +146,11 @@ type Fields = Readonly<Record<string, Check>>;
 const REACHES: Readonly<Record<SetupReach, Fields>> = {
   church: { name: isNetworkName },
   cloudflare: { name: isNetworkName, zone: isWebAddress },
+  network: { address: isWebAddress },
   router: { address: isWebAddress },
+  server: { address: isWebAddress, open: (value) => value === "anywhere" || value === "church" },
   trial: {},
+  tunnel: { address: isWebAddress, token: isTunnelToken },
 };
 const isReach = (value: unknown): value is SetupReach =>
   typeof value === "string" && Object.hasOwn(REACHES, value);
@@ -145,15 +179,18 @@ const REQUESTS: Readonly<Record<SetupRequest["ask"], Fields>> = {
   kept: { last: (value) => typeof value === "string" && /^[A-Z2-7]{4}$/.test(value) },
   kit: {},
   leave: {},
+  network: { address: isWebAddress },
   "no-backups": {},
   old: {},
   older: {},
+  own: {},
   ports: { address: isWebAddress },
   reach: { reach: isReach },
   restore: {},
   router: { address: isWebAddress },
   run: { run: isRun },
   storage: {},
+  token: { token: isTunnelToken },
 };
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -205,6 +242,10 @@ const PROBLEMS = [
   "key",
   "permission",
   "zones",
+  // About the church's own web server or tunnel.
+  "public",
+  "tunnel",
+  "web",
   // About a backup place that was tried.
   "encryption",
   "folder",
@@ -268,6 +309,31 @@ type PortState = (typeof PORT_STATES)[number];
 /** Whether each port reaches the server from outside. */
 export type PublicPorts = Readonly<Record<"80" | "443", PortState>>;
 
+const OWN_PARTS = [
+  "allow",
+  "ca",
+  "caddyfile",
+  "compose",
+  "container",
+  "name",
+  "nginx",
+  "restart",
+  "service",
+  "socket",
+] as const;
+/** One thing for the church to add on its own side, as the server wrote it. */
+export interface OwnPart {
+  readonly what: (typeof OWN_PARTS)[number];
+  readonly lines: readonly string[];
+}
+export interface OwnSide {
+  readonly add: readonly OwnPart[];
+  /** Both names lead to the installation. */
+  readonly open: boolean;
+  /** Whether the tunnel's own end here has reached Cloudflare. */
+  readonly connected?: boolean;
+}
+
 const KIT_VALUES = ["address", "share", "username", "password"] as const;
 /** A value of the kit's page. */
 export type KitValue = (typeof KIT_VALUES)[number];
@@ -294,6 +360,7 @@ export type SetupAnswer =
       readonly kit?: KitPage;
       readonly names?: PublicNames;
       readonly older?: readonly OlderBackup[];
+      readonly own?: OwnSide;
       readonly ports?: PublicPorts;
       readonly storage?: readonly StorageServer[];
       readonly zones?: readonly string[];
@@ -354,6 +421,25 @@ function readPorts(value: unknown): PublicPorts | undefined {
   return known(web) && known(secure) ? { "443": secure, "80": web } : undefined;
 }
 
+function readOwn(value: unknown): OwnSide | undefined {
+  const { add, connected, open } = record(value) ?? {};
+  if (!Array.isArray(add) || typeof open !== "boolean") {
+    return undefined;
+  }
+  return {
+    add: add.flatMap((one): OwnPart[] => {
+      const { lines, what } = record(one) ?? {};
+      return (OWN_PARTS as readonly unknown[]).includes(what) &&
+        Array.isArray(lines) &&
+        lines.every((text) => text === "" || line(400)(text))
+        ? [{ lines, what: what as OwnPart["what"] }]
+        : [];
+    }),
+    open,
+    ...(typeof connected === "boolean" ? { connected } : {}),
+  };
+}
+
 /** A moment as the installer writes one, in UTC. */
 const isMoment = (value: unknown): value is string =>
   typeof value === "string" &&
@@ -369,7 +455,7 @@ const readOlder = (value: unknown): OlderBackup[] | undefined =>
     : undefined;
 
 export function readSetupAnswer(value: unknown): SetupAnswer | undefined {
-  const { certificate, free, kit, names, needed, ok, older, ports, problem, storage, zones } =
+  const { certificate, free, kit, names, needed, ok, older, own, ports, problem, storage, zones } =
     record(value) ?? {};
   if (ok === false) {
     return {
@@ -386,12 +472,14 @@ export function readSetupAnswer(value: unknown): SetupAnswer | undefined {
   const publicNames = readNames(names);
   const publicPorts = readPorts(ports);
   const backups = readOlder(older);
+  const side = readOwn(own);
   return {
     ok,
     ...(typeof certificate === "string" ? { certificate } : {}),
     ...(page ? { kit: page } : {}),
     ...(publicNames ? { names: publicNames } : {}),
     ...(backups ? { older: backups } : {}),
+    ...(side ? { own: side } : {}),
     ...(publicPorts ? { ports: publicPorts } : {}),
     ...(found ? { storage: found } : {}),
     ...(Array.isArray(zones) ? { zones: zones.filter(isWebAddress) } : {}),
@@ -410,7 +498,7 @@ const STAGES = [
   "ready",
 ] as const;
 export type SetupStage = (typeof STAGES)[number];
-const JOBS = ["install", "account", "kit", "find", "restore", "takeover"] as const;
+const JOBS = ["install", "account", "kit", "tunnel", "find", "restore", "takeover"] as const;
 export type SetupJob = (typeof JOBS)[number];
 
 /** How far setup is, as the server knows it. The page shows this, and keeps nothing of its own. */

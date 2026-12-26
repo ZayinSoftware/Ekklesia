@@ -712,10 +712,49 @@ body {
   overflow-wrap: anywhere;
 }
 
+.setup-add__label {
+  flex-basis: 100%;
+  font-family: ${designToken("typography.family-sans")};
+}
+
 .setup-add li p {
   flex-basis: 100%;
   font-family: ${designToken("typography.family-sans")};
   margin: 0;
+}
+
+.setup-part {
+  align-items: center;
+  column-gap: 0.75rem;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  overflow: hidden;
+}
+
+.setup-part h2 {
+  font-size: ${designToken("typography.size-md")};
+  font-weight: ${designToken("typography.weight-bold")};
+  margin: 0;
+  padding: 0.625rem 0 0.625rem 1.25rem;
+}
+
+.setup-part > .ek-button {
+  margin-inline-end: 0.5rem;
+}
+
+/* Lines of a file keep their shape: a long one scrolls sideways inside its panel. */
+.setup-part pre {
+  background: ${designToken("background.inset")};
+  border-top: ${designToken("border.width")} solid ${designToken("border.divider")};
+  color: ${designToken("text.primary")};
+  font-family: ${designToken("typography.family-mono")};
+  font-size: ${designToken("typography.size-sm")};
+  grid-column: 1 / -1;
+  line-height: ${designToken("typography.line-height-normal")};
+  margin: 0;
+  max-height: 16rem;
+  overflow: auto;
+  padding: 0.75rem 1.25rem;
 }
 
 .setup-kit {

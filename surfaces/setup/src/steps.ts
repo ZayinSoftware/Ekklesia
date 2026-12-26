@@ -14,10 +14,14 @@ export function stepsOf(state: Pick<SetupState, "place" | "reach" | "stage">): S
 
 export type RestoreStep = "Recovery kit" | "Backup" | "Web address" | "Restoring";
 
+/** Whether a web address needs something before it leads to another server. Its own web server takes it along. */
+export const asksAddress = (reach?: SetupReach): boolean =>
+  reach !== "church" && reach !== "server";
+
 /** Bringing an installation back. One that opens only at church takes its name along by itself. */
 export const restoreSteps = (reach?: SetupReach): RestoreStep[] => [
   "Recovery kit",
   "Backup",
-  ...(reach === "church" ? [] : (["Web address"] as const)),
+  ...(asksAddress(reach) ? (["Web address"] as const) : []),
   "Restoring",
 ];

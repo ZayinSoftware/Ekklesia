@@ -1,4 +1,4 @@
-import type { KitValue, SetupProblem } from "@ekklesia/setup-link";
+import type { KitValue, OwnPart, SetupProblem } from "@ekklesia/setup-link";
 import type { SetupView } from "./setup-session.js";
 
 type Trouble = Extract<SetupView, { kind: "trouble" }>["problem"];
@@ -123,6 +123,10 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Nothing was lost.",
     title: "Something went wrong on the server",
   },
+  tunnel: {
+    advice: "Nothing was lost.",
+    title: "Your tunnel didn't start",
+  },
   version: {
     advice: "It was made by a test version. Restore it with exactly the same one.",
     title: "Another version made this backup",
@@ -214,8 +218,25 @@ export const REFUSED: Readonly<Partial<Record<SetupProblem, string>>> &
   Readonly<{ server: string }> = {
   address: "Something else on this server uses the ports for websites.",
   busy: "The server is still busy. Try again in a moment.",
+  name: "The names don't lead here yet.",
+  public: "Your web server is open to the internet. Let it listen on the church's network only.",
   running: "The old server is still running.",
   server: "The server couldn't do that. Try again.",
+  web: "Neither Caddy nor nginx was found on this server.",
+};
+
+/** What a church adds to its own web server (ADR 0135 §6). */
+export const OWN_PART: Readonly<Record<OwnPart["what"], string>> = {
+  allow: "Let your web server in",
+  ca: "Trust this certificate",
+  caddyfile: "Add to your Caddyfile",
+  compose: "Add to its Compose file",
+  container: "Start its container with this",
+  name: "Name",
+  nginx: "Add to your nginx sites",
+  restart: "Restart it",
+  service: "Service",
+  socket: "Send both names here",
 };
 
 export const PASSWORD_HINT = {
@@ -227,6 +248,7 @@ export const PASSWORD_HINT = {
 export const NAME_PROBLEM = {
   address: "A web address, such as app.yourchurch.org.",
   key: "Paste the key from Cloudflare.",
+  token: "Paste the token of your tunnel.",
   taken: "Another device already uses this name.",
   used: "Something else already uses this address.",
   wrong: "Use letters, numbers and dashes.",

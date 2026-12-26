@@ -97,6 +97,11 @@ docker() {
     printf '%s\\n' "$*" >"$WORK/trial"
     [[ ! -f "$WORK/ports-used" ]]
     return ;;
+  "ps --filter publish=443 "*) cat "$WORK/web-container" 2>/dev/null; return 0 ;;
+  "inspect "*compose.service*) cat "$WORK/web-service" 2>/dev/null; return 0 ;;
+  "inspect "*compose.project.working_dir*) cat "$WORK/web-folder" 2>/dev/null; return 0 ;;
+  "exec "*" caddy version") echo "v2.11.4 h1:4c5="; return 0 ;;
+  "inspect "*Config.User*) cat "$WORK/web-user" 2>/dev/null; return 0 ;;
   "logs ekklesia-setup-trial") cat "$WORK/caddy-log"; return ;;
   "rm --force ekklesia-setup-trial") printf 'trial over\\n' >>"$WORK/trials"; return ;;
   esac
@@ -118,7 +123,7 @@ systemctl() {
 }
 systemd-run() { printf 'systemd-run %s\\n' "$*" >>"$WORK/did"; }
 # The installation these tests have: what its records say, in one file.
-resolve_setup_instance() { etc_directory="$WORK/etc" state_directory="$WORK/state" instance=main lock_file="$WORK/lock"; }
+resolve_setup_instance() { etc_directory="$WORK/etc" state_directory="$WORK/state" instance=main lock_file="$WORK/lock" state_root=/var/lib/ekklesia; }
 recorded_network() { marker_get "$WORK/network" "$1"; }
 # What the church's network answers when it is asked for names.
 names_on_network() {
@@ -130,7 +135,21 @@ storage_on_network() { cat "$WORK/storage"; }
 # A backup place. It is a directory here, and \`mount-says\` is what the real mount says when it fails.
 unshare() { setup_command=; "command_$3" "\${@:4}"; }
 readlink() { echo "$1"; }
-getent() { [[ "$2" == *.example.org || "$2" =~ ^[0-9.]+$ ]]; }
+getent() {
+  if [[ "$1" == group ]]; then
+    grep "^$2:" "$WORK/groups"
+  elif ! [[ "$2" == *.example.org || "$2" =~ ^[0-9.]+$ ]]; then
+    grep "^$2 " "$WORK/church-dns" | sed "s/^$2 //"
+  fi
+}
+groupadd() { printf '%s:x:996:\\n' "\${*: -1}" >>"$WORK/groups"; }
+host_ipv4_addresses() { printf 'eth0 192.168.1.20/24 192.168.1.255\\ntailscale0 100.90.1.2/32 -\\n'; }
+# The church's own web server: what listens, whose it is, and what Docker publishes.
+ss() { cat "$WORK/listens" 2>/dev/null; }
+ps() { cat "$WORK/web-users"; }
+caddy() { cat "$WORK/caddy-version" 2>/dev/null; }
+refuse_public_proxy() { [[ ! -f "$WORK/web-public" ]] || die "it is public."; }
+tunnel_check() { cat "$WORK/connector" 2>/dev/null; }
 timeout() {
   shift
   if [[ "$1" == bash ]]; then
@@ -152,6 +171,7 @@ umount() { ls -A -- "$2" >"$WORK/left"; rm -r "$WORK/mountinfo" "\${2:?}"; }
 # Which of the addresses it is asked for an installation answers at.
 curl() {
   printf '%s\n' "$*" >>"$WORK/curl"
+  [[ "$*" != *OPTIONS* ]] || { cat "$WORK/files-say" 2>/dev/null; return 0; }
   if [[ -f "$WORK/answers" ]] && grep -qxF -- "\${*: -2:1} \${*: -1}" "$WORK/answers"; then printf 200; else printf 000; fi
 }
 df() { printf 'x\nx %s x %s\n' 9000000 "$(cat "$WORK/free" 2>/dev/null || echo 5000000)"; }
@@ -521,6 +541,256 @@ describe("a request", () => {
         `STORAGE_HOSTNAME=${FILES}`,
       ]);
       expect(await shown()).toMatchObject({ reach: "router", stage: "backups" });
+    });
+  });
+
+  describe("for what the church already has", () => {
+    const says = (file: string, ...lines: string[]) =>
+      writeFile(path.join(work, file), lines.map((line) => `${line}\n`).join(""));
+    const answers = async () => (await read("home/answers")).trim().split("\n").sort();
+    const TOKEN = `eyJhIjoiVEVTVC1PTkxZIiwidCI6${"a1B2".repeat(12)}`;
+    const APP = "app.gracechurch.example";
+    const FILES = "app-files.gracechurch.example";
+    const SERVER = { address: APP, ask: "reach", open: "church", reach: "server" };
+    const LISTENS = 'LISTEN 0 4096 *:443 *:* users:(("caddy",pid=812,fd=7))';
+    const SOCKET = "/var/lib/ekklesia/.routing/main";
+    const SAME = [
+      "BACKUP_SHARE=later",
+      "COMPOSITION=release",
+      "CONFIRM_MIGRATIONS=yes",
+      "INSTANCE=main",
+      "OWNER_EMAIL=later",
+      "PASSWORD_BREACH_CHECK=off",
+      "RELEASE=0.2.12",
+    ];
+    beforeEach(() => says("public-names", "zone gracechurch.example", `name ${APP} missing`));
+
+    it("takes names on its own network once both lead to this server, there or over its VPN", async () => {
+      const lan = { address: "app.grace.lan", ask: "network" };
+      const reach = { ...lan, ask: "reach", reach: "network" };
+      const both = ["app.grace.lan", "files.app.grace.lan"];
+      await says("church-dns", "app.grace.lan 192.168.1.9");
+      expect(await ask(lan)).toEqual({
+        names: {
+          names: [
+            { at: "192.168.1.9", name: both[0], state: "elsewhere" },
+            { name: both[1], state: "missing" },
+          ],
+          server: "192.168.1.20",
+        },
+        ok: true,
+      });
+      // Each at an address of this server's own, and not the same.
+      await says("church-dns", `${both[0]} 192.168.1.20`, `${both[1]} 100.90.1.2`);
+      expect(await ask(reach)).toEqual({ ok: false, problem: "name" });
+      await says("church-dns", ...both.map((name) => `${name} 100.90.1.2`));
+      expect(await ask(lan)).toMatchObject({
+        names: { names: both.map((name) => ({ name, state: "ready" })) },
+      });
+      expect(await kept()).toEqual(["state"]);
+      expect(await ask(reach)).toEqual({ ok: true });
+      expect(await answers()).toEqual(
+        [
+          ...SAME,
+          "CERTIFICATES=private-ca",
+          "HOSTNAME=app.grace.lan",
+          "LISTEN_ADDRESS=100.90.1.2",
+          "PRIVATE=yes",
+          "PROXY=caddy",
+          "STORAGE_HOSTNAME=files.app.grace.lan",
+        ].sort(),
+      );
+      expect(await shown()).toMatchObject({ address: "https://app.grace.lan", reach: "network" });
+    });
+
+    it("gives its web server a way in of its own, for its network or for everybody", async () => {
+      await says("listens", LISTENS);
+      await says("web-users", "root", "caddy");
+      expect(await ask(SERVER)).toEqual({ ok: true });
+      const its = [
+        ...SAME,
+        `HOSTNAME=${APP}`,
+        "PROXY=other",
+        "PROXY_GROUP=ekklesia-web",
+        `STORAGE_HOSTNAME=${FILES}`,
+      ];
+      expect(await answers()).toEqual([...its, "PRIVATE=yes"].sort());
+      expect(await read("groups")).toBe("ekklesia-web:x:996:\n");
+      expect(await ask({ ...SERVER, open: "anywhere" })).toEqual({ ok: true });
+      expect(await answers()).toEqual(
+        [...its, "PRIVATE=no", `PUBLIC_HOSTNAMES=${APP} ${FILES}`].sort(),
+      );
+      expect(await read("groups")).toBe("ekklesia-web:x:996:\n");
+      expect(await shown()).toMatchObject({ address: `https://${APP}`, stage: "backups" });
+    });
+
+    it("names the files beside the address, and before a domain that has no more", async () => {
+      await says("listens", LISTENS);
+      await says("web-users", "caddy");
+      await ask({ ...SERVER, address: "gracechurch.example" });
+      expect(await answers()).toContain("STORAGE_HOSTNAME=files.gracechurch.example");
+      // One that the internet knows nothing of: what its domain is can't be told.
+      await says("public-names", "name grace.lan missing");
+      await ask({ ...SERVER, address: "grace.lan" });
+      expect(await answers()).toContain("STORAGE_HOSTNAME=files.grace.lan");
+    });
+
+    it("takes only a web server it can write for, and one that keeps to the network", async () => {
+      expect(await ask(SERVER)).toEqual({ ok: false, problem: "web" });
+      await says("web-container", "proxy traefik:v3");
+      expect(await ask(SERVER)).toEqual({ ok: false, problem: "web" });
+      await says("web-container", "proxy caddy:2");
+      await says("web-public", "");
+      expect(await ask(SERVER)).toEqual({ ok: false, problem: "public" });
+      expect(await kept()).toEqual(["state"]);
+      expect(await ask({ ...SERVER, open: "anywhere" })).toEqual({ ok: true });
+    });
+
+    it("says what to add to the web server, and when both names lead here", async () => {
+      await says("listens", LISTENS);
+      await says("web-users", "root", "caddy");
+      await ask(SERVER);
+      expect(await ask({ ask: "own" })).toEqual({ ok: false, problem: "stage" });
+      await state("stage=ready", "reach=server", `address=https://${APP}`);
+      const caddyfile = [
+        `${APP}, ${FILES} {`,
+        `  reverse_proxy unix/${SOCKET}/routing.sock {`,
+        "    header_up Host {http.request.host}",
+        "    transport http {",
+        "      tls",
+        `      tls_trust_pool file ${SOCKET}/ca.crt`,
+        "      tls_server_name {http.request.host}",
+        "    }",
+        "  }",
+        "}",
+      ];
+      const add = [
+        { lines: ["sudo usermod -aG ekklesia-web caddy"], what: "allow" },
+        { lines: caddyfile, what: "caddyfile" },
+        { lines: ["sudo systemctl restart caddy"], what: "restart" },
+      ];
+      expect(await ask({ ask: "own" })).toEqual({ ok: true, own: { add, open: false } });
+      // The page is one thing, and the church's files another.
+      await says("answers", `%{http_code} https://${APP}/api/v1/health/live`);
+      expect(await ask({ ask: "own" })).toMatchObject({ own: { open: false } });
+      await says("files-say", "HTTP/2 204", `Access-Control-Allow-Origin: https://${APP}\r`);
+      expect(await ask({ ask: "own" })).toMatchObject({ own: { open: true } });
+
+      // Ubuntu 24.04's own Caddy is older, and says it in its own way.
+      await says("caddy-version", "2.6.2");
+      const older = caddyfile.with(5, `      tls_trusted_ca_certs ${SOCKET}/ca.crt`);
+      expect(await ask({ ask: "own" })).toMatchObject({ own: { add: [{}, { lines: older }, {}] } });
+
+      // The same in Docker, whose container is given the way in.
+      await says("web-container", "web-1 caddy:2.10");
+      await says("web-service", "web");
+      const compose = ["services:", "  web:", "    volumes:", `      - ${SOCKET}:${SOCKET}:ro`];
+      expect(await ask({ ask: "own" })).toMatchObject({
+        own: {
+          add: [
+            { lines: compose, what: "compose" },
+            { lines: caddyfile, what: "caddyfile" },
+          ],
+        },
+      });
+      await says("web-folder", "/srv/the web");
+      await says("web-user", "1000:1000");
+      const again = ["cd '/srv/the web'", "sudo docker compose up --detach --force-recreate web"];
+      expect(await ask({ ask: "own" })).toMatchObject({
+        own: {
+          add: [
+            { lines: [...compose, '    group_add: ["996"]'] },
+            {},
+            { lines: again, what: "restart" },
+          ],
+        },
+      });
+      await says("web-service", "");
+      expect(await ask({ ask: "own" })).toMatchObject({
+        own: {
+          add: [
+            { lines: [`--volume ${SOCKET}:${SOCKET}:ro --group-add 996`], what: "container" },
+            {},
+          ],
+        },
+      });
+    });
+
+    it("writes for nginx too, and says what another one has to do", async () => {
+      await says("listens", LISTENS.replace("caddy", "nginx"));
+      await says("web-users", "root", "www-data");
+      await ask(SERVER);
+      await state("stage=ready", "reach=server");
+      const side = JSON.stringify(await ask({ ask: "own" }));
+      expect(side).toContain("sudo usermod -aG ekklesia-web www-data");
+      expect(side).toContain(`server unix:${SOCKET}/routing.sock;`);
+      expect(side).toContain("proxy_set_header X-Forwarded-For $remote_addr;");
+      await says("listens", LISTENS.replace("caddy", "haproxy"));
+      expect(await ask({ ask: "own" })).toMatchObject({
+        own: {
+          add: [
+            { what: "allow" },
+            { lines: [`${SOCKET}/routing.sock`], what: "socket" },
+            { lines: [`${SOCKET}/ca.crt`], what: "ca" },
+          ],
+        },
+      });
+    });
+
+    it("connects its own tunnel with its token, which is gone once the installer has it", async () => {
+      const tunnel = { address: APP, ask: "reach", reach: "tunnel", token: TOKEN };
+      expect(await ask(tunnel)).toEqual({ ok: true });
+      expect(await answers()).toEqual(
+        [
+          ...SAME,
+          `HOSTNAME=${APP}`,
+          "PRIVATE=no",
+          "PROXY=tunnel",
+          `PUBLIC_HOSTNAMES=${APP} ${FILES}`,
+          `STORAGE_HOSTNAME=${FILES}`,
+          "TUNNEL=existing",
+          `TUNNEL_TOKEN_FILE=${work}/home/tunnel.token`,
+        ].sort(),
+      );
+      expect(await read("home/tunnel.token")).toBe(`${TOKEN}\n`);
+      expect((await stat(path.join(work, "home/tunnel.token"))).mode & 0o777).toBe(0o600);
+      expect((await everything()).split(TOKEN).length - 1).toBe(1);
+      // Another choice forgets it.
+      await ask(CHURCH);
+      expect(await kept()).toEqual(["answers", "state"]);
+      await ask(tunnel);
+      await writeFile(path.join(work, "run/job"), "install\n");
+      await run("command_work");
+      expect(await everything()).not.toContain(TOKEN);
+      expect(await read("home/answers")).not.toContain("TUNNEL_TOKEN_FILE");
+    });
+
+    it("says what to add to the tunnel, and takes another token for it", async () => {
+      await ask({ address: APP, ask: "reach", reach: "tunnel", token: TOKEN });
+      await state("stage=ready", "reach=tunnel");
+      const add = [
+        { lines: [APP], what: "name" },
+        { lines: [FILES], what: "name" },
+        { lines: ["https://tunnel-gate:8443"], what: "service" },
+        { lines: ["/etc/ekklesia/ca.crt"], what: "ca" },
+      ];
+      const own = { ask: "own" };
+      expect(await ask(own)).toEqual({ ok: true, own: { add, connected: false, open: false } });
+      await says("connector", "ok 4 connections");
+      expect(await ask(own)).toMatchObject({ own: { connected: true } });
+      expect(await ask({ ask: "token", token: `${TOKEN}x` })).toEqual({ ok: true });
+      expect(await shown()).toMatchObject({ job: "tunnel", stage: "working" });
+      await installer("echo 'ekklesia-install: the tunnel did not open.' >&2", "exit 1");
+      await run("command_work");
+      expect(await read("installer-arguments")).toBe(
+        `tunnel-provision --answers ${work}/home/answers --confirm main\n`,
+      );
+      expect(await shown()).toMatchObject({ job: "tunnel", stage: "stopped" });
+      expect(await ask({ ask: "again" })).toEqual({ ok: true });
+      await installer("exit 0");
+      await writeFile(path.join(work, "network"), "certificates=\n");
+      await run("command_work");
+      expect(await everything()).not.toContain(TOKEN);
     });
   });
 
@@ -1019,6 +1289,8 @@ describe("bringing an installation back", () => {
     "network-certificates": "private-ca",
     "network-listen-address": "192.168.1.10",
     "network-announce": "yes",
+    "network-proxy-listen": "",
+    "network-tunnel": "",
     other: `${OLDER} 2026-12-24T08:31:40Z`,
   };
 
@@ -1168,7 +1440,14 @@ describe("bringing an installation back", () => {
   it("brings back only what this setup can open again, from the release that made it", async () => {
     await backups();
     for (const [found, problem] of [
-      [{ "network-announce": "no" }, "reach"],
+      [
+        {
+          "network-certificates": "",
+          "network-proxy": "other",
+          "network-proxy-listen": "192.168.1.10:9443",
+        },
+        "reach",
+      ],
       [{ "network-origins": "split" }, "reach"],
       [{ "network-certificates": "dns-01" }, "reach"],
       [{ "network-certificates": "", "network-proxy": "existing" }, "reach"],
@@ -1337,6 +1616,61 @@ describe("bringing an installation back", () => {
     ]);
     expect(await shown()).toEqual({ ...found, stage: "ready" });
     expect(await kept()).not.toContain("cloudflare.key");
+  });
+
+  it("comes back to the names, the web server or the tunnel that the church has of its own", async () => {
+    await backups();
+    const names = { hostname: "app.grace.lan", "storage-hostname": "files.app.grace.lan" };
+    const dns = (at: string) =>
+      writeFile(path.join(work, "church-dns"), `app.grace.lan ${at}\nfiles.app.grace.lan ${at}\n`);
+    const lines = async () => (await read("home/answers")).split("\n");
+    await ask(FIND);
+    expect(await finds({ ...names, "network-announce": "no" })).toMatchObject({ reach: "network" });
+    await dns("192.168.1.10");
+    expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "name" });
+    await dns("192.168.1.20");
+    expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+    expect(await lines()).toEqual(
+      expect.arrayContaining(["LISTEN_ADDRESS=192.168.1.20", "CERTIFICATES=private-ca"]),
+    );
+
+    const other = { "network-certificates": "", "network-listen-address": "" };
+    await state("stage=start");
+    await ask(FIND);
+    expect(await finds({ ...names, ...other, "network-proxy": "other" })).toMatchObject({
+      reach: "server",
+    });
+    expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "web" });
+    await writeFile(path.join(work, "web-container"), "proxy caddy:2\n");
+    expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+    expect(await lines()).toEqual(
+      expect.arrayContaining(["PRIVATE=yes", "PROXY=other", "PROXY_GROUP=ekklesia-web"]),
+    );
+
+    await state("stage=start");
+    await ask(FIND);
+    const tunnel = {
+      "network-private": "no",
+      "network-proxy": "tunnel",
+      "network-tunnel": "existing",
+    };
+    const found = await finds({ ...names, ...other, ...tunnel });
+    expect(found).toMatchObject({ reach: "tunnel", stage: "found" });
+    expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "key" });
+    const token = `eyJhIjoiVEVTVC1PTkxZIiwidCI6${"a1B2".repeat(12)}`;
+    expect(await ask({ ask: "token", token })).toEqual({ ok: true });
+    expect(await shown()).toEqual(found);
+    expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+    await restores();
+    await run("command_work");
+    // It came back closed, and the token opens it on this server.
+    expect((await read("asked")).trim().split("\n")).toEqual([
+      ASKED.restore(),
+      ASKED.install(),
+      `tunnel-provision --answers ${work}/home/answers --confirm main`,
+    ]);
+    expect(await shown()).toMatchObject({ reach: "tunnel", stage: "ready" });
+    expect(await everything()).not.toContain(token);
   });
 
   it("gets the release that made the backup, verified, and works with that one's installer", async () => {

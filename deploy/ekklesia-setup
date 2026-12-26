@@ -47,6 +47,8 @@ readonly SETUP_TURN_SECONDS=7200
 readonly SETUP_NOT_ITS_TURN="ekklesia-install: another run of the installer holds instance main's lock."
 readonly SETUP_PORTS_SECONDS=40
 readonly SETUP_NETWORK_SECONDS=600
+# Whose members may reach the installation as its web server: a church's own joins it (ADR 0104 §12).
+readonly SETUP_WEB_GROUP=ekklesia-web
 readonly SETUP_PUBLIC_CHECK=deploy/public-check.conf
 readonly SETUP_UNITS=(
   ekklesia-setup.socket ekklesia-setup@.service ekklesia-setup-work.service ekklesia-setup-connector.service
@@ -81,8 +83,8 @@ USAGE
 # Kept in `state`, `name=value` lines, and shown to the connector as JSON in `door/state.json`. It never
 # holds a secret, and nothing about the church's network but what its own page has to show:
 #   stage             start | backups | found | working | stopped | account | kit | code | ready
-#   job               the work under way or stopped: install | account | kit, or to bring an installation
-#                     back: find | restore | takeover
+#   job               the work under way or stopped: install | account | kit | tunnel, or to bring an
+#                     installation back: find | restore | takeover
 #   step              the installer's step it is at
 #   problem, details  why it stopped: a word the page knows, and the installer's sentence
 #   reach, address    what was chosen, and where the installation is
@@ -155,7 +157,7 @@ setup_refuse() { # <problem> [<name> <text> ...]
 
 # Every request there is, each with a function of its own below. packages/setup-link/src/requests.ts has
 # their fields. `paired` is the connector's own, and the others are the page's.
-readonly REQUESTS="paired reach cloudflare router ports storage backups no-backups account kit kept code again certificate leave find older run old restore"
+readonly REQUESTS="paired reach cloudflare router ports storage backups no-backups account kit kept code again certificate leave find older run old restore network own token"
 
 declare -A asked=()
 
@@ -275,6 +277,9 @@ request_reach() {
     name="${asked[address]}" files="files.${asked[address]}" taken=""
     chosen=(PRIVATE no PUBLIC_HOSTNAMES "$name $files" PROXY caddy CERTIFICATES http-01 LISTEN_ADDRESS "$address")
     ;;
+  network | tunnel | server)
+    setup_own_choice || return 0
+    ;;
   *)
     setup_refuse request
     return 0
@@ -285,6 +290,7 @@ request_reach() {
     return 0
   }
   [[ "${asked[reach]}" == cloudflare ]] || setup_cloudflare_forget
+  [[ "${asked[reach]}" == tunnel ]] || rm -f -- "$(setup_tunnel_token)"
   setup_forget_backup
   setup_answers_write HOSTNAME "$name" STORAGE_HOSTNAME "$files" "${chosen[@]}" BACKUP_SHARE later
   setup_facts_set stage backups reach "${asked[reach]}" address "https://${name}" place ""
@@ -355,6 +361,14 @@ request_cloudflare() {
 # setup_check <key>: one value of what is asked on the internet for the church's router.
 setup_check() { env_get "$checkout/$SETUP_PUBLIC_CHECK" "$1"; }
 
+# setup_public_names <host name>...: where they lead, seen from the internet, as public-names.mjs says it.
+setup_public_names() {
+  docker run --rm --init --pull never --network bridge --read-only --cap-drop ALL \
+    --security-opt no-new-privileges --user "$SETUP_USER:$SETUP_USER" --pids-limit 64 --memory 128m --log-driver none \
+    --volume "$scripts_directory/public-names.mjs:/run/public-names.mjs:ro" "$(cat "$setup_home/image")" \
+    node /run/public-names.mjs "$(setup_check resolvers)" "$(setup_check who-asks)" "$@" 2>/dev/null
+}
+
 # Whether the two names lead here from the internet, and what the person has to add for it.
 request_router() {
   local found word name state at public="" zone="" names=""
@@ -362,11 +376,7 @@ request_router() {
     setup_refuse stage
     return 0
   }
-  found="$(docker run --rm --init --pull never --network bridge --read-only --cap-drop ALL \
-    --security-opt no-new-privileges --user "$SETUP_USER:$SETUP_USER" --pids-limit 64 --memory 128m --log-driver none \
-    --volume "$scripts_directory/public-names.mjs:/run/public-names.mjs:ro" "$(cat "$setup_home/image")" \
-    node /run/public-names.mjs "$(setup_check resolvers)" "$(setup_check who-asks)" \
-    "${asked[address]}" "files.${asked[address]}" 2>/dev/null)" || {
+  found="$(setup_public_names "${asked[address]}" "files.${asked[address]}")" || {
     setup_refuse server
     return 0
   }
@@ -431,6 +441,289 @@ request_ports() {
   # The next try asks again.
   rm -rf -- "${trial:?}/data/caddy/certificates"
   setup_answer ports "{\"${said[0]}\":${said[1]},\"${said[2]}\":${said[3]}}"
+}
+
+# --- What the church already has (ADR 0135 §6) ----------------------------------------------------
+# Its own web server on this server, its own Cloudflare tunnel, or names on its own network. The
+# installer makes its own side, and the page shows what to add on the church's: setup changes nothing
+# there, and asks for no key that could.
+
+setup_tunnel_token() { printf '%s/tunnel.token' "$setup_home"; }
+
+# setup_own_choice: request_reach's part for these: its name, files, taken and chosen. Fails once it has
+# refused what can't be used. The three below it are the installer's answers for each, of a new
+# installation or one that is brought back: they set chosen.
+setup_own_choice() {
+  taken="" name="${asked[address]}"
+  if [[ "${asked[reach]}" == network ]]; then
+    # The installation's own certificate vouches for both, whatever they are.
+    files="files.${name}"
+    setup_own_network "$name" "$files"
+    return
+  fi
+  files="$(setup_name_beside "$name")" || {
+    setup_refuse server
+    return 1
+  }
+  if [[ "${asked[reach]}" == tunnel ]]; then
+    setup_keep_token
+    setup_own_tunnel "$name" "$files"
+  elif [[ "${asked[open]}" == church ]]; then
+    setup_own_server "$name" "$files" yes
+  else
+    setup_own_server "$name" "$files" no
+  fi
+}
+
+setup_keep_token() {
+  printf '%s\n' "${asked[token]}" | write_file "$(setup_tunnel_token)" 600 root:root
+  asked[token]=""
+}
+
+setup_own_tunnel() { # <host name> <host name for files>
+  chosen=(PRIVATE no PUBLIC_HOSTNAMES "$1 $2" PROXY tunnel TUNNEL existing TUNNEL_TOKEN_FILE "$(setup_tunnel_token)")
+}
+
+setup_own_network() { # <host name> <host name for files>
+  local at
+  at="$(setup_name_leads "$1")" && [[ "$(setup_name_leads "$2")" == "$at" ]] || {
+    setup_refuse name
+    return 1
+  }
+  chosen=(PRIVATE yes PROXY caddy CERTIFICATES private-ca LISTEN_ADDRESS "$at")
+}
+
+setup_own_server() { # <host name> <host name for files> <private: yes | no>
+  local web
+  web="$(setup_web_server)" && [[ "$web" != "docker other "* ]] || {
+    setup_refuse web
+    return 1
+  }
+  chosen=(PROXY other PROXY_GROUP "$SETUP_WEB_GROUP")
+  if [[ "$3" == yes ]]; then
+    chosen+=(PRIVATE yes)
+    # What the installer looks at for a web server that is not in Docker.
+    [[ "$web" != "docker "* ]] || (refuse_public_proxy "${web##* }") >/dev/null 2>&1 || {
+      setup_refuse public
+      return 1
+    }
+  else
+    chosen+=(PRIVATE no PUBLIC_HOSTNAMES "$1 $2")
+  fi
+  getent group "$SETUP_WEB_GROUP" >/dev/null || groupadd --system "$SETUP_WEB_GROUP" || {
+    setup_refuse server
+    return 1
+  }
+}
+
+# setup_name_leads <host name>: the address of this server's own, on a private network, that the name
+# leads to when this server asks; fails when there is none. A name that was not there a moment ago is not
+# remembered as missing.
+setup_name_leads() {
+  local at
+  at="$(setup_name_at "$1")"
+  [[ -n "$at" ]] && private_address "$at" && [[ "$at" != 127.* ]] &&
+    host_ipv4_addresses | awk '{ sub("/.*", "", $2); print $2 }' | grep -Fxq -- "$at" && printf '%s' "$at"
+}
+
+setup_name_at() {
+  resolvectl flush-caches >/dev/null 2>&1 || true
+  getent ahostsv4 "$1" | awk 'NR == 1 { print $1 }' || true
+}
+
+# setup_name_beside <address>: the name for its files. It is beside the address, so that a certificate
+# for every name at the church's domain covers both; the domain itself has it before it.
+setup_name_beside() {
+  local zone
+  zone="$(setup_public_names "$1" | sed -n 's/^zone //p')" || return 1
+  if [[ -n "$zone" && "$1" == ?*".$zone" ]]; then printf '%s-files.%s' "${1%%.*}" "${1#*.}"; else printf 'files.%s' "$1"; fi
+}
+
+# setup_web_server: what serves websites on this server, `<docker | host> <caddy | nginx | other> <its
+# container, or its user>`; fails when nothing does.
+setup_web_server() {
+  local container image process pid user kind=other
+  read -r container image < <(docker ps --filter publish=443 --format '{{.Names}} {{.Image}}' 2>/dev/null) || true
+  if [[ -n "${container-}" ]]; then
+    [[ "${image##*/}" != *caddy* ]] || kind=caddy
+    printf 'docker %s %s' "$kind" "$container"
+    return 0
+  fi
+  read -r process pid < <(ss -Hltnp 'sport = :443' 2>/dev/null |
+    sed -n 's/.*users:(("\([^"]*\)",pid=\([0-9]*\).*/\1 \2/p') || true
+  [[ -n "${process-}" ]] || return 1
+  [[ ! "$process" =~ ^(caddy|nginx)$ ]] || kind="$process"
+  # Its workers' user is the one that connects.
+  user="$(ps -C "$process" -o user:32= 2>/dev/null | grep -vx 'root *' | sort -u | head -n 1)" || true
+  printf 'host %s %s' "$kind" "${user:-root}"
+}
+
+# Whether the two names lead here on the church's own network, and what to add there for it.
+request_network() {
+  local name at names=""
+  setup_start_open || {
+    setup_refuse stage
+    return 0
+  }
+  for name in "${asked[address]}" "files.${asked[address]}"; do
+    names+="${names:+,}{\"name\":\"${name}\",\"state\":"
+    if setup_name_leads "$name" >/dev/null; then
+      names+='"ready"}'
+    else
+      at="$(setup_name_at "$name")"
+      if [[ -n "$at" ]]; then names+="\"elsewhere\",\"at\":\"${at}\"}"; else names+='"missing"}'; fi
+    fi
+  done
+  setup_answer names "{\"names\":[$names],\"server\":\"$(cat "$setup_home/address")\"}"
+}
+
+# What is left for the church to add to its web server or tunnel, and whether both names lead here by now.
+request_own() {
+  local name files open=false connected="" add=""
+  [[ "$(setup_fact stage)" == ready && "$(setup_fact reach)" =~ ^(server|tunnel)$ ]] || {
+    setup_refuse stage
+    return 0
+  }
+  # It changes nothing, and is asked for as long as somebody is at work there.
+  flock -u "$setup_lock"
+  name="$(marker_get "$(setup_answers_file)" HOSTNAME)" files="$(marker_get "$(setup_answers_file)" STORAGE_HOSTNAME)"
+  resolvectl flush-caches >/dev/null 2>&1 || true
+  ! { setup_answers "$name" && setup_files_answer "$name" "$files"; } || open=true
+  if [[ "$(setup_fact reach)" == tunnel ]]; then
+    connected=false
+    [[ "$(tunnel_check "$(tunnel_network)" connector "$(connector_address)" "$TUNNEL_METRICS_PORT")" != ok* ]] || connected=true
+    add="$(setup_add name "$name"),$(setup_add name "$files"),$(setup_add service "https://tunnel-gate:${TUNNEL_GATE_PORT}"),$(setup_add ca "$TUNNEL_CA_PATH")"
+  else
+    add="$(setup_web_add "$name" "$files")"
+  fi
+  setup_answer own "{\"open\":${open}${connected:+,\"connected\":${connected}},\"add\":[${add}]}"
+}
+
+# setup_files_answer <host name> <host name for files>: whether that one's files answer there: they take a
+# file from a page of this address, and say so.
+setup_files_answer() {
+  curl --silent --insecure --max-time 6 --request OPTIONS --header "Origin: https://$1" \
+    --header "Access-Control-Request-Method: PUT" --dump-header - --output /dev/null "https://$2/" 2>/dev/null |
+    tr -d '\r' | grep -Fixq -- "access-control-allow-origin: https://$1"
+}
+
+# setup_add <what> <text>: one thing to add, its lines apart.
+setup_add() {
+  local line lines=""
+  while IFS= read -r line; do lines+="${lines:+,}$(setup_json_text "$line")"; done <<<"$2"
+  printf '{"what":"%s","lines":[%s]}' "$1" "$lines"
+}
+
+# setup_web_add <host name> <host name for files>: what to add to the church's own web server, for the
+# kind it is.
+setup_web_add() {
+  local where kind who service folder user gid
+  read -r where kind who < <(setup_web_server) || true
+  if [[ "${where-}" == docker ]]; then
+    service="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$who" 2>/dev/null)" || true
+    folder="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$who" 2>/dev/null)" || true
+    user="$(docker inspect --format '{{.Config.User}}' "$who" 2>/dev/null)" || true
+    gid=""
+    [[ "$user" =~ ^(|root|0)(:.*)?$ ]] || gid="$(getent group "$SETUP_WEB_GROUP" | cut -d : -f 3)"
+    if [[ -n "$service" ]]; then
+      setup_add compose "services:
+  ${service}:
+    volumes:
+      - $(routing_endpoint_directory):$(routing_endpoint_directory):ro${gid:+
+    group_add: [\"${gid}\"]}"
+    else
+      setup_add container "--volume $(routing_endpoint_directory):$(routing_endpoint_directory):ro${gid:+ --group-add ${gid}}"
+    fi
+    printf ,
+    setup_add caddyfile "$(setup_caddyfile "$1" "$2" docker exec "$who")"
+    if [[ -n "$service" && -n "$folder" ]]; then
+      printf ,
+      setup_add restart "cd ${folder@Q}
+sudo docker compose up --detach --force-recreate ${service}"
+    fi
+    return 0
+  fi
+  if [[ -n "${who-}" && "$who" != root ]]; then
+    setup_add allow "sudo usermod -aG ${SETUP_WEB_GROUP} ${who}"
+    printf ,
+  fi
+  case "${kind-}" in
+  caddy) setup_add caddyfile "$(setup_caddyfile "$1" "$2")" ;;
+  nginx) setup_add nginx "$(setup_nginx "$1" "$2")" ;;
+  *)
+    setup_add socket "$(routing_socket)"
+    printf ,
+    setup_add ca "$(routing_endpoint_directory)/ca.crt"
+    return 0
+    ;;
+  esac
+  printf ,
+  setup_add restart "sudo systemctl restart ${kind}"
+}
+
+# What deploy/README.md ("Behind a proxy on this host") says a web server must do, for the two that
+# deploy/scripts/test-installer.sh proves it with.
+setup_caddyfile() {
+  local names="$1, $2" version trust="tls_trust_pool file"
+  shift 2
+  # Before Caddy 2.8, which Ubuntu 24.04's own is, it says what it trusts in another way.
+  version="$("$@" caddy version 2>/dev/null)" || true
+  [[ ! "$version" =~ ^v?2\.[0-7]\. ]] || trust=tls_trusted_ca_certs
+  cat <<CADDY
+${names} {
+  reverse_proxy unix/$(routing_socket) {
+    header_up Host {http.request.host}
+    transport http {
+      tls
+      ${trust} $(routing_endpoint_directory)/ca.crt
+      tls_server_name {http.request.host}
+    }
+  }
+}
+CADDY
+}
+
+setup_nginx() {
+  cat <<NGINX
+upstream church_app {
+  server unix:$(routing_socket);
+}
+server {
+  listen 443 ssl;
+  server_name $1 $2;
+  ssl_certificate     /path/to/your/certificate.pem;
+  ssl_certificate_key /path/to/its/key.pem;
+  client_max_body_size 32m;
+  location / {
+    proxy_pass https://church_app;
+    proxy_http_version 1.1;
+    proxy_buffering off;
+    proxy_read_timeout 1h;
+    proxy_set_header Host \$host;
+    proxy_set_header X-Forwarded-For \$remote_addr;
+    proxy_ssl_server_name on;
+    proxy_ssl_name \$host;
+    proxy_ssl_verify on;
+    proxy_ssl_trusted_certificate $(routing_endpoint_directory)/ca.crt;
+  }
+}
+NGINX
+}
+
+# Another token for the church's tunnel: Cloudflare did not know the first one, or the wrong one was
+# copied. An installation that is brought back needs one too: its backup has none.
+request_token() {
+  [[ "$(setup_fact reach)" == tunnel && "$(setup_fact stage) $(setup_fact job)" =~ ^(found |ready |stopped tunnel)$ ]] || {
+    setup_refuse stage
+    return 0
+  }
+  setup_keep_token
+  if [[ "$(setup_fact stage)" == found ]]; then
+    setup_answer
+    return 0
+  fi
+  setup_answers_change TUNNEL_TOKEN_FILE "$(setup_tunnel_token)"
+  setup_start tunnel
 }
 
 # setup_trial_content <host name for port 80> <host name for port 443>: the web server's configuration
@@ -1003,8 +1296,10 @@ setup_reached() {
   [[ "$(setup_backup_fact network-origins)" == same && "$(setup_backup_fact network-address-only)" != yes ]] || return 0
   proxy="$(setup_backup_fact network-proxy) $(setup_backup_fact network-certificates)$(setup_backup_fact network-tunnel)"
   case "$proxy" in
-  "caddy private-ca") [[ "$(setup_backup_fact network-announce)" != yes ]] || printf church ;;
+  "caddy private-ca") if [[ "$(setup_backup_fact network-announce)" == yes ]]; then printf church; else printf network; fi ;;
   "caddy http-01") printf router ;;
+  "other ") [[ -n "$(setup_backup_fact network-proxy-listen)" ]] || printf server ;;
+  "tunnel existing") printf tunnel ;;
   "tunnel managed") printf cloudflare ;;
   esac
 }
@@ -1081,8 +1376,18 @@ request_restore() {
     chosen=(PRIVATE no PUBLIC_HOSTNAMES "$name $files" PROXY tunnel TUNNEL managed CLOUDFLARE_ACCOUNT_ID "$account"
       CLOUDFLARE_ZONE_ID "$zone" CLOUDFLARE_API_TOKEN_FILE "$(setup_cloudflare_key)")
     ;;
+  network) setup_own_network "$name" "$files" || return 0 ;;
+  server) setup_own_server "$name" "$files" "$(setup_backup_fact network-private)" || return 0 ;;
+  tunnel)
+    [[ -f "$(setup_tunnel_token)" ]] || {
+      setup_refuse key
+      return 0
+    }
+    setup_own_tunnel "$name" "$files"
+    ;;
   esac
   [[ "$(setup_fact reach)" == cloudflare ]] || setup_cloudflare_forget
+  [[ "$(setup_fact reach)" == tunnel ]] || rm -f -- "$(setup_tunnel_token)"
   if [[ "$(setup_backup_fact composition)" == release ]]; then
     version="$(setup_backup_fact version)"
     composition=(COMPOSITION release RELEASE "$version")
@@ -1134,6 +1439,10 @@ setup_takeover() {
   local -a kit=() provision=(tunnel-provision --answers "$(setup_answers_file)")
   [[ ! -f "$(setup_kit)" ]] || kit=(--kit "$(setup_kit)")
   setup_install /dev/null "${kit[@]}" || status=$?
+  if ((status == 0)) && [[ "$(setup_fact reach)" == tunnel ]]; then
+    setup_facts_set step tunnel
+    setup_run_installer /dev/null "${provision[@]}" --confirm main || status=$?
+  fi
   ((status == ADMIN_TOKEN_WAITING_STATUS)) && [[ "$(setup_fact reach)" == cloudflare ]] || return "$status"
   setup_facts_set step tunnel
   # It names what it takes down, and does that only for this name.
@@ -1170,6 +1479,9 @@ command_work() {
     fi
     ;;
   takeover) setup_takeover || status=$? ;;
+  tunnel)
+    setup_run_installer /dev/null tunnel-provision --answers "$(setup_answers_file)" --confirm main || status=$?
+    ;;
   *) die "setup has no work named ${job}." ;;
   esac
   setup_worked "$job" "$status"
@@ -1225,6 +1537,11 @@ setup_worked() {
       setup_answers_change CLOUDFLARE_API_TOKEN_FILE ""
       setup_cloudflare_forget
     fi
+    # The installer has a copy of its own.
+    if [[ -f "$(setup_tunnel_token)" ]]; then
+      setup_answers_change TUNNEL_TOKEN_FILE ""
+      rm -f -- "$(setup_tunnel_token)"
+    fi
     setup_facts_set stage "$next" job "" step ""
     return 0
   fi
@@ -1273,6 +1590,7 @@ setup_problem() {
   ingress | tunnel | publish)
     case "$1 $(setup_fact reach)" in
     "tunnel cloudflare" | "publish cloudflare") printf cloudflare ;;
+    "tunnel tunnel" | "publish tunnel") printf tunnel ;;
     "publish router") printf router ;;
     *) printf address ;;
     esac

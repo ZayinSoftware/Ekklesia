@@ -238,6 +238,17 @@ version it was begun with. After a restart of the server, setup comes back by it
 computer that was paired. It closes when it is finished, after a day without use, or with
 `sudo /opt/ekklesia/<version>/deploy/ekklesia-setup close`, which never touches an installation.
 
+**A web server, a tunnel or names you already have** stay yours. *We already have something* on the page
+makes the installation's own side, shows what to add on yours, and goes on once the installation
+answers there. It changes nothing of yours and asks for no key that could:
+- **Caddy or nginx on this server, or Caddy in Docker on it:** the installation is reached through
+  [its own socket](#behind-a-proxy-on-this-host), by the group `ekklesia-web` that setup makes for it.
+  Another kind of web server, or one on another machine, is set up in the terminal
+  ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)).
+- **A Cloudflare tunnel you made:** [its token alone](#an-existing-cloudflare-tunnel).
+- **Names on your network or VPN:** two names that lead to this server, with certificates from
+  [the installation's own site CA](#certificates-from-the-installations-own-site-ca).
+
 **A lost server, or a move to a new one,** begins the same way, on the new server. On the page,
 choose *Restore a backup* and give it the recovery kit: the file, or the code typed from paper. The
 page finds the backups where the kit says they are, shows from when the newest one is, and brings it
