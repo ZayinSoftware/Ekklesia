@@ -1,0 +1,276 @@
+# shellcheck shell=bash
+# The laboratory of the guided setup (ADR 0135, ADR 0136): what scripts/test-setup-servers.sh sets up a
+# church in, on one computer that can run virtual ones.
+#
+#   - servers: virtual machines with Ubuntu's own server image as Canonical publishes it, pinned by its
+#     digest, and nothing of this test's in it but a key to log in with. Each has its own kernel,
+#     systemd, clock and disk, so its power can be cut, and is, by ending the machine;
+#   - a storage machine: a container that shares folders and announces itself, as a church's does;
+#   - phones: the browser image that scripts/test-setup-page.sh uses, one for each step, with a memory of
+#     its own for each device (surfaces/setup/scripts/person.mjs says what a person does with it).
+#
+# All of them are on one private network, which Docker makes and leads to the internet. A phone finds a
+# `.local` name as every device does, by asking the network, so a server that doesn't answer to its name
+# can't be opened. Nothing of an installation is stood in for, and nothing is changed on a server except
+# through setup, or by a power cut.
+#
+# Needs root, KVM, Docker, qemu-system-x86_64, qemu-img, genisoimage and ssh. Everything has this run's
+# project name and is removed at the end; what is kept is in "$lab_evidence". LAB_LOCAL is a file with
+# other functions or values than these, for a computer that is not like CI's: without KVM, say, or one
+# that reaches the internet through a proxy.
+
+lab_server_image=https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img
+lab_server_digest=ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2
+# TEST-ONLY. What person.mjs knows of the storage, with a quote and a comma as people's have.
+lab_login=keeper
+lab_password='maple, orbit "tin"'
+declare -A lab_address=() lab_pid=() lab_reads=()
+lab_accel=(-accel kvm -cpu host)
+# How many times as long as on KVM everything may take.
+lab_patience=1
+
+lab_say() { printf '==> %s %s\n' "$(date -u +%H:%M:%S)" "$*"; }
+lab_fail() {
+  printf 'setup-lab: %s\n' "$*" >&2
+  exit 1
+}
+
+# lab_begin <this repository> <directory for the evidence>
+lab_begin() {
+  local tool
+  lab_repository="$1"
+  lab_evidence="$2"
+  [[ "$(id -u)" == 0 ]] || lab_fail "run this as root."
+  for tool in docker qemu-system-x86_64 qemu-img genisoimage ssh ssh-keygen curl; do
+    command -v "$tool" >/dev/null || lab_fail "${tool} is required."
+  done
+  [[ -f "${lab_repository}/surfaces/setup/dist/page/index.html" ]] ||
+    lab_fail "build the setup page first: pnpm --filter '@ekklesia/setup...' run build"
+  [[ "${lab_accel[1]}" != kvm* || -w /dev/kvm ]] ||
+    lab_fail "this computer offers no virtual machines (/dev/kvm)."
+  lab_project="$(ci_project_name setup-lab)"
+  lab="$(mktemp -d "${TMPDIR:-/tmp}/ekklesia-setup-lab.XXXXXXXX")"
+  mkdir -p "$lab_evidence" "$lab/devices" "$lab/kits"
+  # The browser image's own user, who is not root.
+  chown 1000:1000 "$lab/devices" "$lab/kits"
+  chmod 755 "$lab"
+  trap lab_end EXIT
+  ssh-keygen -q -t ed25519 -N "" -C setup-lab -f "$lab/key"
+
+  lab_say "The church's network and its storage"
+  # Not one of the addresses that the servers' own Docker takes for its networks.
+  lab_network="10.213.$((RANDOM % 254 + 1))"
+  docker network create --label "${EKKLESIA_CI_LABEL}=${lab_project}" --subnet "${lab_network}.0/24" \
+    "$lab_project" >/dev/null
+  lab_bridge="br-$(docker network inspect --format '{{.Id}}' "$lab_project" | cut -c1-12)"
+  lab_storage_image="${lab_project}:storage"
+  docker build --quiet --file "${lab_repository}/scripts/setup-lab-storage.Dockerfile" \
+    --label "${EKKLESIA_CI_LABEL}=${lab_project}" --label "${EKKLESIA_CI_CREATED_LABEL}=$(date +%s)" \
+    --tag "$lab_storage_image" "$lab_repository" >/dev/null
+  docker run --detach --name "${lab_project}-storage" --hostname church-nas \
+    --label "${EKKLESIA_CI_LABEL}=${lab_project}" --network "$lab_project" \
+    --env "LAB_LOGIN=${lab_login}" --env "LAB_PASSWORD=${lab_password}" "$lab_storage_image" >/dev/null
+
+  lab_say "The servers' own system, and the phones' browser"
+  lab_system
+  # One pin, that script's: it is the version that the page's own tests drive.
+  lab_browser="$(sed -n 's/^browser_image="\(.*\)"$/\1/p' "${lab_repository}/scripts/test-setup-page.sh")"
+  docker image inspect "$lab_browser" >/dev/null 2>&1 || docker pull --quiet "$lab_browser" >/dev/null
+}
+
+# lab_system: sets lab_image, the disk that each new server's begins as.
+lab_system() {
+  lab_image="$lab/server.img"
+  curl --fail --silent --show-error --location --retry 3 --output "$lab_image" "$lab_server_image"
+  sha256sum --check --status <<<"${lab_server_digest}  ${lab_image}" ||
+    lab_fail "the server image is not the one that is pinned."
+}
+
+# lab_end: keeps what the servers say, and removes everything.
+lab_end() {
+  local status=$? server
+  trap - EXIT
+  set +e
+  for server in "${!lab_pid[@]}"; do
+    lab_keep "$server"
+    kill -KILL "${lab_pid[$server]}" 2>/dev/null
+    wait "${lab_pid[$server]}" 2>/dev/null
+    ip link delete "$(lab_tap "$server")" 2>/dev/null
+  done
+  for server in "$lab"/devices/*/; do
+    [[ -d "$server" ]] || continue
+    server="$(basename "$server")"
+    mkdir -p "${lab_evidence}/screens-${server}"
+    cp "$lab/devices/${server}/screens/"* "${lab_evidence}/screens-${server}/" 2>/dev/null
+  done
+  docker logs "${lab_project}-storage" >"${lab_evidence}/storage.log" 2>&1
+  docker ps --all --quiet --filter "label=${EKKLESIA_CI_LABEL}=${lab_project}" | xargs -r docker rm --force >/dev/null 2>&1
+  docker network rm "$lab_project" >/dev/null 2>&1
+  docker image rm --force "$lab_storage_image" >/dev/null 2>&1
+  rm -rf -- "${lab:?}"
+  [[ -z "${SUDO_UID:-}" ]] || chown -R "${SUDO_UID}:${SUDO_GID:-$SUDO_UID}" "$lab_evidence"
+  exit "$status"
+}
+
+# lab_keep <server>: its record, which outlives it.
+lab_keep() {
+  local to="${lab_evidence}/$1"
+  mkdir -p "$to"
+  cp "$lab/$1.console" "$to/console.log"
+  lab_answers "$1" || return 0
+  lab_run "$1" 'journalctl --no-pager --output short-iso' >"$to/journal.log"
+  lab_run "$1" 'docker ps --all; systemctl list-timers --all --no-pager; cat /var/lib/ekklesia-setup/state' >"$to/state.log" 2>&1
+  lab_run "$1" 'tar -C / -c var/lib/ekklesia-setup/logs 2>/dev/null' | tar -x -C "$to" --strip-components 3
+}
+
+lab_tap() { printf 'ekl%s%s' "$(($$ % 100000))" "$1" | cut -c1-15; }
+
+# lab_server <name>: a new server, switched on, that has just been given an address.
+lab_server() {
+  local server="$1" number=$((${#lab_address[@]} + 201)) dns
+  lab_say "A new server: ${server}"
+  lab_address[$server]="${lab_network}.${number}"
+  dns="$(awk '$1 == "nameserver" && $2 !~ /^127\.|:/ { print $2; exit }' /run/systemd/resolve/resolv.conf /etc/resolv.conf 2>/dev/null || true)"
+  mkdir "$lab/$server"
+  printf 'instance-id: %s-%s\n' "$lab_project" "$server" >"$lab/$server/meta-data"
+  cat >"$lab/$server/user-data" <<DATA
+#cloud-config
+hostname: ${server}
+disable_root: false
+users:
+  - name: root
+    ssh_authorized_keys: ["$(<"$lab/key.pub")"]
+DATA
+  cat >"$lab/$server/network-config" <<DATA
+version: 2
+ethernets:
+  church:
+    match: {macaddress: "$(lab_mac "$number")"}
+    addresses: [${lab_address[$server]}/24]
+    routes: [{to: default, via: ${lab_network}.1}]
+    nameservers: {addresses: [${dns:-1.1.1.1}]}
+DATA
+  genisoimage -quiet -output "$lab/$server.iso" -volid cidata -joliet -rock "$lab/$server"
+  qemu-img create -q -f qcow2 -b "$lab_image" -F qcow2 "$lab/$server.qcow2" 40G
+  ip tuntap add dev "$(lab_tap "$server")" mode tap
+  ip link set "$(lab_tap "$server")" master "$lab_bridge" up
+  lab_power_on "$server"
+  lab_run "$server" 'cloud-init status --wait >/dev/null' || true
+}
+
+lab_mac() { printf '52:54:00:ec:%02x:%02x' "$(($$ % 256))" "$1"; }
+
+lab_power_on() { # <server>
+  local server="$1" number="${lab_address[$1]##*.}" second
+  qemu-system-x86_64 -name "${lab_project}-${server}" -machine q35 "${lab_accel[@]}" \
+    -smp "${LAB_PROCESSORS:-3}" -m "${LAB_MEMORY:-6144}" -display none -serial "file:$lab/$server.console" \
+    -drive "file=$lab/$server.qcow2,if=virtio,cache=unsafe" -drive "file=$lab/$server.iso,if=virtio,format=raw" \
+    -netdev "tap,id=church,ifname=$(lab_tap "$server"),script=no,downscript=no" \
+    -device "virtio-net-pci,netdev=church,mac=$(lab_mac "$number")" >"$lab/$server.qemu" 2>&1 &
+  lab_pid[$server]=$!
+  for ((second = 0; ; second += 5)); do
+    ! lab_answers "$server" || return 0
+    kill -0 "${lab_pid[$server]}" 2>/dev/null || lab_fail "${server} stopped: $(<"$lab/$server.qemu")"
+    ((second < 300 * lab_patience)) || lab_fail "${server} didn't start."
+    sleep 5
+  done
+}
+
+# lab_power_off <server>: its power is cut. Nothing on it is asked, and nothing is written any more.
+lab_power_off() {
+  lab_say "Power cut: $1"
+  kill -KILL "${lab_pid[$1]}"
+  wait "${lab_pid[$1]}" 2>/dev/null || true
+}
+
+lab_ssh() { # <server> <seconds to connect> <command>
+  ssh -i "$lab/key" -o BatchMode=yes -o ConnectTimeout="$2" -o LogLevel=ERROR \
+    -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$lab/known" "root@${lab_address[$1]}" "$3"
+}
+lab_answers() { lab_ssh "$1" 5 true </dev/null 2>/dev/null; }
+# lab_run <server> <command>: as its administrator would, at its own screen.
+lab_run() { lab_ssh "$1" 30 "$2"; }
+
+# lab_code <server>: this commit on it, as the setup line would fetch it.
+lab_code() {
+  [[ -d "$lab/code" ]] ||
+    git -c "safe.directory=*" clone --quiet --depth 1 "file://${lab_repository}" "$lab/code"
+  tar -C "$lab/code" --owner 0 --group 0 -c . | lab_run "$1" 'mkdir -p /root/ekklesia && tar -C /root/ekklesia -x'
+}
+
+# lab_setup <server>: the line that a church runs there, from this commit. Sets lab_link and lab_code_shown.
+lab_setup() {
+  local shown="${lab_evidence}/$1-setup.log"
+  lab_say "The setup line on $1"
+  lab_run "$1" '/root/ekklesia/deploy/ekklesia-setup start --development' </dev/null | tee -a "$shown"
+  lab_link="$(grep -o 'https://[^ ]*#[^ ]*' "$shown" | tail -1)"
+  lab_shown_code="$(sed -n 's/^  Code  //p' "$shown" | tail -1)"
+  [[ -n "$lab_link" && -n "$lab_shown_code" ]] || lab_fail "setup didn't open on $1."
+}
+
+# lab_find <name>: the address that the church's network has for it now, or nothing.
+lab_find() {
+  docker exec "${lab_project}-storage" avahi-resolve-host-name -4 "$1" 2>/dev/null | awk '{ print $2 }'
+}
+
+# lab_storage_address: the storage's own address, for somebody who types it instead of choosing what was found.
+lab_storage_address() {
+  docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${lab_project}-storage"
+}
+
+# lab_person <device> <what to do> [option ...]: see surfaces/setup/scripts/person.mjs. Names of the
+# church's that the network answers to, `lab_reads`, are what the phone knows.
+lab_person() {
+  local device="$1" name address hosts=()
+  shift
+  for name in "${!lab_reads[@]}"; do
+    address="$(lab_find "$name")"
+    [[ -z "$address" ]] || hosts+=(--add-host "${name}:${address}")
+  done
+  docker run --rm --init --ipc host --network host --user 1000:1000 --workdir /tmp --env HOME=/tmp \
+    --label "${EKKLESIA_CI_LABEL}=${lab_project}" "${hosts[@]}" \
+    --volume "${lab_repository}:${lab_repository}:ro" --volume "$lab/devices:/devices" --volume "$lab/kits:/kits" \
+    "$lab_browser" node "${lab_repository}/surfaces/setup/scripts/person.mjs" "$@" \
+    --device "/devices/${device}" --minutes "$((30 * lab_patience))" 2>&1 | tee -a "${lab_evidence}/${device}.log"
+  return "${PIPESTATUS[0]}"
+}
+
+# lab_wait <minutes> <what for> <command ...>: until it is so. While somebody is at a phone beside this
+# (`person`, the process of the function that calls it), only as long as they go on.
+lab_wait() {
+  local end=$((SECONDS + $1 * 60 * lab_patience)) what="$2"
+  shift 2
+  until "$@"; do
+    ((SECONDS < end)) || lab_fail "this didn't happen: ${what}"
+    [[ -z "${person-}" ]] || kill -0 "$person" 2>/dev/null || lab_fail "nobody goes on, so this won't happen: ${what}"
+    sleep 5
+  done
+}
+
+# lab_at_step <server> <step of the installer>: setup is there.
+lab_at_step() { [[ "$(lab_run "$1" 'cat /var/lib/ekklesia-setup/state' </dev/null 2>/dev/null)" == *$'\n'"step=$2"* ]]; }
+
+# lab_blackout <server> <step>: its power fails in that step, and comes back.
+lab_blackout() {
+  lab_wait 25 "$1 at $2" lab_at_step "$1" "$2"
+  sleep "$((RANDOM % 6))"
+  lab_power_off "$1"
+  sleep 5
+  lab_power_on "$1"
+}
+
+# lab_updates <server> <step>: it updates itself in that step, as Ubuntu does soon after a first start, and
+# restarts every service that uses what was replaced. What setup is doing goes on.
+lab_updates() {
+  local which='systemctl show --property InvocationID --value ekklesia-setup-work.service' before
+  lab_wait 25 "$1 at $2" lab_at_step "$1" "$2"
+  lab_say "An update: $1"
+  before="$(lab_run "$1" "$which" </dev/null)"
+  lab_run "$1" 'DEBIAN_FRONTEND=noninteractive apt-get --option DPkg::Lock::Timeout=600 install --yes --reinstall libc6' \
+    </dev/null >"${lab_evidence}/$1-update.log" 2>&1 || lab_fail "$1 couldn't update itself."
+  [[ -n "$before" && "$(lab_run "$1" "$which" </dev/null)" == "$before" ]] ||
+    lab_fail "an update restarted what setup was doing on $1."
+}
+
+# shellcheck source=/dev/null
+[[ -z "${LAB_LOCAL:-}" ]] || source "$LAB_LOCAL"
