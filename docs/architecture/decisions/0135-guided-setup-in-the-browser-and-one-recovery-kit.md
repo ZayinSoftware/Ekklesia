@@ -215,8 +215,9 @@ a reviewed library, never code of our own. The pairing code is the password.
 - **Nothing is published before the first account exists** (0112 §4, 0104 §6), as today. ROADMAP says
   the account comes before networking. Here its password never depends on how the installation will be
   reached. ROADMAP's sentence is corrected when this is accepted.
-- **At the end the page tries the installation's own address from the person's browser,** and says
-  whether this device reaches it and trusts it.
+- **At the end the page opens the installation at its own address,** which shows at once whether this
+  device reaches it and trusts it. The page does not try that itself: browsers have begun to ask the
+  person before a website may reach their network.
 
 ### 6. Three ways to be reached, asked as outcomes
 
@@ -390,9 +391,10 @@ and adds a camera library to the page.
 
 - **Opening the page is not enough.** Moving, cancelling a move, bringing a server back, making a new
   kit and changing the backup place each ask again for **a platform owner's password**, with whatever
-  second step that account has, **or the recovery kit.** The installer's side checks it. Either one is
-  enough, so a church is not locked out when the person who installed it is away, and also not when
-  only the paper is left.
+  second step that account has, **or the recovery kit.** The installer's side checks it, for the one
+  thing that was asked for, and after five wrong tries it waits 15 minutes. Either one is enough, so a
+  church is not locked out when the person who installed it is away, and also not when only the paper
+  is left.
 - **Making a new kit without the old one** also needs the line on the server, never only the
   Dashboard: a kit opens more than an account does.
 - **From the Dashboard,** an owner who enters the password again can have setup opened. The API can do

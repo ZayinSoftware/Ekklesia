@@ -262,5 +262,6 @@ is one sitting, after every scenario above has passed.
   wants *Only at church*. The page tries the name from the person's device and offers `church.local`.
 - Names ending in `.local` on the displays churches use, and whether those can be told to trust a
   certificate. Where they can't, the page recommends a web address.
-- The rename without replace, on the storage devices churches have, not only on Samba (0136 §1).
+- Making a file only where there is none, on the storage devices churches have, not only on Samba
+  (0136 §1).
 - How long the first install takes on a small computer, since the image is built on the server.

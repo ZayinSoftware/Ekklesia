@@ -79,9 +79,9 @@
 
 On the old server, from the setup page (0135 §8), or `ekklesia-install move`:
 1. **Check first, with nothing stopped:** Doctor's required checks, a backup place both servers can
-   use, with room for one more backup, a recent checked backup, a recovery kit that was confirmed, no
-   upgrade or rotation under way. Say how long Ekklesia will be unavailable, from the last backup's
-   size and time.
+   use, with room for one more backup, a backup that was checked by restoring it, a recovery kit that
+   was confirmed, no upgrade or rotation under way. Say how long Ekklesia will be unavailable, from
+   the last backup's size and time.
 2. **Stop the writers** and take the final quiesced backup. If it fails, the writers start again and
    nothing has changed.
 3. **Check the backup** by restoring it, as the weekly check does. If that fails, the writers start
