@@ -376,10 +376,16 @@ kit again with the new one, and at the terminal the new one is shown to be writt
 - **Removing a key does not undo knowledge** (0102 §12's stated limit). If someone else may have the
   old kit, the page offers new repositories and asks for a new password on the backup place. The old
   repositories stay, readable with the old kit, until the person removes them.
-- **Another login for the same place** changes only that line of the kit, so it is offered again
-  with the same code. **Another backup place** ends with a new kit, and the old one keeps opening
-  what is at the old place. The page lists which kit opens which backups, from the kit records, and
-  never drops an old backup silently.
+- **Another login for the same place, or another address of it,** changes what the kit says about the
+  place, so a new kit follows at once. The backups go on where they are, and the new kit opens all of
+  them. The page knows that it is the same place by the installation's own repositories there.
+- **Another backup place** starts new repositories there, with a new kit that has the next number.
+  Nothing at the old place is changed or removed, and the old kit keeps opening it. The new place is
+  tried, and the new kit confirmed, before the old place is left: until then every backup goes there.
+  The installation is then not protected until its first backup at the new place is checked, and says
+  so. The page lists which kit opens which backups, and until when they were made there, so an old
+  backup is never dropped silently. At the terminal the two are `ekklesia-install maintenance share`
+  and `maintenance leave-share`.
 - **An installation with the two records of 0.2.11** makes a kit the same way. Its records keep
   working until then: every command that takes the code takes a record's key as well.
 
@@ -395,8 +401,8 @@ and adds a camera library to the page.
   checks it, for the one thing that was asked for, and after five wrong tries it waits 15 minutes.
   Either one is enough, so a church is not locked out when the person who installed it is away, and
   also not when only the paper is left. Bringing a server back asks for the kit, which it needs.
-- **Making a new kit without the old one** also needs the line on the server, never only the
-  Dashboard: a kit opens more than an account does.
+- **Making a new kit without the old one,** which another backup place ends with too, also needs the
+  line on the server, never only the Dashboard: a kit opens more than an account does.
 - **From the Dashboard,** an owner who enters the password again can have setup opened. The API can do
   that one thing, by leaving one fixed request in a directory made for it, as Dashboard mail has its
   own (0102 §10). It gets back the link with a new pairing code, and shows it to that owner alone. It

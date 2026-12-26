@@ -52,6 +52,8 @@
   after a minute, which is longer than writing one may take.
 - **The highest number counts.** Nothing removes or changes an earlier one: they are the history of
   where the installation ran.
+- **A server whose backups go to another place** from now on (0135 §7) says so in its last claim at the
+  old one: it stays in charge, and its reason is that it left. At the new place it claims anew.
 - **Claims are authenticated** with a key made with the first one. It is kept in the installation's
   configuration, so each backup carries it to the next server. A file that does not check out is
   reported, and never counts as a claim. Each names the digest of the one before.
@@ -106,6 +108,7 @@ as before; after it, it stays offline until it is cancelled.
 | *In charge*, its last sign of life is older than three minutes, and nothing answers at the installation's address | The old server is gone. It goes on |
 | *In charge*, and its sign of life is younger | **"The old server is still running."** The page leads to **Move** on that server, so nothing is lost. Restoring anyway needs a second confirmation that names the time of the backup and what will be missing |
 | *In charge*, with an older sign of life, and the address answers | The old server runs and cannot see the backup place, so it would not stop by itself. It has to be turned off first |
+| *In charge*, and it left for another backup place | These backups end there. The page says since when newer ones are elsewhere, and that the old server has to stay off: it does not look here any more, so nothing would stop it |
 | No claims (an installation from before this) | The address is checked, and the person is asked, as today |
 
    How old a sign of life is, the backup place's own clock tells: a directory made there now and the
