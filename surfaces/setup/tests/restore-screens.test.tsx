@@ -324,6 +324,14 @@ describe("the backup that was found", () => {
     ]);
   });
 
+  it("knows by itself that a key is for other addresses", async () => {
+    await show({ ...FOUND, address: "https://app.gracechurch.example", reach: "cloudflare" });
+    await press("Continue");
+    server.answers.cloudflare = { ok: true, zones: ["church.example"] };
+    await type("Key from Cloudflare", "TEST-ONLY-key-0123456789abcdef");
+    expect(alerts()).toContain("Get a new one.");
+  });
+
   it("can be an older one, with what that costs", async () => {
     const [newest = "", older = ""] = ["20261225T083000Z-4d4d4d4d", "20261224T083000Z-3c3c3c3c"];
     server.answers.older = {
@@ -366,6 +374,107 @@ describe("the backup that was found", () => {
     await press("Choose another");
     expect(heading()).toBe("Choose a backup");
     expect(button("Continue")?.disabled).toBe(true);
+  });
+});
+
+describe("another web address", () => {
+  const NEW = "This is a new address. Everyone signs in again, and screens are paired again.";
+  const key = "TEST-ONLY-key-0123456789abcdef";
+  async function pick(choice: string): Promise<void> {
+    await choose(choice);
+    await press("Continue");
+  }
+
+  it("is chosen as for a new installation, and then it is brought back there", async () => {
+    await show({ ...FOUND, address: "https://app.gracechurch.example", reach: "cloudflare" });
+    await press("Continue");
+    await press("Use a different address");
+    expect(heading()).toBe("Who can open it?");
+    expect(step()).toBe("Web address");
+    expect(text()).not.toContain("Just trying it out");
+    await pick("cloudflare");
+    server.answers.cloudflare = { ok: true, zones: ["gracechurch.example"] };
+    await type("Key from Cloudflare", key);
+    // The one it has is nothing new.
+    expect(input("Address")?.value).toBe("app");
+    expect(text()).not.toContain(NEW);
+    await type("Address", "hope");
+    expect(text()).toContain(NEW);
+    server.answers.address = { ok: false, problem: "name" };
+    await press("Restore");
+    expect(alerts()).not.toBe("");
+    expect(asked.at(-1)).toMatchObject({ ask: "address" });
+    server.answers.address = { ok: true };
+    await press("Restore");
+    expect(asked.slice(-2)).toEqual([
+      { ask: "address", name: "hope", reach: "cloudflare", zone: "gracechurch.example" },
+      { ask: "restore" },
+    ]);
+  });
+
+  it("can be asked for where nothing else is asked", async () => {
+    await show(FOUND);
+    await press("Use a different address");
+    await pick("church");
+    expect(input("Name")?.value).toBe("church");
+    expect(text()).toContain(NEW);
+    await type("Name", "grace");
+    expect(text()).not.toContain(NEW);
+    await type("Name", "hope");
+    await press("Restore");
+    expect(asked).toEqual([{ ask: "address", name: "hope", reach: "church" }, { ask: "restore" }]);
+    // The old server is on again: that comes first, and what was chosen stays.
+    const chosen = { ...FOUND, address: "https://hope.local", was: "https://grace.local" };
+    await show({ ...chosen, old: "running" });
+    expect(heading()).toBe("The old server is still running");
+    expect(text()).toContain("grace.local");
+    await goBack("found");
+    await show(chosen);
+    expect(steps()).toEqual(["Recovery kit", "Backup", "Web address", "Restoring"]);
+    expect(text()).toContain("hope.local");
+    expect(text()).toContain(NEW);
+    await press("Undo");
+    expect(asked.at(-1)).toEqual({ ask: "same-address" });
+    await press("Restore");
+    expect(asked.at(-1)).toEqual({ ask: "restore" });
+  });
+
+  it("is what the church has itself, too", async () => {
+    await show(FOUND);
+    await press("Use a different address");
+    await pick("cloudflare");
+    await press("I don't use Cloudflare");
+    await pick("anywhere-own");
+    await pick("anywhere-server");
+    await type("Address", "app.gracechurch.example");
+    expect(text()).toContain(NEW);
+    await press("Restore");
+    expect(asked[0]).toEqual({
+      address: "app.gracechurch.example",
+      ask: "address",
+      open: "anywhere",
+      reach: "server",
+    });
+  });
+
+  it("is what one gets that was opened in a way this page doesn't know", async () => {
+    const { reach: _, ...unknown } = FOUND;
+    await show(unknown);
+    expect(alerts()).toContain("Its web address was set up by hand");
+    expect(button("Restore")).toBeUndefined();
+    await press("Choose an address");
+    expect(heading()).toBe("Who can open it?");
+  });
+
+  it("needs its certificate on every device at the end, where it has one of its own", async () => {
+    const done = { ...FOUND, stage: "ready", was: "https://grace.local" } as const;
+    await show({ ...done, address: "https://hope.local" });
+    expect(text()).toContain("Everyone signs in again, and screens are paired again.");
+    expect(container.querySelector("a")).toBeNull();
+    await press("Trust it on this computer");
+    expect(container.querySelector("a[target]")?.getAttribute("href")).toBe("https://hope.local");
+    await show({ ...done, address: "https://hope.example", reach: "router" });
+    expect(container.querySelector("a")?.getAttribute("href")).toBe("https://hope.example");
   });
 });
 

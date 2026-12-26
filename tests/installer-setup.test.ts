@@ -1315,6 +1315,7 @@ describe("bringing an installation back", () => {
     "network-announce": "yes",
     "network-proxy-listen": "",
     "network-tunnel": "",
+    "network-address-only": "no",
     other: `${OLDER} 2026-12-24T08:31:40Z`,
   };
 
@@ -1474,20 +1475,36 @@ describe("bringing an installation back", () => {
     expect(await ask({ ask: "older" })).toEqual({ ok: false, problem: "stage" });
   });
 
-  it("brings back only what this setup can open again, from the release that made it", async () => {
+  it("gives one that was opened another way an address of this setup's", async () => {
+    await backups();
+    for (const found of [
+      {
+        "network-certificates": "",
+        "network-proxy": "other",
+        "network-proxy-listen": "192.168.1.10:9443",
+      },
+      { "network-origins": "split" },
+      { "network-certificates": "dns-01" },
+      { "network-certificates": "", "network-proxy": "existing" },
+    ]) {
+      await state("stage=start");
+      await ask(FIND);
+      const { reach, ...unknown } = FOUND;
+      expect(await finds(found), JSON.stringify(found)).toEqual(unknown);
+      expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "reach" });
+      expect(await ask({ ask: "address", name: "hope", reach })).toEqual({ ok: true });
+      expect(await ask({ ask: "same-address" })).toEqual({ ok: true });
+      expect(await shown()).toEqual(unknown);
+      expect(await ask({ ask: "address", name: "hope", reach })).toEqual({ ok: true });
+      expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+    }
+  });
+
+  it("brings back only an installation, from the release that made it", async () => {
     await backups();
     for (const [found, problem] of [
-      [
-        {
-          "network-certificates": "",
-          "network-proxy": "other",
-          "network-proxy-listen": "192.168.1.10:9443",
-        },
-        "reach",
-      ],
-      [{ "network-origins": "split" }, "reach"],
-      [{ "network-certificates": "dns-01" }, "reach"],
-      [{ "network-certificates": "", "network-proxy": "existing" }, "reach"],
+      // A trial's address is its server's, and it has nothing to keep.
+      [{ "network-address-only": "yes" }, "reach"],
       // A development build comes back with its own commit alone.
       [{ composition: "development", version: "0.2.0-development" }, "version"],
     ] as const) {
@@ -1817,18 +1834,19 @@ describe("bringing an installation back", () => {
     // Another church's address, or the same one in another account.
     for (const line of [`other.example ${"3".repeat(32)} ${ACCOUNT}`, `grace.example ${ZONE} 4`]) {
       await says(`zone ${line}\n`);
+      // It may be for a new address, which the page knows.
       expect(await ask({ ask: "cloudflare", key: KEY })).toEqual({
-        ok: false,
-        problem: "permission",
+        ok: true,
+        zones: [line.split(" ")[0]],
       });
+      expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "permission" });
     }
-    expect(await kept()).not.toContain("cloudflare.key");
     await says(
       `zone other.example ${"3".repeat(32)} ${ACCOUNT}\nzone grace.example ${ZONE} ${ACCOUNT}\n`,
     );
     expect(await ask({ ask: "cloudflare", key: KEY })).toEqual({
       ok: true,
-      zones: ["grace.example"],
+      zones: ["other.example", "grace.example"],
     });
     expect(await ask({ ask: "restore" })).toEqual({ ok: true });
     const answers = await read("home/answers");
@@ -1862,6 +1880,95 @@ describe("bringing an installation back", () => {
     ]);
     expect(await shown()).toEqual({ ...found, stage: "ready" });
     expect(await kept()).not.toContain("cloudflare.key");
+  });
+
+  describe("to another web address", () => {
+    const names = { hostname: "app.grace.example", "storage-hostname": "app-files.grace.example" };
+    const router = { "network-certificates": "http-01", "network-private": "no" };
+    const was = "https://app.grace.example";
+    beforeEach(async () => {
+      await backups();
+      await ask(FIND);
+      expect(await finds({ ...names, ...router })).toMatchObject({ address: was, reach: "router" });
+    });
+    const answered = async (file: string) => (await read(`home/${file}`)).trim().split("\n");
+
+    it("is chosen as for a new installation, and said to the installer", async () => {
+      expect(await ask({ ask: "address", name: "hope", reach: "church" })).toEqual({ ok: true });
+      const chosen = { ...FOUND, address: "https://hope.local", was };
+      expect(await shown()).toEqual(chosen);
+      expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+      expect(await answered("restore.answers")).toEqual(
+        expect.arrayContaining(["HOSTNAME=hope.local", "STORAGE_HOSTNAME=hope-files.local"]),
+      );
+      expect(await answered("restore.answers")).toContain("RESTORE_COMPUTER=grace-ab2c");
+      const answers = await answered("answers");
+      expect(answers).toEqual(
+        expect.arrayContaining([
+          "ANNOUNCE=yes",
+          "BACKUP_COMPUTER=grace-ab2c",
+          "CERTIFICATES=private-ca",
+          "HOSTNAME=hope.local",
+          "PRIVATE=yes",
+          "RELEASE=0.2.12",
+        ]),
+      );
+      expect(answers.filter((line) => line.startsWith("INSTANCE="))).toEqual(["INSTANCE=main"]);
+      await restores();
+      await run("command_work");
+      expect((await read("asked")).trim().split("\n")).toEqual([
+        `${ASKED.restore()} --new-address`,
+        ASKED.install(),
+      ]);
+      expect(await shown()).toEqual({ ...chosen, stage: "ready" });
+    });
+
+    it("has the old server off at the old one, and is not taken by another device", async () => {
+      await writeFile(path.join(work, "names"), "hope.local 192.168.1.30\n");
+      expect(await ask({ ask: "address", name: "hope", reach: "church" })).toEqual({
+        ok: false,
+        problem: "name",
+      });
+      expect(await shown()).toMatchObject({ address: was });
+      await rm(path.join(work, "names"));
+      expect(await ask({ ask: "address", name: "grace", reach: "church" })).toEqual({ ok: true });
+      await writeFile(
+        path.join(work, "answers"),
+        "app.grace.example:443:192.168.1.10 https://app.grace.example/api/v1/health/live\n",
+      );
+      expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "running" });
+      expect(await shown()).toMatchObject({ address: "https://grace.local", old: "running", was });
+    });
+
+    it("is not, after all, or no more once another backup is chosen", async () => {
+      const kept = { ...FOUND, address: was, reach: "router" };
+      expect(await ask({ ask: "address", name: "hope", reach: "church" })).toEqual({ ok: true });
+      expect(await ask({ ask: "same-address" })).toEqual({ ok: true });
+      expect(await shown()).toEqual(kept);
+      expect(await ask({ ask: "address", name: "hope", reach: "church" })).toEqual({ ok: true });
+      expect(await ask({ ask: "run", run: OLDER })).toEqual({ ok: true });
+      await finds({ ...names, ...router });
+      expect(await shown()).toEqual(kept);
+      expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+      expect(await answered("answers")).toContain("HOSTNAME=app.grace.example");
+      await restores();
+      await run("command_work");
+      expect((await read("asked")).split("\n")[0]).toBe(ASKED.restore());
+    });
+
+    it("has no trial, and is for a backup alone", async () => {
+      expect(await ask({ ask: "address", reach: "trial" })).toEqual({
+        ok: false,
+        problem: "request",
+      });
+      await state("stage=start");
+      for (const one of [
+        { ask: "address", name: "hope", reach: "church" },
+        { ask: "same-address" },
+      ]) {
+        expect(await ask(one)).toEqual({ ok: false, problem: "stage" });
+      }
+    });
   });
 
   it("comes back to the names, the web server or the tunnel that the church has of its own", async () => {

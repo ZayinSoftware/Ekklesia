@@ -110,7 +110,7 @@ USAGE
 #   installed         `yes` while one thing is done on an installation that is there and goes on
 #   backups           `yes` when the installation has them, and a kit that opens them
 #   dashboard         `yes` when an owner had this opened from the Dashboard, not on this server
-readonly SETUP_FACTS="stage job step problem details reach address place backup old minutes since installed backups dashboard newer change earlier waits"
+readonly SETUP_FACTS="stage job step problem details reach address place backup old minutes since installed backups dashboard newer change earlier was waits"
 
 setup_fact() { marker_get "$setup_home/state" "$1"; }
 
@@ -177,7 +177,7 @@ setup_refuse() { # <problem> [<name> <text> ...]
 
 # Every request there is, each with a function of its own below. packages/setup-link/src/requests.ts has
 # their fields. `paired` is the connector's own, and the others are the page's.
-readonly REQUESTS="paired reach cloudflare router ports storage backups no-backups account kit kept code again certificate leave find older run old anyway restore network own token owner owner-kit move home"
+readonly REQUESTS="paired reach cloudflare router ports storage backups no-backups account kit kept code again certificate leave find older run old anyway restore network own token owner owner-kit move home address same-address"
 
 declare -A asked=()
 
@@ -248,30 +248,70 @@ setup_start_open() {
 # What the page decides by itself is in it as if it had been given. A trial has no more choices, and
 # starts.
 request_reach() {
-  local address name files taken zone account
+  local address name files
   local -a chosen
   setup_start_open || {
     setup_refuse stage
     return 0
   }
   address="$(cat "$setup_home/address")"
-  # Its ports may still be tried for an address that was typed before.
-  docker rm --force "$SETUP_TRIAL" >/dev/null 2>&1 || true
-  case "${asked[reach]}" in
-  trial)
+  if [[ "${asked[reach]}" == trial ]]; then
+    docker rm --force "$SETUP_TRIAL" >/dev/null 2>&1 || true
     setup_cloudflare_forget
     setup_forget_backup
     setup_answers_write ADDRESS_ONLY yes LISTEN_ADDRESS "$address" BACKUP_SHARE later
     setup_facts_set reach trial address "https://${address}" place ""
     setup_start install
     return 0
-    ;;
+  fi
+  setup_choose_address || return 0
+  setup_forget_backup
+  setup_answers_write HOSTNAME "$name" STORAGE_HOSTNAME "$files" "${chosen[@]}" BACKUP_SHARE later
+  setup_facts_set stage backups reach "${asked[reach]}" address "https://${name}" place ""
+  setup_answer
+}
+
+# Another web address for the installation that is brought back (ADR 0135 §10), with the same choices as a
+# new one has. Everyone signs in again there, and screens are paired again.
+request_address() {
+  local address name files
+  local -a chosen
+  [[ "$(setup_fact stage)" == found && "${asked[reach]}" != trial ]] || {
+    setup_refuse stage
+    return 0
+  }
+  address="$(cat "$setup_home/address")"
+  setup_choose_address || return 0
+  setup_answers_keep "$(setup_other_address)" HOSTNAME "$name" STORAGE_HOSTNAME "$files" "${chosen[@]}"
+  setup_facts_set reach "${asked[reach]}" address "https://${name}" was "https://$(setup_backup_fact hostname)"
+  setup_answer
+}
+
+# The one it had, after all.
+request_same_address() {
+  [[ "$(setup_fact stage)" == found ]] || {
+    setup_refuse stage
+    return 0
+  }
+  rm -f -- "$(setup_other_address)"
+  setup_facts_set reach "$(setup_reached)" address "https://$(setup_backup_fact hostname)" was ""
+  setup_answer
+}
+setup_other_address() { printf '%s/address.answers' "$setup_home"; }
+
+# setup_choose_address: how the installation is reached, from what was asked: its names and the answers
+# that go with them, in the caller's name, files and chosen; refused when they are not free or not right.
+setup_choose_address() {
+  local taken="" zone account
+  # Its ports may still be tried for an address that was typed before.
+  docker rm --force "$SETUP_TRIAL" >/dev/null 2>&1 || true
+  case "${asked[reach]}" in
   church)
     name="${asked[name]}.local" files="${asked[name]}-files.local"
     # Asked here too, not only by the installer: the page is still where another can be typed.
     taken="$(names_on_network "$(cat "$setup_home/image")" "$address" "$name" "$files")" || {
       setup_refuse server
-      return 0
+      return 1
     }
     chosen=(ANNOUNCE yes PRIVATE yes PROXY caddy CERTIFICATES private-ca LISTEN_ADDRESS "$address")
     ;;
@@ -280,41 +320,37 @@ request_reach() {
     name="${asked[name]}.${asked[zone]}" files="${asked[name]}-files.${asked[zone]}"
     read -r zone account < <(sed -n "s/^zone ${asked[zone]//./\\.} //p" "$(setup_zones)" 2>/dev/null) || {
       setup_refuse stage
-      return 0
+      return 1
     }
     taken="$(setup_cloudflare "$(setup_cloudflare_key)" taken "$zone" "$name" "$files")" || {
       setup_refuse server
-      return 0
+      return 1
     }
     if [[ "$taken" == "problem "* ]]; then
       setup_refuse "${taken#problem }"
-      return 0
+      return 1
     fi
     chosen=(PRIVATE no PUBLIC_HOSTNAMES "$name $files" PROXY tunnel TUNNEL managed CLOUDFLARE_ACCOUNT_ID "$account"
       CLOUDFLARE_ZONE_ID "$zone" CLOUDFLARE_API_TOKEN_FILE "$(setup_cloudflare_key)")
     ;;
   router)
-    name="${asked[address]}" files="files.${asked[address]}" taken=""
+    name="${asked[address]}" files="files.${asked[address]}"
     chosen=(PRIVATE no PUBLIC_HOSTNAMES "$name $files" PROXY caddy CERTIFICATES http-01 LISTEN_ADDRESS "$address")
     ;;
   network | tunnel | server)
-    setup_own_choice || return 0
+    setup_own_choice || return 1
     ;;
   *)
     setup_refuse request
-    return 0
+    return 1
     ;;
   esac
   [[ -z "$taken" ]] || {
     setup_refuse name
-    return 0
+    return 1
   }
   [[ "${asked[reach]}" == cloudflare ]] || setup_cloudflare_forget
   [[ "${asked[reach]}" == tunnel ]] || rm -f -- "$(setup_tunnel_token)"
-  setup_forget_backup
-  setup_answers_write HOSTNAME "$name" STORAGE_HOSTNAME "$files" "${chosen[@]}" BACKUP_SHARE later
-  setup_facts_set stage backups reach "${asked[reach]}" address "https://${name}" place ""
-  setup_answer
 }
 
 # A key from Cloudflare. It is used for what the person chose and for nothing else, and is gone once the
@@ -354,15 +390,11 @@ request_cloudflare() {
     setup_refuse "${found#problem }"
     return 0
   fi
-  # An installation that is there already, here or in a backup, has its web address.
-  zone=""
+  # An installation that is there already has its web address. One that is brought back may get another, so
+  # the page looks whether the key opens the one it had, and so does request_restore.
   if [[ "$(setup_fact stage)" == stopped ]]; then
     zone="$(marker_get "$(setup_answers_file)" CLOUDFLARE_ZONE_ID)"
-  elif [[ "$(setup_fact stage) $(setup_fact reach)" == "found cloudflare" ]]; then
-    zone="$(setup_backup_fact network-cloudflare-zone) $(setup_backup_fact network-cloudflare-account)"
-  fi
-  if [[ -n "$zone" ]]; then
-    found="$(grep -E "^zone [^ ]+ ${zone}( |\$)" <<<"$found")" || {
+    grep -qE "^zone [^ ]+ ${zone}( |\$)" <<<"$found" || {
       rm -f -- "$key"
       setup_refuse permission
       return 0
@@ -1269,8 +1301,9 @@ setup_kit_check() { printf '%s/kit-check' "$setup_home"; }
 
 # setup_forget_backup: a new installation was chosen instead.
 setup_forget_backup() {
-  rm -f -- "$(setup_backup)" "$(setup_restore_answers)" "$(setup_kit_check)" "${setup_home:?}/run" "$(setup_kit)" "$(setup_place_names)" "$(setup_credentials)"
-  setup_facts_set backup "" old "" newer "" job "" step "" problem "" details ""
+  rm -f -- "$(setup_backup)" "$(setup_restore_answers)" "$(setup_kit_check)" "${setup_home:?}/run" "$(setup_kit)" "$(setup_place_names)" "$(setup_credentials)" \
+    "$(setup_other_address)"
+  setup_facts_set backup "" old "" newer "" was "" job "" step "" problem "" details ""
 }
 
 # The kit and the place it is for. What the kit opens there is known at once, and the newest backup is
@@ -1294,7 +1327,7 @@ request_find() {
   setup_answers_keep "$(setup_restore_answers)" RESTORE_SHARE "$share" RESTORE_SHARE_CREDENTIALS "$(setup_credentials)" \
     RESTORE_COMPUTER "$computer"
   setup_name_place "$share"
-  setup_facts_set place "${asked[label]}" backup "" old "" newer "" address "" reach ""
+  setup_facts_set place "${asked[label]}" backup "" old "" newer "" address "" was "" reach ""
   setup_look ""
 }
 
@@ -1395,7 +1428,7 @@ setup_found() {
   fi
   if [[ "$(setup_backup_fact anchors)" != whole ]]; then
     problem=backup
-  elif [[ -z "$reach" ]]; then
+  elif [[ "$(setup_backup_fact network-address-only)" == yes ]]; then
     problem=reach
   elif [[ "$(setup_backup_fact composition)" != release &&
     "$(setup_backup_fact revision)" != "$(git -C "$checkout" rev-parse HEAD)" ]]; then
@@ -1407,7 +1440,8 @@ setup_found() {
     setup_facts_set stage stopped problem "$problem" details "" backup "$(setup_backup_fact completed)"
     return 0
   fi
-  setup_facts_set stage found job "" step "" reach "$reach" address "https://$(setup_backup_fact hostname)" \
+  rm -f -- "$(setup_other_address)"
+  setup_facts_set stage found job "" step "" reach "$reach" address "https://$(setup_backup_fact hostname)" was "" \
     backup "$(setup_backup_fact completed)" old "$old" newer "$(setup_newer)"
 }
 
@@ -1424,7 +1458,7 @@ setup_find_problem() {
 }
 
 # setup_reached: how the installation in the backup is opened, as the page's choices are named; nothing
-# for one that was made another way.
+# for one that was made another way, which comes back here at an address of these.
 setup_reached() {
   local proxy
   [[ "$(setup_backup_fact network-origins)" == same && "$(setup_backup_fact network-address-only)" != yes ]] || return 0
@@ -1494,16 +1528,11 @@ setup_answers() {
 
 # Whether the old server is off by now.
 request_old() {
-  local old
   [[ "$(setup_fact stage)" == found ]] || {
     setup_refuse stage
     return 0
   }
-  old="$(setup_old "$(setup_fact reach)" "$(setup_backup_fact hostname)")" || {
-    setup_refuse server
-    return 0
-  }
-  setup_facts_set old "$old"
+  setup_old_look || return 0
   setup_answer
 }
 
@@ -1521,48 +1550,24 @@ request_anyway() {
 # Brings it back. The old server is looked for once more: two never run as one installation. One that
 # stops by itself may still run, once that was agreed.
 request_restore() {
-  local name files old version zone account
+  local version
   local -a chosen composition
   [[ "$(setup_fact stage)" == found ]] || {
     setup_refuse stage
     return 0
   }
-  name="$(setup_backup_fact hostname)" files="$(setup_backup_fact storage-hostname)"
-  old="$(setup_old "$(setup_fact reach)" "$name")" || {
-    setup_refuse server
-    return 0
-  }
-  [[ "$old $(setup_fact old)" != "stops agreed" ]] || old=agreed
-  setup_facts_set old "$old"
-  [[ "$old" =~ ^(off|agreed)$ ]] || {
+  setup_old_look || return 0
+  [[ "$(setup_fact old)" =~ ^(off|agreed)$ ]] || {
     setup_refuse running
     return 0
   }
-  case "$(setup_fact reach)" in
-  church) chosen=(ANNOUNCE yes PRIVATE yes PROXY caddy CERTIFICATES private-ca LISTEN_ADDRESS "$(cat "$setup_home/address")") ;;
-  router)
-    chosen=(PRIVATE no PUBLIC_HOSTNAMES "$name $files" PROXY caddy CERTIFICATES http-01 LISTEN_ADDRESS "$(cat "$setup_home/address")")
-    ;;
-  cloudflare)
-    zone="$(setup_backup_fact network-cloudflare-zone)" account="$(setup_backup_fact network-cloudflare-account)"
-    # Tried, and it opens this one's web address.
-    [[ -f "$(setup_cloudflare_key)" ]] && grep -q "^zone [^ ]* ${zone} ${account}\$" "$(setup_zones)" 2>/dev/null || {
-      setup_refuse key
-      return 0
-    }
-    chosen=(PRIVATE no PUBLIC_HOSTNAMES "$name $files" PROXY tunnel TUNNEL managed CLOUDFLARE_ACCOUNT_ID "$account"
-      CLOUDFLARE_ZONE_ID "$zone" CLOUDFLARE_API_TOKEN_FILE "$(setup_cloudflare_key)")
-    ;;
-  network) setup_own_network "$name" "$files" || return 0 ;;
-  server) setup_own_server "$name" "$files" "$(setup_backup_fact network-private)" || return 0 ;;
-  tunnel)
-    [[ -f "$(setup_tunnel_token)" ]] || {
-      setup_refuse key
-      return 0
-    }
-    setup_own_tunnel "$name" "$files"
-    ;;
-  esac
+  if [[ -n "$(setup_fact was)" ]]; then
+    # The first pair is the instance, which every answers file has.
+    mapfile -t chosen < <(sed 's/=/\n/' "$(setup_other_address)")
+    chosen=("${chosen[@]:2}")
+  else
+    setup_address_kept || return 0
+  fi
   [[ "$(setup_fact reach)" == cloudflare ]] || setup_cloudflare_forget
   [[ "$(setup_fact reach)" == tunnel ]] || rm -f -- "$(setup_tunnel_token)"
   if [[ "$(setup_backup_fact composition)" == release ]]; then
@@ -1571,13 +1576,67 @@ request_restore() {
   else
     composition=(COMPOSITION development)
   fi
-  setup_answers_keep "$(setup_answers_file)" HOSTNAME "$name" STORAGE_HOSTNAME "$files" "${composition[@]}" "${chosen[@]}" \
+  setup_answers_keep "$(setup_answers_file)" "${composition[@]}" "${chosen[@]}" \
     BACKUP_SHARE "$(marker_get "$(setup_restore_answers)" RESTORE_SHARE)" BACKUP_SHARE_CREDENTIALS "$(setup_credentials)" \
     BACKUP_COMPUTER "$(marker_get "$(setup_restore_answers)" RESTORE_COMPUTER)" CONFIRM_MIGRATIONS yes
-  setup_answers_keep "$(setup_restore_answers)" HOSTNAME "$name" STORAGE_HOSTNAME "$files" "${composition[@]}" \
+  setup_answers_keep "$(setup_restore_answers)" HOSTNAME "$(marker_get "$(setup_answers_file)" HOSTNAME)" \
+    STORAGE_HOSTNAME "$(marker_get "$(setup_answers_file)" STORAGE_HOSTNAME)" "${composition[@]}" \
     RESTORE_SHARE "$(marker_get "$(setup_restore_answers)" RESTORE_SHARE)" RESTORE_SHARE_CREDENTIALS "$(setup_credentials)" \
     RESTORE_COMPUTER "$(marker_get "$(setup_restore_answers)" RESTORE_COMPUTER)"
   setup_with_kit restore
+}
+
+# setup_old_look: the server the backup is from, asked again; refused when the network can't be. That the
+# person agreed to its end stays, as long as it would stop.
+setup_old_look() {
+  local old
+  old="$(setup_old "$(setup_reached)" "$(setup_backup_fact hostname)")" || {
+    setup_refuse server
+    return 1
+  }
+  [[ "$old $(setup_fact old)" != "stops agreed" ]] || old=agreed
+  setup_facts_set old "$old"
+}
+
+# setup_address_kept: the answers for the web address it had, in the caller's chosen; refused when that one
+# can't lead here.
+setup_address_kept() {
+  local name files zone account
+  name="$(setup_backup_fact hostname)" files="$(setup_backup_fact storage-hostname)"
+  case "$(setup_fact reach)" in
+  church) chosen=(ANNOUNCE yes PRIVATE yes PROXY caddy CERTIFICATES private-ca LISTEN_ADDRESS "$(cat "$setup_home/address")") ;;
+  router)
+    chosen=(PRIVATE no PUBLIC_HOSTNAMES "$name $files" PROXY caddy CERTIFICATES http-01 LISTEN_ADDRESS "$(cat "$setup_home/address")")
+    ;;
+  cloudflare)
+    zone="$(setup_backup_fact network-cloudflare-zone)" account="$(setup_backup_fact network-cloudflare-account)"
+    # Tried, and it opens this one's web address.
+    [[ -f "$(setup_cloudflare_key)" ]] || {
+      setup_refuse key
+      return 1
+    }
+    grep -q "^zone [^ ]* ${zone} ${account}\$" "$(setup_zones)" 2>/dev/null || {
+      setup_refuse permission
+      return 1
+    }
+    chosen=(PRIVATE no PUBLIC_HOSTNAMES "$name $files" PROXY tunnel TUNNEL managed CLOUDFLARE_ACCOUNT_ID "$account"
+      CLOUDFLARE_ZONE_ID "$zone" CLOUDFLARE_API_TOKEN_FILE "$(setup_cloudflare_key)")
+    ;;
+  network) setup_own_network "$name" "$files" || return 1 ;;
+  server) setup_own_server "$name" "$files" "$(setup_backup_fact network-private)" || return 1 ;;
+  tunnel)
+    [[ -f "$(setup_tunnel_token)" ]] || {
+      setup_refuse key
+      return 1
+    }
+    setup_own_tunnel "$name" "$files"
+    ;;
+  *)
+    setup_refuse reach
+    return 1
+    ;;
+  esac
+  chosen=(HOSTNAME "$name" STORAGE_HOSTNAME "$files" "${chosen[@]}")
 }
 
 # setup_engine: the installer that does the work. A backup is brought back by the release that made it,
@@ -1596,7 +1655,7 @@ setup_engine() {
 # restore that was cut off goes on where it was; one that is done is not done again.
 setup_restore() {
   local version there
-  local -a anyway=()
+  local -a also=()
   version="$(marker_get "$(setup_answers_file)" RELEASE)"
   there="${setup_releases}/${version}"
   if [[ -n "$version" && "$version" != "$(cat "$setup_home/release" 2>/dev/null)" && ! -d "$there" ]]; then
@@ -1606,9 +1665,11 @@ setup_restore() {
   fi
   [[ ! "$(recorded_restore result)" =~ ^(verified|taking-over|taken-over)$ ]] || return 0
   # Both were said on the page: that it stops, or that there are newer backups than these.
-  [[ "$(setup_fact old)" != agreed && -z "$(setup_fact newer)" ]] || anyway=(--even-if-running)
+  [[ "$(setup_fact old)" != agreed && -z "$(setup_fact newer)" ]] || also+=(--even-if-running)
+  [[ "$(marker_get "$(setup_answers_file)" HOSTNAME) $(marker_get "$(setup_answers_file)" STORAGE_HOSTNAME)" == \
+    "$(setup_backup_fact hostname) $(setup_backup_fact storage-hostname)" ]] || also+=(--new-address)
   setup_run_installer /dev/null restore --mode takeover --answers "$(setup_restore_answers)" --kit "$(setup_kit)" \
-    --run "$(setup_backup_fact run)" --confirm "$instance" "${anyway[@]}"
+    --run "$(setup_backup_fact run)" --confirm "$instance" "${also[@]}"
 }
 
 # setup_takeover: the installation that was brought back takes its address, and its backups go on. One that
@@ -1669,7 +1730,7 @@ setup_here() {
   address="$(env_get "$settings" EKKLESIA_DASHBOARD_ORIGIN)"
   [[ -n "$address" ]] || address="$(env_get "$settings" EKKLESIA_IDENTITY_BASE_URL)"
   rm -f -- "$(setup_credentials)" "$(setup_place_answers)"
-  setup_facts_set stage "$where" job "${1-}" step "" problem "" details "" backup "" old "" newer "" minutes "" place "" \
+  setup_facts_set stage "$where" job "${1-}" step "" problem "" details "" backup "" old "" newer "" was "" minutes "" place "" \
     reach "" installed "" change "$([[ "${1-}" != place ]] || setup_fact change)" \
     backups "$(! backups_set_up || echo yes)" earlier "$(setup_earlier)" address "$address" \
     since "$([[ "$where" != replaced ]] || recorded_fence since)"

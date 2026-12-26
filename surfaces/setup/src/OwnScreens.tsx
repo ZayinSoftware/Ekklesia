@@ -11,6 +11,7 @@ import { type Ask, Refused, useAsk } from "./asking.js";
 import { NAME_PROBLEM, OWN_PART } from "./copy.js";
 import { Icon } from "./icons.js";
 import { Actions, Card, Copy, Step } from "./layout.js";
+import { type AddressStep, NewAddress, OtherAddress } from "./NewAddress.js";
 import { readAddress } from "./RouterScreen.js";
 
 /** What a church runs already, and setup never changes (ADR 0135 §6). */
@@ -61,13 +62,13 @@ function AddressField(props: {
 }
 
 /** The church's own web server on this server, which keeps its certificates. */
-export function OwnServerScreen(props: {
-  readonly ask: Ask;
-  readonly current: string;
-  readonly named: () => void;
-  readonly open: "anywhere" | "church";
-  readonly steps: readonly string[];
-}): ReactElement {
+export function OwnServerScreen(
+  props: AddressStep & {
+    readonly ask: Ask;
+    readonly named: () => void;
+    readonly open: "anywhere" | "church";
+  },
+): ReactElement {
   const [typed, setTyped] = useState("");
   const [tried, setTried] = useState(false);
   const { asking, forget, refused, send } = useAsk(props.ask);
@@ -95,6 +96,7 @@ export function OwnServerScreen(props: {
           value={typed}
         />
         <p>Your web server stays in charge of its certificates. We'll show you what to add.</p>
+        <NewAddress address={isWebAddress(address) ? address : ""} was={props.was} />
         {refused?.problem === "web" ? (
           <p className="setup-refused" role="alert">
             Neither Caddy nor nginx was found on this server.{" "}
@@ -105,7 +107,7 @@ export function OwnServerScreen(props: {
         )}
         <Actions>
           <Button disabled={asking} size="lg" type="submit" variant="primary">
-            Continue
+            {props.label}
           </Button>
         </Actions>
       </form>
@@ -155,11 +157,9 @@ function TokenField(props: {
 }
 
 /** A tunnel the church made at Cloudflare. Its token lets this server in, and can't change anything there. */
-export function OwnTunnelScreen(props: {
-  readonly ask: Ask;
-  readonly named: () => void;
-  readonly steps: readonly string[];
-}): ReactElement {
+export function OwnTunnelScreen(
+  props: AddressStep & { readonly ask: Ask; readonly named: () => void },
+): ReactElement {
   const [typed, setTyped] = useState("");
   const [token, setToken] = useState("");
   const [tried, setTried] = useState(false);
@@ -174,7 +174,7 @@ export function OwnTunnelScreen(props: {
     }
   }
   return (
-    <Step current="Address" steps={props.steps} title="Your tunnel">
+    <Step current={props.current} steps={props.steps} title="Your tunnel">
       <form className="setup-form" noValidate onSubmit={(event) => void submit(event)}>
         <AddressField
           change={(next) => {
@@ -192,10 +192,11 @@ export function OwnTunnelScreen(props: {
           tried={tried}
           value={token}
         />
+        <NewAddress address={isWebAddress(address) ? address : ""} was={props.was} />
         <Refused refusal={refused} />
         <Actions>
           <Button disabled={asking} size="lg" type="submit" variant="primary">
-            Continue
+            {props.label}
           </Button>
         </Actions>
       </form>
@@ -208,6 +209,8 @@ export function TokenScreen(props: {
   readonly ask: Ask;
   readonly current: string;
   readonly label: string;
+  /** To another address instead. */
+  readonly other?: () => void;
   readonly steps: readonly string[];
   readonly taken: () => Promise<unknown> | undefined;
   readonly title: string;
@@ -239,6 +242,7 @@ export function TokenScreen(props: {
           <Button disabled={asking} size="lg" type="submit" variant="primary">
             {props.label}
           </Button>
+          {props.other && <OtherAddress disabled={asking} open={props.other} />}
         </Actions>
       </form>
     </Step>

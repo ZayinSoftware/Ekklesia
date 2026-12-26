@@ -1908,6 +1908,55 @@ describe("backups and takeovers of a managed tunnel (ADR 0123; Joey's C2-1)", ()
     expect(existing.output).toContain("it is taken over with TUNNEL=managed");
   });
 
+  it("stays at Cloudflare, written down, when the installation gets another web address elsewhere", async () => {
+    const other = "ffeeddccbbaa99887766554433221100";
+    const answered = (script: string) =>
+      withInstaller(
+        [
+          restored,
+          'echo new-address=yes >>"$state_directory/restore"',
+          'rm "$etc_directory/network"',
+          "unset 'answers[CLOUDFLARE_ACCOUNT_ID]' 'answers[CLOUDFLARE_ZONE_ID]' 'answers[TUNNEL]'",
+          "owned_directory() { :; }; sync() { :; }",
+          script,
+        ].join("\n"),
+      );
+    const take = [
+      'echo "${answers[CLOUDFLARE_ZONE_ID]-}"; tunnel_preflight; echo "closed=${tunnel_closed}"',
+      "restored_tunnel_forget; restored_tunnel_forget",
+      '(cd "$etc_directory/tunnel" && find . -type f | sort)',
+      "echo ---",
+      'cat "$(cleanup_record)-old-address"',
+    ].join("\n");
+    // In another zone, or by another way: as if none had come back.
+    for (const way of [
+      `answers[TUNNEL]=managed; answers[CLOUDFLARE_ACCOUNT_ID]=${ACCOUNT}; answers[CLOUDFLARE_ZONE_ID]=${other}; resolve_tunnel_answer`,
+      "answers[TUNNEL]=existing; resolve_tunnel_answer",
+      "answers[PROXY]=caddy",
+    ]) {
+      const left = await answered([way, take].join("\n"));
+      expect(left, `${way}\n${left.output}`).toMatchObject({ code: 0 });
+      const [said, record] = left.output.split("---\n");
+      expect(said).toContain("closed=\n");
+      expect(said).toContain(
+        "What the installation made at Cloudflare stays there, and is recorded in ",
+      );
+      expect(said).not.toContain("./");
+      expect(record).toContain("# Left at Cloudflare by the new web address of instance main");
+      expect(record).toContain(`account ${ACCOUNT}\nzone ${ZONE}\n`);
+    }
+    // A tunnel of the church's own needs its token here: what came back is not one of it.
+    const token = await answered("answers[TUNNEL]=existing; resolve_tunnel_token");
+    expect(token.code).toBe(1);
+    expect(token.output).toContain("TUNNEL_TOKEN_FILE is required");
+    // In the zone it was in, the tunnel is bound here, and its records for the old address go with it.
+    const same = await answered(
+      ["answers[TUNNEL]=managed; resolve_tunnel_answer", take.split("\n---")[0]].join("\n"),
+    );
+    expect(same.output).toContain(`${ZONE}\nclosed=restored\n`);
+    expect(same.output).toContain("./cloudflare/ledger\n");
+  });
+
   it("goes on with the tunnel closed in the takeover's runs; a clone still stops, changing nothing", async () => {
     const preflight =
       'tunnel_preflight; echo "closed=${tunnel_closed}"; ls "$etc_directory/tunnel/state"';

@@ -176,6 +176,40 @@ describe("takeover: the installation's own host names", () => {
     }
   });
 
+  it("gives it others only when that is said, and then no others than new ones", async () => {
+    const elsewhere = "takeover; restore_new_address=1";
+    let result = await names(elsewhere, "app.example.net", "app-files.example.net");
+    expect(result.code, result.output).toBe(0);
+    result = await names(elsewhere, "WWW.example.org", "files.example.org");
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(
+      `HOSTNAME and STORAGE_HOSTNAME are run ${RUN}'s own (www.example.org and files.example.org), and --new-address restores it at others.`,
+    );
+    result = await names("takeover", "app.example.net", "app-files.example.net");
+    expect(result.output).toContain("add --new-address. Nothing was changed.");
+  });
+
+  it("continues as it began, at the old names or at new ones", async () => {
+    for (const [recorded, given, said] of [
+      ["new-address=yes\\n", 0, "give --new-address again."],
+      ["", 1, "leave --new-address out, or discard this instance first"],
+      ["new-address=yes\\n", 1, "CONTINUES"],
+      ["", 0, "CONTINUES"],
+    ] as const) {
+      const installation = await Installation.create();
+      const result = await installation.run(
+        [
+          "owned_directory() { :; }",
+          `printf 'mode=takeover\\nrun=${RUN}\\nresult=in-progress\\n${recorded}' >"$(restore_record_file)"`,
+          `restore_mode=takeover; restore_new_address=${given}`,
+          "restore_resume_check && echo CONTINUES",
+        ].join("\n"),
+      );
+      expect(result.output, `${recorded}${given}`).toContain(said);
+      expect(result.code).toBe(said === "CONTINUES" ? 0 : 1);
+    }
+  });
+
   it("still refuses the live names for a proof", async () => {
     let result = await names("proof", "proof.example.org", "storage.proof.example.org");
     expect(result.code, result.output).toBe(0);

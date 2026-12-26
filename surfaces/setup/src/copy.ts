@@ -116,8 +116,8 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     title: "The backup place isn't ready",
   },
   reach: {
-    advice: "The people who set it up know how it was opened, and can restore it the same way.",
-    title: "This backup's web address was set up by hand",
+    advice: "What was tried there can't be brought back.",
+    title: "This backup is from a trial",
   },
   restore: {
     advice: "Nothing was lost.",

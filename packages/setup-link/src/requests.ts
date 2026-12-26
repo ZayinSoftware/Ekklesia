@@ -34,30 +34,21 @@ export interface BackupPlace {
 const OWNERS_WORK = ["backups", "cancel", "kit", "move", "place"] as const;
 export type OwnersWork = (typeof OWNERS_WORK)[number];
 
-export type SetupRequest =
-  /** Who can open it (ADR 0135 §6), and what that choice asks. A trial has no more: it starts with it. */
-  | { readonly ask: "reach"; readonly reach: "church"; readonly name: string }
+/** Who can open it (ADR 0135 §6), and what that choice asks. */
+export type SetupAddress =
+  | { readonly reach: "church"; readonly name: string }
+  | { readonly reach: "cloudflare"; readonly name: string; readonly zone: string }
+  | { readonly reach: "network" | "router"; readonly address: string }
   | {
-      readonly ask: "reach";
-      readonly reach: "cloudflare";
-      readonly name: string;
-      readonly zone: string;
-    }
-  | { readonly ask: "reach"; readonly reach: "router"; readonly address: string }
-  | { readonly ask: "reach"; readonly reach: "trial" }
-  | { readonly ask: "reach"; readonly reach: "network"; readonly address: string }
-  | {
-      readonly ask: "reach";
       readonly reach: "server";
       readonly address: string;
       readonly open: "anywhere" | "church";
     }
-  | {
-      readonly ask: "reach";
-      readonly reach: "tunnel";
-      readonly address: string;
-      readonly token: string;
-    }
+  | { readonly reach: "tunnel"; readonly address: string; readonly token: string };
+
+export type SetupRequest =
+  /** A new installation's. A trial has no more: it starts with it. */
+  | ({ readonly ask: "reach" } & (SetupAddress | { readonly reach: "trial" }))
   /** Whether an address leads here on the church's own network, and what to add for it. */
   | { readonly ask: "network"; readonly address: string }
   /** What is left to add to the church's own web server or tunnel, and whether it leads here by now. */
@@ -100,6 +91,9 @@ export type SetupRequest =
   | { readonly ask: "old" }
   /** It does, and may: it stops once this one takes over. */
   | { readonly ask: "anyway" }
+  /** Another web address for the backup that was found, or the one it had after all (ADR 0135 §10). */
+  | ({ readonly ask: "address" } & SetupAddress)
+  | { readonly ask: "same-address" }
   /** Brings back the backup that was found. */
   | { readonly ask: "restore" }
   /** Begins what only an owner may: with an owner's address and password, or with the recovery kit. */
@@ -190,6 +184,7 @@ const isOwnersWork: Check = (value) => (OWNERS_WORK as readonly unknown[]).inclu
 /** Every request there is, and all of its fields but those of the way of being reached. */
 const REQUESTS: Readonly<Record<SetupRequest["ask"], Fields>> = {
   account: { email: line(254), password: line(1024) },
+  address: { reach: (value) => isReach(value) && value !== "trial" },
   again: {},
   anyway: {},
   backups: PLACE,
@@ -214,6 +209,7 @@ const REQUESTS: Readonly<Record<SetupRequest["ask"], Fields>> = {
   restore: {},
   router: { address: isWebAddress },
   run: { run: isRun },
+  "same-address": {},
   storage: {},
   token: { token: isTunnelToken },
 };
@@ -231,7 +227,9 @@ export function readSetupRequest(value: unknown): SetupRequest | undefined {
   }
   const checks = {
     ...REQUESTS[ask as SetupRequest["ask"]],
-    ...(ask === "reach" && isReach(fields.reach) ? REACHES[fields.reach] : {}),
+    ...((ask === "reach" || ask === "address") && isReach(fields.reach)
+      ? REACHES[fields.reach]
+      : {}),
   };
   const names = Object.keys(checks);
   return Object.keys(fields).length === names.length &&
@@ -562,6 +560,8 @@ export interface SetupState {
   readonly reach?: SetupReach;
   /** Where the installation is, or will be. */
   readonly address?: string;
+  /** Where it was before, when it gets another address as it is brought back. */
+  readonly was?: string;
   /** Where backups go, as the person knows it. An installation without backups has none. */
   readonly place?: string;
   /** When the backup was made that is brought back. */
@@ -629,6 +629,10 @@ const OLD_SERVERS = ["off", "running", "stops", "agreed"] as const;
  */
 export type OldServer = (typeof OLD_SERVERS)[number];
 
+/** It becomes a link, so nothing but the address of a site. */
+const isSite = (value: unknown): value is string =>
+  typeof value === "string" && /^https:\/\/[a-z0-9.-]{1,253}(?::\d{1,5})?$/.test(value);
+
 const isYes = (value: unknown): boolean => value === "yes" || value === true;
 
 /**
@@ -638,7 +642,7 @@ const isYes = (value: unknown): boolean => value === "yes" || value === true;
 export function readSetupState(value: unknown): SetupState | undefined {
   const given = record(value) ?? {};
   const { address, backup, details, job, minutes, old, place, problem, reach, since } = given;
-  const { backups, change, dashboard, home, installed, newer, stage, step, waits } = given;
+  const { backups, change, dashboard, home, installed, newer, stage, step, waits, was } = given;
   const earlier = readEarlier(given.earlier);
   if (!(STAGES as readonly unknown[]).includes(stage)) {
     return undefined;
@@ -650,10 +654,8 @@ export function readSetupState(value: unknown): SetupState | undefined {
     ...(isProblem(problem) ? { problem } : {}),
     ...(typeof details === "string" ? { details: details.slice(0, 600) } : {}),
     ...(isReach(reach) ? { reach } : {}),
-    // It becomes a link, so nothing but the address of a site.
-    ...(typeof address === "string" && /^https:\/\/[a-z0-9.-]{1,253}(?::\d{1,5})?$/.test(address)
-      ? { address }
-      : {}),
+    ...(isSite(address) ? { address } : {}),
+    ...(isSite(was) ? { was } : {}),
     ...(line(120)(place) ? { place: String(place) } : {}),
     ...(isMoment(backup) ? { backup } : {}),
     ...((OLD_SERVERS as readonly unknown[]).includes(old) ? { old: old as OldServer } : {}),

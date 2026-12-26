@@ -5,6 +5,7 @@ import { type Ask, Refused, useAsk } from "./asking.js";
 import { PROBLEM, whichServer } from "./copy.js";
 import { Icon } from "./icons.js";
 import { Actions, Choices, Panel, Problem, Step } from "./layout.js";
+import { NewAddress, OtherAddress } from "./NewAddress.js";
 import { restoreSteps } from "./steps.js";
 import { When, when } from "./when.js";
 
@@ -13,7 +14,9 @@ interface RestoreProps {
   readonly state: SetupState;
 }
 
-const nameIn = (state: SetupState): string => (state.address ?? "").replace("https://", "");
+const nameOf = (address = ""): string => address.replace("https://", "");
+/** The one it had, also when it gets another. */
+const nameIn = (state: SetupState): string => nameOf(state.was ?? state.address);
 
 /**
  * The old server still answers. Two of them must never be the same church's at once (ADR 0136): it is
@@ -29,7 +32,7 @@ function OldServerScreen(props: RestoreProps & { readonly go: () => void }): Rea
   const which = whichServer(state);
   if (anyway && stops) {
     return (
-      <Step current="Backup" steps={restoreSteps(state.reach)} title="Restore anyway?">
+      <Step current="Backup" steps={restoreSteps(state)} title="Restore anyway?">
         <p>
           The {which} server will stop. Anything added since{" "}
           <strong>{when(state.backup ?? "")}</strong> will be lost.
@@ -60,7 +63,7 @@ function OldServerScreen(props: RestoreProps & { readonly go: () => void }): Rea
   return (
     <Step
       current="Backup"
-      steps={restoreSteps(state.reach)}
+      steps={restoreSteps(state)}
       title={`The ${which} server is still running`}
     >
       {stops ? (
@@ -104,17 +107,21 @@ export function FoundScreen(
     /** What else is asked before it is brought back, when there is anything. */
     readonly next: (() => void) | undefined;
     readonly older: () => void;
+    /** To another web address than the one it had. */
+    readonly other: () => void;
     readonly restart: () => void;
   },
 ): ReactElement {
   const { next, state } = props;
   const { asking, refused, send } = useAsk(props.ask);
-  const go = () => (next ? next() : void send({ ask: "restore" }));
+  // One that was opened in a way this page doesn't know gets an address it does know.
+  const byHand = state.reach === undefined;
+  const go = byHand ? props.other : (next ?? (() => void send({ ask: "restore" })));
   if (state.old === "running" || state.old === "stops") {
     return <OldServerScreen ask={props.ask} go={go} state={state} />;
   }
   return (
-    <Step current="Backup" steps={restoreSteps(state.reach)} title="Found your backup">
+    <Step current="Backup" steps={restoreSteps(state)} title="Found your backup">
       <Panel hint={nameIn(state)} icon="backup" title={When(state.backup ?? "")}>
         <Button disabled={asking} onClick={props.older} variant="quiet">
           Older
@@ -130,11 +137,32 @@ export function FoundScreen(
           title="There are newer backups"
         />
       )}
+      {byHand && (
+        <Problem
+          advice="Choose a new one here. To keep it, restore this backup the way it was set up."
+          title="Its web address was set up by hand"
+        />
+      )}
+      {state.was !== undefined && (
+        <>
+          <Panel icon="anywhere" title={nameOf(state.address)}>
+            <Button
+              disabled={asking}
+              onClick={() => void send({ ask: "same-address" })}
+              variant="quiet"
+            >
+              Undo
+            </Button>
+          </Panel>
+          <NewAddress address={nameOf(state.address)} was={nameIn(state)} />
+        </>
+      )}
       <Refused refusal={refused} />
       <Actions>
         <Button disabled={asking} onClick={go} size="lg" variant="primary">
-          {next ? "Continue" : "Restore"}
+          {byHand ? "Choose an address" : next ? "Continue" : "Restore"}
         </Button>
+        {!byHand && next === undefined && <OtherAddress disabled={asking} open={props.other} />}
         {state.newer !== undefined && (
           <Button disabled={asking} onClick={props.restart} size="lg" variant="quiet">
             Use another kit
@@ -169,7 +197,7 @@ export function OlderScreen(
     }
   }
   return (
-    <Step current="Backup" steps={restoreSteps(state.reach)} title="Choose a backup">
+    <Step current="Backup" steps={restoreSteps(state)} title="Choose a backup">
       {backups === undefined ? (
         <p className="setup-waiting">
           <Icon name="busy" />

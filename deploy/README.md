@@ -268,10 +268,11 @@ offers *Bring it back here* instead: [back from its newest backup](#bringing-it-
 **On the new server, or after one is lost,** begin the same way as the first time. On the page,
 choose *Restore a backup* and give it the recovery kit: the file, or the code typed from paper. The
 page finds the backups where the kit says they are, shows from when the newest one is, and brings it
-back, with the version that made it. An older one is a tap away. It goes no further while the old
-server still answers at the installation's address: turn that one off first. The kit is never kept on
-the server, so the page asks for it again when the server restarts before the backup is in place. What
-runs is a [takeover restore](#taking-over) and then `install`.
+back, with the version that made it. An older one is a tap away, and so is another web address, chosen
+as for a new installation: then everyone signs in again and every screen is paired again. While the old
+server still runs, the page asks to turn it off first, or to agree that it stops once this one takes
+over. The kit is never kept on the server, so the page asks for it again when the server restarts
+before the backup is in place. What runs is a [takeover restore](#taking-over) and then `install`.
 
 With `| sudo bash -s -- --development` it installs `main` itself, as a
 [development build](#development-builds).
@@ -1609,8 +1610,18 @@ differences, and then `install` takes it over.
   or turn it off and wait three minutes, or give `--even-if-running`: it then stops by itself once this
   one takes over. An account that can only read the share works too, and takes three minutes longer to
   tell. A run from before there were claims says nothing of it.
-- **The installation's own names.** `HOSTNAME` and `STORAGE_HOSTNAME` must be the run's: a takeover
-  becomes the installation. A new name is a change of its own, once the takeover is done.
+- **The installation's own names,** or new ones. `HOSTNAME` and `STORAGE_HOSTNAME` must be the run's: a
+  takeover becomes the installation. `--new-address` restores it at others instead, for a church whose
+  old address is gone or is to change (ADR 0135 §10). Everything in it comes back, but what belongs to
+  the address does not: everyone signs in again, and every screen is paired again. The restore's record
+  keeps the choice, so a restore continued later gives it again. At a new address:
+  - **the site CA** of a run with `CERTIFICATES=private-ca` is not brought back, since it vouches for the
+    old names alone. A takeover with `private-ca` makes a new one, which every device trusts once;
+  - **a tunnel the installer made** comes back as below when `CLOUDFLARE_ACCOUNT_ID` and
+    `CLOUDFLARE_ZONE_ID` are the ledger's, or left out. With others, or another `PROXY` or `TUNNEL`, it
+    is left at Cloudflare: the install run writes down what is there in
+    `<ETC_ROOT>/.cloudflare-cleanup/<instance>-<installation id>-old-address` (root's, mode 600, no
+    credential), to delete in your account, and then forgets it here.
 - **The live signing key.** Proved by its fingerprint as in a proof, then restored into
   `<ETC_ROOT>/<instance>/audit-key` in the form the audit worker reads, with its public half beside it
   as `create-audit-key.sh` leaves one (the anchors tick binds each copy to it). The instance runs isolated

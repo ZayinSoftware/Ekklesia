@@ -202,9 +202,9 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install maintenance share --answers FILE [--instance NAME]
        ekklesia-install maintenance leave-share [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install restore --answers FILE --mode proof|takeover [--run RUN] [--plan]
-                        [--even-if-running]
+                        [--even-if-running] [--new-address]
        ekklesia-install restore --answers FILE --mode takeover --kit FILE [--run RUN]
-                        [--even-if-running]
+                        [--even-if-running] [--new-address]
                         (--confirm NAME | --plan [--facts FILE])
        ekklesia-install restore --answers FILE --mode takeover --compromised-from TIME [--run RUN] [--plan]
        ekklesia-install restore --mode in-place [--answers FILE] [--instance NAME] [--run RUN] [--plan]
@@ -3713,7 +3713,7 @@ resolve_tunnel_answer() {
   [[ "${answers[PRIVATE]}" == no ]] ||
     die "PROXY=tunnel makes the installation public through Cloudflare, so it cannot be PRIVATE=yes (ADR 0104 §9). Install with PRIVATE=no, and PUBLIC_HOSTNAMES naming exactly its host names; nothing was changed."
   if [[ "${answers[TUNNEL]}" != managed ]]; then
-    [[ ! -e "$(cloudflare_restored_file)" ]] ||
+    [[ ! -e "$(cloudflare_restored_file)" ]] || restored_tunnel_left ||
       die "instance ${instance} was restored with its managed tunnel's journal and Cloudflare ledger: it is taken over with TUNNEL=managed, so that tunnel-provision can take down at Cloudflare what the installation made there (ADR 0123 §4). Nothing was changed."
     refuse_cloudflare_answers "TUNNEL=managed"
     return 0
@@ -3723,10 +3723,12 @@ resolve_tunnel_answer() {
   for entry in CLOUDFLARE_ACCOUNT_ID:cloudflare-account:"Your Cloudflare account's id" \
     CLOUDFLARE_ZONE_ID:cloudflare-zone:"The id of the Cloudflare zone holding this installation's host names"; do
     IFS=: read -r key recorded <<<"${entry%:*}"
-    # A takeover's are the ones the restored ledger was made in (ADR 0123 §4), until it records its own.
+    # A takeover's are the ones the restored ledger was made in (ADR 0123 §4), until it records its own;
+    # at a new web address it may be in others (restored_tunnel_left).
     field="$recorded"
     recorded="$(recorded_network "$field")"
-    [[ -n "$recorded" ]] || recorded="$(marker_get "$(cloudflare_restored_file)" "${field#cloudflare-}")"
+    [[ -n "$recorded" ]] || { [[ -n "${answers[$key]+set}" ]] && restored_at_new_address; } ||
+      recorded="$(marker_get "$(cloudflare_restored_file)" "${field#cloudflare-}")"
     if [[ -n "${answers[$key]+set}" ]]; then
       answer "$key" ""
       # Until something was made at Cloudflare (no ledger yet), a mistyped id can still be corrected.
@@ -3759,7 +3761,7 @@ resolve_tunnel_token() {
     return 0
   fi
   if [[ -z "${answers[$TUNNEL_TOKEN_ANSWER]+set}" ]]; then
-    [[ -f "$(tunnel_token_file)" || -e "$(tunnel_journal)" ]] ||
+    [[ -f "$(tunnel_token_file)" ]] || { [[ -e "$(tunnel_journal)" ]] && ! restored_tunnel_left; } ||
       die "${TUNNEL_TOKEN_ANSWER} is required: the path of a file, root's and mode 600, holding your tunnel's connector token (deploy/README.md, \"An existing Cloudflare Tunnel\"). Nothing was changed."
     return 0
   fi
@@ -3994,27 +3996,27 @@ managed_discard_check() {
 cleanup_record_directory() { printf '%s/.cloudflare-cleanup' "$etc_root"; }
 cleanup_record() { printf '%s/%s-%s' "$(cleanup_record_directory)" "$instance" "$install_id"; }
 
-# write_cleanup_record: what discard leaves at Cloudflare (ADR 0109 §8): the account and zone, every
-# tunnel and record by id and name with its last known state, and every unresolved attempt's name or
-# comment, to search for. It holds no credential. Written, synced, before anything is removed.
+# write_cleanup_record [<by what> <file>]: what discard leaves at Cloudflare (ADR 0109 §8), or a takeover
+# that gets another web address (restored_tunnel_forget): the account and zone, every tunnel and record by
+# id and name with its last known state, and every unresolved attempt's name or comment, to search for.
+# It holds no credential. Written, synced, before anything is removed.
 write_cleanup_record() {
-  local directory record
+  local by="${1:-the discard}" directory record="${2:-$(cleanup_record)}"
   [[ -n "$managed_cleanup_lines" ]] || return 0
   directory="$(cleanup_record_directory)"
   [[ ! -L "$directory" ]] || die "${directory} is a link; the installer never follows one. Nothing was removed."
   [[ -d "$directory" ]] || install -d -m 700 -o root -g root -- "$directory"
   chmod 700 -- "$directory"
-  record="$(cleanup_record)"
   {
-    printf '# Left at Cloudflare by the discard of instance %s (installation %s), %s.
-' "$instance" "$install_id" "$(now_moment)"
+    printf '# Left at Cloudflare by %s of instance %s (installation %s), %s.
+' "$by" "$instance" "$install_id" "$(now_moment)"
     printf '# Delete these in your Cloudflare account when they are no longer needed (deploy/README.md, Discard).
 '
     printf '%s
 ' "$managed_cleanup_lines"
   } | write_file "$record" 600 root:root
   sync -- "$directory"
-  say "What the installation made at Cloudflare, and discard leaves there, is recorded in ${record} (root's, mode"
+  say "What the installation made at Cloudflare stays there, and is recorded in ${record} (root's, mode"
   say "600): its account and zone, every tunnel and record by id and name, and the attempts to search for."
 }
 
@@ -4801,6 +4803,40 @@ restored_managed_here() {
   [[ -f "$(cloudflare_restored_file)" && -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover ]]
 }
 
+# restored_at_new_address: a takeover restored this instance to be reached at another web address than its
+# run's (restore --new-address).
+restored_at_new_address() { [[ -f "$(restore_record_file)" && "$(recorded_restore new-address)" == yes ]]; }
+
+# restored_tunnel_left: at its new web address the instance is not reached through the managed tunnel that
+# came back with it: its answers say another way, or another account or zone at Cloudflare. That tunnel
+# and its records lead to the old address only, so they are in nobody's way, and stay at Cloudflare.
+restored_tunnel_left() {
+  [[ -f "$(cloudflare_restored_file)" ]] && restored_at_new_address || return 1
+  [[ "${answers[PROXY]}" != tunnel || "${answers[TUNNEL]:-}" != managed ||
+    "${answers[CLOUDFLARE_ACCOUNT_ID]:-}" != "$(marker_get "$(cloudflare_restored_file)" account)" ||
+    "${answers[CLOUDFLARE_ZONE_ID]:-}" != "$(marker_get "$(cloudflare_restored_file)" zone)" ]]
+}
+
+# restored_tunnel_forget: what is there is written down first, as a discard would (write_cleanup_record).
+# Then its ledger, journal and fence go, before anything is made for the new address, and the restore's
+# record of them last, by which an interruption is gone on from.
+restored_tunnel_forget() {
+  local account zone
+  restored_tunnel_left || return 0
+  account="$(marker_get "$(cloudflare_restored_file)" account)"
+  zone="$(marker_get "$(cloudflare_restored_file)" zone)"
+  if [[ -f "$(cloudflare_ledger)" ]]; then
+    managed_cleanup_lines="$(cloudflare_ledger_client "$(cloudflare_directory)" "$account" "$zone" inventory \
+      --generation "$(journal_get generation)" -- "${answers[HOSTNAME]}")" ||
+      die "the tunnel ledger that came back with instance ${instance} ($(cloudflare_ledger)) could not be read (${managed_cleanup_lines:-the reader did not run}), so what the old web address has at Cloudflare could not be written down. Run ekklesia-install install --answers <file> again."
+    write_cleanup_record "the new web address" "$(cleanup_record)-old-address"
+  fi
+  # The ledger before the journal, whose generation it is read with.
+  rm -f -- "$(cloudflare_ledger)"
+  rm -f -- "$(tunnel_journal)" "$(tunnel_state_directory)/fence"
+  rm -f -- "$(cloudflare_restored_file)"
+}
+
 # tunnel_preflight: an installation with PROXY=tunnel whose journal or fence exists, before any step:
 #   - a journal that is damaged, or not this installation's: stops, changing nothing (exit 1);
 #   - a host that does not match its binding (ADR 0109 §7): starts no connector, changes nothing (exit 1);
@@ -4811,8 +4847,9 @@ restored_managed_here() {
 #   - removal begun (`closing`), or the fence present: completes the local close, then goes on as
 #     removed does, naming tunnel-provision (exit 0); a managed tunnel's names tunnel-remove too, and
 #     exits 4 (ADR 0109 §6's table).
+# One that is left at Cloudflare, for a new web address, is none of these (restored_tunnel_forget).
 tunnel_preflight() {
-  [[ "${answers[PROXY]}" == tunnel && -n "$install_id" ]] || return 0
+  [[ "${answers[PROXY]}" == tunnel && -n "$install_id" ]] && ! restored_tunnel_left || return 0
   if [[ -e "$(tunnel_journal)" || -L "$(tunnel_journal)" ]]; then
     tunnel_journal_valid ||
       die "the tunnel's journal ($(tunnel_journal)) is damaged or not in its format. Every tunnel operation stops, and the path stays closed: the guard gives the connector no token. Restore the journal, or discard the installation. Nothing was changed."
@@ -6467,10 +6504,10 @@ resolve_announce() {
 }
 
 # takes_over_from_running: this run takes over from a server that still ran when its backup was brought
-# here.
+# here, and keeps its names.
 takes_over_from_running() {
   [[ -f "$(restore_record_file)" && "$(recorded_restore result)" =~ ^(verified|taking-over)$ &&
-    "$(recorded_restore claim)" == [0-9]*" running "* ]]
+    "$(recorded_restore claim)" == [0-9]*" running "* && -z "$(recorded_restore new-address)" ]]
 }
 
 # refuse_taken_names <what to do> <what was changed>: no other device answers for the installation's names.
@@ -8356,7 +8393,8 @@ dns_site_issuers() {
 #     new one. §8's rotation replaces it: attended (`ca-rotate --site`), or after a compromise, at once,
 #     by `rotate` (rotate_authority site) or by a compromise recovery's restore (restore_site_trust).
 #   - A takeover restore puts the run's site CA back, whole, as the run had it (restore_site_trust); a
-#     takeover whose run had none makes one as a first install does (site_ca_first_at_takeover). Its
+#     takeover whose run had none, or that gets another web address (restore --new-address), makes one
+#     as a first install does (site_ca_first_at_takeover). Its
 #     record says which (site-ca=), so a site CA lost before the takeover finishes stops it, as any
 #     missing one does, and is never made again.
 #   - The site certificate (routing/site/site.crt, .key) is for exactly the host names, for at most
@@ -19947,6 +19985,8 @@ restore_site_ca=""
 # records: the one its install run may take over from (claims_take_over). 1 with --even-if-running.
 restore_claim=""
 restore_even_if_running=0
+# 1 when a takeover restore gets a web address of its own (--new-address), kept by its records.
+restore_new_address=0
 restore_problem=""
 restore_passed_over=()
 # 1 from the moment this run mounts the share where nothing was mounted, until it has unmounted it:
@@ -20713,7 +20753,7 @@ restore_staged_etc() { printf '%s/etc' "$(restore_staged configuration)"; }
 # what it set aside, and how it was checked, is kept from one result to the next unless given again.
 write_restore_record() {
   local computer="${answers[RESTORE_COMPUTER]:-}" repository identity repositories="" record key line carried=""
-  local compromised="$restore_compromised_from" site="$restore_site_ca" claimed="$restore_claim"
+  local compromised="$restore_compromised_from" site="$restore_site_ca" claimed="$restore_claim" moved=""
   record="$(restore_own_record)"
   [[ -n "$computer" || ! -f "$record" ]] || computer="$(marker_get "$record" computer)"
   # A compromise recovery's T, kept by every later record of the restore, the install run's included.
@@ -20722,6 +20762,9 @@ write_restore_record() {
   [[ -n "$site" || ! -f "$record" ]] || site="$(marker_get "$record" site-ca)"
   # And which server was in charge when the restore began (restore_claims_check).
   [[ -n "$claimed" || ! -f "$record" ]] || claimed="$(marker_get "$record" claim)"
+  # And that it is given another web address.
+  ((restore_new_address == 0)) || moved=yes
+  [[ -n "$moved" || ! -f "$record" ]] || moved="$(marker_get "$record" new-address)"
   for repository in "${RESTORE_REPOSITORIES[@]}"; do
     identity="${restore_identities[$repository]-}"
     [[ -n "$identity" || ! -f "$record" ]] || identity="$(marker_get "$record" "${repository}-repository")"
@@ -20742,6 +20785,7 @@ write_restore_record() {
     [[ -z "$compromised" ]] || printf 'compromised-from=%s\n' "$compromised"
     [[ -z "$site" ]] || printf 'site-ca=%s\n' "$site"
     [[ -z "$claimed" ]] || printf 'claim=%s\n' "$claimed"
+    [[ -z "$moved" ]] || printf 'new-address=%s\n' "$moved"
     printf 'result=%s\nat=%s\n%s' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$carried"
     shift
     (($# == 0)) || printf '%s\n' "$@"
@@ -20854,6 +20898,11 @@ restore_resume_check() {
       die "instance ${instance} is being restored as an ordinary takeover, which a restore continues as it began. A compromise recovery is a restore of its own: discard this instance first (ekklesia-install discard --instance ${instance}). Nothing was changed."
     die "instance ${instance} is being restored in a compromise recovery from before $(recorded_restore compromised-from), which a restore continues as it began: give --compromised-from $(recorded_restore compromised-from) again. Nothing was changed."
   fi
+  if [[ "$restore_mode" == takeover && "$(recorded_restore new-address)" != "$( ((restore_new_address == 0)) || printf yes)" ]]; then
+    [[ "$(recorded_restore new-address)" != yes ]] ||
+      die "instance ${instance} is being restored at a web address of its own, which a restore continues as it began: give --new-address again. Nothing was changed."
+    die "instance ${instance} is being restored at run $(recorded_restore run)'s own web address, which a restore continues as it began: leave --new-address out, or discard this instance first (ekklesia-install discard --instance ${instance}). Nothing was changed."
+  fi
   recorded_run="$(recorded_restore run)"
   [[ -z "$restore_run" || "$restore_run" == "$recorded_run" ]] ||
     die "instance ${instance} is being restored from run ${recorded_run}; a restore continues from the run it began with (give --run ${recorded_run}, or no --run). Nothing was changed."
@@ -20912,7 +20961,9 @@ restore_answer() {
 
 # restore_host_names <the run's etc>: the host names a restore may answer on. A proof never uses the
 # live installation's: it must never act as the original. A takeover becomes the live installation on
-# its own: the host name moves to this host (§15).
+# its own: the host name moves to this host (§15), unless --new-address says that it gets another
+# (ADR 0135 §10), which is never taken from the answers alone: at another, everyone signs in again and
+# every screen is paired again.
 restore_host_names() {
   local base delivery
   base="$(restore_env_host EKKLESIA_IDENTITY_BASE_URL 2>/dev/null <"$1/env/ekklesia.env" || true)"
@@ -20920,9 +20971,12 @@ restore_host_names() {
   if [[ "$restore_mode" == proof ]]; then
     [[ "$base" != "${answers[HOSTNAME],,}" && "$delivery" != "${answers[STORAGE_HOSTNAME],,}" ]] ||
       die "a proof restore never uses the live installation's host names: give HOSTNAME and STORAGE_HOSTNAME names of its own. Nothing was changed."
+  elif ((restore_new_address)); then
+    [[ "$base" != "${answers[HOSTNAME],,}" || "$delivery" != "${answers[STORAGE_HOSTNAME],,}" ]] ||
+      die "HOSTNAME and STORAGE_HOSTNAME are run ${restore_chosen[run]}'s own (${base} and ${delivery}), and --new-address restores it at others. Give those, or leave --new-address out. Nothing was changed."
   else
     [[ -n "$base" && "$base" == "${answers[HOSTNAME],,}" && "$delivery" == "${answers[STORAGE_HOSTNAME],,}" ]] ||
-      die "a takeover keeps the installation's own host names: HOSTNAME and STORAGE_HOSTNAME must be run ${restore_chosen[run]}'s (${base:-none} and ${delivery:-none}). A new name is a change of its own, once the takeover is done. Nothing was changed."
+      die "a takeover keeps the installation's own host names: HOSTNAME and STORAGE_HOSTNAME must be run ${restore_chosen[run]}'s (${base:-none} and ${delivery:-none}). To give it others, where everyone signs in again and every screen is paired again, add --new-address. Nothing was changed."
   fi
 }
 
@@ -21069,10 +21123,12 @@ restore_new_trust() {
 # the credentials are committed, as the installation CA is; kept after. The site certificate is never
 # restored: the install run that takes the instance over issues it from the site CA in place. A run with
 # no site CA leaves none (site_ca_first_at_takeover). The record says which (restore_site_kind).
+# Nor does one that gets another web address, where the run's vouches for nothing (restore_site_left_out).
 restore_site_trust() {
   local run_ca directory work
   run_ca="$(restore_staged_etc)/routing/site-ca"
   restore_site_complete
+  ! restore_site_left_out || return 0
   [[ -e "$run_ca" || -L "$run_ca" ]] || return 0
   [[ -d "$run_ca" && ! -L "$run_ca" ]] ||
     die "run ${restore_chosen[run]}'s routing/site-ca is not a directory, so its site CA cannot be restored. Nothing more was restored."
@@ -21105,12 +21161,12 @@ restore_site_trust() {
 
 # restore_site_kind: what a restore makes of the site CA, as its record keeps it (site-ca=): `restored`
 # where the run had one, `new` where a compromise recovery makes another in its place (restore_site_trust),
-# and `none` where the run had none (site_ca_first_at_takeover). Read from the run's files, staged, once
-# restore_site_complete has found them whole.
+# and `none` where the run had none (site_ca_first_at_takeover), or its own is left out. Read from the
+# run's files, staged, once restore_site_complete has found them whole.
 restore_site_kind() {
   local run_ca
   run_ca="$(restore_staged_etc)/routing/site-ca"
-  if [[ ! -e "$run_ca" && ! -L "$run_ca" ]]; then
+  if [[ ! -e "$run_ca" && ! -L "$run_ca" ]] || restore_site_left_out; then
     printf none
   elif [[ -n "$restore_compromised_from" ]]; then
     printf new
@@ -21118,6 +21174,13 @@ restore_site_kind() {
     printf restored
   fi
 }
+
+# restore_site_left_out: a site CA vouches for the host names it was made for and no others (Name
+# Constraints), so with --new-address the run's is of no use, and is not brought back. Where the new
+# address needs one, the install run that takes the instance over makes it, for its host names alone, and
+# every device has to trust that one (site_ca_first_at_takeover). A compromise recovery makes a new one
+# anyway.
+restore_site_left_out() { ((restore_new_address)) && [[ -z "$restore_compromised_from" ]]; }
 
 # restore_site_lacking: the run's files hold no site CA, though its network answers say
 # CERTIFICATES=private-ca: the first install's tls step makes it, before the run's backups can start, and
@@ -21132,7 +21195,7 @@ restore_site_lacking() {
 
 # restore_site_complete: the restore never goes on from a run whose files are incomplete that way.
 restore_site_complete() {
-  ! restore_site_lacking ||
+  restore_site_left_out || ! restore_site_lacking ||
     die "run ${restore_chosen[run]}'s network answers say CERTIFICATES=private-ca, but its files hold no site CA (routing/site-ca/), which every member's device trusts: they are incomplete, and are never taken for a run that had none, from which a new site CA would be made. Nothing more was restored: restore a run whose files hold its site CA."
 }
 
@@ -21166,6 +21229,10 @@ restore_new_site_trust() {
 restore_site_verified() {
   local run_ca
   run_ca="$(restore_staged_etc)/routing/site-ca"
+  if restore_site_left_out; then
+    [[ ! -e "$(site_ca_directory)/ca.crt" ]]
+    return
+  fi
   ! restore_site_lacking || return 1
   [[ -e "$run_ca" || -L "$run_ca" ]] || return 0
   if [[ -n "$restore_compromised_from" ]]; then
@@ -23599,6 +23666,7 @@ install_run() {
     # held to them, and the directories step finds its subnets recorded, never choosing them again.
     write_network "${claimed_subnets[@]}"
     restore_leave_isolation
+    restored_tunnel_forget
   elif [[ -f "$(in_place_record_file)" ]] && [[ "$(recorded_in_place result)" =~ ^(verified|returning)$ ]]; then
     # An in-place restore verified isolated: its own install run takes it out of isolation.
     in_place_leave_isolation
@@ -26528,6 +26596,10 @@ main() {
       [[ "$command" == restore ]] || usage
       restore_even_if_running=1
       ;;
+    --new-address)
+      [[ "$command" == restore ]] || usage
+      restore_new_address=1
+      ;;
     --compromised-from)
       [[ "$command" == restore && $# -ge 2 && -n "$2" && -z "$restore_compromised_from" ]] || usage
       restore_compromised_from="$2"
@@ -26558,6 +26630,7 @@ main() {
   if [[ "$command" == restore ]]; then
     [[ -n "$restore_mode" ]] || usage
     [[ -z "$restore_compromised_from" || "$restore_mode" == takeover ]] || usage
+    ((restore_new_address == 0)) || [[ "$restore_mode" == takeover ]] || usage
     if [[ "$restore_mode" == in-place ]]; then
       # The instance's own answers are kept: --instance names it, or an answers file does.
       [[ -n "$answers_file" || -n "$instance_option" ]] || usage

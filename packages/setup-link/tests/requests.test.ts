@@ -61,6 +61,10 @@ describe("what the page may ask", () => {
       { ask: "old" },
       { ask: "anyway" },
       { ask: "restore" },
+      { ask: "address", name: "hope", reach: "church" },
+      { ask: "address", name: "app", reach: "cloudflare", zone: "gracechurch.example" },
+      { address: "app.gracechurch.example", ask: "address", reach: "tunnel", token: TOKEN },
+      { ask: "same-address" },
       { address: "app.grace.lan", ask: "network" },
       { address: "app.grace.lan", ask: "reach", reach: "network" },
       { address: "app.grace.lan", ask: "reach", open: "church", reach: "server" },
@@ -93,6 +97,11 @@ describe("what the page may ask", () => {
       { ask: "reach", reach: ["trial"] },
       { ask: "reach", reach: "toString" },
       { ask: "reach", reach: "church" },
+      // A trial's address is the server's own.
+      { ask: "address", reach: "trial" },
+      { ask: "address", reach: "church" },
+      { ask: "address", name: "church", reach: "church", run: RUN },
+      { ask: "same-address", name: "church" },
       { ask: "reach", name: "church", reach: "trial" },
       { ask: "again", name: "church" },
       { ask: "reach", name: "app", reach: "cloudflare" },
@@ -272,6 +281,15 @@ describe("what the server says", () => {
     for (const value of [undefined, "start", [], {}, { stage: "over" }]) {
       expect(arrives(value)).toBeUndefined();
     }
+  });
+
+  it("is the address a backup had, where it gets another", () => {
+    const found = { address: "https://hope.local", stage: "found" };
+    expect(arrives({ ...found, was: "https://grace.local" })).toEqual({
+      ...found,
+      was: "https://grace.local",
+    });
+    expect(arrives({ ...found, was: "javascript:alert(1)" })).toEqual(found);
   });
 
   it("is what a server with its installation is, and how long a move of it takes", () => {

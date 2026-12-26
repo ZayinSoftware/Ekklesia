@@ -1,26 +1,21 @@
 import {
-  isNetworkName,
   isStorageFolder,
   isStorageServer,
   type SetupStage,
   type SetupState,
 } from "@ekklesia/setup-link";
-import { Button, Field, TextInput } from "@ekklesia/ui";
-import { type FormEvent, type ReactElement, useCallback, useEffect, useState } from "react";
+import { Button } from "@ekklesia/ui";
+import { type ReactElement, useCallback, useEffect, useState } from "react";
+import { ADDRESS_SCREENS, type AddressScreen, AddressScreens, useTyped } from "./AddressScreens.js";
 import { type Ask, type Refusal, Refused, useAsk } from "./asking.js";
 import { BackupsScreen } from "./BackupsScreen.js";
-import {
-  type CloudflareChoice,
-  CloudflareScreen,
-  NO_KEY,
-  RestoreKeyScreen,
-} from "./CloudflareScreen.js";
-import { NAME_PROBLEM, PLACE_PROBLEM, TRIAL_LIMITS } from "./copy.js";
+import { RestoreKeyScreen } from "./CloudflareScreen.js";
+import { PLACE_PROBLEM, TRIAL_LIMITS } from "./copy.js";
 import { useScreen } from "./history.js";
 import { Icon } from "./icons.js";
 import { type GivenKit, KitFileScreen, KitPaperScreen, NO_GROUPS } from "./KitGiven.js";
-import { Actions, Card, type Choice, Choices, Doors, Step } from "./layout.js";
-import { OwnServerScreen, OwnTunnelScreen, TokenScreen } from "./OwnScreens.js";
+import { Actions, Card, type Choice, Doors, Step } from "./layout.js";
+import { TokenScreen } from "./OwnScreens.js";
 import { PlaceScreen } from "./PlaceScreen.js";
 import { FoundScreen, NotFoundScreen, OlderScreen } from "./RestoreScreens.js";
 import { RouterScreen } from "./RouterScreen.js";
@@ -31,19 +26,8 @@ import { asksAddress, restoreSteps, STEPS, stepsOf } from "./steps.js";
 const SCREENS = [
   "first",
   // A new installation.
-  "who",
-  "church",
-  "cloudflare",
-  "ways",
-  "router",
+  ...ADDRESS_SCREENS,
   "trial",
-  // What the church already has, for either.
-  "church-own",
-  "church-server",
-  "network",
-  "anywhere-own",
-  "anywhere-server",
-  "tunnel",
   "backups",
   // One that is brought back. `found` is also why none was.
   "kit",
@@ -52,66 +36,16 @@ const SCREENS = [
   "found",
   "older",
   "address",
+  // The address it gets instead of the one it had.
+  ...ADDRESS_SCREENS.map((screen) => `new-${screen}` as const),
 ] as const;
 type Before = (typeof SCREENS)[number];
+const isAddressScreen = (screen: string): screen is AddressScreen =>
+  (ADDRESS_SCREENS as readonly string[]).includes(screen);
 
 const FIRST: readonly Choice<Before>[] = [
   { icon: "new", title: "Start new", value: "who" },
   { hint: "For a move, or a lost server", icon: "backup", title: "Restore a backup", value: "kit" },
-];
-
-/** Who can open it, and the screen that asks the rest. Through Cloudflare is the least to do. */
-const REACHES: readonly Choice<Before>[] = [
-  {
-    hint: "The church's network or VPN",
-    icon: "atChurch",
-    title: "Only at church",
-    value: "church",
-  },
-  {
-    hint: "At home and on phones too",
-    icon: "anywhere",
-    title: "Anywhere",
-    value: "cloudflare",
-  },
-  {
-    hint: "A quick look, not for real data",
-    icon: "trial",
-    title: "Just trying it out",
-    value: "trial",
-  },
-];
-
-const WAYS: readonly Choice<Before>[] = [
-  {
-    hint: "Nothing to change on your router",
-    icon: "cloudflare",
-    title: "Through Cloudflare",
-    value: "cloudflare",
-  },
-  {
-    hint: "Two names and two ports to add",
-    icon: "router",
-    title: "Through your router",
-    value: "router",
-  },
-  {
-    hint: "Your own web server or tunnel",
-    icon: "server",
-    title: "We already have something",
-    value: "anywhere-own",
-  },
-];
-
-const SERVER = { hint: "Caddy, nginx or another", icon: "server", title: "A web server" } as const;
-/** Each keeps to who can open it: a tunnel is for everybody, and names on a network for that network. */
-const OWN_AT_CHURCH: readonly Choice<Before>[] = [
-  { ...SERVER, value: "church-server" },
-  { icon: "elsewhere", title: "Names on our network or VPN", value: "network" },
-];
-const OWN_ANYWHERE: readonly Choice<Before>[] = [
-  { ...SERVER, value: "anywhere-server" },
-  { icon: "cloudflare", title: "A Cloudflare tunnel", value: "tunnel" },
 ];
 
 const TRIAL_STEPS = stepsOf({ reach: "trial", stage: "start" });
@@ -143,100 +77,6 @@ function TrialScreen(props: { readonly ask: Ask }): ReactElement {
   );
 }
 
-/** The one word people type to open it, on the church's own network. */
-function ChurchScreen(props: {
-  readonly address: string | undefined;
-  readonly ask: Ask;
-  readonly named: () => void;
-  readonly own: () => void;
-}): ReactElement {
-  // The one that was chosen, when this is a way back.
-  const chosen = /^https:\/\/([a-z0-9-]+)\.local$/.exec(props.address ?? "")?.[1];
-  const [name, setName] = useState(chosen ?? "church");
-  const [tried, setTried] = useState(false);
-  const { asking, refused, send } = useAsk(props.ask);
-
-  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault();
-    setTried(true);
-    if (isNetworkName(name) && (await send({ ask: "reach", name, reach: "church" }))?.ok) {
-      props.named();
-    }
-  }
-  // About the name as it was sent: gone once another is typed.
-  const error = !tried
-    ? undefined
-    : !isNetworkName(name)
-      ? NAME_PROBLEM.wrong
-      : refused?.problem === "name"
-        ? NAME_PROBLEM.taken
-        : undefined;
-  return (
-    <Step current="Address" steps={STEPS} title="Name at church">
-      <form className="setup-form" noValidate onSubmit={(event) => void submit(event)}>
-        <Field error={error} label="Name">
-          {(control) => (
-            <span className="setup-name">
-              <TextInput
-                {...control}
-                autoCapitalize="none"
-                autoComplete="off"
-                autoCorrect="off"
-                onChange={({ target }) => {
-                  setName(target.value.trim().toLowerCase());
-                  setTried(false);
-                }}
-                spellCheck={false}
-                value={name}
-              />
-              .local
-            </span>
-          )}
-        </Field>
-        <p>
-          It opens only on the church's network. Each phone and computer has to trust it once. We'll
-          show you how at the end.
-        </p>
-        <Refused refusal={refused?.problem === "name" ? undefined : refused} />
-        <Actions>
-          <Button disabled={asking} size="lg" type="submit" variant="primary">
-            Continue
-          </Button>
-          <Button disabled={asking} onClick={props.own} size="lg" type="button" variant="quiet">
-            We already have something for this
-          </Button>
-        </Actions>
-      </form>
-    </Step>
-  );
-}
-
-function ChooseScreen(props: {
-  readonly choices: readonly Choice<Before>[];
-  readonly label: string;
-  readonly note?: string;
-  readonly open: (screen: Before) => void;
-  readonly title: string;
-}): ReactElement {
-  const [chosen, choose] = useState<Before>();
-  return (
-    <Step current="Address" steps={STEPS} title={props.title}>
-      <Choices choices={props.choices} choose={choose} label={props.label} value={chosen} />
-      {props.note === undefined ? undefined : <p>{props.note}</p>}
-      <Actions>
-        <Button
-          disabled={chosen === undefined}
-          onClick={() => chosen && props.open(chosen)}
-          size="lg"
-          variant="primary"
-        >
-          Continue
-        </Button>
-      </Actions>
-    </Step>
-  );
-}
-
 /** What was wrong with a kit's place, or with the kit for it: all of it can be put right on one screen. */
 const isOfPlace = ({ problem }: Refusal): boolean =>
   problem === "login" || problem === "folder" || problem in PLACE_PROBLEM;
@@ -251,13 +91,14 @@ function RestoreStart(props: {
   readonly open: (screen: Before) => void;
   readonly replace: (screen: Before) => void;
   readonly state: SetupState;
+  readonly typed: ReturnType<typeof useTyped>;
 }): ReactElement {
   const { ask, at, open, replace, state } = props;
   const [kit, setKit] = useState<GivenKit>();
   const [groups, setGroups] = useState(NO_GROUPS);
   const [refusal, setRefusal] = useState<Refusal>();
   const { asking, forget, refused, send } = useAsk(ask);
-  const steps = restoreSteps(state.stage === "found" ? state.reach : undefined);
+  const steps = restoreSteps(state.stage === "found" ? state : undefined);
   const taken = useCallback(() => replace("found"), [replace]);
   const give = useCallback(
     async (given: GivenKit): Promise<void> => {
@@ -288,6 +129,41 @@ function RestoreStart(props: {
     forget();
     open("paper");
   }, [forget, open]);
+  /** Once another address is chosen, all is known, and it begins. */
+  const elsewhere = useCallback<Ask>(
+    async (request) => {
+      if (request.ask !== "reach" || request.reach === "trial") {
+        return await ask(request);
+      }
+      const chosen = await ask({ ...request, ask: "address" });
+      return chosen?.ok ? await ask({ ask: "restore" }) : chosen;
+    },
+    [ask],
+  );
+  const found = state.stage === "found";
+  const other = () => open("new-who");
+  // The old server is looked at first, wherever this browser was.
+  const free = found && (state.old === "off" || state.old === "agreed");
+  const chosen = at.replace("new-", "");
+  if (free && chosen !== at && isAddressScreen(chosen)) {
+    return (
+      <AddressScreens
+        address={state.was && state.address}
+        ask={elsewhere}
+        at={chosen}
+        named={() => undefined}
+        open={(screen) => screen !== "trial" && open(`new-${screen}`)}
+        step={{
+          current: "Web address",
+          label: "Restore",
+          steps: restoreSteps({ was: "" }),
+          was: (state.was ?? state.address ?? "").replace("https://", ""),
+        }}
+        trial={false}
+        typed={props.typed}
+      />
+    );
+  }
 
   switch (at) {
     case "paper":
@@ -324,11 +200,12 @@ function RestoreStart(props: {
       }
       break;
     case "address":
-      if (state.stage === "found") {
+      if (found && state.reach !== undefined && state.was === undefined) {
         const its = {
           address: (state.address ?? "").replace("https://", ""),
           ask,
           current: "Web address",
+          other,
           steps,
         };
         if (state.reach === "cloudflare") {
@@ -355,12 +232,15 @@ function RestoreStart(props: {
       }
       break;
   }
-  if (at !== "kit" && state.stage === "found") {
+  if (at !== "kit" && found) {
     return (
       <FoundScreen
         ask={ask}
-        next={asksAddress(state.reach) ? () => open("address") : undefined}
+        next={
+          state.was === undefined && asksAddress(state.reach) ? () => open("address") : undefined
+        }
         older={() => open("older")}
+        other={other}
         restart={() => open("kit")}
         state={state}
       />
@@ -390,6 +270,8 @@ function RestoreStart(props: {
 }
 
 const RESTORES: readonly Before[] = ["kit", "paper", "place", "found", "older", "address"];
+const isRestoring = (screen: Before): boolean =>
+  RESTORES.includes(screen) || screen.startsWith("new-");
 
 /** Where setup is, for a browser that has just come. */
 const DEFAULT: Readonly<Partial<Record<SetupStage, Before>>> = {
@@ -406,9 +288,7 @@ export function StartScreens(props: {
   const { ask, state } = props;
   const { open, replace, screen } = useScreen(SCREENS);
   // Kept here, so that the way back has what was typed.
-  const [cloudflare, setCloudflare] = useState<CloudflareChoice>(NO_KEY);
-  const [router, setRouter] = useState("");
-  const [network, setNetwork] = useState("");
+  const typed = useTyped();
   // Backups come once the server has the rest, and from then on that is where setup is. Its news comes
   // a moment after its answer, and what was asked stays until then.
   const [named, setNamed] = useState(false);
@@ -420,106 +300,30 @@ export function StartScreens(props: {
     }
   }, [named, open, state.stage]);
   const at = screen ?? DEFAULT[state.stage] ?? "first";
-  if (RESTORES.includes(at)) {
-    return <RestoreStart ask={ask} at={at} open={open} replace={replace} state={state} />;
+  if (isRestoring(at)) {
+    return (
+      <RestoreStart ask={ask} at={at} open={open} replace={replace} state={state} typed={typed} />
+    );
   }
-  switch (at) {
-    case "church":
-      return (
-        <ChurchScreen
-          address={state.address}
-          ask={ask}
-          named={isNamed}
-          own={() => open("church-own")}
-        />
-      );
-    case "church-own":
-    case "anywhere-own":
-      return (
-        <ChooseScreen
-          choices={at === "church-own" ? OWN_AT_CHURCH : OWN_ANYWHERE}
-          key={at}
-          label="What you have"
-          note="We show you what to add. We never change yours."
-          open={open}
-          title="What do you have?"
-        />
-      );
-    case "church-server":
-    case "anywhere-server":
-      return (
-        <OwnServerScreen
-          ask={ask}
-          current="Address"
-          key={at}
-          named={isNamed}
-          open={at === "church-server" ? "church" : "anywhere"}
-          steps={STEPS}
-        />
-      );
-    case "network":
-      return (
-        <RouterScreen
-          address={network}
-          ask={ask}
-          change={setNetwork}
-          current="Address"
-          go={(address) => ({ address, ask: "reach", reach: "network" })}
-          label="Continue"
-          steps={STEPS}
-          taken={isNamed}
-          way="network"
-        />
-      );
-    case "tunnel":
-      return <OwnTunnelScreen ask={ask} named={isNamed} steps={STEPS} />;
-    case "cloudflare":
-      return (
-        <CloudflareScreen
-          ask={ask}
-          change={setCloudflare}
-          chosen={cloudflare}
-          named={isNamed}
-          without={() => open("ways")}
-        />
-      );
-    case "router":
-      return (
-        <RouterScreen
-          address={router}
-          ask={ask}
-          change={setRouter}
-          current="Address"
-          go={(address) => ({ address, ask: "reach", reach: "router" })}
-          label="Continue"
-          steps={STEPS}
-          taken={isNamed}
-        />
-      );
-    case "trial":
-      return <TrialScreen ask={ask} />;
-    case "ways":
-      return (
-        <ChooseScreen
-          choices={WAYS}
-          label="How people get in"
-          open={open}
-          title="How do people get in?"
-        />
-      );
-    case "who":
-      return (
-        <ChooseScreen
-          choices={REACHES}
-          label="Who can open it"
-          open={open}
-          title="Who can open it?"
-        />
-      );
-    case "backups":
-      if (state.stage === "backups") {
-        return <BackupsScreen ask={ask} />;
-      }
+  if (isAddressScreen(at)) {
+    return (
+      <AddressScreens
+        address={state.address}
+        ask={ask}
+        at={at}
+        named={isNamed}
+        open={open}
+        step={{ current: "Address", label: "Continue", steps: STEPS }}
+        trial
+        typed={typed}
+      />
+    );
+  }
+  if (at === "trial") {
+    return <TrialScreen ask={ask} />;
+  }
+  if (at === "backups" && state.stage === "backups") {
+    return <BackupsScreen ask={ask} />;
   }
   if (state.stage === "replaced") {
     return <ReplacedScreen back={() => open("kit")} state={state} />;

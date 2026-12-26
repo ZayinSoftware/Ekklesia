@@ -228,7 +228,7 @@ const stepsIn = (state: SetupState): readonly string[] =>
   state.installed
     ? []
     : isRestore(state.job)
-      ? restoreSteps(state.job === "find" ? undefined : state.reach)
+      ? restoreSteps(state.job === "find" ? undefined : state)
       : stepsOf(state);
 
 function WorkingScreen(props: SetupScreensProps): ReactElement {
@@ -280,10 +280,14 @@ function Open(props: { readonly address: string; readonly leave: () => void }): 
   );
 }
 
-/** The end of a restore. Devices trust it as they did: its certificates came back with it. */
+/**
+ * The end of a restore. Devices trust it as they did: its certificates came back with it. At another
+ * address they don't yet, and nobody is signed in there.
+ */
 function RestoredScreen(props: SetupScreensProps): ReactElement {
-  const { address = "", backup = "", reach } = props.state;
+  const { address = "", backup = "", reach, was = address } = props.state;
   const [trust, setTrust] = useState(false);
+  const known = isPublic(reach) || was === address;
   if (trust) {
     return <TrustScreen {...props} />;
   }
@@ -291,9 +295,10 @@ function RestoredScreen(props: SetupScreensProps): ReactElement {
   return (
     <Card title="Everything is back">
       <p>As of {when(backup)}. Your recovery kit still works.</p>
-      <Open address={address} leave={props.leave} />
+      {was !== address && <p>Everyone signs in again, and screens are paired again.</p>}
+      {known && <Open address={address} leave={props.leave} />}
       {!isPublic(reach) && (
-        <Button onClick={() => setTrust(true)} size="lg" variant="quiet">
+        <Button onClick={() => setTrust(true)} size="lg" variant={known ? "quiet" : "primary"}>
           Trust it on this {device}
         </Button>
       )}
