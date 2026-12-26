@@ -1113,6 +1113,9 @@ const link = navigation?.link("media/sermons/123");
   `MODULE_NAVIGATION_PATH_UNKNOWN`). There is no way to navigate into another module.
 - **You stay mounted.** Your UI is not remounted as it moves between its own pages. Subscribe and
   re-render from `location()`, which returns the same object until something moves.
+- **A move takes the focus; a replace doesn't interrupt typing.** Opening another page moves the
+  focus to the page and scrolls to its top. With `{ replace: true }`, both stay as they are while the
+  focus is inside your module, so a record saved while someone types can get its own address.
 
 **Your Settings page.** If your module declares `configuration`, its settings live at
 `/settings/<module-id>` (ADR 0061). `navigation.settings` opens that page, or `undefined` means this
@@ -1440,6 +1443,12 @@ Plain `.css` only. `.scss`, `.less`, and other dialects stay rejected — adding
 toolchain decision that needs its own ADR. A CSS `url()` pointing at a local image or font also fails
 the build: no asset loader is configured. Use a data URL, or serve real media from your module's
 object storage.
+
+**Fit the page's width.** The Dashboard page scrolls up and down as a whole and never sideways:
+whatever is wider than it is cut off. Let long words and addresses wrap
+(`overflow-wrap: anywhere`, `min-width: 0` on grid and flex children), and give something that has to
+be wide, such as a table, its own `overflow-x: auto`. `position: sticky` works: a bar with the main
+action can stay at the bottom of a phone's screen (pad it with `env(safe-area-inset-bottom)`).
 
 `pnpm boundaries` allows `.css` inside `src/ui/` and `src/display/` only. A stylesheet anywhere else
 in your module is a file no build reads and no host loads.

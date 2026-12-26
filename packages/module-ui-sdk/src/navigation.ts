@@ -30,6 +30,10 @@ export interface ModuleUiNavigation {
    * Opens one of this module's own routes. `replace` corrects the current history entry instead of
    * adding one — for a route the module just respelled, not for ordinary navigation.
    *
+   * Moving to another page moves the focus to the page and scrolls to its top. A `replace` leaves
+   * both alone while the focus is inside the module, so giving a new record its own address never
+   * interrupts someone who is typing.
+   *
    * @throws {ModuleUiNavigationError} for a path this module may not open.
    */
   navigate(path: string, options?: ModuleUiNavigateOptions): void;

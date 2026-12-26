@@ -724,6 +724,9 @@ export const EKKLESIA_UI_STYLESHEET = `
 .ek-page-header__copy {
   display: grid;
   gap: ${designToken("spacing.xs")};
+  min-width: 0;
+  /* A long email address or name in a page's heading must not widen the page. */
+  overflow-wrap: anywhere;
 }
 
 .ek-page-header__eyebrow {
