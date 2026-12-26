@@ -43,10 +43,11 @@
   the backup run it follows. The states are:
   - **in charge:** this server runs the installation;
   - **released:** this server has stopped, and its last backup is the run named.
-- **Numbers only go up, and each exists once.** A claim is written whole under a temporary name and
-  then renamed to its number without replacing anything. The file server does that in one step (SMB 3's
-  rename without replace, which Linux passes on as `RENAME_NOREPLACE`), so **when two servers claim
-  the same number, exactly one gets it.** The writer reads the file back to see whether it is its own.
+- **Numbers only go up, and each exists once.** A claim is made by creating the file of its number,
+  which the file server does in one step and only where there is none (SMB's create), so **when two
+  servers claim the same number, exactly one gets it.** The writer reads the file back to see whether
+  it is its own. A number whose writer was cut off holds no claim, never counts, and is passed over
+  after a minute, which is longer than writing one may take.
 - **The highest number counts.** Nothing removes or changes an earlier one: they are the history of
   where the installation ran.
 - **Claims are authenticated** with a key made with the first one. It is kept in the installation's
@@ -100,14 +101,17 @@ as before; after it, it stays offline until it is cancelled.
 | What it finds | What happens |
 | --- | --- |
 | The highest claim is *released* | A move. It goes on with the run the claim names. Another run can be chosen, and the page says what is lost |
-| *In charge*, and its sign of life does not change for three minutes, and nothing answers at the installation's address | The old server is gone. It goes on |
-| *In charge*, and the sign of life changes, or the address answers | **"The old server is still running."** The page leads to **Move** on that server, so nothing is lost. Restoring anyway needs a second confirmation that names the time of the backup and what will be missing |
+| *In charge*, its last sign of life is older than three minutes, and nothing answers at the installation's address | The old server is gone. It goes on |
+| *In charge*, and its sign of life is younger | **"The old server is still running."** The page leads to **Move** on that server, so nothing is lost. Restoring anyway needs a second confirmation that names the time of the backup and what will be missing |
+| *In charge*, with an older sign of life, and the address answers | The old server runs and cannot see the backup place, so it would not stop by itself. It has to be turned off first |
 | No claims (an installation from before this) | The address is checked, and the person is asked, as today |
 
-   The sign of life is watched for a change. Two clocks are never compared.
+   How old a sign of life is, the backup place's own clock tells: a directory made there now and the
+   sign both have its time. Two servers' clocks are never compared. With an account that can only read
+   there, the sign is watched for three minutes instead: one that changes is alive.
 3. **It claims to be in charge,** with the next number, only once Doctor's required checks have
-   passed. If the number is taken, the old server was started again: this one stays isolated, says
-   so, and has changed nothing.
+   passed. It takes over from the claim it found in step 2 alone: when another server has claimed since,
+   or the old one runs again, this one stays isolated, says so, and has changed nothing.
 4. **If the old server was still running,** it waits for its note that it has stopped, or for its sign
    of life to stay still for five minutes.
 5. **Only then does it leave isolation,** change the name's records or make its tunnel, publish, and
