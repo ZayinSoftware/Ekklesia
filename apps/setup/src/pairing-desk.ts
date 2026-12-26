@@ -7,6 +7,9 @@ import {
   type PairingRecord,
   type PairingRefusal,
   type PairingStart,
+  recordOf,
+  type WayBack,
+  wayBackOf,
 } from "@ekklesia/setup-link";
 
 export const CODE_LIFETIME_MS = 60 * 60 * 1000;
@@ -26,12 +29,15 @@ export interface PairingTry {
 /** A return key for the browser that paired, which starts to work when that browser has kept it. */
 export interface ReturnKeyOffer {
   readonly returnKey: string;
+  /** What the server keeps of it, so that the browser can come back after a restart as well. */
+  readonly wayBack: WayBack;
   /** Uses up the pairing code. `false` when another browser was first. */
   keep(): boolean;
 }
 
 export interface PairingDeskOptions {
-  readonly code: string;
+  readonly back?: WayBack | undefined;
+  readonly code?: string | undefined;
   readonly lifetimeMs?: number;
   readonly now?: () => number;
   readonly tries?: number;
@@ -47,8 +53,8 @@ export interface PairingDeskOptions {
  * - The code is used up when the browser that paired has kept its return key, not before: a browser
  *   that lost the network in between can use the code again.
  *
- * Everything is in this process's memory alone. When it ends, neither the code nor the return key
- * works anywhere, and running the setup line again makes a new code.
+ * The code is in this process's memory alone: when it ends, the code works nowhere, and running the
+ * setup line again makes a new one. The way back of the browser that paired is kept by the installer.
  */
 export class PairingDesk {
   readonly #lifetimeMs: number;
@@ -59,8 +65,9 @@ export class PairingDesk {
   #triesLeft: number;
   #trying = false;
 
-  private constructor(code: PairingRecord, options: PairingDeskOptions) {
+  private constructor(code: PairingRecord | undefined, options: PairingDeskOptions) {
     this.#code = code;
+    this.#returning = options.back && recordOf(options.back);
     this.#lifetimeMs = options.lifetimeMs ?? CODE_LIFETIME_MS;
     this.#now = options.now ?? (() => performance.now());
     this.#openedAt = this.#now();
@@ -68,7 +75,8 @@ export class PairingDesk {
   }
 
   static async open(options: PairingDeskOptions): Promise<PairingDesk> {
-    return new PairingDesk(await createPairingRecord("code", options.code), options);
+    const { code } = options;
+    return new PairingDesk(code ? await createPairingRecord("code", code) : undefined, options);
   }
 
   /** Whether the code can still pair a browser. */
@@ -149,6 +157,7 @@ export class PairingDesk {
         return true;
       },
       returnKey,
+      wayBack: wayBackOf(record),
     };
   }
 }

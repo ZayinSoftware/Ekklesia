@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { createConnection } from "node:net";
 import path from "node:path";
 import {
+  type PairedRequest,
   readSetupAnswer,
   readSetupState,
   type SetupAnswer,
@@ -20,7 +21,7 @@ const LOOK_MS = 500;
  * installer's business.
  */
 export interface SetupDoor {
-  ask(request: SetupRequest): Promise<SetupAnswer>;
+  ask(request: PairedRequest | SetupRequest): Promise<SetupAnswer>;
   /** Calls the listener with how far setup is, now and each time it changes, until the result is called. */
   watch(listener: (state: SetupState) => void): () => void;
   close(): void;
@@ -37,7 +38,10 @@ function parse(text: string): unknown {
 }
 
 /** One request on a connection of its own, answered with one line. */
-function askInstaller(socketPath: string, request: SetupRequest): Promise<SetupAnswer> {
+function askInstaller(
+  socketPath: string,
+  request: PairedRequest | SetupRequest,
+): Promise<SetupAnswer> {
   return new Promise((resolve) => {
     const socket = createConnection(socketPath);
     let said = "";

@@ -1,6 +1,7 @@
 import { X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
+  type PairedRequest,
   type PairingFailure,
   type PairingSecretKind,
   pairOver,
@@ -17,6 +18,7 @@ import {
   listenForSetup,
   MAX_WAITING_PER_HOST,
   PairingDesk,
+  type PairingDeskOptions,
   type SetupDoor,
   type SetupListener,
 } from "../src/index.js";
@@ -40,11 +42,16 @@ afterEach(() => {
 /** The installer, for as long as a test needs one. */
 class FakeDoor implements SetupDoor {
   readonly asked: SetupRequest[] = [];
+  readonly paired: PairedRequest[] = [];
   readonly #listeners = new Set<(state: SetupState) => void>();
   answer: SetupAnswer = { ok: true };
   state: SetupState = { stage: "start" };
-  ask(request: SetupRequest): Promise<SetupAnswer> {
-    this.asked.push(request);
+  ask(request: PairedRequest | SetupRequest): Promise<SetupAnswer> {
+    if (request.ask === "paired") {
+      this.paired.push(request);
+    } else {
+      this.asked.push(request);
+    }
     return Promise.resolve(this.answer);
   }
   watch(listener: (state: SetupState) => void): () => void {
@@ -65,7 +72,7 @@ class FakeDoor implements SetupDoor {
 }
 
 let nextPort = 18_443;
-async function serve(options: { code?: string; tries?: number } = {}): Promise<{
+async function serve(options: Partial<PairingDeskOptions> = {}): Promise<{
   desk: PairingDesk;
   door: FakeDoor;
   listener: SetupListener;
@@ -169,6 +176,26 @@ describe("the connector on the network", () => {
     // The connection it had before has ended, and knows why.
     expect(await first.over).toBe("replaced");
     expect(await failure(pair(listener.port, CODE, "return"))).toBe("mismatch");
+  });
+
+  it("has the installer keep that browser's way back, once, and lets it in after a restart", async () => {
+    const { door, listener } = await serve();
+    const link = await pair(listener.port, CODE);
+    expect(door.paired).toEqual([]);
+    await link.kept();
+    await until(() => door.paired.length === 1);
+    const returnKey = link.welcome.returnKey ?? "";
+    await (await pair(listener.port, returnKey, "return")).kept();
+    listener.close();
+
+    const [{ ask: _ask, ...back }] = door.paired as [PairedRequest];
+    const after = await serve({ back, code: undefined });
+    expect(await failure(pair(after.listener.port, CODE))).toBe("ended");
+    const again = await pair(after.listener.port, returnKey, "return");
+    await again.kept();
+    await until(() => after.paired() === 1);
+    expect(door.paired).toHaveLength(1);
+    expect(after.door.paired).toEqual([]);
   });
 
   it("tells the browser that does the setup how far it is, and hands on what it asks", async () => {

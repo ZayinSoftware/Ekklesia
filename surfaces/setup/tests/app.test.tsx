@@ -99,6 +99,13 @@ describe("the setup page's screens", () => {
     expect(container.textContent).toContain("If your browser asks");
   });
 
+  it("says that a server which was restarted needs a while", () => {
+    show({ again: true, kind: "connecting", server: SERVER });
+    expect(container.querySelector("p")?.textContent).toBe("");
+    act(() => vi.advanceTimersByTime(4000));
+    expect(container.querySelector("p")?.textContent).toContain("a few minutes");
+  });
+
   it("shows whose address it is before anything goes to the internet", () => {
     const session = show({ kind: "confirm", server: { address: "203.0.113.7", port: 8443 } });
     expect(container.textContent).toContain("203.0.113.7");

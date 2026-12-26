@@ -209,6 +209,38 @@ shows mail as managed on the server.
   `egress` network's gateway, is allowed. These are application-level restrictions, not network
   isolation: anything on this server listening on every address is reachable through that gateway, so
   bind host services that shouldn't be to loopback, or firewall the bridge.
+### Setup in the browser
+
+One line on a server with nothing on it, and the rest on a phone or computer (ADR 0135):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ZayinSoftware/Ekklesia/main/setup | sudo bash
+```
+
+It needs Ubuntu 22.04 or later, or Debian 12 or later, on a 64-bit PC or ARM server with 6 GB of
+memory and 12 GB of free disk space. In turn, it:
+- fetches `main` from GitHub, checks the server and its clock, and installs what is missing with
+  `apt-get`: a few of the system's own packages, and Docker from Docker's own repository, whose
+  signing key is `deploy/docker.asc`. It only ever adds packages. A Docker that is there is used, or
+  the reason why it can't be is given;
+- verifies the newest release and checks it out in `/opt/ekklesia/<version>`, with
+  [`verify-release`](#before-a-first-install), before any of that release's code runs;
+- opens setup on UDP port 8443 of the church's network, and shows a QR code, a link and the pairing
+  code for it.
+
+Everything the page does goes through the installer below, with the answers the page collected
+(`/var/lib/ekklesia-setup/answers`, root's alone). What each run said is in
+`/var/lib/ekklesia-setup/logs`.
+
+**Run the line again** at any time to get a new code, for another phone or computer. The one before
+loses its access, and an installation under way goes on. A setup that was begun goes on with the
+version it was begun with. After a restart of the server, setup comes back by itself for the phone or
+computer that was paired. It closes when it is finished, after a day without use, or with
+`sudo /opt/ekklesia/<version>/deploy/ekklesia-setup close`, which never touches an installation.
+
+With `| sudo bash -s -- --development` it installs `main` itself, as a
+[development build](#development-builds).
+
 ### The installer
 
 `deploy/ekklesia-install` sets up a named instance of this deployment on one host, doing what the

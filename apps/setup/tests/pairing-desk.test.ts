@@ -111,6 +111,18 @@ describe("who may pair", () => {
     expect(complete(await begin(desk, returnKey, "return"))).toBe("paired");
   });
 
+  it("lets the same browser back after a restart, and no code", async () => {
+    const before = await PairingDesk.open({ code: CODE });
+    const offer = await before.offerReturnKey();
+    expect(offer.keep()).toBe(true);
+
+    const after = await PairingDesk.open({ back: offer.wayBack });
+    expect(after.codeWorks).toBe(false);
+    expect(await tryWith(after, CODE)).toBe("ended");
+    expect(complete(await begin(after, offer.returnKey, "return"))).toBe("paired");
+    expect(complete(await begin(after, "A".repeat(43), "return"))).toBeUndefined();
+  });
+
   it("gives the setup to the first of two browsers that both know the code", async () => {
     const desk = await PairingDesk.open({ code: CODE });
     const [one, two] = [await desk.offerReturnKey(), await desk.offerReturnKey()];

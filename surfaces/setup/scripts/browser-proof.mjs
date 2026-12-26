@@ -169,6 +169,7 @@ async function startInstaller() {
       later(1500, { stage: "account" });
       return { ok: true };
     },
+    paired: async () => ({ ok: true }),
     // The first look finds nothing, the second one name, and the third all of it.
     ports: async () => {
       looks += 1;
@@ -216,7 +217,10 @@ async function startInstaller() {
   const server = net.createServer((socket) => {
     socket.once("data", async (line) => {
       const request = JSON.parse(line);
-      asked.push(request);
+      // How the browser that paired comes back is the connector's own to ask.
+      if (request.ask !== "paired") {
+        asked.push(request);
+      }
       socket.end(`${JSON.stringify(await answers[request.ask](request))}\n`);
     });
     socket.on("error", () => undefined);

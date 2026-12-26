@@ -249,6 +249,19 @@ describe("a visit to the setup page", () => {
     ]);
   });
 
+  it("waits minutes for a server that was restarted", async () => {
+    const { answers, connect, drop } = fakeServer();
+    const waited: number[] = [];
+    const session = visit(connect, { wait: async (ms) => void waited.push(ms) });
+    session.open(`#192.168.1.20/${CODE}`);
+    await settled();
+    answers.push(...Array.from({ length: 20 }, () => new UnreachableError()));
+    drop("lost");
+    await settled();
+    expect(session.view().kind).toBe("paired");
+    expect(waited.reduce((sum, ms) => sum + ms, 0)).toBeGreaterThan(150_000);
+  });
+
   it("stops trying after a while, and says so", async () => {
     const { answers, connect, drop } = fakeServer();
     const session = visit(connect, { retryDelaysMs: [0, 0] });

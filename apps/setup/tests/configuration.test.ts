@@ -22,6 +22,17 @@ describe("the connector's configuration", () => {
     });
   });
 
+  it("names the browser that may come back, with a code or in its place", () => {
+    const { code: _code, ...rest } = GOOD;
+    const back = { registration: "a-B_9", setup: "Zz0" };
+    expect(read({ ...rest, back })).toEqual({ ...rest, back });
+    expect(read({ ...GOOD, back })).toEqual({ ...GOOD, back });
+    for (const wrong of [null, "a-B_9", { registration: "a-B_9" }, { ...back, setup: "Z z" }]) {
+      expect(() => read({ ...rest, back: wrong })).toThrow("way back");
+    }
+    expect(() => read({ ...rest, back, code: "r3hnv6ec" })).toThrow("pairing code");
+  });
+
   it("is refused when a value is not what it says, without repeating it", () => {
     for (const [field, value] of [
       ["address", "0.0.0.0"],

@@ -76,6 +76,22 @@ export async function createPairingRecord(
   return { kind, registrationRecord, serverSetup };
 }
 
+/** The paired browser's way back, as the server keeps it over a restart: a record of its return key. */
+export interface WayBack {
+  readonly registration: string;
+  readonly setup: string;
+}
+
+export const wayBackOf = ({ registrationRecord, serverSetup }: PairingRecord): WayBack => ({
+  registration: registrationRecord,
+  setup: serverSetup,
+});
+export const recordOf = ({ registration, setup }: WayBack): PairingRecord => ({
+  kind: "return",
+  registrationRecord: registration,
+  serverSetup: setup,
+});
+
 /** The server's half of one exchange. `finish` throws unless the browser proved that it knows the secret. */
 export interface ServerPairing {
   readonly answer: PairingAnswer;
@@ -152,6 +168,16 @@ function readFields(text: string): Record<string, unknown> | undefined {
   } catch {
     return undefined;
   }
+}
+
+/** Reads a way back, with nothing beside it. */
+export function readWayBack(value: unknown): WayBack | undefined {
+  const { registration, setup, ...others } = (
+    typeof value === "object" && value !== null ? value : {}
+  ) as Record<string, unknown>;
+  return isWireText(registration) && isWireText(setup) && Object.keys(others).length === 0
+    ? { registration, setup }
+    : undefined;
 }
 
 /** Reads a browser's first message, from anyone. */

@@ -163,6 +163,10 @@ export class Visit {
     clearTimeout(this.#deadline);
     this.#paired = true;
     this.#options.paired(this);
+    if (this.#offer) {
+      // Without it, only a restart of the server would end this pairing.
+      void this.#options.door.ask({ ask: "paired", ...this.#offer.wayBack });
+    }
     await this.#channel?.send({ kind: "ready" } satisfies Ready);
     this.#unwatch = this.#options.door.watch((state) => this.#say({ kind: "state", state }));
     if (this.#closed) {
