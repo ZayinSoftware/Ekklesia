@@ -56,6 +56,7 @@ const PRINCIPAL_PATH = "/api/v1/principal";
 const DASHBOARD_NAVIGATION_PATH = "/api/v1/dashboard/navigation";
 const DASHBOARD_SETTINGS_PATH = "/api/v1/dashboard/settings";
 const MODULE_DISPLAYS_PATH = "/api/v1/module-displays";
+const INSTALLATION_TIME_ZONE_PATH = "/api/v1/installation/time-zone";
 const ACCOUNT_PATH = "/api/v1/account";
 const ACCOUNT_PREFERENCES_PATH = "/api/v1/account/preferences";
 
@@ -1427,6 +1428,44 @@ export async function loadHostPrincipal(
   return parseHostPrincipal(await requestPlatformJson(config, PRINCIPAL_PATH, signal));
 }
 
+/** Strict validation of the church's time zone: exactly one key, holding a name or `null`. Whether
+ * the name is a time zone was the server's to decide, when it was set and when it answered. */
+export function parseInstallationTimeZone(payload: unknown): string | null {
+  if (!hasExactKeys(payload, ["timeZone"])) {
+    throw new HostProtocolError("HOST_RESPONSE_INVALID");
+  }
+  const { timeZone } = payload;
+  if (timeZone === null) {
+    return null;
+  }
+  const name = nonEmptyString(timeZone);
+  if (name === undefined || name.length > 64) {
+    throw new HostProtocolError("HOST_RESPONSE_INVALID");
+  }
+  return name;
+}
+
+/**
+ * The church's time zone for module UI (ADR 0142), or `undefined` when it couldn't be read. It never
+ * stops a host from starting: a module is then told nothing, which it can tell from "not set".
+ */
+export async function loadInstallationTimeZone(
+  config: EkklesiaHostConfig,
+  signal?: AbortSignal,
+): Promise<string | null | undefined> {
+  try {
+    return parseInstallationTimeZone(
+      await requestPlatformJson(config, INSTALLATION_TIME_ZONE_PATH, signal),
+    );
+  } catch (error) {
+    if (signal?.aborted) {
+      throw error;
+    }
+    console.error("[ekklesia] the time zone is unavailable", error);
+    return undefined;
+  }
+}
+
 /** The resolved Dashboard navigation: the same mountable modules, arranged as this installation has
  * configured them (ADR 0027). */
 export async function loadDashboardNavigation(
@@ -1467,6 +1506,8 @@ export type DisplayHostBootstrap = {
   readonly status: "ready";
   readonly descriptor: HostModuleUiDescriptor;
   readonly principal: ModuleUiPrincipal;
+  /** The church's time zone, `null` while none is set, or `undefined` when it couldn't be read. */
+  readonly timeZone: string | null | undefined;
 };
 
 /**
@@ -1487,10 +1528,14 @@ export async function bootstrapDisplayHost(
   signal?: AbortSignal,
 ): Promise<DisplayHostBootstrap> {
   const response = await loadModuleDisplay(config, moduleId, signal);
+  // Asked for on its own rather than added to the descriptor: a display keeps its host script for as
+  // long as its page stays open, and one from before this would refuse a descriptor with more in it.
+  const timeZone = await loadInstallationTimeZone(config, signal);
   return Object.freeze({
     descriptor: response.module,
     principal: response.viewer,
     status: "ready" as const,
+    timeZone,
   });
 }
 
@@ -1729,6 +1774,9 @@ export interface HostBootstrap {
    * the account pages say they could not be loaded.
    */
   readonly account: HostAccount | "unavailable";
+  /** The church's time zone for module UI (ADR 0142): `null` while none is set, or `undefined` when
+   * it couldn't be read (and for an anonymous viewer, who is shown no module). */
+  readonly timeZone: string | null | undefined;
 }
 
 const EMPTY_SETTINGS: DashboardSettings = Object.freeze({
@@ -1759,9 +1807,10 @@ export async function bootstrapHost(
       navigation: EMPTY_NAVIGATION,
       principal,
       settings: EMPTY_SETTINGS,
+      timeZone: undefined,
     };
   }
-  const [navigation, settings, account] = await Promise.all([
+  const [navigation, settings, account, timeZone] = await Promise.all([
     loadDashboardNavigation(config, signal),
     loadDashboardSettings(config, signal).catch((error: unknown) => {
       if (signal?.aborted) {
@@ -1777,6 +1826,7 @@ export async function bootstrapHost(
       console.error("[ekklesia] account unavailable", error);
       return "unavailable" as const;
     }),
+    loadInstallationTimeZone(config, signal),
   ]);
-  return { account, navigation, principal, settings };
+  return { account, navigation, principal, settings, timeZone };
 }

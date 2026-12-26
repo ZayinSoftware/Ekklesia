@@ -833,3 +833,23 @@ identifiers were never affected.
   gives it a temporary one through the socket for recovery mode, and removes it again afterwards.
 
 No migration, permission, or contract changes.
+
+## The church's time zone (ADR 0142)
+
+**For owners:** Settings → System has a Time zone card. Choose the church's time zone once, and every
+module that uses it follows, with no restart. Nothing is chosen for you: until you choose, it says "Not
+set", and each module keeps using what it uses today.
+
+**For operators:**
+- **One Core migration, `0028_installation_time_zone`,** adds two columns and changes no existing value.
+  Until it is applied, the Time zone card can't be loaded and modules are told nothing; everything else
+  works as before.
+- **New audit field:** a `settings.identity.update` record can name the field `time-zone`, never the
+  place.
+- **Rolling back the Core release after applying it:** the earlier release runs, and ignores the new
+  columns. Its `migrations:apply` refuses until you roll forward.
+
+**For module authors:** `services.installation.timeZone()` on the server, and `installation.timeZone` in
+the UI context, both optional members. Once the church's time zone is set, it wins over a `timezone`
+setting of a module's own. No manifest or ABI version changes. See "The church's time zone" in the module
+development guide.

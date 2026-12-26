@@ -6,6 +6,7 @@ import {
   Check,
   ChevronRight,
   CircleUserRound,
+  Clock,
   Compass,
   DatabaseBackup,
   EllipsisVertical,
@@ -107,6 +108,7 @@ export const SHELL_ICONS = Object.freeze({
   /** Settings → System's facts (ADR 0130): backups, certificates, and the version. */
   systemBackups: DatabaseBackup,
   systemCertificates: LockKeyhole,
+  systemTimeZone: Clock,
   systemVersion: Tag,
   signOut: LogOut,
   /** Your access, in the account area (ADR 0097 design §3.13). */

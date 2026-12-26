@@ -1,8 +1,8 @@
 /**
  * A stateful stand-in for the church identity routes (ADR 0102 §9; slice S4b's
  * `apps/api/src/installation-routes.ts` and `installation-settings-routes.ts`), for shell tests that
- * drive the real `HostApp`: the public presentation, and the owner's settings with one revision per
- * field.
+ * drive the real `HostApp`: the public presentation and time zone (ADR 0142), and the owner's settings
+ * with one revision per field.
  *
  * It reproduces only the rules the shell depends on — a stale revision is `409 INSTALLATION_CHANGED`
  * and changes nothing, a change to one field leaves the others' revisions alone, the logo's address
@@ -16,6 +16,7 @@ export interface FakeIdentity {
   readonly name?: string | null;
   readonly logo?: boolean;
   readonly sidebar?: FakeSidebar;
+  readonly timeZone?: string | null;
 }
 
 export interface IdentityCall {
@@ -64,6 +65,8 @@ export interface InstallationPlatform {
     readonly nameRevision: number;
     readonly logoRevision: number;
     readonly sidebarRevision: number;
+    readonly timeZone: string | null;
+    readonly timeZoneRevision: number;
   };
   /** The logo's root-relative address, as the server builds it, or `null`. */
   logoPath(): string | null;
@@ -82,6 +85,8 @@ export function createInstallationPlatform(initial: FakeIdentity = {}): Installa
   let nameRevision = 0;
   let logoRevision = initial.logo ? 1 : 0;
   let sidebarRevision = 0;
+  let timeZone: string | null = initial.timeZone ?? null;
+  let timeZoneRevision = 0;
   const calls: IdentityCall[] = [];
   const canned = new Map<string, CannedAnswer>();
 
@@ -112,6 +117,10 @@ export function createInstallationPlatform(initial: FakeIdentity = {}): Installa
       if (change.sidebar !== undefined && change.sidebar !== sidebar) {
         sidebar = change.sidebar;
         sidebarRevision += 1;
+      }
+      if (change.timeZone !== undefined && change.timeZone !== timeZone) {
+        timeZone = change.timeZone;
+        timeZoneRevision += 1;
       }
       if (change.logo !== undefined) {
         logoDigest = change.logo ? digestOf(++digests) : null;
@@ -184,12 +193,17 @@ export function createInstallationPlatform(initial: FakeIdentity = {}): Installa
       nameRevision,
       sidebar,
       sidebarRevision,
+      timeZone,
+      timeZoneRevision,
     }),
   };
 
   function respond(method: string, url: URL, body: unknown, contentType: string | null): Response {
     if (method === "GET" && url.pathname === "/api/v1/installation/presentation") {
       return Response.json(presentation());
+    }
+    if (method === "GET" && url.pathname === "/api/v1/installation/time-zone") {
+      return Response.json({ timeZone });
     }
     if (!platform.owner) {
       return Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
@@ -200,6 +214,19 @@ export function createInstallationPlatform(initial: FakeIdentity = {}): Installa
     >;
     if (method === "GET" && url.pathname === "/api/v1/installation/settings") {
       return Response.json(settings());
+    }
+    if (url.pathname === "/api/v1/installation/settings/time-zone") {
+      if (method === "PUT") {
+        if (record.revision !== timeZoneRevision) {
+          return Response.json({ code: "INSTALLATION_CHANGED" }, { status: 409 });
+        }
+        const next = record.timeZone as string | null;
+        if (next !== timeZone) {
+          timeZone = next;
+          timeZoneRevision += 1;
+        }
+      }
+      return Response.json({ revision: timeZoneRevision, timeZone });
     }
     if (method === "PUT" && url.pathname === "/api/v1/installation/settings/name") {
       if (record.revision !== nameRevision) {

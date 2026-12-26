@@ -23,6 +23,7 @@ import {
   SYSTEM_ATTENTION_HINT,
   type SystemFact,
 } from "./system-copy.js";
+import { TimeZoneCard } from "./TimeZoneCard.js";
 
 type SystemState =
   | { readonly kind: "loading" }
@@ -112,14 +113,17 @@ function ModulesCard(props: { readonly system: InstallationSystem }): ReactEleme
 
 /**
  * `/settings/system` (ADR 0130): what this installation runs, and whether its backups and
- * certificates are fine, as the installer last recorded them. Read-only: nothing here changes
- * anything. Permission review's card stays on top when something waits (design §3.15).
+ * certificates are fine, as the installer last recorded them. All of that is read-only. The church's
+ * time zone is here too, and is the one thing the page changes (ADR 0142, `TimeZoneCard`). Permission
+ * review's card stays on top when something waits (design §3.15).
  */
 export function SystemSettingsPage(props: {
   readonly back: PageHeaderBack;
   readonly config: EkklesiaHostConfig;
   /** Shown above the facts: Permission review's card. */
   readonly children?: ReactNode;
+  /** Told the church's time zone whenever this page reads or saves it. */
+  readonly onTimeZone?: ((timeZone: string | null) => void) | undefined;
   /** For tests: the clock "last backup" is measured against. */
   readonly now?: () => Date;
 }): ReactElement {
@@ -194,6 +198,7 @@ export function SystemSettingsPage(props: {
               testId="system-version"
               title="Version"
             />
+            <TimeZoneCard config={config} now={props.now} onTimeZone={props.onTimeZone} />
             <FactCard
               fact={backupsFact(state.value.backups, now)}
               icon="systemBackups"
