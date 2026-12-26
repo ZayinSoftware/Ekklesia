@@ -14912,16 +14912,17 @@ maintenance_check() {
   [[ "$check" =~ ^(mon|tue|wed|thu|fri|sat|sun)\ ([01][0-9]|2[0-3]):[0-5][0-9]$ ]] ||
     die "the weekly check's schedule ($(backup_schedule_file)) is damaged; run the installer again to rewrite it."
   slot="$(backup_check_slot "$(date +%s)" "$check")"
-  if [[ "$(marker_get "$(maintenance_state_file)" first-check)" == due &&
-    -n "$(marker_get "$(backup_status_file)" last-success)" ]] && backups_set_up; then
+  if [[ "$(marker_get "$(maintenance_state_file)" first-check)" == due ]]; then
+    # While the first check waits, a week that is due waits with it: there is nothing it could check.
+    [[ -n "$(marker_get "$(backup_status_file)" last-success)" ]] && backups_set_up || return 0
     take_own_anchors
-    if ((own_anchors)); then
-      maintenance_record first-check started
-      # One an operator has run already, that passed, is the first.
-      [[ -n "$(marker_get "$(backup_check_status_file)" last-pass)" ]] || first=1
-    else
+    if ! ((own_anchors)); then
       say "The first restore check waits until this host, which took the installation over, has copied an audit checkpoint of its own to the backup share; the next tick tries again."
+      return 0
     fi
+    maintenance_record first-check started
+    # One an operator has run already, that passed, is the first.
+    [[ -n "$(marker_get "$(backup_check_status_file)" last-pass)" ]] || first=1
   fi
   ((first)) || backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" check-slot)" || return 0
   maintenance_record check-slot "$slot"
