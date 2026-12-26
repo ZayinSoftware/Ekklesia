@@ -16,9 +16,11 @@
 - Date: 2026-12-25
 - **On acceptance it amends:**
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) **§3** (a terminal or an answers
-    file: a setup page too), **§12** (two printed records with four keys: one kit with one code) and
-    the maintainer's two decisions of 2026-12-06 under **B3** (the record is split in two; it is
-    shown only on the terminal, and typed back from two copies);
+    file: a setup page too), **§5** (`discard` refuses once there is an owner or any Account: a
+    takeover restore's copy that never left isolation is discarded too, §10), **§12** (two printed
+    records with four keys: one kit with one code) and the maintainer's two decisions of 2026-12-06
+    under **B3** (the record is split in two; it is shown only on the terminal, and typed back from
+    two copies);
   - [0104](0104-installer-networking-proxy-paths-and-exposure.md) **§2** (one new answer,
     `ANNOUNCE`) and **§9** (nothing publishes a port or uses the host's network: setup's one UDP port
     while it is open, one short discovery container, and the one container that answers for a name on
@@ -226,11 +228,11 @@ most churches need. What a church already runs is behind **We already have somet
 | **Only at church** | Nothing. The name `church.local` can be changed | `PROXY=caddy`, `CERTIFICATES=private-ca`, `PRIVATE=yes`, `ANNOUNCE=yes` |
 | … our network or VPN has its own names | The two names | The same, `ANNOUNCE=no` |
 | … we have a web address at Cloudflare | The address and a key | `PROXY=caddy`, `CERTIFICATES=dns-01`, `PRIVATE=yes` |
-| … our own web server handles it | Which kind | `PROXY=existing` or `other`, `PRIVATE=yes` |
+| … our own web server handles it | The address | `PROXY=other`, `PRIVATE=yes` |
 | **Anywhere** | How: Cloudflare, or the church's router | |
 | … Cloudflare does it | The address and a key | `PROXY=tunnel`, `TUNNEL=managed` |
 | … our router lets visitors in | The address. The page shows the two DNS records and the two ports to forward | `PROXY=caddy`, `CERTIFICATES=http-01`, `PRIVATE=no` |
-| … our own web server or tunnel handles it | Which kind | `PROXY=existing` or `other`, `PRIVATE=no`, or `TUNNEL=existing` |
+| … our own web server or tunnel handles it | The address, and the tunnel's token | `PROXY=other` or `TUNNEL=existing`, `PRIVATE=no` |
 | **Just trying it out** | Nothing | `ADDRESS_ONLY=yes` (0125) |
 
 **Only at church needs no domain, no account and nothing on the internet.**
@@ -259,7 +261,21 @@ most churches need. What a church already runs is behind **We already have somet
 
 **What the church runs stays the church's.** With its own web server, tunnel, certificates or DNS, the
 page shows what to add there, checks it, and changes nothing. Cloudflare is one choice among
-others, and nothing else asks for it. Nothing that exists is overwritten: 0104 §10's and 0109's rules
+others, and nothing else asks for it.
+- **A web server on this server,** Caddy or nginx, or Caddy in Docker, reaches the installation through
+  0104 §12's socket. Setup makes a group for it, `ekklesia-web`, and the page has the lines to add. In
+  Docker the container is given that socket, and joins no network of the installation's. In private mode
+  setup looks at the ports Docker publishes for it, which 0104 §9's check on the server itself can miss.
+- **Another kind, or one on another machine,** is set up in the terminal, with the guide the page links
+  to. One on another machine needs certificates of its own and an attended check (0114).
+- **A tunnel the church made** is connected with its token alone (0104 §7). Setup forgets the token once
+  the installer has its copy.
+- **Names on the church's network or VPN** have to lead to an address of this server's own, which the
+  installation then listens on.
+- **The last screen waits** until the page and the files both answer at the church's names, asked from
+  this server, or until the person leaves it for later.
+
+Nothing that exists is overwritten: 0104 §10's and 0109's rules
 hold for the one new kind of record, the installation's name leading to a private address. It is made
 only where no record is, is recorded in a ledger as the tunnel's are, and is removed or changed only
 while it is still the one recorded.
@@ -438,6 +454,10 @@ The page restores with 0102 §15's steps and checks, unchanged. What it adds:
   old address stop working (0131).
 - **"Everything is back" appears only after Doctor's required checks and publication,** with the time
   of the backup it is from. If a later time was possible, the page says what may be missing.
+- **A restore that stopped can be made again from another backup.** What it had put back is discarded
+  first. This changes 0102 §5, which has `discard` refuse once there is an Account: a takeover's copy is
+  the second exception, beside a proof's, until it begins to be the installation. Nobody has used it by
+  then, and everything in it is in its backup.
 - **Another server may still be running the installation:** 0136 decides that.
 
 ### 11. When something goes wrong
