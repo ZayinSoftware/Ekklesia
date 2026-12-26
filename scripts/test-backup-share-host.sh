@@ -2222,8 +2222,8 @@ cat >"$work/recovered-takeover.sh" <<'TAKEOVER'
 # terminal of its own (a file), its code the one made above.
 stty -echo
 source "$1"; checkout="$2"; self_directory="$2/deploy"; scripts_directory="$2/deploy/scripts"
-recovery_terminal_path="$3"; kit_file="$4"
-new_kit_code() { cat "$kit_file"; }
+recovery_terminal_path="$3"; test_kit="$4"
+new_kit_code() { cat "$test_kit"; }
 shift 4
 main "$@"
 TAKEOVER
@@ -2630,8 +2630,8 @@ tunnel_attended=0
 on_tunnel_host() {
   bash -c 'source "$1"; checkout="$2"; self_directory="$2/deploy"; scripts_directory="$2/deploy/scripts"
     if [[ "$3" == 1 ]]; then recovery_attended() { :; }; fi
-    recovery_terminal_path="$4"; kit_file="$5"
-    new_kit_code() { cat "$kit_file"; }
+    recovery_terminal_path="$4"; test_kit="$5"
+    new_kit_code() { cat "$test_kit"; }
     shift 5; main "$@"' bash "$work/tunnel-installer.sh" "$tunnel_checkout" "$tunnel_attended" "$work/tunnel-terminal" \
     "$work/tunnel-kit" "$@" <"$tunnel_input" 2>&1
 }

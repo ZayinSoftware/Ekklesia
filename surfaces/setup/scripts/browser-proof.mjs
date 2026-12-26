@@ -194,28 +194,29 @@ async function startInstaller() {
 }
 
 const KIT = "ABCADEFDGHI3JKL2MNOGPQR7STUJVWXH";
-/** A kit's page as the installer gets it, from the connector's own program. */
-const kitPage = () =>
-  JSON.parse(
-    execFileSync(
-      process.execPath,
-      [path.join(repository, "apps", "setup", "dist", "write-kit.js")],
-      {
-        input: Object.entries({
-          address: "https://grace.local",
-          code: KIT,
-          computer: "grace-ab2c",
-          made: "2026-12-25",
-          number: "1",
-          password: "maple orbit tin",
-          share: "//192.0.2.40/ekklesia",
-          username: "keeper",
-        })
-          .map(([name, value]) => `${name}\0${value}\0`)
-          .join(""),
-      },
-    ).toString(),
-  );
+/** A kit's page as the installer gets it, from the connector's own program, in its image if there is one. */
+const kitPage = () => {
+  const [command, ...before] =
+    options.image === undefined
+      ? [process.execPath, path.join(repository, "apps", "setup", "dist", "write-kit.js")]
+      : [
+          ...["docker", "run", "--rm", "--interactive", "--network", "none", options.image],
+          ...["node", "apps/setup/dist/write-kit.js"],
+        ];
+  const input = Object.entries({
+    address: "https://grace.local",
+    code: KIT,
+    computer: "grace-ab2c",
+    made: "2026-12-25",
+    number: "1",
+    password: "maple orbit tin",
+    share: "//192.0.2.40/ekklesia",
+    username: "keeper",
+  })
+    .map(([name, value]) => `${name}\0${value}\0`)
+    .join("");
+  return JSON.parse(execFileSync(command, before, { input }).toString());
+};
 
 let nextPort = 18_600;
 /** A connector with its own port, as a process or in its container. */
