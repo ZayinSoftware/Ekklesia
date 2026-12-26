@@ -360,6 +360,53 @@ interface Route {
 
 const REPO = "/repos/([^/]+)/([^/]+)";
 
+/**
+ * A ruleset's time as GitHub writes it for this reader: in the zone of the request's `Time-Zone`
+ * header, else in the user's own time zone, else in UTC, as an installation token reads it. So one
+ * moment reads `2026-12-25T10:59:23.088-06:00` for a user in Chicago and `2026-12-25T16:59:23.088Z`
+ * for the release App.
+ */
+function rulesetTime(stamp: string, request: RestRequest, users: RestState["users"]): string {
+  const header = request.headers["time-zone"];
+  const zone =
+    (typeof header === "string" && header !== "" ? header : undefined) ??
+    (request.actor.kind === "user" ? users.get(request.actor.login)?.timeZone : undefined);
+  if (zone === undefined) return stamp;
+  const moment = new Date(stamp);
+  let parts: Record<string, string>;
+  try {
+    parts = Object.fromEntries(
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: zone,
+        hourCycle: "h23",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      })
+        .formatToParts(moment)
+        .map((part) => [part.type, part.value]),
+    );
+  } catch {
+    return stamp;
+  }
+  const wall = Date.UTC(
+    Number(parts.year),
+    Number(parts.month) - 1,
+    Number(parts.day),
+    Number(parts.hour),
+    Number(parts.minute),
+    Number(parts.second),
+  );
+  const offset = Math.round((wall - (moment.getTime() - moment.getUTCMilliseconds())) / 60_000);
+  const sign = offset < 0 ? "-" : "+";
+  const pad = (value: number) => String(value).padStart(2, "0");
+  const milliseconds = String(moment.getUTCMilliseconds()).padStart(3, "0");
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}:${parts.second}.${milliseconds}${sign}${pad(Math.floor(Math.abs(offset) / 60))}:${pad(Math.abs(offset) % 60)}`;
+}
+
 /** Who owns a ruleset: the repository, or the organization it inherits the ruleset from. */
 function rulesetSource(repository: Repository, ruleset: Ruleset): string {
   return ruleset.source_type === "Organization"
@@ -407,8 +454,8 @@ const routes: readonly Route[] = [
           source_type: ruleset.source_type,
           source: rulesetSource(repository, ruleset),
           enforcement: ruleset.enforcement,
-          created_at: ruleset.created_at,
-          updated_at: ruleset.updated_at,
+          created_at: rulesetTime(ruleset.created_at, request, state.users),
+          updated_at: rulesetTime(ruleset.updated_at, request, state.users),
         })),
       );
       return json(200, page, headers);
@@ -439,8 +486,8 @@ const routes: readonly Route[] = [
         current_user_can_bypass: canBypass(ruleset, request.actor, repository, state.users)
           ? "always"
           : "never",
-        created_at: ruleset.created_at,
-        updated_at: ruleset.updated_at,
+        created_at: rulesetTime(ruleset.created_at, request, state.users),
+        updated_at: rulesetTime(ruleset.updated_at, request, state.users),
       });
     },
   },

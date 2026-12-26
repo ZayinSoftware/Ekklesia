@@ -275,6 +275,8 @@ const rulesetIds = () => {
 };
 const rulesetUpdatedAt = (id: number) =>
   repositoryState().rulesets.find((ruleset) => ruleset.id === id)?.updated_at as string;
+/** A ruleset's last change as `release.ts rulesets` records it: in UTC, whoever reads it. */
+const recordedUpdatedAt = (id: number) => new Date(rulesetUpdatedAt(id)).toISOString();
 const draftsFor = (tag: string) =>
   repositoryState().releases.filter((release) => release.tagName === tag && release.draft);
 const serverRefs = () =>
@@ -3422,11 +3424,11 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     const { problems, record } = await verifyAuthorizationRulesets(adminEnv(), bench.app.id);
     expect(problems).toEqual([]);
     expect(record).toEqual([
-      { holds: ["creation"], id: ids.created, updatedAt: rulesetUpdatedAt(ids.created) },
+      { holds: ["creation"], id: ids.created, updatedAt: recordedUpdatedAt(ids.created) },
       {
         holds: ["update", "deletion"],
         id: ids.neverMoved,
-        updatedAt: rulesetUpdatedAt(ids.neverMoved),
+        updatedAt: recordedUpdatedAt(ids.neverMoved),
       },
     ]);
     // What the bench's environments carry is that record.
@@ -3655,6 +3657,54 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
     expect(await problems()).toEqual([]);
   });
 
+  it("reads the administrator's record as moments: GitHub writes their times in their own time zone, and the App's in UTC (0.2.12)", async () => {
+    const ids = rulesetIds();
+    const read = async (token: string, id: number) => {
+      const response = await fetch(`${bench.origins.api}/repos/${REPOSITORY}/rulesets/${id}`, {
+        headers: { Accept: "application/json", Authorization: `Bearer ${token}` },
+      });
+      return ((await response.json()) as { updated_at: string }).updated_at;
+    };
+    // As GitHub did for 0.2.12: the administrator in Chicago and the App see one moment, written
+    // two ways.
+    const asAdministrator = await read(bench.admin, ids.neverMoved);
+    const asApp = await read(bench.appToken, ids.neverMoved);
+    expect(asAdministrator).toMatch(/\.\d{3}-0[56]:00$/u);
+    expect(asApp).toMatch(/Z$/u);
+    expect(Date.parse(asAdministrator)).toBe(Date.parse(asApp));
+
+    // `release.ts rulesets` records the moment in UTC, so the record is the same whoever prints it.
+    const { problems, record } = await verifyAuthorizationRulesets(adminEnv(), bench.app.id);
+    expect(problems).toEqual([]);
+    for (const entry of record) {
+      expect(entry.updatedAt).toBe(new Date(Date.parse(entry.updatedAt)).toISOString());
+    }
+
+    // A record holding the administrator's own form, as the one 0.2.12 found, holds: the release is
+    // kept.
+    const zoned = await Promise.all(
+      record.map(async (entry) => ({ ...entry, updatedAt: await read(bench.admin, entry.id) })),
+    );
+    for (const entry of zoned) expect(entry.updatedAt).toMatch(/-0[56]:00$/u);
+    const asRecorded = appEnv({ authorizationRulesets: JSON.stringify(zoned) });
+    expect(await keptCopyRuleProblems(asRecorded, "0.2.11")).toEqual([]);
+    const prepared = await prepare();
+    const records = await publishTrain(prepared);
+    const { bundle, files } = await authorize(prepared, records);
+    expect(await keepAuthorization(asRecorded, prepared.state, files, bundle, ACTORS)).toBe(
+      "created",
+    );
+
+    // A real change is still refused, in whichever zone the record was written.
+    bench.github.updateRuleset(REPOSITORY, ids.neverMoved, { bypassActors: [] });
+    const changed = `Ruleset ${ids.neverMoved} ("release authorizations: never moved") changed after a repository administrator verified it.`;
+    for (const authorizationRulesets of [JSON.stringify(zoned), JSON.stringify(record)]) {
+      expect(await keptCopyRuleProblems(appEnv({ authorizationRulesets }), "0.2.11")).toContain(
+        changed,
+      );
+    }
+  });
+
   it("keeps nothing once a verified ruleset is switched off, only evaluated, or no longer covers the version, and a ruleset added later changes nothing it verified (#179)", async () => {
     const ids = rulesetIds();
     const creating = `No verified ruleset stops anyone but the release App creating ${keptRef} (ADR 0108 §20).`;
@@ -3799,6 +3849,7 @@ describe("authorize: one release authorization per version (ADR 0108 §19, §20)
       JSON.stringify([{ holds: [], id: ids.created, updatedAt }]),
       JSON.stringify([{ holds: ["creation"], id: String(ids.created), updatedAt }]),
       JSON.stringify([{ holds: ["creation"], id: ids.created, updatedAt: "" }]),
+      JSON.stringify([{ holds: ["creation"], id: ids.created, updatedAt: "not a time" }]),
       JSON.stringify([
         { holds: ["creation"], id: ids.created, updatedAt },
         { holds: ["update"], id: ids.created, updatedAt },
