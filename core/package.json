@@ -1,6 +1,6 @@
 {
   "name": "@ekklesia/core",
-  "version": "0.2.0-development",
+  "version": "0.2.11",
   "license": "AGPL-3.0-or-later",
   "private": true,
   "type": "module",

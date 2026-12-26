@@ -13,18 +13,18 @@
     "typecheck": "tsc --noEmit --project tsconfig.json && tsc --noEmit --project tsconfig.ui.json"
   },
   "dependencies": {
-    "@ekklesia/design-tokens": "^0.2.0-development",
-    "@ekklesia/module-database": "^0.2.0-development",
-    "@ekklesia/module-sdk": "^0.2.0-development",
-    "@ekklesia/module-ui-sdk": "^0.2.0-development",
-    "@ekklesia/ui": "^0.2.0-development",
+    "@ekklesia/design-tokens": "^0.2.11",
+    "@ekklesia/module-database": "^0.2.11",
+    "@ekklesia/module-sdk": "^0.2.11",
+    "@ekklesia/module-ui-sdk": "^0.2.11",
+    "@ekklesia/ui": "^0.2.11",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
   "devDependencies": {
-    "@ekklesia/module-pack": "0.2.0-development",
-    "@ekklesia/module-ui-build": "^0.2.0-development",
-    "@ekklesia/typescript-config": "^0.2.0-development",
+    "@ekklesia/module-pack": "0.2.11",
+    "@ekklesia/module-ui-build": "^0.2.11",
+    "@ekklesia/typescript-config": "^0.2.11",
     "@types/node": "24.13.3",
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.4",
