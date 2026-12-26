@@ -1709,11 +1709,11 @@ printf 'FROM %s\n' "$ekklesia_image" | docker build --quiet --label "org.ekklesi
 printf 'INSTANCE=taken\nETC_ROOT=%s\nSTATE_ROOT=%s\nRESTORE_SHARE=//127.0.0.1/backups\nRESTORE_SHARE_CREDENTIALS=%s\nRESTORE_COMPUTER=church-server\nHOSTNAME=ekklesia.example.org\nSTORAGE_HOSTNAME=storage.ekklesia.example.org\n' \
   "$taken_root/etc" "$taken_root/state" "$work/share-new.credentials" >"$work/taken.answers"
 # on_new_host <command> <arguments...>: the real command on C's host, its operator at a terminal stood
-# in for by files; the kit a new one is made with, from EKKLESIA_TEST_KIT.
+# in for by files; a new kit is the one $work/taken-kit holds, while there is one.
 on_new_host() {
   bash -c 'source "$1"; checkout="$2"; self_directory="$2/deploy"; scripts_directory="$2/deploy/scripts"
     recovery_attended() { :; }; recovery_terminal_path="$3"
-    [[ -z "${EKKLESIA_TEST_KIT:-}" ]] || new_kit_code() { printf "%s" "$EKKLESIA_TEST_KIT"; }
+    test_kit="${3%-terminal}-kit"; [[ ! -f "$test_kit" ]] || new_kit_code() { cat -- "$test_kit"; }
     shift 3; main "$@"' bash "$work/installer.sh" "$repository_root" "$work/taken-terminal" "$@" \
     <"$work/taken-typed" 2>&1
 }
@@ -1891,8 +1891,10 @@ kit_shown="$(kit_function 'kit_grouped "$kit_code"' "$kit")"
 mapfile -t values < <(kit_values "$kit")
 printf '%s\n' "" "$kit_shown" >"$work/taken-typed"
 : >"$work/taken-terminal"
+printf '%s' "$kit" >"$work/taken-kit"
 kit_started="$(date +%s)"
-output="$(EKKLESIA_TEST_KIT="$kit" when_unlocked on_new_host maintenance kit --answers "$work/taken-install.answers")" || fail "maintenance kit failed on C: ${output}"
+output="$(when_unlocked on_new_host maintenance kit --answers "$work/taken-install.answers")" || fail "maintenance kit failed on C: ${output}"
+rm -f -- "$work/taken-kit"
 [[ "$output" == *"Recovery kit 2 opens every backup."* && "$output" == *"Recovery kit 1 opens nothing any more: destroy its copies."* ]] ||
   fail "maintenance kit did not say what it replaced: ${output}"
 [[ "$(grep -c 'RECOVERY KIT 2: CONFIDENTIAL' "$work/taken-terminal")" == 1 && "$(grep -c 'Type ' "$work/taken-terminal")" == 1 ]] ||
