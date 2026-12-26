@@ -107,7 +107,8 @@
 #      whole run there, its anchors copy a checkpoint signed with the live key, and status names the old
 #      host's keys. The real `maintenance keys` on the new host, with the kit and the instance's name
 #      typed (S12-3b), removes them: they then open neither repository, R, R′ and the new host's own
-#      keys still do, status names none, and its backups and anchors go on.
+#      keys still do, status names none, and its backups and anchors go on. The real `maintenance kit`
+#      then makes a new kit without the old one, which opens nothing afterwards.
 #  16. rotation (ADR 0102 §15, slice S12-4) on C: the share account's password changed on its server,
 #      the real `rotate`, given the new one, replaces every credential the installer generated and both
 #      CAs; the share is mounted again with it; the old REST password, the backup's old storage
@@ -1708,10 +1709,11 @@ printf 'FROM %s\n' "$ekklesia_image" | docker build --quiet --label "org.ekklesi
 printf 'INSTANCE=taken\nETC_ROOT=%s\nSTATE_ROOT=%s\nRESTORE_SHARE=//127.0.0.1/backups\nRESTORE_SHARE_CREDENTIALS=%s\nRESTORE_COMPUTER=church-server\nHOSTNAME=ekklesia.example.org\nSTORAGE_HOSTNAME=storage.ekklesia.example.org\n' \
   "$taken_root/etc" "$taken_root/state" "$work/share-new.credentials" >"$work/taken.answers"
 # on_new_host <command> <arguments...>: the real command on C's host, its operator at a terminal stood
-# in for by files.
+# in for by files; the kit a new one is made with, from EKKLESIA_TEST_KIT.
 on_new_host() {
   bash -c 'source "$1"; checkout="$2"; self_directory="$2/deploy"; scripts_directory="$2/deploy/scripts"
     recovery_attended() { :; }; recovery_terminal_path="$3"
+    [[ -z "${EKKLESIA_TEST_KIT:-}" ]] || new_kit_code() { printf "%s" "$EKKLESIA_TEST_KIT"; }
     shift 3; main "$@"' bash "$work/installer.sh" "$repository_root" "$work/taken-terminal" "$@" \
     <"$work/taken-typed" 2>&1
 }
@@ -1878,6 +1880,52 @@ output="$(when_unlocked bash "$installer" backup --answers "$work/taken-install.
 output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.answers" 2>&1)" ||
   fail "C's anchors tick failed after the old keys' removal: ${output}"
 pass "maintenance keys on C, with the recovery kit and the instance's name, removes the old host's keys: they open nothing, and C's backups and anchors go on ($(($(date +%s) - keys_started)) s)"
+
+# A new kit on C, by the real `maintenance kit` (ADR 0135 §7), which never asks for the old one: shown and
+# typed back, it opens every repository on the share, and the old kit nothing, though both open the same
+# backups' repositories. Sections 16 to 18 go on with it.
+old_kit_shown="$kit_shown"
+old_values=("${values[@]}")
+kit="$(kit_function new_kit_code)"
+kit_shown="$(kit_function 'kit_grouped "$kit_code"' "$kit")"
+mapfile -t values < <(kit_values "$kit")
+printf '%s\n' "" "$kit_shown" >"$work/taken-typed"
+: >"$work/taken-terminal"
+kit_started="$(date +%s)"
+output="$(EKKLESIA_TEST_KIT="$kit" when_unlocked on_new_host maintenance kit --answers "$work/taken-install.answers")" || fail "maintenance kit failed on C: ${output}"
+[[ "$output" == *"Recovery kit 2 opens every backup."* && "$output" == *"Recovery kit 1 opens nothing any more: destroy its copies."* ]] ||
+  fail "maintenance kit did not say what it replaced: ${output}"
+[[ "$(grep -c 'RECOVERY KIT 2: CONFIDENTIAL' "$work/taken-terminal")" == 1 && "$(grep -c 'Type ' "$work/taken-terminal")" == 1 ]] ||
+  fail "maintenance kit asked for more than the new kit's code typed back."
+taken_server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-taken_backup --filter label=com.docker.compose.service=rest-server)"
+logs="$(docker logs "$taken_server" 2>&1)"
+for value in "$kit" "$kit_shown" "${values[@]}"; do
+  [[ "$output" != *"$value"* && "$logs" != *"$value"* ]] || fail "the new kit reached the output or the server's log."
+  ! grep -rqF --exclude-dir=.backup -- "$value" "$taken_root" || fail "the new kit was written to C's files."
+done
+[[ "$(docker exec "${servers[0]}" sh -c 'cd /srv/backups/ekklesia-backups/church-server-keys && ls . kits' | tr '\n' ' ')" == ".: ekklesia kits  kits: kit-2 " ]] ||
+  fail "the share holds more of the keys repository than the new kit's."
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-new.credentials" ||
+  fail "the share could not be mounted read-only by hand."
+read_directly "${values[0]}" church-server/ekklesia cat config >/dev/null &&
+  read_directly "${values[1]}" church-server-anchors/ekklesia cat config >/dev/null &&
+  cmp -s <(read_directly "${values[3]}" church-server-keys/ekklesia dump latest signing-key.pem) "$taken_etc/audit-key/signing-key.pem" ||
+  fail "the new kit does not open every repository."
+[[ "$(read_directly "${values[0]}" church-server/ekklesia snapshots --json --tag "ekklesia-run=${quiesced_run}" | jq length)" == 3 ]] ||
+  fail "the new kit does not read the runs made before it."
+! read_directly "${old_values[0]}" church-server/ekklesia cat config >/dev/null 2>&1 &&
+  ! read_directly "${old_values[1]}" church-server-anchors/ekklesia cat config >/dev/null 2>&1 &&
+  ! read_directly "${old_values[3]}" church-server-keys/ekklesia cat config >/dev/null 2>&1 ||
+  fail "the old kit still opens a repository."
+umount -- "$work/read-only"
+printf '%s\n' "$old_kit_shown" >"$work/taken-typed"
+output="$(when_unlocked on_new_host maintenance prune --answers "$work/taken-install.answers")" && fail "the old kit still prunes."
+[[ "$output" == *"this recovery kit does not open the data repository on the share"* ]] || fail "the old kit was refused for another reason: ${output}"
+output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)" || fail "status of C failed: ${output}"
+[[ "$output" == *"recovery kit 2, made "* && "$output" != *"does not name"* && "$output" != *"NOT FINISHED"* && "$output" != *"NOT REMOVED"* ]] ||
+  fail "status does not show C's new kit alone: ${output}"
+output="$(when_unlocked bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's backup failed after the new kit: ${output}"
+pass "maintenance kit on C makes a new kit without the old one: it opens every backup, those made before it included, the old kit opens nothing, and C's backups go on ($(($(date +%s) - kit_started)) s)"
 
 # 16. Rotation (ADR 0102 §15; slice S12-4) on C, the live installation with backups. The share account's
 # password is changed on the share's server, then the real `rotate`, given the new one, replaces every

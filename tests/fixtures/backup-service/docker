@@ -18,6 +18,8 @@
 #     `timeout` for --entrypoint timeout, and a script for --entrypoint sh, its /tmp a fresh
 #     directory standing in for the container's memory-backed one. As Compose's attached standard
 #     input, a run that reads none of it still empties it.
+#   - `compose run ... prune`, the attended service of prune, maintenance keys and maintenance kit, runs
+#     the same restic on the repository's directory on the share, FAKE_DIRECTORY.
 #   - `create`, `cp` and `rm` are the pinned restic image's container the backup job's binary is
 #     copied out of: `cp` streams a tar holding `restic`, a small script standing in for the binary.
 #   - `ps`, `container inspect` and `network ls` answer the installer's ownership check of the backup
@@ -121,13 +123,18 @@ down)
   ;;
 run)
   volume="" entrypoint=restic
-  unset FAKE_READ
-  while [[ "$1" != restic ]]; do
+  unset FAKE_READ FAKE_DIRECTORY
+  while [[ "$1" != restic && "$1" != prune ]]; do
     case "$1" in
     --volume)
-      # The repository's credentials; any other mount is one directory of the host, read-only.
+      # The repository's credentials; the attended service's repository and work directory; any other
+      # mount is one directory of the host, read-only.
       if [[ "$2" == *:/credentials:ro ]]; then
         volume="$2"
+      elif [[ "$2" == *:/repository ]]; then
+        export FAKE_DIRECTORY="${2%:/repository}"
+      elif [[ "$2" == *:/work ]]; then
+        [[ -d "${2%:/work}/cache" && -d "${2%:/work}/tmp" ]] || exit 1
       else
         [[ "$2" == *:ro ]] || exit 1
         export FAKE_READ="${2%:ro}"
@@ -141,6 +148,14 @@ run)
     esac
     shift
   done
+  if [[ "$1" == prune ]]; then
+    # On the share itself, its password on standard input, with no network: the server need not run.
+    shift
+    [[ -n "${FAKE_DIRECTORY-}" && " $* " == *" --password-file /dev/stdin "* ]] || exit 1
+    unset RESTIC_REPOSITORY_FILE RESTIC_PASSWORD_FILE
+    exec "$here/restic" "$@"
+  fi
+  unset FAKE_DIRECTORY
   shift
   [[ -e "$WORK/fake/running-label" ]] || {
     echo "the server is not running" >&2
