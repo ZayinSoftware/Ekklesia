@@ -11,6 +11,8 @@ export interface HeardRecord {
   /** An IPv4 address record's address. */
   readonly address: string | undefined;
   readonly name: string;
+  /** What a pointer or a service names, one byte a character. */
+  readonly target?: string[] | undefined;
   readonly ttl: number;
   readonly type: number;
 }
@@ -45,6 +47,15 @@ export declare class AnnouncedName {
   hear(heard: HeardMessage, asker: Asker): void;
 }
 export declare function onNetwork(address: string, netmask: string, other: string): boolean;
+export declare class StorageFound {
+  constructor(address: string, netmask: string);
+  hear(heard: HeardMessage): { readonly labels: string[]; readonly type: number }[];
+  readonly servers: { readonly address: string; readonly name: string }[];
+}
+export declare function findStorage(
+  address: string,
+  ms?: number,
+): Promise<{ readonly address: string; readonly name: string }[]>;
 export declare function askNetwork(
   address: string,
   names: readonly string[],

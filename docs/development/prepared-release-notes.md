@@ -861,3 +861,64 @@ was never meant to be public. Reaching it that way needs `PRIVATE=no`, chosen at
 first install, or a VPN.
 
 No migration, and no API, permission, or module contract changes.
+
+## The first backup starts right after setup, and is checked
+
+**For operators:** a new installation with a backup share had no backup until the next `BACKUP_TIME`,
+often most of a day later, and none that had been restored to check it for up to a week. Now the
+install run that enrolls the recovery keys starts the first backup as it ends, and that backup is then
+restored once into a database of its own, as the weekly check does. The same holds for an installation
+taken over on another host. Both go on by themselves, in a few minutes. Until they end, another
+installer command is refused, as during any backup, and `ekklesia-install status` says that the first
+one is running.
+
+An installation that already has its recovery keys is not affected: nothing starts by itself there.
+
+No migration, and no API, permission, or module contract changes.
+
+## Settings → System says how well backups protect the church, and a new backup share is checked
+
+**For everyone who looks after an installation:** Settings → System shows one of six states for
+backups: not set up, place set, first backup running, backed up, failed, or overdue. *Backed up* means
+that the newest backup is recent and that a backup was restored to check it. The last good backup's
+time stays in view when a later one fails. Doctor's `backup.recent` names the same state, from the same
+judgement.
+
+**For operators:** before the installer records a backup share, it now writes a small file of its own
+there, reads it back and removes it, and reads the free space. A share that can't be written to, or
+that has too little room for the installation, is refused and unmounted, and another can be named. A
+share recorded before is not checked again.
+
+**For API clients:** in `GET /api/v1/installation/system`, `backups.state` is now `not-set-up`,
+`place-set`, `first-running`, `backed-up`, `failed`, `overdue`, `not-reported` or `unreadable`, in place
+of `ok`, `attention`, `not-set-up` and `not-reported`, and `backups.problem` is new. The installation
+report may hold when the first backup started. An older version of Ekklesia can't use a report that
+holds it, which is only while the first backup is being made.
+
+No migration, and no permission or module contract changes.
+
+## One recovery kit in place of four recovery keys (ADR 0135)
+
+**For operators:** setting up backups used to end with two recovery records on paper: four values of 40
+characters, each written down twice and typed back twice. It now ends with **one recovery kit**: one
+code of 8 groups of 4 letters and digits, with the backup place, its login and this computer's name.
+You write it down twice and type the code back once. A mistyped group is named, and only that group is
+asked for again.
+
+The code is all that a restore, a takeover, a prune, the removal of an old host's keys and a rollback
+ask for, once a run. A restore no longer asks for the audit signing key's line either: the kit has a
+small record on the backup share that names that key, and only the kit can make or check it. After a
+takeover the same kit keeps working. Only the share's new password has to be written on it.
+
+Keep both copies away from the server, in different places: whoever holds the kit and reaches the
+backup share can read everything the installation holds. `deploy/README.md` has a command that gives
+the keys from the code without Ekklesia.
+
+An installation that has two recovery records keeps them, and they go on working: every command still
+takes a key as the record shows it, by the same names. Nothing to do.
+
+`ekklesia-install maintenance kit` makes a new kit while the server works, for a lost kit or in place of
+the two records. It doesn't ask for the old one, which keeps working until the new kit has opened every
+backup, and then opens nothing.
+
+No migration, and no API, permission, or module contract changes.

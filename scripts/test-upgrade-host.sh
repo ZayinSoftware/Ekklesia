@@ -14,7 +14,7 @@
 #      installer reaches it as it reaches GitHub: by name, here through a hosts file of its own mount
 #      namespace, never the host's, and the test's CA (RELEASE_CA_FILE);
 #   2. release 0.9.30 is installed from its own checkout, as an operator installs one: verified on
-#      GitHub, built, its owner made, its backups on the share with their recovery keys and records
+#      GitHub, built, its owner made, its backups on the share with their recovery kit
 #      (the operator at a terminal stood in for by files);
 #   3. `upgrade --plan`, with the installed release's installer, finds 0.9.31, builds its image beside
 #      the running one, shows its one migration, and is ready;
@@ -269,7 +269,8 @@ if [[ -n "${EKKLESIA_TEST_REGISTRY_MIRROR:-}" ]]; then
 fi
 
 git -c safe.directory="$release_src" -C "$release_src" checkout -q "$older_commit"
-# The nightly backup's time is half a day away, so no night's run starts while this runs.
+# The nightly backup's time is half a day away, so no night's run starts while this runs. The first
+# backup does not wait for it, and is waited for below.
 {
   printf 'INSTANCE=%s\nHOSTNAME=%s.installer.test\nSTORAGE_HOSTNAME=storage.%s.installer.test\n' "$instance" "$instance" "$instance"
   printf 'ETC_ROOT=%s\nSTATE_ROOT=%s\nCONFIRM_MIGRATIONS=yes\nCOMPOSITION=release\nRELEASE=%s\n' "$etc_root" "$state_root" "$older"
@@ -279,32 +280,44 @@ git -c safe.directory="$release_src" -C "$release_src" checkout -q "$older_commi
     "$work/share.credentials" "$(date -d '+12 hours' +%H:%M)"
 } >"$work/install.answers"
 # The owner's password on standard input, as an unattended operator gives it (ADR 0102 §8); the
-# recovery keys need a terminal, so that step stays pending, and the run says so (exit status 3).
+# recovery kit needs a terminal, so that step stays pending, and the run says so (exit status 3).
 (umask 077 && openssl rand -hex 16 | tr -d '\n' >"$work/owner-password")
 input="$work/owner-password"
 run_installer install 3 bash "$release_src/deploy/ekklesia-install" install --answers "$work/install.answers"
 input=/dev/null
 expect_output "the install" "release ${older} (commit ${older_commit})."
-expect_output "the install" "The recovery keys and records need an operator at a terminal: this step stays pending"
+expect_output "the install" "The recovery kit needs an operator at a terminal: this step stays pending"
 
-# The recovery keys and records, the operator at a terminal stood in for by files (what they type, and
+# The recovery kit, the operator at a terminal stood in for by files (what they type, and
 # the terminal), as scripts/test-backup-share-host.sh does: the install run again, with them.
 lines=()
 while IFS= read -r line; do lines+=("$line"); done <"$release_src/deploy/ekklesia-install"
 [[ "${lines[-1]}" == 'main "$@"' ]] || fail "the installer no longer ends with main."
 printf '%s\n' "${lines[@]:0:${#lines[@]}-1}" >"$work/installer.sh"
-values=()
-for _ in 1 2 3 4; do values+=("$(openssl rand 25 | base32 -w 0)"); done
-printf '%s\n' "${values[@]}" >"$work/values"
-printf '%s\n' "" "${values[0]}" "${values[1]}" "${values[0]}" "${values[1]}" \
-  "" "${values[2]}" "${values[3]}" "${values[2]}" "${values[3]}" >"$work/typed"
+kit="$(bash -c 'source "$1"; new_kit_code' bash "$work/installer.sh")"
+[[ "$kit" =~ ^[A-Z2-7]{32}$ ]] || fail "no recovery kit could be made to type."
+printf '%s' "$kit" >"$work/kit"
+printf '%s\n' "" "$kit" >"$work/typed"
 input="$work/typed"
 run_installer install-attended 0 bash -c 'source "$1"; checkout="$2"; self_directory="$2/deploy"; scripts_directory="$2/deploy/scripts"
   work="$3"; recovery_attended() { :; }; recovery_terminal_path="$work/terminal"
-  new_recovery_value() { local n; n=$(($(cat "$work/values-used" 2>/dev/null || echo 0) + 1)); echo "$n" >"$work/values-used"; sed -n "${n}p" "$work/values" | tr -d "\n"; }
+  new_kit_code() { cat "$work/kit"; }
   shift 3; main "$@"' bash "$work/installer.sh" "$release_src" "$work" install --answers "$work/install.answers"
 input=/dev/null
-[[ "$(grep -c 'BACKUP RECOVERY RECORD' "$work/terminal")" == 2 ]] || fail "the two recovery records were not shown on the terminal."
+[[ "$(grep -c 'RECOVERY KIT 1: CONFIDENTIAL' "$work/terminal")" == 1 ]] || fail "the recovery kit was not shown on the terminal."
+# That run starts the first backup as it ends, and its restore check. Until both are done they hold the
+# instance's lock, and every other installer command refuses.
+expect_output "the install" "The first backup starts now, and is then restored once to check it."
+for _ in $(seq 1 120); do
+  ! grep -qx 'result=failed' "$state_directory/backup-status" 2>/dev/null || break
+  [[ ! -s "$state_directory/backup-check-status" ]] || break
+  sleep 5
+done
+first_run="$(sed -n 's/^run=//p' "$state_directory/backup-status" 2>/dev/null)"
+[[ -n "$first_run" ]] && grep -qx 'result=succeeded' "$state_directory/backup-status" &&
+  grep -qx 'result=passed' "$state_directory/backup-check-status" &&
+  grep -qx "run=${first_run}" "$state_directory/backup-check-status" ||
+  fail "the first backup, or its restore check, did not succeed by itself: $(cat "$state_directory/backup-status" "$state_directory/backup-check-status" 2>&1)"
 saved="$etc_directory/answers"
 installed_with="$(sed -n 's/^installer=//p' "$etc_directory/installed-with")"
 [[ "$installed_with" == "$release_src/deploy/ekklesia-install" ]] ||
@@ -312,7 +325,7 @@ installed_with="$(sed -n 's/^installer=//p' "$etc_directory/installed-with")"
 run_installer status 0 "$installed_with" status --answers "$saved"
 expect_output "status" "Build:         release ${older}, commit ${older_commit}"
 [[ "$output" != *"Upgrade:"* ]] || fail "status says an upgrade is under way before one began."
-pass "release ${older} is installed from its checkout, verified on the test's GitHub, with its owner, its backups on the encrypted share, and their recovery keys and records"
+pass "release ${older} is installed from its checkout, verified on the test's GitHub, with its owner, its backups on the encrypted share, and their recovery kit; the first backup started by itself and was restored once to check it"
 
 # --- 3. The plan ------------------------------------------------------------------------------------
 
@@ -473,8 +486,8 @@ rollback_command
 install -d -m 700 -o root -g root "$state_root/.restore"
 mount --bind "$state_root/.restore" "$state_root/.restore" && mount --make-shared "$state_root/.restore" ||
   fail "the state root's .restore could not be made a shared mount."
-# Attended: R and R′ typed, at a terminal stood in for by files, as the install's recovery step was.
-printf '%s\n' "${values[0]}" "${values[1]}" >"$work/typed"
+# Attended: the recovery kit's code typed, at a terminal stood in for by files, as the install's recovery step was.
+printf '%s\n' "$kit" >"$work/typed"
 : >"$work/terminal"
 input="$work/typed"
 # shellcheck disable=SC2016 # expanded by the inner shell
@@ -493,10 +506,8 @@ for expected in "the upgrade has begun to change its database, so release ${olde
     fail "the rollback in place does not say: ${expected}"
   }
 done
-for value in "${values[0]}" "${values[1]}"; do
-  [[ "$output" != *"$value"* ]] || fail "R or R′ reached the rollback's output."
-  ! grep -rqF --exclude-dir=.backup -- "$value" "$etc_root" "$state_root" || fail "R or R′ was written to the installation's files."
-done
+[[ "$output" != *"$kit"* ]] || fail "the recovery kit's code reached the rollback's output."
+! grep -rqF --exclude-dir=.backup -- "$kit" "$etc_root" "$state_root" || fail "the recovery kit's code was written to the installation's files."
 [[ ! -e "$state_directory/upgrade" && ! -e "$state_directory/quiesced" && ! -e "$kept" ]] ||
   fail "the rollback left the journal, the quiesced file or release ${newer}'s checkout."
 [[ "$(image_version "$image_tag")" == "$older" ]] || fail "the rollback did not put release ${older}'s image back."
@@ -512,7 +523,7 @@ for service in api audit; do container_running "$service" || fail "the ${service
 run_installer remove-replaced 0 "$installed_with" restore --mode in-place --answers "$saved" --remove-replaced --confirm "$instance"
 ! docker volume inspect "ekklesia-${instance}_object-storage-data-replaced-${replaced}" >/dev/null 2>&1 ||
   fail "--remove-replaced left what the upgrade left."
-pass "rolled back once the database had changed: restore point ${restore_run} restored in place with R and R′ typed, checked and out of isolation, the migration's index gone, release ${older} running, what the upgrade left kept aside until --remove-replaced"
+pass "rolled back once the database had changed: restore point ${restore_run} restored in place with the recovery kit's code typed, checked and out of isolation, the migration's index gone, release ${older} running, what the upgrade left kept aside until --remove-replaced"
 
 step "Upgraded again, from a third restore point: killed after its history line, then just before the journal is removed"
 run_installer history-killed 137 env EKKLESIA_INSTALL_FAULT=upgrade:history \

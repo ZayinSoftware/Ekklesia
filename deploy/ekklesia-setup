@@ -4,9 +4,9 @@
 #   ekklesia-setup open  [--address ADDRESS] [--development]   opens setup, and prints its link and code
 #   ekklesia-setup close                                       ends it, and leaves nothing listening
 #
-# Four more are its own units', never a person's: `request`, one request from the connector; `work`, the
-# long work a request started; `stopped`, once that work has ended; and `rest`, which closes a setup that
-# nobody has used for a day.
+# Five more are its own, never a person's: `request`, one request from the connector; `share`, the try of
+# a backup place that one asks for; `work`, the long work a request started; `stopped`, once that work
+# has ended; and `rest`, which closes a setup that nobody has used for a day.
 #
 # It installs nothing by itself. It keeps the answers the page collects and hands them to
 # `ekklesia-install`, whose every check, step and refusal stays its own, and it says how far that is.
@@ -19,8 +19,9 @@
 #     (apps/setup/src/read-request.ts) reads each request in a container with no network, by a fixed
 #     list of names and fields, and the installer checks every value again as it checks an answers file.
 #   - Long work is a unit of its own, so nothing the browser, the network or the connector does stops it.
-#   - A password is in a file of root's in memory (`/run`) for as long as it is needed: never in an
-#     argument, the environment, a log or an answers file.
+#   - A password and the recovery kit's code are in files of root's in memory (`/run`) for as long as
+#     they are needed: never in an argument, the environment, a log or an answers file. Only the backup
+#     place's login is on the disk, root's alone, until the installer has it where it needs it.
 
 # The installer's functions: its answers' checks, its files, its records. Reading it runs none of it.
 # shellcheck source=deploy/ekklesia-install
@@ -34,6 +35,8 @@ readonly SETUP_USER=60788
 readonly SETUP_REQUEST_BYTES=65536
 readonly SETUP_REQUEST_SECONDS=15
 readonly SETUP_REST_SECONDS=86400
+readonly SETUP_TURN_SECONDS=7200
+readonly SETUP_NOT_ITS_TURN="ekklesia-install: another run of the installer holds instance main's lock."
 readonly SETUP_UNITS=(
   ekklesia-setup.socket ekklesia-setup@.service ekklesia-setup-work.service ekklesia-setup-connector.service
   ekklesia-setup-rest.timer ekklesia-setup-rest.service
@@ -56,12 +59,13 @@ USAGE
 # --- What setup knows -----------------------------------------------------------------------------
 # Kept in `state`, `name=value` lines, and shown to the connector as JSON in `door/state.json`. It never
 # holds a secret, and nothing about the church's network but what its own page has to show:
-#   stage             start | working | stopped | account | ready
-#   job               the work under way or stopped: install | account
+#   stage             start | backups | working | stopped | account | kit | code | ready
+#   job               the work under way or stopped: install | account | kit
 #   step              the installer's step it is at
 #   problem, details  why it stopped: a word the page knows, and the installer's sentence
 #   reach, address    what was chosen, and where the installation is
-readonly SETUP_FACTS="stage job step problem details reach address"
+#   place             where backups go, as the person knows it
+readonly SETUP_FACTS="stage job step problem details reach address place"
 
 setup_fact() { marker_get "$setup_home/state" "$1"; }
 
@@ -112,15 +116,22 @@ setup_answer() { # <name> <JSON value> ...
   done
   printf '}\n'
 }
-setup_refuse() { # <problem>
-  printf '{"ok":false,"problem":"%s"}\n' "$1"
+setup_refuse() { # <problem> [<name> <text> ...]
+  printf '{"ok":false,"problem":"%s"' "$1"
+  shift
+  while (($# > 0)); do
+    printf ',"%s":' "$1"
+    setup_json_text "$2"
+    shift 2
+  done
+  printf '}\n'
 }
 
 # --- Command: request -----------------------------------------------------------------------------
 
 # Every request there is, each with a function of its own below. packages/setup-link/src/requests.ts has
 # their fields.
-readonly REQUESTS="install account again certificate leave"
+readonly REQUESTS="reach storage backups no-backups account kit kept code again certificate leave"
 
 declare -A asked=()
 
@@ -148,13 +159,17 @@ command_request() {
   "request_${asked[ask]//-/_}" >&"$setup_socket"
 }
 
+# setup_program <name>: one of the connector's own small programs, in a container with no network that
+# keeps nothing. What it needs comes on standard input alone.
+setup_program() {
+  docker run --rm -i --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --user "${SETUP_USER}:${SETUP_USER}" --pids-limit 64 --memory 128m --log-driver none \
+    "$(cat "$setup_run/image")" node "apps/setup/dist/$1.js" 2>/dev/null
+}
+
 # setup_read_request: a request's checked fields, each name and value ended by a NUL, and an empty pair
 # at the end; nothing when it is not one.
-setup_read_request() {
-  docker run --rm -i --pull never --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
-    --user "${SETUP_USER}:${SETUP_USER}" --pids-limit 64 --memory 128m \
-    "$(cat "$setup_run/image")" node apps/setup/dist/read-request.js 2>/dev/null
-}
+setup_read_request() { setup_program read-request; }
 
 # setup_working: whether long work is under way. Its unit says so, never the state file alone.
 setup_working() { [[ "$(systemctl show --property ActiveState --value ekklesia-setup-work.service 2>/dev/null)" =~ ^(active|activating|deactivating)$ ]]; }
@@ -176,18 +191,20 @@ setup_start() {
   setup_answer
 }
 
-# The installation's choices, once: its answers file, which the installer reads. What the page decides
-# by itself is in it as if it had been given.
-request_install() {
+# Who can open it: the first of the installation's choices, which make its answers file, the one the
+# installer reads. What the page decides by itself is in it as if it had been given. A trial has no more
+# choices, and starts.
+request_reach() {
   local name files taken
-  [[ "$(setup_fact stage)" == start || ("$(setup_fact stage)" == stopped && "$(setup_fact job)" == install) ]] || {
+  [[ "$(setup_fact stage)" =~ ^(start|backups)$ ]] || {
     setup_refuse stage
     return 0
   }
   case "${asked[reach]}" in
   trial)
     setup_answers_write ADDRESS_ONLY yes LISTEN_ADDRESS "$(cat "$setup_run/address")" BACKUP_SHARE later
-    setup_facts_set reach trial address "https://$(cat "$setup_run/address")"
+    setup_facts_set reach trial address "https://$(cat "$setup_run/address")" place ""
+    setup_start install
     ;;
   church)
     name="${asked[name]}.local" files="${asked[name]}-files.local"
@@ -202,15 +219,171 @@ request_install() {
     }
     setup_answers_write HOSTNAME "$name" STORAGE_HOSTNAME "$files" ANNOUNCE yes PRIVATE yes PROXY caddy \
       CERTIFICATES private-ca LISTEN_ADDRESS "$(cat "$setup_run/address")" BACKUP_SHARE later
-    setup_facts_set reach church address "https://${name}"
+    setup_facts_set stage backups reach church address "https://${name}" place ""
+    setup_answer
     ;;
-  *)
+  *) setup_refuse request ;;
+  esac
+}
+
+# --- Where backups go (ADR 0135 §9) ---------------------------------------------------------------
+
+# setup_place_open: whether that can be chosen: before the installation starts, and again when the
+# installer itself could not use the place.
+setup_place_open() {
+  [[ "$(setup_fact stage)" == backups || ("$(setup_fact stage)" == stopped && "$(setup_fact problem)" == place) ]]
+}
+
+request_storage() {
+  local found
+  setup_place_open || {
+    setup_refuse stage
+    return 0
+  }
+  if found="$(storage_on_network "$(cat "$setup_run/image")" "$(cat "$setup_run/address")")" && [[ "$found" == \[*\] ]]; then
+    setup_answer storage "$found"
+  else
+    setup_refuse server
+  fi
+}
+
+setup_credentials() { printf '%s/share.credentials' "$setup_home"; }
+
+# The place is tried before it is kept, with the installer's own mount and checks, so that everything a
+# person can still put right is said beside what they typed.
+request_backups() {
+  local server share computer
+  local -a tried=()
+  setup_place_open || {
+    setup_refuse stage
+    return 0
+  }
+  server="$(setup_storage_address "${asked[server]}")" || {
+    setup_refuse unreachable
+    return 0
+  }
+  share="//${server}/${asked[folder]}"
+  valid_answer BACKUP_SHARE "$share" >/dev/null || {
     setup_refuse request
     return 0
-    ;;
-  esac
+  }
+  setup_login | write_file "$setup_run/share.credentials" 600 root:root
+  asked[password]=""
+  # In a mount namespace of its own: nothing else sees the mount, and it is gone with the try, however
+  # that ends.
+  mapfile -t tried < <(unshare --mount "$setup_command" share "$share" || true)
+  if [[ "${tried[0]-}" != works ]]; then
+    rm -f -- "${setup_run:?}/share.credentials"
+    if [[ "${tried[0]-}" == space ]]; then
+      setup_refuse space free "${tried[1]-}" needed "${tried[2]-}"
+    else
+      setup_refuse "${tried[0]:-server}"
+    fi
+    return 0
+  fi
+  write_file "$(setup_credentials)" 600 root:root <"$setup_run/share.credentials"
+  rm -f -- "${setup_run:?}/share.credentials"
+  computer="$(marker_get "$(setup_answers_file)" BACKUP_COMPUTER)"
+  setup_answers_change BACKUP_SHARE "$share" BACKUP_SHARE_CREDENTIALS "$(setup_credentials)" \
+    BACKUP_COMPUTER "${computer:-$(setup_computer)}"
+  setup_facts_set place "${asked[label]}"
   setup_start install
 }
+
+request_no_backups() {
+  setup_place_open || {
+    setup_refuse stage
+    return 0
+  }
+  rm -f -- "$(setup_credentials)"
+  setup_answers_change BACKUP_SHARE later BACKUP_SHARE_CREDENTIALS "" BACKUP_COMPUTER ""
+  setup_facts_set place ""
+  setup_start install
+}
+
+# setup_storage_address <name or address>: how this server can reach it. A name that only the church's
+# own network answers for, which no DNS server has, is turned into its address.
+setup_storage_address() {
+  local name="$1" found
+  if [[ "$name" != *.local ]] && getent ahostsv4 "$name" >/dev/null 2>&1; then
+    printf '%s' "$name"
+    return 0
+  fi
+  name="${name%.local}.local"
+  [[ "$name" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.local$ ]] || return 1
+  found="$(names_on_network "$(cat "$setup_run/image")" "$(cat "$setup_run/address")" "$name")" || return 1
+  [[ "$found" =~ ^"$name "(([0-9]{1,3}\.){3}[0-9]{1,3}) ]] && printf '%s' "${BASH_REMATCH[1]}"
+}
+
+# setup_login: the login, in mount.cifs's credentials format. A Windows domain comes before a backslash.
+setup_login() {
+  local user="${asked[username]}" domain=""
+  if [[ "$user" == ?*\\?* ]]; then
+    domain="${user%%\\*}"
+    user="${user#*\\}"
+  fi
+  printf 'username=%s\npassword=%s\n' "$user" "${asked[password]}"
+  [[ -z "$domain" ]] || printf 'domain=%s\n' "$domain"
+}
+
+# setup_computer: this server's name in its backups' paths. Its end is random, so an earlier server of
+# the same name never has the same one, and nobody has to think of it.
+setup_computer() {
+  local name end
+  name="$(uname -n | tr '[:upper:]' '[:lower:]' | sed -E 's/\..*//; s/[^a-z0-9]+/-/g; s/^[^a-z]+//' | cut -c 1-30)"
+  name="${name%-}"
+  end="$(openssl rand 3 | base32 -w 0 | tr '[:upper:]' '[:lower:]')"
+  printf '%s-%s' "${name:-server}" "${end:0:4}"
+}
+
+# --- Command: share -------------------------------------------------------------------------------
+
+# share <//storage/folder>: tries a backup place with the login that was kept for it, and says `works`,
+# or the word the page has a sentence for: encryption, folder, login, readonly, space (with what there is
+# and what is needed), unreachable or server. Nothing but one file of its own is written, and removed.
+command_share() {
+  local share="$1" point="$setup_run/share" host said free
+  require_root
+  host="${share#//}" host="${host%%/*}"
+  [[ "$(readlink /proc/self/ns/mnt)" != "$(readlink /proc/1/ns/mnt)" ]] || die "a backup place is only tried where nothing else sees the mount."
+  timeout 6 bash -c ': </dev/tcp/$1/445' bash "$host" 2>/dev/null || {
+    echo unreachable
+    return 0
+  }
+  install -d -m 700 "$point"
+  said="$(LC_ALL=C timeout 60 mount -t cifs -o "$(backup_mount_options "$setup_run/share.credentials")" -- "$share" "$point" 2>&1)" || {
+    setup_share_problem "$said"
+    return 0
+  }
+  # The installer's own checks, on this mount in place of the installation's.
+  backup_mount_point() { printf '%s' "$setup_run/share"; }
+  answers[BACKUP_SHARE]="$share"
+  free="$(backup_share_free)"
+  if [[ "$(backup_transport)" != encrypted ]]; then
+    echo encryption
+  elif [[ -n "$free" ]] && ((free < BACKUP_SHARE_SPARE_KIB)); then
+    printf '%s\n' space "$(setup_size "$free")" "$(setup_size "$BACKUP_SHARE_SPARE_KIB")"
+  elif said="$(backup_share_write_check)" && [[ -z "$said" ]]; then
+    echo works
+  else
+    echo readonly
+  fi
+  umount -- "$point" || true
+}
+
+# setup_share_problem <what mount.cifs said>: by the kernel's number for it.
+setup_share_problem() {
+  case "$(sed -n 's/^mount error(\([0-9]*\)).*/\1/p' <<<"$1" | head -n 1)" in
+  13 | 126 | 127 | 128 | 129) echo login ;;
+  2 | 6 | 20) echo folder ;;
+  # No dialect of SMB 3, or one without encryption.
+  95 | 112) echo encryption ;;
+  101 | 104 | 110 | 111 | 113 | 115) echo unreachable ;;
+  *) echo server ;;
+  esac
+}
+
+setup_size() { size_words "$1" | sed -E 's/\.0 / /; s/iB$/B/'; }
 
 setup_answers_file() { printf '%s/answers' "$setup_home"; }
 
@@ -231,12 +404,20 @@ setup_answers_write() {
   done | write_file "$(setup_answers_file)" 600 root:root
 }
 
-# setup_answer_set <key> <value>: one answer of the file, changed.
-setup_answer_set() {
+# setup_answers_change <key> <value> ...: the file with these answers changed. An empty value takes one
+# out.
+setup_answers_change() {
   local reason content
-  reason="$(valid_answer "$1" "$2")" || die "$reason"
-  content="$(grep -v "^$1=" "$(setup_answers_file)")"
-  printf '%s\n%s=%s\n' "$content" "$1" "$2" | write_file "$(setup_answers_file)" 600 root:root
+  content="$(cat "$(setup_answers_file)")"
+  while (($# > 0)); do
+    content="$(grep -v "^$1=" <<<"$content")"
+    if [[ -n "$2" ]]; then
+      reason="$(valid_answer "$1" "$2")" || die "$reason"
+      content+=$'\n'"$1=$2"
+    fi
+    shift 2
+  done
+  printf '%s\n' "$content" | write_file "$(setup_answers_file)" 600 root:root
 }
 
 # The first account. The installer never sees the password: it goes from this file in memory to the
@@ -250,18 +431,90 @@ request_account() {
     setup_refuse email
     return 0
   }
-  setup_answer_set OWNER_EMAIL "${asked[email],,}"
+  setup_answers_change OWNER_EMAIL "${asked[email],,}"
   printf '%s' "${asked[password]}" | write_file "$setup_run/password" 600 root:root
   asked[password]=""
   setup_start account
 }
 
-# What stopped, again: the same work with the same answers.
+# --- The recovery kit (ADR 0135 §7) ---------------------------------------------------------------
+# Its code is in memory only, from here until the installer is done with it.
+
+setup_kit() { printf '%s/kit' "$setup_run"; }
+
+# The kit's page. Asked again, the same one, so a copy that was already made stays the right one.
+request_kit() {
+  local code page
+  [[ "$(setup_fact stage)" == kit ]] || {
+    setup_refuse stage
+    return 0
+  }
+  if [[ ! -f "$(setup_kit)" ]]; then
+    code="$(new_kit_code)" || {
+      setup_refuse server
+      return 0
+    }
+    printf 'code=%s\nmade=%s\n' "$code" "$(date -u +%Y-%m-%d)" | write_file "$(setup_kit)" 600 root:root
+  fi
+  if page="$(setup_kit_values | setup_program write-kit)" && [[ "$page" == \{*\} ]]; then
+    setup_answer kit "$page"
+  else
+    setup_refuse server
+  fi
+}
+
+# setup_kit_values: what is on the kit's page, each name and value ended by a NUL.
+setup_kit_values() {
+  local credentials
+  credentials="$(backup_credentials_file)"
+  printf '%s\0' code "$(marker_get "$(setup_kit)" code)" made "$(marker_get "$(setup_kit)" made)" number 1 \
+    address "$(setup_fact address)" share "$(recorded_backup share)" computer "$(backup_computer)" \
+    username "$(sed -n 's/^username=//p' "$credentials")" password "$(sed -n 's/^password=//p' "$credentials")" \
+    domain "$(sed -n 's/^domain=//p' "$credentials")"
+}
+
+# The last group on the copy says that there is one. Only now does the kit open anything.
+request_kept() {
+  local code
+  [[ "$(setup_fact stage)" == kit ]] || {
+    setup_refuse stage
+    return 0
+  }
+  code="$(marker_get "$(setup_kit)" code)"
+  [[ -n "$code" && "${asked[last]}" == "${code: -4}" ]] || {
+    setup_refuse kit
+    return 0
+  }
+  setup_start kit
+}
+
+# The code of a kit that was confirmed, typed from the copy: this server was restarted before it was
+# done with it, and forgot it.
+request_code() {
+  [[ "$(setup_fact stage)" == code ]] || {
+    setup_refuse stage
+    return 0
+  }
+  [[ "$(recovery_check "${asked[code]}")" == "$(recovery_progress kit-check)" ]] || {
+    setup_refuse kit
+    return 0
+  }
+  printf 'code=%s\nmade=%s\n' "${asked[code]}" "$(recovery_progress made)" | write_file "$(setup_kit)" 600 root:root
+  setup_start kit
+}
+
+# What stopped, again: the same work with the same answers. The kit's work needs its code, which a
+# restart takes away: then its screen comes back.
 request_again() {
   [[ "$(setup_fact stage)" == stopped ]] || {
     setup_refuse stage
     return 0
   }
+  if [[ "$(setup_fact job)" == kit && ! -f "$(setup_kit)" ]]; then
+    setup_facts_set stage "$(setup_next)" job "" step "" problem "" details ""
+    setup_answer
+    return 0
+  fi
   setup_start "$(setup_fact job)"
 }
 
@@ -302,36 +555,54 @@ command_work() {
   setup_log="$setup_home/logs/$(date -u +%Y%m%dT%H%M%SZ)-${job}.log"
   : >"$setup_log"
   case "$job" in
-  install) setup_install </dev/null || status=$? ;;
+  install) setup_install /dev/null || status=$? ;;
   account)
-    setup_install <"$setup_run/password" || status=$?
+    setup_install "$setup_run/password" || status=$?
     rm -f -- "${setup_run:?}/password"
     ;;
+  kit) setup_install /dev/null --kit "$(setup_kit)" || status=$? ;;
   *) die "setup has no work named ${job}." ;;
   esac
   setup_worked "$job" "$status"
   touch "$setup_run/used"
 }
 
-# setup_install [option...]: the installer, with the page's answers. Its steps are how far it is, its
-# last sentence is why it stopped, and all it says is in root's log. The installer's exit status.
+# setup_install <its input> [option...]: the installer, with the page's answers. Its steps are how far it
+# is, its last sentence is why it stopped, and all it says is in root's log. The installer's exit status.
 setup_install() {
-  local line statuses
-  "$setup_installer" install --answers "$(setup_answers_file)" "$@" 2>&1 | while IFS= read -r line; do
-    printf '%s\n' "$line" >>"$setup_log"
-    if [[ "$line" =~ ^'==> ['[0-9]+/[0-9]+'] '([a-z-]+)': ' ]]; then
-      setup_facts_set step "${BASH_REMATCH[1]}"
-    fi
-  done || {
-    statuses=("${PIPESTATUS[@]}")
-    return "${statuses[0]}"
-  }
+  local input="$1" line status until=$((SECONDS + SETUP_TURN_SECONDS))
+  shift
+  while :; do
+    setup_turn
+    status=0
+    "$setup_installer" install --answers "$(setup_answers_file)" "$@" <"$input" 2>&1 | while IFS= read -r line; do
+      printf '%s\n' "$line" >>"$setup_log"
+      if [[ "$line" =~ ^'==> ['[0-9]+/[0-9]+'] '([a-z-]+)': ' ]]; then
+        setup_facts_set step "${BASH_REMATCH[1]}"
+      fi
+    done || status="${PIPESTATUS[0]}"
+    # One of the server's own tasks can still have been the first.
+    ((status != 0 && SECONDS < until)) && [[ "$(tail -n 1 "$setup_log")" == "$SETUP_NOT_ITS_TURN" ]] || return "$status"
+  done
+}
+
+# setup_turn: waits until nothing else works on the installation. Once it is there, the server's own tasks
+# do every few minutes, for a moment, and at night for as long as a backup takes.
+setup_turn() {
+  local turn
+  [[ -e "$lock_file" ]] || return 0
+  exec {turn}>>"$lock_file"
+  flock -w "$SETUP_TURN_SECONDS" "$turn" || true
+  exec {turn}>&-
 }
 
 # setup_worked <job> <the installer's exit status>: what comes next.
 setup_worked() {
   local job="$1" status="$2" reason
+  # The installer has the backup place's login where it needs it.
+  ! backup_configured || rm -f -- "$(setup_credentials)"
   if ((status == 0 || status == OWNER_PENDING_STATUS)); then
+    [[ "$job" != kit ]] || rm -f -- "$(setup_kit)"
     setup_facts_set stage "$(setup_next)" job "" step ""
     return 0
   fi
@@ -348,6 +619,9 @@ setup_worked() {
 setup_next() {
   if [[ "$(recorded_first_use owner-email)" == later ]]; then
     printf account
+  elif backup_configured && [[ ! -f "$(backup_recovery_file)" ]]; then
+    # A kit that was confirmed and not finished stays that kit.
+    if [[ -n "$(recovery_progress kit-check)" && ! -f "$(setup_kit)" ]]; then printf code; else printf kit; fi
   else
     printf ready
   fi
@@ -361,6 +635,7 @@ setup_problem() {
   data-services | cluster-isolation | provision | migrations | superuser-password) printf database ;;
   services | doctor) printf health ;;
   ingress | tunnel | publish) printf address ;;
+  backup-destination) if backup_configured; then printf backups; else printf place; fi ;;
   backup-*) printf backups ;;
   *) printf server ;;
   esac
@@ -406,7 +681,7 @@ command_open() {
     esac
     shift
   done
-  for option in docker git systemctl flock; do
+  for option in docker git systemctl flock unshare; do
     command -v "$option" >/dev/null 2>&1 || die "${option} is needed for the setup in the browser."
   done
   [[ -n "$address" ]] || address="$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
@@ -573,9 +848,9 @@ setup_main() {
   open) command_open "$@" ;;
   close) command_close ;;
   rest) command_rest ;;
-  request | work | stopped)
+  request | share | work | stopped)
     resolve_setup_instance
-    "command_$command"
+    "command_$command" "$@"
     ;;
   *) setup_usage ;;
   esac

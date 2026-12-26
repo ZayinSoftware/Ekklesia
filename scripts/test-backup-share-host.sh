@@ -10,11 +10,13 @@
 # The installer's own functions are run, not a copy of them (tests/installer-backup-destination.test.ts
 # runs the same functions with systemd stubbed, for every rule):
 #   1. a share whose server encrypts is mounted by the installer's unit, over SMB 3 with `seal` as
-#      the kernel reports it, enabled for boot after the network; what is written there reaches the
-#      server; a re-run verifies it again without remounting; and removing it unmounts the share,
+#      the kernel reports it, enabled for boot after the network; the installer writes a file of its
+#      own there, reads it back and removes it, and says how much room there is (ADR 0135 §9); what is
+#      written there reaches the server; a re-run verifies it again without remounting; and removing it unmounts the share,
 #      removes the unit and leaves the server's files as they were;
 #   2. a share whose server offers no encryption is refused: the mount fails, nothing is recorded,
-#      and BACKUP_SHARE=later then leaves no unit behind;
+#      and BACKUP_SHARE=later then leaves no unit behind; and one that can't be written to is refused
+#      and unmounted, and nothing is recorded;
 #   3. the transport is read from the live mount: the same server mounted by hand without `seal` is
 #      judged not encrypted, and with `seal`, encrypted;
 #   4. nothing the installation did not make is taken over: a share mounted by hand where the
@@ -30,12 +32,13 @@
 #      share mounted without `seal`; another installation that names the same computer is refused
 #      and leaves them untouched; and removing the service and the mount leaves the repositories on
 #      the share;
-#   6. the recovery keys and records (an operator's typing and terminal stood in for by files): R and
-#      R′ are added to the real repositories and K's keys repository is made through the real server,
-#      with the audit signing key in it; no value reaches the output, a file, or the server's log; and
-#      with the share mounted read-only by hand and no server or network at all, R, R′ and K each open
-#      their repository directly, K restoring the signing key; a re-run verifies it all again; and
-#      discard refuses an instance with a backup;
+#   6. the recovery kit (an operator's typing and terminal stood in for by files; ADR 0135 §7): the keys
+#      its code gives, R and R′, are added to the real repositories and K's keys repository is made
+#      through the real server, with the audit signing key in it, and the kit's record beside it; no
+#      value reaches the output, a file, that record, or the server's log; and with the share mounted
+#      read-only by hand and no server or network at all, R, R′ and K each open their repository
+#      directly, K restoring the signing key; a re-run verifies it all again; and discard refuses an
+#      instance with a backup;
 #   7. a whole backup run (slice S6b): the installation's PostgreSQL and object storage, made by the
 #      installer's own steps (migrations applied as an install run applies them, to this disposable
 #      database) from an image built from this commit; through the backup's storage identity every
@@ -48,6 +51,7 @@
 #   8. the nightly backup's timer (decision B4, slice S6b): the installer's own units, enabled and
 #      loaded from its files alone on real systemd; a tick starts the night's run when one is due and
 #      records it, the next finds nothing due, a tick while the instance's lock is held does nothing,
+#      the first tick after the recovery keys restores the first backup (here, one made by hand) once,
 #      a failed run leaves the service failed, and removing the units stops and removes the timer;
 #   9. the weekly restore check (slice S6c): `ekklesia-install backup --check` restores the newest
 #      complete run's dump into a disposable PostgreSQL of its own, as the owner role between two
@@ -98,12 +102,13 @@
 #      `restore --mode takeover`, its fencing confirmed, makes the run a new instance on another host's
 #      roots with the live signing key, checked against the anchors and verified, still isolated; and the
 #      real `install` takes it over: it leaves isolation, its backups continue in the run's repositories
-#      (this host's new keys added with R and R′, K proved, records 1 and 2 made again with the same keys
-#      and the new passwords, no value in a file, the output or the server's log); its first backup is a
+#      (this host's new keys added with the recovery kit, which stays, its code typed once in each of the
+#      two commands and no value in a file, the output or the server's log); its first backup is a
 #      whole run there, its anchors copy a checkpoint signed with the live key, and status names the old
-#      host's keys. The real `maintenance keys` on the new host, with R, R′ and the instance's name
+#      host's keys. The real `maintenance keys` on the new host, with the kit and the instance's name
 #      typed (S12-3b), removes them: they then open neither repository, R, R′ and the new host's own
-#      keys still do, status names none, and its backups and anchors go on.
+#      keys still do, status names none, and its backups and anchors go on. The real `maintenance kit`
+#      then makes a new kit without the old one, which opens nothing afterwards.
 #  16. rotation (ADR 0102 §15, slice S12-4) on C: the share account's password changed on its server,
 #      the real `rotate`, given the new one, replaces every credential the installer generated and both
 #      CAs; the share is mounted again with it; the old REST password, the backup's old storage
@@ -113,9 +118,9 @@
 #      credential, is a whole run, its anchors go on, and status shows the rotation.
 #  17. a compromise recovery (S12-5a), from a snapshot of the share the share's server makes and shares
 #      read-only, as a storage server's from before T is: the real `restore --mode takeover
-#      --compromised-from T` on a third host's roots (R, R′ and the live key's line typed, never K; the
-#      snapshot confirmed) restores the live installation's last run, which holds a session and a sign-in
-#      link, checked against every anchors copy; makes every credential the installer generated new, and
+#      --compromised-from T` on a third host's roots (the recovery kit typed, the keys repository never
+#      read; the snapshot confirmed) restores the live installation's last run, which holds a session
+#      and a sign-in link, checked against every anchors copy; makes every credential the installer generated new, and
 #      a new CA (C's runtime password and storage keys refused by D's services, D's accepted); makes a
 #      new signing key, the live one never on that host; records the live one as suspect from T in the
 #      audit service with the copies as evidence, which Doctor applies; ends that session and link and
@@ -123,9 +128,9 @@
 #      takes over. The same command against the live share, which holds a run after an earlier T, stops
 #      before anything.
 #  18. an in-place restore (ADR 0102 §15, slice S8-5) of the new host's live installation onto itself,
-#      from its newest complete run, by the real `restore --mode in-place` with R, R′ and the instance's
-#      name typed: every service stopped, its database, objects and module storage set aside and kept,
-#      the run restored isolated and checked against every anchors copy and the host's own checkpoint
+#      from its newest complete run, by the real `restore --mode in-place` with the recovery kit (or R
+#      and R′) and the instance's name typed: every service stopped, its database, objects and module
+#      storage set aside and kept, the run restored isolated and checked against every anchors copy and the host's own checkpoint
 #      file, which holds what was checkpointed after the run (acknowledged, the worker keeping the file
 #      as evidence), then out of isolation by an install run: a row written after the run is gone, its
 #      backups and anchors go on, and `--remove-replaced` removes what was kept aside. A second one,
@@ -319,6 +324,11 @@ lines=()
 while IFS= read -r line; do lines+=("$line"); done <"$installer"
 [[ "${lines[-1]}" == 'main "$@"' ]] || fail "the installer no longer ends with main."
 printf '%s\n' "${lines[@]:0:${#lines[@]}-1}" >"$work/installer.sh"
+# kit_function <functions> [<code>]: the installer's own, on a recovery kit's code. kit_values <code>: what
+# it gives, a line each: R, R′, the keys REST password and K. tests/installer-recovery-kit.test.ts checks
+# them against another implementation.
+kit_function() { bash -c 'source "$1"; kit_code="$3"; eval "$2"' bash "$work/installer.sh" "$1" "${2-}"; }
+kit_values() { kit_function 'for label in data anchors keys-rest keys; do kit_key "$label"; echo; done' "$1"; }
 
 # installer <instance> <share> <script>: the installer's functions, for one instance under $work.
 installer() {
@@ -371,6 +381,21 @@ when_unlocked() {
   return "$status"
 }
 
+# first_backup <state directory>: waits, for at most 10 minutes, until the instance's first backup, which
+# its install run started, has ended and been restored once to check it. It changes nothing, and fails
+# unless both succeeded, on the same run.
+first_backup() {
+  local attempt run
+  for attempt in $(seq 1 120); do
+    ! grep -qx 'result=failed' "$1/backup-status" 2>/dev/null || break
+    [[ ! -s "$1/backup-check-status" ]] || break
+    sleep 5
+  done
+  run="$(sed -n 's/^run=//p' "$1/backup-status" 2>/dev/null)"
+  [[ -n "$run" ]] && grep -qx 'result=succeeded' "$1/backup-status" &&
+    grep -qx 'result=passed' "$1/backup-check-status" && grep -qx "run=${run}" "$1/backup-check-status"
+}
+
 if starts_from_a; then
 
 # 1. A server that encrypts: mounted, sealed, enabled for boot after the network, and removed whole.
@@ -384,6 +409,8 @@ options="$(findmnt -rn -o FSTYPE,OPTIONS --mountpoint "$point")" || fail "nothin
 systemctl is-enabled --quiet "$unit" || fail "the share's unit is not enabled."
 [[ "$(systemctl show -p After --value "$unit")" == *network-online.target* ]] || fail "the share's mount does not wait for the network."
 [[ "$(systemctl show -p WantedBy --value "$unit")" == *remote-fs.target* ]] || fail "the share is not mounted at boot with the remote file systems."
+[[ "$output" == *"the backup share can be written to, and has "*" free"* ]] || fail "the installer does not say that the share can be written to, and its room: ${output}"
+[[ -z "$(docker exec "${servers[0]}" find /srv/backups -name '.ekklesia-check-*')" ]] || fail "the installer left its check's file on the share."
 printf 'written through the mount\n' >"$point/proof"
 [[ "$(docker exec "${servers[0]}" cat /srv/backups/proof)" == "written through the mount" ]] ||
   fail "what was written at the mount point did not reach the server."
@@ -393,7 +420,7 @@ mount_id() { awk -v point="$1" '$5 == point { id = $1 } END { print id }' /proc/
 before="$(mount_id "$point")"
 installer sealed //127.0.0.1/backups "$step" >/dev/null 2>&1 || fail "a re-run did not verify the mounted share again."
 [[ -n "$before" && "$(mount_id "$point")" == "$before" ]] || fail "a re-run remounted a share that was mounted and verified."
-pass "a share whose server encrypts is mounted by the installer's unit over SMB 3 with seal, enabled for boot after the network, written through, and verified again without remounting"
+pass "a share whose server encrypts is mounted by the installer's unit over SMB 3 with seal, enabled for boot after the network, checked with a file of its own and for room, written through, and verified again without remounting"
 installer sealed //127.0.0.1/backups 'remove_backup_mount "$(recorded_backup unit)"' >/dev/null ||
   fail "the share's mount could not be removed."
 ! findmnt -rn --mountpoint "$point" >/dev/null || fail "the share is still mounted after its removal."
@@ -412,6 +439,15 @@ fi
 installer refused later "$step" >/dev/null 2>&1 || fail "BACKUP_SHARE=later did not clean up the refused share."
 [[ -z "$(ls /etc/systemd/system | grep -F 'refused' || true)" ]] || fail "the refused share's unit is left behind."
 pass "a share whose server offers no encryption is refused, recorded nowhere, and BACKUP_SHARE=later leaves no unit behind"
+if output="$(installer unwritable //127.0.0.1/snapshot "$step" 2>&1)"; then
+  fail "a share that can't be written to was taken as a backup destination."
+fi
+[[ "$output" == *"a file could not be written to the backup share and read back, so it was refused and unmounted."* ]] ||
+  fail "the refusal does not say why: ${output}"
+[[ ! -e "$work/etc/unwritable/backup/destination" ]] || fail "a share that can't be written to was recorded."
+! findmnt -rn --mountpoint "$work/ekklesia-backup-share/.backup/unwritable" >/dev/null || fail "a share that can't be written to is still mounted."
+installer unwritable later "$step" >/dev/null 2>&1 || fail "BACKUP_SHARE=later did not clean up the share that can't be written to."
+pass "a share that can't be written to is refused and unmounted, and recorded nowhere"
 
 # 3. The transport, read from the live mount: without seal, not encrypted; with it, encrypted.
 manual="$work/ekklesia-backup-share/.backup/manual"
@@ -562,40 +598,55 @@ fi
   "$(snapshots)" == 1 ]] || fail "the other installation changed this one's repository."
 pass "another installation that names the same computer is refused, records nothing and leaves the repositories untouched"
 
-# 6. The recovery keys and records, through the real server, and read without it (ADR 0102 §12, §13).
-# An operator stands in: what they type is a file, and so is the terminal the records are shown on.
+# 6. The recovery kit, through the real server, and the repositories read without it with the keys it
+# gives (ADR 0102 §12, §13; ADR 0135 §7). An operator stands in: what they type is a file, and so is the
+# terminal the kit is shown on. `values` holds what the kit gives: R, R′, the keys REST password and K.
+# A key typed from a recovery record goes on working, so sections 11, 13 and 14 type them as one holds
+# them, and sections 15, 17 and 18 the kit's code.
 mkdir -p "$work/etc/service/audit-key"
 openssl genpkey -algorithm ed25519 -out "$work/etc/service/audit-key/signing-key.pem" 2>/dev/null
 # The line create-audit-key.sh prints when it makes the key, which the operator keeps off the server.
 audit_key_raw() { openssl pkey -in "$work/etc/service/audit-key/signing-key.pem" -pubout -outform DER | tail -c 32; }
 audit_key_line="ekklesia-audit-key-v1 $(audit_key_raw | sha256sum | cut -d ' ' -f 1) $(audit_key_raw | openssl base64 -A)"
 audit_key_body="$(sed -n 2p "$work/etc/service/audit-key/signing-key.pem")"
-values=()
-for _ in 1 2 3 4; do values+=("$(openssl rand 25 | base32 -w 0)"); done
-printf '%s\n' "${values[@]}" >"$work/values"
-printf '%s\n' "" "${values[0]}" "${values[1]}" "${values[0]}" "${values[1]}" \
-  "" "${values[2]}" "${values[3]}" "${values[2]}" "${values[3]}" >"$work/typed"
+kit="$(kit_function new_kit_code)"
+kit_shown="$(kit_function 'kit_grouped "$kit_code"' "$kit")"
+mapfile -t values < <(kit_values "$kit")
+[[ "$kit_shown" =~ ^([A-Z2-7]{4}-){7}[A-Z2-7]{4}$ && ${#values[@]} == 4 ]] || fail "no recovery kit could be made to type."
+printf '%s' "$kit" >"$work/kit"
+printf '%s\n' "" "$kit_shown" >"$work/typed"
 attended='exec {operator_input}<"$work/typed"; recovery_attended() { :; }; recovery_terminal_path="$work/terminal"
-  new_recovery_value() { local n; n=$(($(cat "$work/values-used" 2>/dev/null || echo 0) + 1)); echo "$n" >"$work/values-used"; sed -n "${n}p" "$work/values" | tr -d "\n"; }'
+  new_kit_code() { cat "$work/kit"; }'
 output="$(installer service //127.0.0.1/backups "${attended}; act_backup_recovery && verify_backup_recovery && backup_recovery_status" 2>&1)" ||
-  fail "the recovery keys and records were not made: ${output}"
-[[ "$output" == *"R, R′ and the keys repository made"* && "$output" == *"signing key         backed up in the keys repository"* &&
-  "$output" != *"does not name"* ]] || fail "status does not say the recovery keys were made: ${output}"
-[[ "$(grep -c 'BACKUP RECOVERY RECORD' "$work/terminal")" == 2 ]] || fail "the two records were not shown on the terminal."
+  fail "the recovery kit was not made: ${output}"
+[[ "$output" == *"recovery kit 1, made "*"; kept off this host"* && "$output" == *"signing key         backed up in the keys repository"* &&
+  "$output" != *"does not name"* && "$output" != *MISSING* ]] || fail "status does not say the recovery kit was made: ${output}"
+[[ "$(grep -c 'RECOVERY KIT 1: CONFIDENTIAL' "$work/terminal")" == 1 && "$(grep -cF -- "$kit_shown" "$work/terminal")" == 1 ]] ||
+  fail "the recovery kit was not shown on the terminal, once."
 server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-service_backup --filter label=com.docker.compose.service=rest-server)"
 logs="$(docker logs "$server" 2>&1)"
-for value in "${values[@]}" "$password"; do
+for value in "$kit" "$kit_shown" "${values[@]}" "$password"; do
   [[ "$output" != *"$value"* && "$logs" != *"$value"* ]] || fail "a recovery value reached the output or the server's log."
-  ! grep -rqF --exclude=typed --exclude=values --exclude=terminal --exclude=share.credentials -- "$value" "$work/etc" "$work/values-used" ||
-    fail "a recovery value was written to a file."
+  ! grep -rqF --exclude=share.credentials -- "$value" "$work/etc" || fail "a recovery value was written to a file."
 done
 [[ "$(cut -d: -f1 "$work/etc/service/backup/service/htpasswd")" == $'church-server\nchurch-server-anchors\nchurch-server-keys' ]] ||
   fail "the keys repository's REST user was not given to the server."
 docker exec "${servers[0]}" test -f /srv/backups/ekklesia-backups/church-server-keys/ekklesia/config ||
   fail "the keys repository is not on the share's server."
-pass "the recovery keys are added through the real server and the signing key backed up in its own repository, with no value in the output, a file, or the server's log"
+# The kit's record beside them holds the repositories' identifiers and the signing key's fingerprint, no
+# secret, and is authenticated by the kit alone.
+kit_record="$(docker exec "${servers[0]}" cat /srv/backups/ekklesia-backups/church-server-keys/kits/kit-1)" ||
+  fail "the recovery kit's record is not on the share's server."
+grep -qx "signing-key=$(cut -d ' ' -f 2 <<<"$audit_key_line")" <<<"$kit_record" &&
+  grep -qx "data=$(sed -n 's/^data=//p' "$work/etc/service/backup/repositories")" <<<"$kit_record" &&
+  grep -qx "keys=$(sed -n 's/^keys-repository=//p' "$work/etc/service/backup/recovery")" <<<"$kit_record" ||
+  fail "the recovery kit's record does not name its repositories and the signing key: ${kit_record}"
+for value in "$kit" "$kit_shown" "${values[@]}" "$password"; do
+  [[ "$kit_record" != *"$value"* ]] || fail "a recovery value is in the recovery kit's record."
+done
+pass "one recovery kit is made and typed back: the keys it gives are added through the real server and the signing key backed up in its own repository, with no value in the output, a file, the kit's record on the share, or the server's log"
 
-# Read with the records alone: the share mounted read-only by hand, restic with no network.
+# Read with the kit's keys alone: the share mounted read-only by hand, restic with no network.
 mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share.credentials" ||
   fail "the share could not be mounted read-only by hand."
 [[ "$(read_directly "${values[0]}" church-server/ekklesia snapshots --json | jq length)" == 1 ]] ||
@@ -782,17 +833,34 @@ night_missed() { sed -i 's/^backup-slot=.*/backup-slot=2000-01-01/' "$slot_file"
 [[ "$(slot backup)" == "$now_slot" && -n "$(slot check)" ]] ||
   fail "the schedule did not start from now: $(cat "$slot_file")"
 before="$(sed -n 's/^run=//p' "$status_file")"
-# The first tick has no backup due, but the night's certificates task (#135's daily task), which no
-# tick has run yet: it runs it, for real, and records the night.
+# Section 7's module directory is only files to back up, not a module: provision, in a restore check as
+# in the installation, discovers the installed modules and refuses it. From here on, none is installed.
+rm -rf -- "$work/ekklesia-backup-share/service/modules/example"
+# As an install run records them: the selection (none), and the first use. Section 14 restores both.
+printf 'selection=0\n' >"$work/etc/service/modules"
+printf 'owner-email=owner@example.org\npassword-breach-check=off\n' >"$work/etc/service/first-use"
+chmod 600 "$work/etc/service/modules" "$work/etc/service/first-use"
+check_status="$work/ekklesia-backup-share/service/backup-check-status"
+# The recovery keys (section 6) made the first backup and its restore check due. Section 7's run, made by
+# hand, is that backup, so this first tick makes none; it restores it once to check it. No night's backup
+# is due either, but the certificates' daily task (#135's), which no tick has run yet: it runs it, for
+# real, and records the night.
+[[ "$(field first-backup)" == due && "$(field first-check)" == due && ! -e "$check_status" ]] ||
+  fail "enrolling the recovery keys did not make the first backup and its check due: $(cat "$slot_file")"
 systemctl start "${maintenance}.service" ||
   fail "a tick with no backup due failed: $(journalctl -u "${maintenance}.service" --no-pager -o cat | tail -n 30)"
-[[ "$(sed -n 's/^run=//p' "$status_file")" == "$before" ]] || fail "a schedule set up now started a run at once."
+[[ "$(sed -n 's/^run=//p' "$status_file")" == "$before" ]] || fail "a schedule set up now started a run, though the first was made."
+[[ "$(field first-backup)" == started && "$(field first-check)" == started ]] &&
+  grep -qx 'result=passed' "$check_status" && grep -qx "run=${run}" "$check_status" ||
+  fail "the first tick did not restore the first backup to check it: $(cat "$slot_file" "$check_status" 2>&1)"
+journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "Restore check passed: run ${run}'s dump restores" ||
+  fail "the first tick's journal does not say what its restore check proved."
 [[ "$(slot backup)" == "$now_slot" && "$(field certificates-day)" == "$now_slot" &&
   "$(field certificates-result)" == "${now_slot} ok" ]] ||
   fail "the tick did not record the night's certificates: $(cat "$slot_file")"
 journalctl -u "${maintenance}.service" --no-pager -o cat | grep -q "Certificates: nothing needs the operator." ||
   fail "the tick's journal does not show the certificates' daily task."
-pass "the installer's timer and service are enabled and loaded from its files alone, tick every 15 minutes, start from now, and run the certificates' daily task"
+pass "the installer's timer and service are enabled and loaded from its files alone, tick every 15 minutes, start from now, restore the first backup once to check it, and run the certificates' daily task"
 
 # The off-host anchors' own pair (slice S7), every 5 minutes. No checkpoint file yet: a tick copies
 # nothing, and succeeds.
@@ -876,14 +944,6 @@ pass "removing the timer stops it and removes its units and claim"
 # 9. The weekly restore check (ADR 0102 §11, slice S6c), on demand. The newest complete run is the
 # tick's, section 8's: its failed run after it made no manifest. The installation's own PostgreSQL
 # is stopped (section 8), and stays so: the check never touches it.
-check_status="$work/ekklesia-backup-share/service/backup-check-status"
-# Section 7's module directory is only files to back up, not a module: provision, in the check as in
-# the installation, discovers the installed modules and refuses it. From here on, none is installed.
-rm -rf -- "$work/ekklesia-backup-share/service/modules/example"
-# As an install run records them: the selection (none), and the first use. Section 14 restores both.
-printf 'selection=0\n' >"$work/etc/service/modules"
-printf 'owner-email=owner@example.org\npassword-breach-check=off\n' >"$work/etc/service/first-use"
-chmod 600 "$work/etc/service/modules" "$work/etc/service/first-use"
 installation_volume="$(docker volume inspect --format '{{.CreatedAt}}' ekklesia-service_postgres-data)"
 output="$(bash "$installer" backup --check --answers "$work/service.answers" 2>&1)" ||
   fail "the restore check failed: ${output}"
@@ -1074,7 +1134,7 @@ count_now() {
 # R′ in place of R, and a plan not confirmed: nothing is removed.
 printf '%s\n' "${values[1]}" service >"$work/prune-typed"
 output="$(prune)" && fail "a prune with R′ in place of R succeeded."
-[[ "$output" == *"R does not open the data repository on the share; nothing was pruned."* ]] ||
+[[ "$output" == *"R does not open the data repository on the share. Check it against record 1; nothing was pruned."* ]] ||
   fail "a prune with R′ was refused for another reason: ${output}"
 printf '%s\n' "${values[0]}" no >"$work/prune-typed"
 output="$(prune)" && fail "a prune that was not confirmed succeeded."
@@ -1600,10 +1660,10 @@ if runs_part takeover; then
 # refused. The share account's password is then changed on the share's server, with no connection of the
 # old one left. Section 10's quiesced run then becomes instance `taken` (C) on another
 # host, its own configuration and state roots, by the real commands: `restore --mode takeover` (the
-# fencing confirmed, R, R′, K and the signing key's line typed) checks it against every anchors copy,
-# restores the live signing key and starts it isolated, verified; then `install` takes it over. It leaves
-# isolation, and its backups continue in the run's repositories: this host's new keys added with R and
-# R′, typed; K proved; records 1 and 2 made again with the same keys and this host's new passwords.
+# fencing confirmed, the recovery kit's code typed, and nothing else of the backups) checks it against
+# every anchors copy, restores the live signing key and starts it isolated, verified; then `install` takes it over. It leaves
+# isolation, and its backups continue in the run's repositories: this host's new keys added with the kit,
+# which stays; the share's new password is shown, to write on it.
 output="$(when_unlocked bash "$installer" fence --answers "$work/service.answers" --confirm service)" ||
   fail "the old host could not be fenced: ${output}"
 [[ "$output" == *"Fenced: nothing of instance service runs, ticks or holds the backup share on this host."* ]] ||
@@ -1649,26 +1709,28 @@ printf 'FROM %s\n' "$ekklesia_image" | docker build --quiet --label "org.ekklesi
 printf 'INSTANCE=taken\nETC_ROOT=%s\nSTATE_ROOT=%s\nRESTORE_SHARE=//127.0.0.1/backups\nRESTORE_SHARE_CREDENTIALS=%s\nRESTORE_COMPUTER=church-server\nHOSTNAME=ekklesia.example.org\nSTORAGE_HOSTNAME=storage.ekklesia.example.org\n' \
   "$taken_root/etc" "$taken_root/state" "$work/share-new.credentials" >"$work/taken.answers"
 # on_new_host <command> <arguments...>: the real command on C's host, its operator at a terminal stood
-# in for by files; the new keys REST password its records show is the one made here.
-keys_password="$(openssl rand 25 | base32 -w 0)"
+# in for by files; a new kit is the one $work/taken-kit holds, while there is one.
 on_new_host() {
   bash -c 'source "$1"; checkout="$2"; self_directory="$2/deploy"; scripts_directory="$2/deploy/scripts"
-    recovery_attended() { :; }; recovery_terminal_path="$3"; keys_password="$4"
-    new_recovery_value() { printf "%s" "$keys_password"; }
-    shift 4; main "$@"' bash "$work/installer.sh" "$repository_root" "$work/taken-terminal" "$keys_password" "$@" \
+    recovery_attended() { :; }; recovery_terminal_path="$3"
+    test_kit="${3%-terminal}-kit"; [[ ! -f "$test_kit" ]] || new_kit_code() { cat -- "$test_kit"; }
+    shift 3; main "$@"' bash "$work/installer.sh" "$repository_root" "$work/taken-terminal" "$@" \
     <"$work/taken-typed" 2>&1
 }
 taken_state="$taken_root/state/taken"
 taken_etc="$taken_root/etc/taken"
-printf '%s\n' "${values[0]}" "${values[1]}" "${values[3]}" "$audit_key_line" taken >"$work/taken-typed"
+printf '%s\n' "$kit_shown" taken >"$work/taken-typed"
 takeover_started="$(date +%s)"
 output="$(on_new_host restore --mode takeover --answers "$work/taken.answers")" || fail "the takeover restore failed: ${output}"
 for expected in "A takeover makes this host the live installation" \
+  "Recovery kit 1, made " "is the key recovery kit 1's record names" \
   "[7/19] restore-audit-key: the keys repository's copy of the audit signing key, read with K, proved by its fingerprint, and restored" \
   "EXPECTED TRUNCATION. An anchor holds links " "==> [18/19] services: starting every service, isolated" "Result: READY" \
   "It stays isolated until you take it over" "Verified: run ${quiesced_run}"; do
   [[ "$output$(cat "$work/taken-terminal")" == *"$expected"* ]] || fail "the takeover restore did not say: ${expected}: ${output}"
 done
+[[ "$(grep -o 'Type [^(:]*' "$work/taken-terminal" | tr '\n' '|')" == "Type the code from the recovery kit |Type the instance's name, taken, to confirm the old host is fenced|" ]] ||
+  fail "the takeover restore asked for more than the recovery kit's code and the fencing: $(grep -o 'Type [^:]*' "$work/taken-terminal")"
 grep -qx 'mode=takeover' "$taken_state/restore" && grep -qx 'result=verified' "$taken_state/restore" &&
   grep -qx 'computer=church-server' "$taken_state/restore" && grep -qx "run=${quiesced_run}" "$taken_state/restore" ||
   fail "the takeover is not recorded as verified: $(cat "$taken_state/restore")"
@@ -1707,16 +1769,15 @@ openssl rand -hex 16 | tr -d '\n' | bash -c '
 cp "$work/taken.answers" "$work/taken-install.answers"
 printf 'BACKUP_SHARE=//127.0.0.1/backups\nBACKUP_SHARE_CREDENTIALS=%s\nPASSWORD_BREACH_CHECK=off\n' \
   "$work/share-new.credentials" >>"$work/taken-install.answers"
-printf '%s\n' "${values[0]}" "${values[1]}" "${values[3]}" \
-  "" "${values[0]}" "${values[1]}" "${values[0]}" "${values[1]}" \
-  "" "$keys_password" "${values[3]}" "$keys_password" "${values[3]}" >"$work/taken-typed"
+printf '%s\n' "$kit" "" >"$work/taken-typed"
 : >"$work/taken-terminal"
 takeover_started="$(date +%s)"
 output="$(on_new_host install --answers "$work/taken-install.answers")" || fail "the install run did not take C over: ${output}"
+takeover_output="$output"
 for expected in "Taking over: instance taken, restored from run ${quiesced_run} and verified isolated, leaves isolation and becomes the live installation." \
   "backup-repositories: run ${quiesced_run}'s data and anchors repositories, taken over: this host's unattended keys added with R and R′" \
   "This host's keys are in the repositories run ${quiesced_run} came from." \
-  "The recovery keys are in their repositories and the signing key is backed up."; do
+  "Recovery kit 1 opens every backup, and the signing key is backed up with it."; do
   [[ "$output" == *"$expected"* ]] || fail "the install run did not say: ${expected}: ${output}"
 done
 grep -qx 'result=taken-over' "$taken_state/restore" && [[ ! -e "$taken_etc/isolation.yaml" ]] ||
@@ -1732,28 +1793,30 @@ for field in data anchors; do
   [[ "$(sed -n "s/^${field}=//p" "$taken_etc/backup/repositories")" == "$(sed -n "s/^${field}=//p" "$work/etc/service/backup/repositories")" ]] ||
     fail "C's ${field} repository is not the run's."
 done
-for field in data-key anchors-key keys-repository keys-key; do
+for field in made data-key anchors-key keys-repository keys-key kit kit-record; do
   [[ "$(sed -n "s/^${field}=//p" "$taken_etc/backup/recovery")" == "$(sed -n "s/^${field}=//p" "$work/etc/service/backup/recovery")" ]] ||
     fail "C's recovery record does not name the run's ${field}."
 done
 grep -qx "adopted=${quiesced_run}" "$taken_etc/backup/recovery" || fail "C's recovery record does not say it was taken over."
-[[ "$(grep -c 'BACKUP RECOVERY RECORD' "$work/taken-terminal")" == 2 ]] && grep -qF "Share password:      ${new_password}" "$work/taken-terminal" &&
-  grep -qF "$(printf '%s' "$keys_password" | sed 's/...../&-/g; s/-$//')" "$work/taken-terminal" ||
-  fail "records 1 and 2 were not shown again with the new share and keys REST passwords."
+grep -qF "RECOVERY KIT 1 KEEPS WORKING, with the same code." "$work/taken-terminal" &&
+  grep -qF "Password:         ${new_password}" "$work/taken-terminal" && ! grep -qF -- "$kit_shown" "$work/taken-terminal" ||
+  fail "the recovery kit was not kept, with the share's new password to write on it."
 taken_server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-taken_backup --filter label=com.docker.compose.service=rest-server)"
 logs="$(docker logs "$taken_server" 2>&1)"
-for value in "${values[0]}" "${values[1]}" "${values[3]}" "$keys_password" "$audit_key_body"; do
+for value in "$kit" "$kit_shown" "${values[@]}" "$audit_key_body"; do
   [[ "$output" != *"$value"* && "$logs" != *"$value"* ]] || fail "a recovery value or the signing key reached the output or the server's log."
   ! grep -rqF --exclude=signing-key.pem --exclude-dir=.backup -- "$value" "$taken_root" ||
     fail "a recovery value or the signing key was written to C's files."
 done
-pass "install takes C over: it leaves isolation, its backups continue in the run's repositories with this host's keys, and records 1 and 2 are made again with the same keys, no value in a file, the output or the server's log ($(($(date +%s) - takeover_started)) s)"
+pass "install takes C over: it leaves isolation, its backups continue in the run's repositories with this host's keys, and the recovery kit stays, its code typed once a run, no value in a file, the output or the server's log ($(($(date +%s) - takeover_started)) s)"
 
 # Its first backup is in the run's data repository, read with R; its anchors tick copies a checkpoint
 # signed with the live key, read with R′; status names the old host's keys, still in the repositories.
-output="$(when_unlocked bash "$installer" backup --answers "$work/taken-install.answers")" || fail "C's first backup failed: ${output}"
+[[ "$takeover_output" == *"The first backup starts now, and is then restored once to check it."* ]] ||
+  fail "the install run that took C over did not say that it starts C's first backup: ${takeover_output}"
+first_backup "$taken_state" ||
+  fail "C's first backup, or its restore check, did not succeed by itself: $(cat "$taken_state/backup-status" "$taken_state/backup-check-status" 2>&1)"
 taken_run="$(sed -n 's/^run=//p' "$taken_state/backup-status")"
-[[ "$output" == *"Backed up: run ${taken_run}, complete and checked"* ]] || fail "C's first backup did not complete: ${output}"
 output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.answers" 2>&1)" || fail "C's anchors tick failed: ${output}"
 taken_anchor="$(sed -n 's/^snapshot=//p' "$taken_state/anchors-status")"
 mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-new.credentials" ||
@@ -1767,14 +1830,14 @@ mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,crede
   fail "C's anchors copy is not of a checkpoint signed with the live key."
 umount -- "$work/read-only"
 output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)" || fail "status of C failed: ${output}"
-[[ "$output" == *"R, R′ and the keys repository taken over with run ${quiesced_run}'s repositories"* &&
+[[ "$output" == *"recovery kit 1, made "*", which came with run ${quiesced_run}'s repositories; kept off this host"* &&
   "$output" == *"data                a key the record does not name: "* &&
   "$output" == *"anchors             a key the record does not name: "* ]] ||
-  fail "status does not show C's records taken over, or the old host's keys: ${output}"
-pass "C's first backup is a whole run in the run's data repository, its anchors copy a checkpoint signed with the live key, and status names the old host's keys for attended removal"
+  fail "status does not show C's recovery kit, or the old host's keys: ${output}"
+pass "C's first backup, started by the install run that took it over and restored once to check it, is a whole run in the run's data repository, its anchors copy a checkpoint signed with the live key, and status names the old host's keys for attended removal"
 
-# The old host's keys, removed at a terminal by the real `maintenance keys` on C (slice S12-3b): R and
-# R′ typed, then the instance's name. A's unattended keys open the repositories until then, and neither
+# The old host's keys, removed at a terminal by the real `maintenance keys` on C (slice S12-3b): the
+# recovery kit's code typed, then the instance's name. A's unattended keys open the repositories until then, and neither
 # afterwards; R, R′ and C's own keys still do, and C's backups and anchors go on.
 old_key() { cat "$work/etc/service/backup/credentials/$1/key"; }
 mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-new.credentials" ||
@@ -1783,14 +1846,14 @@ read_directly "$(old_key data)" church-server/ekklesia cat config >/dev/null &&
   read_directly "$(old_key anchors)" church-server-anchors/ekklesia cat config >/dev/null ||
   fail "the old host's keys do not open the repositories before their removal."
 umount -- "$work/read-only"
-printf '%s\n' "${values[0]}" "${values[1]}" no >"$work/taken-typed"
+printf '%s\n' "$kit_shown" no >"$work/taken-typed"
 output="$(when_unlocked on_new_host maintenance keys --answers "$work/taken-install.answers")" && fail "maintenance keys ran without the instance's name."
 [[ "$output" == *"not confirmed; nothing was removed."* && "$output" == *"  data    1 key(s)"* && "$output" == *"  anchors 1 key(s)"* ]] ||
   fail "maintenance keys did not show the old host's keys and stop: ${output}"
-printf '%s\n' "${values[0]}" "${values[1]}" taken >"$work/taken-typed"
+printf '%s\n' "$kit_shown" taken >"$work/taken-typed"
 keys_started="$(date +%s)"
 output="$(when_unlocked on_new_host maintenance keys --answers "$work/taken-install.answers")" || fail "maintenance keys failed on C: ${output}"
-[[ "$output" == *"Removed 2 key(s) the record did not name: 1 from the data repository and 1 from the anchors repository. R, R′ and this host's own keys remain."* ]] ||
+[[ "$output" == *"Removed 2 key(s) the record did not name: 1 from the data repository and 1 from the anchors repository. The recovery kit's keys and this host's own keys remain."* ]] ||
   fail "maintenance keys did not remove the old host's keys: ${output}"
 grep -qx 'data=1' "$taken_state/backup-keys-status" && grep -qx 'anchors=1' "$taken_state/backup-keys-status" ||
   fail "the removal is not recorded: $(cat "$taken_state/backup-keys-status")"
@@ -1816,7 +1879,55 @@ output="$(when_unlocked bash "$installer" backup --answers "$work/taken-install.
 [[ "$output" == *"Backed up: run "*", complete and checked"* ]] || fail "C's backup did not complete after the old keys' removal: ${output}"
 output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.answers" 2>&1)" ||
   fail "C's anchors tick failed after the old keys' removal: ${output}"
-pass "maintenance keys on C, with R, R′ and the instance's name, removes the old host's keys: they open nothing, and C's backups and anchors go on ($(($(date +%s) - keys_started)) s)"
+pass "maintenance keys on C, with the recovery kit and the instance's name, removes the old host's keys: they open nothing, and C's backups and anchors go on ($(($(date +%s) - keys_started)) s)"
+
+# A new kit on C, by the real `maintenance kit` (ADR 0135 §7), which never asks for the old one: shown and
+# typed back, it opens every repository on the share, and the old kit nothing, though both open the same
+# backups' repositories. Sections 16 to 18 go on with it.
+old_kit_shown="$kit_shown"
+old_values=("${values[@]}")
+kit="$(kit_function new_kit_code)"
+kit_shown="$(kit_function 'kit_grouped "$kit_code"' "$kit")"
+mapfile -t values < <(kit_values "$kit")
+printf '%s\n' "" "$kit_shown" >"$work/taken-typed"
+: >"$work/taken-terminal"
+printf '%s' "$kit" >"$work/taken-kit"
+kit_started="$(date +%s)"
+output="$(when_unlocked on_new_host maintenance kit --answers "$work/taken-install.answers")" || fail "maintenance kit failed on C: ${output}"
+rm -f -- "$work/taken-kit"
+[[ "$output" == *"Recovery kit 2 opens every backup."* && "$output" == *"Recovery kit 1 opens nothing any more: destroy its copies."* ]] ||
+  fail "maintenance kit did not say what it replaced: ${output}"
+[[ "$(grep -c 'RECOVERY KIT 2: CONFIDENTIAL' "$work/taken-terminal")" == 1 && "$(grep -c 'Type ' "$work/taken-terminal")" == 1 ]] ||
+  fail "maintenance kit asked for more than the new kit's code typed back."
+taken_server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-taken_backup --filter label=com.docker.compose.service=rest-server)"
+logs="$(docker logs "$taken_server" 2>&1)"
+for value in "$kit" "$kit_shown" "${values[@]}"; do
+  [[ "$output" != *"$value"* && "$logs" != *"$value"* ]] || fail "the new kit reached the output or the server's log."
+  ! grep -rqF --exclude-dir=.backup -- "$value" "$taken_root" || fail "the new kit was written to C's files."
+done
+[[ "$(docker exec "${servers[0]}" sh -c 'cd /srv/backups/ekklesia-backups/church-server-keys && ls . kits' | tr '\n' ' ')" == ".: ekklesia kits  kits: kit-2 " ]] ||
+  fail "the share holds more of the keys repository than the new kit's."
+mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-new.credentials" ||
+  fail "the share could not be mounted read-only by hand."
+read_directly "${values[0]}" church-server/ekklesia cat config >/dev/null &&
+  read_directly "${values[1]}" church-server-anchors/ekklesia cat config >/dev/null &&
+  cmp -s <(read_directly "${values[3]}" church-server-keys/ekklesia dump latest signing-key.pem) "$taken_etc/audit-key/signing-key.pem" ||
+  fail "the new kit does not open every repository."
+[[ "$(read_directly "${values[0]}" church-server/ekklesia snapshots --json --tag "ekklesia-run=${quiesced_run}" | jq length)" == 3 ]] ||
+  fail "the new kit does not read the runs made before it."
+! read_directly "${old_values[0]}" church-server/ekklesia cat config >/dev/null 2>&1 &&
+  ! read_directly "${old_values[1]}" church-server-anchors/ekklesia cat config >/dev/null 2>&1 &&
+  ! read_directly "${old_values[3]}" church-server-keys/ekklesia cat config >/dev/null 2>&1 ||
+  fail "the old kit still opens a repository."
+umount -- "$work/read-only"
+printf '%s\n' "$old_kit_shown" >"$work/taken-typed"
+output="$(when_unlocked on_new_host maintenance prune --answers "$work/taken-install.answers")" && fail "the old kit still prunes."
+[[ "$output" == *"this recovery kit does not open the data repository on the share"* ]] || fail "the old kit was refused for another reason: ${output}"
+output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)" || fail "status of C failed: ${output}"
+[[ "$output" == *"recovery kit 2, made "* && "$output" != *"does not name"* && "$output" != *"NOT FINISHED"* && "$output" != *"NOT REMOVED"* ]] ||
+  fail "status does not show C's new kit alone: ${output}"
+output="$(when_unlocked bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's backup failed after the new kit: ${output}"
+pass "maintenance kit on C makes a new kit without the old one: it opens every backup, those made before it included, the old kit opens nothing, and C's backups go on ($(($(date +%s) - kit_started)) s)"
 
 # 16. Rotation (ADR 0102 §15; slice S12-4) on C, the live installation with backups. The share account's
 # password is changed on the share's server, then the real `rotate`, given the new one, replaces every
@@ -1925,8 +2036,8 @@ pass "after the rotation, C's backup is a whole run made with every new credenti
 # compromised from T. Its last run holds a session and a sign-in link, as an attacker's could be. The
 # share's server makes a snapshot of the share and shares it read-only, as a storage server's snapshot
 # from before T is; T is just after it. On a third host (D, instance `recovered`, roots of its own), the
-# real `restore --mode takeover --compromised-from T` reads that snapshot: R, R′ and the live key's line
-# typed, never K, and the snapshot confirmed. It restores C's last run, checked against every anchors
+# real `restore --mode takeover --compromised-from T` reads that snapshot: the recovery kit's code typed,
+# whose record names the live key, never K's repository read, and the snapshot confirmed. It restores C's last run, checked against every anchors
 # copy; makes every credential the installer generated new, and a new CA, C's refused by D's services
 # (S12-5b); makes a new signing key, the live one never on D; records the live one as suspect from T
 # in the audit service, with the copies as evidence, which Doctor applies; ends every session and link
@@ -1983,7 +2094,7 @@ on_recovered_host() {
 }
 recovered_state="$recovered_root/state/recovered"
 recovered_etc="$recovered_root/etc/recovered"
-printf '%s\n' "${values[0]}" "${values[1]}" "$audit_key_line" recovered >"$work/recovered-typed"
+printf '%s\n' "$kit_shown" recovered >"$work/recovered-typed"
 recovery_started="$(date +%s)"
 output="$(on_recovered_host restore --mode takeover --compromised-from "$compromised_from" --answers "$work/recovered.answers")" ||
   fail "the compromise recovery failed: ${output}"
@@ -2074,8 +2185,8 @@ pass "a compromise recovery from the share's snapshot before T restores C's last
 
 # Taking D over (S12-5b), by the real `install`. With no backup share, the old host's BACKUP_COMPUTER,
 # or no terminal, it stops before anything is changed. At a terminal, with a new BACKUP_COMPUTER, it leaves
-# isolation; makes new data, anchors and keys repositories under that name, with new R, R′ and K and
-# both records, typed back as section 6's operator types them, and backs D's signing key up there; and
+# isolation; makes new data, anchors and keys repositories under that name, with a recovery kit of its
+# own, typed back as section 6's operator types it, and backs D's signing key up there; and
 # has the owner set a new password, by the address the owner signs in with now, typed when asked.
 # reset-owner-password.js reads the password from a terminal alone, so the run has a real one,
 # script(1)'s: each answer is typed only once its prompt is shown, and the password is never echoed.
@@ -2094,7 +2205,7 @@ output="$(bash "$installer" install --answers "$work/recovered-install.answers" 
 sed -i 's/^BACKUP_COMPUTER=.*/BACKUP_COMPUTER=church-server-2/' "$work/recovered-install.answers"
 output="$(bash "$installer" install --answers "$work/recovered-install.answers" 2>&1 </dev/null)" &&
   fail "install took D over with no terminal."
-[[ "$output" == *"instance recovered is a compromise recovery of run ${compromised_run}: its takeover has the owner set a new password, and makes new backup repositories' recovery keys and records, at a terminal before anything is published."* ]] ||
+[[ "$output" == *"instance recovered is a compromise recovery of run ${compromised_run}: its takeover has the owner set a new password, and makes new backup repositories with a recovery kit of their own, at a terminal before anything is published."* ]] ||
   fail "install did not refuse to take D over with no terminal: ${output}"
 [[ -f "$recovered_etc/isolation.yaml" ]] && grep -qx 'result=verified' "$recovered_state/restore" ||
   fail "a refused takeover changed D: $(cat "$recovered_state/restore")"
@@ -2102,30 +2213,25 @@ mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,crede
   fail "the share could not be mounted read-only with the rotated password."
 taken_keys="$(data key list --json | jq -c '[.[].id] | sort') $(anchors key list --json | jq -c '[.[].id] | sort')"
 umount -- "$work/read-only"
-recovered_values=()
-for _ in 1 2 3 4; do recovered_values+=("$(openssl rand 25 | base32 -w 0)"); done
-printf '%s\n' "${recovered_values[@]}" >"$work/recovered-values"
+recovered_kit="$(kit_function new_kit_code)"
+mapfile -t recovered_values < <(kit_values "$recovered_kit")
+printf '%s' "$recovered_kit" >"$work/recovered-kit"
 owner_password="$(openssl rand -hex 16)"
 cat >"$work/recovered-takeover.sh" <<'TAKEOVER'
-# The real command on D's host, at script(1)'s terminal, with nothing it types echoed; the records on a
-# terminal of their own (a file), and new recovery values from a list.
+# The real command on D's host, at script(1)'s terminal, with nothing it types echoed; the recovery kit on a
+# terminal of its own (a file), its code the one made above.
 stty -echo
 source "$1"; checkout="$2"; self_directory="$2/deploy"; scripts_directory="$2/deploy/scripts"
-recovery_terminal_path="$3"; recovery_values="$4"
-new_recovery_value() {
-  local n
-  n=$(($(cat "${recovery_values}.used" 2>/dev/null || echo 0) + 1))
-  echo "$n" >"${recovery_values}.used"
-  sed -n "${n}p" "$recovery_values" | tr -d '\n'
-}
+recovery_terminal_path="$3"; test_kit="$4"
+new_kit_code() { cat "$test_kit"; }
 shift 4
 main "$@"
 TAKEOVER
 rm -f "$work/recovered-keys" "$work/recovered-typescript"
 mkfifo -m 600 "$work/recovered-keys"
 : >"$work/recovered-terminal"
-# The operator: the owner's address and password once each prompt is on the screen, then the records'
-# values. The records, and the question for the address, are on the terminal of their own.
+# The operator: the owner's address and password once each prompt is on the screen, then the kit's
+# code. The kit, and the question for the address, are on the terminal of its own.
 (
   exec 3>"$work/recovered-keys"
   shown() {
@@ -2144,8 +2250,7 @@ mkfifo -m 600 "$work/recovered-keys"
   shown "Confirm password: "
   printf '%s\r' "$owner_password" >&3
   shown "Reset the password of owner@example.org."
-  printf '%s\n' "" "${recovered_values[0]}" "${recovered_values[1]}" "${recovered_values[0]}" "${recovered_values[1]}" \
-    "" "${recovered_values[2]}" "${recovered_values[3]}" "${recovered_values[2]}" "${recovered_values[3]}" >&3
+  printf '%s\n' "" "$recovered_kit" >&3
   # Holding the terminal's input open until the run ends.
   exec sleep 3600
 ) &
@@ -2153,7 +2258,7 @@ operator=$!
 takeover_started="$(date +%s)"
 takeover_status=0
 timeout 1800 script -qfec "$(printf '%q ' bash "$work/recovered-takeover.sh" "$work/installer.sh" "$repository_root" \
-  "$work/recovered-terminal" "$work/recovered-values" install --answers "$work/recovered-install.answers")" \
+  "$work/recovered-terminal" "$work/recovered-kit" install --answers "$work/recovered-install.answers")" \
   "$work/recovered-typescript" <"$work/recovered-keys" >/dev/null || takeover_status=$?
 kill "$operator" 2>/dev/null || true
 wait "$operator" 2>/dev/null || true
@@ -2163,7 +2268,7 @@ for expected in "Taking over: instance recovered, restored from run ${compromise
   "backup-repositories: NEW data and anchors repositories under church-server-2, with their unattended keys: never run ${compromised_run}'s, under church-server" \
   "A compromise recovery: the platform owner sets a new password here, at the terminal, before anything is published." \
   "Reset the password of owner@example.org." \
-  "The recovery keys are in their repositories and the signing key is backed up." \
+  "Recovery kit 1 opens every backup, and the signing key is backed up with it." \
   "It is the live installation, recovered from a compromise from before ${compromised_from}. Its backups go to new repositories under church-server-2"; do
   [[ "$output" == *"$expected"* ]] || fail "the install run did not say: ${expected}: ${output}"
 done
@@ -2186,9 +2291,9 @@ for field in data anchors; do
 done
 [[ "$(sed -n 's/^keys-repository=//p' "$recovered_etc/backup/recovery")" != "$(sed -n 's/^keys-repository=//p' "$taken_etc/backup/recovery")" ]] &&
   ! grep -q '^adopted=' "$recovered_etc/backup/recovery" || fail "D's recovery record is C's, or says it adopted C's."
-[[ "$(grep -c 'BACKUP RECOVERY RECORD' "$work/recovered-terminal")" == 2 ]] &&
-  grep -qF "Installation 0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b, instance recovered, computer church-server-2." "$work/recovered-terminal" ||
-  fail "records 1 and 2 were not shown for church-server-2."
+[[ "$(grep -c 'RECOVERY KIT 1: CONFIDENTIAL' "$work/recovered-terminal")" == 1 ]] &&
+  grep -qF "Computer's name:  church-server-2" "$work/recovered-terminal" ||
+  fail "a recovery kit was not shown for church-server-2."
 mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-rotated.credentials" ||
   fail "the share could not be mounted read-only with the rotated password."
 read_directly "${recovered_values[0]}" church-server-2/ekklesia cat config >/dev/null &&
@@ -2200,26 +2305,26 @@ if read_directly "${values[0]}" church-server-2/ekklesia cat config >/dev/null 2
 [[ "$(data key list --json | jq -c '[.[].id] | sort') $(anchors key list --json | jq -c '[.[].id] | sort')" == "$taken_keys" ]] ||
   fail "D's takeover changed the keys of C's repositories."
 umount -- "$work/read-only"
-for value in "${recovered_values[@]}"; do
+for value in "$recovered_kit" "${recovered_values[@]}"; do
   [[ "$output" != *"$value"* ]] || fail "a recovery value reached the install run's output."
   ! grep -rqF --exclude-dir=.backup -- "$value" "$recovered_root" || fail "a recovery value was written to D's files."
 done
 output="$(bash "$installer" status --answers "$work/recovered-install.answers" 2>&1)" || fail "status of D failed: ${output}"
 [[ "$output" == *"; the live installation; a compromise recovery from before ${compromised_from}: new credentials, CA and signing key (the old one, ${old_fingerprint:0:16}…, suspect), the owner's password set at the terminal, and new backup repositories under church-server-2; church-server's stay on the share, untouched"* ]] ||
   fail "status does not show D taken over as a compromise recovery: ${output}"
-pass "install takes D over at a terminal: the owner sets a new password (never echoed), D leaves isolation, and its backups go to new repositories under church-server-2 with new R, R′ and K, its signing key backed up there; C's BACKUP_COMPUTER and no terminal are refused before anything, and C's repositories keep their keys ($(($(date +%s) - takeover_started)) s)"
+pass "install takes D over at a terminal: the owner sets a new password (never echoed), D leaves isolation, and its backups go to new repositories under church-server-2 with a recovery kit of their own, its signing key backed up there; C's BACKUP_COMPUTER and no terminal are refused before anything, and C's repositories keep their keys ($(($(date +%s) - takeover_started)) s)"
 
 # D's first backup is a whole run in its new data repository, read with its new R.
-output="$(when_unlocked bash "$installer" backup --answers "$work/recovered-install.answers")" || fail "D's first backup failed: ${output}"
+first_backup "$recovered_state" ||
+  fail "D's first backup, or its restore check, did not succeed by itself: $(cat "$recovered_state/backup-status" "$recovered_state/backup-check-status" 2>&1)"
 recovered_run="$(sed -n 's/^run=//p' "$recovered_state/backup-status")"
-[[ "$output" == *"Backed up: run ${recovered_run}, complete and checked"* ]] || fail "D's first backup did not complete: ${output}"
 mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-rotated.credentials" ||
   fail "the share could not be mounted read-only with the rotated password."
 [[ "$(read_directly "${recovered_values[0]}" church-server-2/ekklesia snapshots --json | jq -r '[.[] | .hostname] | unique | join(" ")')" == church-server-2 &&
   "$(read_directly "${recovered_values[0]}" church-server-2/ekklesia snapshots --json --tag "ekklesia-run=${recovered_run}" | jq length)" == 3 ]] ||
   fail "D's first backup is not a whole run, alone, in its new data repository."
 umount -- "$work/read-only"
-pass "D's first backup is a whole run in its new data repository, read with its new R"
+pass "D's first backup, started by the install run that took it over and restored once to check it, is a whole run in its new data repository, read with its new R"
 
 # The live share holds C's last run, made after an earlier T: the same command, planned against it, stops.
 sed 's|^RESTORE_SHARE=.*|RESTORE_SHARE=//127.0.0.1/backups|; s|^INSTANCE=.*|INSTANCE=planned|' "$work/recovered.answers" >"$work/planned.answers"
@@ -2232,8 +2337,8 @@ output="$(on_recovered_host restore --plan --mode takeover --compromised-from "$
 pass "a compromise recovery refuses a share that holds a run made at or after T, the share not the snapshot from before it"
 
 # 18. An in-place restore (ADR 0102 §15; slice S8-5) of C, the live installation, onto itself, from its
-# newest complete run, by the real `restore --mode in-place`: R and R′ typed, then the instance's name;
-# never K. Something is written after the run: a row in C's database, and an audit export, which the
+# newest complete run, by the real `restore --mode in-place`: the recovery kit's code typed, then the
+# instance's name. Something is written after the run: a row in C's database, and an audit export, which the
 # audit worker checkpoints. Every service stops; C's database, objects and module storage are set aside
 # and kept, the audit worker's state copied; the run is restored in their place, isolated, and checked
 # against every anchors copy and C's own checkpoint file as it was when the services stopped, which
@@ -2305,7 +2410,7 @@ retained_before=0
 [[ ! -d "$taken_state/audit/retained" ]] ||
   retained_before="$(find "$taken_state/audit/retained" -name 'checkpoints-restore-gap-*.json' | wc -l)"
 
-printf '%s\n' "${values[0]}" "${values[1]}" taken >"$work/taken-typed"
+printf '%s\n' "$kit_shown" taken >"$work/taken-typed"
 : >"$work/taken-terminal"
 in_place_started="$(date +%s)"
 output="$(when_unlocked on_new_host restore --mode in-place --answers "$work/in-place.answers")" || fail "the in-place restore failed: ${output}"
@@ -2320,7 +2425,7 @@ for expected in "An in-place restore replaces instance taken's data with run ${i
   [[ "$output$(cat "$work/taken-terminal")" == *"$expected"* ]] || fail "the in-place restore did not say: ${expected}: ${output}"
 done
 for value in "${values[0]}" "${values[1]}"; do
-  [[ "$output" != *"$value"* ]] || fail "R or R′ reached the in-place restore's output."
+  [[ "$output" != *"$value"* && "$output" != *"$kit_shown"* ]] || fail "the kit, R or R′ reached the in-place restore's output."
   ! grep -rqF --exclude-dir=.backup -- "$value" "$taken_root" || fail "R or R′ was written to C's files."
 done
 in_place_record="$taken_state/in-place/record"
@@ -2519,27 +2624,21 @@ BACKUP_COMPUTER=tunnel-server
 
 # on_tunnel_host <command> <arguments...>: the real command, from the copy, its operator's standard
 # input the file $tunnel_input names (a password, or what they type); and only with tunnel_attended=1,
-# at a terminal, stood in for by $work/tunnel-terminal. Each value the installer makes for a record is
-# the next line of $work/tunnel-values.
+# at a terminal, stood in for by $work/tunnel-terminal. The recovery kit's code it makes is $work/tunnel-kit's.
 tunnel_input=/dev/null
 tunnel_attended=0
 on_tunnel_host() {
   bash -c 'source "$1"; checkout="$2"; self_directory="$2/deploy"; scripts_directory="$2/deploy/scripts"
     if [[ "$3" == 1 ]]; then recovery_attended() { :; }; fi
-    recovery_terminal_path="$4"; values="$5"
-    new_recovery_value() {
-      local n
-      n=$(($(cat "$values.used" 2>/dev/null || echo 0) + 1))
-      echo "$n" >"$values.used"
-      sed -n "${n}p" "$values" | tr -d "\n"
-    }
+    recovery_terminal_path="$4"; test_kit="$5"
+    new_kit_code() { cat "$test_kit"; }
     shift 5; main "$@"' bash "$work/tunnel-installer.sh" "$tunnel_checkout" "$tunnel_attended" "$work/tunnel-terminal" \
-    "$work/tunnel-values" "$@" <"$tunnel_input" 2>&1
+    "$work/tunnel-kit" "$@" <"$tunnel_input" 2>&1
 }
-values=()
-for _ in 1 2 3 4 5; do values+=("$(openssl rand 25 | base32 -w 0)"); done
-# R, R′, the keys REST password and K for M's records; then N's new keys REST password.
-printf '%s\n' "${values[@]}" >"$work/tunnel-values"
+# M's recovery kit, and what it gives: R, R′, the keys REST password and K.
+kit="$(kit_function new_kit_code)"
+mapfile -t values < <(kit_values "$kit")
+printf '%s' "$kit" >"$work/tunnel-kit"
 
 # M's first run, with the token and no owner: the installation made, its tunnel provisioned at the fake
 # with its routes closed, its backups enrolled; the owner and the recovery keys pending, nothing public.
@@ -2614,17 +2713,16 @@ tunnel_input=/dev/null
   fail "M's run with its owner did not publish it, with the recovery keys pending (status ${status}): ${output}"
 [[ "$(cf_records | jq -r 'map(.content) | unique | join(",")')" == "${managed_tunnel}.cfargotunnel.com" &&
   "$(cf_records | jq length)" == 2 ]] || fail "M's records at the fake do not name its tunnel: $(cf_records)"
-# The recovery keys at the stood-in terminal: each record shown, then typed back from each copy.
-printf '%s\n' "" "${values[0]}" "${values[1]}" "${values[0]}" "${values[1]}" \
-  "" "${values[2]}" "${values[3]}" "${values[2]}" "${values[3]}" >"$work/tunnel-typed"
+# The recovery kit at the stood-in terminal: shown, then its code typed back.
+printf '%s\n' "" "$kit" >"$work/tunnel-typed"
 tunnel_input="$work/tunnel-typed"
 tunnel_attended=1
 output="$(when_unlocked on_tunnel_host install --answers "$work/managed-token.answers")" ||
   fail "M's run at the terminal did not finish: ${output}"
 tunnel_input=/dev/null
 tunnel_attended=0
-[[ "$(grep -c 'BACKUP RECOVERY RECORD' "$work/tunnel-terminal")" == 2 ]] || fail "M's two records were not shown on the terminal."
-pass "with its owner and a connected connector, M is published, both records naming its tunnel; at a terminal, its recovery keys are made"
+[[ "$(grep -c 'RECOVERY KIT 1: CONFIDENTIAL' "$work/tunnel-terminal")" == 1 ]] || fail "M's recovery kit was not shown on the terminal."
+pass "with its owner and a connected connector, M is published, both DNS records naming its tunnel; at a terminal, its recovery kit is made"
 
 # The off-host anchors hold a copy of M's checkpoint file before its run, as N's takeover restore checks
 # the run's audit history against them. A live backup copies none itself, and the timer's tick, every 5
@@ -2696,7 +2794,7 @@ printf 'INSTANCE=rebound\nETC_ROOT=%s/etc\nSTATE_ROOT=%s/state\nRESTORE_SHARE=%s
   "$rebound_root" "$rebound_root" "$tunnel_share" "$work/tunnel-share-new.credentials" >"$work/rebound-restore.answers"
 audit_key_raw="$(openssl pkey -in "$managed_etc/audit-key/signing-key.pem" -pubout -outform DER | tail -c 32 | openssl base64 -A)"
 audit_key_line="ekklesia-audit-key-v1 $(printf '%s' "$audit_key_raw" | openssl base64 -d -A | sha256sum | cut -d ' ' -f 1) ${audit_key_raw}"
-printf '%s\n' "${values[0]}" "${values[1]}" "${values[3]}" "$audit_key_line" rebound >"$work/tunnel-typed"
+printf '%s\n' "$kit" rebound >"$work/tunnel-typed"
 : >"$work/tunnel-terminal"
 requests="$(cf_get .requests)"
 tunnel_input="$work/tunnel-typed"
@@ -2718,15 +2816,12 @@ grep -qx "run=${managed_run}" "$rebound_etc/tunnel/cloudflare/restored" ||
 pass "a takeover restore puts back M's tunnel journal and ledger, fenced, with no token or clearance, checks the ledger, and ends verified ($(($(date +%s) - started)) s)"
 
 # The install run that takes it over: the operator's answers with the share and its new password. M's
-# R, R′ and K, typed as section 15's takeover types them; N's new keys REST password is the fifth value.
+# recovery kit, typed as section 15's takeover types it.
 tunnel_answers rebound "$rebound_root" "BACKUP_SHARE=${tunnel_share}
 BACKUP_SHARE_CREDENTIALS=${work}/tunnel-share-new.credentials
 " >"$work/rebound.answers"
 { cat "$work/rebound.answers" && echo "CLOUDFLARE_API_TOKEN_FILE=${cf_files}/admin"; } >"$work/rebound-token.answers"
-printf '4\n' >"$work/tunnel-values.used"
-printf '%s\n' "${values[0]}" "${values[1]}" "${values[3]}" \
-  "" "${values[0]}" "${values[1]}" "${values[0]}" "${values[1]}" \
-  "" "${values[4]}" "${values[3]}" "${values[4]}" "${values[3]}" >"$work/tunnel-typed"
+printf '%s\n' "$kit" "" >"$work/tunnel-typed"
 : >"$work/tunnel-terminal"
 tunnel_input="$work/tunnel-typed"
 tunnel_attended=1

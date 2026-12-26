@@ -464,7 +464,7 @@ secret.
 | `backup-schedule` | With a share: the nightly backup's systemd timer and service, and the off-host anchors' own pair ([Off-host anchors](#off-host-anchors)), each written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS`, `BACKUP_CHECK` and the retention (`BACKUP_KEEP_*`) recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
-| `backup-recovery` | With a share, at a terminal: the recovery keys, the keys repository holding the audit signing key, and the two recovery records, shown on the terminal alone and typed back from both copies of each. Pending, with exit status 3, without a terminal; with `later`, nothing | [Recovery keys and records](#recovery-keys-and-records) |
+| `backup-recovery` | With a share, at a terminal: the recovery kit, shown on the terminal alone and its code typed back, the recovery keys it gives, and the keys repository holding the audit signing key. Pending, with exit status 3, without a terminal; with `later`, nothing | [The recovery kit](#the-recovery-kit) |
 | `publish` | With `PROXY=tunnel`, last, and only once Doctor's checks passed and the owner exists: the clearance that opens the tunnel's path, then a bounded wait for the connector's token and local readiness through the gate. With `TUNNEL=managed`, whose path opened at `tunnel`, the routes and DNS records at Cloudflare instead, with the administrative token. Never removes a fence. Skipped while the owner is pending. With `PROXY_LISTEN`, last and under the same conditions: the listener for proxies on other machines opens, once its attended check has passed ([A proxy on another machine](#a-proxy-on-another-machine)). With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel), [A tunnel the installer makes](#a-tunnel-the-installer-makes) |
 
 **Re-runs and interruptions.** Run it again after any failure or interruption:
@@ -678,6 +678,12 @@ With a share, the host needs systemd and cifs-utils (`mount.cifs`). The installe
   remote file systems, so it mounts at boot;
 - **reads the encryption back from the live mount**, as the kernel reports it. A share found mounted
   without it is **refused** and unmounted, and nothing is recorded (ADR 0103 §4);
+- **checks that a new share can hold backups** (ADR 0135 §9): it writes a small file of its own there
+  (`.ekklesia-check-…`), reads it back and removes it, and reads the free space. A share that can't be
+  written to, or whose files can't be removed, is refused the same way. So is one with less free than
+  this installation holds now, with 1 GiB to spare. Below 10 GiB to spare, the run says so. A share
+  that gives no sizes is taken as unknown, never as full. A takeover is never stopped by a full share,
+  since the old backups are what filled it: the run says so and goes on;
 - **then records the destination** in `<ETC_ROOT>/<instance>/backup/destination`. From then on an
   install run never changes it: an answers file may repeat `BACKUP_SHARE` or leave it out. Until
   then, a corrected answer simply replaces a share that failed, and `later` removes what it left.
@@ -701,8 +707,9 @@ record and the report carry a `backups` section. Doctor's `backup.storage` shows
 `status` shows the same, read from the live mount.
 
 **The storage's protections are yours** (ADR 0103 §1): who can reach it, deletion protection,
-redundancy, offsite retention, capacity and monitoring. Ekklesia never probes the storage. Record
-what is in place, or known not to be, with your name and a note:
+redundancy, offsite retention, capacity over time and monitoring. Apart from the check of a new share
+above, Ekklesia never probes the storage. Record what is in place, or known not to be, with your name
+and a note:
 
 ```sh
 sudo deploy/ekklesia-install confirm backup-storage --instance main --protection deletion-protection \
@@ -777,85 +784,114 @@ is recorded as soon as it is made, so a run interrupted between them keeps what 
 
 Every install run verifies the server again, through its CA, with each user. `status` shows whether
 it is running and whether each repository opens. The repositories hold no backup until the backup
-job's slice; the recovery keys, the keys repository for the audit signing key, and the recovery
-records you keep off this host come before it ([Recovery keys and records](#recovery-keys-and-records)).
+job's slice; the recovery kit you keep off this host, and the keys repository for the audit signing
+key, come before it ([The recovery kit](#the-recovery-kit)).
 
-#### Recovery keys and records
+#### The recovery kit
 
 The keys this host holds open its backups only while this host exists. The `backup-recovery` step,
-the last, makes what opens them without it (ADR 0102 §12), once, with you at a terminal:
+the last, makes what opens them without it (ADR 0102 §12, ADR 0135 §7), once, with you at a terminal:
+**one recovery kit, with one code.** The kit shows the code, the backup place, its login and password,
+and this computer's name there: all a restore on another server asks for. The backups are not in it.
 
-- **R and R′,** recovery keys for the data and anchors repositories, added beside the host's own
+The code is 8 groups of 4 letters and digits (A to Z and 2 to 7, so no 0, 1, 8 or 9 to mistake for a
+letter), as `ABCD-EFGH-…`. The last character of each group checks the group and its place, so a
+mistyped group is named, and only that group is asked for again.
+
+**How it runs.** The installer shows the kit alone. Write it down twice, on paper, and press Enter.
+The screen and its scrollback are cleared, and you type the code back, once, from what you wrote: that
+is what is checked, not a code read off the screen. If a group doesn't match, the kit is shown again
+so you can correct your copies, and only that group is asked for. After three showings it stops:
+nothing was added, the kit is thrown away, and the next run makes a new one. Typing is forgiving:
+lower case, spaces and hyphens are fine, and 0, 1 and 8 are read as O, I and B.
+
+**In the browser setup** (`deploy/ekklesia-setup`) the kit is a page to download or print instead, and
+the end of its code, typed from the copy, says that there is one. The installer then takes the code
+from a file of root's in memory (`install --kit FILE`), and shows and asks nothing.
+
+Keep the two copies in different places, and never on this computer. **Whoever holds the kit and
+reaches the share can read everything the installation holds.**
+
+**What the code gives.** Four values are derived from it (HKDF-SHA-256), and none is kept on this host:
+
+- **R and R′,** the recovery keys of the data and anchors repositories, added beside the host's own
   unattended keys;
-- **the keys repository,** `/<computer>-keys/ekklesia` on the share, with a REST user of its own,
-  `<computer>-keys`, and its own key **K.** It holds the audit signing key alone, backed up into it
-  once. The host never keeps its REST password or K: the server keeps only a bcrypt hash of the
-  password, and nothing runs as that user unattended;
-- **two recovery records,** which you write down. **Record 1** has the share, its account and
-  password, the data and anchors repositories, R and R′: with the share, it reads every backup and
-  every secret in them. **Record 2** has the keys repository, its REST password and K, and not the
-  share's account. No credential is on both.
+- **the keys repository's REST password and its key K.** That repository,
+  `/<computer>-keys/ekklesia` on the share, with a REST user of its own, `<computer>-keys`, holds the
+  audit signing key alone, backed up into it once. The server keeps only a bcrypt hash of the password,
+  and nothing runs as that user unattended.
 
-Each value is 40 characters, in groups of five, of the letters A to Z and the digits 2 to 7 (no 0, 1,
-8 or 9 to mistake for a letter), with a six-character check code beside it.
+**The kit's record** is a small file on the share, `ekklesia-backups/<computer>-keys/kits/kit-<number>`.
+It names the installation, the repositories the kit opens and the audit signing key's fingerprint,
+and only the kit can make or check one. It holds no secret. A restore reads the fingerprint there, so
+you never type the signing key's line. If it is lost or changed, `status` says so, and the next
+install run at a terminal asks for the code and writes it again.
 
-**How it runs.** The installer shows record 1 alone. Write it down twice, on paper, and press Enter.
-The screen and its scrollback are cleared, and you type each value back from the first copy, then
-from the second. What is checked is what you wrote down, not a code read off the screen. A value that
-doesn't match shows the record again, so you can correct that copy, and asks only for what didn't
-match; a value that matched isn't asked again. After three showings it stops: nothing was added, the
-values are thrown away, and the next run makes new ones. Record 2 follows the same way. Typing is
-forgiving: lower case, spaces and hyphens are fine, and 0, 1 and 8 are read as O, I and B. Only then
-are R and R′ added, the keys REST user given to the server, and the keys repository made with the
-signing key in it. The host keeps only their identifiers, in
-`<ETC_ROOT>/<instance>/backup/recovery`, the record and `status`.
+**Two recovery records in place of a kit.** An installation whose backups were set up by release
+0.2.11 has two records on paper instead: record 1 with R and R′, record 2 with the keys repository's
+REST password and K, each value 40 characters in groups of five. They go on working. Wherever a
+command asks for the kit's code or a key by its name, it takes either: the code, once a run, or each
+key as the record shows it.
 
-Keep each record's two copies in different places, apart from the other record's, and never on this
-computer. Where is your decision. Whoever holds record 1 and reaches the share can read everything
-the installation holds.
-
-**Where the records go, and where they don't.** The records and the prompts are written to the
-terminal itself (`/dev/tty`), never to standard output or standard error, so a run whose output is
-redirected, piped through `tee`, or kept in a log has none of them. Nothing of a record is written to
-a file, an argument, or the environment. The step runs only when its input is a terminal: without one,
+**Where the kit goes, and where it doesn't.** The kit and the prompts are written to the terminal
+itself (`/dev/tty`), never to standard output or standard error, so a run whose output is redirected,
+piped through `tee`, or kept in a log has none of them. The code is never written to a file, an
+argument, or the environment. The step runs only when its input is a terminal: without one,
 as from a script, it makes nothing and stays **pending**; the run goes on, exits with status 3, and
 `status` says so. Run the installer again at a terminal to finish it. It refuses to run with shell
-tracing on (`bash -x`), which would write every value to its trace.
+tracing on (`bash -x`), which would write the code to its trace.
 
 **What clearing the screen can't do.** It sends the terminal's clear-screen and clear-scrollback
 sequences, which most terminal emulators honour; some keep their scrollback anyway. Clearing never
-reaches anything that recorded the screen while the record was on it:
+reaches anything that recorded the screen while the kit was on it:
 - a terminal recorder (`script`, asciinema), or an SSH client's or terminal emulator's own session log;
 - a terminal multiplexer's history: in tmux or screen, clear it afterwards (`tmux clear-history`) or
   close that window;
 - a shared or recorded screen, or a remote console (a server's KVM or IPMI) that records;
 - a camera.
 
-Run the step where nothing records the screen, and close the terminal when it is done. The values you
-type back appear on the screen as you type them, and are cleared with the rest.
+Run the step where nothing records the screen, and close the terminal when it is done. The code you
+type back appears on the screen as you type it, and is cleared with the rest.
 
-**If it's interrupted.** Until both records are confirmed, nothing was added: a run interrupted then
-makes new values. Once they are confirmed, the host keeps each value's check code, never the value,
-in `<ETC_ROOT>/<instance>/backup/recovery.pending`, and `status` says the step was interrupted. The
-next run at a terminal asks for only the values it still needs, typed from your records, and accepts
-each only when it matches its check code. A key an interrupted run already added is found, and
-recorded, never added again. Nothing confirmed is ever replaced, so no repository is left with a
-recovery key that your records don't hold. If you no longer have the records of an interrupted run,
-don't remove anything: replacing recovery keys is attended maintenance that comes with a later slice.
-The keys repository's identifiers are kept together, with the signing key's digest, or not at all: a
-run interrupted before they were kept writes the keys repository again. A run interrupted after it
-wrote the final record, before it removed `recovery.pending`, is finished by the next install run,
-which needs no value: it checks that the record matches the progress file, then removes it.
+**If it's interrupted.** Until the code is typed back, nothing was added: a run interrupted then makes
+a new kit, and what you wrote down is worthless. Once it is confirmed, the host keeps a six-character
+check code of it, never the code, in `<ETC_ROOT>/<instance>/backup/recovery.pending`, and `status`
+says the step was interrupted. The next run at a terminal asks for the kit's code, checks it, and goes
+on. A key an interrupted run already added is found, and recorded, never added again. Nothing
+confirmed is ever replaced, so no repository is left with a recovery key that your kit doesn't give.
+If you no longer have the kit of an interrupted run, don't remove anything: only that kit's code
+finishes it. The keys repository's identifiers are kept
+together, with the signing key's digest, or not at all: a run interrupted before they were kept writes
+the keys repository again. A run interrupted after it wrote the final record, before it removed
+`recovery.pending`, is finished by the next install run, which needs no code: it checks that the
+record matches the progress file, then removes it.
 
 **Afterwards.** Every install run verifies that R and R′ are still in their repositories, that the
 keys repository's key and the signing key's backup are on the share, and that the signing key is the
-one backed up. It stops if the signing key changed: backing up a new one needs record 2, with key
-rotation in a later slice. `status` names any key in a repository that the record doesn't, such as
-one an interrupted run added before its records were lost. Removing one is attended maintenance.
+one backed up. It stops if the signing key changed: key rotation comes in a later slice. `status` names any key in a repository that the installation's record
+doesn't, such as one an interrupted run added before its kit was lost. Removing one is attended
+maintenance.
+
+**A new kit** ([Making a new recovery kit](#making-a-new-recovery-kit)) replaces a lost one, or the two
+recovery records, while the server works.
 
 **Reading the backups without this host or its server** (ADR 0102 §13). Mount the share read-only
 on any computer with restic, and open a repository directly with its recovery key, which restic asks
-for:
+for. A kit's code gives the keys on any computer with Python 3, without Ekklesia. Do it on one you
+trust, where nobody reads the screen:
+
+```sh
+python3 -c '
+import base64, hashlib, hmac
+sha256 = hashlib.sha256
+typed = input("Code: ").upper().translate(str.maketrans("018", "OIB", " -")).encode()
+kit = hmac.new(b"ekklesia-recovery-kit-v1", typed, sha256).digest()
+for name, label in (("R", b"data"), ("R\u2032", b"anchors"), ("K", b"keys")):
+    print(name, base64.b32encode(hmac.new(kit, label + b"\1", sha256).digest()[:25]).decode())
+'
+```
+
+Then, with the share mounted:
 
 ```bash
 sudo mount -t cifs //nas.example.org/backups /mnt/backups -o ro,vers=3.1.1,seal,username=backup
@@ -863,11 +899,37 @@ restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>/ekklesia snapshots 
 restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>-keys/ekklesia snapshots      # K
 ```
 
+#### Making a new recovery kit
+
+While the server works, it can always make a new kit: when a copy was lost or seen by someone, or in
+place of the two recovery records of release 0.2.11. The old kit is not asked for.
+
+```sh
+sudo deploy/ekklesia-install maintenance kit --instance main
+```
+
+1. **The new kit is shown and typed back,** as the first one was. It has the next number.
+2. **Its keys are added** to the data and anchors repositories with this host's own keys, and the audit
+   signing key is backed up with it in a new keys repository.
+3. **It opens every repository, on the share itself.** Until then the old kit keeps working.
+4. **What it replaces is removed:** the old recovery keys, the old keys repository and the old kit's
+   record. Only those: a key neither kit names is left to `maintenance keys`. Destroy the old copies.
+
+Every backup made before opens with the new kit, since the repositories stay. **Removing a key doesn't
+undo what was read with it:** someone who had the old kit and still reaches the share could keep reading
+the backups. If that may be so, change the share account's password on its server too, and give it to
+`rotate` ([Replacing credentials](#replacing-credentials)).
+
+It runs at a terminal alone, under the instance's lock, and refuses shell tracing. Interrupted at any
+point, run it again: it goes on with the new kit's code. If you no longer have that, press Enter, and
+another kit is made that replaces it too. Its progress is `<ETC_ROOT>/<instance>/backup/recovery.new-kit`,
+which holds a check code, never the code, and `status` says when one is unfinished.
+
 #### The backup job
 
 `ekklesia-install backup` makes one **online backup run** into the data repository (ADR 0102 §11),
 under the instance's lock, while the installation keeps serving. It runs only when backups are
-configured, the recovery keys are enrolled (so the backup can be read without this host), and the
+configured, the recovery kit is made (so the backup can be read without this host), and the
 share is mounted with encryption required; it starts the backup service if it isn't running. A run
 has three parts, each a restic snapshot tagged `ekklesia-run=<run>` and `ekklesia-part=<part>`:
 
@@ -1020,8 +1082,14 @@ forward, so the timer doesn't name the backup's time. It is
   (03:00 for 02:30); the night they go back, a time that shows twice runs at the first.
 - **Missed nights, once.** A host that was off at `BACKUP_TIME` runs when it is back; one off for
   several nights runs once, not once for each.
-- **From now.** A schedule set up, or given another time, starts with the next `BACKUP_TIME`: an
-  install run never starts a backup in the working day. Run one now with `ekklesia-install backup`.
+- **The first at once.** A share is not yet a backup. The install run that makes the recovery kit
+  starts the first backup as it ends, and that backup is then restored once to check it, as the
+  [weekly check](#the-weekly-restore-check) does. Both go on by themselves, in a few minutes, whether the
+  installation is new or taken over from another host. Until they end, another installer command is
+  refused, because they hold the instance's lock; `status` says so. Each is tried once: a
+  first backup that fails leaves the next to `BACKUP_TIME`, and the check to the first that succeeds.
+- **Then from now.** Apart from that first one, a schedule set up, or given another time, starts with
+  the next `BACKUP_TIME`. Run one at any time with `ekklesia-install backup`.
 - **One attempt.** The slot is recorded before the run starts. A run that fails waits for the next
   night, and the service shows the failure; `backup.recent` warns at once, and `ekklesia-install
   status` says why.
@@ -1096,7 +1164,10 @@ installation runs, not only that its bytes are whole, which `restic check` prove
    the check. Only when it holds no copy yet, and the run took none with it, is there nothing to
    compare (Doctor's `audit.anchors` says so), and the check says that; a copy the run names must be
    there and be read, or the check fails. Each copy is a restic process of its own, so the weekly
-   check reads these two; a restore reads every one.
+   check reads these two; a restore reads every one. A host that took the installation over first
+   copies a checkpoint of its own, and the first check waits for it: until then the newest copy is the
+   old host's, which can hold what the restore lost
+   ([ADR 0122](../docs/architecture/decisions/0122-later-restore-checks-and-history-an-earlier-restore-lost.md)).
 
 The disposable PostgreSQL and its data are removed when the check ends, whatever its result, and the
 check then makes sure they are gone. A check whose disposable PostgreSQL or data is still there
@@ -1105,7 +1176,8 @@ check stopped part-way left is removed by the next check, which says so. The che
 this installation made: everything Compose makes for the project carries the installation's id, and
 the project's name alone is not proof. If a container, volume or network of `<project>_check` exists
 that this installation did not make, the check removes nothing of that project, never starts in it,
-and fails until that is removed. A week's check is tried once. A tick that finds a nightly backup due as well runs the backup first, so the check checks that
+and fails until that is removed. A week's check is tried once. The first
+of all follows the [first backup](#the-nightly-backup) at once. A tick that finds a nightly backup due as well runs the backup first, so the check checks that
 night's run. Run one now with `ekklesia-install backup --check`; it takes the instance's lock, as a
 backup does.
 
@@ -1126,16 +1198,17 @@ sudo deploy/ekklesia-install backup --check --instance main     # a restore chec
 
 Nothing is ever removed from the backups on a schedule. The backup service is append-only for every
 key the host keeps, and nothing on this host holds a credential that deletes: what is removed is
-removed by **an operator at a terminal, with the recovery key R** from record 1
-([Recovery keys and records](#recovery-keys-and-records); ADR 0102 §11). Run it every month or two,
+removed by **an operator at a terminal, with the recovery kit**
+([The recovery kit](#the-recovery-kit); ADR 0102 §11). Run it every month or two,
 or when the share fills:
 
 ```sh
 sudo deploy/ekklesia-install maintenance prune --instance main
 ```
 
-1. **R, typed** from record 1, is checked first: it must open the data repository and be the key
-   this installation recorded as R. The screen is cleared once it is typed. It reaches restic on its
+1. **The kit's code, typed,** gives R (or R itself, from a recovery record), which is checked first: it
+   must open the data repository and be the key this installation recorded as R. The screen is cleared
+   once it is typed. It reaches restic on its
    standard input alone, never an argument, a file, or the output, and the command refuses to run
    with shell tracing on.
 2. **restic works on the data repository directly,** on the encrypted share, never through the
@@ -1230,9 +1303,10 @@ place of the installation's own data ([Restoring in place](#restoring-in-place))
   machine, once the old host is fenced) restore onto a host where the instance does not exist: no
   directory and no Docker container, volume or network of it. `in-place` (an upgrade's rollback)
   restores the instance onto itself, from its own share, a run of its own installation.
-- **Attended.** At a terminal, under the instance's lock, it asks for R and R′, typed from recovery
-  record 1 ([Recovery keys and records](#recovery-keys-and-records)). Each reaches restic's standard
-  input alone, never an argument, the environment, a file or the output.
+- **Attended.** At a terminal, under the instance's lock, it asks for the recovery kit's code, once
+  ([The recovery kit](#the-recovery-kit)), and checks it against the kit's record on the share. With two
+  recovery records instead, it asks for R and R′, from record 1. Each key reaches restic's standard
+  input alone, and the code nothing: never an argument, the environment, a file or the output.
 - **The share, read-only.** The restore mounts `RESTORE_SHARE` itself, read-only, over SMB 3 with
   encryption required (`seal`), at `<STATE_ROOT>/.restore/<instance>`, and unmounts it when it ends,
   whatever its result; a mount an interrupted restore left is unmounted first. Nothing is mounted over
@@ -1250,8 +1324,8 @@ place of the installation's own data ([Restoring in place](#restoring-in-place))
   and whether a quiesced run's own copy is among them. With none, a restore would stop at its anchors
   step. What the copies' checkpoints say is read later, by the platform's own reader, when a restore
   checks the audit history against them.
-- **The keys repository.** Whether the share holds one for `RESTORE_COMPUTER`. A plan never asks for
-  K; without `--plan`, a proof or takeover restore does.
+- **The keys repository.** Whether the share holds one for `RESTORE_COMPUTER`. A plan never opens it;
+  without `--plan`, a proof or takeover restore does.
 
 ```sh
 sudo deploy/ekklesia-install restore --mode proof --answers restore.env --plan
@@ -1278,16 +1352,17 @@ with `PROXY=none` and `BACKUP_SHARE=later`, which a restore takes and refuses to
   the run's selection, from the run's module storage, each checked by the image's own verifier against
   the run's modules record; nothing is fetched. Its initial owner and breach check are the run's.
   Answers may repeat any of these; one that differs is refused.
-- **The audit signing key, proved (§15 step 4).** After R and R′, the restore asks for K, typed from
-  recovery record 2, and for the signing key's `ekklesia-audit-key-v1 <fingerprint> <public key>`
-  line that `create-audit-key.sh` printed when the key was made and you kept off the server (or its
-  fingerprint alone). K reads the keys repository's listing whole, as the prune reads a listing
-  (every snapshot this computer's signing key, or the restore stops), then its newest copy; the key
-  passes from restic to `openssl` through a pipe, never a file, and its fingerprint must be the line's,
-  or the restore stops before anything of the instance is composed. A proof restore keeps only the
-  fingerprint (`<STATE_ROOT>/<instance>/restore-key`): its audit worker never runs with the key. A restore
-  continued later reads the recorded copy again with the K and the line typed then, and proves it
-  again unless both still agree with it.
+- **The audit signing key, proved (§15 step 4).** The kit gives K, and its record on the share the
+  signing key's fingerprint, so nothing more is typed. Without a kit, or where its record is gone, the
+  restore asks for K, from recovery record 2, or for the signing key's
+  `ekklesia-audit-key-v1 <fingerprint> <public key>` line that `create-audit-key.sh` printed when the
+  key was made and you kept off the server (or its fingerprint alone). K reads the keys repository's
+  listing whole, as the prune reads a listing (every snapshot this computer's signing key, or the
+  restore stops), then its newest copy; the key passes from restic to `openssl` through a pipe, never a
+  file, and its fingerprint must be that one, or the restore stops before anything of the instance is
+  composed. A proof restore keeps only the fingerprint (`<STATE_ROOT>/<instance>/restore-key`): its
+  audit worker never runs with the key. A restore continued later reads the recorded copy again with
+  the kit, or the K and the line typed then, and proves it again unless both still agree with it.
 - **Restored, never generated.** Every env file, so the credentials match the dump's roles, the
   objects' identity and each other; the installation CA with its server certificates; and, where the
   run had one (`CERTIFICATES=private-ca`), the site CA, which every member's device trusts. Each must be
@@ -1408,13 +1483,14 @@ differences, and then `install` takes it over.
   repository the same key opens), and a keys repository that is gone: it never makes one in its place.
   `BACKUP_COMPUTER` is the run's (another is
   refused: new repositories belong to recovery from a compromise). The new backup service has new
-  REST credentials and unattended keys. At a terminal, the install run asks for R and R′ from record 1
-  and adds this host's keys to the data and anchors repositories with them, each proved by opening its
-  repository first; then K from record 2, proved against the keys repository before anything is shown;
-  then it makes records 1 and 2 again, with the same R, R′ and K, the share's new password and a new
-  keys REST password. Write each down twice and type it back, as at enrollment; then destroy the old
-  copies, which hold the same keys. Without a terminal, the install run changes nothing, isolation
-  included (or set `BACKUP_SHARE=later` to set backups up later).
+  REST credentials and unattended keys. At a terminal, the install run asks for the recovery kit's code
+  and adds this host's keys to the data and anchors repositories with it, each proved by opening its
+  repository first. **The kit keeps working, with the same code.** Only the share's password on it
+  changed, with the fencing: the run shows the new one, to write on every copy. From two recovery
+  records instead, it asks for R and R′, then K, and makes both records again, with the same keys, the
+  share's new password and a new keys REST password: write each down twice and type it back, then destroy
+  the old copies, which hold the same keys. Without a terminal, the install run changes nothing,
+  isolation included (or set `BACKUP_SHARE=later` to set backups up later).
 - **A tunnel the installer made** (`TUNNEL=managed`) comes back closed. The restore puts back its
   journal and Cloudflare ledger, with the fence, and records the account and zone they were made in:
   never its connector's token or clearance (ADR 0123). Its restore check proves the ledger one
@@ -1473,7 +1549,7 @@ sudo deploy/ekklesia-install fence --answers answers.env
 
 After a takeover, the old host's unattended keys are still in the data and anchors repositories, and
 whoever holds that host's key files could open them. The append-only backup service never removes a
-key, so this, like a prune, is **an operator at a terminal, with the recovery keys** (ADR 0102 §15).
+key, so this, like a prune, is **an operator at a terminal, with the recovery kit** (ADR 0102 §15).
 Run it on the new host once the old one is fenced or gone:
 
 ```sh
@@ -1482,8 +1558,8 @@ sudo deploy/ekklesia-install maintenance keys --instance main
 
 1. **This host's own keys are read first,** through its backup service. They are never removed, nor
    is the recovery key that opens each repository.
-2. **R, then R′, typed** from record 1: each must open its repository and be the key this
-   installation recorded. The screen is cleared after each. They reach restic on its standard input
+2. **The kit's code, typed** (or R, then R′, from recovery record 1): each key must open its repository
+   and be the one this installation recorded. The screen is cleared after it. They reach restic on its standard input
    alone, never an argument, a file, or the output, and the command refuses to run with shell tracing
    on.
 3. **restic works on the repositories directly,** on the encrypted share, in the prune's container
@@ -1526,7 +1602,8 @@ backup share (`BACKUP_SHARE`) with the share account it already has, under its o
   the installation's, and this installer's checkout that composition: its migration plan is then empty.
   A rollback switches the composition back first. The plan says whether the run is the installation's
   own composition.
-- **Attended.** R and R′ typed from record 1, never K: the signing key stays the installation's own.
+- **Attended.** The recovery kit's code typed (or R and R′, from recovery record 1); the keys repository
+  is never read: the signing key stays the installation's own.
   Once every check has passed, it says what is lost (everything the installation recorded since the
   run) and asks you to type the instance's name.
 - **Room for what it keeps.** Object storage's volume is copied whole before it is emptied, so the
@@ -1695,11 +1772,10 @@ What it does, beyond a takeover's steps:
   old one must remove it and trust the new one, after checking the fingerprint the restore prints
   ([Getting the site CA onto devices, securely](#getting-the-site-ca-onto-devices-securely)); the
   restore lists it with what is held elsewhere.
-- **The signing key is replaced, never restored.** The keys repository is not read and K is not asked
-  for: K may have been typed on the old host. Instead you type the old key's
-  `ekklesia-audit-key-v1` line (or its fingerprint), which names the key to distrust. A new key is
-  made as `create-audit-key.sh` makes one, and its line is shown: keep it off the server, with the old
-  one.
+- **The signing key is replaced, never restored.** The keys repository is not read: the key in it is
+  the one to distrust, which the recovery kit's record names. Without a kit or its record, you type the
+  old key's `ekklesia-audit-key-v1` line (or its fingerprint). A new key is made as
+  `create-audit-key.sh` makes one, and its line is shown: keep it off the server, with the old one.
 - **The old key is recorded as suspect from *T*,** after the history is checked against every anchors
   copy, in the audit service (`audit-suspect-key.js`, ADR 0080 A8): every anchors copy read from the
   snapshot is the evidence. A checkpoint the old key signed counts only where one of those copies holds
@@ -1724,10 +1800,10 @@ What the takeover does, beyond an ordinary takeover's:
 
 - **New backup repositories, never the old ones.** An ordinary takeover continues in the run's
   repositories; this one makes new data, anchors and keys repositories under the new
-  `BACKUP_COMPUTER`, with new unattended keys and new recovery keys R, R′ and K, and has you write
-  down both records, as a first install does. The same `BACKUP_COMPUTER` as the run's is refused
+  `BACKUP_COMPUTER`, with new unattended keys and a recovery kit of their own, which you write down as
+  on a first install. The same `BACKUP_COMPUTER` as the run's is refused
   before anything is changed: the old host could open those repositories and add to them. They stay
-  on the share, untouched, treated as readable by the attacker. Keep them, and their records, for as
+  on the share, untouched, treated as readable by the attacker. Keep them, and their kit, for as
   long as you might need the history from before *T*. The new signing key goes into the new keys
   repository.
 - **The owner sets a new password here, at the terminal,** before anything is published
@@ -1740,7 +1816,7 @@ What the takeover does, beyond an ordinary takeover's:
   history. Without a terminal the takeover stops before anything is changed. Everyone else sets a new
   password through password reset once the installation serves.
 - **Nothing is published, and the takeover is not recorded, until all of it is made:** the owner's
-  new password, the new repositories and the recovery records, each verified as its own step
+  new password, the new repositories and their recovery kit, each verified as its own step
   verifies it. Until then every install run needs a terminal, and stops before publishing if one of
   them is missing; it continues where it stopped.
 - **The record keeps what the recovery was:** `status` names the suspect key, the new computer, and
@@ -2055,8 +2131,8 @@ configuration into its staging directory under `<STATE_ROOT>/<instance>` (the da
 streamed, and needs none), so that much must be free there, with 1 GiB to spare: object storage's
 volume is measured through a container, read-only and without a network. The backup share's own
 room is yours to keep (its `capacity` protection, [The backup destination](#the-backup-destination)),
-and is never probed: a restore point the share has no room for fails, and the upgrade stops before it
-changes anything. The plan says, in plain words:
+and the plan does not measure it: a restore point the share has no room for fails, and the upgrade
+stops before it changes anything. The plan says, in plain words:
 - the release installed and the one it would go to, verified, and which answers it would use;
 - each thing the upgrade needs, and each check made with the new image, ✓ or ✗, and for each ✗ what
   to do;
@@ -2179,7 +2255,7 @@ sudo /path/to/its/checkout/deploy/ekklesia-install rollback --instance main
   run.
 - **From then on,** the restore point is restored in place, as `restore --mode in-place` restores a
   run ([Restoring in place](#restoring-in-place)), once the image and record are put back: it is
-  attended, at a terminal, with R and R′ from recovery record 1, checked against the anchors and the
+  attended, at a terminal, with the recovery kit's code, checked against the anchors and the
   host's checkpoint file, and isolated until it passes. **Everything recorded since the restore point
   was taken is lost from the installation**, the upgrade's own changes with it. What the upgrade left
   (the database, the objects and module storage as the new release had them) is kept aside, never
@@ -3215,7 +3291,7 @@ docker compose run --rm migrations node core/dist/cli/permission-records.js --ac
 The installer configures the backup destination, an encrypted SMB 3 share, and records its storage's
 protections ([The backup destination](#the-backup-destination); ADR 0102 §11, ADR 0103), and runs
 the backup service and makes its repositories there ([The backup service](#the-backup-service)),
-and, at a terminal, their recovery keys and records ([Recovery keys and records](#recovery-keys-and-records)).
+and, at a terminal, their recovery kit ([The recovery kit](#the-recovery-kit)).
 Backups then run nightly ([The nightly backup](#the-nightly-backup)), and each week the newest is
 restored into a disposable PostgreSQL ([The weekly restore check](#the-weekly-restore-check)). Old
 runs are removed only by an operator at a terminal ([Pruning](#pruning)).

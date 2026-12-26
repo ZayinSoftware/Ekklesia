@@ -183,8 +183,8 @@ describe("the connector on the network", () => {
     expect(heard).toEqual([{ stage: "start" }]);
 
     door.answer = { ok: false, problem: "stage" };
-    expect(await link.ask({ ask: "install", reach: "trial" })).toEqual(door.answer);
-    expect(door.asked).toEqual([{ ask: "install", reach: "trial" }]);
+    expect(await link.ask({ ask: "reach", reach: "trial" })).toEqual(door.answer);
+    expect(door.asked).toEqual([{ ask: "reach", reach: "trial" }]);
     door.say({ job: "install", stage: "working" });
     await until(() => heard.length === 2);
 

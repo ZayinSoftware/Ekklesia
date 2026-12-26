@@ -7,9 +7,19 @@ import {
   REPOSITORIES,
   removeScratch,
   SERVICE,
+  INSTALLATION,
   SHARE_DIRECTORY,
   SHARE_PASSWORD,
+  SIGNING_KEY_FINGERPRINT,
 } from "./backup-test-support.js";
+import {
+  kitCode,
+  kitGrouped,
+  kitGroups,
+  kitKeys,
+  kitRecord,
+  recoveryCheck,
+} from "./recovery-kit-support.js";
 
 /**
  * A takeover's backups (ADR 0102 §13 step 4, §15; slice S8-4b2), with Docker and restic faked
@@ -19,7 +29,8 @@ import {
  * repository before any record shows it; and records 1 and 2 are made again, with the same R, R′ and K
  * and this host's new share and keys REST passwords, confirmed as at enrollment. Nothing typed reaches
  * a file, an argument or the output; the old host's keys stay, and status lists them; an interrupted
- * run asks again only for what it did not finish. scripts/test-backup-share-host.sh proves it end to
+ * run asks again only for what it did not finish. A takeover from a recovery kit (ADR 0135 §7) keeps
+ * the kit: its code is typed once, and only the share's new password is shown, to write on it. scripts/test-backup-share-host.sh proves it end to
  * end on a real share, after a real takeover restore.
  */
 
@@ -488,7 +499,7 @@ describe("a takeover's backups", () => {
     const result = await installation.run(RECOVERY, { typed: [...CONFIRMED] });
     expect(result.code).not.toBe(0);
     expect(result.output).toContain(
-      `instance main is a takeover of run ${RUN}: its recovery records are made again with the R, R′ and K that run's repositories hold`,
+      `instance main is a takeover of run ${RUN}: its recovery kit stays, or its records are made again with the R, R′ and K that run's repositories hold`,
     );
     expect((await installation.read("terminal")) ?? "").not.toContain("BACKUP RECOVERY RECORD");
     expect(await keyHashes(installation, "church-server")).toHaveLength(3);
@@ -503,7 +514,7 @@ describe("a takeover's backups", () => {
     const result = await installation.run(ADOPT);
     expect(result.code).not.toBe(0);
     expect(result.output).toContain(
-      `instance main is a takeover of run ${RUN}: its backups continue in the repositories that run came from, and this host's keys are added to them with R and R′ from record 1, typed at a terminal.`,
+      `instance main is a takeover of run ${RUN}: its backups continue in the repositories that run came from, and this host's keys are added to them with the recovery kit (or R and R′ from record 1), typed at a terminal.`,
     );
     expect(await keyHashes(installation, "church-server")).toHaveLength(2);
     expect(await installation.exists("etc/backup/recovery.pending")).toBe(false);
@@ -578,5 +589,155 @@ describe("a takeover's backups", () => {
     );
     expect(unset.code, unset.output).toBe(0);
     expect(unset.output).toContain("computer=church-server");
+  });
+});
+
+describe("a takeover's backups, from a recovery kit", () => {
+  const KIT = kitCode("ABCDEFGHJKLMNPQRSTUVWXYZ");
+  const OTHER_KIT = kitCode("ZYXWVUTSRQPNMLKJHGFEDCBA");
+  const KEYS = kitKeys(KIT);
+  const KIT_RECORD = `${SHARE_DIRECTORY}/church-server-keys/kits/kit-3`;
+  const RECORD = kitRecord(KIT, {
+    kit: 3,
+    made: "2026-12-05",
+    installation: INSTALLATION,
+    computer: "church-server",
+    data: repositoryId("church-server"),
+    anchors: repositoryId("church-server-anchors"),
+    keys: repositoryId("church-server-keys"),
+    signingKey: SIGNING_KEY_FINGERPRINT,
+  });
+
+  /** Instance `main`, taken over from run RUN with kit 3, whose repositories and record are on the share. */
+  async function takenOverWithKit(): Promise<{
+    installation: Installation;
+    data: OldRepository;
+    anchors: OldRepository;
+    keys: OldRepository;
+  }> {
+    const installation = await Installation.create();
+    await installation.recordDestination();
+    await writeFile(path.join(installation.work, "state", "restore"), restoreRecord());
+    const data = await oldRepository(installation, "church-server", {
+      unattended: OLD_UNATTENDED,
+      recovery: KEYS.data,
+    });
+    const anchors = await oldRepository(installation, "church-server-anchors", {
+      unattended: OLD_UNATTENDED_ANCHORS,
+      recovery: KEYS.anchors,
+    });
+    const keys = await oldRepository(installation, "church-server-keys", { k: KEYS.keys });
+    await mkdir(path.dirname(path.join(installation.work, KIT_RECORD)), { recursive: true });
+    await writeFile(path.join(installation.work, KIT_RECORD), RECORD);
+    return { installation, data, anchors, keys };
+  }
+
+  it("continue with the same kit: its code typed once, and only the share's new password to write on it", async () => {
+    const { installation, data, anchors, keys } = await takenOverWithKit();
+    const result = await installation.run(`${ADOPT}\n${RECOVERY}`, {
+      // The code; then Enter, once the new login is on the kit. Nothing else is asked.
+      typed: [kitGrouped(KIT), "", "never asked"],
+      kit: "NEVERMADE",
+    });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("REPOSITORIES-VERIFIED");
+    expect(result.output).toContain("RECOVERY-VERIFIED");
+    expect(result.output).toContain("Recovery kit 3 opens every backup");
+
+    const terminal = (await installation.read("terminal")) ?? "";
+    expect(terminal.split("Type ")).toHaveLength(2);
+    expect(terminal).toContain("RECOVERY KIT 3 KEEPS WORKING, with the same code.");
+    expect(terminal).toContain("Write it on every copy of the kit:");
+    expect(terminal).toContain(`Password:         ${SHARE_PASSWORD}`);
+    expect(terminal).not.toContain("BACKUP RECOVERY RECORD");
+    expect(terminal).not.toContain("CONFIDENTIAL");
+    expect(terminal.endsWith("\u001b[H\u001b[2J\u001b[3J")).toBe(true);
+
+    expect(await installation.read("etc/backup/recovery")).toMatch(
+      new RegExp(
+        `^made=2026-12-05\\ndata-key=${data.keys.recovery}\\nanchors-key=${anchors.keys.recovery}\\nkeys-repository=${keys.id}\\nkeys-key=${keys.keys.k}\\nsnapshot=[0-9a-f]{64}\\nsigning-key=sha256:[0-9a-f]{64}\\nkit=3\\nkit-record=sha256:${sha256(RECORD)}\\nadopted=${RUN}\\n$`,
+        "u",
+      ),
+    );
+    expect(await installation.exists("etc/backup/recovery.pending")).toBe(false);
+    // The kit's record is as it was, and each repository has this host's key beside the kit's.
+    expect(await installation.read(KIT_RECORD)).toBe(RECORD);
+    expect(await keyHashes(installation, "church-server")).toHaveLength(3);
+    expect(await keyHashes(installation, "church-server-anchors")).toHaveLength(3);
+    expect(await keyHashes(installation, "church-server-keys")).toEqual([sha256(KEYS.keys)]);
+    expect(await installation.exists("kits-made")).toBe(false);
+
+    const files = (await everyFile(installation)).replace(terminal, "");
+    const calls = `${(await installation.read("docker-calls")) ?? ""}${(await installation.read("restic-calls")) ?? ""}`;
+    for (const value of [KIT, kitGrouped(KIT), ...Object.values(KEYS)]) {
+      expect(result.output).not.toContain(value);
+      expect(calls).not.toContain(value);
+      expect(files).not.toContain(value);
+    }
+    const status = await installation.run("backup_recovery_status");
+    expect(status.output).toContain(
+      `recovery kit 3, made 2026-12-05, which came with run ${RUN}'s repositories; kept off this host`,
+    );
+    expect(status.output).toContain("a key the record does not name");
+  });
+
+  it("ask for the kit again in another run, and take no other", async () => {
+    const { installation } = await takenOverWithKit();
+    expect((await installation.run(ADOPT, { typed: [KIT] })).code).toBe(0);
+    expect(await installation.lines("etc/backup/recovery.pending")).toEqual([
+      `adopted=${RUN}`,
+      `kit-check=${recoveryCheck(KIT)}`,
+    ]);
+    expect((await installation.run("backup_recovery_status")).output).toContain(
+      `TAKING OVER run ${RUN}'s repositories: a run of the installer at a terminal finishes it, with the recovery kit`,
+    );
+    const result = await installation.run(RECOVERY, { typed: [OTHER_KIT, KIT, ""] });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("RECOVERY-VERIFIED");
+    expect(await installation.read("terminal")).toContain(
+      "That is not this installation's recovery kit (attempt 1 of 3).",
+    );
+  });
+
+  it("add nothing with a kit that opens neither repository, and ask for another", async () => {
+    const { installation } = await takenOverWithKit();
+    const refused = await installation.run(ADOPT, { typed: [OTHER_KIT, OTHER_KIT, OTHER_KIT] });
+    expect(refused.code).not.toBe(0);
+    expect(refused.output).toContain(
+      "The recovery kit's code was not typed as recorded: what was typed does not open the data repository.",
+    );
+    expect(await keyHashes(installation, "church-server")).toHaveLength(2);
+    expect(await installation.exists("etc/backup/recovery.pending")).toBe(false);
+    const right = await installation.run(ADOPT, { typed: [OTHER_KIT, KIT] });
+    expect(right.code, right.output).toBe(0);
+    expect(await installation.read("terminal")).toContain(
+      "That recovery kit does not open the data repository: it is another installation's, or an older one (attempt 1 of 3).",
+    );
+    expect(await keyHashes(installation, "church-server-anchors")).toHaveLength(3);
+  });
+
+  it("write the kit's record again when it is gone from the share", async () => {
+    const { installation } = await takenOverWithKit();
+    const { rm } = await import("node:fs/promises");
+    await rm(path.join(installation.work, KIT_RECORD));
+    // Asked for as record 1's R, since no kit is known of; the code is taken there.
+    const result = await installation.run(`${ADOPT}\n${RECOVERY}`, {
+      typed: [kitGroups(KIT).join(" "), ""],
+    });
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("RECOVERY-VERIFIED");
+    const [made = ""] = await installation.lines("etc/backup/recovery");
+    expect(await installation.read(KIT_RECORD.replace("kit-3", "kit-1"))).toBe(
+      kitRecord(KIT, {
+        kit: 1,
+        made: made.replace("made=", ""),
+        installation: INSTALLATION,
+        computer: "church-server",
+        data: repositoryId("church-server"),
+        anchors: repositoryId("church-server-anchors"),
+        keys: repositoryId("church-server-keys"),
+        signingKey: SIGNING_KEY_FINGERPRINT,
+      }),
+    );
   });
 });

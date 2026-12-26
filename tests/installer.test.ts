@@ -1090,13 +1090,15 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(code).not.toMatch(/sed -n "s\/\^package=\$\{id\}/u);
     expect(modules).toContain('if [[ "${recorded_ids[$index]}" == "$1" ]]; then');
     // Module storage is listed only through a listing whose failure is a refusal, never "empty"; so
-    // is the keys repository on the backup share, which discard reads (keys_repository_snapshots).
+    // are the recovery kits' records (kit_records) and the keys repository on the backup share, which
+    // discard reads (keys_repository_snapshots).
     const listings = code.split("\n").filter((line) => line.includes("-mindepth 1 -maxdepth 1"));
     expect(listings.map((line) => line.trim())).toEqual([
       "find \"$storage\" -mindepth 1 -maxdepth 1 -printf '%f\\n'",
       // directory_entries: one `/` for each entry, whatever its name (the backup and restore mount
       // points, the restore's key directory).
       "find \"$1\" -mindepth 1 -maxdepth 1 -printf '%f/' 2>/dev/null",
+      'found="$(find "$1" -mindepth 1 -maxdepth 1 -type f -print 2>/dev/null)" || return 1',
       'found="$(find "$directory" -mindepth 1 -maxdepth 1 -name "$part" -print 2>/dev/null)" || return 1',
       'found="$(find "$directory" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" || return 1',
     ]);

@@ -301,10 +301,10 @@ describe("a visit to the setup page", () => {
     const session = visit(connect);
     session.open(`#192.168.1.20/${CODE}`);
     await settled();
-    expect(await session.ask({ ask: "install", reach: "trial" })).toEqual({ ok: true });
+    expect(await session.ask({ ask: "reach", reach: "trial" })).toEqual({ ok: true });
     // An answer that never came is no answer: what became of the request, the next state says.
     expect(await session.ask({ ask: "again" })).toBeUndefined();
-    expect(requests.map(({ ask }) => ask)).toEqual(["install", "again"]);
+    expect(requests.map(({ ask }) => ask)).toEqual(["reach", "again"]);
     say({ job: "install", stage: "working" });
     expect(session.view()).toMatchObject({ state: { stage: "working" } });
   });
