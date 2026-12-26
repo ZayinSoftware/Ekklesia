@@ -511,7 +511,9 @@ describe("the backup repositories", () => {
 describe("the backup service's own Compose project", () => {
   const OTHER = "7d1e9b2c-3a4f-4e5d-9c6b-0a1f2e3d4c5b";
   const CONTAINERS = "docker-ps-label=com.docker.compose.project=ekklesia-main_backup";
-  const REFUSE = `source ${JSON.stringify(dockerListings)}\nrefuse_foreign_resources && echo NOTHING-REFUSED`;
+  const MAIN_CONTAINERS = "docker-ps-label=com.docker.compose.project=ekklesia-main";
+  // Its own line, not after `&&`: a listing that fails stops the script, as it stops the installer.
+  const REFUSE = `source ${JSON.stringify(dockerListings)}\nimage_tag=""\nrefuse_foreign_resources\necho NOTHING-REFUSED`;
 
   async function listing(installation: Installation, files: Record<string, string>) {
     await rm(path.join(installation.work, "fake"), { recursive: true, force: true });
@@ -570,6 +572,69 @@ describe("the backup service's own Compose project", () => {
     expect(failed.code).not.toBe(0);
     expect(failed.output).toContain(
       "Docker could not list project ekklesia-main_backup's containers or networks; nothing was changed.",
+    );
+  });
+
+  // The anchors' timer has a lock of its own, so its `run --rm` clients end beside any run (#332).
+  it("passes over a container that ends between its listing and its inspection, in either project", async () => {
+    const installation = await Installation.create();
+    for (const containers of [CONTAINERS, MAIN_CONTAINERS]) {
+      await listing(installation, {
+        [containers]: "ends\nc1\n",
+        "docker-ends-ends": "",
+        "docker-owner-c1": INSTALLATION,
+      });
+      const result = await installation.run(REFUSE);
+      expect(result.code, `${containers}: ${result.output}`).toBe(0);
+      expect(result.output).toContain("NOTHING-REFUSED");
+      expect(await installation.read(`fake/${containers}`)).toBe("c1\n");
+      // What is listed beside it is still checked.
+      await listing(installation, {
+        [containers]: "ends\nc1\n",
+        "docker-ends-ends": "",
+        "docker-owner-c1": OTHER,
+      });
+      const refused = await installation.run(REFUSE);
+      expect(refused.code, containers).not.toBe(0);
+      expect(refused.output).toContain("exists that this installation did not create");
+    }
+  });
+
+  it("inspects what Docker still lists again, and refuses it when its owner is another or stays unknown", async () => {
+    const installation = await Installation.create();
+    const refuse = `sleep() { :; }\n${REFUSE}`;
+    // Inspections that fail first, the owner then, whether it is refused, and the failures left over.
+    for (const [failures, owner, refused, left] of [
+      ["2", INSTALLATION, false, "0"],
+      ["2", OTHER, true, "0"],
+      ["9", INSTALLATION, true, "6"],
+    ] as const) {
+      await listing(installation, {
+        [CONTAINERS]: "c1\n",
+        "docker-mute-c1": failures,
+        "docker-owner-c1": owner,
+      });
+      const result = await installation.run(refuse);
+      expect(result.code === 0, `${failures} ${owner}: ${result.output}`).toBe(!refused);
+      expect(result.output).toContain(
+        refused
+          ? "a Docker container of project ekklesia-main_backup exists that this installation did not create (or Docker could not say who did)"
+          : "NOTHING-REFUSED",
+      );
+      expect(await installation.read("fake/docker-mute-c1")).toBe(left);
+    }
+  });
+
+  it("never reads a second listing that fails as the container being gone", async () => {
+    const installation = await Installation.create();
+    await listing(installation, {
+      [CONTAINERS]: "ends\n",
+      "docker-ends-ends": CONTAINERS.replace("docker-ps-", ""),
+    });
+    const result = await installation.run(REFUSE);
+    expect(result.code).not.toBe(0);
+    expect(result.output).toContain(
+      "Docker could not list project ekklesia-main_backup's resources again; nothing was changed.",
     );
   });
 });

@@ -24,6 +24,15 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## A backup or check no longer stops over a container that has just ended (#332)
+
+**For operators:** a backup, a weekly restore check or a run of the installer could, now and then, stop
+with "a Docker container of project … exists that this installation did not create (or Docker could not
+say who did)", and say to choose another instance name, though nothing was wrong. It happened when one
+of the installation's own short-lived backup containers, such as the copy made every 5 minutes, ended
+at the moment the run looked at it. The run now looks again, and passes over a container that is gone.
+One that is still there and isn't this installation's is refused as before.
+
 ## A quiesced backup no longer refuses when a stopped service is found running (#231)
 
 **For operators:** a quiesced backup (`backup --quiesced`, and every upgrade's restore point) could,
