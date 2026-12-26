@@ -870,4 +870,8 @@ the keys from the code without Ekklesia.
 An installation that has two recovery records keeps them, and they go on working: every command still
 takes a key as the record shows it, by the same names. Nothing to do.
 
+`ekklesia-install maintenance kit` makes a new kit while the server works, for a lost kit or in place of
+the two records. It doesn't ask for the old one, which keeps working until the new kit has opened every
+backup, and then opens nothing.
+
 No migration, and no API, permission, or module contract changes.

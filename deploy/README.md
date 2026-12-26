@@ -854,8 +854,8 @@ check code of it, never the code, in `<ETC_ROOT>/<instance>/backup/recovery.pend
 says the step was interrupted. The next run at a terminal asks for the kit's code, checks it, and goes
 on. A key an interrupted run already added is found, and recorded, never added again. Nothing
 confirmed is ever replaced, so no repository is left with a recovery key that your kit doesn't give.
-If you no longer have the kit of an interrupted run, don't remove anything: replacing a kit is
-attended maintenance that comes with a later slice. The keys repository's identifiers are kept
+If you no longer have the kit of an interrupted run, don't remove anything: only that kit's code
+finishes it. The keys repository's identifiers are kept
 together, with the signing key's digest, or not at all: a run interrupted before they were kept writes
 the keys repository again. A run interrupted after it wrote the final record, before it removed
 `recovery.pending`, is finished by the next install run, which needs no code: it checks that the
@@ -863,10 +863,12 @@ record matches the progress file, then removes it.
 
 **Afterwards.** Every install run verifies that R and R′ are still in their repositories, that the
 keys repository's key and the signing key's backup are on the share, and that the signing key is the
-one backed up. It stops if the signing key changed: backing up a new one needs the kit, with key
-rotation in a later slice. `status` names any key in a repository that the installation's record
+one backed up. It stops if the signing key changed: key rotation comes in a later slice. `status` names any key in a repository that the installation's record
 doesn't, such as one an interrupted run added before its kit was lost. Removing one is attended
 maintenance.
+
+**A new kit** ([Making a new recovery kit](#making-a-new-recovery-kit)) replaces a lost one, or the two
+recovery records, while the server works.
 
 **Reading the backups without this host or its server** (ADR 0102 §13). Mount the share read-only
 on any computer with restic, and open a repository directly with its recovery key, which restic asks
@@ -891,6 +893,32 @@ sudo mount -t cifs //nas.example.org/backups /mnt/backups -o ro,vers=3.1.1,seal,
 restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>/ekklesia snapshots           # R
 restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>-keys/ekklesia snapshots      # K
 ```
+
+#### Making a new recovery kit
+
+While the server works, it can always make a new kit: when a copy was lost or seen by someone, or in
+place of the two recovery records of release 0.2.11. The old kit is not asked for.
+
+```sh
+sudo deploy/ekklesia-install maintenance kit --instance main
+```
+
+1. **The new kit is shown and typed back,** as the first one was. It has the next number.
+2. **Its keys are added** to the data and anchors repositories with this host's own keys, and the audit
+   signing key is backed up with it in a new keys repository.
+3. **It opens every repository, on the share itself.** Until then the old kit keeps working.
+4. **What it replaces is removed:** the old recovery keys, the old keys repository and the old kit's
+   record. Only those: a key neither kit names is left to `maintenance keys`. Destroy the old copies.
+
+Every backup made before opens with the new kit, since the repositories stay. **Removing a key doesn't
+undo what was read with it:** someone who had the old kit and still reaches the share could keep reading
+the backups. If that may be so, change the share account's password on its server too, and give it to
+`rotate` ([Replacing credentials](#replacing-credentials)).
+
+It runs at a terminal alone, under the instance's lock, and refuses shell tracing. Interrupted at any
+point, run it again: it goes on with the new kit's code. If you no longer have that, press Enter, and
+another kit is made that replaces it too. Its progress is `<ETC_ROOT>/<instance>/backup/recovery.new-kit`,
+which holds a check code, never the code, and `status` says when one is unfinished.
 
 #### The backup job
 
