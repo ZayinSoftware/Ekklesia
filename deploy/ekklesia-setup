@@ -771,9 +771,11 @@ setup_place_open() {
   [[ "$(setup_fact stage)" == backups || ("$(setup_fact stage)" == stopped && "$(setup_fact problem)" == place) ]]
 }
 
+# The network storage there is, to choose from: for a new installation's backups, or to say where the ones
+# to bring back are, when the kit was typed from paper.
 request_storage() {
   local found
-  setup_place_open || {
+  setup_place_open || setup_find_open || {
     setup_refuse stage
     return 0
   }
@@ -1309,9 +1311,9 @@ setup_reached() {
 # one that will not: it is older than that, or cannot see the place. Fails when the network can't be
 # asked.
 setup_old() {
-  local answers
-  answers="$(setup_old_server "$1" "$2")" || return 1
-  if [[ "$(setup_claims)" == running ]]; then printf stops; else printf '%s' "$answers"; fi
+  local seen
+  seen="$(setup_old_server "$1" "$2")" || return 1
+  if [[ "$(setup_claims)" == running ]]; then printf stops; else printf '%s' "$seen"; fi
 }
 
 # setup_claims: what the claims on the backup place say of that server now (claims_old_server); nothing

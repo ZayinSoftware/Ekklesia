@@ -176,7 +176,12 @@ curl() {
   if [[ -f "$WORK/answers" ]] && grep -qxF -- "\${*: -2:1} \${*: -1}" "$WORK/answers"; then printf 200; else printf 000; fi
 }
 # The claims on the backup place (ADR 0136), where a test has put some.
-claims_open() { printf '%s\n' "$*" >"$WORK/claims-asked"; [[ -d "$WORK/share" ]] && claims_root="$WORK/share"; }
+claims_open() {
+  printf '%s\n' "$*" >"$WORK/claims-asked"
+  # The installer's own notes the share in its table of answers, which no local variable may hide.
+  (answers[BACKUP_SHARE]="$1") || return 1
+  [[ -d "$WORK/share" ]] && claims_root="$WORK/share"
+}
 claims_close() { :; }
 df() { printf 'x\nx %s x %s\n' 9000000 "$(cat "$WORK/free" 2>/dev/null || echo 5000000)"; }
 mountinfo_file="$WORK/mountinfo"
@@ -807,7 +812,7 @@ describe("a request", () => {
       ...[{ ask: "cloudflare", key: KEY }, ROUTER, { ...ROUTER, ask: "ports" }],
     ];
     for (const [stage, taken] of [
-      ["start", ["reach", "cloudflare", "router", "ports"]],
+      ["start", ["reach", "cloudflare", "router", "ports", "storage"]],
       ["backups", ["reach", "cloudflare", "router", "ports", "storage", "backups", "no-backups"]],
       ["working", []],
       ["stopped", ["again"]],
@@ -1333,6 +1338,19 @@ describe("bringing an installation back", () => {
     reach: "church",
     stage: "found",
   };
+
+  it("offers the storage on the network, for a kit that was typed from paper", async () => {
+    const storage = [{ address: "192.168.1.40", name: "nas" }];
+    await writeFile(path.join(work, "storage"), JSON.stringify(storage));
+    for (const before of ["start", "found", "stopped\njob=find"]) {
+      await state(`stage=${before}`);
+      expect(await ask({ ask: "storage" }), before).toEqual({ ok: true, storage });
+    }
+    for (const other of ["working\njob=restore", "stopped\njob=takeover", "home"]) {
+      await state(`stage=${other}`);
+      expect(await ask({ ask: "storage" }), other).toEqual({ ok: false, problem: "stage" });
+    }
+  });
 
   it("tries the place with the kit, and starts to look with what the kit opens there", async () => {
     await backups(kitCode("ZYXWVUTSRQPNMLKJHGFEDCBA"), "another-x2y3");
