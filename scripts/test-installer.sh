@@ -3841,11 +3841,13 @@ add_listen_address() {
   listen_addresses+=("$1")
 }
 # add_own_network <address> <interface>: an address on a network of its own, as a church's server has one:
-# what is asked of everyone on it, multicast, reaches nothing but this host.
+# what is asked of everyone on it, multicast, reaches nothing but this host. It is a cable with both ends
+# here: a bridge that nothing is connected to has no carrier, and programs don't see its address.
 add_own_network() {
   [[ "$(hrun ip -o -4 addr show)" != *" inet $1/"* ]] || fail "$1 is already an address of this host."
   docker run --rm --network host --cap-drop ALL --cap-add NET_ADMIN "${label[@]}" --entrypoint sh "$harness_image" \
-    -ec 'ip link add "$2" type bridge; ip addr add "$1/24" dev "$2"; ip link set "$2" up' network "$1" "$2" ||
+    -ec 'ip link add "$2" type veth peer name "$2-far"; ip addr add "$1/24" dev "$2"
+      ip link set "$2-far" up; ip link set "$2" up' network "$1" "$2" ||
     fail "the network of $1 could not be made on this host."
   own_networks+=("$2")
 }
