@@ -5,11 +5,15 @@ import {
   Download,
   Eye,
   EyeOff,
+  FileKey,
   FlaskConical,
   Globe,
+  HardDrive,
   Info,
   LoaderCircle,
   type LucideIcon,
+  Network,
+  Printer,
 } from "lucide-react";
 import type { ReactElement } from "react";
 
@@ -20,9 +24,13 @@ const ICONS = {
   busy: LoaderCircle,
   done: Check,
   download: Download,
+  elsewhere: Network,
   hide: EyeOff,
+  kit: FileKey,
   note: Info,
+  print: Printer,
   show: Eye,
+  storage: HardDrive,
   trial: FlaskConical,
   trouble: CircleAlert,
 } satisfies Record<string, LucideIcon>;

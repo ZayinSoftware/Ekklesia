@@ -1,4 +1,4 @@
-import { type RecoveryKit, recoveryKitLine } from "@ekklesia/setup-link";
+import { type KitValue, type RecoveryKit, recoveryKitLine } from "@ekklesia/setup-link";
 
 /**
  * The recovery kit's one page (ADR 0135 §7), as a PDF: made here from the kit's values alone, with the
@@ -9,8 +9,6 @@ import { type RecoveryKit, recoveryKitLine } from "@ekklesia/setup-link";
  * in part: the page leaves a line to write it on by hand, and `byHand` says which, for the page in the
  * browser to say so. The line that carries the values for reading the file back has them all.
  */
-export type KitValue = "address" | "share" | "username" | "password";
-
 export interface RecoveryKitPage {
   readonly pdf: Uint8Array;
   readonly byHand: readonly KitValue[];

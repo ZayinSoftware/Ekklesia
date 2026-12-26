@@ -1,12 +1,10 @@
 import {
   isNetworkName,
-  type SetupAnswer,
-  type SetupProblem,
+  type SetupJob,
   type SetupReach,
-  type SetupRequest,
   type SetupState,
 } from "@ekklesia/setup-link";
-import { Button, Field, IconButton, TextInput } from "@ekklesia/ui";
+import { Button, Field, TextInput } from "@ekklesia/ui";
 import {
   type FormEvent,
   type ReactElement,
@@ -16,58 +14,34 @@ import {
   useState,
 } from "react";
 import { isEmail, passwordLength } from "./account.js";
-import { NAME_PROBLEM, PASSWORD_HINT, PROBLEM, REFUSED, TRIAL_LIMITS } from "./copy.js";
+import { type Ask, Refused, useAsk } from "./asking.js";
+import { BackupsScreen } from "./BackupsScreen.js";
+import { NAME_PROBLEM, PASSWORD_HINT, PROBLEM, TRIAL_LIMITS } from "./copy.js";
 import { deviceKind, TRUST } from "./device.js";
 import { Icon } from "./icons.js";
+import { KitCodeScreen, KitScreen } from "./KitScreen.js";
 import { Actions, Card, type Choice, Choices, Problem, Step } from "./layout.js";
+import { PasswordField } from "./PasswordField.js";
 import { progressAt } from "./progress.js";
+import { type SetupStep, STEPS, stepsOf } from "./steps.js";
 
 export interface SetupScreensProps {
   readonly state: SetupState;
-  readonly ask: (request: SetupRequest) => Promise<SetupAnswer | undefined>;
+  readonly ask: Ask;
   readonly leave: () => void;
 }
 
-const STEPS = ["Address", "Setting up", "Account"];
-
-/** Asks, and holds the button until there is an answer. What was refused is said beside it. */
-function useAsk(ask: SetupScreensProps["ask"]) {
-  const [asking, setAsking] = useState(false);
-  const [refused, setRefused] = useState<SetupProblem>();
-  const send = useCallback(
-    async (request: SetupRequest): Promise<void> => {
-      setAsking(true);
-      setRefused(undefined);
-      const answer = await ask(request);
-      setAsking(false);
-      // `stage` means that setup has moved on, and the screen with it.
-      if (answer?.ok === false && answer.problem !== "stage") {
-        setRefused(answer.problem);
-      }
-    },
-    [ask],
-  );
-  return { asking, refused, send };
-}
-
-function Refused(props: { readonly problem: SetupProblem | undefined }): ReactElement {
-  return (
-    <p className="setup-refused" role="alert">
-      {props.problem && (REFUSED[props.problem] ?? REFUSED.server)}
-    </p>
-  );
-}
-
 /** The screens before anything has begun. Each is a page of this browser's history, so Back works. */
-type Before = SetupReach | "who";
+type Before = SetupReach | "backups" | "who";
 const isBefore = (value: unknown): value is Before =>
-  value === "who" || REACHES.some((reach) => reach.value === value);
-const shown = (): Before => {
+  value === "backups" || value === "who" || REACHES.some((reach) => reach.value === value);
+const shown = (): Before | undefined => {
   const screen = (window.history.state as { setup?: unknown } | null)?.setup;
-  return isBefore(screen) ? screen : "who";
+  return isBefore(screen) ? screen : undefined;
 };
 
-function useBefore(): readonly [Before, (screen: Before) => void] {
+/** The screen this browser went to, which is none when it has just come to a setup that others began. */
+function useBefore(): readonly [Before | undefined, (screen: Before) => void] {
   const [screen, setScreen] = useState(shown);
   useEffect(() => {
     const back = (): void => setScreen(shown());
@@ -96,10 +70,12 @@ const REACHES: readonly Choice<SetupReach>[] = [
   },
 ];
 
+const TRIAL_STEPS = stepsOf({ reach: "trial", stage: "start" });
+
 function TrialScreen(props: Pick<SetupScreensProps, "ask">): ReactElement {
   const { asking, refused, send } = useAsk(props.ask);
   return (
-    <Step current="Address" steps={STEPS} title="Just trying it out">
+    <Step current="Address" steps={TRIAL_STEPS} title="Just trying it out">
       <ul className="setup-panel setup-notes">
         {TRIAL_LIMITS.map((limit) => (
           <li key={limit}>
@@ -108,11 +84,11 @@ function TrialScreen(props: Pick<SetupScreensProps, "ask">): ReactElement {
           </li>
         ))}
       </ul>
-      <Refused problem={refused} />
+      <Refused refusal={refused} />
       <Actions>
         <Button
           disabled={asking}
-          onClick={() => void send({ ask: "install", reach: "trial" })}
+          onClick={() => void send({ ask: "reach", reach: "trial" })}
           size="lg"
           variant="primary"
         >
@@ -124,16 +100,22 @@ function TrialScreen(props: Pick<SetupScreensProps, "ask">): ReactElement {
 }
 
 /** The one word people type to open it, on the church's own network. */
-function ChurchScreen(props: Pick<SetupScreensProps, "ask">): ReactElement {
-  const [name, setName] = useState("church");
+function ChurchScreen(props: {
+  readonly address: string | undefined;
+  readonly ask: Ask;
+  readonly named: () => void;
+}): ReactElement {
+  // The one that was chosen, when this is a way back.
+  const chosen = /^https:\/\/([a-z0-9-]+)\.local$/.exec(props.address ?? "")?.[1];
+  const [name, setName] = useState(chosen ?? "church");
   const [tried, setTried] = useState(false);
   const { asking, refused, send } = useAsk(props.ask);
 
-  function submit(event: FormEvent<HTMLFormElement>): void {
+  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     setTried(true);
-    if (isNetworkName(name)) {
-      void send({ ask: "install", name, reach: "church" });
+    if (isNetworkName(name) && (await send({ ask: "reach", name, reach: "church" }))?.ok) {
+      props.named();
     }
   }
   // About the name as it was sent: gone once another is typed.
@@ -141,12 +123,12 @@ function ChurchScreen(props: Pick<SetupScreensProps, "ask">): ReactElement {
     ? undefined
     : !isNetworkName(name)
       ? NAME_PROBLEM.wrong
-      : refused === "name"
+      : refused?.problem === "name"
         ? NAME_PROBLEM.taken
         : undefined;
   return (
     <Step current="Address" steps={STEPS} title="Name at church">
-      <form className="setup-form" noValidate onSubmit={submit}>
+      <form className="setup-form" noValidate onSubmit={(event) => void submit(event)}>
         <Field error={error} label="Name">
           {(control) => (
             <span className="setup-name">
@@ -170,7 +152,7 @@ function ChurchScreen(props: Pick<SetupScreensProps, "ask">): ReactElement {
           It opens only on the church's network. Each phone and computer has to trust it once. We'll
           show you how at the end.
         </p>
-        <Refused problem={refused === "name" ? undefined : refused} />
+        <Refused refusal={refused?.problem === "name" ? undefined : refused} />
         <Actions>
           <Button disabled={asking} size="lg" type="submit" variant="primary">
             Continue
@@ -182,15 +164,19 @@ function ChurchScreen(props: Pick<SetupScreensProps, "ask">): ReactElement {
 }
 
 function StartScreens(props: SetupScreensProps): ReactElement {
+  const { ask, state } = props;
   const [screen, open] = useBefore();
   const [reach, setReach] = useState<SetupReach>();
-  switch (screen) {
-    case "church":
-      return <ChurchScreen ask={props.ask} />;
-    case "trial":
-      return <TrialScreen ask={props.ask} />;
-    case "who":
-      break;
+  // Backups come once the server has the rest, and from then on that is where setup is.
+  const at = state.stage === "backups" ? (screen ?? "backups") : screen;
+  if (at === "church") {
+    return <ChurchScreen address={state.address} ask={ask} named={() => open("backups")} />;
+  }
+  if (at === "trial") {
+    return <TrialScreen ask={ask} />;
+  }
+  if (at === "backups" && state.stage === "backups") {
+    return <BackupsScreen ask={ask} />;
   }
   return (
     <Step current="Address" steps={STEPS} title="Who can open it?">
@@ -209,10 +195,11 @@ function StartScreens(props: SetupScreensProps): ReactElement {
   );
 }
 
-function WorkingScreen(props: { readonly step: string | undefined }): ReactElement {
-  const { at, left, parts, percent } = progressAt(props.step);
+function WorkingScreen(props: { readonly state: SetupState }): ReactElement {
+  const { place, step } = props.state;
+  const { at, left, parts, percent } = progressAt(step, place !== undefined);
   return (
-    <Step current="Setting up" steps={STEPS} title="Setting things up">
+    <Step current="Setting up" steps={stepsOf(props.state)} title="Setting things up">
       <div
         aria-label="Progress"
         aria-valuemax={100}
@@ -251,12 +238,17 @@ function WorkingScreen(props: { readonly step: string | undefined }): ReactEleme
 
 function StoppedScreen(props: SetupScreensProps): ReactElement {
   const { asking, refused, send } = useAsk(props.ask);
-  const { details, problem = "server" } = props.state;
+  const [another, setAnother] = useState(false);
+  const { details, job, problem = "server" } = props.state;
   const { action = "Try again", advice, title } = PROBLEM[problem] ?? PROBLEM.server;
+  if (another && problem === "place") {
+    return <BackupsScreen ask={props.ask} />;
+  }
+  const { step, title: doing } = WORK[job ?? "install"];
   return (
-    <Step current="Setting up" steps={STEPS} title="Setting things up">
+    <Step current={step} steps={stepsOf(props.state)} title={doing}>
       <Problem advice={advice} details={details} title={title} />
-      <Refused problem={refused} />
+      <Refused refusal={refused} />
       <Actions>
         <Button
           disabled={asking}
@@ -266,6 +258,11 @@ function StoppedScreen(props: SetupScreensProps): ReactElement {
         >
           {action}
         </Button>
+        {problem === "place" && (
+          <Button disabled={asking} onClick={() => setAnother(true)} size="lg" variant="quiet">
+            Choose another place
+          </Button>
+        )}
       </Actions>
     </Step>
   );
@@ -279,7 +276,6 @@ function AccountScreen(
 ): ReactElement {
   const { email, setEmail, state } = props;
   const [password, setPassword] = useState("");
-  const [visible, setVisible] = useState(false);
   const [tried, setTried] = useState(false);
   const [changed, setChanged] = useState(false);
   const { asking, refused, send } = useAsk(props.ask);
@@ -302,12 +298,12 @@ function AccountScreen(
         ? PASSWORD_HINT[length]
         : undefined;
   return (
-    <Step current="Account" steps={STEPS} title="Create your account">
+    <Step current="Account" steps={stepsOf(state)} title="Create your account">
       {other && <Problem advice={other.advice} details={state.details} title={other.title} />}
       <form className="setup-form" noValidate onSubmit={submit}>
         <Field
           error={
-            (tried && !isEmail(email)) || refused === "email"
+            (tried && !isEmail(email)) || refused?.problem === "email"
               ? "Check the email address."
               : undefined
           }
@@ -326,7 +322,12 @@ function AccountScreen(
             />
           )}
         </Field>
-        <Field
+        <PasswordField
+          autoComplete="new-password"
+          change={(typed) => {
+            setPassword(typed);
+            setChanged(true);
+          }}
           error={passwordError}
           hint={
             passwordError !== undefined ? undefined : length === "good" ? (
@@ -338,36 +339,9 @@ function AccountScreen(
               PASSWORD_HINT[length]
             )
           }
-          label="Password"
-        >
-          {(control) => (
-            <span className="setup-password">
-              <TextInput
-                {...control}
-                autoCapitalize="none"
-                autoComplete="new-password"
-                autoCorrect="off"
-                onChange={({ target }) => {
-                  setPassword(target.value);
-                  setChanged(true);
-                }}
-                spellCheck={false}
-                type={visible ? "text" : "password"}
-                value={password}
-              />
-              <IconButton
-                aria-pressed={visible}
-                label="Show the password"
-                onClick={() => setVisible(!visible)}
-                type="button"
-                variant="quiet"
-              >
-                <Icon name={visible ? "hide" : "show"} />
-              </IconButton>
-            </span>
-          )}
-        </Field>
-        <Refused problem={refused === "email" ? undefined : refused} />
+          value={password}
+        />
+        <Refused refusal={refused?.problem === "email" ? undefined : refused} />
         <Actions>
           <Button disabled={asking} size="lg" type="submit" variant="primary">
             Create account
@@ -378,9 +352,17 @@ function AccountScreen(
   );
 }
 
-function CreatingScreen(): ReactElement {
+/** What each work is called: where it is among the steps, and while it goes on. */
+const WORK: Readonly<Record<SetupJob, { readonly step: SetupStep; readonly title: string }>> = {
+  account: { step: "Account", title: "Creating your account" },
+  install: { step: "Setting up", title: "Setting things up" },
+  kit: { step: "Recovery kit", title: "Turning on backups" },
+};
+
+function ShortWorkScreen(props: SetupScreensProps & { readonly job: SetupJob }): ReactElement {
+  const { step, title } = WORK[props.job];
   return (
-    <Step current="Account" steps={STEPS} title="Creating your account">
+    <Step current={step} steps={stepsOf(props.state)} title={title}>
       <p className="setup-waiting">
         <Icon name="busy" />
         About a minute. You can close this page and come back.
@@ -436,7 +418,7 @@ function ReadyScreen(props: SetupScreensProps): ReactElement {
           Download
         </a>
       )}
-      <Refused problem={asking || file ? undefined : "server"} />
+      <Refused refusal={asking || file ? undefined : { ok: false, problem: "server" }} />
       <p>Send the file to everyone else who will use it. It only vouches for {name}.</p>
       <a
         className="ek-button ek-button--lg ek-button--primary ek-focusable"
@@ -453,18 +435,27 @@ function ReadyScreen(props: SetupScreensProps): ReactElement {
 
 /** Everything after the connection. Which screen it is, the server's state says. */
 export function SetupScreens(props: SetupScreensProps): ReactElement {
-  const { job, stage, step } = props.state;
+  const { job = "install", stage } = props.state;
   // Kept while the account is being made, so a refused password does not cost the address too.
   const [email, setEmail] = useState("");
   switch (stage) {
     case "start":
+    case "backups":
       return <StartScreens {...props} />;
     case "working":
-      return job === "account" ? <CreatingScreen /> : <WorkingScreen step={step} />;
+      return job === "install" ? (
+        <WorkingScreen state={props.state} />
+      ) : (
+        <ShortWorkScreen {...props} job={job} />
+      );
     case "stopped":
       return <StoppedScreen {...props} />;
     case "account":
       return <AccountScreen {...props} email={email} setEmail={setEmail} />;
+    case "kit":
+      return <KitScreen ask={props.ask} state={props.state} />;
+    case "code":
+      return <KitCodeScreen ask={props.ask} state={props.state} />;
     case "ready":
       return <ReadyScreen {...props} />;
   }

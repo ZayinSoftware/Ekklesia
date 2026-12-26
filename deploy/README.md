@@ -805,6 +805,10 @@ so you can correct your copies, and only that group is asked for. After three sh
 nothing was added, the kit is thrown away, and the next run makes a new one. Typing is forgiving:
 lower case, spaces and hyphens are fine, and 0, 1 and 8 are read as O, I and B.
 
+**In the browser setup** (`deploy/ekklesia-setup`) the kit is a page to download or print instead, and
+the end of its code, typed from the copy, says that there is one. The installer then takes the code
+from a file of root's in memory (`install --kit FILE`), and shows and asks nothing.
+
 Keep the two copies in different places, and never on this computer. **Whoever holds the kit and
 reaches the share can read everything the installation holds.**
 

@@ -512,6 +512,58 @@ body {
   inline-size: 9.375rem;
 }
 
+.setup-pair {
+  display: grid;
+  gap: 1.375rem 0.875rem;
+}
+
+@media (min-width: 52rem) {
+  .setup-pair {
+    align-items: start;
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.setup-kit {
+  display: grid;
+  gap: 1rem;
+  padding: 1.25rem;
+}
+
+.setup-kit__words {
+  align-items: center;
+  display: flex;
+  gap: 0.875rem;
+}
+
+.setup-kit__page {
+  align-items: center;
+  background: ${designToken("accent.subtle")};
+  border-radius: ${designToken("radius.md")};
+  color: ${designToken("accent.strong")};
+  display: flex;
+  flex: 0 0 auto;
+  height: 3.75rem;
+  justify-content: center;
+  width: 3rem;
+}
+
+.setup-kit__copies {
+  display: grid;
+  gap: 0.625rem;
+  grid-template-columns: 1fr 1fr;
+}
+
+.setup-steps .setup-code {
+  font-family: ${designToken("typography.family-mono")};
+  letter-spacing: 0.1em;
+}
+
+.setup-kit__last {
+  font-size: 1.125rem;
+  inline-size: 8.75rem;
+}
+
 .setup-good {
   align-items: center;
   color: ${designToken("text.success")};

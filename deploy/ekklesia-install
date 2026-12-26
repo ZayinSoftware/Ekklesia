@@ -174,7 +174,7 @@ die() {
 usage() {
   cat >&2 <<'EOF'
 Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--answers FILE]
-       ekklesia-install install [--answers FILE] [--instance NAME]
+       ekklesia-install install [--answers FILE] [--instance NAME] [--kit FILE]
        ekklesia-install status  [--answers FILE] [--instance NAME]
        ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install fence   [--answers FILE] [--instance NAME] [--confirm NAME]
@@ -6457,13 +6457,21 @@ resolve_announce() {
 
 # names_on_network <image> <address> <name...>: `<name> <address>` for each device on that address'
 # network that answers for one of them.
-names_on_network() {
+names_on_network() { ask_network "$1" ask "${@:2}"; }
+
+# storage_on_network <image> <address>: the network storage that says it is there on the network <address>
+# is on, as one line of JSON (ADR 0135 §9).
+storage_on_network() { ask_network "$1" storage "$2"; }
+
+# ask_network <image> <arguments of announce-names.mjs...>: one question, from a container that is gone
+# once it is answered.
+ask_network() {
   local image="$1"
   shift
   docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     --user "$ANNOUNCE_USER:$ANNOUNCE_USER" --memory 128m --pids-limit 64 --label "${INSTANCE_LABEL}=${instance}" \
     -v "$scripts_directory/announce-names.mjs:/run/announce-names.mjs:ro" --entrypoint node "$image" \
-    /run/announce-names.mjs ask "$@"
+    /run/announce-names.mjs "$@"
 }
 # announce_words: `<name> <address>` lines as a sentence's part.
 announce_words() { sed 's/ / at /' | paste -sd, - | sed 's/,/, /g'; }
@@ -13049,16 +13057,20 @@ check_share_credentials() {
     die "${key} must hold username= and password= once each, and domain= at most once; nothing of it is shown."
 }
 
-# backup_unit_content: the mount. SMB 3 (`vers=3`, any SMB 3 dialect) with `seal`, so the client
+# backup_mount_options <credentials file>: SMB 3 (`vers=3`, any SMB 3 dialect) with `seal`, so the client
 # refuses a server that will not encrypt; the share's files are root's alone, and nothing on it runs.
-# It waits for the network, and mounts at boot with the remote file systems.
+backup_mount_options() {
+  printf 'credentials=%s,vers=3,seal,uid=0,gid=0,forceuid,forcegid,file_mode=0600,dir_mode=0700,nosuid,nodev,noexec' "$1"
+}
+
+# backup_unit_content: the mount. It waits for the network, and mounts at boot with the remote file
+# systems.
 backup_unit_content() {
   printf '%s\n' "$(backup_unit_header)"
   printf '[Unit]\nDescription=Backup destination of Ekklesia instance %s\n' "$instance"
   printf 'Wants=network-online.target\nAfter=network-online.target\n\n'
   printf '[Mount]\nWhat=%s\nWhere=%s\nType=cifs\n' "${answers[BACKUP_SHARE]}" "$(backup_mount_point)"
-  printf 'Options=credentials=%s,vers=3,seal,uid=0,gid=0,forceuid,forcegid,file_mode=0600,dir_mode=0700,nosuid,nodev,noexec,_netdev\n' \
-    "$(backup_credentials_file)"
+  printf 'Options=%s,_netdev\n' "$(backup_mount_options "$(backup_credentials_file)")"
   printf 'TimeoutSec=%s\n\n[Install]\nWantedBy=remote-fs.target\n' "$BACKUP_MOUNT_SECONDS"
 }
 
@@ -13344,7 +13356,7 @@ refuse_backup_share() {
 # keeping enough room over time, like the storage's other protections, stays the operator's (ADR 0103
 # §3). A recovery is never stopped by a full share: a takeover's old backups are what filled it.
 check_backup_share() {
-  local unit="$1" problem total free need="" least short
+  local unit="$1" problem free need="" least short
   problem="$(backup_share_write_check)" || problem=write
   case "$problem" in
   "") ;;
@@ -13357,10 +13369,8 @@ check_backup_share() {
       "Give the share's account permission to change files there, check that the share is not full, name another share, or set backups up later."
     ;;
   esac
-  read -r total free <<<"$(timeout "$BACKUP_MOUNT_SECONDS" df -Pk -- "$(backup_mount_point)" 2>/dev/null |
-    awk 'NR == 2 { print $2, $4 }')" || true
-  # A server that gives no sizes says nothing about its room; it is not a full share.
-  if [[ ! "${total-}" =~ ^[1-9][0-9]*$ || ! "${free-}" =~ ^[0-9]+$ ]]; then
+  free="$(backup_share_free)"
+  if [[ -z "$free" ]]; then
     note "the backup share can be written to. It does not say how much room it has, so that is not known: check it on the storage."
     return 0
   fi
@@ -13378,6 +13388,15 @@ check_backup_share() {
   else
     note "the backup share can be written to, and has $(size_words "$free") free."
   fi
+}
+
+# backup_share_free: the room on what is mounted at the mount point, in KiB; nothing when it can't be
+# known. A server that gives no sizes says nothing about its room; it is not a full share.
+backup_share_free() {
+  local total free
+  read -r total free <<<"$(timeout "$BACKUP_MOUNT_SECONDS" df -Pk -- "$(backup_mount_point)" 2>/dev/null |
+    awk 'NR == 2 { print $2, $4 }')" || true
+  [[ ! "${total-}" =~ ^[1-9][0-9]*$ || ! "${free-}" =~ ^[0-9]+$ ]] || printf '%s' "$free"
 }
 
 # backup_share_write_check: a file of its own, under a name made up for it, written at the mount point,
@@ -15936,11 +15955,36 @@ confirm_kit() {
   die "the code typed is not the one shown; nothing was added, and the kit was thrown away. Destroy what you wrote down, then run this again at a terminal."
 }
 
+# The recovery kit the setup page's visitor kept a copy of and confirmed there (`install --kit FILE`,
+# deploy/ekklesia-setup, ADR 0135 §7), in place of one shown and typed back at the terminal; empty
+# otherwise. Its code is in a file of root's in memory only, never an argument.
+kit_file=""
+kit_given() {
+  local place typed
+  [[ -f "$kit_file" && ! -L "$kit_file" && -O "$kit_file" && "$(stat -c %a -- "$kit_file")" == 600 ]] ||
+    die "--kit must name a file of root's alone (mode 600), not a link. Nothing was added."
+  typed="$(marker_get "$kit_file" code)"
+  kit_split "$typed"
+  kit_code=""
+  for ((place = 0; place < KIT_GROUPS; place++)); do
+    [[ "${#kit_typed[@]}" == "$KIT_GROUPS" && "${kit_typed[place]}" =~ ^[A-Z2-7]{4}$ &&
+      "$(kit_group_check "${kit_typed[place]:0:3}" "$place")" == "${kit_typed[place]:3:1}" ]] ||
+      die "--kit names a file that holds no recovery kit's code. Nothing was added."
+  done
+  kit_code="$(printf '%s' "${kit_typed[@]}")"
+}
+
 # kit_again <check code>: the kit an interrupted run confirmed, or a takeover's repositories were opened
 # with: its code in this run's memory already, or typed.
 kit_again() {
   local attempt
   kit_expected=1
+  if [[ -n "$kit_file" ]]; then
+    kit_given
+    [[ "$(recovery_check "$kit_code")" == "$1" ]] ||
+      die "the recovery kit given is not the one an interrupted run confirmed; nothing more was added."
+    return 0
+  fi
   for attempt in 1 2 3; do
     recovery_key_ask data ""
     recovery_value=""
@@ -16339,7 +16383,7 @@ act_backup_recovery() {
     die "the recovery keys recorded for this installation are not all in their repositories (see status). A key is never replaced here; see deploy/README.md (The recovery kit)."
   fi
   [[ -f "$(signing_key_file)" ]] || die "the audit signing key is missing, so it cannot be backed up."
-  if ! recovery_attended; then
+  if [[ -z "$kit_file" ]] && ! recovery_attended; then
     backup_recovery_pending=1
     say "    The recovery kit needs an operator at a terminal: this step stays pending, and nothing was made."
     return 0
@@ -16347,6 +16391,7 @@ act_backup_recovery() {
   # Shell tracing would write every value to its trace: never with it on.
   [[ "$-" != *x* ]] ||
     die "the recovery keys are never made with shell tracing on (it would write them to its trace); run the installer again without it."
+  [[ -z "$kit_file" ]] || recovery_terminal_path=/dev/null
   exec {recovery_terminal}>>"$recovery_terminal_path"
   # A first enrollment's, alone: a takeover's records are made again with the R, R′ and K its repositories
   # already hold, from what backup_adopt kept; new ones would never open them.
@@ -16355,8 +16400,15 @@ act_backup_recovery() {
   if [[ ! -f "$(backup_recovery_progress_file)" ]]; then
     made="$(date -u +%Y-%m-%d)"
     number=1
-    kit_code="$(new_kit_code)" || die "the recovery kit's code could not be made; nothing was added."
-    confirm_kit "$number" "$made"
+    if [[ -n "$kit_file" ]]; then
+      kit_given
+      # The day that its page, which a person has by now, says.
+      made="$(marker_get "$kit_file" made)"
+      [[ "$made" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "--kit names a file without the day the kit was made. Nothing was added."
+    else
+      kit_code="$(new_kit_code)" || die "the recovery kit's code could not be made; nothing was added."
+      confirm_kit "$number" "$made"
+    fi
     # Only a check code: what lets an interrupted run accept the code typed again, never the code.
     printf 'made=%s\nkit=%s\nkit-check=%s\n' "$made" "$number" "$(recovery_check "$kit_code")" |
       write_file "$(backup_recovery_progress_file)" 600 root:root
@@ -24852,6 +24904,11 @@ main() {
       --release) release_option="$2" ;;
       --into) verify_into="$2" ;;
       esac
+      shift
+      ;;
+    --kit)
+      [[ "$command" == install && $# -ge 2 && -n "$2" ]] || usage
+      kit_file="$2"
       shift
       ;;
     --instance)

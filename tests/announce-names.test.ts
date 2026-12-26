@@ -5,6 +5,7 @@ import {
   type HeardMessage,
   onNetwork,
   readMessage,
+  StorageFound,
 } from "../deploy/scripts/announce-names.mjs";
 
 /**
@@ -270,6 +271,85 @@ describe("a name", () => {
     name.start();
     pass(3_000);
     expect(name.state).toBe("ours");
+  });
+});
+
+describe("network storage", () => {
+  const label = (text: string) => {
+    const bytes = Buffer.from(text);
+    return Buffer.concat([Buffer.from([bytes.length]), bytes]).toString("hex");
+  };
+  const name = (...labels: string[]) => `${labels.map(label).join("")}00`;
+  const SMB = name("_smb", "_tcp", "local");
+  const row = (owner: string, type: string, data: string, ttl = "00000078") =>
+    `${owner}${type}0001${ttl}${(data.length / 2).toString(16).padStart(4, "0")}${data}`;
+  const pointer = (shown: string, ttl?: string) =>
+    row(SMB, "000c", name(shown, "_smb", "_tcp", "local"), ttl);
+  const service = (shown: string, host: string) =>
+    row(name(shown, "_smb", "_tcp", "local"), "0021", `0000000001bd${name(host, "local")}`);
+  const address = (host: string, at: string) =>
+    row(name(host, "local"), "0001", Buffer.from(at.split(".").map(Number)).toString("hex"));
+  /** What comes with an answer, not in it, is as good. */
+  const told = (answers: string[], additional: string[] = []): HeardMessage => {
+    const counts = [0, 0x8400, 0, answers.length, 0, additional.length];
+    const read = readMessage(
+      hex(...counts.map((count) => count.toString(16).padStart(4, "0")), ...answers, ...additional),
+    );
+    expect(read).toBeDefined();
+    return read as HeardMessage;
+  };
+  let found: StorageFound;
+  beforeEach(() => {
+    found = new StorageFound(OURS, "255.255.255.0");
+  });
+
+  it("is found when everything about it comes at once, by the name it is given", () => {
+    const missing = found.hear(
+      told(
+        [pointer("Church NAS")],
+        [service("Church NAS", "church-nas"), address("Church-NAS", "192.168.1.40")],
+      ),
+    );
+    expect(missing).toEqual([]);
+    expect(found.servers).toEqual([{ address: "192.168.1.40", name: "Church NAS" }]);
+  });
+
+  it("is asked about until its address is known", () => {
+    expect(found.hear(told([pointer("Büro Nr. 2")]))).toEqual([
+      {
+        labels: [Buffer.from("Büro Nr. 2").toString("latin1"), "_smb", "_tcp", "local"],
+        type: 33,
+      },
+    ]);
+    expect(found.servers).toEqual([]);
+    expect(found.hear(told([service("Büro Nr. 2", "nas")]))).toEqual([
+      { labels: ["nas", "local"], type: A },
+    ]);
+    expect(found.hear(told([address("nas", "192.168.1.41")]))).toEqual([]);
+    expect(found.servers).toEqual([{ address: "192.168.1.41", name: "Büro Nr. 2" }]);
+  });
+
+  it("is not this server, one on another network, one that is leaving, or anything else", () => {
+    const all = (shown: string, at: string, ttl?: string) => [
+      ...[pointer(shown, ttl), service(shown, shown), address(shown, at)],
+    ];
+    found.hear(told(all("ours", OURS)));
+    found.hear(told(all("docker", "172.17.0.2")));
+    found.hear(told(all("leaving", "192.168.1.42", "00000000")));
+    found.hear(told([row(name("_ipp", "_tcp", "local"), "000c", name("printer", "local"))]));
+    found.hear(told([service("never-announced", "x"), address("x", "192.168.1.43")]));
+    expect(found.servers).toEqual([]);
+  });
+
+  it("is listed once for each address, by name", () => {
+    for (const [shown, at] of [
+      ["vault", "192.168.1.51"],
+      ["Archive", "192.168.1.50"],
+      ["vault", "192.168.1.51"],
+    ] as const) {
+      found.hear(told([pointer(shown), service(shown, shown), address(shown, at)]));
+    }
+    expect(found.servers.map((server) => server.name)).toEqual(["Archive", "vault"]);
   });
 });
 

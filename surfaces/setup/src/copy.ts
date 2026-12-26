@@ -1,4 +1,4 @@
-import type { SetupProblem } from "@ekklesia/setup-link";
+import type { KitValue, SetupProblem } from "@ekklesia/setup-link";
 import type { SetupView } from "./setup-session.js";
 
 type Trouble = Extract<SetupView, { kind: "trouble" }>["problem"];
@@ -59,8 +59,8 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     title: "The web address didn't start",
   },
   backups: {
-    advice: "Nothing was lost.",
-    title: "The backup place isn't ready",
+    advice: "Nothing was lost. Check that the backup place is on.",
+    title: "Backups aren't ready",
   },
   checks: {
     advice: "Nothing was changed.",
@@ -83,11 +83,73 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Nothing was lost. It goes on where it stopped.",
     title: "The server was interrupted",
   },
+  place: {
+    advice: "Check that it's on, or choose another place.",
+    title: "The backup place isn't ready",
+  },
   server: {
     advice: "Nothing was lost.",
     title: "Something went wrong on the server",
   },
 };
+
+/** What is wrong with a backup place, when no single field is (ADR 0135 §9). */
+export const PLACE_PROBLEM: Readonly<
+  Partial<
+    Record<
+      SetupProblem,
+      (at: string, refusal: { free?: string; needed?: string }) => { title: string; advice: string }
+    >
+  >
+> = {
+  encryption: (at) => ({
+    advice: "Turn on SMB 3 encryption there, or choose another place.",
+    title: `${at} can't keep the connection private`,
+  }),
+  readonly: (at) => ({
+    advice: "Let this user change files in the folder, or use another user.",
+    title: `This user can't save files on ${at}`,
+  }),
+  space: (at, { free, needed }) => ({
+    advice: free ? `It has ${free} free. Backups need ${needed}.` : "Make some room there.",
+    title: `${at} doesn't have enough space`,
+  }),
+  unreachable: (at) => ({
+    advice: "Check that it's on.",
+    title: `${at} didn't answer`,
+  }),
+};
+
+export const PLACE_FIELD = {
+  folder: "Use letters, numbers, dots and dashes.",
+  login: "The user name or password isn't right.",
+  noFolder: (at: string, folder: string) =>
+    `${at} has no folder named ${folder}. Make it there, or type another.`,
+  noServer: "Nothing answered. Check the name or address.",
+  password: "Enter the password.",
+  server: "Enter its name or address.",
+  username: "Enter the user name.",
+} as const;
+
+export const KIT_PROBLEM = {
+  code: "That's the code of another kit.",
+  groups: (wrong: readonly number[]) =>
+    wrong.length > 2
+      ? "The code has 8 groups of 4."
+      : `Check group ${wrong.map((place) => place + 1).join(" and ")}.`,
+  last: "That's not how this kit ends. Check your copy.",
+  short: "The last four characters of the code.",
+} as const;
+
+const KIT_VALUE: Readonly<Record<KitValue, string>> = {
+  address: "address",
+  password: "password",
+  share: "backup place",
+  username: "user name",
+};
+/** What the kit's page has a line for, because its letters can't be printed. */
+export const writeByHand = (values: readonly KitValue[]): string =>
+  `Write your ${values.map((value) => KIT_VALUE[value]).join(" and ")} on the kit by hand. It has letters the kit can't show.`;
 
 /** Why a request was not taken. */
 export const REFUSED: Readonly<Partial<Record<SetupProblem, string>>> &

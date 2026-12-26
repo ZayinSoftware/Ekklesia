@@ -85,11 +85,11 @@ describe("the connector's door to the installer", () => {
     await say({ stage: "start" });
     const heard = await installer('{"ok":false,"problem":"stage"}\n');
     door = await openDoor(directory);
-    expect(await door.ask({ ask: "install", reach: "trial" })).toEqual({
+    expect(await door.ask({ ask: "reach", reach: "trial" })).toEqual({
       ok: false,
       problem: "stage",
     });
-    expect(heard).toEqual(['{"ask":"install","reach":"trial"}\n']);
+    expect(heard).toEqual(['{"ask":"reach","reach":"trial"}\n']);
   });
 
   it("answers for an installer that does not", async () => {
@@ -124,7 +124,7 @@ describe("the installer's reader of requests", () => {
   });
 
   it("says nothing for what is not a request", async () => {
-    for (const text of ["", "{", "null", '{"ask":"run","command":"id"}', '{"ask":"install"}']) {
+    for (const text of ["", "{", "null", '{"ask":"run","command":"id"}', '{"ask":"reach"}']) {
       expect(await read(text), text).toEqual({ failed: true, said: "" });
     }
   });

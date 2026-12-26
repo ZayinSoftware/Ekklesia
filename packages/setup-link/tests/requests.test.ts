@@ -7,6 +7,15 @@ import {
   readSetupState,
 } from "../src/index.js";
 
+const BACKUPS = {
+  ask: "backups",
+  folder: "backups",
+  label: "Büro NAS",
+  password: "maple orbit tin",
+  server: "192.168.1.40",
+  username: "CHURCH\\backups",
+};
+const CODE = "ABCADEFDGHI3JKL2MNOGPQR7STUJVWXH";
 const ACCOUNT = { ask: "account", email: "pat@example.org", password: "seven quiet lanterns" };
 
 describe("what the page may ask", () => {
@@ -14,11 +23,18 @@ describe("what the page may ask", () => {
     for (const request of [
       ACCOUNT,
       { ask: "again" },
+      BACKUPS,
+      { ...BACKUPS, folder: "shares/church_backups/ekklesia-1", server: "nas.example.org" },
       { ask: "certificate" },
-      { ask: "install", name: "church", reach: "church" },
-      { ask: "install", name: "grace-church-2", reach: "church" },
-      { ask: "install", name: "x".repeat(57), reach: "church" },
-      { ask: "install", reach: "trial" },
+      { ask: "code", code: CODE },
+      { ask: "kept", last: "MN23" },
+      { ask: "kit" },
+      { ask: "no-backups" },
+      { ask: "storage" },
+      { ask: "reach", name: "church", reach: "church" },
+      { ask: "reach", name: "grace-church-2", reach: "church" },
+      { ask: "reach", name: "x".repeat(57), reach: "church" },
+      { ask: "reach", reach: "trial" },
       { ask: "leave" },
     ]) {
       expect(readSetupRequest(request)).toEqual(request);
@@ -36,23 +52,36 @@ describe("what the page may ask", () => {
       { ask: "toString" },
       { ask: "constructor" },
       { ask: "again", instance: "other" },
-      { ask: "install" },
-      { ask: "install", reach: "everywhere" },
-      { ask: "install", reach: ["trial"] },
-      { ask: "install", reach: "toString" },
-      { ask: "install", reach: "church" },
-      { ask: "install", name: "church", reach: "trial" },
+      { ask: "reach" },
+      { ask: "reach", reach: "everywhere" },
+      { ask: "reach", reach: ["trial"] },
+      { ask: "reach", reach: "toString" },
+      { ask: "reach", reach: "church" },
+      { ask: "reach", name: "church", reach: "trial" },
       { ask: "again", name: "church" },
       ...["", "Church", "church.local", "grace church", "-church", "church-", "église"].map(
-        (name) => ({ ask: "install", name, reach: "church" }),
+        (name) => ({ ask: "reach", name, reach: "church" }),
       ),
-      { ask: "install", name: "x".repeat(58), reach: "church" },
-      { ask: "install", name: ["church"], reach: "church" },
+      { ask: "reach", name: "x".repeat(58), reach: "church" },
+      { ask: "reach", name: ["church"], reach: "church" },
       { ask: "account", email: "pat@example.org" },
       { ...ACCOUNT, password: "" },
       { ...ACCOUNT, password: "x".repeat(1025) },
       { ...ACCOUNT, password: 123456789012345 },
       { ...ACCOUNT, name: "Pat" },
+      ...["", "/backups", "backups/", "a//b", "../etc", "a/./b", "a b", "a,uid=0", "ä"].map(
+        (folder) => ({ ...BACKUPS, folder }),
+      ),
+      ...["", "NAS", "//nas", "nas/backups", "nas -o", "nas,ip=1.2.3.4", "-nas"].map((server) => ({
+        ...BACKUPS,
+        server,
+      })),
+      { ...BACKUPS, password: "x".repeat(257) },
+      { ...BACKUPS, label: undefined },
+      { ask: "kept", last: "mn23" },
+      { ask: "kept", last: "MN231" },
+      { ask: "code", code: "A".repeat(32) },
+      { ask: "code", code: "MN23" },
     ]) {
       expect(readSetupRequest(value), JSON.stringify(value)).toBeUndefined();
     }
@@ -62,6 +91,7 @@ describe("what the page may ask", () => {
     for (const end of ["\n", "\r", "\0", "\u0085", "\u2028", "\u001b[2J", "\ud800"]) {
       expect(readSetupRequest({ ...ACCOUNT, password: `quiet${end}lanterns` })).toBeUndefined();
       expect(readSetupRequest({ ...ACCOUNT, email: `pat@example.org${end}` })).toBeUndefined();
+      expect(readSetupRequest({ ...BACKUPS, username: `backups${end}x` })).toBeUndefined();
     }
     // A password is the person's own: spaces, quotes, signs and joined emoji are all part of it.
     const password = ` " ' $(id) \\ ü 👩‍👧 =`;
@@ -112,6 +142,14 @@ describe("what the server says", () => {
     }
   });
 
+  it("names the backup place, when there is one", () => {
+    expect(readSetupState({ place: "church-nas", stage: "kit" })).toEqual({
+      place: "church-nas",
+      stage: "kit",
+    });
+    expect(readSetupState({ place: "", stage: "ready" })).toEqual({ stage: "ready" });
+  });
+
   it("holds no link but to a site", () => {
     for (const address of [
       "javascript:alert(1)",
@@ -133,6 +171,8 @@ describe("what the server says", () => {
     expect(readSetupAnswer({ ok: false, problem: "busy" })).toEqual({ ok: false, problem: "busy" });
     expect(readSetupAnswer({ ok: false, problem: "?" })).toEqual({ ok: false, problem: "server" });
     expect(readSetupAnswer({ ok: "yes" })).toBeUndefined();
+    const space = { free: "300 MB", needed: "1 GB", ok: false, problem: "space" };
+    expect(readSetupAnswer(space)).toEqual(space);
     expect(readServerMessage({ answer: { ok: true }, id: 2, kind: "answer" })).toEqual({
       answer: { ok: true },
       id: 2,
@@ -144,5 +184,27 @@ describe("what the server says", () => {
     });
     expect(readServerMessage({ kind: "welcome", page: "main" })).toBeUndefined();
     expect(readServerMessage({ kind: "answer", id: 2 })).toBeUndefined();
+  });
+
+  it("lists storage, and leaves out what can't be one", () => {
+    const nas = { address: "192.168.1.40", name: "Büro NAS" };
+    expect(
+      readSetupAnswer({
+        ok: true,
+        storage: [nas, { address: "x y", name: "x" }, { address: "192.168.1.41", name: "" }, 1],
+      }),
+    ).toEqual({ ok: true, storage: [nas] });
+    expect(readSetupAnswer({ ok: true, storage: [] })).toEqual({ ok: true, storage: [] });
+  });
+
+  it("brings the recovery kit as a file, and what its page can't show", () => {
+    const kit = { byHand: ["password", "x"], number: 1, pdf: "JVBERi0=" };
+    expect(readSetupAnswer({ kit, ok: true })).toEqual({
+      kit: { ...kit, byHand: ["password"] },
+      ok: true,
+    });
+    for (const other of [{ ...kit, pdf: "<b>" }, { ...kit, number: "1" }, "JVBERi0="]) {
+      expect(readSetupAnswer({ kit: other, ok: true })).toEqual({ ok: true });
+    }
   });
 });

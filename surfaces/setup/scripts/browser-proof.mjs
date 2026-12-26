@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
@@ -6,6 +6,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { readRecoveryKitFile } from "@ekklesia/setup-link";
 import { chromium, firefox, webkit } from "playwright";
 
 /**
@@ -105,21 +106,35 @@ async function startInstaller() {
     await writeFile(`${file}.next`, JSON.stringify(state), { mode: 0o644 });
     await rename(`${file}.next`, file);
   };
-  const place = { address: `https://${address}`, reach: "trial" };
-  const later = (ms, state) => setTimeout(() => void say({ ...place, ...state }), ms);
+  // What was chosen, which every state repeats.
+  let chosen = {};
+  const now = (state) => say({ ...chosen, ...state });
+  const later = (ms, state) => setTimeout(() => void now(state), ms);
   const answers = {
     account: async ({ password }) => {
-      await say({ ...place, job: "account", stage: "working" });
+      await now({ job: "account", stage: "working" });
       later(
         1500,
         password.startsWith("password")
           ? { problem: "password", stage: "account" }
-          : { stage: "ready" },
+          : { stage: chosen.place ? "kit" : "ready" },
       );
       return { ok: true };
     },
     again: async () => {
-      await say({ ...place, job: "install", stage: "working", step: "migrations" });
+      await now({ job: "install", stage: "working", step: "migrations" });
+      later(1500, { stage: "account" });
+      return { ok: true };
+    },
+    backups: async ({ folder, label, password }) => {
+      if (password !== "maple orbit tin") {
+        return { ok: false, problem: "login" };
+      }
+      if (folder === "backups") {
+        return { ok: false, problem: "folder" };
+      }
+      chosen = { ...chosen, place: label };
+      await now({ job: "install", stage: "working", step: "backup-repositories" });
       later(1500, { stage: "account" });
       return { ok: true };
     },
@@ -131,25 +146,36 @@ async function startInstaller() {
       ),
       ok: true,
     }),
-    install: async ({ name, reach }) => {
+    kept: async ({ last }) => {
+      if (last !== KIT.slice(-4)) {
+        return { ok: false, problem: "kit" };
+      }
+      await now({ job: "kit", stage: "working" });
+      later(1500, { stage: "ready" });
+      return { ok: true };
+    },
+    kit: async () => ({ kit: kitPage(), ok: true }),
+    leave: async () => ({ ok: true }),
+    reach: async ({ name, reach }) => {
       if (name === "church") {
         return { ok: false, problem: "name" };
       }
+      chosen = {
+        address: reach === "church" ? `https://${name}.local` : `https://${address}`,
+        reach,
+      };
       if (reach === "church") {
-        await say({
-          address: `https://${name}.local`,
-          job: "install",
-          reach,
-          stage: "working",
-          step: "image",
-        });
+        await now({ stage: "backups" });
         return { ok: true };
       }
-      await say({ ...place, job: "install", stage: "working", step: "image" });
+      await now({ job: "install", stage: "working", step: "image" });
       later(1500, { details: "No answer.", job: "install", problem: "download", stage: "stopped" });
       return { ok: true };
     },
-    leave: async () => ({ ok: true }),
+    storage: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      return { ok: true, storage: [{ address: "192.0.2.40", name: "church-nas" }] };
+    },
   };
   const server = net.createServer((socket) => {
     socket.once("data", async (line) => {
@@ -166,6 +192,30 @@ async function startInstaller() {
   await say({ stage: "start" });
   return { asked, directory };
 }
+
+const KIT = "ABCADEFDGHI3JKL2MNOGPQR7STUJVWXH";
+/** A kit's page as the installer gets it, from the connector's own program. */
+const kitPage = () =>
+  JSON.parse(
+    execFileSync(
+      process.execPath,
+      [path.join(repository, "apps", "setup", "dist", "write-kit.js")],
+      {
+        input: Object.entries({
+          address: "https://grace.local",
+          code: KIT,
+          computer: "grace-ab2c",
+          made: "2026-12-25",
+          number: "1",
+          password: "maple orbit tin",
+          share: "//192.0.2.40/ekklesia",
+          username: "keeper",
+        })
+          .map(([name, value]) => `${name}\0${value}\0`)
+          .join(""),
+      },
+    ).toString(),
+  );
 
 let nextPort = 18_600;
 /** A connector with its own port, as a process or in its container. */
@@ -443,7 +493,7 @@ try {
     expect(
       "nothing was asked twice",
       connector.asked.map(({ ask }) => ask).join(" ") ===
-        "install again account account certificate leave",
+        "reach again account account certificate leave",
       connector.asked.map(({ ask }) => ask).join(" "),
     );
     expect("nothing went wrong on it", visit.problems.length === 0, visit.problems.join(" "));
@@ -473,11 +523,75 @@ try {
     await shoot(visit, "5-name-taken");
     await name.fill("Grace");
     await go();
-    expect("another name starts it", await shows(visit, "Setting things up"));
+    expect("another name leads to backups", await shows(visit, "Where should backups go?"));
     expect(
       "with that name, as it is found",
-      connector.asked.map(({ name: asked }) => asked).join(" ") === "church grace",
+      connector.asked.flatMap(({ name: asked }) => asked ?? []).join(" ") === "church grace",
       JSON.stringify(connector.asked),
+    );
+    await page.goBack();
+    expect("the browser's Back goes to the name", await shows(visit, "Name at church"));
+    await page.goForward();
+    await shows(visit, "Where should backups go?");
+    expect(
+      "the church's storage is found, and chosen",
+      await until(() => page.getByRole("radio", { name: /church-nas/ }).isChecked()),
+      await said(visit),
+    );
+    await page.getByLabel("User name").fill("keeper");
+    const password = page.getByLabel("Password", { exact: true });
+    await password.fill("maple orbit");
+    await shoot(visit, "6-backups");
+    await go();
+    expect(
+      "a login that is refused is said beside it",
+      await until(async () => (await said(visit)).includes("password isn't right")),
+      await said(visit),
+    );
+    await password.fill("maple orbit tin");
+    await go();
+    const folder = page.getByLabel("Folder");
+    await folder.waitFor();
+    expect("a folder is asked for when there is none", (await folder.inputValue()) === "backups");
+    await shoot(visit, "7-backups-folder");
+    await folder.fill("ekklesia");
+    await go();
+    expect("then it starts", await shows(visit, "Setting things up"));
+    await shoot(visit, "8-working-backups");
+    await shows(visit, "Create your account");
+    await page.getByLabel("Email").fill("pat@example.org");
+    await password.fill("seven quiet lanterns");
+    await page.getByRole("button", { name: "Create account" }).click();
+    expect("the kit comes last", await shows(visit, "Save your recovery kit"));
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("link", { name: "Download" }).click(),
+    ]);
+    const saved = path.join(work, "kit.pdf");
+    await download.saveAs(saved);
+    expect(
+      "it is a PDF with this kit",
+      readRecoveryKitFile(await readFile(saved))?.code === KIT &&
+        download.suggestedFilename() === "recovery-kit-1.pdf",
+      download.suggestedFilename(),
+    );
+    const last = page.getByLabel("Last four characters on your copy");
+    await last.fill("abca");
+    await page.getByRole("button", { name: "Finish" }).click();
+    expect(
+      "another end is not taken",
+      await until(async () => (await said(visit)).includes("not how this kit ends")),
+      await said(visit),
+    );
+    await last.fill(KIT.slice(-4).toLowerCase());
+    await shoot(visit, "11-kit");
+    await page.getByRole("button", { name: "Finish" }).click();
+    expect(
+      "and the kit's own ends setup",
+      await until(async () =>
+        (await visit.heading.textContent().catch(() => ""))?.startsWith("Trust it on this"),
+      ),
+      await said(visit),
     );
     expect("nothing went wrong there", visit.problems.length === 0, visit.problems.join(" "));
     await visit.context.close();

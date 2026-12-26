@@ -4,6 +4,7 @@
 //
 //   serve <address> <marker> <name>...   answers for the names, while the file <marker> is there
 //   ask <address> <name>...              prints `<name> <address>` for whoever answers for each
+//   storage <address>                    prints the network storage that says it is there, as JSON
 //
 // Why not Avahi: its daemon answers on every network the host has, Docker's own among them, and by a
 // shared configuration that is the church's; and it says nothing to a device that asks for an IPv6
@@ -11,16 +12,19 @@
 // only the IPv4 address. Both can run beside each other: they share the port, as the RFC provides.
 //
 // What the network says is trusted for one thing only: that a name is taken. A name another device
-// answers for is never answered for here; it is asked for again every RETRY_MS.
+// answers for is never answered for here; it is asked for again every RETRY_MS. Storage that is found is
+// a suggestion: a person picks it, and what is kept there is encrypted.
 
-import { existsSync } from "node:fs";
 import { createSocket } from "node:dgram";
+import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const GROUP = "224.0.0.251";
 const PORT = 5353;
 const A = 1;
+const PTR = 12;
+const SRV = 33;
 const NSEC = 47;
 const ANY = 255;
 const IN = 1;
@@ -39,13 +43,15 @@ const DEFEND_MS = 250;
 // --- Messages ---------------------------------------------------------------------------------------
 
 const u16 = (value) => Buffer.from([(value >> 8) & 255, value & 255]);
-const nameBytes = (name) =>
+/** A name's labels, one byte a character, so that a label may hold a dot or any alphabet. */
+const labelBytes = (labels) =>
   Buffer.concat([
-    ...name
-      .split(".")
-      .map((label) => Buffer.concat([Buffer.from([label.length]), Buffer.from(label)])),
+    ...labels.map((label) =>
+      Buffer.concat([Buffer.from([label.length]), Buffer.from(label, "latin1")]),
+    ),
     Buffer.from([0]),
   ]);
+const nameBytes = (name) => labelBytes(name.split("."));
 const addressBytes = (address) => Buffer.from(address.split(".").map(Number));
 
 const record = (name, type, kind, ttl, data) =>
@@ -70,13 +76,15 @@ const message = ({
 }) =>
   Buffer.concat([
     ...[id, flags, questions.length, answers.length, authority.length, additional.length].map(u16),
-    ...questions.map(({ kind = IN, name, type }) =>
-      Buffer.concat([nameBytes(name), u16(type), u16(kind)]),
+    ...questions.map(({ kind = IN, labels, name, type }) =>
+      Buffer.concat([labels ? labelBytes(labels) : nameBytes(name), u16(type), u16(kind)]),
     ),
     ...answers,
     ...authority,
     ...additional,
   ]);
+
+const nameOf = (labels) => labels.join(".").toLowerCase();
 
 /**
  * A message's questions and records, or nothing when it is not one: whatever is on the network may
@@ -89,7 +97,7 @@ export function readMessage(bytes) {
     at += size;
     return value;
   };
-  const name = () => {
+  const readLabels = () => {
     const labels = [];
     let length = 0;
     let back;
@@ -112,12 +120,13 @@ export function readMessage(bytes) {
       if (size > 63 || length > 255 || at + size > bytes.length) {
         throw new RangeError();
       }
-      labels.push(bytes.toString("latin1", at, at + size).toLowerCase());
+      labels.push(bytes.toString("latin1", at, at + size));
       at += size;
     }
     at = back ?? at;
-    return labels.join(".");
+    return labels;
   };
+  const name = () => nameOf(readLabels());
   try {
     const id = number(2);
     const flags = number(2);
@@ -138,9 +147,16 @@ export function readMessage(bytes) {
       if (data.length !== size) {
         throw new RangeError();
       }
-      at += size;
+      const end = at + size;
       const address = type === A && kind === IN && size === 4 ? [...data].join(".") : undefined;
-      return { address, name: owner, ttl, type };
+      let target;
+      if (kind === IN && (type === PTR || type === SRV)) {
+        // A service's priority, weight and port come before its host.
+        at += type === SRV ? 6 : 0;
+        target = readLabels();
+      }
+      at = end;
+      return { address, name: owner, target, ttl, type };
     };
     const [answers, authority, additional] = counts
       .slice(1)
@@ -407,6 +423,95 @@ export async function askNetwork(address, names, ms = 1_500) {
   return found;
 }
 
+/** What file servers announce themselves as (RFC 6763). */
+const SMB = "_smb._tcp.local";
+
+/**
+ * The file servers that a network's messages tell of, but for this host's own. One is announced in
+ * three records, its name's, its host's and its address's, and not every device sends them together.
+ */
+export class StorageFound {
+  #address;
+  #netmask;
+  /** By name: how it is written, and what it runs on. */
+  #servers = new Map();
+  /** By host: its address on this network. */
+  #addresses = new Map();
+
+  constructor(address, netmask) {
+    this.#address = address;
+    this.#netmask = netmask;
+  }
+
+  /** Takes a message, and gives what to ask to know the rest. */
+  hear({ additional, answers }) {
+    const records = [...answers, ...additional].filter(({ ttl }) => ttl > 0);
+    for (const { name, target, type } of records) {
+      if (type === PTR && name === SMB && target?.length === 4 && nameOf(target).endsWith(SMB)) {
+        const known = this.#servers.get(nameOf(target));
+        this.#servers.set(nameOf(target), { host: known?.host, labels: target });
+      }
+    }
+    for (const { address, name, target, type } of records) {
+      const server = this.#servers.get(name);
+      if (server && type === SRV && target) {
+        server.host = target;
+      }
+      if (address !== undefined && onNetwork(this.#address, this.#netmask, address)) {
+        this.#addresses.set(name, address);
+      }
+    }
+    return [...this.#servers.values()].flatMap(({ host, labels }) =>
+      host === undefined
+        ? [{ labels, type: SRV }]
+        : this.#addresses.has(nameOf(host))
+          ? []
+          : [{ labels: host, type: A }],
+    );
+  }
+
+  /** By name, each address once. */
+  get servers() {
+    const found = new Map();
+    for (const { host, labels } of this.#servers.values()) {
+      const address = host && this.#addresses.get(nameOf(host));
+      if (address !== undefined && address !== this.#address) {
+        found.set(address, {
+          address,
+          name: Buffer.from(labels[0], "latin1").toString(),
+        });
+      }
+    }
+    return [...found.values()].sort((one, other) => one.name.localeCompare(other.name));
+  }
+}
+
+/** The network storage that answers within the time. */
+export async function findStorage(address, ms = 3_000) {
+  const found = new StorageFound(address, netmaskOf(address));
+  const asked = new Set();
+  const network = await openNetwork(address, (heard) => {
+    if (!heard.response) {
+      return;
+    }
+    const missing = found.hear(heard).filter(({ labels }) => !asked.has(nameOf(labels)));
+    if (missing.length > 0) {
+      for (const { labels } of missing) {
+        asked.add(nameOf(labels));
+      }
+      network.send(message({ questions: missing }));
+    }
+  });
+  const question = message({ questions: [{ name: SMB, type: PTR }] });
+  for (let turn = 0; turn < 3; turn += 1) {
+    asked.clear();
+    network.send(question);
+    await new Promise((resolve) => setTimeout(resolve, ms / 3));
+  }
+  await network.close();
+  return found.servers;
+}
+
 async function serve(address, marker, names) {
   const say = (line) => console.log(line);
   let owned = [];
@@ -444,6 +549,10 @@ async function serve(address, marker, names) {
 const NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.local$/u;
 
 async function main([command, address, ...rest]) {
+  if (command === "storage" && rest.length === 0) {
+    console.log(JSON.stringify(await findStorage(address)));
+    return;
+  }
   const names = command === "serve" ? rest.slice(1) : rest;
   if (names.length === 0 || !names.every((name) => NAME.test(name))) {
     throw new Error("The names to answer for have to be <name>.local.");
@@ -457,7 +566,7 @@ async function main([command, address, ...rest]) {
       }
     }
   } else {
-    throw new Error("announce-names.mjs serve|ask <address> ...");
+    throw new Error("announce-names.mjs serve|ask|storage <address> ...");
   }
 }
 
