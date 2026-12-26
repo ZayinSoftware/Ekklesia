@@ -6430,9 +6430,10 @@ readonly ANNOUNCE_WAIT_SECONDS=20
 announced() { [[ "${answers[ANNOUNCE]:-$(recorded_network announce)}" == yes ]]; }
 
 # resolve_announce <1 at a first install>: ANNOUNCE, as given, else as recorded, else no. An install run
-# never changes it. At a first install, the names must be free.
+# never changes it. At a first install, the names must be free. A server that still runs, which a takeover
+# is from, has them until it has stopped: then they are asked for once it has (install_run).
 resolve_announce() {
-  local own recorded="" taken
+  local own recorded=""
   if ((!$1)); then
     recorded="$(recorded_network announce)"
     recorded="${recorded:-no}"
@@ -6454,12 +6455,26 @@ resolve_announce() {
     [[ "$own" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.local$ ]] ||
       die "with ANNOUNCE=yes every host name is one word and .local, such as church.local and church-files.local: ${own} is not. Nothing was changed."
   done < <(installation_hostnames)
-  (($1)) || return 0
+  if (($1)) && ! takes_over_from_running; then
+    refuse_taken_names "Choose another." "Nothing was changed."
+  fi
+}
+
+# takes_over_from_running: this run takes over from a server that still ran when its backup was brought
+# here.
+takes_over_from_running() {
+  [[ -f "$(restore_record_file)" && "$(recorded_restore result)" =~ ^(verified|taking-over)$ &&
+    "$(recorded_restore claim)" == [0-9]*" running "* ]]
+}
+
+# refuse_taken_names <what to do> <what was changed>: no other device answers for the installation's names.
+refuse_taken_names() {
+  local taken
   # shellcheck disable=SC2046 # one argument per host name
   taken="$(names_on_network "$(pinned_node_image)" "${answers[LISTEN_ADDRESS]}" $(installation_hostnames))" ||
-    die "this server's network could not be asked whether its names are free (see above). Nothing was changed."
+    die "this server's network could not be asked whether its names are free (see above). $2"
   [[ -z "$taken" ]] ||
-    die "another device on your network already answers for a name: $(announce_words <<<"$taken"). Choose another. Nothing was changed."
+    die "another device on your network already answers for a name: $(announce_words <<<"$taken"). $1 $2"
 }
 
 # names_on_network <image> <address> <name...>: `<name> <address>` for each device on that address'
@@ -22962,6 +22977,10 @@ install_run() {
     plan_hostname_claim
     # In charge first (ADR 0136 §4): from here no other server is, and until here nothing has changed.
     claims_take_over
+    # Its names, which the other server had until it stopped, are asked for before this one has them.
+    if announced && [[ -z "$(recorded_network listen-address)" ]] && takes_over_from_running; then
+      refuse_taken_names "Turn it off, then run the installer again." "The instance is still isolated."
+    fi
     # The claim checked under the lock is recorded, with how the installation is reached (its PROXY, in
     # place of the restore's none), before anything stops: from here a run that continues the takeover is
     # held to them, and the directories step finds its subnets recorded, never choosing them again.

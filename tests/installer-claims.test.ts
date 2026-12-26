@@ -733,6 +733,10 @@ describe("a takeover claims before it leaves isolation", () => {
     );
     const taking = install.indexOf("    claims_take_over\n");
     expect(taking).toBeGreaterThan(install.indexOf("    plan_hostname_claim\n"));
+    // The other server's names are free only once it has stopped, which this waits for.
+    const names = install.indexOf("      refuse_taken_names ");
+    expect(names).toBeGreaterThan(taking);
+    expect(names).toBeLessThan(install.indexOf('    write_network "${claimed_subnets[@]}"\n'));
     expect(taking).toBeLessThan(install.indexOf('    write_network "${claimed_subnets[@]}"\n'));
     expect(taking).toBeLessThan(install.indexOf("    restore_leave_isolation\n"));
   });
