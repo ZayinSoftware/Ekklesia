@@ -66,6 +66,20 @@ setup_restarts="$WORK/restarts"
 setup_installer="$WORK/ekklesia-install"
 require_root() { :; }
 chown() { :; }
+# Only root may give a directory to another group, and these tests need not run as root.
+install() {
+  local given=()
+  while (($#)); do
+    if [[ "$1" == -g ]]; then
+      printf '%s\\n' "$2 \${*: -1}" >>"$WORK/groups"
+      shift 2
+    else
+      given+=("$1")
+      shift
+    fi
+  done
+  command install "\${given[@]}"
+}
 sync() { :; }
 docker() {
   local all="$*"
@@ -1220,6 +1234,9 @@ git() { [[ "$*" != *rev-parse* ]] || echo 0123456789abcdef; }
     ]);
     expect(JSON.parse(await read("run/connector.json"))).toEqual({ code, page: "0.2.12" });
     expect((await stat(path.join(work, "run", "connector.json"))).mode & 0o777).toBe(0o600);
+    // The connector may reach the door, and list nothing in it.
+    expect(await read("groups")).toBe(`60788 ${work}/run/door\n`);
+    expect((await stat(path.join(work, "run", "door"))).mode & 0o777).toBe(0o710);
     // Until a browser has paired, one that fails stays down: each start would be five more tries.
     expect(await read("units/ekklesia-setup-connector.service")).not.toContain("Restart=");
     await rm(path.join(work, "run", "connector.json"));
