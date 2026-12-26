@@ -26,6 +26,9 @@ function dayOf(at: Date, now: Date): string {
 export const when = (moment: string, now = new Date()): string =>
   `${dayOf(new Date(moment), now)}, ${TIME.format(new Date(moment))}`;
 
-/** The same, at the start of a line. */
+/** `December 18, 2026`: a day that is read years later too. */
+export const day = (moment: string): string => DATE_AND_YEAR.format(new Date(moment));
+
+/** The same as `when`, at the start of a line. */
 export const When = (moment: string, now = new Date()): string =>
   when(moment, now).replace(/^./, (first) => first.toUpperCase());

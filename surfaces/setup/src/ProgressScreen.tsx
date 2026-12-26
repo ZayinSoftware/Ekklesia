@@ -1,4 +1,5 @@
 import type { ReactElement } from "react";
+import { WAITS } from "./copy.js";
 import { Icon } from "./icons.js";
 import { Step } from "./layout.js";
 import type { Progress } from "./progress.js";
@@ -9,6 +10,7 @@ export function ProgressScreen(props: {
   readonly progress: Progress;
   readonly steps: readonly string[];
   readonly title: string;
+  readonly waits?: boolean | undefined;
 }): ReactElement {
   const { at, left, parts, percent } = props.progress;
   return (
@@ -44,7 +46,7 @@ export function ProgressScreen(props: {
       <p aria-live="polite" className="ek-visually-hidden">
         {parts[at]}
       </p>
-      <p>{left} You can close this page and come back.</p>
+      <p>{props.waits ? WAITS : left} You can close this page and come back.</p>
     </Step>
   );
 }

@@ -31,7 +31,7 @@ export interface BackupPlace {
 }
 
 /** What an installed server does for its owner alone (ADR 0135 §8). */
-const OWNERS_WORK = ["backups", "cancel", "kit", "move"] as const;
+const OWNERS_WORK = ["backups", "cancel", "kit", "move", "place"] as const;
 export type OwnersWork = (typeof OWNERS_WORK)[number];
 
 export type SetupRequest =
@@ -273,6 +273,7 @@ const PROBLEMS = [
   "tunnel",
   "web",
   // About a backup place that was tried.
+  "already",
   "encryption",
   "folder",
   "login",
@@ -544,6 +545,7 @@ const JOBS = [
   "move",
   "cancel",
   "renew",
+  "place",
 ] as const;
 export type SetupJob = (typeof JOBS)[number];
 
@@ -565,6 +567,16 @@ export interface SetupState {
   /** When the backup was made that is brought back. */
   readonly backup?: string;
   readonly old?: OldServer;
+  /** Where that server's backups go by now, when it left this place for another: there are newer ones. */
+  readonly newer?: string;
+  /** What is new about where backups go: the place, or how this server signs in to the same one. */
+  readonly change?: "another" | "same";
+  /** Where backups were before, the last one first. */
+  readonly earlier?: readonly EarlierPlace[];
+  /** That one thing can be left as it is. */
+  readonly home?: true;
+  /** One of the server's own tasks, such as a backup, has to finish before this goes on. */
+  readonly waits?: true;
   /** About how long nobody can use the installation while it moves. */
   readonly minutes?: number;
   /** Since when another server has been in charge of it. */
@@ -575,6 +587,39 @@ export interface SetupState {
   readonly backups?: true;
   /** An owner had this opened from the Dashboard: a new kit then takes the old one, not a password. */
   readonly dashboard?: true;
+}
+
+/** Backups that stayed where they were when the next ones went elsewhere, and what opens them. */
+export interface EarlierPlace {
+  /** An installation from before there were kits has two recovery records instead. */
+  readonly kit?: number;
+  readonly place: string;
+  readonly until: string;
+}
+
+/** The server writes them as `<kit> <until> <place>`, comma separated. */
+function readEarlier(value: unknown): EarlierPlace[] {
+  const all =
+    typeof value === "string"
+      ? value.split(",").map((one) => {
+          const [kit, until, place, ...rest] = one.split(" ");
+          return rest.length === 0 ? { kit, place, until } : undefined;
+        })
+      : Array.isArray(value)
+        ? value
+        : [];
+  return all.flatMap((one) => {
+    const { kit, place, until } = record(one) ?? {};
+    return isMoment(until) && line(400)(place)
+      ? [
+          {
+            place: String(place),
+            until,
+            ...(/^[1-9]\d{0,3}$/.test(String(kit)) ? { kit: Number(kit) } : {}),
+          },
+        ]
+      : [];
+  });
 }
 
 const OLD_SERVERS = ["off", "running", "stops", "agreed"] as const;
@@ -593,7 +638,8 @@ const isYes = (value: unknown): boolean => value === "yes" || value === true;
 export function readSetupState(value: unknown): SetupState | undefined {
   const given = record(value) ?? {};
   const { address, backup, details, job, minutes, old, place, problem, reach, since } = given;
-  const { backups, dashboard, installed, stage, step } = given;
+  const { backups, change, dashboard, home, installed, newer, stage, step, waits } = given;
+  const earlier = readEarlier(given.earlier);
   if (!(STAGES as readonly unknown[]).includes(stage)) {
     return undefined;
   }
@@ -611,6 +657,11 @@ export function readSetupState(value: unknown): SetupState | undefined {
     ...(line(120)(place) ? { place: String(place) } : {}),
     ...(isMoment(backup) ? { backup } : {}),
     ...((OLD_SERVERS as readonly unknown[]).includes(old) ? { old: old as OldServer } : {}),
+    ...(line(400)(newer) ? { newer: String(newer) } : {}),
+    ...(typeof change === "string" ? { change: change === "same" ? "same" : "another" } : {}),
+    ...(earlier.length > 0 ? { earlier } : {}),
+    ...(isYes(home) ? { home: true } : {}),
+    ...(isYes(waits) ? { waits: true } : {}),
     ...(/^[1-9]\d{0,3}$/.test(String(minutes)) ? { minutes: Number(minutes) } : {}),
     ...(isMoment(since) ? { since } : {}),
     ...(isYes(installed) ? { installed: true } : {}),

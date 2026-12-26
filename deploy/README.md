@@ -752,8 +752,9 @@ With a share, the host needs systemd and cifs-utils (`mount.cifs`). The installe
   that gives no sizes is taken as unknown, never as full. A takeover is never stopped by a full share,
   since the old backups are what filled it: the run says so and goes on;
 - **then records the destination** in `<ETC_ROOT>/<instance>/backup/destination`. From then on an
-  install run never changes it: an answers file may repeat `BACKUP_SHARE` or leave it out. Until
-  then, a corrected answer simply replaces a share that failed, and `later` removes what it left.
+  install run never changes it: an answers file may repeat `BACKUP_SHARE` or leave it out
+  ([Changing the backup place](#changing-the-backup-place) does). Until then, a corrected answer simply
+  replaces a share that failed, and `later` removes what it left.
 
 **It takes over nothing it did not make.** Before it writes the unit, it records the unit's name in
 `<ETC_ROOT>/<instance>/backup/mount-unit`, and the unit's first line names the instance and the
@@ -994,6 +995,43 @@ it again: it goes on with the new kit's code. If you no longer have that, press 
 another kit is made that replaces it too. Its progress is `<ETC_ROOT>/<instance>/backup/recovery.new-kit`,
 which holds a check code, never the code, and `status` says when one is unfinished.
 
+#### Changing the backup place
+
+On the setup page this is *Change the backup place*, for another place and for another login alike: it
+finds out which of the two it is, and makes the new kit first. At a terminal they are two commands.
+
+**The same place, with another login or address.** Give the new one, or both, in an answers file:
+
+```sh
+sudo deploy/ekklesia-install maintenance share --answers new-login.env   # BACKUP_SHARE, BACKUP_SHARE_CREDENTIALS
+sudo deploy/ekklesia-install maintenance kit --instance main
+```
+
+The first tries them beside the mount in use, and changes nothing unless this installation's own
+repositories are there and the login can write. Then it mounts the share with them and starts the backup
+service again. Backups go on in the same repositories, and the recovery kit opens them as before. Its
+page still says the old login, so make a new kit.
+
+**Another place, or this one is gone:**
+
+```sh
+sudo deploy/ekklesia-install maintenance leave-share --instance main     # asks for the instance's name
+sudo deploy/ekklesia-install install --answers answers.env               # with the new BACKUP_SHARE and BACKUP_COMPUTER
+```
+
+- **Nothing on the old share is removed.** Its recovery kit keeps opening what is there: keep the kit for
+  as long as you want those backups. Which kit opens which place is in
+  `<ETC_ROOT>/<instance>/backup-places`, `status` shows it, and every later backup holds it.
+- **What this host had for it goes:** its timers, the backup service, the mount, the share's login and
+  the keys. Until the install run is through, nothing is backed up.
+- **The next place starts anew,** with its own repositories, a new recovery kit with the next number, a
+  first backup and its check. The protections recorded for the old storage are not the new one's: record
+  them again (`confirm backup-storage`).
+- **A restore from the old place later is told** that there are newer backups elsewhere, by a last claim
+  there ([Which server is in charge](#which-server-is-in-charge)). A share that is gone can't be told.
+
+Either command runs under the instance's lock. Interrupted, run the same one again.
+
 #### The backup job
 
 `ekklesia-install backup` makes one **online backup run** into the data repository (ADR 0102 §11),
@@ -1027,7 +1065,8 @@ successful run carried forward. **A failed run never stops the installation.**
 `audit`, `backup`, `migrations`, `postgres`, `object-storage`), `compose.env`, `resources.yaml`,
 the Compose files under `compose/`, the TLS material under `tls/` (the installation CA and the
 certificates: trust state is backed up), the proxy's and routing's files (`ingress.yaml`,
-`routing.yaml`, `routes/`, `routing/`), `network`, `composition`, `modules`, `first-use`,
+`routing.yaml`, `routes/`, `routing/`), `network`, `composition`, `modules`, `first-use`, `claims.key`,
+`backup-places`,
 `storage-encryption.verifications` and the overlay; with a tunnel the installer made, its journal and
 Cloudflare ledger (`tunnel/journal`, `tunnel/cloudflare/ledger`: neither holds a credential, ADR 0123),
 the staged ledger proved one a takeover can work from, or the run stops with no manifest: a damaged
@@ -1384,6 +1423,9 @@ One server at a time runs an installation. With a share, which one is written th
   without the share, and stops when it is back and says that another is in charge.
 - **A backup and a copy of the anchors** look at the claims first, so an old server never adds to the
   repositories of the one in charge.
+- **A server whose backups go to another place** from now on says so in its last claim here. It doesn't
+  look here any more, so it would not stop by itself: a restore from here says that newer backups are
+  elsewhere, and needs `--even-if-running`.
 
 What it does not do: a server that cannot reach the share cannot know, and keeps running. An
 installation without a share has no claims. A copy of a virtual machine passes for its original: switch

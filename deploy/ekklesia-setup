@@ -44,6 +44,7 @@ readonly SETUP_REQUEST_BYTES=65536
 readonly SETUP_REQUEST_SECONDS=15
 readonly SETUP_REST_SECONDS=86400
 readonly SETUP_TURN_SECONDS=7200
+readonly SETUP_MOMENT_SECONDS=5
 # Wrong passwords or kits in a row, before the next one has to wait, and for how long.
 readonly SETUP_TRIES=5
 readonly SETUP_TRIES_SECONDS=900
@@ -90,7 +91,8 @@ USAGE
 #   stage             start | backups | found | working | stopped | account | kit | code | ready; and on
 #                     a server that has its installation: server | plan | moved | replaced
 #   job               the work under way or stopped: install | account | kit | tunnel, or to bring an
-#                     installation back: find | restore | takeover, or to move it: plan | move | cancel.
+#                     installation back: find | restore | takeover, or to move it: plan | move | cancel;
+#                     for its backups: renew (a new kit) | place (another place, or another login for it).
 #                     In `server`, what was done just now
 #   step              the installer's step it is at
 #   problem, details  why it stopped: a word the page knows, and the installer's sentence
@@ -98,11 +100,17 @@ USAGE
 #   place             where backups go, as the person knows it
 #   backup, old       when the backup was made that is brought back, and whether the server it is from
 #                     still answers: running | off
+#   newer             where that server's backups have gone since, when it left this place
+#   change            for `place`: same (its login or address) | another | left (another, once the one
+#                     before is left)
+#   earlier           where backups were before: `<kit> <until> <where>`, comma separated
+# Shown with them is home, `yes` while that one thing can be left as it is.
 #   minutes, since    how long a move takes, and since when another server is in charge
+#   waits             "yes" while one of the server's own tasks, such as a backup, has to finish first
 #   installed         `yes` while one thing is done on an installation that is there and goes on
 #   backups           `yes` when the installation has them, and a kit that opens them
 #   dashboard         `yes` when an owner had this opened from the Dashboard, not on this server
-readonly SETUP_FACTS="stage job step problem details reach address place backup old minutes since installed backups dashboard"
+readonly SETUP_FACTS="stage job step problem details reach address place backup old minutes since installed backups dashboard newer change earlier waits"
 
 setup_fact() { marker_get "$setup_home/state" "$1"; }
 
@@ -135,6 +143,7 @@ setup_show() {
       setup_json_text "$value"
       separator=,
     done
+    [[ "$(setup_fact installed)" != yes ]] || ! setup_home_open || printf ',"home":"yes"'
     printf '}\n'
   } | write_file "$setup_run/door/state.json" 640 "root:${SETUP_USER}"
 }
@@ -218,7 +227,7 @@ setup_start() {
     return 0
   fi
   printf '%s\n' "$1" | write_file "$setup_run/job" 600 root:root
-  setup_facts_set stage working job "$1" step "" problem "" details ""
+  setup_facts_set stage working job "$1" step "" problem "" details "" waits ""
   systemctl reset-failed ekklesia-setup-work.service 2>/dev/null || true
   systemctl start --no-block ekklesia-setup-work.service || {
     setup_facts_set stage stopped problem server
@@ -800,25 +809,66 @@ request_storage() {
 setup_credentials() { printf '%s/share.credentials' "$setup_home"; }
 
 request_backups() {
-  local computer share=""
+  local computer="" share=""
   setup_place_open || {
     setup_refuse stage
     return 0
   }
   setup_try_place || return 0
+  if [[ "$(setup_fact job)" == place ]]; then
+    setup_change_place "$share" "$computer"
+    return 0
+  fi
   computer="$(marker_get "$(setup_answers_file)" BACKUP_COMPUTER)"
   setup_answers_change BACKUP_SHARE "$share" BACKUP_SHARE_CREDENTIALS "$(setup_credentials)" \
     BACKUP_COMPUTER "${computer:-$(setup_computer)}"
+  setup_name_place "$share"
   setup_facts_set place "${asked[label]}"
   setup_start install
 }
 
+# setup_change_place <share> [ours]: where the backups of a server that has them go from now on: to another
+# place; or `ours`, where they are, with another login or address. A new kit says so. It comes first, and
+# nothing is changed before a copy of it is kept.
+setup_change_place() {
+  local change=another computer
+  computer="$(setup_computer)"
+  if [[ "$2" == ours ]]; then
+    change=same computer="$(backup_computer)"
+    if [[ "$1" == "$(recorded_backup share)" ]] && cmp -s -- "$(setup_credentials)" "$(backup_credentials_file)"; then
+      rm -f -- "$(setup_credentials)"
+      setup_refuse already
+      return 0
+    fi
+  elif ! backup_configured; then
+    change=left
+  fi
+  setup_answers_change BACKUP_SHARE "$1" BACKUP_SHARE_CREDENTIALS "$(setup_credentials)" BACKUP_COMPUTER "$computer"
+  setup_answers_keep "$(setup_place_answers)" BACKUP_SHARE "$1" BACKUP_SHARE_CREDENTIALS "$(setup_credentials)"
+  setup_name_place "$1"
+  setup_facts_set stage kit place "${asked[label]}" change "$change" step "" problem "" details ""
+  setup_answer
+}
+setup_place_answers() { printf '%s/place.answers' "$setup_home"; }
+
+# What the person calls a backup place is kept here, `<share>=<name>`, for when they come back to it.
+setup_place_names() { printf '%s/places' "$setup_home"; }
+setup_name_place() {
+  { cat -- "$(setup_place_names)" 2>/dev/null || true; } | env_set "$1" "${asked[label]}" |
+    write_file "$(setup_place_names)" 600 root:root
+}
+setup_place_name() {
+  local name=""
+  [[ ! -f "$(setup_place_names)" ]] || name="$(env_get "$(setup_place_names)" "$1")"
+  printf '%s' "${name:-${1#//}}"
+}
+
 request_no_backups() {
-  setup_place_open || {
+  setup_place_open && [[ "$(setup_fact job)" != place ]] || {
     setup_refuse stage
     return 0
   }
-  rm -f -- "$(setup_credentials)"
+  rm -f -- "$(setup_credentials)" "$(setup_place_names)"
   setup_answers_change BACKUP_SHARE later BACKUP_SHARE_CREDENTIALS "" BACKUP_COMPUTER ""
   setup_facts_set place ""
   setup_start install
@@ -826,7 +876,8 @@ request_no_backups() {
 
 # setup_try_place [kit file]: the place that was asked for, tried before it is kept, with the installer's
 # own mount and checks, so that everything a person can still put right is said beside what they typed.
-# Sets share, and with a kit computer, whose backups there it opens. Fails once it has refused.
+# Sets share and computer: with a kit, whose backups there it opens; without one, `ours` when they are this
+# installation's. Fails once it has refused.
 setup_try_place() {
   local server
   local -a tried=()
@@ -897,9 +948,9 @@ setup_computer() {
 
 # share <//storage/folder> [kit file]: tries a backup place with the login that was kept for it, and says
 # `works`, or the word the page has a sentence for: encryption, folder, login, readonly, space (with what
-# there is and what is needed), unreachable or server. With a kit it is where backups already are: a full
-# one does too, and it says whose backups the kit opens, or `empty` or `kit`. Nothing but one file of its
-# own is written, and removed.
+# there is and what is needed), unreachable or server. With a kit it is where backups already are, and it
+# says whose the kit opens, or `empty` or `kit`; without one it says `ours` where this installation's are.
+# Either place may be full. Nothing but one file of its own is written, and removed.
 command_share() {
   local share="$1" point="$setup_run/share" host said free found=""
   kit_file="${2-}"
@@ -923,7 +974,8 @@ command_share() {
     echo encryption
   elif [[ -n "$kit_file" ]] && ! found="$(setup_kit_computer "$point/ekklesia-backups")"; then
     echo "${found:-server}"
-  elif [[ -z "$kit_file" && -n "$free" ]] && ((free < BACKUP_SHARE_SPARE_KIB)); then
+  elif [[ -z "$kit_file" ]] && ! { place_is_ours "$point" && found=ours; } &&
+    [[ -n "$free" ]] && ((free < BACKUP_SHARE_SPARE_KIB)); then
     printf '%s\n' space "$(setup_size "$free")" "$(setup_size "$BACKUP_SHARE_SPARE_KIB")"
   elif said="$(backup_share_write_check)" && [[ -z "$said" ]]; then
     printf 'works\n%s\n' "$found"
@@ -1051,28 +1103,35 @@ request_kit() {
   fi
 }
 
-# setup_kit_values: what is on the kit's page, each name and value ended by a NUL.
+# setup_kit_values: what is on the kit's page, each name and value ended by a NUL. For another place, or
+# another login, it is what will be true once that work is done.
 setup_kit_values() {
-  local credentials
-  credentials="$(backup_credentials_file)"
+  local credentials share computer
+  credentials="$(backup_credentials_file)" share="$(recorded_backup share)" computer="$(backup_computer)"
+  if [[ "$(setup_fact job)" == place ]]; then
+    credentials="$(setup_credentials)"
+    share="$(marker_get "$(setup_answers_file)" BACKUP_SHARE)"
+    computer="$(marker_get "$(setup_answers_file)" BACKUP_COMPUTER)"
+  fi
   printf '%s\0' code "$(marker_get "$(setup_kit)" code)" made "$(marker_get "$(setup_kit)" made)" \
     number "$(setup_kit_number)" \
-    address "$(setup_fact address)" share "$(recorded_backup share)" computer "$(backup_computer)" \
+    address "$(setup_fact address)" share "$share" computer "$computer" \
     username "$(sed -n 's/^username=//p' "$credentials")" password "$(sed -n 's/^password=//p' "$credentials")" \
     domain "$(sed -n 's/^domain=//p' "$credentials")"
 }
 
-# The last group on the copy says that there is one. Only now does the kit open anything.
-# setup_kit_number: the first one's, or the next. A new kit whose work was stopped keeps the one it has.
+# setup_kit_number: the first one's there, or the next. A new kit whose work was stopped keeps the one it
+# has.
 setup_kit_number() {
-  if [[ "$(setup_fact job)" != renew ]]; then
-    printf 1
+  if ! backup_recovery_enrolled; then
+    first_kit_number
   elif [[ "$(marker_get "$(new_kit_file)" kit-check)" == "$(recovery_check "$(marker_get "$(setup_kit)" code)")" ]]; then
     marker_get "$(new_kit_file)" kit
   else
     new_kit_number
   fi
 }
+# The last group on the copy says that there is one. Only now does the kit open anything.
 request_kept() {
   local code
   [[ "$(setup_fact stage)" == kit ]] || {
@@ -1084,7 +1143,7 @@ request_kept() {
     setup_refuse kit
     return 0
   }
-  if [[ "$(setup_fact job)" == renew ]]; then setup_start renew; else setup_start kit; fi
+  if [[ "$(setup_fact job)" =~ ^(renew|place)$ ]]; then setup_start "${BASH_REMATCH[1]}"; else setup_start kit; fi
 }
 
 # The code of a kit that was confirmed, or that a backup is brought back with, typed from the copy: this
@@ -1098,16 +1157,29 @@ request_code() {
   check="$(recovery_progress kit-check)"
   if [[ "$(setup_fact job)" =~ ^(find|restore|takeover)$ ]]; then
     job="${BASH_REMATCH[1]}" check="$(cat "$(setup_kit_check)")"
-  elif [[ "$(setup_fact job)" == renew ]]; then
-    job=renew check="$(marker_get "$(new_kit_file)" kit-check)"
+  elif [[ "$(setup_fact job)" =~ ^(renew|place)$ ]]; then
+    job="${BASH_REMATCH[1]}"
+    ! backup_recovery_enrolled || recovery_progress_name=new-kit
+    check="$(recovery_progress kit-check)"
   fi
   [[ "$(recovery_check "${asked[code]}")" == "$check" ]] || {
     setup_refuse kit
     return 0
   }
-  [[ "$job" != renew ]] || recovery_progress_name=new-kit
   printf 'code=%s\nmade=%s\n' "${asked[code]}" "$(recovery_progress made)" | write_file "$(setup_kit)" 600 root:root
   setup_start "$job"
+}
+
+# setup_kit_wanted: what is asked for before a new kit's work goes on, once this server started again and
+# forgot its code: `code`, when that work had begun with it, or `kit`, another; and nothing when it is not
+# needed any more.
+setup_kit_wanted() {
+  [[ ! -f "$(setup_kit)" ]] || return 0
+  if ! backup_recovery_enrolled; then
+    if [[ -n "$(recovery_progress kit-check)" ]]; then printf code; else printf kit; fi
+  elif [[ "$(setup_fact change)" != left ]]; then
+    if [[ -f "$(new_kit_file)" ]]; then printf code; else printf kit; fi
+  fi
 }
 
 # What stopped, again: the same work with the same answers. A restart takes away the account's password
@@ -1128,10 +1200,10 @@ request_again() {
     fi
     ;;
   kit) [[ -f "$(setup_kit)" ]] || job="" ;;
-  renew)
-    # The kit it was given before this server started again, or another, when it hadn't begun with that.
-    if [[ ! -f "$(setup_kit)" ]]; then
-      setup_facts_set stage "$([[ -f "$(new_kit_file)" ]] && echo code || echo kit)" problem "" details ""
+  renew | place)
+    next="$(setup_kit_wanted)"
+    if [[ -n "$next" ]]; then
+      setup_facts_set stage "$next" problem "" details ""
       setup_answer
       return 0
     fi
@@ -1197,8 +1269,8 @@ setup_kit_check() { printf '%s/kit-check' "$setup_home"; }
 
 # setup_forget_backup: a new installation was chosen instead.
 setup_forget_backup() {
-  rm -f -- "$(setup_backup)" "$(setup_restore_answers)" "$(setup_kit_check)" "${setup_home:?}/run" "$(setup_kit)" "$(setup_credentials)"
-  setup_facts_set backup "" old "" job "" step "" problem "" details ""
+  rm -f -- "$(setup_backup)" "$(setup_restore_answers)" "$(setup_kit_check)" "${setup_home:?}/run" "$(setup_kit)" "$(setup_place_names)" "$(setup_credentials)"
+  setup_facts_set backup "" old "" newer "" job "" step "" problem "" details ""
 }
 
 # The kit and the place it is for. What the kit opens there is known at once, and the newest backup is
@@ -1221,7 +1293,8 @@ request_find() {
   rm -f -- "$(setup_backup)"
   setup_answers_keep "$(setup_restore_answers)" RESTORE_SHARE "$share" RESTORE_SHARE_CREDENTIALS "$(setup_credentials)" \
     RESTORE_COMPUTER "$computer"
-  setup_facts_set place "${asked[label]}" backup "" old "" address "" reach ""
+  setup_name_place "$share"
+  setup_facts_set place "${asked[label]}" backup "" old "" newer "" address "" reach ""
   setup_look ""
 }
 
@@ -1335,7 +1408,7 @@ setup_found() {
     return 0
   fi
   setup_facts_set stage found job "" step "" reach "$reach" address "https://$(setup_backup_fact hostname)" \
-    backup "$(setup_backup_fact completed)" old "$old"
+    backup "$(setup_backup_fact completed)" old "$old" newer "$(setup_newer)"
 }
 
 # setup_find_problem <the installer's sentence>: the word for it.
@@ -1367,16 +1440,24 @@ setup_reached() {
 
 # setup_old <reach> <host name>: the server the backup is from: `off`; `stops`, one that runs and will
 # stop by itself, since it sees on the backup place that this one takes over (ADR 0136); or `running`,
-# one that will not: it is older than that, or cannot see the place. Fails when the network can't be
-# asked.
+# one that will not: it is older than that, cannot see the place, or has left it for another. Fails when the
+# network can't be asked.
 setup_old() {
   local seen
   seen="$(setup_old_server "$1" "$2")" || return 1
   if [[ "$(setup_claims)" == running ]]; then printf stops; else printf '%s' "$seen"; fi
 }
 
-# setup_claims: what the claims on the backup place say of that server now (claims_old_server); nothing
-# without any, or when the place would not say.
+# setup_newer: where the backups went that were made since, when the server left this place for another; `-`
+# when it did not say.
+setup_newer() {
+  local said
+  said="$(setup_claims)"
+  [[ "$said" != "left "* ]] || printf '%s' "${said#left }"
+}
+
+# setup_claims: what the claims on the backup place say of that server now (claims_old_server), and after
+# `left` for which other; nothing without any, or when the place would not say.
 setup_claims() (
   trap 'claims_close || true' EXIT
   claims_key_value="$(setup_backup_fact claims-key)"
@@ -1384,6 +1465,7 @@ setup_claims() (
   install_id="$(setup_backup_fact installation)"
   claims_open "$(marker_get "$(setup_restore_answers)" RESTORE_SHARE)" "$(setup_credentials)" && claims_read || return 0
   claims_old_server now
+  [[ "${claim[reason]-}" != left ]] || printf ' %s' "${claim[place]:--}"
 )
 
 # setup_old_server <reach> <host name>: `running` when a server still answers for that name, or at the
@@ -1523,7 +1605,8 @@ setup_restore() {
     "$setup_installer" verify-release --release "$version" --into "$there" </dev/null >>"$setup_log" 2>&1 || return 1
   fi
   [[ ! "$(recorded_restore result)" =~ ^(verified|taking-over|taken-over)$ ]] || return 0
-  [[ "$(setup_fact old)" != agreed ]] || anyway=(--even-if-running)
+  # Both were said on the page: that it stops, or that there are newer backups than these.
+  [[ "$(setup_fact old)" != agreed && -z "$(setup_fact newer)" ]] || anyway=(--even-if-running)
   setup_run_installer /dev/null restore --mode takeover --answers "$(setup_restore_answers)" --kit "$(setup_kit)" \
     --run "$(setup_backup_fact run)" --confirm "$instance" "${anyway[@]}"
 }
@@ -1561,7 +1644,9 @@ setup_finished() {
   " " | "start "* | "ready "* | "server "* | "plan "* | "moved "* | "replaced "* | *" plan" | *" move" | *" cancel") ;;
   *) [[ "$(setup_fact installed)" == yes ]] || return 1 ;;
   esac
-  [[ -n "$(step_recorded_inputs doctor)" && "$(setup_next)" == ready && "$(recorded_fence state)" != fenc* &&
+  # One that is leaving its backup place, as the page had asked, is not either.
+  [[ "$(setup_fact job)" != place || "$(recorded_leaving state)" != leaving ]] &&
+    [[ -n "$(step_recorded_inputs doctor)" && "$(setup_next)" == ready && "$(recorded_fence state)" != fenc* &&
     ! "$(recorded_restore result)" =~ ^(in-progress|stopped|verified|taking-over)$ ]]
 }
 
@@ -1583,8 +1668,20 @@ setup_here() {
   where="$(setup_where)"
   address="$(env_get "$settings" EKKLESIA_DASHBOARD_ORIGIN)"
   [[ -n "$address" ]] || address="$(env_get "$settings" EKKLESIA_IDENTITY_BASE_URL)"
-  setup_facts_set stage "$where" job "${1-}" step "" problem "" details "" backup "" old "" minutes "" place "" \
-    reach "" installed "" backups "$(! backups_set_up || echo yes)" address "$address" since "$([[ "$where" != replaced ]] || recorded_fence since)"
+  rm -f -- "$(setup_credentials)" "$(setup_place_answers)"
+  setup_facts_set stage "$where" job "${1-}" step "" problem "" details "" backup "" old "" newer "" minutes "" place "" \
+    reach "" installed "" change "$([[ "${1-}" != place ]] || setup_fact change)" \
+    backups "$(! backups_set_up || echo yes)" earlier "$(setup_earlier)" address "$address" \
+    since "$([[ "$where" != replaced ]] || recorded_fence since)"
+}
+
+# setup_earlier: the places that were left, the last one first, and which kit opens what is there.
+setup_earlier() {
+  local at share computer kit said=""
+  while IFS=$'\t' read -r at share computer kit; do
+    [[ -z "$kit" ]] || said="${kit} ${at} ${share#//}${said:+,}${said}"
+  done < <(cat -- "$(backup_places_file)" 2>/dev/null)
+  printf '%s' "$said"
 }
 
 # setup_follow: a server that let go looks which one is in charge by now.
@@ -1605,7 +1702,7 @@ setup_tried() {
 
 # setup_may <what>: whether that can be begun here now, and be asked for. Says so when not.
 setup_may() {
-  if [[ ! "$1 $(setup_fact stage)$(setup_fact backups)" =~ ^((move|kit)\ serveryes|backups\ server|cancel\ moved(yes)?)$ ]]; then
+  if [[ ! "$1 $(setup_fact stage)$(setup_fact backups)" =~ ^((move|kit|place)\ serveryes|backups\ server|cancel\ moved(yes)?)$ ]]; then
     setup_refuse stage
   elif ! setup_tried; then
     setup_refuse tries
@@ -1622,12 +1719,12 @@ setup_begin() {
   move) setup_start plan ;;
   cancel) setup_start cancel ;;
   kit)
-    setup_facts_set stage kit job renew installed yes place "$(recorded_backup share | sed 's#^//##')"
+    setup_facts_set stage kit job renew installed yes place "$(setup_place_name "$(recorded_backup share)")"
     setup_answer
     ;;
-  backups)
+  backups | place)
     if setup_answers_again; then
-      setup_facts_set stage backups job "" installed yes
+      setup_facts_set stage backups job "$([[ "$1" != place ]] || echo place)" installed yes
       setup_answer
     else
       setup_refuse server
@@ -1651,7 +1748,7 @@ request_owner() {
   local status=0
   setup_may "${asked[what]}" || return 0
   # A kit opens more than an account does. Without the old one, it takes this server's own screen too.
-  if [[ "${asked[what]}" == kit && "$(setup_fact dashboard)" == yes ]]; then
+  if [[ "${asked[what]}" =~ ^(kit|place)$ && "$(setup_fact dashboard)" == yes ]]; then
     setup_refuse stage
     return 0
   fi
@@ -1707,23 +1804,27 @@ request_move() {
   if [[ "$(setup_fact stage)" == plan ]]; then setup_start move; else setup_refuse stage; fi
 }
 
-# Not now. A cancelled move that already took the installation back is finished instead.
+# Not now.
 request_home() {
-  case "$(setup_fact stage) $(setup_fact job)$(recorded_move state)" in
-  "plan "* | "stopped plan" | "stopped move" | "stopped cancel" | "kit renew" | "code renew" | "stopped renew") setup_here ;;
-  "backups "* | "stopped install")
-    [[ "$(setup_fact installed)" == yes ]] && ! backup_configured || {
-      setup_refuse stage
-      return 0
-    }
+  if setup_home_open; then
     setup_here
-    ;;
-  *)
+    setup_answer
+  else
     setup_refuse stage
-    return 0
+  fi
+}
+
+# setup_home_open: whether the work it is at can be left as it is. A cancelled move that already took
+# the installation back is finished instead, and so is leaving a backup place, or setting the next one up.
+setup_home_open() {
+  case "$(setup_fact stage) $(setup_fact job)$(recorded_move state)" in
+  "plan "* | "stopped plan" | "stopped move" | "stopped cancel" | "kit renew" | "code renew" | "stopped renew") ;;
+  "backups place" | "kit place" | "code place" | "stopped place")
+    [[ "$(recorded_leaving state)" != leaving ]] && { backups_set_up || ! backup_configured; }
     ;;
+  "backups "* | "stopped install") [[ "$(setup_fact installed)" == yes ]] && ! backup_configured ;;
+  *) return 1 ;;
   esac
-  setup_answer
 }
 
 # setup_moved <plan | move | cancel> <the installer's exit status>: what comes next.
@@ -1796,6 +1897,7 @@ command_work() {
   move) setup_run_installer /dev/null move --instance "$instance" --confirm "$instance" || status=$? ;;
   cancel) setup_run_installer /dev/null move --cancel --instance "$instance" --confirm "$instance" || status=$? ;;
   renew) setup_run_installer /dev/null maintenance kit --instance "$instance" --kit "$(setup_kit)" || status=$? ;;
+  place) setup_place || status=$? ;;
   *) die "setup has no work named ${job}." ;;
   esac
   setup_worked "$job" "$status"
@@ -1804,6 +1906,24 @@ command_work() {
 
 # setup_install <its input> [option...]: the installer, with the page's answers.
 setup_install() { setup_run_installer "$1" install --answers "$(setup_answers_file)" "${@:2}"; }
+
+# setup_place: the backups go where they were asked to, and the new kit opens them there. Where they are
+# already, its login is changed first, and then the kit. Another place is an install run's, once the one
+# before is left.
+setup_place() {
+  local -a kit=()
+  if [[ "$(setup_fact change)" == same ]]; then
+    setup_run_installer /dev/null maintenance share --answers "$(setup_place_answers)" &&
+      setup_run_installer /dev/null maintenance kit --instance "$instance" --kit "$(setup_kit)"
+    return
+  fi
+  if [[ "$(setup_fact change)" != left ]]; then
+    setup_run_installer /dev/null maintenance leave-share --answers "$(setup_place_answers)" --confirm "$instance" || return $?
+    setup_facts_set change left
+  fi
+  [[ ! -f "$(setup_kit)" ]] || kit=(--kit "$(setup_kit)")
+  setup_install /dev/null "${kit[@]}"
+}
 
 # setup_run_installer <its input> <command> [option...]: one of the installer's commands. Its steps are how
 # far it is, its last sentence is why it stopped, and all it says is in root's log. The installer's exit
@@ -1826,12 +1946,17 @@ setup_run_installer() {
 }
 
 # setup_turn: waits until nothing else works on the installation. Once it is there, the server's own tasks
-# do every few minutes, for a moment, and at night for as long as a backup takes.
+# do every few minutes, for a moment, and at night and right after setup for as long as a backup takes,
+# which the page says.
 setup_turn() {
   local turn
   [[ -e "$lock_file" ]] || return 0
   exec {turn}>>"$lock_file"
-  flock -w "$SETUP_TURN_SECONDS" "$turn" || true
+  flock -w "$SETUP_MOMENT_SECONDS" "$turn" || {
+    setup_facts_set waits yes
+    flock -w "$SETUP_TURN_SECONDS" "$turn" || true
+    setup_facts_set waits ""
+  }
   exec {turn}>&-
 }
 
@@ -1839,7 +1964,7 @@ setup_turn() {
 setup_worked() {
   local job="$1" status="$2" next reason
   # The installer has the backup place's login where it needs it.
-  ! backup_configured || rm -f -- "$(setup_credentials)"
+  [[ "$job" == place ]] || ! backup_configured || rm -f -- "$(setup_credentials)"
   if [[ "$job" == find ]]; then
     setup_found "$status"
     return 0
@@ -1848,7 +1973,7 @@ setup_worked() {
     return 0
   fi
   if ((status == 0 || status == OWNER_PENDING_STATUS)); then
-    [[ ! "$job" =~ ^(kit|renew|takeover)$ ]] || rm -f -- "$(setup_kit)"
+    [[ ! "$job" =~ ^(kit|renew|takeover|place)$ ]] || rm -f -- "$(setup_kit)"
     next="$(setup_next)"
     if [[ "$next" != account && -f "$(setup_cloudflare_key)" ]]; then
       setup_answers_change CLOUDFLARE_API_TOKEN_FILE ""
@@ -1907,7 +2032,8 @@ setup_problem() {
     esac
     return 0
   fi
-  if [[ "${2-}" == renew ]]; then
+  # Without a step it was not the installation's own work, but its backups'.
+  if [[ "${2-}" == renew || "${2-}$1" == place ]]; then
     printf backups
     return 0
   fi

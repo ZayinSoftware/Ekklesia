@@ -145,6 +145,9 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
   },
 };
 
+/** One of the server's own tasks is first. Only a backup takes long enough to say so. */
+export const WAITS = "A backup is still running. This goes on after it.";
+
 /** The one line for a server (ADR 0135 §2), as `setup` at the top of this repository says it. */
 export const SETUP_LINE =
   "curl -fsSL https://raw.githubusercontent.com/ZayinSoftware/Ekklesia/main/setup | sudo bash";
@@ -176,6 +179,10 @@ export const PLACE_PROBLEM: Readonly<
     >
   >
 > = {
+  already: (at) => ({
+    advice: "With this user name and password. There's nothing to change.",
+    title: `Backups go to ${at} already`,
+  }),
   empty: () => ({
     advice: "Look in another folder, or on other storage.",
     title: "There are no backups in this folder",

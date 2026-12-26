@@ -309,6 +309,7 @@ describe("the recovery kit", () => {
     server.answer = undefined;
     await show(state);
     expect(alerts()).toContain("Try again.");
+    expect(container.textContent).toContain("Recovery kitYour backups are kept on");
     expect(button("Finish")?.disabled).toBe(true);
     server.answers.kit = { kit: { ...kit, byHand: ["username", "password"] }, ok: true };
     await press("Download");

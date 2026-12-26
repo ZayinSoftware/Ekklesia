@@ -290,6 +290,32 @@ describe("what the server says", () => {
       stage: "server",
     });
     expect(arrives({ dashboard: "no", stage: "server" })).toEqual({ stage: "server" });
+    expect(arrives({ stage: "working", waits: "yes" })).toEqual({
+      stage: "working",
+      waits: true,
+    });
+  });
+
+  it("is what is new about its backup place, and what opens the places before it", () => {
+    const until = "2026-12-26T08:00:00Z";
+    const earlier = `2 ${until} disk.example.org/church,records ${until} 192.168.1.40/backups`;
+    expect(arrives({ change: "left", earlier, home: "yes", stage: "stopped" })).toEqual({
+      change: "another",
+      earlier: [
+        { kit: 2, place: "disk.example.org/church", until },
+        { place: "192.168.1.40/backups", until },
+      ],
+      home: true,
+      stage: "stopped",
+    });
+    expect(arrives({ change: "same", newer: "//disk/church", stage: "found" })).toEqual({
+      change: "same",
+      newer: "//disk/church",
+      stage: "found",
+    });
+    for (const wrong of ["", "1", `1 today disk/church`, `1 ${until}`, `1 ${until} a b`]) {
+      expect(arrives({ earlier: wrong, stage: "server" })).toEqual({ stage: "server" });
+    }
   });
 
   it("names the backup place, when there is one", () => {

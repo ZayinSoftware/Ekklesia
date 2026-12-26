@@ -28,7 +28,11 @@ const LINK = "ek-button ek-button--lg ek-button--secondary ek-focusable";
  */
 export function KitScreen(props: KitProps): ReactElement {
   const { ask, state } = props;
-  const renews = state.job === "renew";
+  const renews = state.job === "renew" || state.job === "place";
+  const old =
+    state.change === "another"
+      ? " Keep your old kit too. It opens the backups made until now."
+      : " Your old kit works until you finish.";
   const [kit, setKit] = useState<KitPage>();
   const [fetching, setFetching] = useState(true);
   const [last, setLast] = useState("");
@@ -70,7 +74,7 @@ export function KitScreen(props: KitProps): ReactElement {
     >
       <p>
         This kit unlocks your encrypted backups. Keep two copies in secure locations away from this
-        server.{renews && " Your old kit works until you finish."}
+        server.{renews && old}
       </p>
       <form className="setup-form" noValidate onSubmit={submit}>
         <div className="setup-panel setup-kit">
@@ -81,7 +85,7 @@ export function KitScreen(props: KitProps): ReactElement {
             <span className="setup-choice__words">
               <span className="setup-choice__title">Recovery kit</span>
               <span className="setup-choice__hint">
-                Kit {kit?.number ?? 1}. Your backups are kept on{" "}
+                {kit && `Kit ${kit.number}. `}Your backups are kept on{" "}
                 {state.place?.replaceAll("-", "\u2011")}. A restore needs both.
               </span>
             </span>
@@ -141,7 +145,7 @@ export function KitScreen(props: KitProps): ReactElement {
           <Button disabled={asking || file === undefined} size="lg" type="submit" variant="primary">
             Finish
           </Button>
-          {renews && <Home ask={ask} />}
+          {state.home && <Home ask={ask} />}
         </Actions>
       </form>
     </Step>

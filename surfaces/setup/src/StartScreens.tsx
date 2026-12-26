@@ -361,6 +361,7 @@ function RestoreStart(props: {
         ask={ask}
         next={asksAddress(state.reach) ? () => open("address") : undefined}
         older={() => open("older")}
+        restart={() => open("kit")}
         state={state}
       />
     );

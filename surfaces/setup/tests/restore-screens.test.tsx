@@ -196,6 +196,21 @@ describe("the kit that is given", () => {
 });
 
 describe("the backup that was found", () => {
+  it("is not the last one when its server has gone on somewhere else, and says where", async () => {
+    await show({ ...FOUND, newer: "//192.168.1.41/backups" });
+    expect(alerts()).toContain("There are newer backups");
+    expect(alerts()).toContain("They are on 192.168.1.41/backups, and open with a newer kit.");
+    await press("Use another kit");
+    expect(heading()).toBe("Your recovery kit");
+    await goBack();
+    await press("Restore");
+    expect(asked.at(-1)).toEqual({ ask: "restore" });
+    await show({ ...FOUND, newer: "-" });
+    expect(alerts()).toContain("They are in another place");
+    await show(FOUND);
+    expect(alerts()).toBe("");
+  });
+
   it("is brought back once the old server is known to be off", async () => {
     await show(FOUND);
     expect(steps()).toEqual(["Recovery kit", "Backup", "Restoring"]);

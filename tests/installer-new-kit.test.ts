@@ -418,7 +418,7 @@ describe("a new recovery kit", () => {
   it("is a command that can be given, like every other maintenance the usage names", async () => {
     const installation = await Installation.create();
     const usage = await installation.run("usage 0");
-    const named = [...usage.output.matchAll(/ekklesia-install maintenance ([a-z]+)/gu)].map(
+    const named = [...usage.output.matchAll(/ekklesia-install maintenance ([a-z-]+)/gu)].map(
       ([, subject]) => subject,
     );
     expect(named).toContain("kit");

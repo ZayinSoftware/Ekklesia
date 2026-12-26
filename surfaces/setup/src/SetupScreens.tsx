@@ -12,7 +12,7 @@ import { isEmail, passwordLength } from "./account.js";
 import { type Ask, Refused, useAsk } from "./asking.js";
 import { BackupsScreen } from "./BackupsScreen.js";
 import { AnotherKeyScreen, KEYS_AT_CLOUDFLARE } from "./CloudflareScreen.js";
-import { BACKUP_FINE, canReturn, PASSWORD_HINT, PROBLEM } from "./copy.js";
+import { BACKUP_FINE, canReturn, PASSWORD_HINT, PROBLEM, WAITS } from "./copy.js";
 import { deviceKind, TRUST } from "./device.js";
 import { Icon } from "./icons.js";
 import { KitAskScreen } from "./KitGiven.js";
@@ -51,8 +51,6 @@ function StoppedScreen(props: SetupScreensProps): ReactElement {
   const [another, setAnother] = useState(false);
   const { details, job, problem = "server" } = props.state;
   const { action = "Try again", advice, title } = PROBLEM[problem] ?? PROBLEM.server;
-  // The old kit opens the backups until the new one does.
-  const home = job === "renew";
   if (another && job === "restore") {
     return (
       <OlderScreen
@@ -110,7 +108,7 @@ function StoppedScreen(props: SetupScreensProps): ReactElement {
             {other}
           </Button>
         )}
-        {home && <Home ask={props.ask} />}
+        {props.state.home && <Home ask={props.ask} />}
       </Actions>
     </Step>
   );
@@ -211,6 +209,7 @@ const WORK: Readonly<
   find: { step: "Backup", title: "Looking for your backup" },
   install: { step: "Setting up", title: "Setting things up" },
   kit: { step: "Recovery kit", title: "Turning on backups" },
+  place: { step: "Backups", title: "Changing the backup place" },
   renew: { step: "Recovery kit", title: "Turning on the new kit" },
   restore: { step: "Restoring", stopped: "The restore didn't finish", title: "Restoring" },
   takeover: { step: "Restoring", stopped: "The restore didn't finish", title: "Restoring" },
@@ -233,8 +232,9 @@ const stepsIn = (state: SetupState): readonly string[] =>
       : stepsOf(state);
 
 function WorkingScreen(props: SetupScreensProps): ReactElement {
-  const { installed, job = "install", place, step } = props.state;
-  if (job === "account" || job === "find" || job === "kit" || job === "renew" || job === "tunnel") {
+  const { change, installed, job = "install", place, step } = props.state;
+  const short = ["account", "find", "kit", "renew", "tunnel"].includes(job);
+  if (short || (job === "place" && change === "same")) {
     return <ShortWorkScreen {...props} job={job} />;
   }
   return (
@@ -249,6 +249,7 @@ function WorkingScreen(props: SetupScreensProps): ReactElement {
       }
       steps={stepsIn(props.state)}
       title={workOf(job, installed).title}
+      waits={props.state.waits}
     />
   );
 }
@@ -259,7 +260,7 @@ function ShortWorkScreen(props: SetupScreensProps & { readonly job: SetupJob }):
     <Step current={step} steps={stepsIn(props.state)} title={title}>
       <p className="setup-waiting">
         <Icon name="busy" />
-        About a minute. You can close this page and come back.
+        {props.state.waits ? WAITS : "About a minute."} You can close this page and come back.
       </p>
     </Step>
   );
@@ -413,10 +414,14 @@ export function SetupScreens(props: SetupScreensProps): ReactElement {
       return (
         <KitAskScreen
           ask={props.ask}
-          note={job === "renew" ? `${AFTER_RESTART} Give it the new kit.` : AFTER_RESTART}
+          note={
+            job === "renew" || job === "place"
+              ? `${AFTER_RESTART} Give it the new kit.`
+              : AFTER_RESTART
+          }
           request={(code) => ({ ask: "code", code })}
           current={isRestore(job) ? workOf(job).step : "Recovery kit"}
-          otherwise={job === "renew" && <Home ask={props.ask} />}
+          otherwise={props.state.home && <Home ask={props.ask} />}
           steps={stepsIn(props.state)}
         />
       );

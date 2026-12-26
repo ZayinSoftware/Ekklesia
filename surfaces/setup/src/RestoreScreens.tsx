@@ -104,6 +104,7 @@ export function FoundScreen(
     /** What else is asked before it is brought back, when there is anything. */
     readonly next: (() => void) | undefined;
     readonly older: () => void;
+    readonly restart: () => void;
   },
 ): ReactElement {
   const { next, state } = props;
@@ -123,11 +124,22 @@ export function FoundScreen(
         <Icon name="done" size={18} />
         The {whichServer(state)} server {state.old === "agreed" ? "will stop" : "is off"}
       </span>
+      {state.newer !== undefined && (
+        <Problem
+          advice={`They are ${state.newer === "-" ? "in another place" : `on ${state.newer.replace("//", "")}`}, and open with a newer kit. To use this one, keep the ${whichServer(state)} server off for good.`}
+          title="There are newer backups"
+        />
+      )}
       <Refused refusal={refused} />
       <Actions>
         <Button disabled={asking} onClick={go} size="lg" variant="primary">
           {next ? "Continue" : "Restore"}
         </Button>
+        {state.newer !== undefined && (
+          <Button disabled={asking} onClick={props.restart} size="lg" variant="quiet">
+            Use another kit
+          </Button>
+        )}
       </Actions>
     </Step>
   );

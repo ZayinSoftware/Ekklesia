@@ -885,11 +885,11 @@ describe("a rotation under way", () => {
     const fenced = source.match(/^\s+(?:\[\[[^\n]*\]\] \|\| )?refuse_fenced_instance$/gmu) ?? [];
     const paired =
       source.match(
-        /^(\s+)((?:\[\[[^\n]*\]\] \|\| )?)refuse_fenced_instance\n(?:\1\2refuse_upgrading_instance\n)?\1\2refuse_rotating_instance$/gmu,
+        /^(\s+)((?:\[\[[^\n]*\]\] \|\| )?)refuse_fenced_instance\n(?:\1\2refuse_upgrading_instance\n)?\1\2refuse_rotating_instance(?: "\$@")?$/gmu,
       ) ?? [];
     // Every call: install, configure, backup, maintenance, tunnel-provision, ca-rotate, certificates,
-    // proxy-client (but list) and the upgrade, after the refusal of an upgrade under way where there
-    // is one.
+    // proxy-client (but list), the backup share's checks (which say when it is their own work that is
+    // under way) and the upgrade, after the refusal of an upgrade under way where there is one.
     expect(fenced.length).toBeGreaterThanOrEqual(12);
     expect(paired).toHaveLength(fenced.length);
     const body = (name: string) => {

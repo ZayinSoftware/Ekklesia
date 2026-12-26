@@ -3,7 +3,7 @@ import { Button, Field, TextInput } from "@ekklesia/ui";
 import { type FormEvent, type ReactElement, useState } from "react";
 import { isEmail } from "./account.js";
 import { type Ask, Refused, useAsk } from "./asking.js";
-import { PROBLEM, REFUSED, SETUP_LINE } from "./copy.js";
+import { PROBLEM, REFUSED, SETUP_LINE, WAITS } from "./copy.js";
 import { useScreen } from "./history.js";
 import { Icon } from "./icons.js";
 import { KitAskScreen } from "./KitGiven.js";
@@ -11,7 +11,7 @@ import { Card, type Choice, Copy, Doors, Problem } from "./layout.js";
 import { PasswordField } from "./PasswordField.js";
 import { ProgressScreen } from "./ProgressScreen.js";
 import { cancelProgressAt, moveProgressAt } from "./progress.js";
-import { when } from "./when.js";
+import { day, when } from "./when.js";
 
 /** What a server does once it has its installation (ADR 0135 §8), and how far that is. */
 interface ServerProps {
@@ -27,6 +27,12 @@ const DOORS = {
   backups: [
     { icon: "moves", title: "Move to a new server", value: "move" },
     { icon: "kit", title: "Make a new recovery kit", value: "kit" },
+    {
+      hint: "Or its user name and password",
+      icon: "storage",
+      title: "Change the backup place",
+      value: "place",
+    },
   ],
   none: [{ icon: "backup", title: "Set up backups", value: "backups" }],
 } as const satisfies Record<string, readonly Choice<OwnersWork>[]>;
@@ -39,8 +45,13 @@ const DONE: Readonly<Partial<Record<SetupJob, string>>> = {
 function ThisServerScreen(
   props: ServerProps & { readonly open: (what: OwnersWork) => void },
 ): ReactElement {
-  const { backups, job } = props.state;
-  const done = job && DONE[job];
+  const { backups, change, earlier = [], job } = props.state;
+  const done =
+    job === "place"
+      ? change === "same"
+        ? DONE.renew
+        : "Backups go to the new place"
+      : job && DONE[job];
   return (
     <Card title="This server">
       {done && (
@@ -50,6 +61,12 @@ function ThisServerScreen(
         </span>
       )}
       <Doors doors={DOORS[backups ? "backups" : "none"]} open={props.open} />
+      {earlier.map(({ kit, place, until }) => (
+        <p key={until}>
+          {kit === undefined ? "Your two recovery records open" : `Kit ${kit} opens`} the backups on{" "}
+          {place}, made until {day(until)}.
+        </p>
+      ))}
     </Card>
   );
 }
@@ -225,7 +242,7 @@ export function ServerWorkScreen(props: ServerProps & { readonly job: ServerJob 
       <Card title={DOING.plan}>
         <p className="setup-waiting">
           <Icon name="busy" />
-          Checking this server
+          {state.waits ? WAITS : "Checking this server"}
         </p>
       </Card>
     ) : (
@@ -236,6 +253,7 @@ export function ServerWorkScreen(props: ServerProps & { readonly job: ServerJob 
         }
         steps={[]}
         title={DOING[job]}
+        waits={state.waits}
       />
     );
   }
@@ -273,7 +291,7 @@ export function ServerWorkScreen(props: ServerProps & { readonly job: ServerJob 
   );
 }
 
-/** A new kit without the old one takes more than an account: the server's own screen. */
+/** A new kit without the old one, for the same backup place or another, takes more than an account: the server's own screen. */
 function WithoutKit(): ReactElement {
   return (
     <>
@@ -286,7 +304,7 @@ function WithoutKit(): ReactElement {
 /** What an owner can begin, by where the installation is. */
 const WORK: Readonly<Partial<Record<SetupStage, readonly OwnersWork[]>>> = {
   moved: ["cancel"],
-  server: ["backups", "kit", "move"],
+  server: ["backups", "kit", "move", "place"],
 };
 const everyWork = Object.values(WORK).flat();
 const confirming = [
@@ -299,7 +317,8 @@ export function ServerScreens(props: ServerProps): ReactElement {
   const { ask, state } = props;
   const { open, replace, screen } = useScreen(confirming);
   const taken = (): void => replace(undefined);
-  const kitAlone = (what: OwnersWork): boolean => what === "kit" && state.dashboard === true;
+  const kitAlone = (what: OwnersWork): boolean =>
+    (what === "kit" || what === "place") && state.dashboard === true;
   const confirm = (what: OwnersWork): void =>
     open(kitAlone(what) ? `owner-kit-${what}` : `owner-${what}`);
   const what = WORK[state.stage]?.find((one) => screen?.endsWith(`-${one}`));
