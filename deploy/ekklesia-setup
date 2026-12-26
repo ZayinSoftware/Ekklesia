@@ -1050,7 +1050,8 @@ setup_github() { curl --silent --show-error --fail --proto =https --max-time 30 
 # Docker from its own packages, for a server that has none. One that is there is never replaced.
 setup_docker() {
   local docker
-  if ! docker="$(command -v docker)"; then
+  # The program itself: `command -v` would find the installer's own function of that name.
+  if ! docker="$(type -P docker)"; then
     setup_docker_packages || setup_sorry "Docker could not be installed. ${setup_log} says why."
   elif [[ "$docker" == /snap/* ]]; then
     setup_sorry "This server's Docker is the snap, which can't see the files an installation needs. Remove it if nothing uses it (snap remove docker), then run the setup line again."
