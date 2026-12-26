@@ -13440,7 +13440,11 @@ backup_runs_status() {
   fi
   run="$(marker_get "$status" run)"
   if [[ -z "$run" ]]; then
-    say "  last run            none yet (run one now: ekklesia-install backup)"
+    case "$(marker_get "$(maintenance_state_file)" first-backup)" in
+    due) say "  last run            none yet: the first starts within 15 minutes, by itself" ;;
+    started) say "  last run            none yet: the first is running, or was stopped before it ended (run one now: ekklesia-install backup)" ;;
+    *) say "  last run            none yet (run one now: ekklesia-install backup)" ;;
+    esac
     return 0
   fi
   result="$(marker_get "$status" result)"
@@ -13488,7 +13492,7 @@ backup_check_lines() {
     say "  restore check       NOT SCHEDULED: the schedule predates it; run the installer again to schedule it"
   fi
   [[ -n "$(marker_get "$status" check)" ]] || {
-    say "  last check          none yet"
+    say "  last check          none yet$([[ "$(marker_get "$(maintenance_state_file)" first-check)" != due ]] || printf ': the first follows the first successful backup, by itself')"
     return 0
   }
   if [[ "$(marker_get "$status" result)" == passed ]]; then
@@ -14709,8 +14713,8 @@ act_backup_schedule() {
   # Called plainly, before anything is written: a die inside the units' $(...) would end only that.
   systemd_path "$(maintenance_runner_installer)" >/dev/null
   systemd_path "$(maintenance_answers_file)" >/dev/null
-  # A schedule set up, or given another time, starts from now: its first run is the next BACKUP_TIME,
-  # never one in the working day the moment an install run finishes. Recorded before the schedule,
+  # A schedule set up, or given another time, starts from now: its first night is the next BACKUP_TIME.
+  # The first backup of all does not wait for it (first_backup_wanted). Recorded before the schedule,
   # so an interrupted run records it again.
   if [[ "$(recorded_schedule time)" != "${answers[BACKUP_TIME]}" ]]; then
     maintenance_record backup-slot "$(backup_slot "$(date +%s)" "${answers[BACKUP_TIME]}")"
@@ -14770,9 +14774,10 @@ verify_backup_schedule() {
 
 # --- Command: maintenance due (the timer's tick; slices S6b, S6c) ---------------------------------
 # What the timer runs every 15 minutes, in this order, each when its slot has no attempt yet (above):
-# the nightly backup; then the certificates' daily task (`maintenance certificates`, ADR 0112 §8),
-# after that night's backup whether it ran, failed or waited; then the weekly restore check, so a
-# check due the same night checks that night's run. Each is recorded before it starts, never tried
+# the nightly backup, or the first of all, as soon as the recovery keys are enrolled (below); then the
+# certificates' daily task (`maintenance certificates`, ADR 0112 §8), after that night's backup whether
+# it ran, failed or waited; then the weekly restore check, or the first one, so a check due the same
+# night checks that night's run. Each is recorded before it starts, never tried
 # again in its slot, whatever becomes of it. The tick exits 1 when something it started failed or the
 # certificates need the operator, so the unit shows the failure; a busy instance, or one with nothing
 # due, exits 0.
@@ -14822,20 +14827,61 @@ maintenance_due() {
 # without this host.
 backups_set_up() { [[ -f "$(backup_repositories_file)" ]] && backup_recovery_enrolled; }
 
+# The first backup, and the first restore check. A backup share is not yet a backup, so neither waits
+# for its night or its day: enrolling the recovery keys, the last thing a backup needs, makes both due,
+# and the next tick runs the backup and then the check on it, whether that is a new installation's or a
+# takeover's. install_finish starts that tick at once. Kept as `first-backup` and `first-check` in the
+# maintenance state: `due`, then `started` before it starts, so each is tried once, like a night's. A
+# first backup that fails leaves the next to its night, and the check to the first that succeeds. An
+# installation set up before this has neither, and nothing starts by itself there.
+first_backup_wanted() {
+  local first
+  for first in first-backup first-check; do
+    [[ -n "$(marker_get "$(maintenance_state_file)" "$first")" ]] || maintenance_record "$first" due
+  done
+}
+
+first_backup_due() {
+  [[ "$(marker_get "$(maintenance_state_file)" first-backup)" == due ]] && backups_set_up
+}
+
+# start_first_backup: an install run's last act, when the first backup is due: the tick that makes it,
+# at once. The instance's lock goes first, since a tick does nothing while a run holds it; the run does
+# not wait. A tick that could not be started comes by the timer.
+start_first_backup() {
+  first_backup_due || return 0
+  say "The first backup starts now, and is then restored once to check it. Both go on by themselves and take"
+  say "a few minutes; until they end, another installer command is refused. ekklesia-install status shows them."
+  exec {lock_fd}>&-
+  lock_fd=""
+  systemctl start --no-block "$(maintenance_unit_base).service" ||
+    note "the first backup could not be started now; the timer starts it within 15 minutes."
+}
+
 maintenance_backup() {
-  local slot time
+  local slot time first=0
   time="$(recorded_schedule time)"
   [[ "$time" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] ||
     die "the nightly backup's schedule ($(backup_schedule_file)) is damaged; run the installer again to rewrite it."
   slot="$(backup_slot "$(date +%s)" "$time")"
-  backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" backup-slot)" || return 0
-  # Recorded before the run: one attempt a slot, whatever becomes of it.
+  if first_backup_due; then
+    maintenance_record first-backup started
+    # One an operator has made already is the first.
+    [[ -n "$(marker_get "$(backup_status_file)" last-success)" ]] || first=1
+  fi
+  ((first)) || backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" backup-slot)" || return 0
+  # Recorded before the run: one attempt a slot, whatever becomes of it. The first backup is also that
+  # of a night that is due.
   maintenance_record backup-slot "$slot"
   if ! backups_set_up; then
     say "The nightly backup of ${slot} waits for the installer to finish setting backups up (the recovery keys are enrolled at a terminal); nothing was backed up."
     return 0
   fi
-  say "The nightly backup of ${slot} (BACKUP_TIME ${time}, local time)."
+  if ((first)); then
+    say "The first backup, now that backups are set up (then nightly, at BACKUP_TIME ${time}, local time)."
+  else
+    say "The nightly backup of ${slot} (BACKUP_TIME ${time}, local time)."
+  fi
   backup_now
   ((backup_failed == 0)) || maintenance_failed=1
 }
@@ -14859,20 +14905,35 @@ maintenance_certificates_nightly() {
 }
 
 maintenance_check() {
-  local slot check
+  local slot check first=0
   check="$(recorded_schedule check)"
   # A schedule written before the weekly check: nothing until the next install run records one.
   [[ -n "$check" ]] || return 0
   [[ "$check" =~ ^(mon|tue|wed|thu|fri|sat|sun)\ ([01][0-9]|2[0-3]):[0-5][0-9]$ ]] ||
     die "the weekly check's schedule ($(backup_schedule_file)) is damaged; run the installer again to rewrite it."
   slot="$(backup_check_slot "$(date +%s)" "$check")"
-  backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" check-slot)" || return 0
+  if [[ "$(marker_get "$(maintenance_state_file)" first-check)" == due &&
+    -n "$(marker_get "$(backup_status_file)" last-success)" ]] && backups_set_up; then
+    take_own_anchors
+    if ((own_anchors)); then
+      maintenance_record first-check started
+      # One an operator has run already, that passed, is the first.
+      [[ -n "$(marker_get "$(backup_check_status_file)" last-pass)" ]] || first=1
+    else
+      say "The first restore check waits until this host, which took the installation over, has copied an audit checkpoint of its own to the backup share; the next tick tries again."
+    fi
+  fi
+  ((first)) || backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" check-slot)" || return 0
   maintenance_record check-slot "$slot"
   if ! backups_set_up; then
     say "The weekly restore check of ${slot} waits for the installer to finish setting backups up; nothing was checked."
     return 0
   fi
-  say "The weekly restore check of ${slot} (BACKUP_CHECK ${check}, local time)."
+  if ((first)); then
+    say "The first restore check, of the first backup (then weekly, BACKUP_CHECK ${check}, local time)."
+  else
+    say "The weekly restore check of ${slot} (BACKUP_CHECK ${check}, local time)."
+  fi
   backup_check_now
   ((check_failed == 0)) || maintenance_failed=1
 }
@@ -15575,6 +15636,7 @@ finish_recovery_record() {
     [[ "$(recorded_recovery "$field")" == "$(recovery_progress "$field")" ]] ||
       die "the recovery record and an interrupted run's progress ($(backup_recovery_progress_file)) disagree; nothing was changed. See deploy/README.md (Recovery keys and records)."
   done
+  first_backup_wanted
   rm -f -- "$(backup_recovery_progress_file)"
   write_backup_report
   say "    An earlier run wrote the recovery record and was interrupted before it finished; it is finished now."
@@ -15711,6 +15773,7 @@ act_backup_recovery() {
     [[ -z "$(recovery_progress adopted)" ]] || printf 'adopted=%s\n' "$(recovery_progress adopted)"
   } | write_file "$(backup_recovery_file)" 600 root:root
   # An interruption here leaves both files: the next run finishes it (finish_recovery_record).
+  first_backup_wanted
   rm -f -- "$(backup_recovery_progress_file)"
   write_backup_report
   say "    The recovery keys are in their repositories and the signing key is backed up. Keep the records' copies apart, off this host."
@@ -16106,6 +16169,9 @@ command_backup() {
   resume_interrupted
   ((resume_failed == 0)) || die "what the interrupted quiesced backup stopped did not start again; nothing else was done."
   if ((backup_check)); then
+    take_own_anchors
+    ((own_anchors)) ||
+      die "this host took the installation over, and has not copied an audit checkpoint of its own to the backup share yet, so a backup's audit history cannot be judged; nothing was checked. It copies one by itself, within 5 minutes of the first checkpoint: try again then (ekklesia-install status shows the anchors)."
     backup_check_now
     ((check_failed == 0)) || exit 1
   elif ((backup_quiesced)); then
@@ -17320,6 +17386,28 @@ take_anchors_lock() {
 release_anchors_lock() {
   [[ -z "${anchors_lock_fd-}" ]] || exec {anchors_lock_fd}>&-
   anchors_lock_fd=""
+}
+
+# take_own_anchors: before a restore check, a host that took the installation over has a copy of a
+# checkpoint of its own in the anchors repository, made now when there is none. Until then the newest
+# copy there is the old host's. It can hold checkpoints from after the backup the takeover restored, and
+# only a copy of this host's own shows that they are what that restore lost (ADR 0122 §2): a check would
+# stop on a history that is as it should be. own_anchors says whether there is one; every other
+# installation's copies are its own. Call it plainly, with the instance's lock held.
+own_anchors=1
+take_own_anchors() {
+  own_anchors=1
+  [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover ]] || return 0
+  [[ ! "$(marker_get "$(anchors_status_file)" through)" =~ ^[0-9]+$ ]] || return 0
+  take_anchors_lock
+  set +e
+  (
+    set -e
+    anchors_upload
+  )
+  set -e
+  release_anchors_lock
+  [[ "$(marker_get "$(anchors_status_file)" through)" =~ ^[0-9]+$ ]] || own_anchors=0
 }
 
 command_maintenance_anchors() {
@@ -21057,6 +21145,7 @@ install_finish() {
     say "Then review every Account, role, grant and permission record against the verified audit, and undo what was changed without authorization (deploy/README.md, \"Recovering from a compromise\")."
   fi
   report_readiness
+  start_first_backup
   # A managed tunnel a takeover restored waits for tunnel-provision (ADR 0123 §4).
   [[ "$tunnel_closed" != restored ]] || exit "$ADMIN_TOKEN_WAITING_STATUS"
   # A managed tunnel closed here, its removal begun or its fence present, waits for the operator (ADR
