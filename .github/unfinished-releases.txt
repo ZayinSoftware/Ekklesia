@@ -13,3 +13,4 @@
 # when one exists (ADR 0118).
 # Changed only in a reviewed pull request, by the attended recovery in docs/development/releases.md.
 # Never a finished release. A reason cannot contain "#".
+0.2.11 abandoned 2026-12-26 its own release code dropped the draft release's tag, so no run can finish it; nothing of it reached npm; fixed for 0.2.12 by PR 347
