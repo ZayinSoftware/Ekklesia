@@ -9,7 +9,8 @@
   `requestTimeout`, §6).
 - **Related:** [0031](0031-direct-object-delivery.md),
   [0102](0102-stage-2-5a-installation-and-operational-setup.md) (every write goes through the API's own
-  client), [0138](0138-devices-rooms-and-managed-computers.md) §10 (computers check files piece by piece). ROADMAP §7A.D.
+  client), [0138](0138-devices-rooms-and-managed-computers.md) §10 (computers check files piece by
+  piece). ROADMAP §7A.D.
 
 ## Context
 
@@ -104,8 +105,8 @@ look, as with any upload.
 
 Core keeps each piece's verified SHA-256 with the upload, in order, and the module receives them.
 They are the records the file was completed from, so they describe the object that exists. A file's
-identity is the SHA-256 of that list. A computer that downloads the file can check it piece by piece and resume, and
-Core never reads the file back to hash it.
+identity is the SHA-256 of that list. A computer that downloads the file can check it piece by piece
+and resume, and Core never reads the file back to hash it.
 
 ### 6. Limits and cleaning up
 

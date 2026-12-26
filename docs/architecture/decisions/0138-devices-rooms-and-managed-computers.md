@@ -277,7 +277,9 @@ The work that builds these sections is not complete without tests that prove the
 ## Order of building
 
 Each is its own Core release. When the work may start is for
-[0137](0137-module-work-starts-once-0-2-11-is-published.md) and ROADMAP §23, not this ADR.
+[0137](0137-module-work-starts-once-0-2-11-is-published.md),
+[0140](0140-module-work-and-encryption-tasks-start-once-0-2-12-is-published.md) and ROADMAP §23, not
+this ADR.
 
 1. **Devices, rooms, and names** (§1 to §4, and §12 for them). No new software in the building.
 2. **Large uploads** (0139).
