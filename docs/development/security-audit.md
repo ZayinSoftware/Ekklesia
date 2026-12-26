@@ -1036,6 +1036,14 @@ every audited change, sign-ins included, because restore detection cannot run.
     declaration, and a grant at a type no installed module owns counts again under it. It never
     writes the new action itself. Assess scoped authorization and the module inventory before
     rolling back (`deploy/README.md`, *Rolling back*).
+- **Migration `core:0028_installation_time_zone`** (ADR 0142) is additive: two columns on the church's
+  identity row, under the privileges the row already has. No function, no trigger, no capture, and no
+  digest: a change is described by its service record, `settings.identity.update` with the field
+  `time-zone`, in the same transaction.
+  - **Shown with the earlier release's own code** (pre-PR `main`, `0345315`) by
+    `core/tests/earlier-release-0028.integration.ts`: it runs, reads and saves the church's name, seals
+    and verifies this release's records, passes its role checks, and leaves the time zone alone. It
+    cannot migrate (`MIGRATION_UNKNOWN_APPLIED`). Rolling forward applies nothing new and loses nothing.
 - **Migration `core:0025_installation_identity_branding`** (ADR 0102 §9, slice S4a) is additive: two
   tables for the church's name and branding, each seeded with one row, and their privileges (the
   runtime role reads and updates them, and can't insert, delete, or truncate). No function, no

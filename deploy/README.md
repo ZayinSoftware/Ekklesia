@@ -3021,6 +3021,15 @@ ADR 0102 §9).**
 - **To recover,** roll forward: nothing is applied again, every check passes, and the name, logo, and
   sidebar choice are as they were. Or restore the backup taken in step 2.
 
+**Rolling back past the church's time zone (`core:0028_installation_time_zone`, ADR 0142).**
+- **What the previous image does.** It runs, reads and saves the church's name, seals, and verifies,
+  including the records this release wrote about the time zone. It leaves the time zone alone, and
+  modules go back to their own setting, if they have one.
+- **It cannot migrate.** Its `migrations:apply` refuses the database and changes nothing, and its Doctor
+  fails the migration plan for the same reason. Never run with Doctor failing.
+- **To recover,** roll forward: nothing is applied again, and the time zone is as it was. Or restore the
+  backup taken in step 2.
+
 **Rolling back past the administrative Account reads (ADR 0097 §16, task 19a).** It adds no
 migration, so the previous image runs and is ready.
 - **Its audit keeps working.** It seals and verifies the chain this release wrote, the

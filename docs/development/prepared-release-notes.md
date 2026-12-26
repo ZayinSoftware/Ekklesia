@@ -846,8 +846,9 @@ set", and each module keeps using what it uses today.
   works as before.
 - **New audit field:** a `settings.identity.update` record can name the field `time-zone`, never the
   place.
-- **Rolling back the Core release after applying it:** the earlier release runs, and ignores the new
-  columns. Its `migrations:apply` refuses until you roll forward.
+- **Rolling back the Core release after applying it:** the earlier release runs, seals and verifies as
+  before, and leaves the time zone alone. Its `migrations:apply` refuses, and its Doctor fails the
+  migration plan. Roll forward to clear both: nothing is applied again.
 
 **For module authors:** `services.installation.timeZone()` on the server, and `installation.timeZone` in
 the UI context, both optional members. Once the church's time zone is set, it wins over a `timezone`
