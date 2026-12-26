@@ -1,6 +1,8 @@
 # 0142: The church's time zone is set once in Settings, and every module reads it
 
-- Status: Accepted on the maintainer's approval of the pull request that adds it; Proposed until then.
+- Status: Accepted on the maintainer's approval of the pull request that adds it; Proposed until then. It
+  records the maintainer's decision of 2026-12-26, 22:51 UTC: the church's time zone is set once in
+  Settings, for every module, rather than in each module.
 - Date: 2026-12-26
 - **Amends [0130](0130-settings-system-reads-the-installation-report.md)** (Settings → System is
   read-only: it now also holds this one setting), **[0102](0102-stage-2-5a-installation-and-operational-setup.md)
@@ -30,7 +32,9 @@ it up, or looking at a page, may be somewhere other than the church.
 - **It is the name of a place** in the IANA time zone database, such as `America/Denver`: a region and a
   place, at most 64 characters, that the server's own data can calculate with. An offset, `UTC` and the
   `Etc/…` names are refused. They are wrong for part of the year wherever clocks change, so they would
-  look right when chosen and move every time by an hour months later.
+  look right when chosen and move every time by an hour months later. JavaScript and PostgreSQL also read
+  an offset such as `+05:00` in opposite directions, so a module that converts in SQL would be wrong by
+  twice as much.
 - **It is kept as it was chosen.** Some places have two names (`Asia/Kolkata`, `Asia/Calcutta`), and
   browsers differ in which they give. Both work, so Core doesn't turn one into the other.
 - **Nothing is guessed.** It is `null` until the owner chooses, in Core and for every module. Settings
