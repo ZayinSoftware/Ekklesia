@@ -10,6 +10,8 @@
     longer the only way to stop an old host; a planned move, and a lost server that nobody else
     holds, no longer need the share account's password changed first; and *planned migration* gets a
     way back;
+  - 0102 **§5:** `discard` also removes a copy that stayed on a server another one took over from, once
+    the installation is back there and a backup of it was checked (§6);
   - [0109](0109-api-managed-cloudflare-tunnel.md) **§8** and [0113](0113-existing-cloudflare-tunnel-c1.md):
     only `tunnel-provision` lifts a tunnel's fence. A cancelled move lifts the one it made itself.
 - **Builds on:** [0103](0103-backup-responsibility-boundary.md) (the
@@ -138,17 +140,21 @@ On the old server, while its page is open, or by running the line there again:
 
 Once another server has been in charge, its data is newer. The old server never simply starts again:
 
-| The situation | What the page offers on the old server |
+| The situation | What brings it back |
 | --- | --- |
-| The new server works | **Move back:** Move on the new server, then restore here. Nothing is lost |
-| The new server is gone, and it had made a backup | Restore that backup here |
-| It is gone and made none | Start with this server's own data. The page names both times: everything entered on the new server in between is lost |
-| The backup place cannot be reached | The same, after the page has checked that nothing answers at the installation's address. It claims as soon as the place is back, and stops if another server is in charge |
+| The new server works | **Move** on the new server, then restore here, from the page. Nothing is lost |
+| The new server is gone, and it had made a backup | Restore that backup here, from the page |
+| It is gone and made none | Restore this server's own last backup, from the page. Or, at the terminal, `move --back` starts the copy that stayed here with what it had when it stopped. It names both servers and times first: everything entered on the new server is lost |
+| The backup place cannot be reached | Nothing starts, since nothing shows which server is in charge. A place that is gone for good is replaced first (0135 §9) |
 
-- Each needs an owner's password or the kit, and a second confirmation that names what is lost.
-- **The old data is set aside, never overwritten,** as an in-place restore keeps the database it
-  replaces.
-- It ends with a claim, as every other change of server does.
+- **The page asks for the kit,** which the backup needs, and takes no other installation's backup.
+- **The copy that stayed is never overwritten.** The installation comes back beside it, as an instance with
+  a name of its own, by the same restore as on any other server, with its checks. That copy serves
+  nothing, so its names and its address are free for the one that comes back.
+- **It can be discarded** once a backup of the one that is back was checked by restoring it. This changes
+  0102 §5 once more, which has `discard` refuse once there is an Account.
+- It ends with a claim, as every other change of server does. A server that was given up on stops by
+  itself when it is ever switched on.
 
 ### 7. `fence` stays
 
