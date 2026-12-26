@@ -1,4 +1,4 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -303,5 +303,140 @@ describe("a move cancelled", () => {
       expect(kept.output).toContain("CLOSED");
       expect(kept.output).toContain("ekklesia-install tunnel-provision reopens it");
     }
+  });
+});
+
+describe("the copy that stayed, started again with its own data", () => {
+  const BACK = `${STUBS}\nconfirm_name=main; move_cancel=1; move_back=1; command_move`;
+  const alive = async (share: string, server: Server) =>
+    path.join(share, CLAIMS, `${await server.id()}.alive`);
+
+  it("claims it from a server that is gone, which stops if it ever comes back", async () => {
+    const { old, new: next, share } = await away();
+    await next.claim("in-charge", "restore");
+    await old.run(CANCEL);
+    const running = await old.run(BACK);
+    expect(running.code).toBe(1);
+    expect(running.output).toMatch(
+      /server new-server, in charge since \S+Z, is still running\. Move the installation away from it there, then restore it here/u,
+    );
+    expect(await claimFiles(share)).toHaveLength(3);
+
+    const before = new Date(Date.now() - 10 * 60_000);
+    await utimes(await alive(share, next), before, before);
+    const unsure = await old.run(BACK.replace("confirm_name=main;", "confirm_name=other;"));
+    expect(unsure.output).toContain("the name typed does not match; nothing was changed.");
+    expect(await calls(old)).not.toContain("answers");
+    const result = await old.run(BACK);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("with the data it had here.");
+    expect((await calls(old)).slice(-2)).toEqual(["answers", "install fence= move=cancelling"]);
+    const claim = await claimed(share, 4);
+    expect(field(claim, "reason")).toBe("back");
+    expect(field(claim, "server")).toBe(await old.id());
+    expect(await old.installation.exists("state/fenced")).toBe(false);
+
+    await next.run(CLAIMS_TICK);
+    expect(await next.installation.read("state/fenced")).toContain("\nname=old-server\n");
+  });
+
+  it("is refused where a backup of the other server has more, or its tunnel is needed", async () => {
+    const { old, new: next, share } = await away();
+    await next.claim("in-charge", "restore");
+    const before = new Date(Date.now() - 10 * 60_000);
+    await utimes(await alive(share, next), before, before);
+    const tunnel = await old.run(
+      BACK.replace(
+        "confirm_name=main;",
+        "confirm_name=main; recorded_network() { echo managed; };",
+      ),
+    );
+    expect(tunnel.output).toContain(
+      "the tunnel of this copy was replaced by the server that took over",
+    );
+    await next.claim("released", "move");
+    const released = await old.run(BACK);
+    expect(released.code).toBe(1);
+    expect(released.output).toMatch(
+      /was moved away from server new-server on \S+Z, and its last backup \(run \S+\) has everything\. Restore the newest backup here instead/u,
+    );
+    expect(await claimFiles(share)).toHaveLength(4);
+    expect(await old.installation.read("state/fenced")).toMatch(/^state=stopped\n/u);
+  });
+});
+
+describe("a copy that stayed on its server, once the installation is back there", () => {
+  const ID = "0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b";
+  /** This server's installations: the one that stopped, and what a test adds to it. */
+  const HERE = [
+    'etc_root="$WORK/here/etc"; state_root="$WORK/here/state"; answers[PROXY]=caddy',
+    `here() { mkdir -p "$etc_root/$1" "$state_root/$1"; printf 'instance=%s\\nid=%s\\n' "$1" "\${3:-${ID}}" >"$etc_root/$1/$MARKER_NAME"`,
+    `  printf 'hostnames=grace.local grace-files.local\\nlisten-address=192.168.1.20\\n' >"$etc_root/$1/network"`,
+    `  [[ -z "$2" ]] || printf 'state=stopped\\nclaim=%s\\n' "$2" >"$state_root/$1/fenced"; }`,
+    'is() { instance="$1" project="ekklesia-$1" etc_directory="$etc_root/$1" state_directory="$state_root/$1" lock_file="$etc_root/.$1.lock"; }',
+    "here main 3",
+  ].join("\n");
+
+  it("leaves its names and its address to the one that is back, and to no other", async () => {
+    const { old } = await ready();
+    const asks = `known_hostnames; known_listen_addresses; echo end`;
+    const back = await old.run(`${HERE}\nis main-2; install_id=${ID}\n${asks}`);
+    expect(back.output).toBe("end\n");
+    const held = "grace.local main\ngrace-files.local main\n192.168.1.20 main\nend\n";
+    for (const other of [
+      `is other; install_id=11111111-2222-3333-4444-555555555555`,
+      `is other; install_id=`,
+      // One that runs keeps them, and so does one an operator fenced for good.
+      `rm "$state_root/main/fenced"; is main-2; install_id=${ID}`,
+      `echo state=fenced >"$state_root/main/fenced"; is main-2; install_id=${ID}`,
+    ]) {
+      expect((await old.run(`${HERE}\n${other}\n${asks}`)).output, other).toBe(held);
+    }
+  });
+
+  it("knows which one is here in its place", async () => {
+    const { old } = await ready();
+    const says = async (before: string) =>
+      (
+        await old.run(
+          `${HERE}\n${before}\nfor one in main main-2; do echo "$one=$(came_back_as "$one")"; done`,
+        )
+      ).output;
+    expect(await says("")).toBe("main=\nmain-2=\n");
+    expect(await says('here main-2 ""')).toBe("main=main-2\nmain-2=\n");
+    // Both stopped: the one with the later claim was here last.
+    expect(await says("here main-2 5")).toBe("main=main-2\nmain-2=\n");
+    expect(await says("here main-2 5 11111111-2222-3333-4444-555555555555")).toBe(
+      "main=\nmain-2=\n",
+    );
+  });
+
+  it("is discarded only then, and once the one that is back has a backup that was checked", async () => {
+    const { old } = await ready();
+    const DISCARD = [
+      STUBS,
+      HERE,
+      "refuse_foreign_directories() { :; }; refuse_foreign_resources() { :; }; discard_backup_unit() { :; }",
+      "add_ingress_overlay() { :; }; add_backup_overlay() { :; }; list_project_resources() { :; }",
+      'managed_discard_check() { calls cloudflare; }; refuse_discard_with_backups() { die "has backups"; }',
+      "volume_exists() { :; }; start_account_fence() { calls accounts; }; remove_maintenance_units() { :; }",
+      "discard_remove_resources() { calls removed; }; remove_backup_service() { :; }; docker() { return 1; }",
+      "is main; confirm_name=main",
+    ].join("\n");
+    const alone = await old.run(`${DISCARD}\ncommand_discard`);
+    expect(alone.output).toContain("has backups");
+    const early = await old.run(`${DISCARD}\nhere main-2 ""\ncommand_discard`);
+    expect(early.code).toBe(1);
+    expect(early.output).toContain(
+      "is kept until a backup of main-2, which runs here now, was checked by restoring it. Nothing was removed.",
+    );
+    expect(await calls(old)).toEqual(["cloudflare"]);
+    const result = await old.run(
+      `${DISCARD}\nhere main-2 ""; echo "last-pass=20261227 x" >"$state_root/main-2/backup-check-status"\ncommand_discard; ls "$etc_root" "$state_root"`,
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("It runs here as main-2 now, whose backups are not touched.");
+    expect(result.output).toMatch(/etc:\nmain-2\n[\s\S]*state:\nmain-2\n$/u);
+    expect(await calls(old)).toEqual(["cloudflare", "removed"]);
   });
 });

@@ -10,7 +10,7 @@ import { type FormEvent, type ReactElement, useEffect, useState } from "react";
 import { type Ask, Refused, useAsk } from "./asking.js";
 import { NAME_PROBLEM, OWN_PART } from "./copy.js";
 import { Icon } from "./icons.js";
-import { Actions, Copy, Card, Step } from "./layout.js";
+import { Actions, Card, Copy, Step } from "./layout.js";
 import { readAddress } from "./RouterScreen.js";
 
 /** What a church runs already, and setup never changes (ADR 0135 §6). */

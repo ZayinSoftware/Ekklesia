@@ -131,6 +131,19 @@ export function cancelProgressAt(step: string | undefined): Progress {
   return progress(steps, parts, step);
 }
 
+/** How far an installation is that gets its backups later: all it has is looked at once more, then left. */
+export function backupsProgressAt(step: string | undefined): Progress {
+  const steps = STEPS.map(
+    ([name, part, share]) =>
+      [
+        name,
+        part === "backups" ? part : "check",
+        part === "backups" ? share : Math.min(share, 2),
+      ] as const,
+  );
+  return progress(steps, { check: "This server checked", backups: PARTS.backups }, step);
+}
+
 /** How far a restore is, and the install run after it. */
 export const restoreProgressAt = (step: string | undefined, takeover = false): Progress =>
   progress(

@@ -1,4 +1,4 @@
-import type { OwnersWork, SetupState } from "@ekklesia/setup-link";
+import type { OwnersWork, SetupJob, SetupStage, SetupState } from "@ekklesia/setup-link";
 import { Button, Field, TextInput } from "@ekklesia/ui";
 import { type FormEvent, type ReactElement, useState } from "react";
 import { isEmail } from "./account.js";
@@ -19,23 +19,54 @@ interface ServerProps {
   readonly state: SetupState;
 }
 
-const DOORS: readonly Choice<OwnersWork>[] = [
-  { icon: "moves", title: "Move to a new server", value: "move" },
+const BACK: readonly Choice<"back">[] = [
+  { icon: "backup", title: "Bring it back here", value: "back" },
 ];
+/** Without backups there is nothing that a kit opens, or that another server could have. */
+const DOORS = {
+  backups: [
+    { icon: "moves", title: "Move to a new server", value: "move" },
+    { icon: "kit", title: "Make a new recovery kit", value: "kit" },
+  ],
+  none: [{ icon: "backup", title: "Set up backups", value: "backups" }],
+} as const satisfies Record<string, readonly Choice<OwnersWork>[]>;
+const DONE: Readonly<Partial<Record<SetupJob, string>>> = {
+  cancel: "The move was cancelled",
+  kit: "Backups are set up",
+  renew: "The new kit works. Destroy the old one.",
+};
 
 function ThisServerScreen(
   props: ServerProps & { readonly open: (what: OwnersWork) => void },
 ): ReactElement {
+  const { backups, job } = props.state;
+  const done = job && DONE[job];
   return (
     <Card title="This server">
-      {props.state.job === "cancel" && (
+      {done && (
         <span className="setup-good">
           <Icon name="done" size={18} />
-          The move was cancelled
+          {done}
         </span>
       )}
-      <Doors doors={DOORS} open={props.open} />
+      <Doors doors={DOORS[backups ? "backups" : "none"]} open={props.open} />
     </Card>
+  );
+}
+
+/** Not now: back to what this server can do. */
+export function Home(props: { readonly ask: Ask }): ReactElement {
+  const { asking, send } = useAsk(props.ask);
+  return (
+    <Button
+      disabled={asking}
+      onClick={() => void send({ ask: "home" })}
+      size="lg"
+      type="button"
+      variant="quiet"
+    >
+      Cancel
+    </Button>
   );
 }
 
@@ -103,9 +134,11 @@ function ConfirmScreen(props: {
         <Button disabled={asking} size="lg" type="submit" variant="primary">
           {asking ? "Checking" : "Continue"}
         </Button>
-        <Button disabled={asking} onClick={props.kit} size="lg" variant="quiet">
-          Use the recovery kit
-        </Button>
+        {props.what !== "backups" && (
+          <Button disabled={asking} onClick={props.kit} size="lg" variant="quiet">
+            Use the recovery kit
+          </Button>
+        )}
       </form>
     </Card>
   );
@@ -157,7 +190,11 @@ function MovedScreen(props: { readonly cancel: () => void }): ReactElement {
   );
 }
 
-function ReplacedScreen(props: { readonly state: SetupState }): ReactElement {
+/** It can come back, as it is by then on the other server: from that one's backups. */
+export function ReplacedScreen(props: {
+  readonly back: () => void;
+  readonly state: SetupState;
+}): ReactElement {
   const { address = "", since } = props.state;
   return (
     <Card title="Another server took over">
@@ -165,6 +202,7 @@ function ReplacedScreen(props: { readonly state: SetupState }): ReactElement {
         It has run <strong>{address.replace("https://", "")}</strong>
         {since !== undefined && ` since ${when(since)}`}. This one stays off.
       </p>
+      <Doors doors={BACK} open={props.back} />
     </Card>
   );
 }
@@ -235,39 +273,43 @@ export function ServerWorkScreen(props: ServerProps & { readonly job: ServerJob 
   );
 }
 
-const CONFIRMING = ["move", "cancel", "move-kit", "cancel-kit"] as const;
-const NEEDS = { moved: "cancel", server: "move" } as const;
+/** What an owner can begin, by where the installation is. */
+const WORK: Readonly<Partial<Record<SetupStage, readonly OwnersWork[]>>> = {
+  moved: ["cancel"],
+  server: ["backups", "kit", "move"],
+};
+const everyWork = Object.values(WORK).flat();
+const confirming = [
+  ...everyWork.map((what) => `owner-${what}` as const),
+  ...everyWork.map((what) => `owner-kit-${what}` as const),
+];
 
 /** Where the installation is, and what can be done about that. */
 export function ServerScreens(props: ServerProps): ReactElement {
   const { ask, state } = props;
-  const { open, replace, screen } = useScreen(CONFIRMING);
+  const { open, replace, screen } = useScreen(confirming);
   const taken = (): void => replace(undefined);
-  const what = state.stage === "moved" ? NEEDS.moved : NEEDS.server;
-  if (state.stage === "server" || state.stage === "moved") {
-    if (screen === what) {
-      return <ConfirmScreen ask={ask} kit={() => open(`${what}-kit`)} taken={taken} what={what} />;
-    }
-    if (screen === `${what}-kit`) {
-      return (
-        <KitAskScreen
-          ask={ask}
-          current=""
-          request={(code) => ({ ask: "owner-kit", code, what })}
-          steps={[]}
-          taken={taken}
-        />
-      );
-    }
+  const confirm = (what: OwnersWork): void => open(`owner-${what}`);
+  const what = WORK[state.stage]?.find((one) => screen?.endsWith(`-${one}`));
+  if (what !== undefined) {
+    return screen === `owner-kit-${what}` ? (
+      <KitAskScreen
+        ask={ask}
+        current=""
+        request={(code) => ({ ask: "owner-kit", code, what })}
+        steps={[]}
+        taken={taken}
+      />
+    ) : (
+      <ConfirmScreen ask={ask} kit={() => open(`owner-kit-${what}`)} taken={taken} what={what} />
+    );
   }
   switch (state.stage) {
     case "plan":
       return <PlanScreen {...props} />;
     case "moved":
-      return <MovedScreen cancel={() => open("cancel")} />;
-    case "replaced":
-      return <ReplacedScreen state={state} />;
+      return <MovedScreen cancel={() => confirm("cancel")} />;
     default:
-      return <ThisServerScreen {...props} open={open} />;
+      return <ThisServerScreen {...props} open={confirm} />;
   }
 }

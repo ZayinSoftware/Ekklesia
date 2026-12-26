@@ -62,6 +62,8 @@ async function readKit(file: File): Promise<GivenKit | undefined> {
 interface KitStep {
   readonly current: string;
   readonly steps: readonly string[];
+  /** What else can be done than to give it. */
+  readonly otherwise?: ReactNode;
 }
 
 /** The kit's file, chosen, or dropped anywhere on the page. It is read in the browser. */
@@ -145,6 +147,7 @@ export function KitFileScreen(
           <Button onClick={props.paper} size="lg" variant="secondary">
             Type it from paper
           </Button>
+          {props.otherwise}
         </>
       )}
     </Step>
@@ -253,6 +256,7 @@ export function KitPaperScreen(
           <Button disabled={!whole || props.asking} size="lg" type="submit" variant="primary">
             Continue
           </Button>
+          {props.otherwise}
         </Actions>
       </form>
     </Step>
@@ -268,7 +272,7 @@ export function KitAskScreen(
     readonly taken?: () => void;
   },
 ): ReactElement {
-  const { current, request, steps, taken } = props;
+  const { current, otherwise, request, steps, taken } = props;
   const [paper, setPaper] = useState(false);
   const [groups, setGroups] = useState(NO_GROUPS);
   const { asking, forget, refused, send } = useAsk(props.ask);
@@ -299,6 +303,7 @@ export function KitAskScreen(
       current={current}
       give={give}
       groups={groups}
+      otherwise={otherwise}
       steps={steps}
     >
       {problem}
@@ -309,6 +314,7 @@ export function KitAskScreen(
       doing={asking ? "Checking the kit" : undefined}
       give={give}
       {...(props.note === undefined ? {} : { note: props.note })}
+      otherwise={otherwise}
       paper={() => {
         setPaper(true);
         forget();

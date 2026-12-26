@@ -2,7 +2,7 @@ import type { OlderBackup, SetupState } from "@ekklesia/setup-link";
 import { Button } from "@ekklesia/ui";
 import { type ReactElement, useEffect, useState } from "react";
 import { type Ask, Refused, useAsk } from "./asking.js";
-import { PROBLEM } from "./copy.js";
+import { PROBLEM, whichServer } from "./copy.js";
 import { Icon } from "./icons.js";
 import { Actions, Choices, Panel, Problem, Step } from "./layout.js";
 import { restoreSteps } from "./steps.js";
@@ -26,12 +26,13 @@ function OldServerScreen(props: RestoreProps & { readonly go: () => void }): Rea
   const [anyway, setAnyway] = useState(false);
   const [checked, setChecked] = useState(false);
   const stops = state.old === "stops";
+  const which = whichServer(state);
   if (anyway && stops) {
     return (
       <Step current="Backup" steps={restoreSteps(state.reach)} title="Restore anyway?">
         <p>
-          The old server will stop. Anything added since <strong>{when(state.backup ?? "")}</strong>{" "}
-          will be lost.
+          The {which} server will stop. Anything added since{" "}
+          <strong>{when(state.backup ?? "")}</strong> will be lost.
         </p>
         <Refused refusal={refused} />
         <Actions>
@@ -60,7 +61,7 @@ function OldServerScreen(props: RestoreProps & { readonly go: () => void }): Rea
     <Step
       current="Backup"
       steps={restoreSteps(state.reach)}
-      title="The old server is still running"
+      title={`The ${which} server is still running`}
     >
       {stops ? (
         <p>
@@ -120,7 +121,7 @@ export function FoundScreen(
       </Panel>
       <span className="setup-good">
         <Icon name="done" size={18} />
-        {state.old === "agreed" ? "The old server will stop" : "The old server is off"}
+        The {whichServer(state)} server {state.old === "agreed" ? "will stop" : "is off"}
       </span>
       <Refused refusal={refused} />
       <Actions>

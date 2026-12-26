@@ -65,7 +65,7 @@ setup_units=/run/systemd/system
 setup_restarts=/etc/needrestart/conf.d
 setup_system_units=/etc/systemd/system
 setup_releases=/opt/ekklesia
-setup_installations=/etc/ekklesia
+setup_installations=/etc/ekklesia setup_states=/var/lib/ekklesia
 setup_apt=/etc/apt
 setup_os=/etc/os-release
 setup_memory=/proc/meminfo
@@ -96,7 +96,7 @@ USAGE
 #   backup, old       when the backup was made that is brought back, and whether the server it is from
 #                     still answers: running | off
 #   minutes, since    how long a move takes, and since when another server is in charge
-readonly SETUP_FACTS="stage job step problem details reach address place backup old minutes since"
+readonly SETUP_FACTS="stage job step problem details reach address place backup old minutes since installed backups"
 
 setup_fact() { marker_get "$setup_home/state" "$1"; }
 
@@ -977,7 +977,7 @@ setup_answers_write() {
 # installer checks it.
 setup_answers_keep() {
   local reason index file="$1"
-  local -a pairs=(INSTANCE main "${@:2}")
+  local -a pairs=(INSTANCE "$instance" "${@:2}")
   for ((index = 0; index < ${#pairs[@]}; index += 2)); do
     reason="$(valid_answer "${pairs[index]}" "${pairs[index + 1]}")" || die "$reason"
   done
@@ -1049,13 +1049,24 @@ request_kit() {
 setup_kit_values() {
   local credentials
   credentials="$(backup_credentials_file)"
-  printf '%s\0' code "$(marker_get "$(setup_kit)" code)" made "$(marker_get "$(setup_kit)" made)" number 1 \
+  printf '%s\0' code "$(marker_get "$(setup_kit)" code)" made "$(marker_get "$(setup_kit)" made)" \
+    number "$(setup_kit_number)" \
     address "$(setup_fact address)" share "$(recorded_backup share)" computer "$(backup_computer)" \
     username "$(sed -n 's/^username=//p' "$credentials")" password "$(sed -n 's/^password=//p' "$credentials")" \
     domain "$(sed -n 's/^domain=//p' "$credentials")"
 }
 
 # The last group on the copy says that there is one. Only now does the kit open anything.
+# setup_kit_number: the first one's, or the next. A new kit whose work was stopped keeps the one it has.
+setup_kit_number() {
+  if [[ "$(setup_fact job)" != renew ]]; then
+    printf 1
+  elif [[ "$(marker_get "$(new_kit_file)" kit-check)" == "$(recovery_check "$(marker_get "$(setup_kit)" code)")" ]]; then
+    marker_get "$(new_kit_file)" kit
+  else
+    new_kit_number
+  fi
+}
 request_kept() {
   local code
   [[ "$(setup_fact stage)" == kit ]] || {
@@ -1067,7 +1078,7 @@ request_kept() {
     setup_refuse kit
     return 0
   }
-  setup_start kit
+  if [[ "$(setup_fact job)" == renew ]]; then setup_start renew; else setup_start kit; fi
 }
 
 # The code of a kit that was confirmed, or that a backup is brought back with, typed from the copy: this
@@ -1081,11 +1092,14 @@ request_code() {
   check="$(recovery_progress kit-check)"
   if [[ "$(setup_fact job)" =~ ^(find|restore|takeover)$ ]]; then
     job="${BASH_REMATCH[1]}" check="$(cat "$(setup_kit_check)")"
+  elif [[ "$(setup_fact job)" == renew ]]; then
+    job=renew check="$(marker_get "$(new_kit_file)" kit-check)"
   fi
   [[ "$(recovery_check "${asked[code]}")" == "$check" ]] || {
     setup_refuse kit
     return 0
   }
+  [[ "$job" != renew ]] || recovery_progress_name=new-kit
   printf 'code=%s\nmade=%s\n' "${asked[code]}" "$(recovery_progress made)" | write_file "$(setup_kit)" 600 root:root
   setup_start "$job"
 }
@@ -1108,6 +1122,14 @@ request_again() {
     fi
     ;;
   kit) [[ -f "$(setup_kit)" ]] || job="" ;;
+  renew)
+    # The kit it was given before this server started again, or another, when it hadn't begun with that.
+    if [[ ! -f "$(setup_kit)" ]]; then
+      setup_facts_set stage "$([[ -f "$(new_kit_file)" ]] && echo code || echo kit)" problem "" details ""
+      setup_answer
+      return 0
+    fi
+    ;;
   find | restore | takeover)
     setup_with_kit "$job"
     return 0
@@ -1156,7 +1178,7 @@ request_leave() {
 # setup_find_open: whether a backup can still be chosen: also instead of one that a restore stopped with,
 # as long as nothing here has begun to be the installation.
 setup_find_open() {
-  setup_start_open ||
+  setup_start_open || [[ "$(setup_fact stage)" == replaced ]] ||
     { [[ "$(setup_fact stage) $(setup_fact job)" == "stopped restore" ]] && { [[ ! -f "$(restore_record_file)" ]] || takeover_copy; }; }
 }
 
@@ -1186,6 +1208,7 @@ request_find() {
     rm -f -- "$kit"
     return 0
   }
+  [[ "$(setup_fact stage)" != replaced ]] || setup_return
   mv -fT -- "$kit" "$(setup_kit)"
   recovery_check "${asked[code]}" | write_file "$(setup_kit_check)" 600 root:root
   asked[code]=""
@@ -1195,6 +1218,25 @@ request_find() {
   setup_facts_set place "${asked[label]}" backup "" old "" address "" reach ""
   setup_look ""
 }
+
+# --- On the server that another one took over from (ADR 0136 §6) ---
+# The installation comes back here from its backup, as to any server: beside the copy that stayed here,
+# which is stopped and stays as it is, and so under another name.
+
+# The name it comes back under, and which installation it is, until it is done.
+setup_returning() { printf '%s/returning' "$setup_home"; }
+
+# setup_return: the next name that nothing here has.
+setup_return() {
+  local base="$instance" next=2
+  [[ ! "$base" =~ ^(.+)-[0-9]+$ ]] || base="${BASH_REMATCH[1]}"
+  while [[ -e "$etc_root/$base-$next" || -e "$state_root/$base-$next" ]]; do next=$((next + 1)); done
+  printf 'instance=%s\ninstallation=%s\n' "$base-$next" "$install_id" | write_file "$(setup_returning)" 600 root:root
+  resolve_setup_instance
+}
+
+# setup_return_open: whether that was begun, and nothing is back yet.
+setup_return_open() { [[ -f "$(setup_returning)" && -z "$install_id" ]]; }
 
 # setup_look <run>: looks at that backup, or at the newest.
 setup_look() {
@@ -1244,7 +1286,7 @@ setup_find() {
   local run
   if takeover_copy; then
     setup_facts_set step discard
-    setup_run_installer /dev/null discard --instance main --confirm main || return $?
+    setup_run_installer /dev/null discard --instance "$instance" --confirm "$instance" || return $?
     setup_facts_set step ""
   fi
   run="$(cat "$setup_home/run")"
@@ -1266,6 +1308,12 @@ setup_found() {
   fi
   mv -fT -- "$setup_home/backup.found" "$(setup_backup)"
   reach="$(setup_reached)"
+  # Another installation's does not come here beside this one's.
+  if [[ -f "$(setup_returning)" && "$(setup_backup_fact installation)" != "$(marker_get "$(setup_returning)" installation)" ]]; then
+    rm -f -- "$(setup_backup)"
+    setup_facts_set stage stopped problem kit details ""
+    return 0
+  fi
   if [[ "$(setup_backup_fact anchors)" != whole ]]; then
     problem=backup
   elif [[ -z "$reach" ]]; then
@@ -1471,7 +1519,7 @@ setup_restore() {
   [[ ! "$(recorded_restore result)" =~ ^(verified|taking-over|taken-over)$ ]] || return 0
   [[ "$(setup_fact old)" != agreed ]] || anyway=(--even-if-running)
   setup_run_installer /dev/null restore --mode takeover --answers "$(setup_restore_answers)" --kit "$(setup_kit)" \
-    --run "$(setup_backup_fact run)" --confirm main "${anyway[@]}"
+    --run "$(setup_backup_fact run)" --confirm "$instance" "${anyway[@]}"
 }
 
 # setup_takeover: the installation that was brought back takes its address, and its backups go on. One that
@@ -1484,7 +1532,7 @@ setup_takeover() {
   setup_install /dev/null "${kit[@]}" || status=$?
   if ((status == 0)) && [[ "$(setup_fact reach)" == tunnel ]]; then
     setup_facts_set step tunnel
-    setup_run_installer /dev/null "${provision[@]}" --confirm main || status=$?
+    setup_run_installer /dev/null "${provision[@]}" --confirm "$instance" || status=$?
   fi
   ((status == ADMIN_TOKEN_WAITING_STATUS)) && [[ "$(setup_fact reach)" == cloudflare ]] || return "$status"
   setup_facts_set step tunnel
@@ -1505,7 +1553,7 @@ setup_takeover() {
 setup_finished() {
   case "$(setup_fact stage) $(setup_fact job)" in
   " " | "start "* | "ready "* | "server "* | "plan "* | "moved "* | "replaced "* | *" plan" | *" move" | *" cancel") ;;
-  *) return 1 ;;
+  *) [[ "$(setup_fact installed)" == yes ]] || return 1 ;;
   esac
   [[ -n "$(step_recorded_inputs doctor)" && "$(setup_next)" == ready && "$(recorded_fence state)" != fenc* &&
     ! "$(recorded_restore result)" =~ ^(in-progress|stopped|verified|taking-over)$ ]]
@@ -1529,8 +1577,8 @@ setup_here() {
   where="$(setup_where)"
   address="$(env_get "$settings" EKKLESIA_DASHBOARD_ORIGIN)"
   [[ -n "$address" ]] || address="$(env_get "$settings" EKKLESIA_IDENTITY_BASE_URL)"
-  setup_facts_set stage "$where" job "${1-}" step "" problem "" details "" backup "" old "" minutes "" \
-    address "$address" since "$([[ "$where" != replaced ]] || recorded_fence since)"
+  setup_facts_set stage "$where" job "${1-}" step "" problem "" details "" backup "" old "" minutes "" place "" \
+    reach "" installed "" backups "$(! backups_set_up || echo yes)" address "$address" since "$([[ "$where" != replaced ]] || recorded_fence since)"
 }
 
 # setup_follow: a server that let go looks which one is in charge by now.
@@ -1551,7 +1599,7 @@ setup_tried() {
 
 # setup_may <what>: whether that can be begun here now, and be asked for. Says so when not.
 setup_may() {
-  if [[ "$1 $(setup_fact stage)" != "move server" && "$1 $(setup_fact stage)" != "cancel moved" ]]; then
+  if [[ ! "$1 $(setup_fact stage)$(setup_fact backups)" =~ ^((move|kit)\ serveryes|backups\ server|cancel\ moved(yes)?)$ ]]; then
     setup_refuse stage
   elif ! setup_tried; then
     setup_refuse tries
@@ -1567,7 +1615,30 @@ setup_begin() {
   case "$1" in
   move) setup_start plan ;;
   cancel) setup_start cancel ;;
+  kit)
+    setup_facts_set stage kit job renew installed yes place "$(recorded_backup share | sed 's#^//##')"
+    setup_answer
+    ;;
+  backups)
+    if setup_answers_again; then
+      setup_facts_set stage backups job "" installed yes
+      setup_answer
+    else
+      setup_refuse server
+    fi
+    ;;
   esac
+}
+# setup_answers_again: setup's answers are the ones the installation was last installed with.
+setup_answers_again() {
+  local release
+  [[ -f "$(saved_answers_file)" ]] || return 1
+  release="$(recorded_composition version)"
+  {
+    grep -v -e '^#' -e '^CONFIRM_MIGRATIONS=' -e '^RELEASE=' "$(saved_answers_file)"
+    printf 'CONFIRM_MIGRATIONS=yes\n'
+    [[ "$(recorded_composition kind)" != release ]] || printf 'RELEASE=%s\n' "$release"
+  } | write_file "$(setup_answers_file)" 600 root:root
 }
 
 request_owner() {
@@ -1628,7 +1699,14 @@ request_move() {
 # Not now. A cancelled move that already took the installation back is finished instead.
 request_home() {
   case "$(setup_fact stage) $(setup_fact job)$(recorded_move state)" in
-  "plan "* | "stopped plan" | "stopped move" | "stopped cancel") setup_here ;;
+  "plan "* | "stopped plan" | "stopped move" | "stopped cancel" | "kit renew" | "code renew" | "stopped renew") setup_here ;;
+  "backups "* | "stopped install")
+    [[ "$(setup_fact installed)" == yes ]] && ! backup_configured || {
+      setup_refuse stage
+      return 0
+    }
+    setup_here
+    ;;
   *)
     setup_refuse stage
     return 0
@@ -1701,11 +1779,12 @@ command_work() {
     ;;
   takeover) setup_takeover || status=$? ;;
   tunnel)
-    setup_run_installer /dev/null tunnel-provision --answers "$(setup_answers_file)" --confirm main || status=$?
+    setup_run_installer /dev/null tunnel-provision --answers "$(setup_answers_file)" --confirm "$instance" || status=$?
     ;;
   plan) setup_run_installer /dev/null move --plan --facts "$(setup_plan_facts)" --instance "$instance" || status=$? ;;
   move) setup_run_installer /dev/null move --instance "$instance" --confirm "$instance" || status=$? ;;
   cancel) setup_run_installer /dev/null move --cancel --instance "$instance" --confirm "$instance" || status=$? ;;
+  renew) setup_run_installer /dev/null maintenance kit --instance "$instance" --kit "$(setup_kit)" || status=$? ;;
   *) die "setup has no work named ${job}." ;;
   esac
   setup_worked "$job" "$status"
@@ -1758,7 +1837,7 @@ setup_worked() {
     return 0
   fi
   if ((status == 0 || status == OWNER_PENDING_STATUS)); then
-    [[ ! "$job" =~ ^(kit|takeover)$ ]] || rm -f -- "$(setup_kit)"
+    [[ ! "$job" =~ ^(kit|renew|takeover)$ ]] || rm -f -- "$(setup_kit)"
     next="$(setup_next)"
     if [[ "$next" != account && -f "$(setup_cloudflare_key)" ]]; then
       setup_answers_change CLOUDFLARE_API_TOKEN_FILE ""
@@ -1769,7 +1848,12 @@ setup_worked() {
       setup_answers_change TUNNEL_TOKEN_FILE ""
       rm -f -- "$(setup_tunnel_token)"
     fi
-    setup_facts_set stage "$next" job "" step ""
+    [[ "$next" != ready ]] || rm -f -- "$(setup_returning)"
+    if [[ "$next" == ready && "$(setup_fact installed)" == yes ]]; then
+      setup_here "$job"
+    else
+      setup_facts_set stage "$next" job "" step ""
+    fi
     return 0
   fi
   reason="$(setup_sanitized "$(sed -n 's/^ekklesia-install: //p' "$setup_log" | tail -n 1)")"
@@ -1807,6 +1891,10 @@ setup_problem() {
     "") printf checks ;;
     *) printf restore ;;
     esac
+    return 0
+  fi
+  if [[ "${2-}" == renew ]]; then
+    printf backups
     return 0
   fi
   case "$1" in
@@ -1921,7 +2009,7 @@ setup_open_release() {
 # setup_only_one: the page is about one installation, and never asks which.
 setup_only_one() {
   local -a found=()
-  mapfile -t found < <(compgen -G "$setup_installations/*/.ekklesia-installation")
+  mapfile -t found < <(setup_installed)
   ((${#found[@]} < 2)) || setup_sorry "This server has more than one installation. Use the terminal for them. Nothing was changed."
 }
 
@@ -2278,9 +2366,18 @@ setup_opening() {
   elif [[ "$(setup_fact stage)" == working ]] && ! setup_working; then
     setup_facts_set stage stopped problem interrupted details ""
   fi
-  if [[ -n "${1-}" && "$(recorded_move state)" != cancelling ]] && ! setup_working && setup_finished; then
-    setup_follow
-    setup_here
+  if [[ -n "${1-}" && "$(recorded_move state)" != cancelling ]] && ! setup_working; then
+    # The kit that was given for its return was another person's.
+    if setup_return_open; then
+      setup_forget_backup
+      rm -f -- "$(setup_returning)"
+      resolve_setup_instance
+      setup_facts_set stage replaced
+    fi
+    if setup_finished; then
+      setup_follow
+      setup_here
+    fi
   fi
   setup_show
 }
@@ -2300,14 +2397,25 @@ setup_listening() {
   return 1
 }
 
-# The one installation a server has. Setup names its own `main`.
+# The one installation a server has. Setup names its own `main`, and one that comes back to a server beside
+# its old copy gets the next name.
 resolve_setup_instance() {
-  local there
-  there="$(compgen -G "$setup_installations/*/.ekklesia-installation" | head -n 1)" || true
-  answers[INSTANCE]=main
-  [[ -z "$there" ]] || answers[INSTANCE]="$(basename -- "${there%/*}")"
+  local -a there=()
+  mapfile -t there < <(setup_installed)
+  answers[INSTANCE]="$(marker_get "$(setup_returning)" instance)"
+  [[ -n "${answers[INSTANCE]}" ]] || answers[INSTANCE]="${there[0]:-main}"
   resolve_instance
   set_installation_id "$(installation_id)"
+}
+
+# setup_installed: the name of every installation here, but for a copy that stayed when another server took
+# it over and that has come back since.
+setup_installed() {
+  local there etc_root="$setup_installations" state_root="$setup_states"
+  while IFS= read -r there; do
+    there="$(basename -- "${there%/*}")"
+    [[ -n "$(came_back_as "$there")" ]] || printf '%s\n' "$there"
+  done < <(compgen -G "$setup_installations/*/.ekklesia-installation")
 }
 
 # --- Command: close -------------------------------------------------------------------------------

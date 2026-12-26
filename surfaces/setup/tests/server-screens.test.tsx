@@ -16,12 +16,13 @@ import {
   press,
   server,
   show,
+  steps,
   text,
   type,
 } from "./screens.js";
 
 const HERE = { address: "https://church.local", reach: "church" } as const;
-const SERVER: SetupState = { ...HERE, stage: "server" };
+const SERVER: SetupState = { ...HERE, backups: true, stage: "server" };
 const MOVED: SetupState = { ...HERE, stage: "moved" };
 const labelled = (name: string) => container.querySelector(`button[aria-label="${name}"]`);
 
@@ -33,6 +34,9 @@ async function signIn(email = "pat@example.org", password = "seven quiet lantern
 async function typeKit(): Promise<void> {
   await press("Use the recovery kit");
   await press("Type it from paper");
+  await typeCode();
+}
+async function typeCode(): Promise<void> {
   for (const [index, group] of (KIT.code.match(/.{4}/gu) ?? []).entries()) {
     await type(`Group ${index + 1}`, group);
   }
@@ -98,6 +102,92 @@ describe("a server that has its installation", () => {
     await press("Move to a new server");
     await goBack();
     expect(heading()).toBe("This server");
+  });
+});
+
+describe("a new recovery kit", () => {
+  const KIT_STAGE = {
+    ...HERE,
+    installed: true,
+    job: "renew",
+    place: "10.0.0.9/backups",
+    stage: "kit",
+  } as const;
+
+  it("is made for an owner, and kept like the first one", async () => {
+    await show(SERVER);
+    await press("Make a new recovery kit");
+    await signIn();
+    expect(asked).toEqual([expect.objectContaining({ ask: "owner", what: "kit" })]);
+
+    server.answers.kit = { kit: { byHand: [], number: 2, pdf: btoa("%PDF-") }, ok: true };
+    await show(KIT_STAGE);
+    expect(heading()).toBe("Save your new recovery kit");
+    expect(steps()).toEqual([]);
+    expect(text()).toContain("Kit 2. Your backups are kept on 10.0.0.9/backups.");
+    expect(text()).toContain("Your old kit works until you finish.");
+    await type("Last four characters on your copy", KIT.code.slice(-4));
+    await press("Finish");
+    expect(asked.at(-1)).toEqual({ ask: "kept", last: KIT.code.slice(-4) });
+
+    await show({ ...KIT_STAGE, stage: "working" });
+    expect(heading()).toBe("Turning on the new kit");
+    await show({ ...SERVER, job: "renew" });
+    expect(text()).toContain("The new kit works. Destroy the old one.");
+  });
+
+  it("can be left alone, since the old one works", async () => {
+    await show(KIT_STAGE);
+    await press("Cancel");
+    expect(asked.at(-1)).toEqual({ ask: "home" });
+    await show({ ...KIT_STAGE, problem: "backups", stage: "stopped" });
+    expect(text()).toContain("Check that the backup place is on.");
+    await press("Try again");
+    await press("Cancel");
+    expect(asked.slice(-2)).toEqual([{ ask: "again" }, { ask: "home" }]);
+  });
+
+  it("is asked for after a restart, or left for another", async () => {
+    await show({ ...KIT_STAGE, stage: "code" });
+    expect(text()).toContain("Give it the new kit.");
+    expect(steps()).toEqual([]);
+    await press("Cancel");
+    expect(asked).toEqual([{ ask: "home" }]);
+  });
+});
+
+describe("backups that were left for later", () => {
+  it("are all that a server without any offers, to an owner alone: there is no kit", async () => {
+    await show({ ...HERE, stage: "server" });
+    expect(text()).not.toContain("Move to a new server");
+    expect(text()).not.toContain("Make a new recovery kit");
+    await press("Set up backups");
+    expect(button("Use the recovery kit")).toBeUndefined();
+    await signIn();
+    expect(asked).toEqual([expect.objectContaining({ ask: "owner", what: "backups" })]);
+  });
+
+  it("get their place as in setup, without its steps", async () => {
+    server.answers.storage = { ok: true, storage: [] };
+    await show({ ...HERE, installed: true, stage: "backups" });
+    expect(heading()).toBe("Where should backups go?");
+    expect(steps()).toEqual([]);
+    expect(button("Skip for now")).toBeUndefined();
+    await press("Cancel");
+    expect(asked.at(-1)).toEqual({ ask: "home" });
+
+    await show({ ...HERE, installed: true, job: "install", stage: "working", step: "services" });
+    expect(heading()).toBe("Setting up backups");
+    expect(container.querySelector("li[aria-current=step]")?.textContent).toBe(
+      "This server checked",
+    );
+    await show({ ...HERE, installed: true, place: "nas", stage: "kit" });
+    expect(heading()).toBe("Save your recovery kit");
+    expect(steps()).toEqual([]);
+    expect(button("Cancel")).toBeUndefined();
+    await show({ ...SERVER, job: "kit" });
+    expect(text()).toContain("Backups are set up");
+    expect(button("Move to a new server")).toBeDefined();
   });
 });
 
@@ -190,7 +280,39 @@ it("says which server took over, and since when", async () => {
   expect(heading()).toBe("Another server took over");
   expect(text()).toContain("It has run church.local since ");
   expect(text()).toContain("This one stays off.");
-  expect(container.querySelectorAll("button")).toHaveLength(0);
+});
+
+it("brings the installation back from its kit, which the restore's own screens go on with", async () => {
+  const replaced: SetupState = { ...HERE, since: "2026-12-25T22:10:00Z", stage: "replaced" };
+  await show(replaced);
+  await press("Bring it back here");
+  expect(heading()).toBe("Your recovery kit");
+  expect(steps()).toEqual(["Recovery kit", "Backup", "Web address", "Restoring"]);
+  await press("Type it from paper");
+  await typeCode();
+  await type("Storage", "192.168.1.40");
+  await type("Folder", "backups");
+  await type("User name", "keeper");
+  await type("Password", KIT.password);
+  await press("Continue");
+  expect(asked.at(-1)).toMatchObject({ ask: "find", code: KIT.code, server: "192.168.1.40" });
+  await show({ ...replaced, job: "find", stage: "working" });
+  const found = { ...replaced, backup: "2026-12-26T08:30:00Z", stage: "found" } as const;
+  await show({ ...found, old: "stops" });
+  expect(heading()).toBe("The other server is still running");
+  await press("Restore anyway");
+  expect(text()).toContain("The other server will stop.");
+  await show({ ...found, old: "agreed" });
+  expect(heading()).toBe("Found your backup");
+  expect(text()).toContain("The other server will stop");
+  await show({ ...found, old: "off" });
+  expect(text()).toContain("The other server is off");
+  await goBack();
+  expect(heading()).toBe("Found your backup");
+  await show({ ...found, job: "restore", problem: "server", stage: "stopped" });
+  expect(text()).toContain("Your backup is fine. The other server can also go back on.");
+  await show(replaced);
+  expect(heading()).toBe("Another server took over");
 });
 
 describe("how far it is", () => {

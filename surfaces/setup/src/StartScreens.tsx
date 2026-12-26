@@ -24,6 +24,7 @@ import { OwnServerScreen, OwnTunnelScreen, TokenScreen } from "./OwnScreens.js";
 import { PlaceScreen } from "./PlaceScreen.js";
 import { FoundScreen, NotFoundScreen, OlderScreen } from "./RestoreScreens.js";
 import { RouterScreen } from "./RouterScreen.js";
+import { ReplacedScreen } from "./ServerScreens.js";
 import { asksAddress, restoreSteps, STEPS, stepsOf } from "./steps.js";
 
 /** The screens before anything has begun. Each is a page of this browser's history, so Back works. */
@@ -518,6 +519,9 @@ export function StartScreens(props: {
       if (state.stage === "backups") {
         return <BackupsScreen ask={ask} />;
       }
+  }
+  if (state.stage === "replaced") {
+    return <ReplacedScreen back={() => open("kit")} state={state} />;
   }
   return (
     <Card title="Set up this server">

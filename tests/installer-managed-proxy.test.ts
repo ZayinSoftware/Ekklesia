@@ -440,7 +440,7 @@ describe("what PROXY=caddy may be given (ADR 0112 §1, §2), refused before anyt
     const install = (address: string) =>
       withInstaller(
         [
-          'etc_root="$WORK/etc"; state_root="$WORK/state"; instance=main; etc_directory="$etc_root/main"; state_directory="$state_root/main"',
+          'etc_root="$WORK/etc"; state_root="$WORK/state"; instance=main; install_id=""; etc_directory="$etc_root/main"; state_directory="$state_root/main"',
           'mkdir -p "$etc_root/other"',
           `printf 'id=x\\ninstance=other\\n' >"$etc_root/other/$MARKER_NAME"`,
           `printf 'proxy=caddy\\nlisten-address=192.168.1.10\\n' >"$etc_root/other/network"`,

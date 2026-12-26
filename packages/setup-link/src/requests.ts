@@ -31,7 +31,8 @@ export interface BackupPlace {
 }
 
 /** What an installed server does for its owner alone (ADR 0135 §8). */
-export type OwnersWork = "cancel" | "move";
+const OWNERS_WORK = ["backups", "cancel", "kit", "move"] as const;
+export type OwnersWork = (typeof OWNERS_WORK)[number];
 
 export type SetupRequest =
   /** Who can open it (ADR 0135 §6), and what that choice asks. A trial has no more: it starts with it. */
@@ -184,7 +185,7 @@ const isCode: Check = (value) => typeof value === "string" && isKitCode(value);
 const isRun = (value: unknown): value is string =>
   typeof value === "string" && /^\d{8}T\d{6}Z-[0-9a-f]{8}$/.test(value);
 
-const isOwnersWork: Check = (value) => value === "cancel" || value === "move";
+const isOwnersWork: Check = (value) => (OWNERS_WORK as readonly unknown[]).includes(value);
 
 /** Every request there is, and all of its fields but those of the way of being reached. */
 const REQUESTS: Readonly<Record<SetupRequest["ask"], Fields>> = {
@@ -542,6 +543,7 @@ const JOBS = [
   "plan",
   "move",
   "cancel",
+  "renew",
 ] as const;
 export type SetupJob = (typeof JOBS)[number];
 
@@ -567,6 +569,10 @@ export interface SetupState {
   readonly minutes?: number;
   /** Since when another server has been in charge of it. */
   readonly since?: string;
+  /** One thing is done on a server that has its installation, which goes on meanwhile. */
+  readonly installed?: true;
+  /** Whether that installation has backups, and a kit that opens them. */
+  readonly backups?: true;
 }
 
 const OLD_SERVERS = ["off", "running", "stops", "agreed"] as const;
@@ -576,13 +582,16 @@ const OLD_SERVERS = ["off", "running", "stops", "agreed"] as const;
  */
 export type OldServer = (typeof OLD_SERVERS)[number];
 
+const isYes = (value: unknown): boolean => value === "yes" || value === true;
+
 /**
  * How far setup is. The connector reads what the installer wrote, and the page reads what the connector
  * read, so this also takes what it gives.
  */
 export function readSetupState(value: unknown): SetupState | undefined {
-  const { address, backup, details, job, minutes, old, place, problem, reach, since, stage, step } =
-    record(value) ?? {};
+  const given = record(value) ?? {};
+  const { address, backup, details, job, minutes, old, place, problem, reach, since } = given;
+  const { backups, installed, stage, step } = given;
   if (!(STAGES as readonly unknown[]).includes(stage)) {
     return undefined;
   }
@@ -602,6 +611,8 @@ export function readSetupState(value: unknown): SetupState | undefined {
     ...((OLD_SERVERS as readonly unknown[]).includes(old) ? { old: old as OldServer } : {}),
     ...(/^[1-9]\d{0,3}$/.test(String(minutes)) ? { minutes: Number(minutes) } : {}),
     ...(isMoment(since) ? { since } : {}),
+    ...(isYes(installed) ? { installed: true } : {}),
+    ...(isYes(backups) ? { backups: true } : {}),
   };
 }
 

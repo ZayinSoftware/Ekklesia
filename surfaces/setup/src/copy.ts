@@ -1,4 +1,4 @@
-import type { KitValue, OwnPart, SetupProblem } from "@ekklesia/setup-link";
+import type { KitValue, OwnPart, SetupProblem, SetupState } from "@ekklesia/setup-link";
 import type { SetupView } from "./setup-session.js";
 
 type Trouble = Extract<SetupView, { kind: "trouble" }>["problem"];
@@ -151,7 +151,13 @@ export const SETUP_LINE =
 
 /** What is true whatever stopped a restore, and until the new server takes the address over. */
 export const BACKUP_FINE = "Your backup is fine.";
-export const OLD_CAN_RETURN = "The old server can also go back on.";
+export const canReturn = (state: SetupState): string =>
+  `The ${whichServer(state)} server can also go back on.`;
+
+/** What the server is called that the backup is from. On the old server itself, it is the other one. */
+export function whichServer(state: SetupState): string {
+  return state.since === undefined ? "old" : "other";
+}
 
 /** What is wrong with a key from Cloudflare (ADR 0135 §6). */
 export const KEY_PROBLEM: Readonly<Partial<Record<SetupProblem, string>>> = {

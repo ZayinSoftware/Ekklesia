@@ -182,7 +182,7 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install fence   [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install move    [--answers FILE] [--instance NAME] [--confirm NAME | --plan [--facts FILE]]
-       ekklesia-install move    --cancel [--answers FILE] [--instance NAME] [--confirm NAME]
+       ekklesia-install move    --cancel | --back [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install rotate  [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install configure [--answers FILE] [--instance NAME] --password-breach-check VALUE
        ekklesia-install confirm storage-encryption [--answers FILE] [--instance NAME] --location ID
@@ -198,7 +198,7 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install maintenance anchors [--answers FILE] [--instance NAME]
        ekklesia-install maintenance claims [--answers FILE] [--instance NAME]
        ekklesia-install maintenance keys [--answers FILE] [--instance NAME]
-       ekklesia-install maintenance kit [--answers FILE] [--instance NAME]
+       ekklesia-install maintenance kit [--answers FILE] [--instance NAME] [--kit FILE]
        ekklesia-install restore --answers FILE --mode proof|takeover [--run RUN] [--plan]
                         [--even-if-running]
        ekklesia-install restore --answers FILE --mode takeover --kit FILE [--run RUN]
@@ -1293,6 +1293,7 @@ known_hostnames() {
     }
     [[ -d "$entry" && -f "$entry/$MARKER_NAME" ]] || continue
     [[ "$entry" != "$etc_directory" ]] || continue
+    ! same_installation_stopped "$name" || continue
     if [[ -f "$entry/network" ]]; then
       [[ ! -L "$entry/network" && -r "$entry/network" ]] || {
         echo "the host names of ${name} cannot be read." >&2
@@ -6647,6 +6648,7 @@ known_listen_addresses() {
   for entry in "$etc_root"/*; do
     [[ -d "$entry" && ! -L "$entry" && -f "$entry/$MARKER_NAME" && "$entry" != "$etc_directory" ]] || continue
     [[ -f "$entry/network" ]] || continue
+    ! same_installation_stopped "${entry##*/}" || continue
     [[ ! -L "$entry/network" && -r "$entry/network" ]] || {
       echo "the networking answers of ${entry##*/} cannot be read." >&2
       return 1
@@ -15364,11 +15366,16 @@ claims_take_over() (
 # it claims to be in charge with the next number, which a takeover would need too, so only one of the two
 # gets it. Then the tunnel's fence that the move made is lifted, and an install run, with the answers
 # the installation was last installed with, starts and checks everything again. Run again, it goes on.
+#
+# `move --back` starts the copy that stayed here once another server has taken over, in the same way, with
+# the data it stopped with (ADR 0136 §6). It is for a server that is gone and made no backup of its own: a
+# backup that is newer is restored here instead, beside this copy, as an instance with a name of its own.
 
 move_file() { printf '%s/move' "$state_directory"; }
 recorded_move() { marker_get "$(move_file)" "$1"; }
 move_plan=0
 move_cancel=0
+move_back=0
 move_facts_file=""
 
 # move_seconds <status file>: how long the backup, or the check, it records took.
@@ -15510,14 +15517,35 @@ say_move_next() {
   say "On the new server, restore the newest backup${run:+ (run ${run})}. Until it has taken over, this brings the installation back here: ekklesia-install move --cancel --instance ${instance}"
 }
 
-# move_cancelled: move --cancel, the instance's lock held.
+# move_back_ready: refuses what would lose something for nothing: the server in charge has let go, still
+# runs, or can't be told to be off. Another one that takes no part in the claims is the person's to know.
+move_back_ready() {
+  local newest="Restore the newest backup here instead, as an instance with another name. Nothing was changed."
+  [[ "${claim[state]-}" != released ]] ||
+    die "the installation was moved away from server ${claim[name]} on ${claim[at]}, and its last backup (run ${claim[run]}) has everything. ${newest}"
+  case "$(claims_old_server)" in
+  off | none) ;;
+  running)
+    die "server ${claim[name]}, in charge since ${claim[at]}, is still running. Move the installation away from it there, then restore it here, so that nothing is lost. Nothing was changed."
+    ;;
+  *) die "whether server ${claim[name]}, in charge since ${claim[at]}, still runs could not be told. Nothing was changed." ;;
+  esac
+  # Its tunnel was taken down when the other server made one of its own, and only that one's ledger names it.
+  [[ "$(recorded_network tunnel)" != managed ]] ||
+    die "the tunnel of this copy was replaced by the server that took over. ${newest}"
+}
+
+# move_cancelled: move --cancel, or --back, the instance's lock held.
 move_cancelled() {
-  local status=0
+  local status=0 reason=cancel done="The move is cancelled: instance ${instance} runs on this server again, with everything it had."
+  if ((move_back)); then
+    reason=back done="Instance ${instance} runs on this server again, with the data it had here."
+  fi
   if [[ -z "$(recorded_fence state)" && "$(recorded_move state)" != cancelling ]]; then
     die "instance ${instance} was not taken off this server by a move, so there is nothing to cancel. Nothing was changed."
   fi
   if [[ "$(recorded_move state)" != cancelling ]]; then
-    [[ "$(recorded_fence state)" == stop* && "$(recorded_fence server)" == "$(claims_server)" ]] ||
+    [[ "$(recorded_fence state)" == stop* ]] && { ((move_back)) || [[ "$(recorded_fence server)" == "$(claims_server)" ]]; } ||
       die "instance ${instance} is not off this server because of a move from it, so there is nothing to cancel. Nothing was changed."
     # The stop finishes first: an interrupted one would go on stopping what the cancel starts.
     [[ "$(recorded_fence state)" == stopped ]] ||
@@ -15529,12 +15557,17 @@ move_cancelled() {
     if ! claims_ours; then
       if claims_ours released; then
         confirm_instance "This brings instance ${instance} back on this server. A new server that is being set up for it will not take over any more"
-        claims_make in-charge cancel || status=$?
+        claims_make in-charge "$reason" || status=$?
+      elif ((move_back)); then
+        move_back_ready
+        confirm_instance "This starts instance ${instance} again with the data it stopped with here on $(recorded_fence at). Everything entered on server ${claim[name]:-that took over} since is lost, unless a backup of it is restored here instead"
+        claims_make in-charge "$reason" || status=$?
       fi
       ((status != 1)) ||
         die "the note that this server is in charge again could not be written on the backup share. Check the share, then try again. Nothing was changed."
       claims_ours || {
         claims_stopped_follow
+        ((!move_back)) || die "$(claims_elsewhere_words) Nothing was changed."
         die "$(claims_elsewhere_words) The move can not be cancelled any more; nothing was changed."
       }
     fi
@@ -15558,7 +15591,7 @@ move_cancelled() {
   rm -f -- "$(move_file)"
   write_record
   say ""
-  say "The move is cancelled: instance ${instance} runs on this server again, with everything it had."
+  say "$done"
   report_readiness
 }
 
@@ -16627,7 +16660,7 @@ backup_check_now() {
 # --- The recovery kit (ADR 0135 §7) ---------------------------------------------------------------
 # One code in place of the four values a person had to keep: R, R′, K and the keys repository's REST
 # password are each derived from it, in the form a recovery record gives them. The repositories, and
-# what each key opens, are the same with a kit as with the two records of 0.2.11, which keep working:
+# what each key opens, are the same with a kit as with the two records there were before it, which go on:
 # whatever asks for a key takes a kit's code, once a run, or the key a record holds.
 #   - The code is 8 groups of 4 characters (A to Z, 2 to 7). Three of each group are random, 120 bits
 #     in all; the fourth checks them and the group's place, so any one wrong character, any two swapped
@@ -16947,6 +16980,13 @@ kit_given() {
       die "--kit names a file that holds no recovery kit's code. Nothing was added."
   done
   kit_code="$(printf '%s' "${kit_typed[@]}")"
+}
+# kit_given_day: the day that its page, which a person has by now, says.
+kit_given_day() {
+  local made
+  made="$(marker_get "$kit_file" made)"
+  [[ "$made" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "--kit names a file without the day the kit was made. Nothing was added."
+  printf '%s' "$made"
 }
 
 # kit_again <check code>: the kit an interrupted run confirmed, or a takeover's repositories were opened
@@ -17377,9 +17417,7 @@ act_backup_recovery() {
     number=1
     if [[ -n "$kit_file" ]]; then
       kit_given
-      # The day that its page, which a person has by now, says.
-      made="$(marker_get "$kit_file" made)"
-      [[ "$made" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "--kit names a file without the day the kit was made. Nothing was added."
+      made="$(kit_given_day)" || exit 1
     else
       kit_code="$(new_kit_code)" || die "the recovery kit's code could not be made; nothing was added."
       confirm_kit "$number" "$made"
@@ -19039,7 +19077,7 @@ keys_now() {
 }
 
 # --- Command: maintenance kit (ADR 0135 §7) -------------------------------------------------------
-# A new recovery kit in place of the one there is, or of the two recovery records of release 0.2.11, while
+# A new recovery kit in place of the one there is, or of the two recovery records there were before, while
 # the installation works: `ekklesia-install maintenance kit`.
 #   - What there was is never asked for, so it may be lost: this host's own keys add the new kit's to the
 #     data and anchors repositories. The keys repository, which only K opens, holds the audit signing key
@@ -19072,7 +19110,7 @@ command_maintenance_kit() {
     die "instance ${instance} has no finished recovery kit to replace: run the installer at a terminal first. Nothing was changed."
   [[ -f "$(signing_key_file)" ]] || die "the audit signing key is missing, so it cannot be backed up. Nothing was changed."
   answers[BACKUP_SHARE]="$(recorded_backup share)"
-  recovery_attended ||
+  [[ -n "$kit_file" ]] || recovery_attended ||
     die "a new recovery kit is attended: it is shown at a terminal, and typed back. Run it at a terminal; nothing was changed."
   [[ "$-" != *x* ]] ||
     die "a recovery kit is never made with shell tracing on (it would write its code to the trace); run it again without it. Nothing was changed."
@@ -19084,8 +19122,22 @@ command_maintenance_kit() {
   # Written down and typed back before the anchors' lock is taken: that takes a person's time, and the
   # anchors are copied meanwhile.
   recovery_progress_name=new-kit
+  [[ -z "$kit_file" ]] || recovery_terminal_path=/dev/null
   exec {recovery_terminal}>>"$recovery_terminal_path"
-  if [[ -f "$(new_kit_file)" ]]; then new_kit_again; else new_kit_made; fi
+  if [[ -n "$kit_file" ]]; then
+    kit_given
+    if [[ "$(recovery_check "$kit_code")" == "$(recorded_recovery kit-check)" && ! -f "$(new_kit_file)" ]]; then
+      kit_code=""
+      say "Recovery kit $(recorded_recovery kit) is in place already."
+      return 0
+    fi
+    # The one an interrupted run was given goes on. Any other takes its place.
+    [[ "$(recovery_check "$kit_code")" == "$(recovery_progress kit-check)" ]] || new_kit_made
+  elif [[ -f "$(new_kit_file)" ]]; then
+    new_kit_again
+  else
+    new_kit_made
+  fi
   exec {recovery_terminal}>&-
   repository_keys_run kit_now "the new kit is not finished: run maintenance kit again"
   recovery_progress_name=pending
@@ -19158,26 +19210,36 @@ kit_now() {
   say "If someone else may have had it, change the share account's password on its server as well, then give it to ekklesia-install rotate."
 }
 
-# new_kit_made: a new kit, confirmed at the terminal, and its progress file. The keys it replaces are the
-# recorded ones and, with an unfinished new kit thrown away, what that one added or was to replace.
+# new_kit_number: the number of the next new kit, after the one in place and one that was not finished.
+new_kit_number() {
+  local number thrown
+  number="$(recorded_recovery kit)"
+  thrown="$(marker_get "$(new_kit_file)" kit)"
+  ((${thrown:-0} <= ${number:-0})) || number="$thrown"
+  printf '%s' "$((${number:-0} + 1))"
+}
+# new_kit_made: a new kit, confirmed at the terminal or given with --kit, and its progress file. The keys
+# it replaces are the recorded ones and, with an unfinished new kit thrown away, what that one added or was
+# to replace.
 new_kit_made() {
-  local number old_kit made data anchors thrown=0
-  made="$(date -u +%Y-%m-%d)"
+  local number old_kit made data anchors
   old_kit="$(recorded_recovery kit)"
   data="$(recorded_recovery data-key)"
   anchors="$(recorded_recovery anchors-key)"
-  number="${old_kit:-0}"
+  number="$(new_kit_number)"
   if [[ -f "$(new_kit_file)" ]]; then
-    thrown="$(recovery_progress kit)"
     # Once it was in place it was the installation's own, and what it replaces is still named as that.
-    [[ "$old_kit" != "$thrown" ]] || old_kit="$(recovery_progress old-kit)"
+    [[ "$old_kit" != "$(recovery_progress kit)" ]] || old_kit="$(recovery_progress old-kit)"
     data+=",$(recovery_progress data-key),$(recovery_progress old-data)"
     anchors+=",$(recovery_progress anchors-key),$(recovery_progress old-anchors)"
   fi
-  ((thrown <= number)) || number="$thrown"
-  number=$((number + 1))
-  kit_code="$(new_kit_code)" || die "the recovery kit's code could not be made; nothing was changed."
-  confirm_kit "$number" "$made"
+  if [[ -n "$kit_file" ]]; then
+    made="$(kit_given_day)" || exit 1
+  else
+    made="$(date -u +%Y-%m-%d)"
+    kit_code="$(new_kit_code)" || die "the recovery kit's code could not be made; nothing was changed."
+    confirm_kit "$number" "$made"
+  fi
   # Only a check code of it, as an enrollment's.
   printf 'made=%s\nkit=%s\nkit-check=%s\nold-kit=%s\nold-data=%s\nold-anchors=%s\n' "$made" "$number" \
     "$(recovery_check "$kit_code")" "$old_kit" "$data" "$anchors" | write_file "$(new_kit_file)" 600 root:root
@@ -23583,7 +23645,7 @@ release_account_fence() {
 }
 
 command_discard() {
-  local typed="${confirm_name:-}" resources remaining started directory discarded_tunnel=0 backup_unit
+  local typed="${confirm_name:-}" resources remaining started directory discarded_tunnel=0 backup_unit back=""
   require_root
   take_lock
   set_installation_id "$(installation_id)"
@@ -23607,7 +23669,9 @@ command_discard() {
   refuse_foreign_directories
   # Every resource must carry this installation's id, the image included (it is kept, not removed).
   refuse_foreign_resources
-  managed_discard_check
+  # What was made at Cloudflare went with the installation, whose own ledger has it (ADR 0123 §4).
+  back="$(came_back_as "$instance")"
+  [[ -n "$back" ]] || managed_discard_check
   # The backup share's mount goes at the end, but is checked now: one discard would refuse to stop or
   # remove refuses the discard before anything is closed or removed (it is checked again just before
   # it is unmounted).
@@ -23618,11 +23682,17 @@ command_discard() {
     read -r -u "$operator_input" -p "This removes instance ${instance}'s containers, volumes, configuration and state. Type its name to confirm: " typed
   fi
   [[ "$typed" == "$instance" ]] || die "the name typed does not match; nothing was removed."
-  refuse_discard_with_backups
+  if [[ -z "$back" ]]; then
+    refuse_discard_with_backups
+  elif [[ -z "$(marker_get "$state_root/$back/backup-check-status" last-pass)" ]]; then
+    die "instance ${instance} stayed here when another server took the installation over, and is kept until a backup of ${back}, which runs here now, was checked by restoring it. Nothing was removed."
+  fi
 
   # A takeover's copy goes with whatever was put back by then: its database can be half there.
   if takeover_copy; then
     say "Instance ${instance} is a copy of run $(recorded_restore run) that a takeover restore made and that never left isolation. It is discarded with what was put back; its backups are not touched."
+  elif [[ -n "$back" ]]; then
+    say "Instance ${instance} is the copy that stayed here when another server took the installation over. It runs here as ${back} now, whose backups are not touched."
   # Whether an owner or any Account exists (ADR 0102 §5). The database answers through the account
   # fence, which from then on keeps anything from adding an Account or an owner, or starting a
   # migration, until postgres itself is removed below. Only `none`, or `unmigrated` where this
@@ -23742,6 +23812,37 @@ command_discard() {
 
 fenced_file() { printf '%s/fenced' "$state_directory"; }
 recorded_fence() { marker_get "$(fenced_file)" "$1"; }
+
+# --- A copy that stayed on its server (ADR 0136 §6) ------------------------------------------------
+# A server that another one took over from keeps its instance, stopped. When the installation comes back to
+# that server, it is restored beside that one, as an instance with a name of its own: what stayed here is
+# neither overwritten nor started again.
+
+# same_installation_stopped <instance>: whether that instance on this host is a copy of this installation
+# that stopped because another server is in charge. It serves nothing, so its host names and its address are
+# free for this one.
+same_installation_stopped() {
+  [[ -n "$install_id" && "$(marker_get "$etc_root/$1/$MARKER_NAME" id)" == "$install_id" &&
+    "$(marker_get "$state_root/$1/fenced" state)" == stopped ]]
+}
+
+# came_back_as <instance>: the instance that this host has now in the place of that one, which stopped when
+# another server took over; nothing when that one is the last this host had of its installation.
+came_back_as() {
+  local id claim entry name
+  [[ "$(marker_get "$state_root/$1/fenced" state)" == stopped ]] || return 0
+  id="$(marker_get "$etc_root/$1/$MARKER_NAME" id)" claim="$(marker_get "$state_root/$1/fenced" claim)"
+  for entry in "$etc_root"/*; do
+    name="${entry##*/}"
+    [[ "$name" != "$1" && ! -L "$entry" && -n "$id" && "$(marker_get "$entry/$MARKER_NAME" id)" == "$id" ]] || continue
+    # Of two that stopped, the later one was here last.
+    if [[ -z "$(marker_get "$state_root/$name/fenced" state)" ]] ||
+      ((10#0$(marker_get "$state_root/$name/fenced" claim) > 10#0${claim})); then
+      printf '%s' "$name"
+      return 0
+    fi
+  done
+}
 
 # refuse_fenced_instance: what would start, change or back up a fenced instance refuses it, before
 # anything is done. Called with the instance's lock (or the anchors' lock) held, so a fence under way is
@@ -26031,7 +26132,7 @@ main() {
       shift
       ;;
     --kit)
-      [[ ("$command" == install || "$command" == restore) && $# -ge 2 && -n "$2" ]] || usage
+      [[ ("$command" == install || "$command" == restore || "$command" == maintenance) && $# -ge 2 && -n "$2" ]] || usage
       kit_file="$2"
       shift
       ;;
@@ -26160,9 +26261,10 @@ main() {
       *) usage ;;
       esac
       ;;
-    --cancel)
-      [[ "$command" == move ]] || usage
+    --cancel | --back)
+      [[ "$command" == move ]] && ((move_cancel == 0)) || usage
       move_cancel=1
+      [[ "$option" == --cancel ]] || move_back=1
       ;;
     --to)
       [[ "$command" == upgrade && $# -ge 2 && -n "$2" ]] || usage
@@ -26200,6 +26302,7 @@ main() {
     [[ -z "$kit_file" || ("$restore_mode" == takeover && -z "$restore_compromised_from") ]] || usage
     [[ -z "$restore_facts_file" ]] || { ((restore_plan)) && [[ -n "$kit_file" ]]; } || usage
   fi
+  [[ "$command" != maintenance || -z "$kit_file" || "$maintenance_subject" == kit ]] || usage
   if [[ "$command" == move ]]; then
     ((move_plan == 0)) || { [[ -z "$confirm_name" ]] && ((move_cancel == 0)); } || usage
     [[ -z "$move_facts_file" ]] || ((move_plan)) || usage

@@ -1431,7 +1431,7 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
 
   it("reads the host name registry under the root, and fails closed on what it cannot read", async () => {
     const setup = [
-      'etc_root="$WORK/etc"; instance=new; etc_directory="$etc_root/new"; MARKER="$MARKER_NAME"',
+      'etc_root="$WORK/etc"; instance=new; install_id=""; etc_directory="$etc_root/new"; MARKER="$MARKER_NAME"',
       'mkdir -p "$etc_root/one" "$etc_root/old/env" "$etc_root/env" "$etc_root/new"',
       'touch "$etc_root/one/$MARKER" "$etc_root/old/$MARKER" "$etc_root/new/$MARKER"',
       "printf 'hostnames=one.example.org storage.one.example.org\\n' >\"$etc_root/one/network\"",

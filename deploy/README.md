@@ -253,7 +253,8 @@ answers there. It changes nothing of yours and asks for no key that could:
 the page offers *Move to a new server*, to a platform owner only: it asks for an owner's email and
 password, or the recovery kit, each time. After five wrong tries it waits 15 minutes. It then
 [takes the installation off that server](#moving-to-another-server), says when to go on with the new
-one, and brings it back there if the move is cancelled.
+one, and brings it back there if the move is cancelled. Once another server has taken over, the page
+offers *Bring it back here* instead: [back from its newest backup](#bringing-it-back-to-a-server-it-left).
 
 **On the new server, or after one is lost,** begin the same way as the first time. On the page,
 choose *Restore a backup* and give it the recovery kit: the file, or the code typed from paper. The
@@ -884,8 +885,8 @@ and only the kit can make or check one. It holds no secret. A restore reads the 
 you never type the signing key's line. If it is lost or changed, `status` says so, and the next
 install run at a terminal asks for the code and writes it again.
 
-**Two recovery records in place of a kit.** An installation whose backups were set up by release
-0.2.11 has two records on paper instead: record 1 with R and R′, record 2 with the keys repository's
+**Two recovery records in place of a kit.** An installation whose backups were set up before there was
+a kit has two records on paper instead: record 1 with R and R′, record 2 with the keys repository's
 REST password and K, each value 40 characters in groups of five. They go on working. Wherever a
 command asks for the kit's code or a key by its name, it takes either: the code, once a run, or each
 key as the record shows it.
@@ -959,7 +960,8 @@ restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>-keys/ekklesia snaps
 #### Making a new recovery kit
 
 While the server works, it can always make a new kit: when a copy was lost or seen by someone, or in
-place of the two recovery records of release 0.2.11. The old kit is not asked for.
+place of the two recovery records from before there was a kit. The old kit is not asked for. On the setup page it
+is *Make a new recovery kit*. At a terminal:
 
 ```sh
 sudo deploy/ekklesia-install maintenance kit --instance main
@@ -977,8 +979,9 @@ undo what was read with it:** someone who had the old kit and still reaches the 
 the backups. If that may be so, change the share account's password on its server too, and give it to
 `rotate` ([Replacing credentials](#replacing-credentials)).
 
-It runs at a terminal alone, under the instance's lock, and refuses shell tracing. Interrupted at any
-point, run it again: it goes on with the new kit's code. If you no longer have that, press Enter, and
+It runs under the instance's lock and refuses shell tracing. It is attended, unless `--kit FILE` names a
+kit that was confirmed elsewhere, which is how the setup page has it done. Interrupted at any point, run
+it again: it goes on with the new kit's code. If you no longer have that, press Enter, and
 another kit is made that replaces it too. Its progress is `<ETC_ROOT>/<instance>/backup/recovery.new-kit`,
 which holds a check code, never the code, and `status` says when one is unfinished.
 
@@ -1637,6 +1640,28 @@ sudo deploy/ekklesia-install move --cancel --instance main    # brings it back h
 - **Interrupted, it leaves one server that can go on.** Before the claim, the installation starts again
   by itself. After it, the server finishes stopping. While the share can't say whether the claim was
   written, nothing starts until it answers.
+
+#### Bringing it back to a server it left
+
+Once another server has taken over, its data is newer, so the copy that stayed on the old server never
+simply starts again (ADR 0136 §6). It stays there, stopped:
+
+- **The installation comes back as it is by now:** move it away from the other server, then restore its
+  newest backup here, or only restore it when that server is gone. It is a [takeover
+  restore](#taking-over) as on any server, with `INSTANCE` a name that nothing here has: the setup page
+  takes `main-2` after `main`. The copy's host names and address are free for it. The copy itself is not
+  read or changed.
+- **The copy can be discarded** (`discard --instance main`) once the installation runs here again and a
+  backup of it was checked by restoring it. Until then `discard` refuses.
+- **When the other server is gone and made no backup of its own,** `move --back` starts the copy with the
+  data it stopped with. Everything entered on the other server is lost, and it asks for the instance's
+  name first. It claims to be in charge, so the other server stops if it is ever switched on. It refuses
+  while that server still runs or has been moved away from, where the share can't be read, and with a
+  tunnel the installer made, which the other server replaced.
+
+```sh
+sudo deploy/ekklesia-install move --back --instance main
+```
 
 #### Fencing the old host
 
