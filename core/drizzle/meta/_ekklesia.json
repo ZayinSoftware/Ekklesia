@@ -169,6 +169,12 @@
       "destructive": {
         "mode": "none"
       }
+    },
+    {
+      "tag": "0028_installation_compact_logo",
+      "destructive": {
+        "mode": "none"
+      }
     }
   ]
 }

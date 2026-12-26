@@ -30,9 +30,9 @@ declare global {
 }
 
 /**
- * The church's identity at run time (ADR 0102 §9, slice S4c; DESIGN.md §2.1, §4.2): the sidebar's
- * identity card for each of the four sidebar choices, sign-in and recovery, the browser tab, and a
- * display's pairing screen.
+ * The church's identity at run time (ADR 0102 §9, slice S4c; ADR 0133; DESIGN.md §2.1, §4.2): the
+ * sidebar's identity card for each of the five sidebar choices, sign-in and recovery, the browser
+ * tab, and a display's pairing screen.
  *
  * The rule these tests hold (the maintainer's decision, 2026-12-05): the sidebar choice is the
  * sidebar's alone. Sign-in shows the configured name and logo for every choice, `name` and `hidden`
@@ -43,6 +43,7 @@ const apiBaseUrl = "https://api.example.test";
 const NAME = "Grace Church";
 const DIGEST = "c0".repeat(32);
 const LOGO_URL = `${apiBaseUrl}/api/v1/installation/logo/${DIGEST}`;
+const COMPACT_LOGO_URL = `${apiBaseUrl}/api/v1/installation/logo/${"d0".repeat(32)}`;
 /** The fake server's first logo: its address is its digest. */
 const SERVED_LOGO_URL = `${apiBaseUrl}/api/v1/installation/logo/${"1".padStart(64, "0")}`;
 
@@ -93,9 +94,15 @@ async function settle(): Promise<void> {
 
 function presentation(
   sidebar: SidebarChoice,
-  identity: { readonly name?: boolean; readonly logo?: boolean } = { logo: true, name: true },
+  identity: { readonly name?: boolean; readonly logo?: boolean; readonly compactLogo?: boolean } = {
+    logo: true,
+    name: true,
+  },
 ): InstallationPresentation {
   return {
+    compactLogo: identity.compactLogo
+      ? { mediaType: "image/svg+xml", url: COMPACT_LOGO_URL }
+      : null,
     logo: identity.logo ? { mediaType: "image/png", url: LOGO_URL } : null,
     name: identity.name ? NAME : null,
     sidebar,
@@ -119,8 +126,9 @@ function expectImageOnly(scope: Element, url: string = LOGO_URL): void {
   }
 }
 
-describe("the sidebar's identity card, for each of the four choices", () => {
-  // Every choice against every combination of a name and a logo, expanded and on the collapsed rail.
+describe("the sidebar's identity card, for each of the five choices", () => {
+  // Every choice against every combination of a name and one logo, the full one as an installation
+  // from before ADR 0133 has it, expanded and on the collapsed rail.
   const cases: readonly {
     readonly sidebar: SidebarChoice;
     readonly name: boolean;
@@ -132,8 +140,13 @@ describe("the sidebar's identity card, for each of the four choices", () => {
     { collapsed: "none", expanded: "name", logo: false, name: true, sidebar: "name" },
     { collapsed: "none", expanded: "none", logo: true, name: false, sidebar: "name" },
     { collapsed: "none", expanded: "none", logo: false, name: false, sidebar: "name" },
+    // Compact logo only, with only the full logo: the full logo stands in for it.
+    { collapsed: "logo", expanded: "logo", logo: true, name: true, sidebar: "compact-logo" },
+    { collapsed: "none", expanded: "name", logo: false, name: true, sidebar: "compact-logo" },
+    { collapsed: "logo", expanded: "logo", logo: true, name: false, sidebar: "compact-logo" },
+    { collapsed: "none", expanded: "none", logo: false, name: false, sidebar: "compact-logo" },
     { collapsed: "logo", expanded: "logo", logo: true, name: true, sidebar: "logo" },
-    // Until there is a logo, "Logo only" shows the name.
+    // Until there is a logo, "Full logo only" shows the name.
     { collapsed: "none", expanded: "name", logo: false, name: true, sidebar: "logo" },
     { collapsed: "logo", expanded: "logo", logo: true, name: false, sidebar: "logo" },
     { collapsed: "none", expanded: "none", logo: false, name: false, sidebar: "logo" },
@@ -308,7 +321,7 @@ async function waitUntil(ready: () => boolean, withinMs: number): Promise<boolea
   return ready();
 }
 
-describe("the Dashboard's sidebar, for each of the four choices", () => {
+describe("the Dashboard's sidebar, for each of the five choices", () => {
   it("collapses and expands at once, with no slide that lays the card out again at each step", async () => {
     // A sliding width drew the name and the logo at every width in between (the name rewrapping,
     // the logo squeezed), which read as the card redrawing itself.
@@ -335,8 +348,8 @@ describe("the Dashboard's sidebar, for each of the four choices", () => {
       const top = query("sidebar-top");
       const brand = query("shell-brand");
       if (sidebar === "hidden") {
-        // Hidden removes the whole identity row and its space (DESIGN.md): the navigation starts
-        // at the top, and the toggle sits just above the account area.
+        // Hidden removes the whole identity row and its space (DESIGN.md §4.2, ADR 0134 §4): the
+        // navigation starts at the top, and the toggle sits just above the account area.
         expect(brand).toBeNull();
         expect(top).toBeNull();
         expect(aside.firstElementChild?.className).toBe("ek-shell-sidebar__scroll");
@@ -344,7 +357,9 @@ describe("the Dashboard's sidebar, for each of the four choices", () => {
         expect(row.contains(required("sidebar-toggle"))).toBe(true);
         expect(row.nextElementSibling?.className).toBe("ek-shell-sidebar__bottom");
       } else {
-        expect(brand?.dataset.brand).toBe(sidebar);
+        expect(brand?.dataset.brand).toBe(
+          sidebar === "compact-logo" || sidebar === "logo" ? "logo" : sidebar,
+        );
         expect(top?.firstElementChild).toBe(brand);
         expect(top?.contains(required("sidebar-toggle"))).toBe(true);
         expect(query("sidebar-toggle-row")).toBeNull();
@@ -357,7 +372,7 @@ describe("the Dashboard's sidebar, for each of the four choices", () => {
       });
       root = createRoot(container);
       await renderHost({ logo: true, name: NAME, sidebar }, { collapsed: true });
-      expect(query("shell-brand-logo") !== null).toBe(sidebar === "logo" || sidebar === "both");
+      expect(query("shell-brand-logo") !== null).toBe(sidebar !== "name" && sidebar !== "hidden");
       expect(query("shell-brand-name")).toBeNull();
       // Collapsed, the toggle stays where it was expanded: at the top, or with Hidden at the bottom.
       expect(query("sidebar-top") === null).toBe(sidebar === "hidden");
@@ -539,7 +554,9 @@ describe("a display's pairing screen", () => {
       <PairingScreen
         config={{
           apiBaseUrl,
-          fetch: pairingFetch(() => Response.json({ logo: null, name: NAME, sidebar: "hidden" })),
+          fetch: pairingFetch(() =>
+            Response.json({ compactLogo: null, logo: null, name: NAME, sidebar: "hidden" }),
+          ),
         }}
         moduleId={undefined}
         onRetry={() => undefined}
@@ -554,7 +571,7 @@ describe("a display's pairing screen", () => {
 
   it("is neutral when no name is set, or it can't be read", async () => {
     for (const answer of [
-      () => Response.json({ logo: null, name: null, sidebar: "name" }),
+      () => Response.json({ compactLogo: null, logo: null, name: null, sidebar: "name" }),
       () => Response.json({ code: "INSTALLATION_READ_FAILED" }, { status: 503 }),
     ]) {
       await act(async () => {
@@ -606,7 +623,7 @@ describe("a logo keeps its own shape beside the name", () => {
   });
 });
 
-describe("Settings → Branding's previews draw the sidebar's own card", () => {
+describe("Settings → Navigation's picture draws the sidebar's own card", () => {
   it("draws it as a picture: no test ids, no alt text, nothing that a block can't sit in", async () => {
     await show(<SidebarPreview choice="logo" presentation={presentation("name")} />);
 
@@ -638,33 +655,268 @@ describe("Settings → Branding's previews draw the sidebar's own card", () => {
   });
 
   it("notes only what is missing for the choice", () => {
-    const full = presentation("name");
+    // In the order offered: Name, Logo, Icon, Name and icon, Hidden.
+    expect(SIDEBAR_CHOICES).toEqual(["name", "logo", "compact-logo", "both", "hidden"]);
+    const all = presentation("name", { compactLogo: true, logo: true, name: true });
     const bare = presentation("name", { logo: false, name: false });
     const nameOnly = presentation("name", { logo: false, name: true });
-    const logoOnly = presentation("name", { logo: true, name: false });
-    expect(SIDEBAR_CHOICES.map((choice) => sidebarChoiceNote(full, choice))).toEqual([
-      undefined,
-      undefined,
-      undefined,
-      undefined,
-    ]);
-    expect(SIDEBAR_CHOICES.map((choice) => sidebarChoiceNote(bare, choice))).toEqual([
+    const fullOnly = presentation("name", { logo: true, name: true });
+    const compactOnly = presentation("name", { compactLogo: true, name: true });
+    const logosNoName = presentation("name", { compactLogo: true, logo: true, name: false });
+    const notes = (shown: InstallationPresentation) =>
+      SIDEBAR_CHOICES.map((choice) => sidebarChoiceNote(shown, choice));
+    expect(notes(all)).toEqual([undefined, undefined, undefined, undefined, undefined]);
+    expect(notes(bare)).toEqual([
       "No name yet",
       "No logo yet",
-      "No name or logo yet",
+      "No icon yet",
+      "No name or icon yet",
       undefined,
     ]);
-    expect(SIDEBAR_CHOICES.map((choice) => sidebarChoiceNote(nameOnly, choice))).toEqual([
+    expect(notes(nameOnly)).toEqual([
       undefined,
       "No logo yet",
-      "No logo yet",
+      "No icon yet",
+      "No icon yet",
       undefined,
     ]);
-    expect(SIDEBAR_CHOICES.map((choice) => sidebarChoiceNote(logoOnly, choice))).toEqual([
+    // A logo stands in for the other: the note says which one isn't there.
+    expect(notes(fullOnly)).toEqual([
+      undefined,
+      undefined,
+      "No icon yet",
+      "No icon yet",
+      undefined,
+    ]);
+    expect(notes(compactOnly)).toEqual([undefined, "No logo yet", undefined, undefined, undefined]);
+    expect(notes(logosNoName)).toEqual([
       "No name yet",
+      undefined,
       undefined,
       "No name yet",
       undefined,
     ]);
+  });
+});
+
+describe("two logos: each place shows the one its choice names (ADR 0133)", () => {
+  type Shown = "full" | "compact" | "name" | "nothing";
+  // Every choice against every combination of the two logos, with a name:
+  // [full, compact] -> [expanded logo, collapsed logo] for each choice.
+  const cases: readonly {
+    readonly sidebar: SidebarChoice;
+    readonly full: boolean;
+    readonly compact: boolean;
+    readonly expanded: Shown;
+    readonly collapsed: Shown;
+  }[] = [
+    { collapsed: "nothing", compact: true, expanded: "name", full: true, sidebar: "name" },
+    { collapsed: "nothing", compact: true, expanded: "name", full: false, sidebar: "name" },
+    { collapsed: "nothing", compact: false, expanded: "name", full: true, sidebar: "name" },
+    { collapsed: "nothing", compact: false, expanded: "name", full: false, sidebar: "name" },
+    // Compact logo only: the compact logo, expanded and collapsed; the full one stands in for it.
+    {
+      collapsed: "compact",
+      compact: true,
+      expanded: "compact",
+      full: true,
+      sidebar: "compact-logo",
+    },
+    { collapsed: "full", compact: false, expanded: "full", full: true, sidebar: "compact-logo" },
+    {
+      collapsed: "compact",
+      compact: true,
+      expanded: "compact",
+      full: false,
+      sidebar: "compact-logo",
+    },
+    {
+      collapsed: "nothing",
+      compact: false,
+      expanded: "name",
+      full: false,
+      sidebar: "compact-logo",
+    },
+    // Full logo only: the full logo with the room to show whole; the rail takes the compact one.
+    { collapsed: "compact", compact: true, expanded: "full", full: true, sidebar: "logo" },
+    { collapsed: "full", compact: false, expanded: "full", full: true, sidebar: "logo" },
+    { collapsed: "compact", compact: true, expanded: "compact", full: false, sidebar: "logo" },
+    { collapsed: "nothing", compact: false, expanded: "name", full: false, sidebar: "logo" },
+    // Name and logo: the compact logo beside the name; the full one when it is the only one.
+    { collapsed: "compact", compact: true, expanded: "compact", full: true, sidebar: "both" },
+    { collapsed: "full", compact: false, expanded: "full", full: true, sidebar: "both" },
+    { collapsed: "compact", compact: true, expanded: "compact", full: false, sidebar: "both" },
+    { collapsed: "nothing", compact: false, expanded: "name", full: false, sidebar: "both" },
+    // Hidden: nothing, wherever.
+    { collapsed: "nothing", compact: true, expanded: "nothing", full: true, sidebar: "hidden" },
+    { collapsed: "nothing", compact: true, expanded: "nothing", full: false, sidebar: "hidden" },
+    { collapsed: "nothing", compact: false, expanded: "nothing", full: true, sidebar: "hidden" },
+    { collapsed: "nothing", compact: false, expanded: "nothing", full: false, sidebar: "hidden" },
+  ];
+  const urlOf = (shown: Shown) =>
+    shown === "full" ? LOGO_URL : shown === "compact" ? COMPACT_LOGO_URL : undefined;
+
+  for (const item of cases) {
+    const label = `${item.sidebar}, ${item.full ? "a full logo" : "no full logo"}, ${item.compact ? "a compact logo" : "no compact logo"}`;
+    it(`${label}: expanded shows ${item.expanded}, collapsed shows ${item.collapsed}`, async () => {
+      const shown = presentation(item.sidebar, {
+        compactLogo: item.compact,
+        logo: item.full,
+        name: true,
+      });
+
+      await show(<ShellBrand collapsed={false} presentation={shown} />);
+      if (item.expanded === "nothing") {
+        expect(query("shell-brand")).toBeNull();
+        expect(container.childNodes).toHaveLength(0);
+      } else {
+        const brand = required("shell-brand");
+        expect(query("shell-brand-logo")?.getAttribute("src")).toBe(urlOf(item.expanded));
+        expect(brand.dataset.logo).toBe(item.expanded === "name" ? undefined : item.expanded);
+        // The name shows beside a logo in Name and logo, and alone without a logo; a logo-only
+        // choice shows no name beside its logo.
+        expect(query("shell-brand-name")?.textContent).toBe(
+          (item.sidebar === "logo" || item.sidebar === "compact-logo") && item.expanded !== "name"
+            ? undefined
+            : NAME,
+        );
+        // A logo alone is marked as such, so it may use the row's width (the full logo) or a
+        // little more height (the compact one).
+        if (item.sidebar === "logo" || item.sidebar === "compact-logo") {
+          expect(brand.dataset.brand).toBe(item.expanded === "name" ? "name" : "logo");
+        }
+        expectImageOnly(brand, urlOf(item.expanded));
+      }
+
+      await show(<ShellBrand collapsed presentation={shown} />);
+      if (item.collapsed === "nothing") {
+        expect(query("shell-brand")).toBeNull();
+      } else {
+        expect(query("shell-brand-logo")?.getAttribute("src")).toBe(urlOf(item.collapsed));
+        expect(query("shell-brand-name")).toBeNull();
+      }
+    });
+  }
+
+  it("covers every choice, with every combination of the two logos", () => {
+    expect(new Set(cases.map((item) => item.sidebar))).toEqual(new Set(SIDEBAR_CHOICES));
+    expect(cases).toHaveLength(SIDEBAR_CHOICES.length * 4);
+  });
+
+  it("with no name, Name and logo shows the compact logo alone, and each logo-only choice its own", () => {
+    const both = presentation("both", { compactLogo: true, logo: true, name: false });
+    expect(sidebarBrand(both, false)).toEqual({ logo: "compact", logoUrl: COMPACT_LOGO_URL });
+    expect(sidebarBrand({ ...both, sidebar: "logo" }, false)).toEqual({
+      logo: "full",
+      logoUrl: LOGO_URL,
+    });
+    expect(sidebarBrand({ ...both, sidebar: "compact-logo" }, false)).toEqual({
+      logo: "compact",
+      logoUrl: COMPACT_LOGO_URL,
+    });
+  });
+
+  it("never leaves the sidebar blank when a logo is removed, unless it is Hidden", () => {
+    // Removing either logo, or both, from an installation with a name: every choice but Hidden still
+    // shows something, expanded.
+    for (const choice of SIDEBAR_CHOICES) {
+      for (const logos of [
+        { compactLogo: true, logo: false },
+        { compactLogo: false, logo: true },
+        { compactLogo: false, logo: false },
+      ]) {
+        const shown = sidebarBrand(presentation(choice, { ...logos, name: true }), false);
+        expect(shown === undefined, `${choice} ${JSON.stringify(logos)}`).toBe(choice === "hidden");
+      }
+    }
+  });
+
+  it("keeps a single logo everywhere it showed before: Logo only is Full logo only", () => {
+    // An installation from before ADR 0133 has its one logo as the full logo, no compact logo, and
+    // one of the four choices it had: each shows exactly what it showed then, `logo` included.
+    for (const choice of ["name", "logo", "both", "hidden"] as const) {
+      for (const collapsed of [false, true]) {
+        const before = sidebarBrand(presentation(choice, { logo: true, name: true }), collapsed);
+        expect(before?.logoUrl, `${choice} ${collapsed}`).toBe(
+          choice === "logo" || choice === "both" ? LOGO_URL : undefined,
+        );
+        expect(before?.name, `${choice} ${collapsed}`).toBe(
+          !collapsed && (choice === "name" || choice === "both") ? NAME : undefined,
+        );
+      }
+    }
+  });
+
+  it("signs in with the full logo, or the compact one when it is the only one", async () => {
+    const { platform } = await renderHost(
+      { compactLogo: true, logo: true, name: NAME, sidebar: "hidden" },
+      { signedIn: false },
+    );
+    expect(required("auth-identity-logo").getAttribute("src")).toBe(
+      `${apiBaseUrl}${platform.logoPath()}`,
+    );
+
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    const compactOnly = await renderHost(
+      { compactLogo: true, name: NAME, sidebar: "name" },
+      { signedIn: false },
+    );
+    expect(compactOnly.platform.logoPath()).toBeNull();
+    expect(required("auth-identity-logo").getAttribute("src")).toBe(
+      `${apiBaseUrl}${compactOnly.platform.compactLogoPath()}`,
+    );
+    expect(required("host-login").querySelector("h1")?.textContent).toBe(`Sign in to ${NAME}`);
+  });
+
+  it("shows the compact logo on the Dashboard's collapsed rail, and beside the name when expanded", async () => {
+    const { platform } = await renderHost(
+      { compactLogo: true, logo: true, name: NAME, sidebar: "both" },
+      { collapsed: true },
+    );
+    const compact = `${apiBaseUrl}${platform.compactLogoPath()}`;
+    expect(required("shell-brand-logo").getAttribute("src")).toBe(compact);
+    expect(query("shell-brand-name")).toBeNull();
+
+    await act(async () => {
+      root.unmount();
+    });
+    root = createRoot(container);
+    const expanded = await renderHost({
+      compactLogo: true,
+      logo: true,
+      name: NAME,
+      sidebar: "both",
+    });
+    expect(required("shell-brand-logo").getAttribute("src")).toBe(
+      `${apiBaseUrl}${expanded.platform.compactLogoPath()}`,
+    );
+    expect(required("shell-brand-name").textContent).toBe(NAME);
+  });
+
+  it("draws each preview with the logo its choice would use", async () => {
+    const both = presentation("name", { compactLogo: true, logo: true, name: true });
+    const logoIn = () =>
+      container.querySelector(".ek-shell-sidebar-preview img")?.getAttribute("src") ?? undefined;
+    await show(<SidebarPreview choice="logo" presentation={both} />);
+    expect(logoIn()).toBe(LOGO_URL);
+    await show(<SidebarPreview choice="compact-logo" presentation={both} />);
+    expect(logoIn()).toBe(COMPACT_LOGO_URL);
+    expect(container.querySelector(".ek-shell-brand__name")).toBeNull();
+    await show(<SidebarPreview choice="both" presentation={both} />);
+    expect(logoIn()).toBe(COMPACT_LOGO_URL);
+    await show(<SidebarPreview choice="name" presentation={both} />);
+    expect(logoIn()).toBeUndefined();
+    await show(<SidebarPreview choice="hidden" presentation={both} />);
+    expect(container.querySelector(".ek-shell-brand")).toBeNull();
+    // A preview of a choice whose logo is missing shows the other one, as the sidebar would.
+    const fullOnly = presentation("name", { logo: true, name: true });
+    await show(<SidebarPreview choice="compact-logo" presentation={fullOnly} />);
+    expect(logoIn()).toBe(LOGO_URL);
+    const compactOnly = presentation("name", { compactLogo: true, name: true });
+    await show(<SidebarPreview choice="logo" presentation={compactOnly} />);
+    expect(logoIn()).toBe(COMPACT_LOGO_URL);
   });
 });

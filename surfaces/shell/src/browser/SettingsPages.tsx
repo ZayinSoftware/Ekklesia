@@ -414,9 +414,11 @@ function SystemSummary(props: {
   );
 }
 
-/** Branding's line: the church's name, or that there is none yet, and whether there is a logo. */
+/** Branding's line: the church's name, or that there is none yet, and whether there is a logo,
+ * either of the two (ADR 0133). */
 function brandingLine(settings: InstallationSettings): string {
-  return `${settings.name ?? "No church name yet"} · ${settings.logo === null ? "No logo yet" : "Logo added"}`;
+  const logo = settings.logo !== null || settings.compactLogo !== null;
+  return `${settings.name ?? "No church name yet"} · ${logo ? "Logo added" : "No logo yet"}`;
 }
 
 /** Branding's card, from the one settings view the landing page asked for. */

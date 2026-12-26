@@ -16,14 +16,15 @@ import { etagMatches } from "./conditional-request.js";
  *
  * - `GET /api/v1/installation/presentation` answers before sign-in, because the sign-in and
  *   recovery pages and the display's pairing screen show the name. It carries the name or `null`,
- *   the sidebar's choice, and the logo's URL by its digest, never anything else: no revision, no
- *   time, no account. Its strong `ETag` is computed from the exact bytes it sends, so a browser
+ *   the sidebar's choice, and each logo's URL by its digest (the full logo and, ADR 0133, the
+ *   compact logo), never anything else: no revision, no time, no account. Its strong `ETag` is computed from the exact bytes it sends, so a browser
  *   revalidates it with `If-None-Match` and an unchanged presentation costs a `304`.
- * - `GET /api/v1/installation/logo/<digest>` serves the current logo only. Its bytes are checked
- *   again before they are served (the store's `readLogo`), and the response can't run anything:
+ * - `GET /api/v1/installation/logo/<digest>` serves a current logo only, either one: a digest names
+ *   its bytes, whichever logo holds them (ADR 0133). Its bytes are checked again before they are
+ *   served (the store's `readLogo`), and the response can't run anything:
  *   `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; sandbox` and `nosniff`,
  *   so an SVG opened directly is a sandboxed document that loads nothing and runs nothing. A URL
- *   names its bytes, so it is cached as `immutable`. A digest that isn't the current logo's, an old
+ *   names its bytes, so it is cached as `immutable`. A digest that isn't a current logo's, an old
  *   one included, is the platform's ordinary `404`.
  *
  * Neither route reads a cookie or a session, so neither varies by one. A read failure is a
@@ -39,11 +40,15 @@ export function installationLogoUrl(digest: string): string {
   return `${INSTALLATION_LOGO_PATH_PREFIX}${digest}`;
 }
 
-/** The presentation's answer. `logo.url` is root-relative. */
+/** A logo as an answer names it. `url` is root-relative. */
+export type InstallationLogoView = { readonly url: string; readonly mediaType: string } | null;
+
+/** The presentation's answer: the full logo is `logo`, the compact logo `compactLogo`. */
 export interface InstallationPresentationResponse {
   readonly name: string | null;
   readonly sidebar: InstallationSidebar;
-  readonly logo: { readonly url: string; readonly mediaType: string } | null;
+  readonly logo: InstallationLogoView;
+  readonly compactLogo: InstallationLogoView;
 }
 
 /** ADR 0102 §9's delivery policy for the logo: nothing in it may load or run. */
@@ -61,9 +66,7 @@ export interface CreateInstallationRoutesOptions {
 }
 
 /** The logo as a response names it. */
-export function installationLogoView(
-  logo: InstallationLogoReference | null,
-): InstallationPresentationResponse["logo"] {
+export function installationLogoView(logo: InstallationLogoReference | null): InstallationLogoView {
   return logo === null
     ? null
     : { mediaType: logo.mediaType, url: installationLogoUrl(logo.digest) };
@@ -73,6 +76,7 @@ export function installationLogoView(
  * equal bytes and have equal `ETag`s. */
 export function presentationBody(presentation: InstallationPresentation): string {
   return JSON.stringify({
+    compactLogo: installationLogoView(presentation.compactLogo),
     logo: installationLogoView(presentation.logo),
     name: presentation.name,
     sidebar: presentation.sidebar,

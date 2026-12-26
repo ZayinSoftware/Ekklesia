@@ -31,7 +31,7 @@ export const SETTINGS_SECTION_COPY: Readonly<
     label: "Accounts",
   },
   branding: {
-    description: "Your church's name and logo.",
+    description: "Your church's name and logos.",
     icon: "settingsBranding",
     label: "Branding",
   },

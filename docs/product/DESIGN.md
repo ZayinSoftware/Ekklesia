@@ -40,8 +40,8 @@ There must be no hard-coded **Ekklesia** branding in normal user-facing UI.
 Visible identity comes from instance configuration:
 
 - Church/product name.
-- Church logo.
-- Optional compact/icon logo.
+- Logo: the church's full logo or wordmark.
+- Icon: an optional smaller emblem for constrained spaces (ADR 0133). Neither logo ranks above the other, and a church may set either, both, or neither.
 - Theme colors.
 - Website identity.
 - Email presentation.
@@ -353,6 +353,7 @@ Dashboard branding should support:
 
 - Church name.
 - SVG logo.
+- A Logo, the church's full logo or wordmark, and an Icon, a smaller emblem for constrained spaces, both optional. A place that asks for one uses the other when it is the only one, so a church that sets one logo sees it everywhere a logo shows (ADR 0133).
 - Optional separate light/dark logo treatment if needed.
 - Optional app/favicon override.
 
@@ -412,7 +413,7 @@ Desktop uses a **collapsible left sidebar**.
 
 Expanded state:
 
-- Church logo and church name if enabled.
+- Church branding as the church chooses: its name, its Logo (as wide as the sidebar allows), its Icon, or its Icon beside its name.
 - Group/folder hierarchy.
 - Module icons + labels.
 - Module sub-navigation.
@@ -421,11 +422,13 @@ Expanded state:
 
 Collapsed state:
 
-- Logo only if branding is enabled.
+- A logo only, when the chosen branding shows one: the Icon, or the Logo when it is the only one.
 - Navigation icons only.
 - Clear accessible tooltips/labels for icon-only controls.
 
-Sidebar branding has four settings: the church's name only (the default), logo only, name and logo, or hidden. Hidden removes the whole branding card and the space it takes, and never substitutes product branding. It is a sidebar presentation preference only: the configured church name and logo stay stored and available for their other uses. Decided by the maintainer on 2026-12-04 (Stage 2.5a slice S4; ADR 0102 §9). The owner chooses it at the top of Settings → Navigation, beside a live picture of the sidebar, not in Branding (ADR 0134).
+Sidebar branding has five settings, chosen at the top of Settings → Navigation beside a live picture of the sidebar (ADR 0134): Name (the default), Logo, Icon, Name and icon, or Hidden. Hidden removes the whole branding region and the space it takes, expanded and collapsed, and never substitutes product branding; the sidebar's collapse button then sits above the account area. It is a sidebar presentation preference only: the configured church name and logos stay stored and available for their other uses. Hidden was decided by the maintainer on 2026-12-04 (Stage 2.5a slice S4; ADR 0102 §9), the five settings on 2026-12-21 (ADR 0133), and the names Logo and Icon on 2026-12-25.
+
+Each setting names the logo it shows, so no second control picks one: Logo shows the church's Logo, its full logo or wordmark; Icon shows its Icon, a smaller emblem; and Name and icon shows the Icon beside the name. The collapsed sidebar shows the Icon for every setting that shows a logo. A setting whose logo isn't set uses the other logo, then the name, so the sidebar is never blank unless Hidden is chosen. A logo always keeps its own shape: never cropped, stretched, or held in a square when it is a wordmark.
 
 No persistent top navigation bar is required for ordinary application navigation.
 
@@ -760,7 +763,7 @@ Settings is the canonical home for shared/global administration.
 
 The current platform Settings destinations are:
 
-- Branding: the church's name and logo (General joined it, ADR 0129).
+- Branding: the church's name and logos (General joined it, ADR 0129; two logos, ADR 0133).
 - Navigation: what the top of the sidebar shows, then the sidebar's groups (ADR 0067, ADR 0134).
 - Displays.
 - Discover.

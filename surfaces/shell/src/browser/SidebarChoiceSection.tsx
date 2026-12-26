@@ -96,7 +96,7 @@ export function SidebarChoiceSection(props: {
   const presentation =
     view === undefined || value === undefined
       ? undefined
-      : { logo: view.logo, name: view.name, sidebar: value };
+      : { compactLogo: view.compactLogo, logo: view.logo, name: view.name, sidebar: value };
   const note =
     presentation === undefined ? undefined : sidebarChoiceNote(presentation, presentation.sidebar);
 

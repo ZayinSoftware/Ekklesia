@@ -7,6 +7,10 @@ const LOGO_TILE_HEIGHT = "7.75rem";
 /** A logo's height in the sidebar's picture (SidebarPreview) on Settings → Navigation. */
 const PREVIEW_LOGO_HEIGHT = "2.25rem";
 
+/** How tall the full logo may be alone at the top of the sidebar (ADR 0133): a wordmark is held by the
+ * row's width first, so this only lets a less wide full logo grow past a control's height. */
+const FULL_LOGO_HEIGHT = "3.5rem";
+
 /** A save status line's height (SaveStatus): one line of small text, and a text-sized button. */
 const SAVE_STATUS_HEIGHT = "1.5rem";
 
@@ -151,12 +155,14 @@ export const SHELL_STYLESHEET = `
   min-width: 0;
 }
 
-/* Only ever an image (ADR 0102 §9): as tall as a control, as wide as its own shape needs, and never
-   wider than the card. */
+/* Only ever an image (ADR 0102 §9), in its own shape: never cropped, stretched, or made larger than
+   the file itself is (a small PNG stays its size). At most as tall as a control and never wider than
+   the card. */
 .ek-shell-brand__logo {
   display: block;
   flex: 0 1 auto;
-  height: ${designToken("control.height-md")};
+  height: auto;
+  max-height: ${designToken("control.height-md")};
   max-width: 100%;
   min-width: 0;
   object-fit: contain;
@@ -166,6 +172,16 @@ export const SHELL_STYLESHEET = `
 
 .ek-shell-brand[data-brand="both"] .ek-shell-brand__logo {
   max-width: 40%;
+}
+
+/* A logo alone (ADR 0133): the compact logo a little larger than beside the name, and the full logo
+   free to use the row's whole width, taller still where its shape leaves room for it. */
+.ek-shell-brand[data-brand="logo"][data-logo="compact"] .ek-shell-brand__logo {
+  max-height: ${designToken("control.height-lg")};
+}
+
+.ek-shell-brand[data-brand="logo"][data-logo="full"] .ek-shell-brand__logo {
+  max-height: ${FULL_LOGO_HEIGHT};
 }
 
 /* A long name wraps onto a second line and stops there; the whole name is its tooltip. */
@@ -188,7 +204,7 @@ export const SHELL_STYLESHEET = `
 }
 
 .ek-shell-brand[data-stacked="true"] .ek-shell-brand__logo {
-  height: ${designToken("control.height-sm")};
+  max-height: ${designToken("control.height-sm")};
   max-width: 100%;
 }
 
@@ -203,6 +219,7 @@ export const SHELL_STYLESHEET = `
 }
 
 .ek-shell-sidebar[data-sidebar="collapsed"] .ek-shell-brand__logo {
+  max-height: ${designToken("control.height-md")};
   object-position: center;
 }
 
@@ -2232,20 +2249,44 @@ html:has(.ek-shell-mobile-bar) {
 }
 
 /* The logo: a raised tile with the logo centred in it, and the tile's status beneath. */
+/* The two logos side by side (ADR 0133), the Logo's tile twice as wide as the Icon's and as tall,
+   each named beneath it with how its latest change went. Where both don't fit, the Icon goes under
+   the Logo. A refused file is named beneath them both. */
 .ek-shell-logos {
   display: grid;
   gap: ${designToken("spacing.sm")};
+  min-width: 0;
+}
+
+.ek-shell-logos__row {
+  align-items: start;
+  display: flex;
+  flex-wrap: wrap;
+  gap: ${designToken("spacing.md")} ${designToken("spacing.lg")};
+  min-width: 0;
+}
+
+.ek-shell-logo-slot {
+  display: grid;
+  gap: ${designToken("spacing.xs")};
   justify-items: start;
   min-width: 0;
 }
 
-.ek-shell-logos .ek-inline-notice {
-  justify-self: stretch;
+/* Each logo's caption is the panel's lower edge, so the panel adds only a little to it. */
+.ek-shell-logo-slot__caption {
+  align-items: center;
+  display: flex;
+  gap: ${designToken("spacing.sm")};
+  margin-bottom: calc(-1 * ${designToken("spacing.sm")});
+  min-width: 0;
 }
 
-/* The logo's status line is the panel's lower edge, so the panel adds only a little to it. */
-.ek-shell-logos > .ek-shell-save-status:last-child {
-  margin-bottom: calc(-1 * ${designToken("spacing.sm")});
+.ek-shell-logo-slot__label {
+  color: ${designToken("text.secondary")};
+  font-size: ${designToken("typography.size-sm")};
+  font-weight: ${designToken("typography.weight-medium")};
+  line-height: ${designToken("typography.line-height-tight")};
 }
 
 .ek-shell-logo-tile {
@@ -2265,6 +2306,12 @@ html:has(.ek-shell-mobile-bar) {
     background-color ${designToken("motion.duration-short")} ease,
     border-color ${designToken("motion.duration-short")} ease;
   width: calc(${LOGO_TILE_HEIGHT} * 2);
+}
+
+/* The Icon's tile: a square as tall as the Logo's. */
+.ek-shell-logo-tile[data-shape="compact"] {
+  padding: ${designToken("spacing.md")};
+  width: ${LOGO_TILE_HEIGHT};
 }
 
 .ek-shell-logo-tile[data-dragging="true"] {
@@ -2592,12 +2639,21 @@ html:has(.ek-shell-mobile-bar) {
   display: none;
 }
 
+/* The sidebar's logo sizes, scaled to the picture. */
 .ek-shell-sidebar-preview .ek-shell-brand__logo {
-  height: ${PREVIEW_LOGO_HEIGHT};
+  max-height: ${PREVIEW_LOGO_HEIGHT};
+}
+
+.ek-shell-sidebar-preview .ek-shell-brand[data-brand="logo"][data-logo="compact"] .ek-shell-brand__logo {
+  max-height: calc(${PREVIEW_LOGO_HEIGHT} * 1.2);
+}
+
+.ek-shell-sidebar-preview .ek-shell-brand[data-brand="logo"][data-logo="full"] .ek-shell-brand__logo {
+  max-height: calc(${PREVIEW_LOGO_HEIGHT} * 1.4);
 }
 
 .ek-shell-sidebar-preview .ek-shell-brand[data-stacked="true"] .ek-shell-brand__logo {
-  height: calc(${PREVIEW_LOGO_HEIGHT} * 0.75);
+  max-height: calc(${PREVIEW_LOGO_HEIGHT} * 0.75);
 }
 
 .ek-shell-sidebar-preview__nav {

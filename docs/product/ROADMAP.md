@@ -935,7 +935,7 @@ After bootstrap, normal product configuration should move into a browser-based f
 
 - **[2.5b]** Initial administrator enrollment. There is no permanent owner: the first account receives revocable administrative roles only (ADR 0077). Any password it sets follows the Stage 2 password security policy.
 - **[2.5b]** Governance establishment and keyholder enrollment (passkeys or security keys), through a bootstrap ceremony that keeps the first operator from silently establishing permanent unilateral control. A church may have only one technical administrator, but should establish independent governance keyholders.
-- **[2.5a]** Church/instance identity and branding basics: the church's name, one logo, and whether either is shown, edited in Settings at run time (Core ADR 0102 §9; ADR 0046, revised).
+- **[2.5a]** Church/instance identity and branding basics: the church's name, one logo, and whether either is shown, edited in Settings at run time (Core ADR 0102 §9; ADR 0046, revised). That logo is the church's Logo, its full logo or wordmark. After 0.2.11 (the maintainer's decision of 2026-12-24), an optional Icon, a smaller emblem, extends these basics, with five sidebar choices in Settings → Navigation: Name, Logo, Icon, Name and icon, or Hidden (Core ADR 0133, ADR 0134).
 - **[2.5a]** Mail configuration in the Dashboard, behind a boundary that gives the API no general access to host configuration or secrets, and that nothing writing only the database can redirect (Core ADR 0102 §10).
 - **[2.5a]** Required platform service configuration.
 - **[2.5a]** Initial module choices/installation where appropriate.

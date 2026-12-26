@@ -1,0 +1,13 @@
+-- The compact logo and the sidebar's fifth choice (ADR 0133). The compact logo is optional, beside the
+-- full logo, which keeps the `logo_*` columns and every installation's existing logo. It starts empty,
+-- so an upgraded installation shows exactly what it showed before until its owner adds one. Its rules
+-- are the full logo's. The sidebar gains `compact-logo` (the compact logo alone); every stored choice
+-- keeps its meaning, `logo` now named "Full logo only".
+ALTER TABLE "ekklesia_core_installation_branding" DROP CONSTRAINT "ekklesia_core_installation_branding_sidebar_check";--> statement-breakpoint
+ALTER TABLE "ekklesia_core_installation_branding" ADD COLUMN "compact_logo_media_type" text;--> statement-breakpoint
+ALTER TABLE "ekklesia_core_installation_branding" ADD COLUMN "compact_logo_bytes" "bytea";--> statement-breakpoint
+ALTER TABLE "ekklesia_core_installation_branding" ADD COLUMN "compact_logo_digest" text;--> statement-breakpoint
+ALTER TABLE "ekklesia_core_installation_branding" ADD COLUMN "compact_logo_revision" bigint DEFAULT 0 NOT NULL;--> statement-breakpoint
+ALTER TABLE "ekklesia_core_installation_branding" ADD CONSTRAINT "ekklesia_core_installation_branding_compact_logo_check" CHECK (("ekklesia_core_installation_branding"."compact_logo_media_type" is null and "ekklesia_core_installation_branding"."compact_logo_bytes" is null and "ekklesia_core_installation_branding"."compact_logo_digest" is null) or ("ekklesia_core_installation_branding"."compact_logo_media_type" is not null and "ekklesia_core_installation_branding"."compact_logo_bytes" is not null and "ekklesia_core_installation_branding"."compact_logo_digest" is not null and "ekklesia_core_installation_branding"."compact_logo_media_type" in ('image/png', 'image/svg+xml') and octet_length("ekklesia_core_installation_branding"."compact_logo_bytes") between 1 and 262144 and "ekklesia_core_installation_branding"."compact_logo_digest" = encode(sha256("ekklesia_core_installation_branding"."compact_logo_bytes"), 'hex')));--> statement-breakpoint
+ALTER TABLE "ekklesia_core_installation_branding" ADD CONSTRAINT "ekklesia_core_installation_branding_compact_logo_revision_check" CHECK ("ekklesia_core_installation_branding"."compact_logo_revision" >= 0);--> statement-breakpoint
+ALTER TABLE "ekklesia_core_installation_branding" ADD CONSTRAINT "ekklesia_core_installation_branding_sidebar_check" CHECK ("ekklesia_core_installation_branding"."sidebar" in ('name', 'compact-logo', 'logo', 'both', 'hidden'));
