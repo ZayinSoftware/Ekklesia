@@ -49,10 +49,11 @@ per repository, and a module that missed one would keep releasing with the old c
    Neither repository has a release workflow yet, so neither can sign anything.
 5. **First-party modules share one release tool, kept in this repository.** It is Signage's tool made
    independent of the module's name. A module's workflow fetches it from a released Ekklesia at a full
-   commit, as Signage's already does for the verifier, and runs it from there. Each module keeps its own
-   `release.yml`, because the signing identity is that repository's workflow, and its own release App,
-   `release` environment and records. The tool is a separate change, with its tests, and passes a
-   security review before any module uses it.
+   commit, as Signage's already does for the verifier, and runs it from there. Each module has its own
+   `release.yml`, because the signing identity is that repository's workflow, but its text is the tool's
+   own copy, unchanged, and the tool refuses to release from any other. Each module also has its own
+   release App, `release` environment and records. The tool is a separate change, with its tests, and
+   passes a security review before any module uses it.
 6. **Signage keeps its own copy until the maintainer decides to move it.** Its first GitHub release does
    not wait for this.
 
