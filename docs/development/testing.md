@@ -1886,6 +1886,14 @@ These need Docker and build images locally; nothing is pushed or published.
 
   It then builds again from the same checkout with a populated `modules/` directory, and requires
   the same checks and an identical runtime file system. CI's `image-build` job runs it.
+- `bash scripts/test-setup-page.sh` proves the browser setup's pairing (ADR 0135 §4) as a person meets
+  it. It builds the setup connector's image, runs it as the installer does (unprivileged, read-only,
+  no capabilities, one published UDP port) and pairs the built page with it in Chromium, Firefox and
+  WebKit: the code typed and scanned, a wrong code, five wrong codes, a second browser, a second tab, a
+  reload, a lost connection, a release's own page, no server at all, and, on a computer with IPv6, a
+  page that came over it. The browsers are Playwright's own image, by digest. CI's `image-build` job
+  runs it. Real Safari, on a Mac and an iPhone, is checked by hand before a release that changes the
+  pairing.
 - `pnpm deploy:smoke` (`scripts/smoke-deploy.sh`) runs the reference deployment end to end on the
   generic image with empty module storage. With `EKKLESIA_SMOKE_TOPOLOGY=split`, the same image also
   runs the installed-module lifecycle:

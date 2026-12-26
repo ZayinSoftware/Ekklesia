@@ -1,0 +1,15 @@
+{
+  "name": "@ekklesia/setup",
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": {
+    "@ekklesia/design-tokens": "workspace:*",
+    "@ekklesia/setup-link": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "ekklesia": {
+    "layer": "surface"
+  }
+}

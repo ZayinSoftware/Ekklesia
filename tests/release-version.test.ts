@@ -2,7 +2,6 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { copyVersionedFiles, repositoryRoot } from "./release-test-support.ts";
 import { PUBLIC_PACKAGES } from "../scripts/package-release.ts";
 import {
   applyVersionBump,
@@ -17,6 +16,7 @@ import {
   VersionEditError,
   versionedTreeProblems,
 } from "../scripts/release-version.ts";
+import { copyVersionedFiles, repositoryRoot } from "./release-test-support.ts";
 
 describe("release versions", () => {
   it("accepts only MAJOR.MINOR.PATCH", () => {
@@ -175,6 +175,7 @@ describe("the version edit", () => {
     expect(result.from).toBe(baseVersion);
     expect([...result.changed]).toEqual([
       "apps/api/package.json",
+      "apps/setup/package.json",
       "core/package.json",
       "package.json",
       "packages/contracts/package.json",
@@ -185,8 +186,10 @@ describe("the version edit", () => {
       "packages/module-ui-build/package.json",
       "packages/module-ui-host/package.json",
       "packages/module-ui-sdk/package.json",
+      "packages/setup-link/package.json",
       "packages/typescript-config/package.json",
       "packages/ui/package.json",
+      "surfaces/setup/package.json",
       "surfaces/shell/package.json",
       "tests/fixtures/standalone-module/package.json",
     ]);

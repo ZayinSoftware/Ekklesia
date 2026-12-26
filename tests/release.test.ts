@@ -1467,11 +1467,11 @@ describe("the release commit", () => {
   it("is the base commit plus the version edit and nothing else", async () => {
     const result = await makeReleaseCommit(env(), await plan(), await out());
     expect(result).toMatchObject({ created: true, parent: repository.main, source: "edit" });
-    expect(result.changed).toHaveLength(15);
+    expect(result.changed).toHaveLength(18);
     const changed = (
       await runGit(repository.checkout, ["diff", "--name-only", repository.main, result.commit])
     ).split("\n");
-    expect(changed).toHaveLength(15);
+    expect(changed).toHaveLength(18);
     expect(await runGit(repository.checkout, ["show", `${result.commit}:package.json`])).toContain(
       '"version": "0.2.11"',
     );

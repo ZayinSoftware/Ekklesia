@@ -1,0 +1,29 @@
+<!doctype html>
+<html data-ekklesia-appearance="system" data-ekklesia-motion="system" lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <!-- GitHub Pages sends no headers of ours, so the policy is here, before anything it governs. Only
+         this page's own files, and WebAssembly for the pairing exchange. It may open no connection
+         but the one to the server (WebRTC, which no directive covers), and nothing inline runs. -->
+    <meta
+      content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'"
+      http-equiv="Content-Security-Policy"
+    />
+    <!-- The page's address holds the server's. Nothing this page links to is told either. -->
+    <meta content="no-referrer" name="referrer" />
+    <meta content="noindex" name="robots" />
+    <meta
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+      name="viewport"
+    />
+    <meta content="light dark" name="color-scheme" />
+    <link href="data:," rel="icon" />
+    <link href="./setup.css" rel="stylesheet" />
+    <title>Server setup</title>
+  </head>
+  <body class="ek-root">
+    <div id="setup"></div>
+    <noscript>This page needs JavaScript.</noscript>
+    <script src="./app.js" type="module"></script>
+  </body>
+</html>

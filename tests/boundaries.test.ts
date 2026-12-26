@@ -238,6 +238,26 @@ describe("repository dependency boundaries", () => {
     ]);
   });
 
+  it("keeps the browser setup apart from the platform, in both directions", async () => {
+    // The connector is what a stranger on the network can reach (ADR 0135 §3). The fixture's page
+    // legally uses the pairing messages and the design tokens.
+    const result = await checkBoundaries(path.join(fixtures, "setup-stands-alone"));
+
+    expect(
+      result.violations
+        .map(({ from, rule, to }) => [from, rule, to])
+        .filter(([from]) => from?.endsWith(".ts")),
+    ).toEqual([
+      ["apps/api/src/index.ts", "setup-stands-alone", "packages/setup-link"],
+      ["apps/setup/src/index.ts", "setup-stands-alone", "core"],
+      ["packages/setup-link/src/index.ts", "setup-stands-alone", "packages/design-tokens"],
+      ["surfaces/dashboard/src/index.ts", "setup-stands-alone", "packages/setup-link"],
+    ]);
+    expect(new Set(result.violations.map(({ rule }) => rule))).toEqual(
+      new Set(["setup-stands-alone"]),
+    );
+  });
+
   it("still rejects a module reaching for a bundler plugin ecosystem", async () => {
     // Module authors do not configure a bundler; `@ekklesia/module-ui-build` owns that entirely.
     const result = await checkBoundaries(path.join(fixtures, "module-ui-bundler-plugin"));

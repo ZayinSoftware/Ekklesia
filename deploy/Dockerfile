@@ -32,7 +32,9 @@ RUN corepack enable && corepack install
 # manifests: the lockfile, workspace configuration, and the package.json of every platform package
 # the runtime needs, at their repository paths. Dependency installation keys on these alone, so a
 # source-only change reuses the installed layers. The module template is a workspace package but not
-# part of the platform, so neither its manifest nor its dependencies reach the runtime.
+# part of the platform, so neither its manifest nor its dependencies reach the runtime. Nor do the
+# setup page's and its connector's (ADR 0135): they run before there is an installation, from GitHub
+# Pages and from an image of their own (deploy/setup-connector.Dockerfile).
 # ---------------------------------------------------------------------------------------------------
 FROM base AS manifests
 WORKDIR /context
@@ -43,7 +45,8 @@ RUN set -eu; \
     for manifest in apps/*/package.json core/package.json packages/*/package.json \
                     surfaces/*/package.json; do \
       if [ -f "$manifest" ]; then install -D -m 0644 "$manifest" "/manifests/$manifest"; fi; \
-    done
+    done; \
+    rm -r /manifests/apps/setup /manifests/packages/setup-link /manifests/surfaces/setup
 
 # ---------------------------------------------------------------------------------------------------
 # build: full install, validation, build, then the exact runtime file set.
@@ -71,8 +74,8 @@ RUN pnpm boundaries && pnpm modules:validate && pnpm migrations:validate && pnpm
 #   - Core's migrations, `core/drizzle/` with its `meta/` journal;
 #   - Core's data, `core/data/`: the bundled common-password list and its manifest (ADR 0101 §4),
 #     which Core reads beside `dist/` and checks against the digest pinned in its source.
-# Never a module and never the module template. `node_modules` comes from the production-only
-# install below, never from this stage.
+# Never a module, the module template, or the setup page and its connector. `node_modules` comes from
+# the production-only install below, never from this stage.
 RUN set -eu; \
     mkdir -p /runtime/core; \
     for package in apps/* core packages/* surfaces/*; do \
@@ -81,6 +84,7 @@ RUN set -eu; \
         cp -a "$package/dist" "/runtime/$package/dist"; \
       fi; \
     done; \
+    rm -r /runtime/apps/setup /runtime/packages/setup-link /runtime/surfaces/setup; \
     cp -a core/drizzle /runtime/core/drizzle; \
     cp -a core/data /runtime/core/data
 
