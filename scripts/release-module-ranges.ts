@@ -15,6 +15,12 @@ import { compareVersions, type ParsedVersion, parseVersion } from "./release-ver
  * while it is higher than every GitHub release of that module. An unverified GitHub release at or
  * above the record stops the gate with a report: it is neither trusted nor skipped. Unreadable,
  * unverified or excluded means refused.
+ *
+ * A module is trusted before its first release, so an installation can install that release (ADR 0141).
+ * Until then the same file says so under `unreleased`, and the gate passes it only while GitHub lists
+ * no published release of it at all: nothing is installed that a platform release could strand. From
+ * its first release on, that statement counts for nothing. A module with no release and no such
+ * statement is refused.
  */
 
 export const FIRST_PARTY_MODULES_FILE = ".github/first-party-modules.txt";
@@ -42,6 +48,12 @@ export interface ModuleReleaseRecord {
   readonly verifiedFrom: string;
   /** The day it was checked, `YYYY-MM-DD`. */
   readonly verifiedOn: string;
+}
+
+/** One reviewed statement that a trusted module has made no release yet (ADR 0141). */
+export interface UnreleasedModule {
+  readonly repository: string;
+  readonly module: string;
 }
 
 /** What verifying a GitHub release of a module established. */
@@ -89,6 +101,7 @@ export function firstPartyModulesFromFile(text: string): string[] {
  * and version are refused, whether or not they agree. */
 export function moduleReleaseRecordsFromFile(text: string): {
   records: ModuleReleaseRecord[];
+  unreleased: UnreleasedModule[];
   problems: string[];
 } {
   const where = FIRST_PARTY_MODULE_RELEASES_FILE;
@@ -96,16 +109,25 @@ export function moduleReleaseRecordsFromFile(text: string): {
   try {
     parsed = JSON.parse(text);
   } catch {
-    return { problems: [`${where} is not JSON.`], records: [] };
+    return { problems: [`${where} is not JSON.`], records: [], unreleased: [] };
   }
-  const file = parsed as { firstPartyModuleReleases?: unknown; releases?: unknown };
+  const file = parsed as {
+    firstPartyModuleReleases?: unknown;
+    releases?: unknown;
+    unreleased?: unknown;
+  };
   if (
     typeof parsed !== "object" ||
     parsed === null ||
     file.firstPartyModuleReleases !== MODULE_RELEASES_FORMAT ||
-    !Array.isArray(file.releases)
+    !Array.isArray(file.releases) ||
+    (file.unreleased !== undefined && !Array.isArray(file.unreleased))
   ) {
-    return { problems: [`${where} is not a record file this release reads.`], records: [] };
+    return {
+      problems: [`${where} is not a record file this release reads.`],
+      records: [],
+      unreleased: [],
+    };
   }
   const records: ModuleReleaseRecord[] = [];
   const problems: string[] = [];
@@ -146,7 +168,32 @@ export function moduleReleaseRecordsFromFile(text: string): {
     }
     records.push(record as ModuleReleaseRecord);
   }
-  return { problems, records };
+  const unreleased: UnreleasedModule[] = [];
+  for (const [index, entry] of ((file.unreleased ?? []) as unknown[]).entries()) {
+    const module = entry as Partial<UnreleasedModule> | null;
+    if (
+      module === null ||
+      typeof module !== "object" ||
+      typeof module.repository !== "string" ||
+      !REPOSITORY.test(module.repository) ||
+      typeof module.module !== "string" ||
+      module.module === ""
+    ) {
+      problems.push(`${where} unreleased entry ${index + 1} is incomplete or malformed.`);
+      continue;
+    }
+    if (
+      records.some((record) => record.repository === module.repository) ||
+      unreleased.some((other) => other.repository === module.repository)
+    ) {
+      problems.push(
+        `${where} says ${module.repository} has no release yet, and records it elsewhere too. Conflicting records are refused.`,
+      );
+      continue;
+    }
+    unreleased.push({ module: module.module, repository: module.repository });
+  }
+  return { problems, records, unreleased };
 }
 
 const versionOf = (value: string) => parseVersion(value) as ParsedVersion;
@@ -171,6 +218,7 @@ export async function firstPartyModuleRangeVerdict(
   contracts: ModuleRangeContracts,
   options: {
     readonly records?: readonly ModuleReleaseRecord[];
+    readonly unreleased?: readonly UnreleasedModule[];
     readonly verify?: ModuleReleaseVerifier;
   } = {},
 ): Promise<ModuleRangeVerdict> {
@@ -183,13 +231,14 @@ export async function firstPartyModuleRangeVerdict(
     };
     // The module's repository must be readable, record or not: it is read anonymously, because the
     // module repositories are public and no credential of this repository belongs there.
-    let releases: ReleaseObject[];
+    let listed: ReleaseObject[];
     try {
-      releases = releasedVersions(await listReleases(environment, { anonymous: true, repository }));
+      listed = await listReleases(environment, { anonymous: true, repository });
     } catch {
       refuse(`${repository}'s releases could not be listed.`);
       continue;
     }
+    const releases = releasedVersions(listed);
     const record = (options.records ?? [])
       .filter((entry) => entry.repository === repository)
       .sort((left, right) => compare(right.version, left.version))[0];
@@ -251,6 +300,13 @@ export async function firstPartyModuleRangeVerdict(
         platform: record.compatibility.platform,
         where: `${repository} ${record.version}, an archived release (reviewed record, ${FIRST_PARTY_MODULE_RELEASES_FILE})`,
       };
+    }
+    const awaited = (options.unreleased ?? []).find((entry) => entry.repository === repository);
+    if (decided === undefined && awaited !== undefined && listed.every((entry) => entry.draft)) {
+      basis.push(
+        `${awaited.module}: ${repository} has made no release yet (reviewed record, ${FIRST_PARTY_MODULE_RELEASES_FILE})`,
+      );
+      continue;
     }
     if (decided === undefined) {
       refuse(`${repository} has no release this gate can read.`);

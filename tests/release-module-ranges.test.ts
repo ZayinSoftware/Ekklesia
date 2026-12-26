@@ -17,6 +17,7 @@ import {
   type ModuleReleaseRecord,
   type ModuleReleaseVerifier,
   moduleReleaseRecordsFromFile,
+  type UnreleasedModule,
 } from "../scripts/release-module-ranges.ts";
 import { repositoryRoot, runGit } from "./release-test-support.ts";
 
@@ -99,12 +100,14 @@ const verdict = (
   version: string,
   options: {
     records?: ModuleReleaseRecord[];
+    unreleased?: UnreleasedModule[];
     verify?: ModuleReleaseVerifier;
     environment?: GitHubEnvironment;
   } = {},
 ) =>
   firstPartyModuleRangeVerdict(options.environment ?? environment, version, [SIGNAGE], contracts, {
     records: options.records ?? [record()],
+    unreleased: options.unreleased ?? [],
     ...(options.verify === undefined ? {} : { verify: options.verify }),
   });
 
@@ -151,9 +154,13 @@ afterEach(async () => {
 });
 
 describe("the files the gate reads", () => {
-  it("lists Signage, one Owner/Repository a line, comments ignored", async () => {
+  it("lists each module, one Owner/Repository a line, comments ignored", async () => {
     const text = await readFile(path.join(repositoryRoot, FIRST_PARTY_MODULES_FILE), "utf8");
-    expect(firstPartyModulesFromFile(text)).toEqual(["ZayinSoftware/Signage"]);
+    expect(firstPartyModulesFromFile(text)).toEqual([
+      "ZayinSoftware/Signage",
+      "ZayinSoftware/Announcements",
+      "ZayinSoftware/Calendar",
+    ]);
     expect(firstPartyModulesFromFile("# x\nZayin/Signage # first\nnot a repo\n\n")).toEqual([
       "Zayin/Signage",
     ]);
@@ -415,6 +422,92 @@ describe("it fails closed", () => {
       ),
     ]);
     expect(result.basis).toEqual([]);
+  });
+
+  describe("a module that has made no release yet (ADR 0141)", () => {
+    const unreleased = [{ module: "signage", repository: SIGNAGE }];
+
+    it("passes while GitHub lists none, and says why", async () => {
+      const result = await verdict("0.2.11", { records: [], unreleased });
+      expect(result.problems).toEqual([]);
+      expect(result.basis).toEqual([
+        `signage: ${SIGNAGE} has made no release yet (reviewed record, ${FIRST_PARTY_MODULE_RELEASES_FILE})`,
+      ]);
+    });
+
+    it("counts for nothing from its first release on: that release is verified and read", async () => {
+      await release("v0.1.0", { prerelease: true });
+      const unverified = await verdict("0.2.11", { records: [], unreleased });
+      expect(unverified.problems).toEqual([
+        expect.stringContaining("whose release authorization is not verified"),
+      ]);
+      const excluded = await verdict("0.2.11", {
+        records: [],
+        unreleased,
+        verify: verifierOf({ "v0.1.0": await signageManifest("0.1.0", ">=0.2.12 <0.3.0") }),
+      });
+      expect(excluded.problems).toEqual([expect.stringContaining("which excludes 0.2.11")]);
+    });
+
+    it("is refused when any release is published, even under a tag the gate does not read", async () => {
+      await release("nightly");
+      const result = await verdict("0.2.11", { records: [], unreleased });
+      expect(result.problems).toEqual([
+        expect.stringContaining(`${SIGNAGE} has no release this gate can read.`),
+      ]);
+    });
+
+    it("is refused when its releases cannot be listed", async () => {
+      const result = await verdict("0.2.11", {
+        environment: { ...environment, apiUrl: "http://127.0.0.1:9" },
+        records: [],
+        unreleased,
+      });
+      expect(result.problems).toEqual([
+        expect.stringContaining(`${SIGNAGE}'s releases could not be listed.`),
+      ]);
+    });
+
+    it("speaks only for the module it names", async () => {
+      const result = await verdict("0.2.11", {
+        records: [],
+        unreleased: [{ module: "calendar", repository: "Zayin/Calendar" }],
+      });
+      expect(result.problems).toEqual([
+        expect.stringContaining(`${SIGNAGE} has no release this gate can read.`),
+      ]);
+    });
+
+    it("is read from the reviewed file, and refused when malformed or contradicted", async () => {
+      const text = await readFile(
+        path.join(repositoryRoot, FIRST_PARTY_MODULE_RELEASES_FILE),
+        "utf8",
+      );
+      expect(moduleReleaseRecordsFromFile(text)).toMatchObject({
+        problems: [],
+        unreleased: [
+          { module: "announcements", repository: "ZayinSoftware/Announcements" },
+          { module: "calendar", repository: "ZayinSoftware/Calendar" },
+        ],
+      });
+      const file = (entries: unknown, releases: unknown[] = []) =>
+        moduleReleaseRecordsFromFile(
+          JSON.stringify({ firstPartyModuleReleases: 1, releases, unreleased: entries }),
+        );
+      expect(file("all").problems).toEqual([expect.stringContaining("not a record file")]);
+      for (const entry of [null, {}, { module: "", repository: SIGNAGE }, { module: "signage" }]) {
+        expect(file([entry])).toMatchObject({
+          problems: [expect.stringContaining("unreleased entry 1 is incomplete or malformed")],
+          unreleased: [],
+        });
+      }
+      expect(file(unreleased, [record()]).problems).toEqual([
+        expect.stringContaining("Conflicting records are refused"),
+      ]);
+      expect(file([...unreleased, ...unreleased]).problems).toEqual([
+        expect.stringContaining("Conflicting records are refused"),
+      ]);
+    });
   });
 
   it("refuses a module with neither a record nor a release", async () => {

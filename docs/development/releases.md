@@ -110,7 +110,7 @@ could not be downloaded, finishes nothing either, until a run can check it.
 | `prepare` (read-only, no secret) | Check the release is allowed | Both actors, `main`, the version (in `main`'s development line, and the next release of that line after every tag, every release made before the move to GitHub, and every published version), existing tags, releases, branches and packages, one release at a time, and CI on `main`'s tip, by identity |
 | | Make the release commit | `main`'s tip plus the version edit and **nothing else**, locally |
 | | Check out, install, verify | `pnpm install --frozen-lockfile` and `pnpm verify` on that commit |
-| | Check every first-party module admits the version | Each module in `.github/first-party-modules.txt` (Signage): its latest release's `compatibility.platform` must admit the version, or the release is refused ([below](#first-party-modules)) |
+| | Check every first-party module admits the version | Each module in `.github/first-party-modules.txt`: its latest release's `compatibility.platform` must admit the version, or the release is refused ([below](#first-party-modules)) |
 | | Build, reproduce, and consume the train | The package gate ([below](#proving-the-artifacts)), from that commit |
 | | Seal | Writes the release manifest ([below](#the-release-manifest-of-a-release)); its SHA-256 is a job output |
 | `publish` (`release` environment) | Check who started this attempt | Both actors again, before any credential is used |
@@ -235,10 +235,10 @@ with its identity. A repository whose checks are not defined there authorizes no
 | Repository | Required checks |
 | --- | --- |
 | `ZayinSoftware/Ekklesia` | `published-bytes` (npm serves the sealed bytes), `npm-provenance` (each package's provenance, [Provenance verification](#provenance-verification)), `npm-audit-signatures` |
-| `ZayinSoftware/Signage` | `release-commit` (its pull request gate, on the release commit), `module-package` (the package validates and names the version and release commit), `integration` (installed and run in the pinned Ekklesia), `corresponding-source` (built and verified), `published-bytes` (the draft holds exactly the sealed files) |
+| Each first-party module: `ZayinSoftware/Signage`, `ZayinSoftware/Announcements`, `ZayinSoftware/Calendar` | `release-commit` (its pull request gate, on the release commit), `module-package` (the package validates and names the version and release commit), `integration` (installed and run in the pinned Ekklesia), `corresponding-source` (built and verified), `published-bytes` (the draft holds exactly the sealed files) |
 
-Signage's release workflow records these when it signs its own authorization (ADR 0108 §14).
-Renaming one is a change to every installer that verifies Signage, so a check is only ever added.
+A module's release workflow records these when it signs its own authorization (ADR 0108 §14).
+Renaming one is a change to every installer that verifies a module, so a check is only ever added.
 
 ### One authorization per version
 
@@ -447,12 +447,22 @@ reading the module's releases anonymously (ADR 0108 §12):
   manifest was checked. It is used only while it is higher than every GitHub release of the module. A
   verified release of the same version with another manifest, or two records of one version, is
   refused.
-- A module whose releases cannot be listed, or that has neither a release nor a record, is refused
-  the same way, never assumed compatible.
+- A module that has **made no release yet** is named under `unreleased` in the same file (ADR 0141). It
+  passes only while GitHub lists no published release of it, under any tag. From its first release on,
+  the statement counts for nothing and the release is verified like any other.
+- A module whose releases cannot be listed, or that has neither a release, a record nor that statement,
+  is refused the same way, never assumed compatible.
 
 **Nothing overrides a refusal** (ADR 0108 §12): there is no input, variable or flag that lets a
 release pass a module that excludes it, or one whose release cannot be read or verified. The fix is
 to publish a release of the module whose range admits the version first, then release the platform.
+
+**Adding a first-party module** is one reviewed pull request, made before the module's first release, so
+that the installers of the next Ekklesia release accept it (ADR 0141). It adds the module to
+`.github/first-party-modules.txt`, to `SIGNERS` in `deploy/scripts/release-authorization.mjs` with its
+numeric repository ID (`gh api repos/<owner>/<repository> --jq .id`), to `deploy/module-catalog`, and to
+`unreleased` in `.github/first-party-module-releases.json`. Remove the `unreleased` entry in any pull
+request after the module's first release.
 
 `pnpm doctor` names the same thing on an installation: each installed module whose range excludes
 the next minor release (`modules.compatibility`).
