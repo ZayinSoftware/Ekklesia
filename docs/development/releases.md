@@ -1,23 +1,15 @@
 # Releases and the public package train
 
-> **Publishing is not enabled on GitHub yet.** The first step of every job that starts a Release
-> Ekklesia run refuses it, unless it is a **dry run**: a dry run holds no secret, writes nothing,
-> and never reaches `publish`, and ADR 0108 §16 wants a green one on `main` before publishing is
-> enabled. An **Abandon** run is refused whatever its inputs. This page describes the GitHub-native
-> release process
-> ([ADR 0108](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)):
-> the release tool speaks GitHub's release API and npm's staged publishing, with
-> the release App's token, the `release` environment, the pinned npm, the read-only `verify` job, and
-> the `authorize` job that signs each release's authorization, once per version, with a copy kept
-> beyond Write's reach ([One authorization per version](#one-authorization-per-version)). The
-> installer requires that authorization before it runs any release code
-> ([Verifying a release authorization](#verifying-a-release-authorization), #7). The maintainer
-> enables publishing in a reviewed pull request, once the settings in
-> [Configuration the release relies on](#configuration-the-release-relies-on) are in place and a dry
-> run on `main` is green.
-> Versions continue from the releases
-> made on Gitea, recorded in `.github/earlier-releases.txt`, which the release tool reads; the first
-> release is 0.2.11, and the 0.3.0 gates are unchanged.
+Publishing is enabled
+([ADR 0108 §16](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)):
+the release tool speaks GitHub's release API and npm's staged publishing, with the release App's
+token, the `release` environment, the pinned npm, the read-only `verify` job, and the `authorize` job
+that signs each release's authorization, once per version, with a copy kept beyond Write's reach
+([One authorization per version](#one-authorization-per-version)). The installer requires that
+authorization before it runs any release code
+([Verifying a release authorization](#verifying-a-release-authorization)). Versions continue from the
+releases made on Gitea, recorded in `.github/earlier-releases.txt`, which the release tool reads; the
+first release is 0.2.11, and the 0.3.0 gates are unchanged.
 
 An Ekklesia platform release is one version. The platform image, the private workspace packages,
 and the public `@ekklesia/*` module-development packages all carry it. This page covers the order a
@@ -907,8 +899,9 @@ dist-tags.
 
 ### Configuration the release relies on
 
-The maintainer makes these settings just before publishing is enabled, and none earlier than the
-step that needs it (ADR 0108 §16, §19 requirement 10). A dry run needs none of them:
+The maintainer made these settings before publishing was enabled (ADR 0108 §16, §19 requirement
+10), and keeps them, except the first publication's npm token, which is made only on the release
+day and deleted afterwards (below). A dry run needs none of them; a release needs every one:
 
 - **Rulesets on `main`:** no deletion, no force push, a pull request with one approval, and the
   required CI checks, each bound to GitHub Actions (integration 15368).
@@ -983,7 +976,7 @@ cover every version.
 A ruleset it cannot read, or whose bypass list it is not shown, is a refusal: an organization's
 ruleset shows its bypass list only to an organization owner. A disabled or evaluate-only ruleset
 counts for nothing. Otherwise it prints one line: each `release-authorization/v*` ruleset, the rules
-it was checked for, and when GitHub last changed it. Set that line as the
+it was checked for, and when GitHub last changed it, in UTC. Set that line as the
 variable, for example with
 `gh variable set EKKLESIA_RELEASE_AUTHORIZATION_RULESETS --env release --body '<the line>'`.
 Run it again on the day of each release, just before the run, and set the line again: it comes out
@@ -997,7 +990,11 @@ authorization beyond Write's reach** reads, with the App's token:
   deleted, replaced, switched off, set to evaluate, narrowed so that it no longer covers the version,
   or that lost the rule, holds nothing, and the step refuses;
 - whether the App itself may bypass the rules that stop the copy moving or being deleted;
-- each recorded ruleset's `updated_at`. Any difference from the line refuses.
+- each recorded ruleset's `updated_at`. Any difference from the line refuses. It is compared as a
+  moment, not as text: GitHub writes a ruleset's times in the reader's time zone, so the
+  administrator's login and the App read the same moment differently (`10:59:23.088-06:00` and
+  `16:59:23.088Z`). Until 0.2.13 the line kept the administrator's form and the step compared text,
+  which refused 0.2.12's first run although nothing had changed.
 
 A missing, empty or unreadable line, rules or a ruleset that cannot be read, and anything the line
 does not cover are refusals, and nothing is kept. A ruleset added after the check is in no line: it
