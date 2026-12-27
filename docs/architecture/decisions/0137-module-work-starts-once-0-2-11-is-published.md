@@ -3,6 +3,8 @@
 - Status: Accepted on the maintainer's approval of the pull request that adds it. The maintainer said
   on 2026-12-25 that Signage is to use 0.2.11, so that there are actual modules, and that the first
   real church installation will not use that release.
+  - **Amended by [0140](0140-module-work-and-encryption-tasks-start-once-0-2-12-is-published.md)
+    (2026-12-26):** in §1, a pre-release counts as published, so Track B starts with 0.2.12.
 - Date: 2026-12-25
 - Amends [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md), rule 9: when Stage 2.6's
   module implementation, in Track B, may begin.

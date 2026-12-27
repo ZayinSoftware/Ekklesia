@@ -14,11 +14,13 @@
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
     },
     "./module-package": {
       "types": "./dist/module-package.d.ts",
-      "import": "./dist/module-package.js"
+      "import": "./dist/module-package.js",
+      "default": "./dist/module-package.js"
     }
   },
   "scripts": {
