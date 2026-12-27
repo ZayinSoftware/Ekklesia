@@ -5,6 +5,7 @@
 - Module → Settings return link decided by: [0063](0063-module-navigation-contract-manifest-v9.md)
 - Discover's address, the landing page, and the device panel's move decided by: [0064](0064-stage-1-shell-review-corrections.md)
 - Updates as a page of its own superseded by: [0127](0127-installed-modules-and-their-updates-are-one-page.md)
+- Settings → Displays becoming Settings → Devices decided by: [0138](0138-devices-rooms-and-managed-computers.md)
 - Extends: [0027](0027-dashboard-navigation-and-flat-modules.md),
   [0028](0028-module-operational-lifecycle.md),
   [0029](0029-module-configuration-and-secrets.md),
