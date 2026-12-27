@@ -2,9 +2,9 @@ import {
   createEncryptionService,
   type EncryptionEnvironment,
   type EncryptionFailureRecorder,
+  type EncryptionKeyCheck,
   type EncryptionService,
   type EncryptionServiceOptions,
-  type EncryptionStatus,
   localKeyProviderFor,
 } from "@ekklesia/core/encryption";
 
@@ -28,16 +28,20 @@ export function composeEncryption(options: {
   });
 }
 
-/** The one line the API logs about encryption when it starts: fixed text and a fixed reason. */
-export function encryptionStatusLine(status: EncryptionStatus): string {
-  if (status.state === "available") {
-    return "Encryption is available: the root key is in place (ADR 0081).";
+/** The one line the API logs about encryption when it starts: fixed text, and a fixed reason or a
+ * count. Doctor names the damaged domains. */
+export function encryptionStatusLine(checked: EncryptionKeyCheck): string {
+  if (checked.state === "available") {
+    const damaged = checked.damagedDomains.length;
+    return damaged === 0
+      ? "Encryption is available: the root key is in place, and every domain's key verifies (ADR 0081)."
+      : `[ENCRYPTION_KEY_DAMAGED] The root key is in place, but the keys of ${damaged} encryption domain${damaged === 1 ? "" : "s"} are damaged, and that data cannot be read or written. Everything else works. Run Doctor.`;
   }
-  if (status.reason === "not-activated") {
+  if (checked.reason === "not-activated") {
     return "Encryption is not activated, and nothing is encrypted (ADR 0081).";
   }
-  if (status.reason === "no-root-key") {
+  if (checked.reason === "no-root-key") {
     return "Encryption has no root key, and nothing is encrypted (ADR 0081).";
   }
-  return `[ENCRYPTION_UNAVAILABLE] Encrypted data cannot be read or written (${status.reason}). Everything else works. Run Doctor.`;
+  return `[ENCRYPTION_UNAVAILABLE] Encrypted data cannot be read or written (${checked.reason}). Everything else works. Run Doctor.`;
 }

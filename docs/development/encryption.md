@@ -20,10 +20,11 @@ included, or from the host's administrator, and it is **not** end-to-end encrypt
 
 | Piece | Where |
 | --- | --- |
-| The service: `seal`, `open`, `status` | `core/src/encryption/service.ts`, exported from `@ekklesia/core/encryption` |
+| The service: `seal`, `open`, `status`, `checkKeys` | `core/src/encryption/service.ts`, exported from `@ekklesia/core/encryption` |
 | Which data: the domains and their classes | `core/src/encryption/domains.ts` |
 | The stored form of a value | `core/src/encryption/envelope.ts` |
-| Keys in use: unwrapping, caching, limits, rotation of data keys | `core/src/encryption/keyring.ts` |
+| Keys in use: unwrapping, limits, rotation of data keys | `core/src/encryption/keyring.ts` |
+| Which unwrapped keys are in memory, and for how long | `core/src/encryption/key-cache.ts` |
 | Every SQL statement about keys | `core/src/encryption/store.ts`; tables in `schema.ts`, migration 0028 |
 | The root key's file, and the provider that reads it | `core/src/encryption/root-key-file.ts`, `local-provider.ts` |
 | Creating the root key | `core/src/encryption/root-key.ts`, `pnpm encryption:root-key` |
@@ -105,8 +106,11 @@ root key (a file on the host)
 - **Key work runs on a connection of its own** (`key-connection.ts`), opened only while there is key
   work to do, never one from the API's pool and never inside the caller's transaction. So it is safe
   to seal a value inside a transaction, and a caller's rollback returns no spent use.
-- **Unwrapped keys stay in memory for at most five minutes.** The root key is read from its file each
-  time it is needed, and not kept.
+- **Unwrapped keys stay in memory for at most five minutes**, and at most 500 domain keys and 500 data
+  keys, the least recently used leaving first. A timer drops each one on time, also in a domain nobody
+  uses again. The key cache is the only thing that keeps a key: a reserved block only names its data key,
+  so it ends when that key leaves memory, and its unused uses stay spent. The root key is read from its
+  file each time it is needed, and not kept.
 - **No key is ever made to replace one that is missing or damaged.** A new key could not open what the
   old one sealed, and would hide that it is lost.
 
@@ -162,6 +166,11 @@ production here.
 and, for the ones that mean a recorded key cannot be used, writes one `encryption.key.unavailable`
 audit record. It looks again after ten seconds, so putting the file back needs no restart.
 
+**At startup the API also tries every domain's key against its check value** (`checkKeys`), which reads
+nobody's data. With a sound root key and a damaged domain it logs `[ENCRYPTION_KEY_DAMAGED]` with how
+many domains are affected, and writes the same audit record with the reason `key-corrupt`. Only those
+domains are unavailable. Doctor names them.
+
 ## In development
 
 ```bash
@@ -178,8 +187,11 @@ lost what it encrypted: make a new database.
 ## Logs
 
 The API's process guards its standard output and error (`guardLogStream`): any envelope in a line,
-whoever wrote it, is replaced by `[protected]`. It is a safety net for ciphertext, not for plaintext: a
-plaintext value in a log line looks like any other text, which is why `open` returns `Protected`.
+whoever wrote it, is replaced by `[protected]`, also when several writes carry it between them. The guard
+holds no output back, so nothing is lost when the process stops. If the prefix `ekx1.` itself is cut, the
+characters of it that were already written stay (`ek[protected]`): they are the same in every envelope.
+It is a safety net for ciphertext, not for plaintext: a plaintext value in a log line looks like any
+other text, which is why `open` returns `Protected`.
 
 ## Doctor
 

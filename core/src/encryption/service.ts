@@ -53,11 +53,19 @@ export type EncryptionStatus =
   | { readonly state: "available" }
   | { readonly state: "unavailable"; readonly reason: EncryptionUnavailableReason };
 
+/** `status`, with the domains whose own key is damaged while the root key is sound. */
+export type EncryptionKeyCheck =
+  | { readonly state: "available"; readonly damagedDomains: readonly string[] }
+  | Extract<EncryptionStatus, { readonly state: "unavailable" }>;
+
 export interface EncryptionService {
   seal(input: SealInput): Promise<string>;
   open(input: OpenInput): Promise<Protected<string>>;
   /** Whether encrypted data can be read and written now, and if not, why. Never throws. */
   status(): Promise<EncryptionStatus>;
+  /** As `status`, and tries every domain's key against its check value (ADR 0081 §3). A damaged one
+   * makes its own domain unavailable and no other. Reads nobody's data. Never throws. */
+  checkKeys(): Promise<EncryptionKeyCheck>;
 }
 
 /** Where the two failure records go: the API's boundary recorder. */
@@ -117,6 +125,12 @@ export function createEncryptionService(options: EncryptionServiceOptions): Encr
     }
   };
 
+  const unavailable = (error: unknown) =>
+    Object.freeze({
+      reason: (isEncryptionError(error) ? error.reason : undefined) ?? ("database" as const),
+      state: "unavailable" as const,
+    });
+
   return Object.freeze({
     async seal(input: SealInput): Promise<string> {
       const { domain, field, recordId } = input;
@@ -153,10 +167,16 @@ export function createEncryptionService(options: EncryptionServiceOptions): Encr
         await keyring.assertAvailable();
         return Object.freeze({ state: "available" as const });
       } catch (error) {
-        return Object.freeze({
-          reason: (isEncryptionError(error) ? error.reason : undefined) ?? "database",
-          state: "unavailable" as const,
-        });
+        return unavailable(error);
+      }
+    },
+
+    async checkKeys(): Promise<EncryptionKeyCheck> {
+      try {
+        const damagedDomains = await keyring.damagedDomains();
+        return Object.freeze({ damagedDomains, state: "available" as const });
+      } catch (error) {
+        return unavailable(error);
       }
     },
   });

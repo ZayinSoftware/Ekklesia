@@ -1,4 +1,5 @@
 import { createDecipheriv, randomBytes } from "node:crypto";
+import { Writable } from "node:stream";
 import { format, inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 import { boundData, encryptionKey, strictBase64url } from "../src/encryption/cipher.js";
@@ -24,7 +25,11 @@ import {
   wrapKey,
   wrappingAad,
 } from "../src/encryption/key-wrapping.js";
-import { guardLogStream, redactEnvelopes } from "../src/encryption/log-redaction.js";
+import {
+  createEnvelopeRedactor,
+  guardLogStream,
+  redactEnvelopes,
+} from "../src/encryption/log-redaction.js";
 import { Protected } from "../src/encryption/protected.js";
 
 const keyRef = "3f8e8f4e-6f0b-4b0e-9a55-0a4f6f1f2d11";
@@ -329,6 +334,110 @@ describe("the log guard (ADR 0081 §12)", () => {
     expect(called).toBe(1);
     remove();
     expect(stream.write).toBe(original);
+  });
+
+  describe("when an envelope is written in pieces", () => {
+    const envelope = sealEnvelope(key, keyRef, place, "Zoë's number");
+    const [, id, nonce, sealed] = envelope.split(".") as [string, string, string, string];
+    /** No part of the envelope that is not the same in every envelope. */
+    const showsNothing = (output: string) => {
+      expect(output).not.toContain("ekx1.");
+      for (const part of [id, nonce, sealed]) {
+        for (let at = 0; at + 6 <= part.length; at += 1) {
+          expect(output).not.toContain(part.slice(at, at + 6));
+        }
+      }
+    };
+
+    it("replaces it once, wherever it is cut in two", () => {
+      for (let cut = 1; cut < envelope.length; cut += 1) {
+        for (const asBytes of [false, true]) {
+          const { stream, written } = capture();
+          guardLogStream(stream);
+          for (const piece of [`zoë ${envelope.slice(0, cut)}`, `${envelope.slice(cut)} after\n`]) {
+            stream.write(asBytes ? Buffer.from(piece) : piece);
+          }
+          const output = written.join("");
+          showsNothing(output);
+          // Only the prefix's own first characters can be out before it is known for one.
+          const begun = cut < "ekx1.".length ? envelope.slice(0, cut) : "";
+          expect(output, `cut at ${cut}`).toBe(`zoë ${begun}[protected] after\n`);
+        }
+      }
+    });
+
+    it("replaces it once when it comes a character, or a byte, at a time", () => {
+      const line = `${envelope} é ${envelope}\n`;
+      for (const pieces of [[...line], [...Buffer.from(line)].map((byte) => Buffer.of(byte))]) {
+        const bytes: Buffer[] = [];
+        const stream = {
+          write: ((chunk: string | Uint8Array) => {
+            bytes.push(Buffer.from(chunk as Uint8Array));
+            return true;
+          }) as NodeJS.WriteStream["write"],
+        };
+        guardLogStream(stream);
+        for (const piece of pieces) stream.write(piece);
+        const output = Buffer.concat(bytes).toString("utf8");
+        showsNothing(output);
+        expect(output).toBe("ekx1[protected] é ekx1[protected]\n");
+      }
+    });
+
+    it("holds nothing back, so a stream that stops has written all but the envelope", () => {
+      const { stream, written } = capture();
+      guardLogStream(stream);
+      stream.write("the last line e");
+      expect(written.join("")).toBe("the last line e");
+      stream.write("kx");
+      expect(written.join("")).toBe("the last line ekx");
+      stream.write("cel and exe.");
+      expect(written.join("")).toBe("the last line ekxcel and exe.");
+      // An empty write still reaches the stream, which answers its callback.
+      let called = 0;
+      stream.write(`${envelope}`);
+      stream.write("", () => (called += 1));
+      stream.write("AAAA", () => (called += 1));
+      expect(called).toBe(2);
+      expect(written.join("")).toBe("the last line ekxcel and exe.[protected]");
+    });
+
+    it("keeps nothing of a long one but where it stands", () => {
+      const redact = createEnvelopeRedactor();
+      expect(redact("ekx1.")).toBe("[protected]");
+      for (let index = 0; index < 1_000; index += 1) expect(redact("A".repeat(1_000))).toBe("");
+      expect(redact("A\nnext ekx")).toBe("\nnext ekx");
+      expect(redact("1.BBBB end")).toBe("[protected] end");
+    });
+
+    it("covers what ends a stream, and text that stands for bytes", async () => {
+      const written: Buffer[] = [];
+      const stream = new Writable({
+        write(chunk, _encoding, done) {
+          written.push(chunk);
+          done();
+        },
+      });
+      guardLogStream(stream as unknown as Parameters<typeof guardLogStream>[0]);
+      stream.write(Buffer.from(`${envelope}\n`).toString("hex"), "hex");
+      stream.write(`one ${envelope.slice(0, 20)}`);
+      await new Promise<void>((resolve) => stream.end(envelope.slice(20), "utf8", resolve));
+      const output = Buffer.concat(written).toString("utf8");
+      showsNothing(output);
+      expect(output).toBe("[protected]\none [protected]");
+    });
+
+    it("covers a stream ended without a last text, and gives its functions back", async () => {
+      const stream = new Writable({ write: (_chunk, _encoding, done) => done() });
+      const { end, write } = stream;
+      const remove = guardLogStream(stream as unknown as Parameters<typeof guardLogStream>[0]);
+      expect(stream.end).not.toBe(end);
+      remove();
+      expect([stream.end, stream.write]).toEqual([end, write]);
+      guardLogStream(stream as unknown as Parameters<typeof guardLogStream>[0]);
+      await new Promise<void>((resolve) => stream.end(resolve));
+      expect(stream.writableFinished).toBe(true);
+    });
   });
 });
 

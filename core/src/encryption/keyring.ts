@@ -2,6 +2,7 @@ import { type KeyObject, randomUUID } from "node:crypto";
 import { type EncryptionEnvironment, encryptionActivationFor } from "./activation.js";
 import { recordEncryptionKeyCreated, recordEncryptionKeyRotated } from "./audit.js";
 import { encryptionKey, generateKeyBytes } from "./cipher.js";
+import { openStoredDomainKey } from "./domain-key.js";
 import { type EncryptionDomain, encryptionDomainName } from "./domains.js";
 import {
   EncryptionError,
@@ -9,10 +10,10 @@ import {
   encryptionUnavailable,
   isEncryptionError,
 } from "./errors.js";
+import { createKeyCache, type KeyCache } from "./key-cache.js";
 import { type ConnectEncryptionKeys, createKeyConnection } from "./key-connection.js";
 import {
   createKeyCheck,
-  keyCheckVerifies,
   type StoredKeyIdentity,
   unwrapKey,
   wrapKey,
@@ -29,6 +30,7 @@ import {
   readEncryptionSetup,
   readKey,
   readRootKeys,
+  readStoredDomainKeys,
   reserveDataKeyUses,
   retireActiveDataKey,
   type StoredKey,
@@ -66,7 +68,7 @@ export interface KeyringLimits extends DataKeyLimits {
   readonly keyLifetimeMs: number;
   /** How long a failed check is remembered, so that a broken setup is not retried on every call. */
   readonly failureLifetimeMs: number;
-  /** How many data keys are kept in memory, the least recently used leaving first. */
+  /** How many keys of each kind are kept in memory, the least recently used leaving first. */
   readonly cachedDataKeys: number;
 }
 
@@ -87,19 +89,15 @@ export interface UsableKey {
 
 interface CachedKey extends UsableKey {
   readonly stored: StoredKey;
-  readonly expiresAt: number;
+  /** `placeOf` its domain. */
+  readonly place: string;
 }
 
-/** A block of uses this process reserved under one data key. */
+/** A block of uses this process reserved under one data key, which it names and does not hold: it is
+ * good only while the key is in memory. */
 interface Reservation {
-  readonly key: UsableKey;
-  readonly expiresAt: number;
+  readonly keyId: string;
   remaining: number;
-}
-
-interface DomainWriter {
-  reservation?: Reservation;
-  refill?: Promise<void>;
 }
 
 export interface Keyring {
@@ -109,6 +107,11 @@ export interface Keyring {
   encryptingKey(domain: EncryptionDomain): Promise<UsableKey>;
   /** The data key an envelope names, or `undefined` when that key belongs to another domain. */
   decryptingKey(domain: EncryptionDomain, id: string): Promise<UsableKey | undefined>;
+  /** The domains whose key does not open, or whose check value does not verify. Every domain's key is
+   * tried, none is kept, and nobody's data is read. */
+  damagedDomains(): Promise<readonly string[]>;
+  /** What this process holds in memory now. */
+  held(): { readonly keys: number; readonly reservations: number };
 }
 
 /** Why a key could not be used. A failed unwrap means a damaged row or a changed one. */
@@ -128,6 +131,17 @@ const KEY_FAULTS: ReadonlySet<EncryptionUnavailableReason> = new Set([
   "key-corrupt",
 ]);
 
+/** A domain's name in memory: the same id under another class is another domain. */
+function placeOf(
+  domain: Pick<EncryptionDomain, "id" | "owner"> & { readonly dataClass: string },
+): string {
+  return `${encryptionDomainName(domain)}:${domain.dataClass}`;
+}
+
+function domainOf(stored: StoredKey): Pick<EncryptionDomain, "id" | "owner"> {
+  return { id: stored.domain, owner: stored.owner };
+}
+
 export function createKeyring(options: KeyringOptions): Keyring {
   const { provider, environment } = options;
   const now = options.now ?? (() => Date.now());
@@ -141,19 +155,30 @@ export function createKeyring(options: KeyringOptions): Keyring {
   }
 
   const connection = createKeyConnection(options.connect);
-  const domainKeys = new Map<string, CachedKey>();
-  const dataKeys = new Map<string, CachedKey>();
-  const writers = new Map<string, DomainWriter>();
+  const memory = { capacity: limits.cachedDataKeys, lifetimeMs: limits.keyLifetimeMs, now };
+  const reservations = new Map<string, Reservation>();
+  const refills = new Map<string, Promise<void>>();
+  const domainKeys = createKeyCache<CachedKey>(memory);
+  const dataKeys = createKeyCache<CachedKey>({
+    ...memory,
+    onLeave: ({ id, place }) => {
+      // The uses left in its block stay spent.
+      if (reservations.get(place)?.keyId === id) reservations.delete(place);
+    },
+  });
   let readiness:
     | { readonly expiresAt: number; readonly result: StoredRootKey | EncryptionError }
     | undefined;
   let reported: EncryptionUnavailableReason | undefined;
 
+  const reportFault = (reason: EncryptionUnavailableReason): void => {
+    if (!KEY_FAULTS.has(reason) || reported === reason) return;
+    reported = reason;
+    options.onKeysUnavailable?.(reason);
+  };
+
   const unusable = (reason: EncryptionUnavailableReason): EncryptionError => {
-    if (KEY_FAULTS.has(reason) && reported !== reason) {
-      reported = reason;
-      options.onKeysUnavailable?.(reason);
-    }
+    reportFault(reason);
     return encryptionUnavailable(reason);
   };
 
@@ -202,62 +227,27 @@ export function createKeyring(options: KeyringOptions): Keyring {
     }
   };
 
-  const cached = (cache: Map<string, CachedKey>, id: string): CachedKey | undefined => {
-    const entry = cache.get(id);
-    if (entry === undefined) return undefined;
-    cache.delete(id);
-    if (entry.expiresAt <= now()) return undefined;
-    // Put back last: the first entry is always the least recently used.
-    cache.set(id, entry);
+  const remember = (cache: KeyCache<CachedKey>, stored: StoredKey, key: KeyObject): CachedKey => {
+    const place = placeOf({ ...domainOf(stored), dataClass: stored.dataClass });
+    const entry = Object.freeze({ id: stored.id, key, place, stored });
+    cache.set(stored.id, entry);
     return entry;
-  };
-
-  const remember = (cache: Map<string, CachedKey>, stored: StoredKey, bytes: Buffer): CachedKey => {
-    try {
-      const entry = Object.freeze({
-        expiresAt: now() + limits.keyLifetimeMs,
-        id: stored.id,
-        key: encryptionKey(bytes),
-        stored,
-      });
-      cache.set(stored.id, entry);
-      while (cache.size > limits.cachedDataKeys) {
-        cache.delete(cache.keys().next().value as string);
-      }
-      return entry;
-    } finally {
-      bytes.fill(0);
-    }
   };
 
   /** A domain key, unwrapped by the root and checked against its key-check value. */
   const openDomainKey = async (db: EncryptionQueryable, stored: StoredKey): Promise<CachedKey> => {
-    const hit = cached(domainKeys, stored.id);
+    const hit = domainKeys.get(stored.id);
     if (hit !== undefined) return hit;
     const held = await root(db);
-    if (provider === undefined || stored.wrappedBy !== held.id) {
-      throw unusable("key-corrupt");
-    }
-    const entry = remember(
-      domainKeys,
-      stored,
-      await provider.unwrap(held.version, stored.wrappedKey, wrappingAad(stored)),
-    );
-    if (
-      stored.checkValue === undefined ||
-      !keyCheckVerifies(entry.key, stored.id, stored.checkValue)
-    ) {
-      domainKeys.delete(stored.id);
-      throw unusable("key-corrupt");
-    }
-    return entry;
+    if (provider === undefined) throw unusable("not-configured");
+    return remember(domainKeys, stored, await openStoredDomainKey(stored, held, provider));
   };
 
   const openDataKey = async (db: EncryptionQueryable, stored: StoredKey): Promise<CachedKey> => {
-    const hit = cached(dataKeys, stored.id);
+    const hit = dataKeys.get(stored.id);
     if (hit !== undefined) return hit;
     const parent =
-      cached(domainKeys, stored.wrappedBy)?.stored ?? (await readKey(db, stored.wrappedBy));
+      domainKeys.get(stored.wrappedBy)?.stored ?? (await readKey(db, stored.wrappedBy));
     if (
       parent === undefined ||
       parent.purpose !== "domain" ||
@@ -268,11 +258,12 @@ export function createKeyring(options: KeyringOptions): Keyring {
       throw unusable("key-corrupt");
     }
     const domainKey = await openDomainKey(db, parent);
-    return remember(
-      dataKeys,
-      stored,
-      unwrapKey(domainKey.key, stored.wrappedKey, wrappingAad(stored)),
-    );
+    const bytes = unwrapKey(domainKey.key, stored.wrappedKey, wrappingAad(stored));
+    try {
+      return remember(dataKeys, stored, encryptionKey(bytes));
+    } finally {
+      bytes.fill(0);
+    }
   };
 
   const inTransaction = async <T>(db: EncryptionQueryable, work: () => Promise<T>): Promise<T> => {
@@ -371,18 +362,14 @@ export function createKeyring(options: KeyringOptions): Keyring {
   const refill = async (
     db: EncryptionQueryable,
     domain: EncryptionDomain,
-    writer: DomainWriter,
+    place: string,
   ): Promise<void> => {
     await root(db);
     const stored =
       (await reserveDataKeyUses(db, domain, limits)) ?? (await rotateDataKey(db, domain));
     // Counted before it is opened: uses reserved under a key that then fails to open are spent.
-    const key = await openDataKey(db, stored);
-    writer.reservation = {
-      expiresAt: now() + limits.keyLifetimeMs,
-      key,
-      remaining: limits.block,
-    };
+    const { id } = await openDataKey(db, stored);
+    reservations.set(place, { keyId: id, remaining: limits.block });
   };
 
   const guarded = async <T>(work: () => Promise<T>): Promise<T> => {
@@ -402,34 +389,32 @@ export function createKeyring(options: KeyringOptions): Keyring {
 
     encryptingKey: (domain: EncryptionDomain) =>
       guarded(async () => {
-        const name = `${encryptionDomainName(domain)}:${domain.dataClass}`;
-        const writer = writers.get(name) ?? {};
-        writers.set(name, writer);
+        const place = placeOf(domain);
         for (;;) {
-          const reservation = writer.reservation;
-          if (
-            reservation !== undefined &&
-            reservation.remaining > 0 &&
-            reservation.expiresAt > now()
-          ) {
+          // As for decrypting: a key is used only while the root key's check is recent.
+          if (recentRoot() === undefined) await connection.run(root);
+          const reservation = reservations.get(place);
+          const key = reservation === undefined ? undefined : dataKeys.get(reservation.keyId);
+          if (reservation !== undefined && reservation.remaining > 0 && key !== undefined) {
             // Counted here, with no await between the check and the use.
             reservation.remaining -= 1;
-            return reservation.key;
+            return key;
           }
           // One refill at a time per domain; everyone waiting then takes from what it reserved.
-          recentRoot();
-          writer.refill ??= connection
-            .run((db) => refill(db, domain, writer))
-            .finally(() => {
-              delete writer.refill;
-            });
-          await writer.refill;
+          let refilling = refills.get(place);
+          if (refilling === undefined) {
+            refilling = connection
+              .run((db) => refill(db, domain, place))
+              .finally(() => refills.delete(place));
+            refills.set(place, refilling);
+          }
+          await refilling;
         }
       }),
 
     decryptingKey: (domain: EncryptionDomain, id: string) =>
       guarded(async () => {
-        const hit = recentRoot() === undefined ? undefined : cached(dataKeys, id);
+        const hit = recentRoot() === undefined ? undefined : dataKeys.get(id);
         const belongs = (stored: StoredKey): boolean =>
           stored.purpose === "data" &&
           stored.owner === domain.owner &&
@@ -439,12 +424,38 @@ export function createKeyring(options: KeyringOptions): Keyring {
         return connection.run(async (db) => {
           await root(db);
           // Whoever waited before this may have opened it.
-          const stored = cached(dataKeys, id)?.stored ?? (await readKey(db, id));
+          const stored = dataKeys.get(id)?.stored ?? (await readKey(db, id));
           if (stored === undefined) {
             throw new EncryptionError("ENCRYPTION_KEY_MISSING");
           }
           return belongs(stored) ? openDataKey(db, stored) : undefined;
         });
+      }),
+
+    damagedDomains: () =>
+      guarded(() =>
+        connection.run(async (db) => {
+          const held = await root(db);
+          if (provider === undefined) throw unusable("not-configured");
+          const damaged = new Set<string>();
+          for (const stored of await readStoredDomainKeys(db)) {
+            try {
+              await openStoredDomainKey(stored, held, provider);
+            } catch (error) {
+              if (!isEncryptionError(error, "INTEGRITY_FAILURE")) throw error;
+              damaged.add(encryptionDomainName(domainOf(stored)));
+            }
+          }
+          // Recorded once, as when a damaged key is first needed.
+          if (damaged.size > 0) reportFault("key-corrupt");
+          return Object.freeze([...damaged]);
+        }),
+      ),
+
+    held: () =>
+      Object.freeze({
+        keys: domainKeys.size + dataKeys.size,
+        reservations: reservations.size,
       }),
   });
 }

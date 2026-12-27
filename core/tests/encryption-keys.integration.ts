@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client, type Pool, type PoolClient } from "pg";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   createValidatedPostgresClient,
   createValidatedPostgresPool,
@@ -22,7 +22,7 @@ import {
   moduleEncryptionDomain,
 } from "../src/encryption/index.js";
 import { unwrapKey, wrappingAad } from "../src/encryption/key-wrapping.js";
-import type { KeyringLimits } from "../src/encryption/keyring.js";
+import { createKeyring, KEYRING_LIMITS, type KeyringLimits } from "../src/encryption/keyring.js";
 import { createRootKey, RootKeyCreationError } from "../src/encryption/root-key.js";
 import { formatRootKeyFile, rootKeyFingerprint } from "../src/encryption/root-key-file.js";
 import { readRootKeys, readStoredKeys } from "../src/encryption/store.js";
@@ -575,15 +575,120 @@ describe.sequential("a root key that is missing or wrong", () => {
       domainKeys: 2,
     });
     const before = await keyRows(site.database.runtimeUrl);
-    const service = site.service();
+    // Found when a process starts, before anyone needs it, and recorded once.
+    const records: unknown[] = [];
+    const service = site.service({ records });
+    expect(await service.checkKeys()).toEqual({
+      damagedDomains: ["module:people:person.contact"],
+      state: "available",
+    });
+    expect(await service.status()).toEqual({ state: "available" });
     expect(await refusal(service.seal({ ...place, domain: contact, value: "y" }))).toBe(
       "ENCRYPTION_UNAVAILABLE key-corrupt",
     );
+    expect(records).toEqual([
+      {
+        action: "encryption.key.unavailable",
+        actor: { kind: "system" },
+        outcome: "failed",
+        reasonCode: "key-corrupt",
+      },
+    ]);
     expect((await keyRows(site.database.runtimeUrl)).map(({ id }) => id)).toEqual(
       before.map(({ id }) => id),
     );
     // The other domain is not touched by it.
     expect((await service.open({ ...place, envelope })).reveal()).toBe("kept");
+  });
+});
+
+describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
+  let site: Installation;
+  let connections: number;
+
+  beforeAll(async () => {
+    site = await installation();
+  }, 120_000);
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** A process's keys, by a clock the test moves. Its work in the database is real. */
+  const keyringWith = (limits: Partial<KeyringLimits> = {}) => {
+    connections = 0;
+    vi.useFakeTimers({ toFake: ["Date", "clearTimeout", "setTimeout"] });
+    return createKeyring({
+      connect: connectTo(site.database.runtimeUrl, () => (connections += 1)),
+      environment: "development",
+      limits,
+      provider: createLocalKeyProvider(site.directory),
+    });
+  };
+  const reservedIn = async (domain: string) =>
+    Number(
+      (await keyRows(site.database.runtimeUrl)).find(
+        (row) => row.purpose === "data" && row.domain === domain,
+      )?.uses_reserved,
+    );
+
+  it("leave on time from a domain nobody uses again, with the uses reserved under them", async () => {
+    const keyring = keyringWith();
+    await keyring.encryptingKey(notes);
+    expect(keyring.held()).toEqual({ keys: 2, reservations: 1 });
+    vi.advanceTimersByTime(KEYRING_LIMITS.keyLifetimeMs - 1_000);
+    expect(keyring.held()).toEqual({ keys: 2, reservations: 1 });
+    vi.advanceTimersByTime(1_000);
+    expect(keyring.held()).toEqual({ keys: 0, reservations: 0 });
+    // The 127 uses left are spent, not given back or used later.
+    const before = await reservedIn("audit.notes");
+    await keyring.encryptingKey(notes);
+    expect(await reservedIn("audit.notes")).toBe(before + KEYRING_LIMITS.block);
+  });
+
+  it("are bounded when a process writes to many domains", async () => {
+    const keyring = keyringWith({ cachedDataKeys: 3 });
+    const domains = Array.from({ length: 12 }, (_, index) =>
+      coreEncryptionDomain(`many.d${index}`, "personal"),
+    );
+    for (const domain of domains) {
+      await keyring.encryptingKey(domain);
+      const { keys, reservations } = keyring.held();
+      expect(keys).toBeLessThanOrEqual(6);
+      expect(reservations).toBeLessThanOrEqual(3);
+    }
+    // The first one's key left, and what was left of its block with it.
+    expect(await reservedIn("many.d0")).toBe(KEYRING_LIMITS.block);
+    await keyring.encryptingKey(domains[0] as (typeof domains)[0]);
+    expect(await reservedIn("many.d0")).toBe(2 * KEYRING_LIMITS.block);
+    // All at once, more domains than fit still each get a key.
+    const all = await Promise.all(domains.map((domain) => keyring.encryptingKey(domain)));
+    expect(new Set(all.map(({ id }) => id)).size).toBe(domains.length);
+    expect(keyring.held().reservations).toBeLessThanOrEqual(3);
+  });
+
+  it("encrypt no longer than they may be kept, whatever uses are left", async () => {
+    const first = keyringWith();
+    const { id } = await first.encryptingKey(notes);
+    const keyring = keyringWith();
+    await keyring.decryptingKey(notes, id);
+    vi.advanceTimersByTime(KEYRING_LIMITS.keyLifetimeMs - 1_000);
+    // A block reserved just before the key's own time is up does not make it last longer.
+    await keyring.encryptingKey(notes);
+    const used = connections;
+    await keyring.encryptingKey(notes);
+    expect(connections).toBe(used);
+    vi.advanceTimersByTime(2_000);
+    const file = path.join(site.directory, "root-1.key");
+    await rename(file, `${file}.kept`);
+    expect(await refusal(keyring.encryptingKey(notes))).toBe("ENCRYPTION_UNAVAILABLE root-missing");
+    expect(keyring.held()).toEqual({ keys: 0, reservations: 0 });
+    await rename(`${file}.kept`, file);
+  });
+
+  it("are not kept by the check of every domain at startup", async () => {
+    const keyring = keyringWith();
+    expect(await keyring.damagedDomains()).toEqual([]);
+    expect(keyring.held()).toEqual({ keys: 0, reservations: 0 });
   });
 });
 

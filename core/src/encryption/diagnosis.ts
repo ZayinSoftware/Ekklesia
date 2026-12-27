@@ -1,7 +1,7 @@
 import type { EncryptionSetup } from "./activation.js";
-import { encryptionKey } from "./cipher.js";
+import { openStoredDomainKey } from "./domain-key.js";
 import type { EncryptionUnavailableReason } from "./errors.js";
-import { keyCheckVerifies, unwrapKey, wrappingAad } from "./key-wrapping.js";
+import { unwrapKey, wrappingAad } from "./key-wrapping.js";
 import { type EncryptionKeyProvider, EncryptionProviderError } from "./provider.js";
 import {
   type EncryptionQueryable,
@@ -68,19 +68,12 @@ async function damagedDomains(
   provider: EncryptionKeyProvider,
 ): Promise<readonly string[]> {
   const damaged = new Set<string>();
-  const opened = new Map<string, ReturnType<typeof encryptionKey>>();
+  const opened = new Map<string, Awaited<ReturnType<typeof openStoredDomainKey>>>();
   for (const key of keys) {
     const name = `${key.owner}:${key.domain}`;
     try {
       if (key.purpose === "domain") {
-        if (key.wrappedBy !== root.id) throw new TypeError("Wrapped by another root key.");
-        const bytes = await provider.unwrap(root.version, key.wrappedKey, wrappingAad(key));
-        const domainKey = encryptionKey(bytes);
-        bytes.fill(0);
-        if (key.checkValue === undefined || !keyCheckVerifies(domainKey, key.id, key.checkValue)) {
-          throw new TypeError("The key-check value does not verify.");
-        }
-        opened.set(key.id, domainKey);
+        opened.set(key.id, await openStoredDomainKey(key, root, provider));
       } else {
         const parent = opened.get(key.wrappedBy);
         if (parent === undefined) throw new TypeError("Its domain key does not open.");

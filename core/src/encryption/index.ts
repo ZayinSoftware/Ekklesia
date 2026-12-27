@@ -48,6 +48,7 @@ export {
 export {
   createEncryptionService,
   type EncryptionFailureRecorder,
+  type EncryptionKeyCheck,
   type EncryptionService,
   type EncryptionServiceOptions,
   type EncryptionStatus,

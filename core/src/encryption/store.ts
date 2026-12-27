@@ -220,6 +220,14 @@ export async function insertDataKey(
   );
 }
 
+/** Every domain key, for the check at startup. */
+export async function readStoredDomainKeys(db: EncryptionQueryable): Promise<readonly StoredKey[]> {
+  const { rows } = await db.query(
+    `SELECT ${KEY_COLUMNS} FROM ekklesia_core_key WHERE purpose = 'domain' ORDER BY owner, domain, data_class, version`,
+  );
+  return Object.freeze(rows.map(storedKey));
+}
+
 /** Every domain and data key, for the checks that verify each one. */
 export async function readStoredKeys(db: EncryptionQueryable): Promise<readonly StoredKey[]> {
   const { rows } = await db.query(

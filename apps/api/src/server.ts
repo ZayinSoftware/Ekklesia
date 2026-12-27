@@ -832,8 +832,8 @@ export async function startApi(
   passwordRefusalRecorder = securityAuditRecorder;
 
   // Platform encryption (ADR 0081; plan task 50). Nothing uses it yet: its first users come with
-  // plan tasks 51 to 53. Looked at once now, so that a key that should be here and is not is recorded
-  // and logged at startup, not when someone first needs it.
+  // plan tasks 51 to 53. Its keys are checked once below, so that one that should be here and is not,
+  // or is damaged, is recorded and logged at startup, not when someone first needs it.
   const encryption = composeEncryption({
     connect: databaseHandle.connectEncryptionKeys,
     environment,
@@ -1068,7 +1068,7 @@ export async function startApi(
       : "Security audit sealing runs in the audit worker, as its own database role (ADR 0084 P4); this process does not seal.",
   );
 
-  console.error(encryptionStatusLine(await encryption.status()));
+  console.error(encryptionStatusLine(await encryption.checkKeys()));
 
   // Account event delivery (ADR 0075 §3; plan task 11): only to modules running in this process,
   // and only once startup has completed. Any other API process delivers to a consumer only when this

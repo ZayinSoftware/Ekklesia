@@ -6,6 +6,12 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  coreEncryptionDomain,
+  createEncryptionService,
+  createLocalKeyProvider,
+  moduleEncryptionDomain,
+} from "@ekklesia/core/encryption";
+import {
   applyModuleMigrations,
   createPostgresMigrationDatabase,
   discoverAllMigrations,
@@ -171,8 +177,48 @@ describe.sequential("starting the API without a usable root key", () => {
     );
     expect(created.code, created.output).toBe(0);
     expect(await startAndUse(keys)).toContain(
-      "Encryption is available: the root key is in place (ADR 0081).",
+      "Encryption is available: the root key is in place, and every domain's key verifies (ADR 0081).",
     );
+  });
+
+  it("starts with one domain's key damaged, says so, and leaves the others usable", async () => {
+    const place = { field: "note", recordId: "1" };
+    const [notes, contact] = [
+      coreEncryptionDomain("audit.notes", "sensitive"),
+      moduleEncryptionDomain("people", "person.contact", "personal"),
+    ];
+    const service = createEncryptionService({
+      connect: async () => {
+        const client = new Client({ connectionString: url });
+        await client.connect();
+        return client;
+      },
+      environment: "development",
+      provider: createLocalKeyProvider(keys),
+    });
+    const kept = await service.seal({ ...place, domain: notes, value: "kept" });
+    await service.seal({ ...place, domain: contact, value: "lost" });
+    const damagedLines = (log: string) =>
+      log.split("\n").filter((line) => line.includes("ENCRYPTION_KEY_DAMAGED"));
+    expect(damagedLines(await startAndUse(keys))).toEqual([]);
+
+    // One byte of the check value changed: the key itself still unwraps.
+    const change = (from: string, to: string) =>
+      query(
+        ownerUrlFor(url),
+        `UPDATE ekklesia_core_key SET check_value = overlay(check_value placing
+           CASE WHEN substr(check_value, 30, 1) = '${from}' THEN '${to}' ELSE '${from}' END from 30 for 1)
+          WHERE purpose = 'domain' AND domain = 'person.contact'`,
+      );
+    await change("A", "B");
+    const log = await startAndUse(keys);
+    expect(damagedLines(log)).toEqual([
+      "[ENCRYPTION_KEY_DAMAGED] The root key is in place, but the keys of 1 encryption domain are damaged, and that data cannot be read or written. Everything else works. Run Doctor.",
+    ]);
+    expect(log).not.toContain("ENCRYPTION_UNAVAILABLE");
+    expect(log).not.toContain("person.contact");
+    expect(await unavailableRecords()).toEqual([{ outcome: "failed", reason_code: "key-corrupt" }]);
+    expect((await service.open({ ...place, domain: notes, envelope: kept })).reveal()).toBe("kept");
   });
 
   it("starts with the key missing, unreadable, or another's, and makes none", async () => {
@@ -201,15 +247,22 @@ describe.sequential("starting the API without a usable root key", () => {
     });
     expect(await startAndUse(other)).toContain("(root-mismatch)");
 
-    expect(await unavailableRecords()).toEqual(
+    expect((await unavailableRecords()).slice(1)).toEqual(
       ["root-missing", "not-configured", "provider-unavailable", "root-mismatch"].map((reason) => ({
         outcome: "failed",
         reason_code: reason,
       })),
     );
     expect(
-      await query(url, "SELECT purpose, count(*)::int AS n FROM ekklesia_core_key GROUP BY 1"),
-    ).toEqual([{ n: 1, purpose: "root" }]);
+      await query(
+        url,
+        "SELECT purpose, count(*)::int AS n FROM ekklesia_core_key GROUP BY 1 ORDER BY 1",
+      ),
+    ).toEqual([
+      { n: 2, purpose: "data" },
+      { n: 2, purpose: "domain" },
+      { n: 1, purpose: "root" },
+    ]);
   }, 60_000);
 
   it("keeps an encrypted value out of everything the API's process logs", async () => {
@@ -223,12 +276,16 @@ describe.sequential("starting the API without a usable root key", () => {
       console.log("out ${envelope}");
       console.error(new Error("err ${envelope}"));
       process.stderr.write(Buffer.from("raw ${envelope}\\n"));
+      for (const piece of ["cut ek", "x1.3f8e8f4e-6f0b", ...${JSON.stringify([...envelope.slice(21)])}, " whole\\n"]) {
+        process.stdout.write(piece);
+      }
     `;
     const { code, output } = await run(["--input-type=module", "--eval", program], {});
     expect(code, output).toBe(0);
     expect(output).toContain("out [protected]");
     expect(output).toContain("err [protected]");
     expect(output).toContain("raw [protected]");
+    expect(output).toContain("cut ek[protected] whole");
     expect(output).not.toContain("ekx1.");
   });
 });
