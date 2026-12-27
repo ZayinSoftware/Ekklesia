@@ -1,6 +1,8 @@
 # 0009: Transactional module migration execution
 
 - Status: Accepted
+  - **Amended by [0143](0143-modules-are-installed-from-the-dashboard.md) (2026-12-26):** approving a
+    module's install or update in the Dashboard is the explicit approval of the migration plan shown.
 - Date: 2026-07-21
 
 > **Update — amended by [0084](0084-database-roles-migration-authority-and-module-trust.md) §4,
