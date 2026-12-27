@@ -11,6 +11,9 @@
     shared drives, not on the future backup share. Deletion protection against a compromised backup
     host stays unverified, and scheduled snapshots are not counted as deletion protection (§3, §6).
   - **Accepted** at the maintainer's approval.
+  - **Amended by [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md)** (2026-12-25;
+    §1, §3: the free space on the backup place, as the server's own mount reports it, is read when it is
+    set up).
 - Date: 2026-12-01
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md):
   - §11's backup storage;

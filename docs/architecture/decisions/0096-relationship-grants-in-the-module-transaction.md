@@ -53,6 +53,8 @@
     of Core's management permissions, which can never be approved for them (§7).
   - [0074](0074-account-and-person-boundary.md): the identifier fragment `relationship_grantable` is
     authorization metadata, not person data (§5).
+- Amended by: [0143](0143-modules-are-installed-from-the-dashboard.md) §6: while a change of modules
+  isn't decided yet, a module's grant or revocation waits.
 - Builds on #253's fix (PR #257, merged as `0d8fd13`): a grant's record holds a scope of at most 200
   characters.
 - One Core migration (0023), two new audit actions, one new action version, and an optional runtime

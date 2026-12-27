@@ -8790,18 +8790,35 @@ backup_project_resources() {
     $3 == ENVIRON["PROJECT"] || $2 == ENVIRON["PROJECT"] "_backup" { print "network " $1 }'
 }
 
-# refuse_unowned <project> <resources>: stops at the first resource that does not carry this
-# installation's id.
+# How often a container Docker still lists is inspected before its owner is unknown.
+readonly OWNER_ATTEMPTS=3
+
+# refuse_unowned <project> <listing> <resources>: stops at the first of the resources, which the
+# function <listing> gave, that does not carry this installation's id. A container can end between its
+# listing and its inspection: the anchors' timer has a lock of its own, so its `run --rm` clients come
+# and go beside any run (#332). So when a container's inspection fails, Docker is asked again what is
+# there. One it no longer lists has ended and is passed over; one it still lists is inspected again, and
+# refused like a foreign one when its owner stays unknown. Nothing else ends by itself: a network,
+# volume or image whose inspection fails is refused at once, as another may already have its name.
 refuse_unowned() {
-  local kind id owner
+  local kind id owner listed attempt
   while read -r kind id; do
     [[ -n "$kind" ]] || continue
-    # An inspection that fails leaves the owner unknown, which is refused like a foreign one.
-    owner="$(resource_install_id "$kind" "$id" 2>/dev/null || true)"
+    attempt=1
+    until owner="$(resource_install_id "$kind" "$id" 2>/dev/null)"; do
+      owner=""
+      [[ "$kind" == container ]] || break
+      listed="$("$2")" ||
+        die "Docker could not list project ${1}'s resources again; nothing was changed. Is the daemon reachable?"
+      grep -qxF -- "${kind} ${id}" <<<"$listed" || continue 2
+      ((attempt < OWNER_ATTEMPTS)) || break
+      attempt=$((attempt + 1))
+      without_lock sleep 1
+    done
     if [[ -z "$install_id" || "$owner" != "$install_id" ]]; then
       die "a Docker ${kind} of project ${1} exists that this installation did not create (or Docker could not say who did); the installer never adopts one. Choose another instance name."
     fi
-  done <<<"$2"
+  done <<<"$3"
 }
 
 # refuse_foreign_backup_resources: anything of the backup service's own project that this
@@ -8811,7 +8828,7 @@ refuse_foreign_backup_resources() {
   local resources
   resources="$(backup_project_resources)" ||
     die "Docker could not list project $(backup_project)'s containers or networks; nothing was changed. Is the daemon reachable?"
-  refuse_unowned "$(backup_project)" "$resources"
+  refuse_unowned "$(backup_project)" backup_project_resources "$resources"
 }
 
 # Refuses any Docker resource of the project, or the instance's image tag, that this installation
@@ -8819,7 +8836,7 @@ refuse_foreign_backup_resources() {
 refuse_foreign_resources() {
   local resources
   resources="$(list_project_resources)"
-  refuse_unowned "$project" "$resources"
+  refuse_unowned "$project" project_resources "$resources"
   refuse_foreign_backup_resources
 }
 
@@ -24954,9 +24971,12 @@ command_maintenance_modules() {
   fi
   add_ingress_overlay
   add_backup_overlay
-  resume_interrupted
   changing_modules=1
+  # Before anything is started: an upgrade, say, keeps what its restore point stopped stopped.
   module_attempt refuse_module_command
+  if ((attempt_status == 0)); then
+    resume_interrupted
+  fi
   if ((attempt_status != 0 || resume_failed != 0)); then
     refuse_module_requests
     return 0
