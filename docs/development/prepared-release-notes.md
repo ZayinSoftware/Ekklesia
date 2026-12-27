@@ -24,6 +24,17 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## The installer can verify a release again (#390)
+
+**For operators, important.** 0.2.12's installer refuses every release with `TRUST_ROOT_UNAVAILABLE`,
+its own included, on every server: to install, to upgrade, and for a module from a release. It stops
+before it makes or changes anything. The program that checks a release's signature could not reach
+Sigstore, because the image it runs in has no list of certificate authorities. It gets one now.
+0.2.12 itself can't be repaired. Install this release instead, verified from `main`'s checkout as the
+guide says ("Before a first install").
+
+No migration, and no API, permission, or module contract changes.
+
 ## Backups no longer fail once the database has grown (#241)
 
 **For operators, important.** In 0.2.12, `ekklesia-install backup`, the nightly backup, and an upgrade's

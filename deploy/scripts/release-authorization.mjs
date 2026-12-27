@@ -43,6 +43,7 @@ import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { rootCertificates } from "node:tls";
 
 import {
   downloadReleaseAsset,
@@ -650,6 +651,13 @@ export function verifierArguments({ manifestPath, bundlePath, repository, base }
 }
 
 /**
+ * The public certificate authorities gh reaches Sigstore's TUF repository with: Node's own, as every
+ * other request here uses. gh has none of its own, and the image the installer runs this in holds none
+ * for the system. They only carry the connection: what comes over it is trusted by its signatures.
+ */
+const authoritiesFile = (home) => path.join(home, "certificate-authorities.pem");
+
+/**
  * gh's whole environment: no credential, no configuration, no update check or telemetry, the TUF
  * state in `trustState`, and every host but Sigstore's TUF repository sent to a proxy that refuses
  * every connection.
@@ -670,6 +678,7 @@ export function verifierEnvironment(home, trustState) {
     NO_COLOR: "1",
     NO_PROXY: SIGSTORE_TUF_HOST,
     PATH: "/usr/bin:/bin",
+    SSL_CERT_FILE: authoritiesFile(home),
     XDG_CACHE_HOME: trustState,
     XDG_CONFIG_HOME: path.join(home, "config"),
     XDG_DATA_HOME: path.join(home, "data"),
@@ -791,6 +800,10 @@ export async function verifyReleaseAuthorization({
   try {
     const home = path.join(work, "home");
     await mkdir(home, { mode: 0o700 });
+    await writeFile(authoritiesFile(home), `${rootCertificates.join("\n")}\n`, {
+      flag: "wx",
+      mode: 0o400,
+    });
     // The bytes read above, in this run's own directory, under the manifest's own name.
     const read = path.join(work, "release");
     await mkdir(read, { mode: 0o700 });
