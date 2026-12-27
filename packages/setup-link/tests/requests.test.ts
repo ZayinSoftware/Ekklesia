@@ -59,6 +59,7 @@ describe("what the page may ask", () => {
       { ask: "older" },
       { ask: "run", run: RUN },
       { ask: "old" },
+      { ask: "switched-off" },
       { ask: "anyway" },
       { ask: "restore" },
       { address: "app.grace.lan", ask: "network" },
