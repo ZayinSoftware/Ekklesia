@@ -13528,19 +13528,27 @@ refuse_backup_share() {
 # can be made on it, read back and removed, and it has room for this installation as it is now, with
 # BACKUP_SHARE_SPARE_KIB to spare. Only the file the check made is touched, and only free space is read:
 # keeping enough room over time, like the storage's other protections, stays the operator's (ADR 0103
-# §3). A recovery is never stopped by a full share: a takeover's old backups are what filled it.
+# §3). A recovery is never refused for a full share, not even one that has no room for the check's own
+# file: a takeover's old backups are what filled it.
 check_backup_share() {
-  local unit="$1" problem free need="" least short
+  local unit="$1" problem free need measured=1 least short
   problem="$(backup_share_write_check)" || problem=write
   case "$problem" in
   "") ;;
+  full)
+    [[ "$(recorded_restore mode)" == takeover ]] ||
+      refuse_backup_share "$unit" "the backup share is full: a file could not be written there" \
+        "Free some room there, name another share, or set backups up later."
+    note "the backup share is full: not even a small file fits there. Free some room there now: this server's keys have to be written there before its backups can go on."
+    return 0
+    ;;
   remove\ *)
     refuse_backup_share "$unit" "the file the installer made on the backup share to check it (${problem#remove }) could not be removed again" \
       "Backups remove their own locks there. Give the share's account permission to delete files, name another share, or set backups up later."
     ;;
   *)
     refuse_backup_share "$unit" "a file could not be written to the backup share and read back" \
-      "Give the share's account permission to change files there, check that the share is not full, name another share, or set backups up later."
+      "Give the share's account permission to change files there, name another share, or set backups up later."
     ;;
   esac
   free="$(backup_share_free)"
@@ -13548,16 +13556,16 @@ check_backup_share() {
     note "the backup share can be written to. It does not say how much room it has, so that is not known: check it on the storage."
     return 0
   fi
-  if docker volume inspect "${project}_object-storage-data" >/dev/null 2>&1; then
-    need="$(backup_staged_size)" || need=""
-  fi
-  least=$((${need:-0} + BACKUP_SHARE_SPARE_KIB))
+  need="$(backup_share_need)" || { need=0 measured=0; }
+  least=$((need + BACKUP_SHARE_SPARE_KIB))
   if ((free < least)); then
     short="the backup share has $(size_words "$free") free, and this installation's backups need at least $(size_words "$least")"
     [[ "$(recorded_restore mode)" == takeover ]] ||
       refuse_backup_share "$unit" "$short" "Free some room there, name another share, or set backups up later."
     note "${short}. The recovery goes on: free some room there soon, or the next backup fails."
-  elif ((free < ${need:-0} + BACKUP_SHARE_SMALL_KIB)); then
+  elif ((!measured)); then
+    note "the backup share can be written to, and has $(size_words "$free") free. How much this installation's backups need could not be measured, so whether they fit is not known."
+  elif ((free < need + BACKUP_SHARE_SMALL_KIB)); then
     note "the backup share can be written to, and has only $(size_words "$free") free. Backups grow: give it more room soon."
   else
     note "the backup share can be written to, and has $(size_words "$free") free."
@@ -13575,17 +13583,49 @@ backup_share_free() {
 
 # backup_share_write_check: a file of its own, under a name made up for it, written at the mount point,
 # flushed to the share, read back and removed. Prints nothing when all of it worked, and fails when it
-# could not be written or read back; `remove <name>` when only removing it failed. An interrupted run
-# removes it too.
+# could not be written or read back; `full` when the share said that it, or the account's quota there, has
+# no room for the file, and `remove <name>` when it could not be removed again. An interrupted run removes
+# it too.
 backup_share_write_check() (
   value="$(openssl rand -hex 16)" || exit 1
-  name=".ekklesia-check-${value}"
+  name=".ekklesia-check-${value}" said="" full=""
   file="$(backup_mount_point)/${name}"
   trap 'rm -f -- "$file" 2>/dev/null || true' EXIT
-  { printf '%s\n' "$value" >"$file"; } 2>/dev/null && sync -- "$file" 2>/dev/null &&
+  # Written and flushed by one program: a share can say only at the flush that it has no room.
+  if said="$(printf '%s\n' "$value" | dd of="$file" conv=excl,fsync status=none 2>&1)"; then
     [[ "$(cat -- "$file" 2>/dev/null)" == "$value" ]] || exit 1
-  rm -- "$file" 2>/dev/null || printf 'remove %s' "$name"
+  elif [[ "$said" == *"No space left on device"* || "$said" == *"Disk quota exceeded"* ]]; then
+    full=full
+  else
+    exit 1
+  fi
+  if [[ -e "$file" ]] && ! rm -- "$file" 2>/dev/null; then
+    printf 'remove %s' "$name"
+  else
+    printf '%s' "$full"
+  fi
 )
+
+# backup_share_need: the KiB this installation's first backup can take on the share: what a run copies
+# first (backup_staged_size), and the database, whose dump goes straight there. The dump is compressed and
+# has no indexes, so it is allowed for with the files PostgreSQL keeps the databases in, without its
+# write-ahead log. 0 while the installation has no data yet. Fails when it could not be measured.
+backup_share_need() {
+  local volumes image database=0 staged=0
+  volumes="$(docker volume ls --quiet 2>/dev/null)" || return 1
+  if grep -qxF -- "${project}_postgres-data" <<<"$volumes"; then
+    image="$(pinned_postgres_image)" &&
+      database="$(docker run --rm --network none --read-only --cap-drop ALL --cap-add DAC_READ_SEARCH \
+        --security-opt no-new-privileges \
+        --mount "type=volume,source=${project}_postgres-data,target=/volume,readonly,volume-nocopy" \
+        --entrypoint sh "$image" -c 'du -sk /volume/*/docker/base' 2>/dev/null | awk '{ kib += $1 } END { print kib + 0 }')" &&
+      [[ "$database" =~ ^[1-9][0-9]*$ ]] || return 1
+  fi
+  if grep -qxF -- "${project}_object-storage-data" <<<"$volumes"; then
+    staged="$(backup_staged_size)" || return 1
+  fi
+  printf '%s' $((database + staged))
+}
 
 act_backup_destination() {
   local unit transport current credentials state found previous
@@ -14567,6 +14607,11 @@ act_backup_repositories() {
     state="$(check_backup_repository "$repository")" || exit 1
     [[ "$state" != adopt ]] || adopt+=("$repository")
   done
+  # Asked before anybody types a key: restic would try to write to a full share for many minutes.
+  if [[ "$(recorded_restore mode)" == takeover && ! -f "$(backup_repositories_file)" &&
+    "$(backup_share_write_check)" == full ]]; then
+    die "the backup share is full, and this server's keys have to be written there before its backups can go on. What was restored is kept. Free some room on the share, then run the installer again: it goes on from here."
+  fi
   ((${#adopt[@]} == 0)) || backup_adopt "${adopt[@]}"
   for repository in "${BACKUP_REPOSITORIES[@]}"; do
     [[ -z "$(recorded_repository "$repository")" ]] || continue
@@ -15540,6 +15585,12 @@ restore_claims_check() {
   esac
 }
 
+# claims_share_full: whether there is no room where the claims are, not even for the check's own file.
+claims_share_full() (
+  backup_mount_point() { printf '%s' "$claims_root"; }
+  [[ "$(backup_share_write_check)" == full ]]
+)
+
 # claims_take_over: a verified takeover becomes the server in charge, before anything of it leaves
 # isolation. It is one claim, the next after what the restore saw: when another server has claimed since,
 # this one changes nothing and stays isolated. An old server that ran then is waited for, until it says
@@ -15584,6 +15635,8 @@ claims_take_over() (
     claims_make in-charge restore "$(recorded_restore run)" || status=$?
     ((status != 3)) ||
       die "server ${claim[name]-another} took charge of this installation just now. This one stays isolated, and nothing was changed."
+    ((status == 0)) || ! claims_share_full ||
+      die "the backup share is full, so this server could not note there that it is now in charge. What was restored is kept, and the instance is still isolated. Free some room on the share, then run the installer again: it goes on from here."
     ((status == 0)) ||
       die "this server could not note on the backup share that it is now in charge. Check the share and its account's right to write, then run the installer again; the instance is still isolated."
   fi
