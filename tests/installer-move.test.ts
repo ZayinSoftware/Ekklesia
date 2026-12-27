@@ -138,6 +138,10 @@ describe("a move", () => {
       ],
       ["act_doctor() { die Doctor; }", "Doctor"],
       ['rm -r "$(backup_mount_point)"/ekklesia-claims/*', "does not say yet"],
+      [
+        'touch "$(backup_mount_point)/ekklesia-claims/$install_id/00000002.outcome"',
+        "a newer claim on the backup share can't be read",
+      ],
       ["confirm_name=other", "the name typed does not match"],
     ];
     for (const [before, says] of refusals) {
