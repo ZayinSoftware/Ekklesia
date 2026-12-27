@@ -339,6 +339,18 @@ describe("the backup that was found", () => {
     ]);
   });
 
+  it("is shown again when a later one was looked for, wherever this browser was", async () => {
+    const before: SetupState = { ...FOUND, reach: "cloudflare" };
+    await show(before);
+    await press("Continue");
+    expect(heading()).toBe("Web address");
+    await show({ ...before, job: "find", stage: "working" });
+    expect(heading()).toBe("Looking for your backup");
+    await show({ ...before, backup: at(25).replace(":30:", ":45:") });
+    expect(heading()).toBe("Found your backup");
+    expect(text()).toContain("Today, 2:45 AM");
+  });
+
   it("knows by itself that a key is for other addresses", async () => {
     await show({ ...FOUND, address: "https://app.gracechurch.example", reach: "cloudflare" });
     await press("Continue");
