@@ -43,6 +43,8 @@ const PLACE = {
   server: "192.168.1.40",
   username: "CHURCH\\keeper",
 };
+/** Another kit, made later or before. */
+const OTHER_CODE = "OO47WRQL3JXOVMSOIQTHXY3QGF3UW272";
 const file = (content: string) => new File([content], "kit.pdf", { type: "application/pdf" });
 const page = (kit = KIT) => file(`%PDF-1.4\n${recoveryKitLine(kit)}\n%%EOF\n`);
 
@@ -118,9 +120,22 @@ describe("the kit that is given", () => {
     server.answers.find = { ok: false, problem: "empty" };
     await drop(page());
     expect(alerts()).toContain("There are no backups in this folder");
+    expect(button("Use another kit")).toBeUndefined();
     server.answers.find = { ok: false, problem: "kit" };
     await press("Try again");
     expect(alerts()).toContain("This kit doesn't open the backups there");
+  });
+
+  it("takes another kit when the one given opens nothing there, as an old one doesn't", async () => {
+    await restore();
+    server.answers.find = { ok: false, problem: "kit" };
+    await drop(page());
+    await press("Use another kit");
+    expect(heading()).toBe("Your recovery kit");
+    server.answers.find = { ok: true };
+    await drop(page({ ...KIT, code: OTHER_CODE }));
+    expect(asked.at(-1)).toMatchObject({ ...PLACE, ask: "find", code: OTHER_CODE });
+    expect(alerts()).toBe("");
   });
 
   it("asks where the backups are when its file says something this server can't use", async () => {

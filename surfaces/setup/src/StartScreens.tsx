@@ -183,6 +183,7 @@ function RestoreStart(props: {
             ask={ask}
             current="Backup"
             known={kit.place}
+            otherKit={() => open("kit")}
             refused={refusal}
             request={(place) => ({ ask: "find", code: kit.code, ...place })}
             steps={steps}
