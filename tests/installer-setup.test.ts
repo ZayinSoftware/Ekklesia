@@ -1335,12 +1335,16 @@ describe("bringing an installation back", () => {
   }
 
   /** The installer looks, and writes what it found. */
-  async function finds(found: Partial<Record<keyof typeof BACKUP, string>> = {}): Promise<unknown> {
+  async function finds(
+    found: Partial<Record<keyof typeof BACKUP, string>> = {},
+    ...lines: string[]
+  ): Promise<unknown> {
     const facts = Object.entries({ ...BACKUP, ...found }).map(
       ([name, value]) => `${name}=${value}`,
     );
     await writeFile(path.join(work, "facts"), `${facts.join("\n")}\n`);
     await installer(
+      ...lines,
       `while (($# > 1)); do [[ "$1" != --facts ]] || cp "${work}/facts" "$2"; shift; done`,
     );
     await run("command_work");
@@ -1750,7 +1754,9 @@ describe("bringing an installation back", () => {
       expect(await shown()).toMatchObject({ job: "takeover", problem: "checks", stage: "stopped" });
     });
 
-    it("goes on once it gives no more sign of life, or was moved from", async () => {
+    it("looks for the newest again once that one has stopped, or was moved from", async () => {
+      const LATER = "20261225T093000Z-5e5e5e5e";
+      const looking = { job: "find", stage: "working" };
       await backups();
       await claims("in-charge", 400);
       await ask(FIND);
@@ -1759,10 +1765,39 @@ describe("bringing an installation back", () => {
       await claims("in-charge", 0);
       expect(await ask({ ask: "old" })).toEqual({ ok: true });
       expect(await shown()).toEqual(STOPS);
-      await claims("released", 0);
+      // It ran until now, so it may have made another one.
+      await claims("in-charge", 400);
+      expect(await ask({ ask: "old" })).toEqual({ ok: true });
+      expect(await shown()).toMatchObject(looking);
+      expect(await finds(seen)).toEqual(FOUND);
+      // It was turned on again and moved from, and this page still has the one from before that.
+      await claims("released", 0, `move ${LATER}`);
+      expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+      expect(await shown()).toMatchObject(looking);
+      const newest = { completed: "2026-12-25T09:31:40Z", run: LATER };
+      const last = { ...FOUND, backup: newest.completed };
+      expect(await finds({ ...seen, ...newest })).toEqual(last);
+      expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+      expect(await shown()).toEqual({ ...last, job: "restore", stage: "working" });
+    });
+
+    it("looks once more when it was moved from meanwhile, and leaves an older one that was chosen", async () => {
+      await backups();
+      await claims("released", 0, "move 20261225T093000Z-5e5e5e5e");
+      await ask(FIND);
+      // Its last backup isn't there any more, which keeps nobody waiting.
+      const looks = `echo look >>"${work}/looks"`;
+      await writeFile(path.join(work, "looks"), "");
+      await finds(seen, looks);
+      expect(await shown()).toEqual(FOUND);
+      expect(await read("looks")).toBe("look\nlook\n");
       expect(await ask({ ask: "old" })).toEqual({ ok: true });
       expect(await shown()).toEqual(FOUND);
+      await ask({ ask: "run", run: OLDER });
+      await finds({ ...seen, run: OLDER });
+      await claims("released", 0, "move 20261225T103000Z-6f6f6f6f");
       expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+      expect(await shown()).toMatchObject({ job: "restore", stage: "working" });
     });
 
     it("says that there are newer backups once it has left this place for another", async () => {
