@@ -69,6 +69,8 @@ export const SHELL_ICONS = Object.freeze({
   disclosure: ChevronRight,
   /** Grabbing an item to drag it to a new place (Settings → Navigation). */
   dragHandle: GripVertical,
+  /** At the end of a row that opens something. */
+  openItem: ChevronRight,
   /** What a device is, on its row (ADR 0138 §1). */
   deviceComputer: PcCase,
   deviceScreen: Tv,

@@ -390,7 +390,7 @@ const ROOMS = (): Room[] => [
 function groups(): readonly [string | null, readonly (string | null)[]][] {
   return [...container.querySelectorAll('[data-testid="device-list"] > section')].map((section) => [
     section.querySelector("h2")?.textContent ?? null,
-    [...section.querySelectorAll(".ek-shell-access-card__title")].map((name) => name.textContent),
+    [...section.querySelectorAll(".ek-shell-row__name")].map((name) => name.textContent),
   ]);
 }
 
@@ -445,7 +445,7 @@ describe("Settings → Devices", () => {
 
     const row = required(`open-device-${FOYER_TV}`);
     expect(row.getAttribute("href")).toBe(`/settings/devices/${FOYER_TV}`);
-    // The name alone is the link, so it is announced by it.
+    // The name alone is the link, so it is announced by it; its row opens it too (shell-styles.ts).
     expect(row.textContent).toBe("Foyer TV");
     await click(row);
     expect(history.pathname()).toBe(`/settings/devices/${FOYER_TV}`);
@@ -477,7 +477,7 @@ describe("Settings → Devices", () => {
     expect(query("open-rooms")).toBeNull();
   });
 
-  it("offers Retry when the devices can't be read", async () => {
+  it("offers to try again when the devices can't be read", async () => {
     const platform = server();
     platform.state.failing.add("GET /api/v1/devices");
     const history = createMemoryHostHistory("/settings/devices");
@@ -485,10 +485,10 @@ describe("Settings → Devices", () => {
       root.render(<Page history={history} platform={platform} />);
       await settle();
     });
-    expect(container.textContent).toContain("The devices could not be loaded");
+    expect(container.textContent).toContain("The devices couldn't be loaded");
     platform.state.failing.clear();
     const retry = [...container.querySelectorAll("button")].find(
-      (button) => button.textContent === "Retry",
+      (button) => button.textContent === "Try again",
     );
     await click(retry as HTMLElement);
     expect(query(`device-${FOYER_TV}`)).not.toBeNull();
@@ -909,7 +909,7 @@ describe("removing a device", () => {
 
 describe("rooms (ADR 0138 §2)", () => {
   const order = () =>
-    [...container.querySelectorAll('[data-testid="room-list"] .ek-shell-arrange__name')].map(
+    [...container.querySelectorAll('[data-testid="room-list"] .ek-shell-row__name')].map(
       (name) => name.textContent,
     );
 

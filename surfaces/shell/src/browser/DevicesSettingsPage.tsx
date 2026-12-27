@@ -28,7 +28,6 @@ import {
   approveDevicePairing,
   displaySetupUrl,
   type EkklesiaHostConfig,
-  type HostDeviceKind,
   type HostDeviceList,
   type HostDeviceSummary,
   HostProtocolError,
@@ -198,9 +197,8 @@ export function DevicesSettingsPage(props: DevicesSettingsPageProps): ReactEleme
             />
           ) : (
             <ErrorState
-              actions={<Button onClick={devices.retry}>Retry</Button>}
-              description="Try again in a moment."
-              title="The devices could not be loaded"
+              actions={<Button onClick={devices.retry}>Try again</Button>}
+              title="The devices couldn't be loaded"
             />
           )}
         </ShellPage>
@@ -343,7 +341,7 @@ function DeviceListPage(props: {
   );
 }
 
-/** The devices in one room, or in none. */
+/** The devices in one room, or in none: one card, a row for each. */
 function DeviceGroup(props: {
   readonly room: HostRoom | undefined;
   readonly titled: boolean;
@@ -367,7 +365,7 @@ function DeviceGroup(props: {
           {name}
         </h2>
       ) : undefined}
-      <ul className="ek-shell-access-cards">
+      <ul className="ek-shell-rows">
         {props.devices.map((device) => (
           <DeviceRow
             device={device}
@@ -378,15 +376,16 @@ function DeviceGroup(props: {
           />
         ))}
         {waiting === undefined ? undefined : (
-          <li
-            className="ek-shell-access-card ek-shell-access-card--ended"
-            data-testid="device-awaiting"
-          >
-            <DeviceMark kind="screen" />
-            <div className="ek-shell-access-card__copy">
-              <span className="ek-shell-access-card__title">{waiting.name}</span>
-              <span className="ek-shell-access-card__detail" role="status">
-                Waiting for the screen to connect…
+          <li data-testid="device-awaiting">
+            <div className="ek-shell-row">
+              <span aria-hidden="true" className="ek-shell-row__icon">
+                <ShellIcon name={DEVICE_ICON.screen} />
+              </span>
+              <span className="ek-shell-row__copy">
+                <span className="ek-shell-row__name">{waiting.name}</span>
+                <span className="ek-shell-row__details" role="status">
+                  Waiting for the screen to connect…
+                </span>
               </span>
             </div>
           </li>
@@ -396,16 +395,8 @@ function DeviceGroup(props: {
   );
 }
 
-/** What kind of device it is, at a glance. */
-function DeviceMark(props: { readonly kind: HostDeviceKind }): ReactElement {
-  return (
-    <span aria-hidden="true" className="ek-shell-arrange__icon ek-shell-arrange__icon--group">
-      <ShellIcon name={DEVICE_ICON[props.kind]} />
-    </span>
-  );
-}
-
-/** One device: what it is and shows, whether it is online, and, as its name, the link to its page. */
+/** One device: what it is and shows, whether it is online, and the way to its own page. Its name is the
+ * link, and the rest of the row opens it too. */
 function DeviceRow(props: {
   readonly device: HostDeviceSummary;
   readonly modules: DisplayModules;
@@ -420,12 +411,14 @@ function DeviceRow(props: {
       : (currentTarget(device, modules)?.name ?? "Nothing to show yet");
   const details = [shows, status.lastSeen].filter((part) => part !== undefined);
   return (
-    <li className="ek-shell-access-card" data-testid={`device-${device.id}`}>
-      <DeviceMark kind={device.kind} />
-      <div className="ek-shell-access-card__copy">
-        <span className="ek-shell-access-card__title">
+    <li data-testid={`device-${device.id}`}>
+      <div className="ek-shell-row">
+        <span aria-hidden="true" className="ek-shell-row__icon">
+          <ShellIcon name={DEVICE_ICON[device.kind]} />
+        </span>
+        <span className="ek-shell-row__copy">
           <DashboardLink
-            className="ek-shell-access-card__link"
+            className="ek-shell-row__name ek-shell-row__link"
             data-testid={`open-device-${device.id}`}
             history={props.history}
             to={{ deviceId: device.id, kind: "device" }}
@@ -433,25 +426,22 @@ function DeviceRow(props: {
           >
             {device.name}
           </DashboardLink>
+          {device.needsNewName ? (
+            <span className="ek-shell-row__details" data-testid={`device-${device.id}-name-shared`}>
+              Another device has this name
+            </span>
+          ) : undefined}
+          {details.length === 0 ? undefined : (
+            <span className="ek-shell-row__details" data-testid={`device-${device.id}-details`}>
+              {details.join(" · ")}
+            </span>
+          )}
         </span>
-        {device.needsNewName ? (
-          <span
-            className="ek-shell-access-card__detail"
-            data-testid={`device-${device.id}-name-shared`}
-          >
-            Another device has this name
-          </span>
-        ) : undefined}
-        {details.length === 0 ? undefined : (
-          <span
-            className="ek-shell-access-card__detail"
-            data-testid={`device-${device.id}-details`}
-          >
-            {details.join(" · ")}
-          </span>
-        )}
+        <Badge tone={status.tone}>{status.label}</Badge>
+        <span aria-hidden="true" className="ek-shell-row__open">
+          <ShellIcon name="openItem" />
+        </span>
       </div>
-      <Badge tone={status.tone}>{status.label}</Badge>
     </li>
   );
 }

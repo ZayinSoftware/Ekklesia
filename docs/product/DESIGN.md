@@ -335,7 +335,7 @@ The right-hand column is the state on 2026-12-27. A part still to be added may g
 
 | Page | What stays |
 | --- | --- |
-| Displays | The pairing instructions and every step of pairing; connection state, when a screen was last seen, and its management actions |
+| Devices, which was Displays | The pairing instructions and every step of pairing; connection state, when a screen was last seen, and its management actions |
 | Accounts | Unverified email, deactivated or restricted, and every other exception; the rules in P7 |
 | Signage: Timelines | Activation for a channel group, playback, and scheduling as they work today; *Active* and *Playing* stay different (P8) |
 | Signage: Images | Seeing all images at once, or only those not in a folder; making folders, moving images, sorting, and every other control, on a phone too; folders as places (P10) |
@@ -1466,7 +1466,7 @@ A future **Find display** action is desirable for locating similarly named physi
 
 ## 11.3 Display presentation
 
-The main Displays page should adapt to screen size.
+The Devices page should adapt to screen size.
 
 At-a-glance content may include:
 
@@ -2433,7 +2433,7 @@ These items remain intentionally unresolved and should be settled through protot
 - Whether a global Create action earns a permanent place in the shell.
 - Whether `Ctrl/Cmd+K` becomes a command palette.
 - Exact permission simplification/grouping for domains that do not need full CRUD separation.
-- Exact Displays page card/list composition at each breakpoint.
+- Exact Devices page card/list composition at each breakpoint.
 - Exact display priority/preemption model between modules.
 - Exact “Find display” mechanism.
 - Exact wayfinding design.
