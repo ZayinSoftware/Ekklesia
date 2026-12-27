@@ -65,11 +65,24 @@ describe("asking the server", () => {
       const file = await stat(path.join(directory, "asked", name));
       expect([file.size, file.mode & 0o777]).toEqual([0, 0o600]);
     }
-    await requests.ask(newModuleRequestId(), { module: "calendar", verb: "remove" });
-    await requests.ask(newModuleRequestId(), { module: "calendar", verb: "restart" });
+    const update = newModuleRequestId();
+    await requests.ask(update, { digest: DIGEST, module: "calendar", verb: "update" });
+    for (const verb of ["back", "remove", "restart"] as const) {
+      await requests.ask(newModuleRequestId(), { module: "calendar", verb });
+    }
     expect((await readdir(path.join(directory, "asked"))).map((name) => name.slice(33))).toEqual(
-      expect.arrayContaining(["remove.calendar", "restart.calendar"]),
+      expect.arrayContaining([
+        `update.calendar.${DIGEST}`,
+        "back.calendar",
+        "remove.calendar",
+        "restart.calendar",
+      ]),
     );
+    expect(await requests.told(update)).toMatchObject({
+      module: "calendar",
+      state: "waiting",
+      verb: "update",
+    });
   });
 
   it("listens only where the server says so, and asks nothing where nobody would answer", async () => {

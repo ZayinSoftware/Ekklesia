@@ -462,6 +462,20 @@ export const SHELL_STYLESHEET = `
   white-space: nowrap;
 }
 
+.ek-shell-nav-item__count {
+  background: ${designToken("accent.base")};
+  border-radius: ${designToken("radius.pill")};
+  box-sizing: border-box;
+  color: ${designToken("accent.foreground")};
+  flex: 0 0 auto;
+  font-size: ${designToken("typography.size-xs")};
+  font-weight: ${designToken("typography.weight-bold")};
+  line-height: 1.25rem;
+  min-width: 1.25rem;
+  padding: 0 ${designToken("spacing.xs")};
+  text-align: center;
+}
+
 .ek-shell-nav-item__disclosure {
   color: ${designToken("text.muted")};
   display: inline-flex;
@@ -2594,6 +2608,21 @@ html:has(.ek-shell-mobile-bar) {
 
 .ek-shell-module-dialog .ek-dialog__actions {
   flex-wrap: wrap;
+}
+
+.ek-shell-module-news {
+  align-items: center;
+  border-radius: ${designToken("radius.sm")};
+  color: ${designToken("accent.strong")};
+  display: inline-flex;
+  font-weight: ${designToken("typography.weight-medium")};
+  gap: ${designToken("spacing.xs")};
+  text-decoration: none;
+  width: fit-content;
+}
+
+.ek-shell-module-news:hover {
+  text-decoration: underline;
 }
 
 .ek-shell-module-can h3 {

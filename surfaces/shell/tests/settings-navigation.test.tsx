@@ -71,6 +71,7 @@ const ADMINISTRATOR: DashboardSettings = {
     { available: true, id: "signage", name: "Signage" },
   ],
   sections: ["branding", "displays", "discover", "system"],
+  updates: 0,
 };
 
 const DEVICES = [
@@ -480,6 +481,21 @@ describe("the platform sections", () => {
     ]);
   });
 
+  it("says how many updates there are beside Installed, or beside Discover while that is hidden", async () => {
+    const settings: DashboardSettings = { ...ADMINISTRATOR, updates: 2 };
+    await render("/settings/discover", { settings });
+    expect(query("select-settings-discover-count")).toBeNull();
+    expect(required("select-discover-installed-count").textContent).toBe("2");
+    expect(required("select-discover-installed").textContent).toBe("Installed2, 2 updates");
+    await click(required("select-settings-branding"));
+    expect(required("select-settings-discover-count").textContent).toBe("2");
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render("/settings/discover", { settings: { ...settings, updates: 0 } });
+    expect(required("select-discover-installed").textContent).toBe("Installed");
+  });
+
   it("shows Discover closed, with no children, while another Settings page is open", async () => {
     await render("/settings/branding");
 
@@ -505,7 +521,7 @@ describe("the platform sections", () => {
 
   it("says a section is unavailable to someone who may not see it, rather than showing it", async () => {
     await render("/settings/discover/installed", {
-      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["displays"] },
+      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["displays"], updates: 0 },
     });
 
     expect(query("settings-no-access")).not.toBeNull();

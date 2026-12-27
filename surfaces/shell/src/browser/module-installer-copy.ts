@@ -1,4 +1,5 @@
 import type { EkklesiaStatusTone } from "@ekklesia/ui";
+import type { DiscoverView } from "../dashboard-routes.js";
 import type {
   InstalledModule,
   ModuleAccess,
@@ -15,7 +16,7 @@ import type { ShellIconName } from "./shell-icons.js";
  */
 
 /** What an owner can do to a module here. */
-export type ModuleActionKind = "install" | "remove" | "on" | "off";
+export type ModuleActionKind = "install" | "update" | "back" | "remove" | "on" | "off";
 
 /** "Countdown", "Countdown and Songs", "Countdown, Songs and Teams". */
 function together(modules: readonly NamedModule[]): string {
@@ -87,37 +88,69 @@ export const ACTION_COPY: Readonly<
       readonly ask: (name: string) => string;
       readonly button: string;
       readonly doing: string;
+      /** The window's title meanwhile. */
+      readonly busy: (name: string) => string;
       readonly failed: (name: string) => string;
     }
   >
 > = Object.freeze({
+  back: {
+    ask: () => "Go back to the last version?",
+    busy: () => "Going back to the last version",
+    button: "Go back",
+    doing: "Going back",
+    failed: (name) => `${name} couldn’t go back`,
+  },
   install: {
     ask: (name) => `Install ${name}?`,
+    busy: (name) => `Installing ${name}`,
     button: "Install",
     doing: "Installing",
     failed: (name) => `${name} couldn’t be installed`,
   },
   off: {
     ask: (name) => `Turn off ${name}?`,
+    busy: (name) => `Turning off ${name}`,
     button: "Turn off",
     doing: "Turning off",
     failed: (name) => `${name} couldn’t be turned off`,
   },
   on: {
     ask: (name) => `Turn on ${name}?`,
+    busy: (name) => `Turning on ${name}`,
     button: "Turn on",
     doing: "Turning on",
     failed: (name) => `${name} couldn’t be turned on`,
   },
   remove: {
     ask: (name) => `Remove ${name}?`,
+    busy: (name) => `Removing ${name}`,
     button: "Remove",
     doing: "Removing",
     failed: (name) => `${name} couldn’t be removed`,
   },
+  update: {
+    ask: (name) => `Update ${name}?`,
+    busy: (name) => `Updating ${name}`,
+    button: "Update",
+    doing: "Updating",
+    failed: (name) => `${name} couldn’t be updated`,
+  },
 });
 
 export const REMOVE_KEEPS = "What you wrote is kept, and comes back if you install it again.";
+
+/** Said before installing a module that was here before. */
+export const ACCESS_RETURNS = "Everyone who could use it before can use it again.";
+
+/** Said before an update that changes what the module has stored. */
+export const NO_WAY_BACK = "You can’t go back to the old version after this update.";
+
+/** What going back does. `until` is when the update was. */
+export function backTo(name: string, until: Date, now: Date, locale?: string): string {
+  const day = daysAgo(until, now) <= 0 ? "today" : sinceWhen(until, now, locale);
+  return `${name} returns to the version you had until ${day}. Nothing you entered is lost.`;
+}
 
 /** The Dashboard's short absence, and what happens on the screens meanwhile. */
 export function awayLine(action: ModuleActionKind, module: { readonly screens: boolean }): string {
@@ -147,28 +180,33 @@ export interface ChangeProgress {
   readonly part: number;
 }
 
+/** What puts a version of the module in place, which then starts. */
+const PUTTING: Readonly<Partial<Record<ModuleActionKind, string>>> = Object.freeze({
+  back: "Putting it back",
+  install: "Adding it",
+  update: "Updating it",
+});
+
 /** Where a change stands. While the server is away it can't say, and it is then starting again. */
 export function changeProgress(
   action: ModuleActionKind,
   step: string | null,
   away: boolean,
 ): ChangeProgress {
-  const starting = action === "install" ? "Starting it" : "Starting again";
+  const starting = action in PUTTING ? "Starting it" : "Starting again";
   if (away) {
     return { label: starting, part: 70 };
   }
   switch (step) {
     case "checking":
-      return { label: action === "install" ? "Checking it" : "Getting ready", part: 25 };
+      return {
+        label: action === "install" || action === "update" ? "Checking it" : "Getting ready",
+        part: 25,
+      };
     case "stopping":
     case "changing":
       return {
-        label:
-          action === "install"
-            ? "Adding it"
-            : action === "remove"
-              ? "Taking it out"
-              : "Starting again",
+        label: PUTTING[action] ?? (action === "remove" ? "Taking it out" : "Starting again"),
         part: 50,
       };
     case "starting":
@@ -188,12 +226,29 @@ export const SLOW_LINE = Object.freeze({
 
 const NOTHING_CHANGED = "Nothing was changed.";
 
-/** Why it wasn't done, and whether trying again can help. */
+/** What a module that didn't start left behind, by what was done to it. */
+function notStarted(action: ModuleActionKind, name: string): string {
+  switch (action) {
+    case "install":
+      return "It didn’t start, so it was taken out again.";
+    case "update":
+      return `${name} is back on the version you had. Nothing was lost.`;
+    case "back":
+      return `The old version didn’t start, so ${name} is as it was.`;
+    case "on":
+      return "It didn’t start, so it’s off again.";
+    default:
+      return "The server didn’t start well without it, so it’s back as it was.";
+  }
+}
+
+/** Why it wasn't done, and whether trying again can help. `title` where the usual one says less. */
 export function failureCopy(
   action: ModuleActionKind,
   reason: string,
   blockedBy: NamedModule | null,
-): { readonly text: string; readonly again: boolean } {
+  name: string,
+): { readonly title?: string; readonly text: string; readonly again: boolean } {
   switch (reason) {
     case "BUSY":
     case "MODULE_CHANGE_OPEN":
@@ -205,11 +260,20 @@ export function failureCopy(
     case "NOT_INSTALLED":
     case "MODULE_NOT_INSTALLED":
       return { again: false, text: "It isn’t installed any more." };
-    case "REQUIRED":
+    case "NO_EARLIER":
+      return { again: false, text: "The old version isn’t kept any more." };
+    case "REQUIRED": {
+      const other = blockedBy?.name ?? "Another module";
       return {
         again: false,
-        text: blockedBy === null ? "Another module needs it." : removeFirst([blockedBy]),
+        text:
+          action === "update" || action === "back"
+            ? `${other} needs the version you have. ${NOTHING_CHANGED}`
+            : blockedBy === null
+              ? `${other} needs it.`
+              : removeFirst([blockedBy]),
       };
+    }
     case "NEEDS_MODULE":
       return {
         again: false,
@@ -225,12 +289,8 @@ export function failureCopy(
     case "NOT_STARTED":
       return {
         again: true,
-        text:
-          action === "on"
-            ? "It didn’t start, so it’s off again."
-            : action === "install"
-              ? "It didn’t start, so it was taken out again."
-              : "The server didn’t start well without it, so it’s back as it was.",
+        text: notStarted(action, name),
+        ...(action === "update" ? { title: `${name}’s update didn’t start` } : {}),
       };
     case "NOT_UNDONE":
       return { again: false, text: "The server needs help. Ask the person who looks after it." };
@@ -249,13 +309,21 @@ export function failureCopy(
 
 const DAY_MS = 24 * 60 * 60_000;
 
-/** "3:10 AM", "yesterday", "Tuesday" or "Dec 1, 2026", whichever is the nearest that is clear. */
-export function sinceWhen(then: Date, now: Date, locale?: string): string {
+/** How many midnights ago, where the reader is. */
+function daysAgo(then: Date, now: Date): number {
   const midnight = (date: Date): number =>
     new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const days = Math.round((midnight(now) - midnight(then)) / DAY_MS);
+  return Math.round((midnight(now) - midnight(then)) / DAY_MS);
+}
+
+const timeOfDay = (date: Date, locale?: string): string =>
+  new Intl.DateTimeFormat(locale, { timeStyle: "short" }).format(date);
+
+/** "3:10 AM", "yesterday", "Tuesday" or "Dec 1, 2026", whichever is the nearest that is clear. */
+export function sinceWhen(then: Date, now: Date, locale?: string): string {
+  const days = daysAgo(then, now);
   if (days <= 0) {
-    return new Intl.DateTimeFormat(locale, { timeStyle: "short" }).format(then);
+    return timeOfDay(then, locale);
   }
   if (days === 1) {
     return "yesterday";
@@ -265,17 +333,27 @@ export function sinceWhen(then: Date, now: Date, locale?: string): string {
     : calendarDate(then, locale);
 }
 
-/** What Discover says of the search for modules, when it didn't go as it should. */
+/**
+ * What a page says of the search for releases. Discover says something only when it didn't go as it
+ * should; Installed always says when it was, since "nothing to update" means little without it.
+ */
 export function lookLine(
+  view: DiscoverView,
   { completeAt, lookedAt }: Pick<ModuleInstaller, "completeAt" | "lookedAt">,
   justFailed: boolean,
   now: Date,
   locale?: string,
 ): string | undefined {
-  if (!justFailed && completeAt === lookedAt) {
+  const at = completeAt === null ? undefined : new Date(completeAt);
+  if (justFailed || completeAt !== lookedAt) {
+    const missed = `Couldn’t check for ${view === "browse" ? "new modules" : "updates"}`;
+    return at === undefined ? missed : `${missed} since ${sinceWhen(at, now, locale)}`;
+  }
+  if (view === "browse" || at === undefined) {
     return undefined;
   }
-  return completeAt === null
-    ? "Couldn’t check for new modules"
-    : `Couldn’t check for new modules since ${sinceWhen(new Date(completeAt), now, locale)}`;
+  const days = daysAgo(at, now);
+  return days > 1
+    ? `Checked for updates on ${sinceWhen(at, now, locale)}`
+    : `Checked for updates ${days === 1 ? "yesterday" : "today"} at ${timeOfDay(at, locale)}`;
 }

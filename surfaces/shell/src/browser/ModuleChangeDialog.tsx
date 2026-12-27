@@ -1,14 +1,17 @@
-import { Button, Dialog, IconButton, InlineNotice } from "@ekklesia/ui";
+import { Badge, Button, Dialog, IconButton, InlineNotice } from "@ekklesia/ui";
 import { type ReactElement, type ReactNode, useRef } from "react";
-import type { ModuleInstaller } from "../module-installer-protocol.js";
+import type { ModuleInstaller, ModuleUpdate } from "../module-installer-protocol.js";
 import { ModuleIcon } from "./module-icon.js";
 import {
+  ACCESS_RETURNS,
   ACTION_COPY,
   AFTER_RESTART,
   accessLine,
   awayLine,
+  backTo,
   changeProgress,
   failureCopy,
+  NO_WAY_BACK,
   REMOVE_KEEPS,
   removeFirst,
   SLOW_LINE,
@@ -21,7 +24,7 @@ import type {
   ModuleDialog,
   ModuleInstallerControls,
 } from "./module-installer-state.js";
-import { ShellIcon } from "./shell-icons.js";
+import { ShellIcon, type ShellIconName } from "./shell-icons.js";
 
 /**
  * The one window a change to a module goes through (ADR 0143 §9): what it is and what it can do, where
@@ -51,18 +54,69 @@ function Details(props: {
   );
 }
 
-function Note(props: { readonly children: ReactNode; readonly testId?: string }): ReactElement {
+function Note(props: {
+  readonly children: ReactNode;
+  readonly icon: ShellIconName;
+  readonly testId?: string;
+}): ReactElement {
   return (
     <p className="ek-shell-module-note" data-testid={props.testId}>
-      <ShellIcon name="briefly" size={18} />
+      <ShellIcon name={props.icon} size={18} />
       <span>{props.children}</span>
     </p>
+  );
+}
+
+/** What the version someone is asked about can do. */
+function Access(props: {
+  readonly access: ModuleUpdate["access"];
+  readonly iconOf: (moduleId: string) => string | undefined;
+}): ReactElement | undefined {
+  return props.access.length === 0 ? undefined : (
+    <div className="ek-shell-module-can">
+      <h3>It can</h3>
+      <ul data-testid="module-change-access">
+        {props.access.map((access) => {
+          const line = accessLine(access);
+          return (
+            <li key={line.text}>
+              {line.icon === undefined ? (
+                <ModuleIcon icon={access.kind === "module" ? props.iconOf(access.id) : undefined} />
+              ) : (
+                <ShellIcon name={line.icon} />
+              )}
+              <span>{line.text}</span>
+              {access.isNew ? <Badge tone="warning">New</Badge> : undefined}
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+/** Its release's own page, which says what changed. */
+function WhatsNew(props: { readonly update: ModuleUpdate }): ReactElement {
+  const { repository, version } = props.update;
+  return (
+    <a
+      className="ek-shell-module-news ek-focusable"
+      data-testid="module-change-news"
+      href={`${repository}/releases/tag/v${encodeURIComponent(version)}`}
+      rel="noreferrer"
+      target="_blank"
+    >
+      What’s new
+      <ShellIcon name="opensElsewhere" size={16} />
+      <span className="ek-shell-visually-hidden"> (opens in a new tab)</span>
+    </a>
   );
 }
 
 function AskDialog(props: {
   readonly action: ModuleAction;
   readonly changed: boolean;
+  readonly now: Date;
   readonly view: ModuleInstaller;
   readonly onBegin: (action: ModuleAction) => void;
   readonly onDismiss: () => void;
@@ -93,7 +147,14 @@ function AskDialog(props: {
   const installed = action.kind === "install" ? undefined : action.module;
   // Undoing a decision that never took effect leaves the server as it runs.
   const undoes = installed?.restartRequired === true && (kind === "on") !== installed.on;
-  const restarts = kind === "install" || kind === "remove" || (view.available && !undoes);
+  const switches = kind === "on" || kind === "off";
+  const restarts = !switches || (view.available && !undoes);
+  const approved =
+    action.kind === "install"
+      ? action.module
+      : action.kind === "update"
+        ? action.module.update
+        : undefined;
   const stopping =
     kind === "off"
       ? (installed?.neededBy ?? []).filter(({ id }) =>
@@ -101,7 +162,13 @@ function AskDialog(props: {
         )
       : [];
   const description =
-    kind === "remove" ? REMOVE_KEEPS : stopping.length > 0 ? stopsToo(stopping) : undefined;
+    action.kind === "back"
+      ? backTo(module.name, new Date(action.module.earlier.until), props.now)
+      : kind === "remove"
+        ? REMOVE_KEEPS
+        : stopping.length > 0
+          ? stopsToo(stopping)
+          : undefined;
   return (
     <Dialog
       actions={
@@ -130,44 +197,43 @@ function AskDialog(props: {
           <span data-testid="module-change-changed">There’s a newer one now. Look again.</span>
         </InlineNotice>
       ) : undefined}
-      {action.kind === "install" && action.module.access.length > 0 ? (
-        <div className="ek-shell-module-can">
-          <h3>It can</h3>
-          <ul data-testid="module-change-access">
-            {action.module.access.map((access) => {
-              const line = accessLine(access);
-              return (
-                <li key={line.text}>
-                  {line.icon === undefined ? (
-                    <ModuleIcon icon={access.kind === "module" ? iconOf(access.id) : undefined} />
-                  ) : (
-                    <ShellIcon name={line.icon} />
-                  )}
-                  <span>{line.text}</span>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
+      {action.kind === "update" ? <WhatsNew update={action.module.update} /> : undefined}
+      {approved === undefined ? undefined : (
+        <Access
+          access={approved.access.map((access) => ({ isNew: false, ...access }))}
+          iconOf={iconOf}
+        />
+      )}
+      {action.kind === "update" && action.module.update.migrations > 0 ? (
+        <InlineNotice tone="warning">
+          <span data-testid="module-change-no-way-back">{NO_WAY_BACK}</span>
+        </InlineNotice>
+      ) : undefined}
+      {action.kind === "install" && action.module.accessReturns ? (
+        <Note icon="accessNames" testId="module-change-returns">
+          {ACCESS_RETURNS}
+        </Note>
       ) : undefined}
       {restarts ? (
-        <Note testId="module-change-away">
+        <Note icon="briefly" testId="module-change-away">
           {awayLine(kind, { screens: installed?.on === true && installed.screens })}
         </Note>
       ) : undoes ? undefined : (
-        <Note testId="module-change-later">{AFTER_RESTART}</Note>
+        <Note icon="briefly" testId="module-change-later">
+          {AFTER_RESTART}
+        </Note>
       )}
-      {action.kind === "install" ? (
+      {approved === undefined ? undefined : (
         <Details
           rows={[
-            ["Version", action.module.version],
-            ["From", action.module.repository],
-            ["Checksum", action.module.sha256],
-            ["Database changes", String(action.module.migrations)],
+            ["Version", approved.version],
+            ["From", approved.repository],
+            ["Checksum", approved.sha256],
+            ["Database changes", String(approved.migrations)],
           ]}
           testId="module-change-details"
         />
-      ) : undefined}
+      )}
     </Dialog>
   );
 }
@@ -195,7 +261,7 @@ function ChangingDialog(props: {
       dismissible={slow !== undefined}
       onDismiss={props.onDismiss}
       open
-      title={`${ACTION_COPY[kind].doing} ${module.name}`}
+      title={ACTION_COPY[kind].busy(module.name)}
     >
       <div
         aria-label={ACTION_COPY[kind].doing}
@@ -278,7 +344,7 @@ function FailedDialog(props: {
   readonly onDismiss: () => void;
 }): ReactElement {
   const { action, at, blockedBy, kind, module, reason } = props.failure;
-  const copy = failureCopy(kind, reason, blockedBy);
+  const copy = failureCopy(kind, reason, blockedBy, module.name);
   return (
     <Dialog
       actions={
@@ -302,7 +368,7 @@ function FailedDialog(props: {
       description={copy.text}
       onDismiss={props.onDismiss}
       open
-      title={ACTION_COPY[kind].failed(module.name)}
+      title={copy.title ?? ACTION_COPY[kind].failed(module.name)}
     >
       <Details
         rows={[
@@ -323,6 +389,7 @@ function FailedDialog(props: {
 export function ModuleChangeDialog(props: {
   readonly controls: ModuleInstallerControls;
   readonly dialog: ModuleDialog;
+  readonly now: Date;
   readonly view: ModuleInstaller;
   /** Opens the module, when the Dashboard has a page for it. */
   readonly onOpen: (moduleId: string) => (() => void) | undefined;
@@ -337,6 +404,7 @@ export function ModuleChangeDialog(props: {
           action={dialog.action}
           changed={dialog.changed === true}
           key="ask"
+          now={props.now}
           onBegin={controls.begin}
           onDismiss={controls.closeDialog}
           view={view}

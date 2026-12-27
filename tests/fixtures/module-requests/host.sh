@@ -5,7 +5,7 @@
 #   ekklesia.package.json  its identity, `<id> <version> <target>`
 #   description.json       what the image's `describe-module-package` says of it
 #   suits                  `no` when it is made for a newer platform
-#   requires               the ids of the modules it needs
+#   requires               the modules it needs, `<id>` or `<id> <exact version>` each
 #   migrations             its migrations, `<identity>@<SHA-256>` each
 #   refused                the image's verifier refuses it
 #   clashes                the platform's checks refuse it beside the other modules
@@ -13,6 +13,9 @@
 #   makes-doctor-fail      Doctor fails `module.tables` with it
 #   migration-fails        its migrations are refused by the database
 # A release is a tar of that directory, in $WORK/releases/<id>/<version>/<file>.
+#
+# What a module has stored is $WORK/tables/<id>, a line for each thing that changed it: a migration that
+# was applied, and a version that was used, which it is as soon as the API runs with it.
 
 lock_file="$WORK/lock"
 composition_kind=release
@@ -108,6 +111,7 @@ compose() {
   *" core/dist/cli/validate-modules.js") [[ -z "$(find "$storage" -name clashes -print -quit)" ]] ;;
   *" core/dist/cli/doctor.js --failures") host_doctor ;;
   *" core/dist/cli/apply-migrations.js "*) host_apply "${@:8}" ;;
+  *" core/dist/cli/permission-records.js --reactivate --module "*) [[ ! -e "$WORK/no-access" ]] ;;
   *" core/dist/cli/set-module-enabled.js --disable --module "*)
     printf '%s\n' "${@: -1}" >>"$WORK/turned-off"
     ;;
@@ -115,6 +119,7 @@ compose() {
   "up --detach --no-deps api")
     echo running >"$WORK/api"
     echo 0 >"$WORK/restarts"
+    host_use
     ;;
   "ps --all --quiet api") echo api ;;
   "logs "*) echo "What the API said." ;;
@@ -140,6 +145,30 @@ healthy() {
     done
   done
 }
+host_use() {
+  local module
+  for module in "$state_directory"/modules/*/; do
+    [[ -f "$module/migrations" ]] || continue
+    echo "used $(cat -- "$module/ekklesia.package.json")" >>"$WORK/tables/$(basename -- "$module")"
+  done
+}
+# module-tables.sh, whose own subject is a real database (core/tests/module-tables.integration.ts).
+owner_role_and_database() { printf 'owner database'; }
+module_tables() {
+  local action="$1" tables="$WORK/tables/${module_name}"
+  printf 'tables %s\n' "$*" >>"$WORK/calls"
+  [[ ! -e "$WORK/tables-${action}-fails" ]] || return 1
+  case "$action" in
+  size) cat -- "$WORK/tables-size" 2>/dev/null || echo 4096 ;;
+  keep) cp -- "$tables" "$2/copy" ;;
+  put-back)
+    grep -qxFf "$2/migrations" "$WORK/applied" || return 0
+    grep -vxFf "$2/migrations" "$WORK/applied" >"$WORK/applying"
+    cp -- "$2/copy" "$tables"
+    mv -- "$WORK/applying" "$WORK/applied"
+    ;;
+  esac
+}
 host_pending() {
   local file
   for file in "$1"/*/migrations; do
@@ -148,13 +177,18 @@ host_pending() {
   done
 }
 host_plan() {
-  local module needed migration
+  local module needed version migration
   for module in "$1"/*/; do
     [[ -f "$module/requires" ]] || continue
-    while IFS= read -r needed; do
-      [[ ! -d "$1/$needed" ]] || continue
-      echo "[MODULE_DEPENDENCY_MISSING] $(basename -- "$module"): Required module ${needed} is not installed."
-      return 1
+    while read -r needed version; do
+      [[ -d "$1/$needed" ]] || {
+        echo "[MODULE_DEPENDENCY_MISSING] $(basename -- "$module"): Required module ${needed} is not installed."
+        return 1
+      }
+      [[ -z "$version" || "$(awk '{ print $2 }' "$1/$needed/ekklesia.package.json")" == "$version" ]] || {
+        echo "[MODULE_DEPENDENCY_INCOMPATIBLE] $(basename -- "$module"): Required module ${needed} is another version."
+        return 1
+      }
     done <"$module/requires"
   done
   echo "Migration plan ($(wc -l <"$WORK/applied") applied, $(host_pending "$1" | wc -l) pending, 0 approval-blocked, 0 retained):"
@@ -167,7 +201,7 @@ host_plan() {
 }
 # host_apply [--approve <migration>…] --only-approved: all of them, or none.
 host_apply() {
-  local approved=() storage="$state_directory/modules"
+  local approved=() storage="$state_directory/modules" migration
   while [[ "${1-}" == --approve ]]; do
     approved+=("$2")
     shift 2
@@ -180,6 +214,9 @@ host_apply() {
   [[ -z "$(find "$storage" -name migration-fails -print -quit)" ]] || return 1
   host_pending "$storage" >"$WORK/applying"
   cat -- "$WORK/applying" >>"$WORK/applied"
+  while IFS= read -r migration; do
+    [[ -z "$migration" ]] || echo "changed by ${migration%%@*}" >>"$WORK/tables/${migration%%:*}"
+  done <"$WORK/applying"
   # What the runtime role may reach afterwards: the tables of the modules that are installed.
   ls "$storage" | paste -sd' ' >"$WORK/rights"
 }

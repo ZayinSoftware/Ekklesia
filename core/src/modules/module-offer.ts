@@ -86,17 +86,28 @@ export type ModuleFinding =
   | { readonly state: "needs-platform"; readonly module: ModuleIntroduction }
   | { readonly state: "needs-module"; readonly module: ModuleDescription };
 
+export interface EarlierModule {
+  readonly id: string;
+  readonly version: string;
+  readonly until: string;
+}
+
 export interface ModuleFindings {
   readonly format: typeof MODULE_OFFER_FORMAT;
   /** The last look, and the last one that could ask about every module: the same when it went well. */
   readonly lookedAt: string;
   readonly completeAt: string | null;
   readonly modules: readonly ModuleFinding[];
+  /** Installed modules that can go back to the version their last update replaced: which that is, and
+   * until when it ran. */
+  readonly earlier: readonly EarlierModule[];
 }
 
 export const MODULE_REQUEST_VERBS = Object.freeze([
   "look",
   "install",
+  "update",
+  "back",
   "remove",
   "restart",
 ] as const);
@@ -123,7 +134,8 @@ export const MODULE_REQUEST_STEPS = Object.freeze([
  * - `BUSY`: the server is doing something a module change must not interrupt, such as an upgrade;
  * - `OFFER_CHANGED`: the offer isn't the current one any more, so what there is now is read first;
  * - `NOT_INSTALLED`, `ALREADY_INSTALLED`: the module isn't there, or already is;
- * - `REQUIRED`: another installed module needs it (`blockedBy`);
+ * - `NO_EARLIER`: there is no version before to go back to any more;
+ * - `REQUIRED`: another installed module needs it, or this version of it (`blockedBy`);
  * - `NEEDS_MODULE`: it needs another module, or another version of one;
  * - `CHECK_FAILED`: its package didn't pass the checks made right before installing;
  * - `NO_SPACE`: the server's disk is too full;
@@ -136,6 +148,7 @@ export const MODULE_REQUEST_REASONS = Object.freeze([
   "OFFER_CHANGED",
   "NOT_INSTALLED",
   "ALREADY_INSTALLED",
+  "NO_EARLIER",
   "REQUIRED",
   "NEEDS_MODULE",
   "CHECK_FAILED",
@@ -400,15 +413,25 @@ export function parseModuleOffer(text: string): ModuleOffer | undefined {
  * twice. */
 export function parseModuleFindings(text: string): ModuleFindings | undefined {
   return readDocument(text, (value) => {
-    const given = record(value, ["format", "lookedAt", "completeAt", "modules"]);
+    const given = record(value, ["format", "lookedAt", "completeAt", "modules", "earlier"]);
     const modules = listOf(readFinding)(given.modules);
-    const ids = modules.map(findingModuleId);
-    return new Set(ids).size === ids.length
+    const earlier = listOf((entry) => {
+      const kept = record(entry, ["id", "version", "until"]);
+      return {
+        id: moduleId(kept.id),
+        version: version(kept.version),
+        until: matching(INSTANT)(kept.until),
+      };
+    })(given.earlier);
+    return [modules.map(findingModuleId), earlier.map(({ id }) => id)].every(
+      (ids) => new Set(ids).size === ids.length,
+    )
       ? {
           format: readFormat(given.format),
           lookedAt: matching(INSTANT)(given.lookedAt),
           completeAt: nullable(matching(INSTANT))(given.completeAt),
           modules,
+          earlier,
         }
       : unreadable();
   });

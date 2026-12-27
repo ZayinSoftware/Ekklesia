@@ -1,16 +1,18 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  askToGoBack,
   askToInstall,
   askToLook,
   askToRemove,
   askToRestart,
+  askToUpdate,
   parseModuleInstaller,
   parseModuleRequest,
   readModuleInstaller,
   readModuleRequest,
   setModuleEnabled,
 } from "../src/module-installer-protocol.js";
-import { INSTALLED, OFFER, REQUEST, VIEW } from "./support/module-installer.js";
+import { INSTALLED, OFFER, REQUEST, UPDATE, VIEW } from "./support/module-installer.js";
 
 /**
  * What Discover and Installed read and ask (ADR 0143). That the API really answers this is proven
@@ -48,8 +50,28 @@ describe("reading", () => {
     );
   });
 
+  it("reads an update, and which of what it can do is new, and what a module can go back to", () => {
+    const earlier = { until: "2026-12-20T18:00:00Z", version: "0.3.0" };
+    const [module] = parseModuleInstaller({
+      ...VIEW,
+      installed: [{ ...INSTALLED.countdown, earlier, update: UPDATE }],
+    }).installed;
+    expect(module?.earlier).toEqual(earlier);
+    expect(module?.update).toEqual({
+      ...UPDATE,
+      access: [
+        { isNew: true, kind: "names" },
+        { id: "signage", isNew: false, kind: "module", name: "Signage", required: false },
+      ],
+    });
+  });
+
   it("refuses an answer that isn't exactly one", () => {
     const { owner: _owner, ...ownerless } = VIEW;
+    const updated = (change: object) => ({
+      ...VIEW,
+      installed: [{ ...INSTALLED.signage, update: { ...UPDATE, ...change } }],
+    });
     const broken: readonly unknown[] = [
       undefined,
       null,
@@ -59,7 +81,15 @@ describe("reading", () => {
       { ...VIEW, lookedAt: "yesterday" },
       { ...VIEW, installed: [{ ...INSTALLED.signage, state: "asleep" }] },
       { ...VIEW, installed: [{ ...INSTALLED.signage, neededBy: ["countdown"] }] },
+      { ...VIEW, installed: [{ ...INSTALLED.signage, earlier: "0.3.0" }] },
+      updated({ access: [{ kind: "names" }] }),
+      updated({ access: [null] }),
+      updated({ migrations: "none" }),
+      // It is a link: nothing but a web address.
+      updated({ repository: "javascript:alert(1)" }),
+      updated({ repository: "example-org/signage" }),
       { ...VIEW, found: [{ ...OFFER, state: "free" }] },
+      { ...VIEW, found: [{ ...OFFER, accessReturns: undefined }] },
       { ...VIEW, found: [{ ...OFFER, digest: undefined }] },
       { ...VIEW, found: [{ ...OFFER, access: [{ kind: "everything" }] }] },
       { ...VIEW, found: [{ ...OFFER, access: [{ kind: "module", module: "signage" }] }] },
@@ -84,9 +114,11 @@ describe("reading", () => {
 });
 
 describe("asking", () => {
-  it("names the module, and for an install exactly what was approved", async () => {
+  it("names the module, and for an install or an update exactly what was approved", async () => {
     const { config, send } = answering({ id: REQUEST.id }, 202);
     expect(await askToInstall(config, "announcements", OFFER.digest)).toBe(REQUEST.id);
+    expect(await askToUpdate(config, "countdown", UPDATE.digest)).toBe(REQUEST.id);
+    expect(await askToGoBack(config, "countdown")).toBe(REQUEST.id);
     expect(await askToRemove(config, "countdown")).toBe(REQUEST.id);
     expect(await askToRestart(config, "countdown")).toBe(REQUEST.id);
     expect(await askToLook(config)).toBe(REQUEST.id);
@@ -102,6 +134,12 @@ describe("asking", () => {
         "/api/v1/module-installer/modules/announcements/install",
         JSON.stringify({ digest: OFFER.digest }),
       ],
+      [
+        "POST",
+        "/api/v1/module-installer/modules/countdown/update",
+        JSON.stringify({ digest: UPDATE.digest }),
+      ],
+      ["POST", "/api/v1/module-installer/modules/countdown/back", "{}"],
       ["POST", "/api/v1/module-installer/modules/countdown/remove", "{}"],
       ["POST", "/api/v1/module-installer/modules/countdown/restart", "{}"],
       ["POST", "/api/v1/module-installer/look", "{}"],

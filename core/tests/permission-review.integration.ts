@@ -470,6 +470,52 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
     }
   });
 
+  it("knows which removed modules somebody could use, and can again once they are back", async () => {
+    const install = await installation("again");
+    try {
+      const LEAD = P("teams.lead");
+      const SING = P("songs.sing");
+      const SEE = P("songs.see");
+      const all = [
+        ...core,
+        declared(LEAD, { scopes: ["teams.team"] }),
+        declared(SING),
+        declared(SEE, { baseline: "authenticated" }),
+        declared(NOTES),
+      ];
+      await install.reconcile(all, "startup-all");
+      const roles = createRoleStore(install.db, {
+        installedScopeTypes: new Set(["teams.team"]),
+        registry: registryOf(all),
+      });
+      const leaders = await roles.createRole({
+        actor,
+        name: "Leaders",
+        permissions: [LEAD],
+        scopeType: "teams.team",
+      });
+      await roles.assignRole({ actor, roleId: leaders.id, scope: "teams.team:1", userId: lee });
+      // Nobody was given this one, and everyone signed in has the other without being given it.
+      await roles.createRole({ actor, name: "Singers", permissions: [SING] });
+      const readers = await roles.createRole({ actor, name: "Readers", permissions: [NOTES] });
+      await roles.assignRole({ actor, roleId: readers.id, userId: sam });
+      const review = createPermissionReview({
+        db: install.db,
+        installedModules: new Set(["people"]),
+        observed: [...core, declared(NOTES)],
+        scopeTypeOwners: new Set(),
+      });
+      const asked = ["teams", "songs", "people", "calendar"];
+      expect(await review.givesAccessAgain(asked)).toEqual(new Set());
+      await install.reconcile([...core, declared(NOTES)], "startup-without");
+      expect(await review.givesAccessAgain(asked)).toEqual(new Set(["teams"]));
+      expect(await review.givesAccessAgain(["songs"])).toEqual(new Set());
+      expect(await review.givesAccessAgain([])).toEqual(new Set());
+    } finally {
+      await install.close();
+    }
+  });
+
   it("keeps a suspended permission dormant: nothing changes, and the decision is recorded", async () => {
     const install = await installation("keep");
     try {

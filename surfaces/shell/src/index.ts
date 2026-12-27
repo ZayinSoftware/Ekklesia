@@ -118,10 +118,12 @@ export {
   moduleUiSourceUrl,
 } from "./module-context.js";
 export {
+  askToGoBack,
   askToInstall,
   askToLook,
   askToRemove,
   askToRestart,
+  askToUpdate,
   readModuleInstaller,
   readModuleRequest,
 } from "./module-installer-protocol.js";

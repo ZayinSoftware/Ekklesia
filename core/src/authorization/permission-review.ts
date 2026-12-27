@@ -157,6 +157,9 @@ export interface PermissionReview {
   list(): Promise<readonly PermissionReviewItem[]>;
   /** One record's facts; `undefined` when it does not wait for a decision. */
   get(permission: PermissionId): Promise<PermissionReviewItem | undefined>;
+  /** Which of these modules somebody could use before they were removed, and can again once they are
+   * installed: their permissions come back with them (ADR 0143 §8). None of them is installed now. */
+  givesAccessAgain(moduleIds: readonly string[]): Promise<ReadonlySet<string>>;
   /** Keep a suspended permission dormant: nothing changes; the decision is recorded. */
   keepDormant(input: {
     readonly permission: PermissionId;
@@ -413,6 +416,27 @@ export function createPermissionReview(options: CreatePermissionReviewOptions): 
   }
 
   const review: PermissionReview = {
+    givesAccessAgain: async (moduleIds) => {
+      try {
+        const records = moduleIds.length === 0 ? [] : await readPermissionRecords(options.db);
+        const asked = records.filter(
+          ({ moduleId, state }) =>
+            state !== "active" && moduleId !== null && moduleIds.includes(moduleId),
+        );
+        const sources = await readPermissionImpactSources(options.db, [
+          ...new Set(asked.flatMap((row) => permissionImpactAsks(row, records))),
+        ]);
+        return new Set(
+          asked.flatMap((row) => {
+            // The scope types a removed module declares have no owner until it is back.
+            const { impact } = permissionImpact(row, row.approved, records, sources);
+            return row.moduleId !== null && impact.accounts > 0 ? row.moduleId : [];
+          }),
+        );
+      } catch {
+        throw new PermissionReviewError("PERMISSION_REVIEW_FAILED");
+      }
+    },
     get: async (permission) => {
       try {
         return (await read(options.db, permission))[0];

@@ -2,6 +2,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowUp,
+  ArrowUpRight,
   Blocks,
   Clock,
   Check,
@@ -41,6 +42,7 @@ import {
   SunMoon,
   Tag,
   Trash2,
+  Undo2,
   Upload,
   UserPlus,
   UserRound,
@@ -106,7 +108,10 @@ export const SHELL_ICONS = Object.freeze({
   nameEdit: Pencil,
   openNavigation: Menu,
   overview: LayoutDashboard,
-  /** Turning a module on or off, and removing it. */
+  /** A link that leaves the Dashboard, in a tab of its own. */
+  opensElsewhere: ArrowUpRight,
+  /** Taking a module back a version, turning it on or off, and removing it. */
+  goBack: Undo2,
   power: Power,
   remove: Trash2,
   restart: RotateCw,
