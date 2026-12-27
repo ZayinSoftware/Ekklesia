@@ -34,7 +34,7 @@ then nothing anywhere read the field. Doctor said so plainly: *"Core storage int
 been implemented yet."*
 
 Meanwhile the product that will become Ekklesia's first storage consumer does this
-(`The_River/Announcements`, commit `9aab486`):
+(the Announcements repository, commit `9aab486`):
 
 ```js
 const response = await fetch("http://192.0.2.10:9000/announcements?list-type=2");
