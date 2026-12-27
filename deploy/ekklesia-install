@@ -5385,6 +5385,7 @@ restart_connector() {
   local ids id
   ids="$(tunnel_service_ids tunnel)" || die "Docker could not list the tunnel's connector."
   if [[ -z "$ids" ]]; then
+    images_on_disk compose tunnel
     compose up --detach --no-deps tunnel >>"$state_directory/logs/services.log" 2>&1 ||
       die "the tunnel's connector could not be started."
     return 0
@@ -5490,6 +5491,7 @@ act_tunnel_services() {
   if [[ -n "$tunnel_closed" ]]; then
     stop_connector
   else
+    images_on_disk compose tunnel
     compose up --detach --no-deps tunnel >>"$state_directory/logs/services.log" 2>&1 ||
       die "the tunnel's connector could not be created."
   fi
@@ -8959,6 +8961,100 @@ take_lock() {
   flock -n "$lock_fd" || die "another run of the installer holds instance ${instance}'s lock."
 }
 
+# --- What Docker was at when this server's power failed -------------------------------------------
+# Docker doesn't wait for the disk. An image it was downloading or building when the power failed can be
+# there in name alone, or with empty files in it, and Docker never looks again: it says the image is there,
+# and nothing starts from it. What it had of an unfinished download it keeps for eight hours, and builds
+# the next one on that. So a run says that Docker is at work until everything is on the disk, and the
+# next one that finds this said by an earlier start of the server has Docker make those things again.
+boot_id_file=/proc/sys/kernel/random/boot_id
+docker_at_work=0
+docker_was_cut_off=0
+
+# docker_work_begins <file> [image...]: said in the file, which its caller has a lock on: the server's
+# start and the time. The images are what the work makes, beside those of the installation.
+docker_work_begins() {
+  local file="$1" boot said="" since=""
+  docker_at_work=1
+  boot="$(cat -- "$boot_id_file")"
+  [[ ! -s "$file" ]] || read -r said since <"$file" || true
+  [[ "$said" != "$boot" ]] || return 0
+  if [[ -n "$said" ]]; then
+    # shellcheck disable=SC2034 # The guided setup's.
+    docker_was_cut_off=1
+    docker_after_power_cut "$since" "${@:2}"
+  fi
+  printf '%s %s\n' "$boot" "$(date +%s)" >"$file"
+  sync -- "$file"
+}
+
+docker_work_done() {
+  sync
+  : >"$1"
+  docker_at_work=0
+}
+
+# docker_after_power_cut <when the work began> [image...]: what that work may have left half saved goes.
+# Whatever a container uses stays (Docker refuses to remove it): it was on the disk before the container
+# was made (images_on_disk, run_step).
+docker_after_power_cut() {
+  local since="$1" image made builder_name="${builder_name:-ekklesia-install}"
+  say "This server went off while Docker was at work: what may be half saved is made again."
+  # The installer's builder with its cache, unless another installation is building with it now.
+  if [[ -d "$etc_root" ]] && try_builder_lock; then
+    case "$(builder_state 2>/dev/null)" in
+    ours) docker rm --force "$(builder_container)" >/dev/null 2>&1 && docker volume rm "$(builder_volume)" >/dev/null 2>&1 || true ;;
+    # One that the work was only beginning to make. An older one is not this work's.
+    orphaned-cache)
+      made="$(docker volume inspect --format '{{.CreatedAt}}' "$(builder_volume)" 2>/dev/null)" || made=""
+      if [[ -n "$made" && "$since" =~ ^[0-9]+$ ]] && (($(date -d "$made" +%s) >= since)); then
+        docker volume rm "$(builder_volume)" >/dev/null 2>&1 || true
+      fi
+      ;;
+    esac
+    release_builder_lock
+  fi
+  while IFS= read -r image; do
+    [[ -z "$image" ]] || docker image rm "$image" >/dev/null 2>&1 || true
+  done < <(printf '%s\n' "${@:2}" && installation_images)
+  docker_forget_downloads
+}
+
+# installation_images: every image that an installation downloads, and its own unless that is recorded as done.
+installation_images() {
+  sed -n 's/^[[:space:]]*image: \([^$[:space:]][^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout"/deploy/compose*.yaml | sort -u
+  printf '%s\n' "$BUILDKIT_IMAGE"
+  [[ -z "$image_tag" || -n "$(step_recorded_inputs image 2>/dev/null)" ]] || printf '%s\n' "$image_tag"
+  dns_image_tag 2>/dev/null
+}
+
+# docker_forget_downloads: containerd lets go of the downloads that ended with the server's last start.
+# Those since then, someone else's among them, are left alone, and so is what containers use, whose hold
+# never expires.
+docker_forget_downloads() {
+  local started hold made labels
+  type -P ctr >/dev/null || return 0
+  started="$(date -u -d "@$(sed -n 's/^btime //p' /proc/stat)" +%Y-%m-%dT%H:%M:%SZ)" || return 0
+  while read -r hold made labels; do
+    [[ "$labels" == *containerd.io/gc.expire=* && "$made" < "$started" ]] || continue
+    ctr --namespace moby leases rm --sync "$hold" >/dev/null 2>&1 || true
+  done < <(ctr --namespace moby leases ls 2>/dev/null)
+}
+
+# images_on_disk <compose command> [service or option of `up`...]: what those services start from,
+# downloaded and on the disk before a container is made from it. What can't be downloaded, starting them
+# says. Once nothing is left to download, no start waits for the disk.
+images_on_disk() {
+  local word
+  local -a services=()
+  ((docker_at_work)) || return 0
+  for word in "${@:2}"; do
+    [[ "$word" == --* ]] || services+=("$word")
+  done
+  "$1" pull --quiet --policy missing --include-deps "${services[@]}" >/dev/null 2>&1 || return 0
+  sync
+}
+
 # The installation's identity: the id in its configuration directory's marker, or in a directory an
 # interrupted run was creating, or in its state directory's marker. Empty for a new instance.
 installation_id() {
@@ -9271,6 +9367,8 @@ run_step() {
   fi
   fault_point "$step" after
   "verify_${step//-/_}" || die "${step}: the result could not be verified (see above)."
+  # Docker's work is on the disk too before it is recorded as done.
+  sync
   mark_step "$step" "$inputs"
   write_record
 }
@@ -10193,7 +10291,7 @@ builder_effective_limits_hold() {
 
 # ensure_builder: under the builder's lock (take_builder_lock), from creation to the end of the build.
 ensure_builder() {
-  local state
+  local state said
   [[ -n "$builder_lock_fd" ]] || die "the builder's lock is not held."
   # Without it, Docker records a swap limit and the kernel ignores it (#68).
   [[ "$(docker info --format '{{.SwapLimit}}' 2>/dev/null)" == true ]] ||
@@ -10216,12 +10314,16 @@ ensure_builder() {
   fi
   # Creates it, or (with the container already there) registers it with this configuration.
   if [[ "$state" == absent ]] || ! docker buildx inspect "$builder_name" >/dev/null 2>&1; then
-    docker buildx create --name "$builder_name" --driver docker-container \
+    # buildx can neither replace nor remove a record that a power cut left empty: it is made anew.
+    rm -f -- "${BUILDX_CONFIG:?}/instances/${builder_name}" "${BUILDX_CONFIG:?}/activity/${builder_name}"
+    said="$(docker buildx create --name "$builder_name" --driver docker-container \
       --driver-opt "image=${BUILDKIT_IMAGE}" --driver-opt "memory=${answers[BUILD_MEMORY],,}" \
       --driver-opt "memory-swap=${answers[BUILD_MEMORY],,}" \
       --driver-opt "cpu-quota=$(builder_cpu_quota)" --driver-opt cpu-period=100000 \
-      --driver-opt "env.EKKLESIA_INSTALL_BUILDER=${etc_root}" --bootstrap >/dev/null 2>&1 ||
+      --driver-opt "env.EKKLESIA_INSTALL_BUILDER=${etc_root}" --bootstrap 2>&1)" || {
+      tail -n 5 <<<"$said" >&2
       die "the builder could not be created."
+    }
   fi
   [[ "$(builder_state)" == ours ]] && builder_limits_hold ||
     die "the builder's container does not carry the limits it was given; nothing was built."
@@ -12448,6 +12550,7 @@ compose_up() {
   local log="$state_directory/logs/$1.log"
   shift
   require_data_volumes
+  images_on_disk compose "$@"
   if compose up --detach --wait --wait-timeout 300 "$@" >"$log" 2>&1; then
     return 0
   fi
@@ -14222,6 +14325,7 @@ act_backup_service() {
   # After them: its label carries their digest, so a run that changed them (or an interrupted one
   # that did) starts the server again.
   write_if_changed "$(backup_directory)/resources.yaml" 644 root:root "$(backup_resources_content)"
+  images_on_disk backup_compose rest-server
   backup_compose up --detach --wait --wait-timeout "$BACKUP_SERVICE_SECONDS" rest-server ||
     die "the backup service did not start."
 }
@@ -14778,7 +14882,6 @@ readonly CLAIMS_RUNNING_SECONDS=180 CLAIMS_STOPPED_SECONDS=300
 # How long `api` and `audit` wait at a start for the claims to be read.
 readonly CLAIMS_GATE_SECONDS=300
 readonly CLAIMS_GATE_TARGET=/run/ekklesia/start
-boot_id_file=/proc/sys/kernel/random/boot_id
 uptime_file=/proc/uptime
 
 # The key that authenticates the claims: this installation's, or, before a restore has put it back, the
@@ -23287,7 +23390,10 @@ command_restore() {
     die "a restore never runs with shell tracing on (it would write R to its trace); run it again without it. Nothing was read."
   restore_compromise_moment
   take_lock
+  set_installation_id "$(installation_id)"
+  docker_work_begins "$lock_file"
   restore_attended
+  docker_work_done "$lock_file"
 }
 
 # restore_attended: the restore, the instance's lock held: its own command's, or a rollback's restore of
@@ -23591,7 +23697,9 @@ command_install() {
   refuse_fenced_instance
   refuse_upgrading_instance
   refuse_rotating_instance
+  docker_work_begins "$lock_file"
   install_run
+  docker_work_done "$lock_file"
   install_finish
 }
 
@@ -25375,6 +25483,7 @@ upgrade_image_is_target() {
 upgrade_image() {
   local tag owner
   tag="$(upgrade_image_tag)"
+  docker_work_begins "$lock_file" "$tag"
   if docker image inspect "$tag" >/dev/null 2>&1; then
     owner="$(docker image inspect --format "{{index .Config.Labels \"${ID_LABEL}\"}}" "$tag" 2>/dev/null)" || owner=""
     [[ "$owner" == "$install_id" ]] ||
@@ -25389,6 +25498,7 @@ upgrade_image() {
   build_composition_image "$release_work/target" "$tag" "$release_work/context" "$state_directory/logs/upgrade-image.log"
   upgrade_image_is_target ||
     die "the image built for release ${release_version} is not labelled as that release's; it is not used."
+  docker_work_done "$lock_file"
   upgrade_image_words="built, as ${tag}"
 }
 

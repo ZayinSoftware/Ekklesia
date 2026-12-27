@@ -267,6 +267,7 @@ describe("a request", () => {
       "LISTEN_ADDRESS=192.168.1.20",
       "OWNER_EMAIL=later",
       "PASSWORD_BREACH_CHECK=off",
+      "PRERELEASE=yes",
       "RELEASE=0.2.12",
     ]);
     expect(await did()).toEqual(["systemctl reset-failed ekklesia-setup-work.service", START]);
@@ -292,6 +293,7 @@ describe("a request", () => {
       "LISTEN_ADDRESS=192.168.1.20",
       "OWNER_EMAIL=later",
       "PASSWORD_BREACH_CHECK=off",
+      "PRERELEASE=yes",
       "PRIVATE=yes",
       "PROXY=caddy",
       "RELEASE=0.2.12",
@@ -372,6 +374,7 @@ describe("a request", () => {
         "INSTANCE=main",
         "OWNER_EMAIL=later",
         "PASSWORD_BREACH_CHECK=off",
+        "PRERELEASE=yes",
         "PRIVATE=no",
         "PROXY=tunnel",
         "PUBLIC_HOSTNAMES=app.gracechurch.example app-files.gracechurch.example",
@@ -554,6 +557,7 @@ describe("a request", () => {
         "LISTEN_ADDRESS=192.168.1.20",
         "OWNER_EMAIL=later",
         "PASSWORD_BREACH_CHECK=off",
+        "PRERELEASE=yes",
         "PRIVATE=no",
         "PROXY=caddy",
         `PUBLIC_HOSTNAMES=app.gracechurch.example ${FILES}`,
@@ -581,6 +585,7 @@ describe("a request", () => {
       "INSTANCE=main",
       "OWNER_EMAIL=later",
       "PASSWORD_BREACH_CHECK=off",
+      "PRERELEASE=yes",
       "RELEASE=0.2.12",
     ];
     beforeEach(() => says("public-names", "zone gracechurch.example", `name ${APP} missing`));
@@ -1894,7 +1899,8 @@ describe("bringing an installation back", () => {
     await finds();
     expect(await ask({ ask: "restore" })).toEqual({ ok: true });
     expect(await shown()).toEqual({ ...FOUND, job: "restore", stage: "working" });
-    const common = ["HOSTNAME=grace.local", "INSTANCE=main", "RELEASE=0.2.12"];
+    // A backup of a pre-release is brought back by it: the church ran it already.
+    const common = ["HOSTNAME=grace.local", "INSTANCE=main", "PRERELEASE=yes", "RELEASE=0.2.12"];
     expect((await read("home/restore.answers")).trim().split("\n").sort()).toEqual(
       [
         ...common,
@@ -2151,8 +2157,9 @@ describe("bringing an installation back", () => {
     await installer("exit 1");
     await run(releases);
     expect(await read("installer-arguments")).toBe(
-      `verify-release --release 0.2.13 --into ${work}/releases/0.2.13\n`,
+      `verify-release --release 0.2.13 --answers ${work}/home/verify.answers --into ${work}/releases/0.2.13\n`,
     );
+    expect(await read("home/verify.answers")).toBe("PRERELEASE=yes\n");
     expect(await shown()).toMatchObject({ job: "restore", problem: "download", stage: "stopped" });
     await restores();
     await mkdir(path.join(work, "releases/0.2.13/deploy"), { recursive: true });
@@ -2970,7 +2977,7 @@ printf 'kind=release\\nversion=0.2.13\\n' >"$etc_directory/composition"
         `${HERE}\n${release}\ncommand_request`,
         `${JSON.stringify({ ...OWNER, what: "backups" })}\n`,
       );
-      expect(await read("home/answers"), err).toContain("\nRELEASE=0.3.0\n");
+      expect(await read("home/answers"), err).toContain("\nRELEASE=0.3.0\nPRERELEASE=yes\n");
     });
   });
 
@@ -3030,7 +3037,7 @@ setup_os="$WORK/os-release" setup_memory="$WORK/meminfo"
 existing_ancestor() { echo "$1"; }
 dpkg() { cat "$WORK/architecture"; }
 dpkg-query() { grep -qx "\${*: -1}" "$WORK/installed" && echo installed; }
-command() { if [[ "$*" == "-v docker" ]]; then cat "$WORK/docker" 2>/dev/null; else builtin command "$@"; fi; }
+type() { if [[ "$*" == "-P docker" ]]; then cat "$WORK/docker" 2>/dev/null; else builtin type "$@"; fi; }
 docker() {
   case "$*" in
   "info") [[ ! -f "$WORK/docker-off" ]] ;;
@@ -3042,6 +3049,7 @@ curl() {
   [[ " $* " == *" --proto =https "* ]] || return 9
   case "$*" in
   *releases/latest) cat "$WORK/newest" ;;
+  *"https://api.github.com/repos/ZayinSoftware/Ekklesia/releases?per_page=100") cat "$WORK/published" 2>/dev/null ;;
   *"--head https://github.com/") printf 'HTTP/2 200\\r\\ndate: %s\\r\\n\\r\\n' "$(cat "$WORK/date" 2>/dev/null || date -Ru)" ;;
   esac
 }
@@ -3103,14 +3111,39 @@ curl() {
       "",
     ]);
     expect(await read("installer-arguments")).toBe(
-      `verify-release --release 0.2.12 --into ${work}/opt/0.2.12\n`,
+      `verify-release --release 0.2.12 --answers ${work}/home/verify.answers --into ${work}/opt/0.2.12\n`,
     );
+    expect(await read("home/verify.answers")).toBe("PRERELEASE=no\n");
     // Run again before anything was begun, it takes what is there.
     await rm(path.join(work, "installer-arguments"));
     await writeFile(path.join(work, "docker"), "/usr/bin/docker\n");
     expect((await start()).out).toContain("opened open --release 0.2.12");
     expect(await read("installer-arguments")).toBe("");
     expect(await did()).toHaveLength(2);
+  });
+
+  it("takes the newest pre-release until there is a full one, and says that it is one", async () => {
+    // GitHub's `latest` never names one: it leads to the list. The body is whatever its author wrote.
+    await writeFile(
+      path.join(work, "newest"),
+      "https://github.com/ZayinSoftware/Ekklesia/releases",
+    );
+    await writeFile(
+      path.join(work, "published"),
+      JSON.stringify([
+        { tag_name: "v0.2.9", prerelease: true, body: 'the "tag_name": "v9.9.9" of another' },
+        { tag_name: "v0.2.13", prerelease: true, body: "" },
+        { tag_name: "nightly", prerelease: true, body: "" },
+        { tag_name: "v0.2.12", prerelease: true, body: "" },
+      ]),
+    );
+    const { code, out } = await start();
+    expect(code).toBe(0);
+    expect(out).toContain("Getting the newest version ... 0.2.13, an early version, verified.\n");
+    expect(out).toContain("opened open --release 0.2.13\n");
+    expect(await read("installer-arguments")).toContain("verify-release --release 0.2.13 ");
+    // The installer refuses one that nobody agreed to.
+    expect(await read("home/verify.answers")).toBe("PRERELEASE=yes\n");
   });
 
   it("trusts Docker's own key for that, and no other", async () => {
@@ -3226,13 +3259,17 @@ curl() {
       for (const stage of ["stage=ready", "stage=moved", "stage=stopped\njob=move"]) {
         await state(stage);
         await rm(path.join(work, "opt"), { force: true, recursive: true });
+        const early = stage === "stage=ready";
         const opened = await run(
-          `${SERVER}\n${done("kind=release", "version=0.2.13")}\ncommand_start`,
+          `${SERVER}\n${done("kind=release", "version=0.2.13", `installed-as-prerelease=${early}`)}\ncommand_start`,
         );
-        expect(opened.out, opened.err).toContain("opened open --release 0.2.13");
+        expect(opened.out, opened.err).toContain("opened open --release 0.2.13\n");
+        expect(opened.out.includes("an early version")).toBe(early);
         expect(await read("installer-arguments")).toBe(
-          `verify-release --release 0.2.13 --into ${work}/opt/0.2.13\n`,
+          `verify-release --release 0.2.13 --answers ${work}/home/verify.answers --into ${work}/opt/0.2.13\n`,
         );
+        // One that was agreed to when it was installed, and no other.
+        expect(await read("home/verify.answers")).toBe(`PRERELEASE=${early ? "yes" : "no"}\n`);
       }
       // Nothing of the server was looked at, or added to.
       expect(await did()).toEqual([]);
@@ -3359,6 +3396,27 @@ git() { [[ "$*" != *rev-parse* ]] || echo 0123456789abcdef; }
     await tell();
     expect((await run("command_close")).code).toBe(0);
     expect(await readdir(told)).toEqual(["ready"]);
+  });
+
+  it("builds its program anew when this server went off while it was built", async () => {
+    const asked = `${SERVER}
+docker() { printf 'docker %s\\n' "$*" >>"$WORK/did"; [[ "$1 $2" != "image inspect" || -f "$WORK/built" ]]; }
+etc_root="$WORK/etc" image_tag=""
+command_open --development`;
+    const cleared = async () =>
+      (await did()).filter((line) => /^docker (?:image rm|builder)/u.test(line));
+    await run(asked);
+    expect(await cleared()).toEqual([]);
+    expect(await read("home/docker-work")).toBe("");
+    await writeFile(path.join(work, "home", "docker-work"), "the-start-before 1800000000\n");
+    await writeFile(path.join(work, "built"), "");
+    const { code, err, out } = await run(asked);
+    expect(code, err).toBe(0);
+    // Its own image goes with the rest, and what Docker keeps of its builds.
+    expect(await cleared()).toContain("docker image rm ekklesia-setup:0123456789ab");
+    expect((await cleared()).at(-1)).toBe("docker builder prune --all --force");
+    expect(out).toMatch(/^Opening setup \.\.\. done\.\n/u);
+    expect(await read("home/docker-work")).toBe("");
   });
 
   it("is for a development build under the page of main", async () => {
