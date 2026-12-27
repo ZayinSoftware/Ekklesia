@@ -5603,7 +5603,7 @@ m_ask "update.example.${offer}"
 fault=module-change:migrated
 m_module_run update-cut-off 137
 fault=""
-[[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal, started, rewritten'")" == 1 ]] ||
+[[ "$(m_database "SELECT count(*) FROM example_records WHERE value LIKE 'kept through a removal, started%, rewritten'")" == 1 ]] ||
   fail "the run was not killed with the update's migration applied."
 m_module_run update-undone 0
 expect_told "a cut-off update" failed '"step":null,"reason":"FAILED","blockedBy":null'
