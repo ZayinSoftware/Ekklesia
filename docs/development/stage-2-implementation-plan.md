@@ -26,6 +26,8 @@
   *Updated 2026-12-26:* 0.2.11 was never published, so Track B starts with 0.2.12, a pre-release, and
   tasks 50, 51 and 53 start with it too, ahead of the rest of Track A
   ([ADR 0140](../architecture/decisions/0140-module-work-and-encryption-tasks-start-once-0-2-12-is-published.md)).
+  The Dashboard module installer, Stage 1's completion milestone, also comes before M4
+  ([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)).
 - **Task 24a complete, 2026-11-30.** ADR 0101 and its three implementation pull requests (#308,
   #312, #316) are merged, each with post-merge CI on `main` passing, and #271 is closed
   ([24a](#24a-password-security-policy)). The rest of Stage 2.5a, the installer and operational
@@ -202,8 +204,9 @@
   2026-12-25;
   [ADR 0140](../architecture/decisions/0140-module-work-and-encryption-tasks-start-once-0-2-12-is-published.md),
   2026-12-26):
-  - **Track A, this plan:** M4–M9, then Stage 2.5b, then Stage 1's completion milestone (the
-    Dashboard module installer, ROADMAP §5; decided 2026-12-05), then the 0.3.0 gates, then Stage 3;
+  - **Track A:** Stage 1's completion milestone first (the Dashboard module installer, ROADMAP §5;
+    moved up 2026-12-26, ADR 0143), which doesn't wait for Stage 2.5a; then this plan, M4–M9; then
+    Stage 2.5b, the 0.3.0 gates, and Stage 3;
   - **Track B, outside this plan:** operational modules and supporting infrastructure, built against
     the latest published compatible Core release. In priority order: Signage; the Site Node and Fleet
     Agent; Production; People; Roster; Calendar; Announcements. People comes before Roster.
@@ -389,12 +392,13 @@ Approved on #303 (2026-11-29). Parallel tracks were decided on 2026-12-01 ([ROAD
 
 ```text
 M0–M3 (complete)
+  ─► Stage 1's completion milestone: the Dashboard module installer (next in Core since
+     2026-12-26, ADR 0143; doesn't wait for Stage 2.5a)
   ─► Stage 2.5a: installation and operational setup, including task 24a (moved forward),
      completed and released
   ─► then, in parallel:
        Track A (this plan): M4 resumes at task 20 ─► M5–M9 as above
                             ─► Stage 2.5b: governance establishment and protected-data activation
-                            ─► Stage 1's completion milestone: the Dashboard module installer
                             ─► the 0.3.0 gates (task 59, #153) ─► Stage 3
        Track B (outside this plan): Signage ─► Site Node and Fleet Agent ─► Production
                             ─► People ─► Roster ─► Calendar ─► Announcements,
@@ -405,8 +409,8 @@ M0–M3 (complete)
   Stage 2.5a, within each track, and across the tracks, independent tasks run concurrently, ordered
   only by their dependencies and limited by CI, resource and review capacity. Track A does
   not start before Stage 2.5a is complete and released, nor Track B before Core 0.2.12 is published
-  (ADR 0137, ADR 0140). The exception is Track A's tasks 50, 51 and 53, which start once 0.2.12 is
-  published (ADR 0140).
+  (ADR 0137, ADR 0140). The exceptions are Track A's tasks 50, 51 and 53, which start once 0.2.12 is
+  published (ADR 0140), and the Dashboard module installer, which comes next (ADR 0143).
 - **Stage 2.6's work** (operational deployment, Production, the Site Node and Fleet Agent) runs in
   Track B. **Settings → Devices** is a shared Core capability, delivered by its own accepted ADR and a
   Core release when Track B needs it. Its place among M4–M9 is coordinated between the tracks.
