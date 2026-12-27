@@ -14466,7 +14466,7 @@ takeover_repository_check() {
   local restored path
   restored="$(recorded_restore "${1}-repository")"
   if [[ "$1" == keys ]]; then
-    path="/$(backup_computer)-keys/ekklesia"
+    path="/$(backup_computer)-keys/$(enrollment_keys_place)"
   else
     path="$(backup_repository_path "$1")"
   fi
@@ -16842,10 +16842,8 @@ kit_key() {
 }
 
 # The kits' records: on this installation's share, and on the one a restore reads.
-kit_records_directory() { printf '%s/%s-keys/kits' "$(backup_data_directory)" "$(backup_computer)"; }
-restore_kit_records_directory() {
-  printf '%s/ekklesia-backups/%s-keys/kits' "$(restore_mount_point)" "$(restore_computer)"
-}
+kit_records_directory() { printf '%s/kits' "$(keys_directory)"; }
+restore_kit_records_directory() { printf '%s/kits' "$(restore_keys_directory)"; }
 # kit_records <directory>: the files there that are named as a kit's record is, one a line. It fails on
 # a directory that could not be listed whole, which is never one without records.
 kit_records() {
@@ -16855,12 +16853,12 @@ kit_records() {
   grep -E '/kit-[1-9][0-9]{0,3}$' <<<"$found" | sort -V || true
 }
 
-# kit_record_body <number> <made> <computer> <data> <anchors> <keys> <fingerprint>: a record but its last
-# line: the kit's number and date, the installation, the repositories it opens by their identifiers, and
-# the fingerprint of the audit signing key the keys repository holds.
+# kit_record_body <number> <made> <computer> <data> <anchors> <keys> <place> <fingerprint>: a record but its
+# last line: the kit's number and date, the installation, the repositories it opens by their identifiers,
+# the keys repository's place (keys_place), and the fingerprint of the audit signing key it holds.
 kit_record_body() {
   printf '%s\n' "$KIT_RECORD_HEADING" "kit=$1" "made=$2" "installation=${install_id}" "computer=$3" "data=$4" \
-    "anchors=$5" "keys=$6" "signing-key=$7"
+    "anchors=$5" "keys=$6" "keys-place=$7" "signing-key=$8"
 }
 
 # kit_record_read <file>: kit_record, from a record this kit's key authenticates; it fails on any other
@@ -16891,14 +16889,14 @@ kit_record_find() {
   return 1
 }
 
-# kit_record_keep <number> <made> <keys repository>: this kit's record on the share, written whole when
-# it is not there as it should be, and read back. Prints its digest.
+# kit_record_keep <number> <made> <keys repository> <its place>: this kit's record on the share, written
+# whole when it is not there as it should be, and read back. Prints its digest.
 kit_record_keep() {
   local directory file body fingerprint
   directory="$(kit_records_directory)"
   file="${directory}/kit-$1"
   fingerprint="$(restore_key_identity <"$(signing_key_file)" && printf '%s' "$restore_key_fingerprint")" || return 1
-  body="$(kit_record_body "$1" "$2" "$(backup_computer)" "$(recorded_repository data)" "$(recorded_repository anchors)" "$3" "$fingerprint")"
+  body="$(kit_record_body "$1" "$2" "$(backup_computer)" "$(recorded_repository data)" "$(recorded_repository anchors)" "$3" "$4" "$fingerprint")"
   if ! kit_record_read "$file" || [[ "$(head -n -1 -- "$file")" != "$body" ]]; then
     mkdir -p -- "$directory" && [[ ! -L "$directory" ]] &&
       printf '%s\nmac=%s\n' "$body" "$(printf '%s\n' "$body" | hmac_sha256 "$(kit_secret record)")" >"${file}.part" &&
@@ -17014,7 +17012,8 @@ kit_again() {
 #   - the recovery keys R (data) and R′ (anchors), added to their repositories beside U and U′;
 #   - the keys repository, `/<computer>-keys/ekklesia`, with its own REST user and key K, holding the
 #     audit signing key alone, backed up here once. Neither its REST password nor K is ever kept on
-#     the host: only the server's bcrypt entry is.
+#     the host: only the server's bcrypt entry is. A later kit's is made beside it, in a place of its own
+#     (keys_place).
 # All four come from one recovery kit (above): its code is made in memory and shown, with the share's
 # location and account, on the terminal itself (never standard output, which may be logged or
 # redirected). The operator writes it down, off this host. The screen and its scrollback are then
@@ -17050,9 +17049,35 @@ backup_recovery_progress_file() { printf '%s/recovery.%s' "$(backup_directory)" 
 new_kit_file() { printf '%s/recovery.new-kit' "$(backup_directory)"; }
 recorded_recovery() { marker_get "$(backup_recovery_file)" "$1"; }
 recovery_progress() { marker_get "$(backup_recovery_progress_file)" "$1"; }
-# keys_repository_directory [<name>]: where it is on the mounted share; <name> is another one beside it,
-# while a new kit replaces it.
-keys_repository_directory() { printf '%s/%s-keys/%s' "$(backup_data_directory)" "$(backup_computer)" "${1:-ekklesia}"; }
+# keys_place: the keys repository's directory on the share, in `<computer>-keys`: `ekklesia`, a first
+# enrollment's, or `ekklesia-<number>`, the one the kit with that number was made with. A keys repository
+# never moves: the kit's record names its place, so writing that record is all that puts a new kit in
+# use, and the one it replaces is whole until then.
+keys_place() {
+  local place
+  place="$(recorded_recovery keys-place)"
+  printf '%s' "${place:-ekklesia}"
+}
+keys_place_valid() { [[ "$1" =~ ^ekklesia(-[1-9][0-9]{0,3})?$ ]]; }
+# enrollment_keys_place: the one an enrollment writes: a takeover's is the one its restore read.
+enrollment_keys_place() {
+  local place
+  place="$(recovery_progress keys-place)"
+  [[ -n "$place" || -z "$(backup_takeover_run)" ]] || place="$(recorded_restore keys-place)"
+  printf '%s' "${place:-ekklesia}"
+}
+# keys_places <directory>: the names in a computer's keys directory that are a keys repository's, one a
+# line, whatever is there under them. It fails on a directory that could not be listed whole.
+keys_places() {
+  local found
+  [[ -d "$1" ]] || return 0
+  found="$(find "$1" -mindepth 1 -maxdepth 1 -name 'ekklesia*' -printf '%f\n' 2>/dev/null)" || return 1
+  grep -xE 'ekklesia(-[1-9][0-9]{0,3})?' <<<"$found" | sort -V || true
+}
+keys_directory() { printf '%s/%s-keys' "$(backup_data_directory)" "$(backup_computer)"; }
+# keys_repository_directory [<place>]: where one is on the mounted share, this installation's own unless
+# another is named.
+keys_repository_directory() { printf '%s/%s' "$(keys_directory)" "${1:-$(keys_place)}"; }
 signing_key_file() { printf '%s/audit-key/signing-key.pem' "$etc_directory"; }
 
 # new_recovery_value: 40 characters of RFC 4648 base32 (A to Z and 2 to 7: no 0, 1, 8 or 9 to
@@ -17184,18 +17209,17 @@ recovery_key_add() {
   printf '%s' "$output" | sed -n 's/^saved new key with ID \([0-9a-f]\{64\}\)$/\1/p'
 }
 
-# keys_repository_write <REST password> <K> [<identifier> [<name>]]: the signing key backed up into the keys
-# repository, through the server as its attended REST user. Only a first enrollment, given no
+# keys_repository_write <REST password> <K> <identifier> <place>: the signing key backed up into the keys
+# repository at that place, through the server as its attended REST user. Only a first enrollment, given no
 # identifier, makes the repository when it is not there yet; given one (a takeover's: the keys
 # repository its restore read the signing key from), the repository must be there and be that one, or
 # nothing is written: `missing` or `other <id>`. The credentials and the key reach the client on its
 # standard input alone, and live only in its memory-backed /tmp. Prints `repository <id>`, `key <id>`
-# and `snapshot <id>`. <name> is the repository's directory, `ekklesia` unless a new kit's is made beside
-# it.
+# and `snapshot <id>`.
 keys_repository_write() {
   {
     printf 'rest:https://%s-keys:%s@backup:8000/%s-keys/%s/\n%s\n' \
-      "$(backup_computer)" "$1" "$(backup_computer)" "${4:-ekklesia}" "$2"
+      "$(backup_computer)" "$1" "$(backup_computer)" "$4" "$2"
     cat -- "$(signing_key_file)"
   } | backup_compose --profile client run --rm --no-deps -T --entrypoint sh restic -euc '
     umask 077
@@ -17220,11 +17244,12 @@ keys_repository_write() {
     restic --no-cache key list --json | tr "{" "\n" | sed -n "s/^\"current\":true,\"id\":\"\([0-9a-f]*\)\".*/key \1/p"
     restic --no-cache backup --quiet --json --stdin --stdin-filename signing-key.pem --tag signing-key --host "$2" |
       sed -n "s/.*\"snapshot_id\":\"\([0-9a-f]*\)\".*/snapshot \1/p"
-  ' keys "$BACKUP_REACH_SECONDS" "$(backup_computer)" "${3-}"
+  ' keys "$BACKUP_REACH_SECONDS" "$(backup_computer)" "$3"
 }
 
-# keys_repository_opens <REST password> <K>: restic's exit status opening the keys repository through
-# the server as its attended REST user (0 opens, 10 not there, 12 K doesn't open it), and when it opens,
+# keys_repository_opens <REST password> <K>: restic's exit status opening the two records' keys repository,
+# always `ekklesia`, through the server as its attended REST user (0 opens, 10 not there, 12 K doesn't open
+# it), and when it opens,
 # the repository's identifier, from its config. The credentials reach the client on its standard input
 # alone, as keys_repository_write's.
 keys_repository_opens() {
@@ -17298,16 +17323,20 @@ recovery_progress_add() {
   printf '%s\n' "$content" | write_file "$file" 600 root:root
 }
 
-# The recovery record's fields, as the progress file collects them and the record keeps them; and the
-# ones a kit's has too: its number, and the digest of its record on the share.
+# The recovery record's fields, as the progress file collects them and the record keeps them; the ones a
+# kit's has too: its number, and the digest of its record on the share; and the ones that may be absent:
+# the run a takeover's repositories came with, and the keys repository's place (keys_place), which a
+# release before the kit did not record.
 readonly RECOVERY_RECORD_FIELDS=(made data-key anchors-key keys-repository keys-key snapshot signing-key)
 readonly RECOVERY_KIT_FIELDS=(kit kit-record)
+readonly RECOVERY_OTHER_FIELDS=(adopted keys-place)
 
 # recovery_field_valid <field> <value>: the date it was made, the signing key's digest, the kit's number,
 # its record's digest, or an identifier of 64 hex digits.
 recovery_field_valid() {
   case "$1" in
   made) [[ "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] ;;
+  keys-place) [[ -z "$2" ]] || keys_place_valid "$2" ;;
   signing-key | kit-record) [[ "$2" =~ ^sha256:[0-9a-f]{64}$ ]] ;;
   kit) [[ "$2" =~ ^[1-9][0-9]{0,3}$ ]] ;;
   *) [[ "$2" =~ ^[0-9a-f]{64}$ ]] ;;
@@ -17324,16 +17353,17 @@ keys_repository_written() {
   done
 }
 
-# keys_repository_recorded <keys_repository_write's output> <digest>: those four in the progress file, once
-# the output names them all and the signing key is still the one whose digest that is. All at once: a run
-# interrupted before this writes the keys repository again.
+# keys_repository_recorded <keys_repository_write's output> <digest> <place>: those four in the progress
+# file, with the repository's place, once the output names them all and the signing key is still the one
+# whose digest that is. All at once: a run interrupted before this writes the keys repository again.
 keys_repository_recorded() {
   local repository key snapshot
   [[ "$1" =~ (^|$'\n')repository\ ([0-9a-f]{64}) ]] && repository="${BASH_REMATCH[2]}" &&
     [[ "$1" =~ (^|$'\n')key\ ([0-9a-f]{64}) ]] && key="${BASH_REMATCH[2]}" &&
     [[ "$1" =~ (^|$'\n')snapshot\ ([0-9a-f]{64}) ]] && snapshot="${BASH_REMATCH[2]}" &&
     [[ "$(file_digest "$(signing_key_file)")" == "$2" ]] || return 1
-  recovery_progress_add keys-repository "$repository" keys-key "$key" snapshot "$snapshot" signing-key "$2"
+  recovery_progress_add keys-repository "$repository" keys-key "$key" snapshot "$snapshot" signing-key "$2" \
+    keys-place "$3"
 }
 
 # recovery_record_whole <file>: every field of the record there, and valid.
@@ -17342,6 +17372,7 @@ recovery_record_whole() {
   for field in "${RECOVERY_RECORD_FIELDS[@]}"; do
     recovery_field_valid "$field" "$(marker_get "$1" "$field")" || return 1
   done
+  recovery_field_valid keys-place "$(marker_get "$1" keys-place)" || return 1
   [[ -n "$(marker_get "$1" kit)$(marker_get "$1" kit-check)" ]] || return 0
   for field in "${RECOVERY_KIT_FIELDS[@]}"; do
     recovery_field_valid "$field" "$(marker_get "$1" "$field")" || return 1
@@ -17355,7 +17386,7 @@ finish_recovery_record() {
   local field
   recovery_record_whole "$(backup_recovery_file)" ||
     die "the recovery record ($(backup_recovery_file)) is incomplete; nothing was changed. See deploy/README.md (The recovery kit)."
-  for field in "${RECOVERY_RECORD_FIELDS[@]}" "${RECOVERY_KIT_FIELDS[@]}" adopted; do
+  for field in "${RECOVERY_RECORD_FIELDS[@]}" "${RECOVERY_KIT_FIELDS[@]}" "${RECOVERY_OTHER_FIELDS[@]}"; do
     [[ "$(recorded_recovery "$field")" == "$(recovery_progress "$field")" ]] ||
       die "the recovery record and an interrupted run's progress ($(backup_recovery_progress_file)) disagree; nothing was changed. See deploy/README.md (The recovery kit)."
   done
@@ -17375,16 +17406,10 @@ inputs_backup_recovery() {
 }
 
 act_backup_recovery() {
-  local made number data anchors password key id output digest field keys_user_set=0 restored
+  local made number data anchors password key id output digest field keys_user_set=0 restored place
   [[ "${answers[BACKUP_SHARE]}" != later ]] || return 0
   if [[ -f "$(backup_recovery_file)" && -f "$(backup_recovery_progress_file)" ]]; then
     finish_recovery_record
-    return 0
-  fi
-  if [[ -f "$(backup_recovery_file)" && -n "$(marker_get "$(new_kit_file)" replacing)" ]]; then
-    # Between the two, neither the old kit nor the new one is all in place.
-    backup_recovery_pending=1
-    say "    A new recovery kit was interrupted while it took the old one's place: this step stays pending. Run ekklesia-install maintenance kit at a terminal to finish it."
     return 0
   fi
   if [[ -f "$(backup_recovery_file)" ]]; then
@@ -17483,6 +17508,7 @@ act_backup_recovery() {
   fi
   if ! keys_repository_written; then
     ((keys_user_set)) || set_keys_rest_user "$password"
+    place="$(enrollment_keys_place)"
     # A takeover's signing key is backed up only into the keys repository its restore read it from,
     # however the run got here (a run interrupted after its records were confirmed included): never into
     # one made in its place, or another K opens.
@@ -17493,20 +17519,21 @@ act_backup_recovery() {
     fi
     # The digest of what is backed up, taken before it is read: kept with the snapshot that holds it.
     digest="$(file_digest "$(signing_key_file)")"
-    output="$(keys_repository_write "$password" "$key" "$restored")" || case "$output" in
+    output="$(keys_repository_write "$password" "$key" "$restored" "$place")" || case "$output" in
     missing)
-      die "the keys repository run $(backup_takeover_run) was restored from is gone from the share (/$(backup_computer)-keys/ekklesia): a takeover's signing key is backed up only in it, and nothing was made in its place. Nothing was written; check BACKUP_SHARE, then run the installer again at a terminal."
+      die "the keys repository run $(backup_takeover_run) was restored from is gone from the share (/$(backup_computer)-keys/${place}): a takeover's signing key is backed up only in it, and nothing was made in its place. Nothing was written; check BACKUP_SHARE, then run the installer again at a terminal."
       ;;
     other\ *)
-      die "the keys repository at /$(backup_computer)-keys/ekklesia is not the one run $(backup_takeover_run) was restored from: its identifier differs from the one the restore read, though K opens it. Nothing was written; check BACKUP_SHARE."
+      die "the keys repository at /$(backup_computer)-keys/${place} is not the one run $(backup_takeover_run) was restored from: its identifier differs from the one the restore read, though K opens it. Nothing was written; check BACKUP_SHARE."
       ;;
     *) die "the keys repository could not be written$([[ "$output" == refused* ]] && printf ' (a keys repository is there that %s does not open)' "$([[ -n "$kit_code" ]] && echo "this recovery kit" || echo K)"); run the installer again at a terminal." ;;
     esac
-    keys_repository_recorded "$output" "$digest" ||
+    keys_repository_recorded "$output" "$digest" "$place" ||
       die "the signing key's backup in the keys repository could not be confirmed; run the installer again at a terminal."
   fi
   if [[ -n "$(recovery_progress kit-check)" && -z "$(recovery_progress kit-record)" ]]; then
-    digest="$(kit_record_keep "$(recovery_progress kit)" "$(recovery_progress made)" "$(recovery_progress keys-repository)")" ||
+    digest="$(kit_record_keep "$(recovery_progress kit)" "$(recovery_progress made)" \
+      "$(recovery_progress keys-repository)" "$(enrollment_keys_place)")" ||
       die "the recovery kit's record could not be written on the backup share ($(kit_records_directory)); run the installer again at a terminal."
     recovery_progress_add kit-record "$digest"
   fi
@@ -17532,7 +17559,7 @@ act_backup_recovery() {
 # write_recovery_record: the installation's recovery record, whole, from the progress file.
 write_recovery_record() {
   local field
-  for field in "${RECOVERY_RECORD_FIELDS[@]}" "${RECOVERY_KIT_FIELDS[@]}" adopted; do
+  for field in "${RECOVERY_RECORD_FIELDS[@]}" "${RECOVERY_KIT_FIELDS[@]}" "${RECOVERY_OTHER_FIELDS[@]}"; do
     [[ -z "$(recovery_progress "$field")" ]] || printf '%s=%s\n' "$field" "$(recovery_progress "$field")"
   done | write_file "$(backup_recovery_file)" 600 root:root
 }
@@ -17547,8 +17574,13 @@ recovery_kit_unfinished() {
 # is on the share with them. Only what is printed beside the code changed, the share's password (fencing
 # changed it), so that is what the operator writes on it. A kit whose record is gone gets it again.
 kit_adopted() {
-  local number=1 made domain
+  local number made domain
   made="$(date -u +%Y-%m-%d)"
+  # Without its record, its number is its keys repository's (keys_place).
+  number="$(enrollment_keys_place)"
+  number="${number#ekklesia}"
+  number="${number#-}"
+  number="${number:-1}"
   if kit_record_find "$(kit_records_directory)"; then
     number="${kit_record[kit]}"
     made="${kit_record[made]}"
@@ -17606,7 +17638,7 @@ kit_record_again() {
   recovery_clear
   [[ -n "$kit_code" && "$(recovery_key_id data "$recovery_value")" == "$(recorded_recovery data-key)" ]] ||
     die "that is not recovery kit ${number}: it does not open the data repository as the key recorded here. Nothing was changed; run the installer again at a terminal."
-  digest="$(kit_record_keep "$number" "$(recorded_recovery made)" "$(recorded_recovery keys-repository)")" ||
+  digest="$(kit_record_keep "$number" "$(recorded_recovery made)" "$(recorded_recovery keys-repository)" "$(keys_place)")" ||
     die "the recovery kit's record could not be written on the backup share ($(kit_records_directory)); run the installer again at a terminal."
   recovery_value="" kit_code=""
   exec {recovery_terminal}>&-
@@ -17702,21 +17734,33 @@ repository_unattended_key() {
     tr '{' '\n' | sed -n 's/^"current":true,"id":"\([0-9a-f]\{64\}\)".*/\1/p'
 }
 
-# keys_repository_snapshots: `none` when the keys repository holds no snapshot, `some` when it does.
-# Read from the share, one directory at a time down to its snapshots, each listing checked: a part
-# that is missing is established by its parent's listing, and a listing that fails, or a part that
-# is not a plain directory, makes it fail, never read as none.
+# keys_repository_snapshots: `none` when no keys repository of this computer holds a snapshot, `some` when
+# one does. Read from the share, one directory at a time down to each one's snapshots, each listing
+# checked: a part that is missing is established by its parent's listing, and a listing that fails, or a
+# part that is not a plain directory, makes it fail, never read as none.
 keys_repository_snapshots() {
-  local directory part found
-  directory="$(backup_data_directory)"
-  for part in "$(backup_computer)-keys" ekklesia snapshots; do
-    found="$(find "$directory" -mindepth 1 -maxdepth 1 -name "$part" -print 2>/dev/null)" || return 1
-    [[ -n "$found" ]] || { printf 'none'; return 0; }
-    [[ "$found" == "${directory}/${part}" && -d "$found" && ! -L "$found" ]] || return 1
-    directory="$found"
-  done
-  found="$(find "$directory" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" || return 1
-  if [[ -z "$found" ]]; then printf 'none'; else printf 'some'; fi
+  local directory place places part found
+  directory="$(plain_directory_in "$(backup_data_directory)" "$(backup_computer)-keys")" || return 1
+  [[ -n "$directory" ]] || { printf 'none'; return 0; }
+  places="$(keys_places "$directory")" || return 1
+  while IFS= read -r place; do
+    [[ -n "$place" ]] || continue
+    part="$(plain_directory_in "$directory" "$place")" && [[ -n "$part" ]] || return 1
+    part="$(plain_directory_in "$part" snapshots)" || return 1
+    [[ -n "$part" ]] || continue
+    found="$(find "$part" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" || return 1
+    [[ -z "$found" ]] || { printf 'some'; return 0; }
+  done <<<"$places"
+  printf 'none'
+}
+# plain_directory_in <directory> <name>: the directory of that name in it, or nothing when it holds none.
+# It fails when that could not be listed, or is anything but a plain directory.
+plain_directory_in() {
+  local found
+  found="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2" -print 2>/dev/null)" || return 1
+  [[ -n "$found" ]] || return 0
+  [[ "$found" == "${1}/${2}" && -d "$found" && ! -L "$found" ]] || return 1
+  printf '%s' "$found"
 }
 
 # refuse_discard_with_backups: discard refuses once the instance has a backup (ADR 0102 §5): any snapshot
@@ -19079,14 +19123,17 @@ keys_now() {
 #     alone, so a new one is made from the key this host has.
 #   - It is attended, at a terminal, with shell tracing off, and takes the locks maintenance keys takes.
 #     The kit is shown and its code typed back as a first one's (confirm_kit).
-#   - What there was keeps working until the new kit has opened every repository on the share itself. Only
-#     then does the new keys repository take the old one's place and the installation's record name the
-#     new kit; and last, the old recovery keys are removed from the data and anchors repositories, as
-#     maintenance keys removes one, with the old keys repository and the old kit's record.
+#   - At every moment one kit, or the two records, restores on another server from the share alone. What
+#     there was is left whole while the new kit's keys are added beside the old ones and its keys repository
+#     is made in a place of its own (keys_place), and until the new kit has opened every repository on the
+#     share itself. Then the new kit's record is written there, in one rename: that is what a restore finds
+#     a kit's repositories by, so from then on the new kit restores as well. Only after that is anything
+#     removed: the old recovery keys from the data and anchors repositories, as maintenance keys removes
+#     one, then the old kit's record and keys repository.
 #   - Its progress is `<ETC_ROOT>/<instance>/backup/recovery.new-kit`, an enrollment's progress file with
-#     `old-data` and `old-anchors`, the keys the new kit's replace, and `replacing`, once the new kit has
-#     opened everything. Interrupted, the same command goes on with the new kit's code; or, when that is
-#     lost, makes another, which replaces it too.
+#     `old-data` and `old-anchors`, the keys the new kit's replace, and `replacing`, once the new kit's
+#     record is on the share. Interrupted, the same command goes on with the new kit's code; or, when that
+#     is lost, makes another, which replaces it too.
 # Removing a key keeps out nobody who already read the repository's master key with it: only new
 # repositories do that, after a compromise.
 
@@ -19133,39 +19180,45 @@ kit_replaced() {
   if [[ -n "$number" ]]; then printf 'Recovery kit %s' "$number"; else printf 'The two recovery records'; fi
 }
 
+# kit_fallback: what still restores when the new kit's making stops, for the message that says it stopped.
+kit_fallback() {
+  [[ -n "$(recovery_progress replacing)" ]] || printf '%s keeps working; ' "$(kit_replaced)"
+  printf 'run maintenance kit again.'
+}
+
 # kit_now: inside repository_keys_run's subshell, errexit on.
 kit_now() {
-  local repository id digest output password key number listed
+  local repository id digest output password key number place listed
   local -A values=() remove=()
   values[data]="$(kit_key data)"
   values[anchors]="$(kit_key anchors)"
   password="$(kit_key keys-rest)"
   key="$(kit_key keys)"
   number="$(recovery_progress kit)"
+  place="$(recovery_progress keys-place)"
   for repository in "${BACKUP_REPOSITORIES[@]}"; do
     [[ -z "$(recovery_progress "${repository}-key")" ]] || continue
     id="$(recovery_key_add "$repository" "${values[$repository]}")" && [[ "$id" =~ ^[0-9a-f]{64}$ ]] ||
-      die "the new kit's key could not be added to the ${repository} repository. $(kit_replaced) keeps working; run maintenance kit again."
+      die "the new kit's key could not be added to the ${repository} repository. $(kit_fallback)"
     recovery_progress_add "${repository}-key" "$id"
   done
   if ! keys_repository_written; then
-    # One an interrupted run began, or a kit since thrown away: whatever opens it, it is made again.
-    remove_keys_repository ekklesia-next
+    # What an interrupted run began there: nothing names that place yet, and it is made again.
+    remove_keys_repository "$place"
     set_keys_rest_user "$password"
     digest="$(file_digest "$(signing_key_file)")"
-    output="$(keys_repository_write "$password" "$key" "" ekklesia-next)" && keys_repository_recorded "$output" "$digest" ||
-      die "the signing key could not be backed up with the new kit. $(kit_replaced) keeps working; run maintenance kit again."
+    output="$(keys_repository_write "$password" "$key" "" "$place")" && keys_repository_recorded "$output" "$digest" "$place" ||
+      die "the signing key could not be backed up with the new kit. $(kit_fallback)"
   fi
-  if [[ -z "$(recovery_progress replacing)" ]]; then
-    kit_opens_everything "$key"
-    recovery_progress_add replacing "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  fi
-  replace_keys_repository
-  digest="$(kit_record_keep "$number" "$(recovery_progress made)" "$(recovery_progress keys-repository)")" ||
-    die "the recovery kit's record could not be written on the backup share ($(kit_records_directory)); run maintenance kit again."
-  recovery_progress_add kit-record "$digest"
+  kit_opens_everything "$key" "$place"
+  # Its record puts the new kit in use, on the share itself before anything it replaces is removed there.
+  digest="$(kit_record_keep "$number" "$(recovery_progress made)" "$(recovery_progress keys-repository)" "$place")" &&
+    sync --file-system -- "$(kit_records_directory)" ||
+    die "the recovery kit's record could not be written on the backup share ($(kit_records_directory)). $(kit_fallback)"
+  [[ -n "$(recovery_progress replacing)" ]] ||
+    recovery_progress_add kit-record "$digest" replacing "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   recovery_record_whole "$(new_kit_file)" ||
-    die "the new kit's progress ($(new_kit_file)) is incomplete, so nothing was replaced; run maintenance kit again."
+    die "the new kit's progress ($(new_kit_file)) is incomplete, so nothing was removed; run maintenance kit again."
   write_recovery_record
   say "Recovery kit ${number} opens every backup. Removing what it replaces."
   # Only the keys the new kit's replace, and only those still there: any other is maintenance keys'.
@@ -19178,8 +19231,8 @@ kit_now() {
     done <<<"$(recovery_progress "old-${repository}" | tr , '\n' | sort -u)"
   done
   repository_keys_remove "maintenance kit" "run maintenance kit again"
-  remove_keys_repository ekklesia-replaced
   remove_other_kit_records "$number"
+  remove_other_keys_repositories "$place"
   output="$(kit_replaced)"
   rm -f -- "$(new_kit_file)"
   values=() password="" key="" kit_code=""
@@ -19194,7 +19247,7 @@ kit_now() {
 # new_kit_made: a new kit, confirmed at the terminal, and its progress file. The keys it replaces are the
 # recorded ones and, with an unfinished new kit thrown away, what that one added or was to replace.
 new_kit_made() {
-  local number old_kit made data anchors thrown=0
+  local number old_kit made data anchors thrown=0 there
   made="$(date -u +%Y-%m-%d)"
   old_kit="$(recorded_recovery kit)"
   data="$(recorded_recovery data-key)"
@@ -19208,19 +19261,33 @@ new_kit_made() {
     anchors+=",$(recovery_progress anchors-key),$(recovery_progress old-anchors)"
   fi
   ((thrown <= number)) || number="$thrown"
+  there="$(kit_last_number)" ||
+    die "the recovery kits on the backup share could not be read ($(kit_records_directory)); nothing was changed. Check the share, then run maintenance kit again."
+  ((there <= number)) || number="$there"
   number=$((number + 1))
   kit_code="$(new_kit_code)" || die "the recovery kit's code could not be made; nothing was changed."
   confirm_kit "$number" "$made"
   # Only a check code of it, as an enrollment's.
-  printf 'made=%s\nkit=%s\nkit-check=%s\nold-kit=%s\nold-data=%s\nold-anchors=%s\n' "$made" "$number" \
-    "$(recovery_check "$kit_code")" "$old_kit" "$data" "$anchors" | write_file "$(new_kit_file)" 600 root:root
+  printf 'made=%s\nkit=%s\nkit-check=%s\nkeys-place=ekklesia-%s\nold-kit=%s\nold-data=%s\nold-anchors=%s\n' "$made" "$number" \
+    "$(recovery_check "$kit_code")" "$number" "$old_kit" "$data" "$anchors" | write_file "$(new_kit_file)" 600 root:root
+}
+
+# kit_last_number: the highest number any kit of this computer has on the share, in use or not, 0 for none:
+# a server lost while it made one leaves it there, and what took over with the kit before knows nothing of
+# it. No new kit takes its place.
+kit_last_number() {
+  local records places
+  records="$([[ ! -d "$(kit_records_directory)" ]] || find "$(kit_records_directory)" -mindepth 1 -maxdepth 1 -printf '%f\n' 2>/dev/null)" &&
+    places="$(keys_places "$(keys_directory)")" || return 1
+  printf '%s\n%s\n0\n' "$records" "$places" | sed -nE 's/^(kit-|ekklesia-)?([0-9]{1,4})(\.part)?$/\2/p' | sort -n | tail -n 1
 }
 
 # new_kit_again: the new kit an interrupted run confirmed, its code typed; or, with Enter alone, another.
 new_kit_again() {
   local attempt typed number
   number="$(recovery_progress kit)"
-  [[ -n "$number" && -n "$(recovery_progress kit-check)" && -n "$(recovery_progress old-data)" ]] ||
+  [[ -n "$number" && -n "$(recovery_progress kit-check)" && -n "$(recovery_progress old-data)" &&
+    "$(recovery_progress keys-place)" == "ekklesia-${number}" ]] ||
     die "the new kit's progress ($(new_kit_file)) is not as this installer writes it; nothing was changed."
   recovery_show "An earlier run was interrupted after you confirmed recovery kit ${number} ($(recovery_progress made)). Its code finishes it." \
     "If you no longer have it, press Enter: another is made in its place."
@@ -19242,50 +19309,43 @@ new_kit_again() {
   die "recovery kit ${number}'s code was not typed; nothing more was changed. Run maintenance kit again."
 }
 
-# kit_opens_everything <K>: the new kit's keys each open their repository, directly on the share as a
-# restore reads it, and K's holds the signing key; nothing is replaced before that.
+# kit_opens_everything <K> <place>: the new kit's keys each open their repository, directly on the share as
+# a restore reads it, and K's, at that place, holds the signing key; nothing is replaced before that.
 kit_opens_everything() {
   local repository listed
   for repository in "${BACKUP_REPOSITORIES[@]}"; do
     listed="$(keys_restic "${values[$repository]}" "$repository" key list --json 2>/dev/null | key_list_lines)" &&
       grep -qx -- "$(recovery_progress "${repository}-key")"$'\tcurrent' <<<"$listed" &&
       grep -q -- "^${own_keys[$repository]}"$'\t' <<<"$listed" ||
-      die "the new kit does not open the ${repository} repository on the share. $(kit_replaced) keeps working; run maintenance kit again."
+      die "the new kit does not open the ${repository} repository on the share. $(kit_fallback)"
   done
-  [[ "sha256:$(share_restic "$(backup_keys_root)/work" "$1" "$(keys_repository_directory ekklesia-next)" \
+  [[ "sha256:$(share_restic "$(backup_keys_root)/work" "$1" "$(keys_repository_directory "$2")" \
     dump latest signing-key.pem 2>/dev/null | sha256sum | cut -d ' ' -f 1)" == "$(recovery_progress signing-key)" ]] ||
-    die "the new kit does not read the signing key back from the share. $(kit_replaced) keeps working; run maintenance kit again."
+    die "the new kit does not read the signing key back from the share. $(kit_fallback)"
 }
 
-# replace_keys_repository: the new keys repository in the old one's place, which is set aside. Each is a
-# rename, and a run interrupted between the two goes on from what it finds.
-replace_keys_repository() {
-  local current next
-  current="$(keys_repository_directory)"
-  next="$(keys_repository_directory ekklesia-next)"
-  if [[ -d "$next" && ! -L "$next" ]]; then
-    if [[ -e "$current" || -L "$current" ]]; then
-      remove_keys_repository ekklesia-replaced
-      mv -T -- "$current" "$(keys_repository_directory ekklesia-replaced)" ||
-        die "the old keys repository could not be set aside on the share; run maintenance kit again."
-    fi
-    mv -T -- "$next" "$current" ||
-      die "the new keys repository could not be put in the old one's place on the share; run maintenance kit again."
-  fi
-  [[ -f "${current}/keys/$(recovery_progress keys-key)" && -f "${current}/snapshots/$(recovery_progress snapshot)" ]] ||
-    die "the new keys repository is not in its place on the share ($(keys_repository_directory)); run maintenance kit again."
-}
-
-# remove_keys_repository <ekklesia-next|ekklesia-replaced>: that one, whole, when it is there. Never the one
-# in use, and never through a link.
+# remove_keys_repository <place>: that one, whole, when it is there. Never the one the installation's record
+# names, and never through a link.
 remove_keys_repository() {
   local directory
   directory="$(keys_repository_directory "$1")"
-  [[ "$1" == ekklesia-?* && ! -L "$directory" ]] ||
-    die "${directory} is not a keys repository this installer made; nothing of it was removed."
+  keys_place_valid "$1" && [[ "$1" != "$(keys_place)" && ! -L "$directory" ]] ||
+    die "${directory} is not a keys repository a new kit replaces; nothing of it was removed."
   [[ -e "$directory" ]] || return 0
   rm -rf --one-file-system -- "$directory" && [[ ! -e "$directory" ]] ||
     die "${directory} could not be removed from the share; run maintenance kit again."
+}
+
+# remove_other_keys_repositories <place>: every keys repository of this computer but the one there: the one
+# the new kit replaces, and any an unfinished kit left.
+remove_other_keys_repositories() {
+  local place places
+  places="$(keys_places "$(keys_directory)")" ||
+    die "the keys repositories on the share could not be read; run maintenance kit again."
+  while IFS= read -r place; do
+    [[ -n "$place" && "$place" != "$1" && ! -L "$(keys_repository_directory "$place")" ]] || continue
+    remove_keys_repository "$place"
+  done <<<"$places"
 }
 
 # remove_other_kit_records <number>: every other kit's record of this computer. What they were made for
@@ -19298,6 +19358,8 @@ remove_other_kit_records() {
     [[ -n "$file" && "$file" != */kit-"$1" ]] || continue
     rm -f -- "$file" || die "an old recovery kit's record could not be removed from the share; run maintenance kit again."
   done <<<"$files"
+  # What a run stopped while it wrote one left beside them.
+  rm -f -- "$(kit_records_directory)"/kit-*.part || die "an old recovery kit's record could not be removed from the share; run maintenance kit again."
 }
 
 # --- Command: maintenance anchors (ADR 0102 §14; decision B4; slice S7) ---------------------------
@@ -19668,8 +19730,42 @@ declare -A restore_identities=()
 
 restore_mount_point() { printf '%s/.restore/%s' "$state_root" "$instance"; }
 restore_computer() { printf '%s' "${answers[RESTORE_COMPUTER]}"; }
+# restore_repository_directory <repository>: where it is on the mounted share: `<computer>/ekklesia`, the
+# anchors' likewise, and a keys repository by its place too, `<computer>-keys/<place>`.
 restore_repository_directory() {
-  printf '%s/ekklesia-backups/%s/ekklesia' "$(restore_mount_point)" "$1"
+  local repository="$1"
+  [[ "$repository" == */* ]] || repository+=/ekklesia
+  printf '%s/ekklesia-backups/%s' "$(restore_mount_point)" "$repository"
+}
+restore_keys_directory() { printf '%s/ekklesia-backups/%s-keys' "$(restore_mount_point)" "$(restore_computer)"; }
+# The place of the keys repository this restore reads (keys_place), once known: the kit's record names it
+# (restore_kit_known); without one, it is the one K opens (restore_keys_place_find).
+restore_keys_place=""
+restore_keys_repository() { printf '%s-keys/%s' "$(restore_computer)" "${restore_keys_place:-ekklesia}"; }
+# restore_keys_places: the places on the share that hold a keys repository, one a line.
+restore_keys_places() {
+  local places place
+  places="$(keys_places "$(restore_keys_directory)")" || return 1
+  while IFS= read -r place; do
+    [[ -z "$place" || ! -f "$(restore_keys_directory)/${place}/config" ]] || printf '%s\n' "$place"
+  done <<<"$places"
+}
+# restore_keys_place_find: restore_keys_place, when no kit's record named it: the only one there, or, of the
+# two there are while a new kit takes the place of what there was, the one K opens. When K opens none, the
+# first is read, to say why. It fails when they cannot be listed.
+restore_keys_place_find() {
+  local places place
+  [[ -z "$restore_keys_place" ]] || return 0
+  places="$(restore_keys_places)" || return 1
+  if [[ "$places" == *$'\n'* ]]; then
+    while IFS= read -r place; do
+      [[ -z "$(restore_repository_identity "$restore_k" "$(restore_computer)-keys/${place}")" ]] || {
+        restore_keys_place="$place"
+        return 0
+      }
+    done <<<"$places"
+  fi
+  restore_keys_place="${places%%$'\n'*}"
 }
 
 # resolve_restore_answers: the share, its account's credentials file, and the computer whose
@@ -20281,7 +20377,7 @@ restore_show_plan() {
   elif [[ -n "$restore_compromised_from" ]]; then
     say "  Keys         the keys repository is never read: the signing key it holds is the compromised host's. Without --plan, the restore asks for that key's line, to record it as suspect, and makes a new key"
   else
-    if [[ -f "$(restore_repository_directory "$(restore_computer)-keys")/config" ]]; then
+    if [[ -n "$(restore_keys_places)" ]]; then
       say "  Keys         a keys repository is there: without --plan, the restore reads it with the recovery kit (or asks for K from record 2 and the audit signing key's line kept when the key was made), and proves the key's copy by its fingerprint"
     else
       say "  Keys         the share holds no keys repository for this computer: a restore would stop at its audit-key step"
@@ -20415,7 +20511,7 @@ restore_staged_etc() { printf '%s/etc' "$(restore_staged configuration)"; }
 # what it set aside, and how it was checked, is kept from one result to the next unless given again.
 write_restore_record() {
   local computer="${answers[RESTORE_COMPUTER]:-}" repository identity repositories="" record key line carried=""
-  local compromised="$restore_compromised_from" site="$restore_site_ca" claimed="$restore_claim"
+  local compromised="$restore_compromised_from" site="$restore_site_ca" claimed="$restore_claim" place="$restore_keys_place"
   record="$(restore_own_record)"
   [[ -n "$computer" || ! -f "$record" ]] || computer="$(marker_get "$record" computer)"
   # A compromise recovery's T, kept by every later record of the restore, the install run's included.
@@ -20429,6 +20525,9 @@ write_restore_record() {
     [[ -n "$identity" || ! -f "$record" ]] || identity="$(marker_get "$record" "${repository}-repository")"
     [[ -z "$identity" ]] || repositories+="${repository}-repository=${identity}"$'\n'
   done
+  # Where the keys repository is, for a takeover's backups to go on in it (enrollment_keys_place).
+  [[ -n "$place" || ! -f "$record" ]] || place="$(marker_get "$record" keys-place)"
+  [[ "$repositories" != *keys-repository=* || -z "$place" ]] || repositories+="keys-place=${place}"$'\n'
   if [[ "$restore_mode" == in-place && -f "$record" ]]; then
     for key in "${IN_PLACE_CARRIED[@]}"; do
       [[ -n "$(marker_get "$record" "$key")" ]] || continue
@@ -21217,9 +21316,11 @@ restore_key_fingerprint=""
 # listed whole with K: restore_key_snapshot.
 restore_signing_key_copy() {
   local repository listing lines status=0 word id at
-  repository="$(restore_computer)-keys"
+  restore_keys_place_find ||
+    die "the keys repositories on the share could not be read ($(restore_keys_directory)). Check the share, then run the restore again. Nothing more was restored."
+  repository="$(restore_keys_repository)"
   [[ -f "$(restore_repository_directory "$repository")/config" ]] ||
-    die "the share holds no keys repository for computer $(restore_computer) (ekklesia-backups/${repository}/ekklesia), so the audit signing key cannot be proved. Nothing more was restored."
+    die "the share holds no keys repository for computer $(restore_computer) (ekklesia-backups/${repository}), so the audit signing key cannot be proved. Nothing more was restored."
   # The listing read whole, as the anchors' is: byte for byte to backup-runs.mjs, which refuses any
   # listing it cannot read entirely, or a snapshot that is not a copy of the key.
   listing="listing $(restore_restic "$restore_k" "$repository" snapshots --json --host "$(restore_computer)" \
@@ -21252,7 +21353,7 @@ restore_signing_key_copy() {
 # restore_key_dump: the copy restore_key_snapshot names, on standard output, from the keys repository
 # read with K. Nothing on it when K, the repository or the copy cannot be read.
 restore_key_dump() {
-  restore_restic "$restore_k" "$(restore_computer)-keys" dump "$restore_key_snapshot" /signing-key.pem 2>/dev/null
+  restore_restic "$restore_k" "$(restore_keys_repository)" dump "$restore_key_snapshot" /signing-key.pem 2>/dev/null
 }
 
 # restore_key_read: the copy restore_key_snapshot names, from the keys repository read with K, through a
@@ -21584,7 +21685,8 @@ verify_restore_audit_key() {
     bound="$(marker_get "$(restore_key_file)" repository)" || return 1
   [[ "$recorded" =~ ^[0-9a-f]{64}$ && "$restore_key_snapshot" =~ ^[0-9a-f]{64}$ && "$bound" =~ ^[0-9a-f]{64}$ ]] || return 1
   # The keys repository read in this run, with this run's K, is the one the copy was proved from.
-  identity="$(restore_repository_identity "$restore_k" "$(restore_computer)-keys")" && [[ "$identity" == "$bound" ]] ||
+  restore_keys_place_find || return 1
+  identity="$(restore_repository_identity "$restore_k" "$(restore_keys_repository)")" && [[ "$identity" == "$bound" ]] ||
     return 1
   restore_identities[keys]="$identity"
   restore_key_read || return 1
@@ -22830,20 +22932,26 @@ restore_end() {
 }
 
 # restore_kit_known: with a recovery kit, its record on the share, which this kit's key authenticates:
-# the audit signing key's fingerprint comes from it, so its line is not asked for. A share that holds
-# kits' records, but none of this kit's, is not the one it was made for. Without any record there, the
-# kit opens the repositories all the same, and the line is asked for.
+# the audit signing key's fingerprint comes from it, so its line is not asked for, and so does the keys
+# repository's place. A share that holds kits' records, but none of this kit's, is not the one it was made
+# for; or the kit was never finished (kit_now), and the one it was to replace still opens everything.
+# Without any record there, the kit opens the repositories all the same, and the line is asked for.
 restore_kit_known() {
   if [[ -z "$kit_code" || -z "$(kit_records "$(restore_kit_records_directory)")" ]]; then
     [[ -z "$kit_file" ]] ||
       die "the share holds no recovery kit's record for the backups of computer $(restore_computer). Check RESTORE_SHARE and RESTORE_COMPUTER, or run the restore at a terminal, which also asks for the audit signing key's line. Nothing was changed."
     return 0
   fi
-  kit_record_find "$(restore_kit_records_directory)" ||
+  if ! kit_record_find "$(restore_kit_records_directory)"; then
+    [[ -z "$(restore_repository_identity "$restore_r" "$(restore_computer)")" ]] ||
+      die "this recovery kit was never finished, or another has taken its place: the share holds no record of it. Use the installation's other kit, which opens every backup. Nothing was changed."
     die "this recovery kit is not one for the backups of computer $(restore_computer) on that share. Use the kit made for this installation, and check RESTORE_SHARE and RESTORE_COMPUTER. Nothing was changed."
+  fi
+  restore_keys_place="${kit_record[keys-place]-}"
   restore_line_fingerprint="${kit_record[signing-key]-}"
   restore_line_public=""
-  [[ "$restore_line_fingerprint" =~ ^[0-9a-f]{64}$ && "${kit_record[computer]-}" == "$(restore_computer)" ]] ||
+  [[ "$restore_line_fingerprint" =~ ^[0-9a-f]{64}$ && "${kit_record[computer]-}" == "$(restore_computer)" ]] &&
+    keys_place_valid "$restore_keys_place" ||
     die "recovery kit ${kit_record[kit]-}'s record on the share is not one this installer reads. Nothing was changed."
   say "Recovery kit ${kit_record[kit]}, made ${kit_record[made]}: its record on the share is this kit's."
 }
