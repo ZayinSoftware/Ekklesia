@@ -3,5 +3,8 @@
 # one's latest release manifest and refuses a version its platform range excludes; nothing overrides
 # that (ADR 0108 §12). Each module here is also a repository whose release authorization installers
 # accept, pinned by its numeric IDs in deploy/scripts/release-authorization.mjs (ADR 0108 §18).
-# Adding a line is a reviewed change to main, with its IDs.
+# Adding a line is a reviewed change to main, with its IDs. A module that has made no release yet is
+# also named under `unreleased` in .github/first-party-module-releases.json (ADR 0141).
 ZayinSoftware/Signage
+ZayinSoftware/Announcements
+ZayinSoftware/Calendar

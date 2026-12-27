@@ -15,6 +15,10 @@ import { type AnyPgTable, getTableConfig, pgTableCreator } from "drizzle-orm/pg-
 import { drizzle, type PgRemoteDatabase } from "drizzle-orm/pg-proxy";
 import type { DrizzleConfig } from "drizzle-orm/utils";
 
+/** What `moduleDrizzleSchemaMetadata` returns. Exported from this entrypoint too, so the declaration
+ * build of a module that imports nothing else can name its schema entrypoint's type (TS2883, #55). */
+export type { ModuleSchemaMetadataDefinition } from "@ekklesia/contracts";
+
 type MaybePromise<T> = Promise<T> | T;
 type DrizzleSurface<TSchema extends Record<string, unknown>> = Pick<
   PgRemoteDatabase<TSchema>,

@@ -1,4 +1,5 @@
 import type { Awaitable } from "./awaitable.js";
+import { isErrorOf } from "./error-identity.js";
 import type { ModuleUiJsonValue } from "./json.js";
 
 /**
@@ -133,9 +134,14 @@ const errorMessages: Readonly<Record<ModuleContributionErrorCode, string>> = Obj
 });
 
 /** Carries a stable code and a fixed message, never the offending value, the artifact URL, or the
- * consumer's input — which is domain data and never belongs in a platform error. */
+ * consumer's input — which is domain data and never belongs in a platform error. `instanceof` holds for
+ * the error the host throws, whichever copy of this package it was built with. */
 export class ModuleContributionError extends Error {
   readonly code: ModuleContributionErrorCode;
+
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return isErrorOf(value, "ModuleContributionError", errorMessages);
+  }
 
   constructor(code: ModuleContributionErrorCode) {
     super(errorMessages[code]);

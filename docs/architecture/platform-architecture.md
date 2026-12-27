@@ -185,8 +185,8 @@ module mount its own framework-neutral HTTP routes in production, under
 and authorized HTTP handlers, over the platform's one existing PostgreSQL pool.
 See [ADR 0014](decisions/0014-module-permission-declarations-and-platform-registry.md),
 [ADR 0015](decisions/0015-static-module-http-routing-and-runtime-lifecycle.md),
-[ADR 0016](decisions/0016-module-database-access.md), and the repository root
-[README](../../README.md#current-status) for the complete, current status of every phase.
+[ADR 0016](decisions/0016-module-database-access.md), and
+[Development progress](../development/progress.md) for what landed in every phase.
 
 **Phase 5D is complete.** Five passes hardened the platform against an independent security audit of
 the Phase 5C checkpoint, and an independent whole-repository re-audit closed the phase:
@@ -214,8 +214,8 @@ runner topology and job-token authority are unverified, and Ekklesia is not depl
 proxy, and throttling properties a public launch requires are unproven. Neither set of requirements
 blocks Phase 6. Read
 [Security model and deployment trust boundaries](../development/security.md) for what each boundary
-does and does not protect against, and the repository root
-[README](../../README.md#current-status) for the current status of every phase.
+does and does not protect against, and [Development progress](../development/progress.md) for what
+landed in every phase.
 
 **Phase 6A established the module product contract.**
 [ADR 0021](decisions/0021-modules-as-hostable-products.md) replaces the backend-only module model:

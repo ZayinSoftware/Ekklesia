@@ -266,7 +266,9 @@ export async function startBench(): Promise<Bench> {
   const origins = await github.start();
   const registry = new StandInRegistry();
   await registry.start();
-  const admin = github.addUser("org-owner", { orgAdmin: true }).token;
+  // In a time zone of its own, as a person's login is: GitHub writes a ruleset's times for it there,
+  // and for the release App in UTC, so every record it verifies is read back in another zone.
+  const admin = github.addUser("org-owner", { orgAdmin: true, timeZone: "America/Chicago" }).token;
   github.addUser(MAINTAINER);
   github.createRepository({ immutableReleases: true, name: "Ekklesia", owner: OWNER });
   github.setCollaborator(REPOSITORY, MAINTAINER, "admin");

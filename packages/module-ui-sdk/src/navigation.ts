@@ -1,3 +1,5 @@
+import { isErrorOf } from "./error-identity.js";
+
 /**
  * Where a mounted module UI is in the Dashboard, and how it moves (ADR 0063).
  *
@@ -29,6 +31,10 @@ export interface ModuleUiNavigation {
   /**
    * Opens one of this module's own routes. `replace` corrects the current history entry instead of
    * adding one — for a route the module just respelled, not for ordinary navigation.
+   *
+   * Moving to another page moves the focus to the page and scrolls to its top. A `replace` leaves
+   * both alone while the focus is inside the module, so giving a new record its own address never
+   * interrupts someone who is typing.
    *
    * @throws {ModuleUiNavigationError} for a path this module may not open.
    */
@@ -100,9 +106,14 @@ const navigationErrorMessages: Readonly<Record<ModuleUiNavigationErrorCode, stri
     MODULE_NAVIGATION_PATH_UNKNOWN: "A module asked to open a page it does not declare.",
   });
 
-/** Carries a stable code and a fixed message — never the path the module asked for. */
+/** Carries a stable code and a fixed message — never the path the module asked for. `instanceof`
+ * holds for the error the host throws, whichever copy of this package it was built with. */
 export class ModuleUiNavigationError extends Error {
   readonly code: ModuleUiNavigationErrorCode;
+
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return isErrorOf(value, "ModuleUiNavigationError", navigationErrorMessages);
+  }
 
   constructor(code: ModuleUiNavigationErrorCode) {
     super(navigationErrorMessages[code]);
