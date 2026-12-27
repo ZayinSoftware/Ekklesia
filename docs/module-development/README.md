@@ -132,17 +132,17 @@ import it yourself, because what it exports is the platform's, not a supported a
     "build": "tsc --project tsconfig.build.json && ekklesia-build-module-ui"
   },
   "dependencies": {
-    "@ekklesia/module-database": "^0.2.11",
-    "@ekklesia/module-sdk": "^0.2.11",
-    "@ekklesia/module-ui-sdk": "^0.2.11",
-    "@ekklesia/ui": "^0.2.11",
+    "@ekklesia/module-database": "^0.2.12",
+    "@ekklesia/module-sdk": "^0.2.12",
+    "@ekklesia/module-ui-sdk": "^0.2.12",
+    "@ekklesia/ui": "^0.2.12",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
   "devDependencies": {
-    "@ekklesia/module-pack": "0.2.11",
-    "@ekklesia/module-ui-build": "^0.2.11",
-    "@ekklesia/typescript-config": "^0.2.11",
+    "@ekklesia/module-pack": "0.2.12",
+    "@ekklesia/module-ui-build": "^0.2.12",
+    "@ekklesia/typescript-config": "^0.2.12",
     "typescript": "7.0.2"
   }
 }
@@ -186,20 +186,20 @@ range, when you add them; never add them without one.
 - **An exact version** installs exactly that release:
 
   ```bash
-  pnpm add @ekklesia/module-sdk@0.2.11
-  npm install --save-exact @ekklesia/module-sdk@0.2.11
+  pnpm add @ekklesia/module-sdk@0.2.12
+  npm install --save-exact @ekklesia/module-sdk@0.2.12
   ```
 
   Pin `@ekklesia/module-pack` this way.
 - **`next`** is the newest pre-release. pnpm and npm write the version it resolved to into your
-  `package.json`, as `^0.2.11`:
+  `package.json`, as `^0.2.12`:
 
   ```bash
   pnpm add @ekklesia/module-sdk@next
   ```
-- **A range** such as `^0.2.11` or `>=0.2.11 <0.3.0` selects the newest release inside it,
+- **A range** such as `^0.2.12` or `>=0.2.12 <0.3.0` selects the newest release inside it,
   pre-releases included, whatever `latest` names. Ekklesia's pre-releases have ordinary numeric
-  versions such as `0.2.11`, not semver pre-release suffixes such as `-rc.1`, so a range matches
+  versions such as `0.2.12`, not semver pre-release suffixes such as `-rc.1`, so a range matches
   them like any other version.
 - **`latest`** is the newest full release. Until the first one exists, it names `0.0.0-stage`. That
   is an empty placeholder npm made when the packages were first staged. It is deprecated, and it is
@@ -655,9 +655,11 @@ reads it beside versions 8 and 9.
 
 **Which Core loads it.** Release 0.2.9 published the contract, but its Core refuses a version 10
 module. Core reads version 10 from **0.2.10**, the first release that includes Stage 2 task 5.
-Declare `"platform": ">=0.2.10 <0.3.0"`, as the template does. `moduleSdk` is the oldest Module SDK
-whose API your code uses (the template's `>=0.2.6 <0.3.0`); at runtime the SDK is always the
-platform's own version, so the platform range decides where the module loads. A version 10 manifest
+Loading is not everything, though: account events, route scopes, scope directories, and relationship
+grants all arrived in **0.2.12**, the first release on npm. Declare `"platform": ">=0.2.12 <0.3.0"`,
+as the template does. `moduleSdk` is the oldest Module SDK whose API your code uses (the template's
+`>=0.2.12 <0.3.0`); at runtime the SDK is always the platform's own version, so the platform range
+decides where the module loads. A version 10 manifest
 whose platform range admits anything older is refused
 (`MANIFEST_COMPATIBILITY_PLATFORM_PRECEDES_MANIFEST_VERSION`): an older Core would refuse the whole
 module, and a refused module stops the platform from starting. See
@@ -832,8 +834,8 @@ the module from module storage (its data is kept, and it comes back with the mod
 
 So the range is a promise to every installation:
 
-- **Start it at the first platform that reads your manifest version.** A platform older than that
-  refuses the manifest outright.
+- **Start it at the first platform that provides everything you use,** and never before the first one
+  that reads your manifest version. A platform older than that refuses the manifest outright.
 
   | Manifest version | First platform that reads it |
   | --- | --- |
@@ -844,7 +846,7 @@ So the range is a promise to every installation:
   A version 10 manifest that admits anything older is refused. Versions 8 and 9 are not refused for
   this, because modules made from earlier templates declared `^0.2.0`, but `pnpm doctor` names them.
 - **End it before the next minor release, until you have tested on it.** Before 1.0 a minor release
-  may break modules, so write `>=0.2.10 <0.3.0` and widen it in a release you have tested on the next
+  may break modules, so write `>=0.2.12 <0.3.0` and widen it in a release you have tested on the next
   minor line. `pnpm doctor` names each installed module whose range excludes the next minor
   (`modules.compatibility`), and Ekklesia's release workflow refuses to release a version that a
   first-party module's latest release excludes (#153).
@@ -1862,7 +1864,7 @@ that declares scope types ([Scope directories](#scope-directories-labels-and-con
 `services` or storage. `start` and `stop` share one context shape:
 capability access, configuration, `services`, storage, and a module-scoped realtime publisher. The
 same scoped objects are also supplied to the module's HTTP handlers; see
-[Database access](#database-access), [Object storage](#object-storage), and
+[Database access](#module-database-abi-v1), [Object storage](#object-storage), and
 [Realtime state](#realtime-state).
 
 Entrypoint imports must have no top-level side effects. Modules are trusted backend plugins, and ESM
@@ -2802,7 +2804,7 @@ that stores configuration somewhere else entirely.
 | `secret` | — | deployment-supplied; no `default` |
 
 No nested objects, arrays, or regular expressions. If you need structured data, own a table for it
-(see [Database access](#database-access)).
+(see [Database access](#module-database-abi-v1)).
 
 ### Defaults, required, and the difference
 
