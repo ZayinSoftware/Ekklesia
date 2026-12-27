@@ -89,6 +89,7 @@ describe("a move", () => {
       "stop ekklesia-main stopping",
       "stop ekklesia-main_backup stopping",
       "unmount stopping",
+      "module units stopped",
       "timers stopped",
     ]);
     const claim = await claimed(share, 2);
@@ -302,6 +303,58 @@ describe("a move cancelled", () => {
       expect((await claimFiles(share)).length, fault).toBe(3);
       expect(await old.installation.exists("state/move"), fault).toBe(false);
     }
+  });
+
+  it("stops again when another server took over while it was cut off", async () => {
+    const INSTALL = `${STUBS}\nrefuse_restored_instance() { :; }; refuse_rotating_instance() { :; }; docker_work_begins() { :; }; command_install`;
+    for (const [fault, script] of [
+      ["cancelling", CANCEL],
+      ["returning", CANCEL],
+      ["returning", INSTALL],
+    ] as const) {
+      const { old, new: next, share } = await away();
+      expect((await old.run(`EKKLESIA_INSTALL_FAULT=move:${fault}\n${CANCEL}`)).code).not.toBe(0);
+      const unseen = await old.run(script.replace("add_ingress", "AWAY=1; add_ingress"));
+      expect(unseen.code, fault).toBe(1);
+      expect(unseen.output, fault).toContain("nothing shows that no other server has taken over");
+      await next.claim("in-charge", "restore");
+      const late = await old.run(script);
+      expect(late.code, fault).toBe(1);
+      expect(late.output, fault).toMatch(
+        /server new-server has been in charge of instance main since \S+Z, so it does not run here\. It is offline here, and nothing on it was deleted\./u,
+      );
+      expect((await calls(old)).filter((call) => call.startsWith("install"))).toEqual([]);
+      expect(await old.installation.read("state/fenced"), fault).toMatch(
+        /^state=stopped\n[^]*^name=new-server$/mu,
+      );
+      expect(await old.installation.exists("state/move"), fault).toBe(false);
+      expect((await claimFiles(share)).length, fault).toBe(4);
+    }
+  });
+
+  it("finishes a change of the modules that this server stopped in the middle of first", async () => {
+    const { old } = await away();
+    const journal = path.join(old.installation.work, "state", "module-change.journal");
+    await writeFile(
+      journal,
+      "verb=remove\nmodule=signage\nstarted=2026-12-26T00:59:00Z\nstep=stopping\n",
+    );
+    const finish = (how: string) =>
+      `${CANCEL.replace("confirm_name=main;", `confirm_name=main; move_finish_modules() { calls "modules fence=$(recorded_fence state)"; ${how}; };`)}`;
+    const open = await old.run(finish("return 0"));
+    expect(open.code).toBe(1);
+    expect(open.output).toMatch(
+      /stopped here in the middle of a change \(module signage being removed, begun \S+\), which could be neither finished nor undone yet \(see above\), so nothing more was started\. Run the same command again\./u,
+    );
+    expect(await old.installation.read("state/move")).toMatch(/^state=cancelling\n/u);
+    expect((await calls(old)).at(-1)).toBe("modules fence=");
+    const closed = await old.run(finish('rm -f -- "$(module_change_file)"'));
+    expect(closed.code, closed.output).toBe(0);
+    expect((await calls(old)).slice(-2)).toEqual([
+      "modules fence=",
+      "install fence= move=cancelling",
+    ]);
+    expect(await old.installation.exists("state/move")).toBe(false);
   });
 
   it("stays offline when it is cut off in the middle of its claim, and goes on when run again", async () => {

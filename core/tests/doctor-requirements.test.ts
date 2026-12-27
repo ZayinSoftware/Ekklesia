@@ -6,6 +6,7 @@ import {
   type DoctorCheck,
   type DoctorReport,
   doctorRequirementOutcome,
+  doctorFailuresLine,
   parseDoctorArguments,
   RENDERED_DOCTOR_CHECK_IDS,
 } from "../src/diagnostics/index.js";
@@ -75,6 +76,31 @@ describe("Doctor's arguments", () => {
     ]) {
       expect(parseDoctorArguments(args).kind, args.join(" ")).toBe("usage");
     }
+  });
+
+  it("names the failed checks for a caller that compares two reports, ADR 0143", () => {
+    expect(parseDoctorArguments(["--failures"])).toEqual({
+      failures: true,
+      kind: "ok",
+      required: [],
+    });
+    expect(parseDoctorArguments(["--failures", "--require", "database.roles"])).toEqual({
+      failures: true,
+      kind: "ok",
+      required: ["database.roles"],
+    });
+    expect(
+      doctorFailuresLine(
+        report([
+          { id: "database.roles", status: "failure" },
+          { id: "platform.build", status: "warning" },
+          { id: "audit.worker", status: "failure" },
+        ]),
+      ),
+    ).toBe("Failed checks: database.roles audit.worker");
+    expect(doctorFailuresLine(report([{ id: "database.roles", status: "pass" }]))).toBe(
+      "Failed checks: none",
+    );
   });
 
   it("refuses an empty list, a missing list, and any other argument", () => {
