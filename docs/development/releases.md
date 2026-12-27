@@ -375,9 +375,10 @@ root is authenticated by the archive's SHA-256. gh renews it through TUF from
 `tuf-repo-cdn.sigstore.dev`, where each new root must be signed by a threshold of the previous root's
 keys and expired metadata is refused, into `--trust-state`. Keep that directory with the
 installation, so the next run renews from the last trusted root. gh reaches no other host: every
-other connection it would open goes to a proxy that does not exist. A renewal that fails or cannot
-be verified refuses (`TRUST_ROOT_UNAVAILABLE`). There is no option to supply another root, skip a
-check or name another identity.
+other connection it would open goes to a proxy that does not exist. For that one connection it gets
+Node's list of public certificate authorities, because the image that the installer runs it in holds
+none for the system. A renewal that fails or cannot be verified refuses (`TRUST_ROOT_UNAVAILABLE`).
+There is no option to supply another root, skip a check or name another identity.
 
 The verifier is never code from the release it verifies: the installed release's copy checks an
 upgrade, and a first install uses `main`'s, through `ekklesia-install verify-release`, which checks the
