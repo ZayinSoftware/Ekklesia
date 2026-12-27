@@ -230,6 +230,7 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0025_installation_identity_branding",
       "core:0026_security_audit_mail_applied",
       "core:0027_password_reset_stored_hashed",
+      "core:0028_rooms_and_device_names",
     ]);
     await applyModuleMigrations({
       aggregate,
@@ -286,6 +287,7 @@ async function applyMigrationsWithModule(url: string): Promise<void> {
     "core:0025_installation_identity_branding",
     "core:0026_security_audit_mail_applied",
     "core:0027_password_reset_stored_hashed",
+    "core:0028_rooms_and_device_names",
     "db-facade:0000_initial",
   ]);
   expect(aggregate.migrations[0]?.checksum).toBe(

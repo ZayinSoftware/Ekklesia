@@ -53,6 +53,7 @@ const suites: Readonly<Record<string, Classification>> = {
   "core/tests/security-audit.integration.ts": runtime,
   "core/tests/security-audit-capture.integration.ts": runtime,
   "core/tests/device-module-capture.integration.ts": runtime,
+  "core/tests/rooms-and-device-names.integration.ts": runtime,
   "core/tests/role-permission-records.integration.ts": runtime,
   "core/tests/suspended-permissions.integration.ts": runtime,
   "core/tests/access-inspection.integration.ts": runtime,
