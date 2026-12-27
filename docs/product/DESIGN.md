@@ -35,7 +35,7 @@ Building or changing a page? Start with Part 1. It is short and practical. The o
 
 | Part | What it holds | Sections |
 | --- | --- | --- |
-| 1. Building a page | The look, the page frame, lists, controls, feedback, shared components, and changing a page safely | P1 to P13 |
+| 1. Building a page | The look (Windowlight), the page frame, lists, controls, feedback, shared components, changing a page safely, and layers | P1 to P14 |
 | 2. Product-wide behavior | Principles, theme, navigation, states, deletion, accessibility, and what every module must do | §2 to §8, §24, §25 |
 | 3. The platform's own areas | Settings, access, displays and devices, module management, first setup, diagnostics | §9 to §12, §22, §23 |
 | 4. Modules and other surfaces | Decisions already made about each module and the member app, many of which are not built yet | §13 to §21 |
@@ -62,17 +62,58 @@ The aim is not that every page looks identical. It is that every page feels like
 
 # Part 1. Building a page
 
-*Adopted 2026-12-27 by the maintainer's decision on the look of the product: open by default.*
+*Adopted 2026-12-27 by the maintainer's decision on the look of the product: **Windowlight**, a calm workspace of glass panes over the church's own background. It replaces an earlier proposal of the same day, "open by default". The rules that proposal gathered about lists, controls, saving, and deletion stand.*
 
-## P1. Open by default
+*The technical side is in three decisions: [ADR 0145](../architecture/decisions/0145-windowlight-materials-backgrounds-and-accessibility.md) (glass, backgrounds, and readability), [ADR 0146](../architecture/decisions/0146-one-navigation-drawn-three-ways.md) (navigation), and [ADR 0147](../architecture/decisions/0147-keeping-your-place-and-your-work.md) (keeping your place).*
 
-- **Default. Open.** Titles, headings, and actions sit on the page itself. A list is one card with a line between its rows. Pictures and calendars sit straight on the page.
-- **Default. Contained where it helps.** A section gets a card with its heading inside when it groups settings, holds a form, or stands on its own, such as a preview or a summary. Both kinds may share a page.
-- **Default. One level of card.** A card inside a card usually wants to be rows, a heading, or space instead. Radio cards inside a settings card (P6) are fine.
-- **Required.** In the product's own interface, every color, size, corner, and space comes from the shared tokens (§3), so a church's theme and corner setting keep working everywhere, in light and in dark.
-- **Required.** What people make is not the interface. A slide and its preview, what a screen shows, uploaded pictures and video, and colors that mean something in a chart keep their own look. Light or dark, the theme, and the corner setting never change them. The controls around them, such as an editor's, still use the tokens.
+## P1. Windowlight
+
+Panes of glass rest over the church's background, and people work on them. The look comes from materials, composition, layers, navigation, atmosphere, and how things respond, all together. It never depends on one picture: a church with a plain background gets a page that is just as deliberately designed. Window light is one ready-made background, not a rule.
+
+**Panes**
+
+- **Required. Every surface is one of four materials,** and says which. The shared parts (P12) already do.
+
+| Material | Use it for |
+| --- | --- |
+| Thin | Navigation, a page's frame, toolbars |
+| Medium | Cards, folders, Overview widgets |
+| Dense | Lists, tables, forms, editors, anything read for longer; the phone's bar |
+| Elevated | Menus, sheets, floating inspectors, dialogs, toasts (P14) |
+
+- **Required.** A page or a module never sets its own opacity, blur, shadow, or color. All of them come from the shared tokens (§3), so that light, dark, the church's colors, and each person's amount of glass keep working everywhere.
+- **Default. Open.** The title and the page's actions sit straight on the background. A list is one pane with a line between its rows. Nothing needs a pane only to have one.
+- **Default. One level of pane.** Inside a pane, use rows, a heading, space, or a plain tint. Never glass on glass.
+- **Required.** Rows, pictures, and slides never have glass of their own (ADR 0145).
+
+**Composition**
+
+- **Default. The task decides the layout, not a grid of equal cards.** Pages share materials, parts, and behavior. They need not share a shape. These are the examples to learn from:
+
+| Page | What carries it |
+| --- | --- |
+| Overview | Widgets of different sizes, one of them allowed to be large (§5) |
+| Images | Folders as stacks of their own pictures; the pictures themselves, edge to edge |
+| Timeline | One large preview, the slides in a row beneath it, and an inspector beside it |
+| Calendar | One continuous month that fills the page |
+| Accounts | A quiet list, and the person's details beside it |
+| Branding | The controls beside a live picture of the result |
+
+- **Default. An inspector shows the details of what is selected,** beside the work and without leaving it. On a phone it is a sheet.
+- **Required.** The layout holds with real content: long names, hundreds of pictures, many modules, nothing at all, and a church's own colors and background.
+
+**Buttons and color**
+
+- **Required.** Buttons are flat. The main one is solid in the church's color. The others are neutral glass or plain. No gloss, glow, or gradient on a control.
+- **Required.** The church's color marks the main action, the selection, and focus. It never means danger, and danger never borrows it, so a church whose color is red has no ordinary button that looks like **Delete**.
+
+**What people make is not the interface**
+
+- **Required.** A slide and its preview, what a screen shows, uploaded pictures and video, and colors that mean something in a chart keep their own look. Light or dark, the theme, the background, the amount of glass, and the corner setting never change them. The controls around them, such as an editor's, still use the tokens.
 
 ## P2. The page frame
+
+The navigation floats at the side, and the page sits beside it (§4.2).
 
 ```text
 ← Back to Signage                    only when P3 says so
@@ -85,40 +126,41 @@ One short sentence, or nothing
 | Row                                           status  : |
 +---------------------------------------------------------+
 
-Section heading
 +---------------------------------------------------------+
-| A contained section                                     |
+| Section heading                                         |
+| A section with its own heading                          |
 +---------------------------------------------------------+
 ```
 
 - **Required.** One page title, always at the top left of the page. Only a back link may sit above it: no module name or other label.
 - **Required.** The page's actions sit at the end of the title's line, the main one last (P5).
-- **Required.** Say a name once. A section heading never repeats the page title, and a page with one section needs no section heading. On a phone, the bar at the top shows the page's name only after the title has scrolled out of view. *(Today it always shows it, ADR 0064 "Phones get a restrained sticky header". The change that builds this records it there.)*
-- **Default. Two widths.** Both start at the same left edge.
+- **Required.** Say a name once. A section heading never repeats the page title, and a page with one section needs no section heading. A phone has no bar at the top: the title says where you are (ADR 0146).
+- **Default. Two widths.** Both start at the same edge, next to the navigation.
 
 | Width | Use it for | Size |
 | --- | --- | --- |
 | Standard | Lists, forms, settings, reading | Up to 60rem (960 px) |
-| Full | Calendars, picture libraries, schedules and other matrices, editors, builders | The whole page region |
+| Full | The Overview, calendars, picture libraries, schedules and other matrices, editors, builders | The whole page region |
 
 - **Exception.** A workspace that needs more, such as an editor with a side panel or a live control screen, lays itself out inside the full width. Never squeeze a task to fit the standard width.
-- **Required. Sizes come from these tokens.** The pixel values are today's defaults, here for reading only.
+- **Required. Sizes come from these tokens.** The pixel values are Windowlight's starting values, here for reading only. The component gallery (P12) settles them.
 
 | Part | Token | Default |
 | --- | --- | --- |
-| Page title | `typography.size-heading-1`, bold | 30 px |
-| Section heading, on the page or in a card | `typography.size-heading-3`, bold | 20 px |
-| Dialog title | `typography.size-heading-2`, bold | 24 px |
+| Page title | `typography.size-heading-1` | 34 px; 28 px on a phone |
+| Section heading, on the page or in a pane | `typography.size-heading-3` | 18 px |
+| Dialog or sheet title | `typography.size-heading-2` | 22 px |
 | A row's name, body text | `typography.size-md` | 16 px |
 | Buttons, fields, descriptions, details | `typography.size-sm` | 14 px; 16 px in fields on a phone |
 | Edge of the page, and between sections | `spacing.xl`; `spacing.lg` at the edge on a phone | 24 px; 16 px |
 | Between a heading and what it heads | `spacing.md` | 12 px |
 | Between controls side by side | `spacing.sm` | 8 px |
-| Corners of cards and pictures | `radius.lg` | 14 px |
+| Corners of panes | a new, larger step | 22 px |
+| Corners of pictures and of what lies inside a pane | `radius.lg` | 14 px |
 | Corners of buttons and fields | `radius.md` | 10 px |
 
 - **Required. Phones do the same work.** The order stays the same and the main action stays beside the title, or drops below it when the words don't fit. Anything that doesn't fit moves into the overflow menu, a sheet, or its own line. It is never dropped.
-- **Exception.** A long editor may keep its main action in a bar at the bottom of a phone's screen.
+- **Exception.** A long editor may keep its main action in reach at the bottom of a phone's screen, above the navigation bar.
 
 ## P3. Back, and what navigation offers
 
@@ -132,7 +174,7 @@ Section heading
 
 ## P4. Lists
 
-- **Default.** A list is one card, one line between rows. A row holds only the parts its task needs, in this order:
+- **Default.** A list is one Dense pane, one line between rows. A row holds only the parts its task needs, in this order:
 
 | Part | For example |
 | --- | --- |
@@ -149,7 +191,8 @@ Section heading
 - **Required. The item's name is the control that opens it, and it matches what happens.** It is a real link when it goes to another page, and a button when it opens something in place, such as a dialog with an event's details. A checkbox, a menu, or another button in the row stays separate and works on its own by keyboard and touch. No control ever sits inside another.
 - **Default.** Selecting anywhere else in the row opens the item too, as long as that never gets in the way of the row's other controls or of selecting text.
 - **Required.** Choosing several shows how many are chosen, the actions for them, and a way to clear the choice (PRINCIPLES §7). Dragging always has another way to do the same thing (PRINCIPLES §4).
-- **Default.** Use something other than a list when the task calls for it: a picture grid (P10), a table for comparing values (§6.3), or separate cards when each item holds its own form or preview.
+- **Default.** Selecting an item to look at its details opens them in an inspector beside the list (P1), and the list stays where it was. An item that is a place of its own, such as a folder or a timeline, opens as a page.
+- **Default.** Use something other than a list when the task calls for it: a picture grid (P10), a table for comparing values (§6.3), or separate panes when each item holds its own form or preview.
 
 ## P5. Actions
 
@@ -176,7 +219,7 @@ These controls look like one family. Each keeps its own meaning, so pick by what
 | Control | Use it for | Example |
 | --- | --- | --- |
 | Segmented control | One of two to four short choices | Month or List; Public or Internal |
-| Radio cards | One of a few, when words or a picture help people choose | System, Light, or Dark; what the sidebar shows |
+| Radio cards | One of a few, when words or a picture help people choose | System, Light, or Dark; what the sidebar shows; a background |
 | Dropdown | One of many | Time zone, sort order |
 | Filter chips | Narrowing a collection to what matches | Drafts, Scheduled |
 | Checkbox | Any number of things, or yes or no inside a form | Rooms an event uses |
@@ -212,12 +255,13 @@ Feedback appears where the change was made. §2.8 and §7 give the full rules.
 | --- | --- |
 | One field or control saved | Beside that control |
 | A whole draft saved, as in an editor | Beside the page title |
+| Work that could not be stored yet | There, and beside the module in the navigation: **Not saved yet** (§7.6) |
 | Something left the view and can truly be brought back | A toast with **Undo** |
 | Something failed | Where it failed. It stays until resolved, and keeps what the person typed |
 | The page can't load | In place of the content, with "Try again" |
 | The result is already plain to see | Nowhere. Say it to assistive technology |
 
-- **Required.** "Saved" appears only after the change is stored (§7.6). One change is reported in one place.
+- **Required.** "Saved" appears only after the change is stored (§7.6). One change is reported in one place, except work that is not saved yet, which also shows in the navigation because the person may have moved on.
 - **Required.** One shared toast system (§7.4). A toast is never the only sign of an error that needs action.
 - **Required.** **Undo** is offered only when the system can really restore what was there.
 
@@ -226,7 +270,7 @@ Feedback appears where the change was made. §2.8 and §7 give the full rules.
 - **Default.** Ask in a dialog when a name or one choice is enough. Open a draft page when there is more to fill in (§2.8).
 - **Exception.** Something that takes effect the moment it exists, such as a role, is made on a page with its own button rather than as a draft.
 - **Default.** Pictures are the interface: a grid of previews on the page, each with its name and an overflow menu, opened by selecting the picture.
-- **Required. Folders are places** (PRINCIPLES §6). They appear on the page with the pictures. Opening one gives it a heading, an address, and a way back. Chips may help to filter, but are never the only sign that a folder exists.
+- **Required. Folders are places** (PRINCIPLES §6). They appear on the page with the pictures, as a stack of what is in them. Opening one gives it a heading, an address, and a way back. Chips may help to filter, but are never the only sign that a folder exists.
 - **Required.** Making a folder, moving pictures, sorting, and the other controls work on a phone too.
 
 ## P11. Deleting
@@ -239,19 +283,22 @@ Feedback appears where the change was made. §2.8 and §7 give the full rules.
 ## P12. Shared components
 
 - **Required.** Pages are built from `@ekklesia/ui` and the shared tokens. There is one component system. A page never makes its own version of something the package has.
-- **Required.** When a shared component falls short, improve it there. A new one joins the package when a second place needs it (ADR 0039), and the copies it replaces are removed.
+- **Required.** When a shared component falls short, improve it there. The table below is the set the product needs. Anything beyond it joins the package when a second place needs it (ADR 0039, ADR 0145), and the copies it replaces are removed.
 - **Required.** Modules use the published packages, never the shell's own code. A component change ships in an Ekklesia release first; a module takes it when it next updates its packages.
 - **Default.** A module still owns its own screens (§2.6): a month grid, a slide editor, or a schedule matrix stays in the module, built from shared parts and tokens.
-- **Required.** A shared component works by keyboard and touch, in light and dark, at phone width, with reduced motion, and inside a module's isolated page (ADR 0040).
+- **Required.** A shared component works by keyboard and touch, in light and dark, at every amount of glass and with none, at phone width, with reduced motion, and inside a module's isolated page (ADR 0040).
 
 The right-hand column is the state on 2026-12-27. A part still to be added may get another name when it is built.
 
 | For | Use | State |
 | --- | --- | --- |
-| Title, back link, page actions | `PageHeader` | Ready |
+| Title, back link, page actions | `PageHeader` | To improve: the look |
 | Page width and edges | `Page` | To add, from the shell's own |
-| Section on the page | `Section` | To add |
-| Contained section | `Panel` | Ready |
+| A pane, in one of the four materials | `Pane` | To add |
+| A section with its heading | `Panel` | To improve: it becomes a pane |
+| Search, filters, and sorting in one line | `Toolbar` | To add |
+| Details beside the work, a sheet on a phone | `Inspector` | To add |
+| A sheet | `Sheet` | To add, from the shell's drawer |
 | List and its rows | `List`, `ListItem` | To improve: the parts in P4 |
 | Table | `Table` | Ready |
 | Button, icon button | `Button`, `IconButton` | To improve: tooltip and touch size |
@@ -264,17 +311,22 @@ The right-hand column is the state on 2026-12-27. A part still to be added may g
 | Checkbox | `Checkbox` | Ready |
 | Switch | `Switch` | To add |
 | Status | `Badge` | Ready |
-| Dialog, confirmation | `Dialog`, `ConfirmationDialog` | To improve ([#13](https://github.com/ZayinSoftware/Ekklesia/issues/13)) |
-| Saving, Saved, Failed to save | `SaveStatus` | To add, from the shell's own |
+| Dialog, confirmation | `Dialog`, `ConfirmationDialog` | To improve: elevated ([#13](https://github.com/ZayinSoftware/Ekklesia/issues/13)) |
+| Saving, Saved, Not saved yet, Not saved | `SaveStatus` | To add, from the shell's own |
 | Toast | `ToastProvider` | To improve: Undo and placement ([#15](https://github.com/ZayinSoftware/Ekklesia/issues/15), [#18](https://github.com/ZayinSoftware/Ekklesia/issues/18)) |
 | Nothing here, can't load, loading | `EmptyState`, `ErrorState`, `Skeleton` | Ready |
 | Notice inside a page | `InlineNotice` | Ready |
 | Text to copy | `CopyField` | Ready |
 | **Advanced** and other details | `Disclosure` | To add ([#21](https://github.com/ZayinSoftware/Ekklesia/issues/21)) |
 | Choosing a file | `UploadDialog` | To add, from the shell's own |
+| A folder or album as a stack of its pictures | `Stack` | To add |
 | Icons | Lucide (decision 94) | Ready for the shell; modules in [#17](https://github.com/ZayinSoftware/Ekklesia/issues/17) |
 
-**The component gallery.** The next step after this guide is one development page that shows every shared component in each of its states, in light and dark, on desktop and phone, drawn from the real package. It is for contributors and is not part of what churches install. Once it exists it replaces the State column above. ADR 0039 left a documentation site for later, so the change that adds the gallery records it in an ADR.
+**The component gallery** shows every shared component in each of its states, in light and dark, at each amount of glass, on several backgrounds, on desktop and phone. It is made of the real components from the real package, never drawings of them.
+
+- **Required.** Once it exists, **the gallery is the visual reference** for Core and for every module, and it replaces the State column above. Where a picture in a document disagrees with the gallery, the gallery wins. Where the gallery disagrees with a Required rule here, the gallery is wrong and gets fixed.
+- **Required.** A new or changed shared component is in the gallery, in every state, in the same pull request.
+- It is for contributors, and is not part of what churches install (ADR 0145).
 
 ## P13. Changing a page that exists
 
@@ -288,7 +340,33 @@ The right-hand column is the state on 2026-12-27. A part still to be added may g
 | Signage: Timelines | Activation for a channel group, playback, and scheduling as they work today; *Active* and *Playing* stay different (P8) |
 | Signage: Images | Seeing all images at once, or only those not in a folder; making folders, moving images, sorting, and every other control, on a phone too; folders as places (P10) |
 
-- **Default. The order of work.** This guide, then the shared components in Core, then Announcements and Calendar while they are being built, then Signage, then Settings, then a check of everything else. This says what comes first. It starts nothing by itself: ROADMAP's stages, and each repository's own releases, still decide when.
+- **Required. Nothing moves to Windowlight before the maintainer has approved this guide and its three decisions.** After that, in this order:
+
+  1. The materials, the background, and the shared components, in Core.
+  2. The component gallery.
+  3. The shell's navigation, Branding, and the rest of Settings.
+  4. Keeping your place and unsaved work (ADR 0147).
+  5. Each module, in its own repository, against the Ekklesia release that has all of this.
+
+  This says what comes first. It starts nothing by itself: ROADMAP's stages, and each repository's own releases, still decide when.
+- **Required. A module that has not moved yet keeps working and stays readable.** The host puts one Dense pane behind it, and the tokens it uses keep their names and meaning (ADR 0145 §10). Nobody has to release a module because the shell changed.
+- **Required.** A page moves as a whole. No page is half old and half new.
+
+## P14. Layers
+
+Some things lie in front of the page for a moment. What is behind them must never compete with them.
+
+| Layer | Behind it | Closes with |
+| --- | --- | --- |
+| Menu, dropdown, tooltip | The page stays as it is | Escape, or a press anywhere else |
+| Floating inspector | The page stays in use | Its close button, or Escape |
+| Sheet, on a phone | Dimmed and out of reach | A swipe down, its close button, Escape, or a press outside |
+| Dialog | Dimmed and out of reach | Its own buttons, or Escape for Cancel |
+
+- **Required.** Every layer is Elevated: the most solid material, the strongest blur, and a clear edge. Text and pictures behind it are not readable through it.
+- **Required.** One layer at a time, with one exception: a menu, or a confirmation, may open from a sheet or a dialog.
+- **Required.** Focus moves into a sheet or a dialog, stays there, and goes back to where it came from (ADR 0059).
+- **Default.** Prefer the lightest one that fits. A choice is a menu. Details are an inspector. A decision with consequences is a dialog. Work that takes a while is a page.
 
 ---
 
@@ -310,6 +388,7 @@ Visible identity comes from instance configuration:
 - Church logo.
 - Optional compact/icon logo.
 - Theme colors.
+- A background for the Dashboard, and how much glass it uses (§3.8).
 - Website identity.
 - Email presentation.
 - Login/onboarding presentation.
@@ -355,21 +434,21 @@ Prefer:
 - Contextual controls.
 - Progressive disclosure.
 - Card/list interfaces over dense control panels.
-- Subtle motion.
+- Subtle motion that explains where something came from or went.
 - Consistent patterns across modules.
 
 Avoid:
 
 - Dense screens full of unrelated information.
 - Large clusters of equally prominent buttons.
-- Excessive borders, decoration, gradients, or visual noise.
+- Decoration that competes with the work: gloss, glow, neon, heavy borders, or effects for their own sake. The church's background and the glass over it (P1) stay calm and behind the work.
 - Technical details in ordinary workflows.
 - Filling space merely because it exists.
 - Module-specific visual languages that make the product feel fragmented.
 
 Relevant information may be dense when it belongs together. Density should reflect task context, not an arbitrary “everything must be spacious” rule.
 
-Visual inspiration may borrow from the clarity and restraint of modern Apple applications and the card-based friendliness of the YouVersion Bible app, without copying either product.
+The product should feel premium, immersive, and quiet. Minimal is not the same as plain: Windowlight (P1) gives it a character of its own, and the church's colors and background make it the church's. Visual inspiration may borrow from the clarity and restraint of modern Apple applications and the friendliness of the YouVersion Bible app, without copying either product.
 
 ### Concise by default, detail on demand
 
@@ -416,7 +495,7 @@ Church-level configuration may include:
 
 Do not assume all churches organize ministries, staff, rooms, or workflows the same way.
 
-For now, Dashboard layout/navigation configuration is global for the church rather than personalized per user. This deliberately reduces complexity.
+For now, Dashboard layout/navigation configuration is global for the church rather than personalized per user. This deliberately reduces complexity. What a person chooses for themselves is comfort, never arrangement: light or dark, motion, amount of glass, and the side the navigation is on (§3, §4.2).
 
 ---
 
@@ -490,6 +569,15 @@ Requirements:
 If Signage sends the user to **Settings → Displays → Add display**, returning should take the user back to the Signage workflow that sent them there.
 
 Back navigation should reflect actual history/context rather than forcing a link to an unrelated app/home page.
+
+**Navigation is not cancellation.** *(Added 2026-12-27; ADR 0147.)*
+
+- Going to another module or page never discards anything, asks anything, or waits.
+- Choosing a module again returns the person to where they were in it: the same page, item, filter, and scroll position.
+- Choosing the module that is already open changes nothing. Its first page is an entry of its own, chosen on purpose.
+- An address that was asked for always wins: a link, a bookmark, a notification, Back, and Forward open exactly what they name.
+- What a person may see is checked again every time. A remembered place gives no access.
+- A search for people is never remembered (P7).
 
 ---
 
@@ -590,6 +678,8 @@ If a module genuinely needs a semantic color concept the platform does not provi
 
 An advanced theme view may expose lower-level token control.
 
+The four materials (P1) are tokens too. Their values start from the approved model and are settled by measuring real rendering, not by taste in one page (ADR 0145).
+
 ## 3.2 Light/dark/system
 
 Every normal first-party interface must support:
@@ -605,6 +695,8 @@ Each user may override the mode for themselves. That preference should sync acro
 Church administrators do not force the default to something other than System as the normal model.
 
 Modules consume semantic tokens and must not assume a white background, black text, or one specific brand color.
+
+The church's background never decides light or dark. It has a rendering for each, and the person's choice picks it.
 
 ## 3.3 Reduced motion
 
@@ -641,6 +733,8 @@ This should remain bounded by safe design-system ranges rather than allowing arb
 
 ## 3.7 Theme editing
 
+Settings → Branding is one place for the church's name, logo, colors, background, and amount of glass, beside a live picture of the result: the Dashboard, sign-in, and a phone, in light and dark. Ready-made starting points set several of these at once, and can be undone.
+
 Theme editing should provide:
 
 - Friendly controls.
@@ -649,6 +743,19 @@ Theme editing should provide:
 - Advanced token controls when needed.
 
 Do not require administrators to edit CSS variables directly.
+
+## 3.8 Backgrounds and glass
+
+*Added 2026-12-27 (ADR 0145).*
+
+- The church chooses a background: a ready-made one drawn from its colors, a plain one, or its own picture. Each has to look intended, the plain one as much as any.
+- A background may move very slowly. It stops for reduced motion, and never delays the page.
+- A background never carries information, and nothing depends on seeing it.
+- Text, outlines, icons, and focus stay readable on any picture a church chooses, at its worst point and not on average. The product makes sure of that by itself. It never tells an administrator that their picture has too little contrast and leaves it there.
+- The church chooses how much glass: **Solid**, **Subtle**, **Balanced** (the default), or **Full**.
+- Each person may choose for themselves in their appearance settings. **System** uses the church's choice, or Solid when their device asks for less transparency.
+- Solid is a complete design, not a fallback. Where a browser cannot draw glass, or draws it badly, people get Solid.
+- Displays and kiosks don't use the church's background. What they show is content.
 
 ---
 
@@ -675,22 +782,29 @@ Modules should not implement competing global shells.
 
 ## 4.2 Desktop sidebar
 
-Desktop uses a **collapsible left sidebar**.
+There is one navigation, drawn in three ways: expanded, as a dock, and on a phone (§4.6). All three show the same structure in the same order (ADR 0146).
 
-Expanded state:
+**Expanded** is a floating sidebar:
 
 - Church logo and church name if enabled.
-- Group/folder hierarchy.
-- Module icons + labels.
-- Module sub-navigation.
-- Settings where appropriate.
-- User/account area fixed near the bottom.
+- Overview.
+- The church's groups, with their modules' icons and names.
+- The open module's own pages, beneath it (§4.4).
+- Settings.
+- The user/account area at the bottom.
 
-Collapsed state:
+**Collapsed** is a dock of icons:
 
 - Logo only if branding is enabled.
-- Navigation icons only.
-- Clear accessible tooltips/labels for icon-only controls.
+- An open group shows its modules' icons. A folded group is one icon that opens a menu.
+- Every icon has an accessible name, and a tooltip on hover and on keyboard focus.
+
+In both:
+
+- The church's name or logo, Overview, Settings, and the account stay in sight. Only the groups scroll. The design has to work for a church with many modules, long names, and a small window.
+- Collapsed or expanded is remembered by each browser. The side, left or right, is each person's own choice and follows their account.
+- Choosing where you already are changes nothing (§2.7).
+- What the navigation shows is never what decides access. Every page and every request is checked by itself.
 
 Sidebar branding has four settings: the church's name only (the default), logo only, name and logo, or hidden. Hidden removes the whole branding card and the space it takes, and never substitutes product branding. It is a sidebar presentation preference only: the configured church name and logo stay stored and available for their other uses. Decided by the maintainer on 2026-12-04 (Stage 2.5a slice S4; ADR 0102 §9). The owner chooses it at the top of Settings → Navigation, beside a live picture of the sidebar, not in Branding (ADR 0134).
 
@@ -711,6 +825,7 @@ Requirements:
 - Administrators can drag modules into/out of groups.
 - Navigation changes update the Dashboard immediately.
 - Ungrouped modules still have a clear location.
+- Anyone can fold a group for themselves, in their own browser. Folding changes nothing for others.
 
 A group is organizational UI, not a security boundary.
 
@@ -720,14 +835,19 @@ Do not assume a specific ministry taxonomy. A church may group Signage with Rost
 
 Modules with multiple meaningful pages/tabs should contribute that navigation to the global sidebar rather than rendering a second unrelated tab strip inside the module area.
 
-Example:
+The open module expands where it is, and the other modules stay in sight, one choice away:
 
 ```text
-Signage
-  Playback
-  Timelines
-  Media
-  Displays
+Overview
+▾ Presentation
+    Signage            its name heads its pages; it is not a link
+      Playback         its first page
+      Timelines
+      Images
+      Settings
+    Announcements
+▸ People & Ministry
+Settings
 ```
 
 The selected subpage must also be reflected in the route/URL.
@@ -742,7 +862,7 @@ Selecting the account area opens product-owned UI containing items such as:
 
 - Profile/account information.
 - Personal preferences.
-- Appearance settings.
+- Appearance settings: light or dark, motion, amount of glass, and the side of the navigation.
 - Notification preferences.
 - Sign out.
 
@@ -750,7 +870,12 @@ Personal settings live here, not mixed into church-wide Settings.
 
 ## 4.6 Mobile navigation
 
-Mobile uses a **hamburger/drawer** model that preserves the same navigation hierarchy as desktop.
+A phone has a **floating bar at the bottom**, within reach of a thumb:
+
+- Overview, the first three modules in the church's order that this person can open, and **All pages**.
+- When the open page is somewhere else, All pages shows that place's name.
+- The open module's own pages are a second row in the same bar.
+- **All pages** opens a sheet with the whole navigation: the same groups, modules, and pages, in the same order as on a desktop.
 
 Do not invent a completely different information architecture on mobile.
 
@@ -760,11 +885,13 @@ If a path is:
 
 that conceptual path should remain the same on desktop and mobile.
 
+The bar never covers the end of a page, a focused field, or an open keyboard.
+
 Individual screens may simplify their layout for smaller displays, but the navigation model should remain familiar.
 
 ## 4.7 Tablet
 
-Tablet behavior may use either expanded/collapsed sidebar patterns depending on available width, but should preserve the same hierarchy and routes.
+Tablets use the sidebar, and it starts as a dock where there is no room for both it and a full page. The hierarchy and the routes are the same.
 
 ## 4.8 Back behavior and breadcrumbs
 
@@ -793,7 +920,7 @@ Modules may contribute widget definitions to the Dashboard, for example:
 - Upcoming events.
 - Display health.
 
-The church chooses which widgets appear and how they are arranged.
+The church chooses which widgets appear, how they are arranged, and which one deserves more room. A widget may offer more than one size.
 
 For now:
 
@@ -811,11 +938,19 @@ The module does **not** automatically force those widgets onto the Overview.
 
 The administrator chooses which contributions to enable.
 
+**No widget is a fixture.** The next event in large type is a widget like any other: a church may make it large, small, or leave it out. The Overview a new church starts with makes no assumption about how that church works. It does not presume services, livestreams, screens, or any other activity, and shows nothing for a module that is not there.
+
 ## 5.3 Overview design
 
 Overview should remain useful rather than becoming a wall of metrics.
 
 Cards should answer real operational questions, not exist merely because a module can expose a number.
+
+Widgets differ in size and shape with what they show. The arrangement adapts to the window without leaving holes, and on a phone it becomes one column in the church's order.
+
+Someone who may change the Overview arranges it on the page itself: move, resize, remove with **Undo**, and add. Dragging always has another way to do the same thing.
+
+A widget for a person's unfinished work (§7.7) waits until modules can report it through a contract. It is not part of this direction's first version.
 
 ---
 
@@ -861,7 +996,8 @@ Requirements:
 - The filtered state must be obvious.
 - Clearing filters must be easy and visible.
 - Saved filters may be supported.
-- Refreshing should not unexpectedly reset the current view.
+- Refreshing should not unexpectedly reset the current view. What should survive a refresh belongs in the page's address, or in a preference the module saves. Everything else a person set is kept while the tab is open (§2.7).
+- A search for people is never remembered (P7).
 
 ---
 
@@ -951,13 +1087,29 @@ Additional guidance may be available through concise help text or hover/tap help
 
 Advanced/rarely used options belong behind an **Advanced** disclosure.
 
-Forms save as the person works (§2.8). A form does not need a Save button to keep work. Each change shows its state near where it was made: **Saving**, **Saved**, **Failed to save**, or **Pending sync** (PRINCIPLES §12). Success is never shown before the change is stored, and a failed save keeps the person's input on screen with a way to retry.
+Forms save as the person works (§2.8). A form does not need a Save button to keep work. Each change shows its state near where it was made (PRINCIPLES §12):
 
-In normal use, leaving a form never asks about unsaved changes. Work that has not reached the server yet, because the connection dropped or a save failed, is never lost silently; how it is protected when the page closes is open design work (§27).
+| Shown | Means |
+| --- | --- |
+| **Saving** | On its way. Nobody has confirmed it yet |
+| **Saved** | The server has confirmed it |
+| **Not saved yet** | It could not be stored, and is being tried again without the person doing anything |
+| **Not saved**, with the reason | Trying again will not help. The person has to choose or change something |
+
+**"Saved" is never shown before the change is stored.** A save that failed keeps the person's input on screen.
+
+Leaving a form never asks about unsaved changes. When the connection is down (ADR 0147):
+
+- The person can go on working and move anywhere. Their words stay as they typed them, and are there when they come back.
+- The navigation says **Not saved yet** beside the module, on every page, until it is stored.
+- Anything that needs the work to be stored, such as **Publish**, waits and says why.
+- Signing out tries once more, and then says what would be lost.
+- Only while something is not saved, the browser itself asks before the tab is closed or reloaded.
+- Nobody's unsaved words are written to the device or kept by the shell, and they are never shown to another person who signs in.
 
 ## 7.7 Resuming unfinished work
 
-*Added 2026-12-09 with the maintainer's decision on saving (§2.8).*
+*Added 2026-12-09 with the maintainer's decision on saving (§2.8). One list across modules is a later capability: it needs its own contract and approval, and nothing in Windowlight builds it. Keeping a person's place while they work (§2.7) comes first.*
 
 People are interrupted: a phone call, a question at the door, a task that has to happen first. Coming back to what they were doing should take one step.
 
@@ -985,6 +1137,8 @@ Normal product UI must never use:
 - `window.prompt()`
 
 Use product-owned dialogs/sheets/popovers instead.
+
+The browser's own question before a tab closes with unsaved work (§7.6) is not one of these. Only the shell turns it on, and only while something is not saved.
 
 ## 8.2 Meaningful deletion requires deliberate confirmation
 
@@ -1031,6 +1185,8 @@ At minimum:
 - Errors connected to their fields.
 - No meaning conveyed by color alone.
 - Reduced-motion support.
+- Reduced transparency, and high-contrast mode with the system's own colors.
+- Everything usable at 400% zoom and in a window 320 px wide.
 - Touch targets appropriate to the context.
 
 Large kiosk-sized touch targets are required where the workflow is kiosk/touch-first.
@@ -1038,6 +1194,21 @@ Large kiosk-sized touch targets are required where the workflow is kiosk/touch-f
 Do not unnecessarily inflate all desktop controls merely to satisfy kiosk ergonomics.
 
 Keyboard shortcuts may be added for power users where discoverable and safe.
+
+## 24.1 How glass is proven readable
+
+*Added 2026-12-27 (ADR 0145).* A pair of colors that passes on a white page says nothing about glass over a photograph. Shared components and shell pages are checked in real browsers, on:
+
+- Awkward pictures: very dark, very bright, busy, striped, strongly colored, half dark and half light. And no picture.
+- Light and dark, and all four amounts of glass.
+- Neutral and strong church colors.
+- Every state: rest, hover, focus, pressed, selected, disabled, busy, error.
+- Text at 4.5:1 (3:1 when large). Outlines of controls, icons that carry meaning, and the focus ring at 3:1.
+- Reduced motion, reduced transparency, and high-contrast mode.
+- Phones, tablets, desktop windows, and zoom.
+- A slower office computer and an older phone.
+
+What a machine can check runs with every change. The rest is recorded with the devices it was done on. The numbers from the approved model are encouraging. They are not evidence about the product.
 
 ---
 
@@ -1048,7 +1219,7 @@ Every first-party module must:
 - Use instance branding rather than hard-coded platform branding.
 - Follow the simple/minimal visual direction.
 - Work intentionally on phone, tablet, and desktop where the module is an administrative surface.
-- Support light/dark/system.
+- Support light/dark/system, every amount of glass, and any church background.
 - Build its pages from the shared components and follow Part 1.
 - Use shared semantic tokens/components where appropriate.
 - Put primary module navigation into the global shell/sidebar.
@@ -1057,6 +1228,7 @@ Every first-party module must:
 - Use centralized Settings for global/module configuration.
 - Provide useful empty states.
 - Preserve context while loading.
+- Keep the person's place, and tell the shell about work that is not saved yet (§2.7, §7.6).
 - Handle error/permission/offline states.
 - Avoid browser-native dialogs.
 - Use deliberate typed confirmation for meaningful deletion.
@@ -1080,7 +1252,7 @@ Settings is the canonical home for shared/global administration.
 
 The current platform Settings destinations are:
 
-- Branding: the church's name and logo (General joined it, ADR 0129).
+- Branding: the church's name and logo (General joined it, ADR 0129). Its colors, background, and amount of glass join them (§3.7, §3.8).
 - Navigation: what the top of the sidebar shows, then the sidebar's groups (ADR 0067, ADR 0134).
 - Displays.
 - Discover.
@@ -2121,11 +2293,11 @@ The following are considered locked unless intentionally revisited:
 1. Normal user-facing UI does not hard-code Ekklesia branding.
 2. The design language is simple, minimal, modern, and calm.
 3. Dashboard administration is responsive.
-4. Desktop navigation is a collapsible left sidebar.
+4. Desktop navigation is a collapsible sidebar, on the left unless the person chooses the right (decision 110).
 5. Collapsed navigation uses icons; expanded navigation uses icons + labels.
 6. Church branding in the sidebar is configurable and may be hidden.
 7. Ordinary navigation does not require a persistent top bar.
-8. Mobile uses a hamburger/drawer with the same conceptual navigation hierarchy.
+8. Mobile uses a floating bar at the bottom and a sheet with everything, with the same conceptual navigation hierarchy (decision 110; it was a hamburger/drawer until 2026-12-27).
 9. Navigation groups/folders are globally church-configured.
 10. Navigation groups have administrator-selected icons from a free/licensed icon set.
 11. Modules with multiple primary pages contribute their sub-navigation to the global sidebar.
@@ -2221,12 +2393,19 @@ The following are considered locked unless intentionally revisited:
 99. Each update is made where its subject is managed: a module's on Installed, the platform's in Settings → System, and a device's on its own page.
 100. Work saves as people make it; leaving a task never discards work or asks about unsaved changes.
 101. Nothing is published automatically except a publication a person deliberately scheduled; edits to published content stay a draft until it is published again.
-102. The Dashboard is open by default: titles and actions sit on the page, and a list is one card. Contained sections are for grouped settings, forms, and self-contained content (P1).
+102. The look of the product is Windowlight: a calm workspace of glass panes over the church's own background. It comes from materials, composition, layers, navigation, atmosphere, and interaction together, and never depends on one background (P1, ADR 0145).
 103. There is one shared component system. The platform and its modules build from it and make no parallel versions (P12).
 104. Controls for choosing look like one family and keep their distinct meanings (P6).
 105. A familiar icon may be a button's only visible content when the button has an accessible name, visible focus, and a usable touch target, and does not wait for hover to appear (P5). The icon itself stays decorative, as decision 94 says.
 106. Undo is offered only where the system can really restore what was there (P9).
 107. A published event is cancelled, never deleted. Only an event that was never published can be deleted (§15.5).
+108. Every surface is one of four materials: thin, medium, dense, or elevated. What lies in front is clearly separate from what is behind it (P1, P14, ADR 0145).
+109. The church chooses a background and an amount of glass. Each person may choose their own amount. Text and controls stay readable on any background, and people who cannot or do not want to see through things get a complete opaque design (§3.8, ADR 0145).
+110. There is one navigation structure, drawn as a sidebar, a dock, or a phone's bar and sheet. The open module expands in place and the others stay in sight. What is shown is never what is allowed (§4, ADR 0146).
+111. Navigation is not cancellation. Moving around never discards work, choosing the open module changes nothing, and returning to a module returns to the person's place in it (§2.7, ADR 0147).
+112. Work is called saved only when the server has confirmed it. Work that is not saved is kept until it is saved or the person lets go of it, and the shell never stores it (§7.6, ADR 0147).
+113. The component gallery, made of the real shared components, is the visual reference for the platform and its modules (P12, ADR 0145).
+114. No Overview widget is a fixture, and the Overview assumes nothing about how a church works (§5).
 
 ---
 
@@ -2258,9 +2437,12 @@ These items remain intentionally unresolved and should be settled through protot
 - Exact placement of the entry point for resuming unfinished work (§7.7): shell, user/account area, an Overview widget, or a combination.
 - Whether a draft of shared content can be seen and continued by other editors before it is published, and how two people's edits to the same item are combined (PRINCIPLES §11).
 - Whether long-untouched drafts are ever cleaned up, and how the person is told before anything is removed.
-- How an edit that has not reached the server is protected when the page closes or the connection drops (for example, kept on the device until it can be sent, and how it is protected there), without browser-native dialogs (§8.1).
+- Whether a module may keep words that are not saved yet on the device, protected, so that they survive a closed tab while the connection is down. ADR 0147 protects them while the tab is open, and says plainly what it does not cover.
+- The exact values of the materials, sizes, and corners of Windowlight, settled in the component gallery by measuring (P2, P12, ADR 0145).
 
 When these are decided, update this file instead of relying on conversation history.
+
+**Later, and only if approved by themselves:** desktop clients; backgrounds that follow the season; other navigation layouts; a person's own shortcuts on a phone; and one place for unfinished work across modules (§7.7).
 
 ---
 
@@ -2269,16 +2451,20 @@ When these are decided, update this file instead of relying on conversation hist
 Before a first-party module/surface is considered UI-complete:
 
 - [ ] Follows Part 1, or the pull request names the Default it leaves and why.
-- [ ] Built from the shared components (P12), with no private copy of one.
+- [ ] Built from the shared components (P12), with no private copy of one, and looks like the gallery.
+- [ ] Sets no opacity, blur, shadow, or color of its own (P1).
+- [ ] Holds up with real content: long names, large collections, nothing at all, and another church's colors and background.
+- [ ] What opens in front is clearly separate from what is behind it (P14).
 - [ ] Every button with only an icon has a name, focus, and a touch target, and does not wait for hover.
 - [ ] Uses church/instance branding; no forced platform branding.
 - [ ] Feels simple, modern, and visually coherent with the rest of the product.
 - [ ] Uses shared semantic tokens/components where appropriate.
-- [ ] Works in light, dark, and system appearance.
+- [ ] Works in light, dark, and system appearance, at every amount of glass and with none, and in high-contrast mode.
 - [ ] Works intentionally on required phone/tablet/desktop surfaces.
 - [ ] Primary navigation is in the global shell, not duplicated inside the module.
 - [ ] Meaningful pages have real routes/deep links.
 - [ ] Browser refresh preserves page context.
+- [ ] Going to another module and back returns to the same place, and a link still opens exactly what it names.
 - [ ] Back/return behavior is predictable.
 - [ ] Loading preserves context where possible.
 - [ ] Empty state explains what to do next.
@@ -2290,6 +2476,7 @@ Before a first-party module/surface is considered UI-complete:
 - [ ] Undo/recovery is provided where practical.
 - [ ] Draft/publish distinction is correct where applicable.
 - [ ] Work saves as the user goes; leaving midway loses nothing and asks nothing.
+- [ ] With the connection cut while typing, nothing is lost and nothing says **Saved** too early.
 - [ ] Unfinished work can be resumed from where it was left.
 - [ ] Shared resources are not recreated as module-local duplicates.
 - [ ] Settings are centralized.

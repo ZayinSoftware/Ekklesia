@@ -79,7 +79,8 @@ A surface names what it is, and the design system decides how that looks. There 
   partly how browsers work: an element with a backdrop filter is where a nested one stops looking, so
   the inner one would blur nothing.
 - **Repeated items never blur.** A row, a tile, or a slide has no backdrop filter of its own. The
-  number of blurred panes on a page is then small, and does not grow with the data.
+  number of blurred panes on a page is then small, and does not grow with the data. The one exception
+  is the front of a folder, over the few pictures inside it, and only folders on screen are drawn.
 
 ### 3. Elevated surfaces are clearly in front
 
@@ -149,7 +150,7 @@ What is behind a menu, a sheet, a floating inspector, or a dialog must not compe
   on that picture. The numbers are stored with the picture.
 - **The API bounds the numbers** to the range the design allows, and stores nothing outside it. Only the
   platform owner can write them, and the worst a wrong number can do is lower contrast on that church's
-  own pages, never below the floors of section 2.
+  own pages, never below the floors of section 2, and Solid is always there.
 - **A material uses whichever is more opaque:** the chosen amount of glass, or what the picture needs.
   "Full" on a very busy photograph is therefore less transparent than "Full" on a calm one.
 - **The church's colour** never sets text or an outline directly. The variants are derived for contrast,
@@ -206,7 +207,7 @@ What can be checked by a machine runs in CI. The rest is recorded with the devic
 
 | Decision | What changes | What stays |
 | --- | --- | --- |
-| 0039, "the semantic token registry" | The registry gains `material.*` and `atmosphere.*` | One registry, semantic names, inheritance into isolated roots; modules never define a global token |
+| 0039, "the semantic token registry" | The registry gains `material.*`, `atmosphere.*`, and one larger corner for panes. The heading sizes get new values | One registry, semantic names, inheritance into isolated roots; modules never define a global token |
 | 0039, "the foundational elements" | Admission: the list in DESIGN.md P12 replaces "two independent consumers" as the test | Thin and accessible over the real HTML element; status never by colour alone |
 | 0039, Deferred | A documentation site is no longer deferred: it is the gallery | A theme editor and density modes stay deferred |
 | 0046, "How installations configure it" | A church's visual identity also has a background and an amount of glass | The principle: product branding is never forced, and with nothing configured the wording is neutral. With no choice made, the background is a neutral ready-made one that names nothing |

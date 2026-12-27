@@ -72,6 +72,8 @@ interface ModuleUiWorkspace {
   turned off or replaced by another version.
 - **It holds positions and choices, never content.** An item's id, a filter, "the inspector is open". Not what
   someone typed into a field, and not a record.
+- **What should survive a reload** belongs in the address, or in a preference the module saves on its
+  own server.
 - **A search for people is never kept,** in any module, as ADR 0097 decided for Accounts.
 - **The host keeps each module's last route,** and the scroll position of each route, by itself. A module does
   nothing for those.
