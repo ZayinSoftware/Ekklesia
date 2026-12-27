@@ -42,6 +42,8 @@ readonly SETUP_PAGE=https://zayinsoftware.github.io/Ekklesia
 readonly SETUP_USER=60788
 readonly SETUP_REQUEST_BYTES=65536
 readonly SETUP_REQUEST_SECONDS=15
+# Without use for so long, setup closes, and so does its way back after a restart (ADR 0135 §4). When it
+# was last used is on the disk, in `used`.
 readonly SETUP_REST_SECONDS=86400
 readonly SETUP_TURN_SECONDS=7200
 # Wrong passwords or kits in a row, before the next one has to wait, and for how long.
@@ -181,7 +183,7 @@ command_request() {
     setup_refuse request >&"$setup_socket"
     return 0
   fi
-  touch "$setup_run/used"
+  touch "$setup_home/used"
   # One at a time: a request sent twice finds the first one's outcome.
   exec {setup_lock}>>"$setup_run/lock"
   flock -w "$SETUP_REQUEST_SECONDS" "$setup_lock" || {
@@ -967,7 +969,8 @@ setup_answers_file() { printf '%s/answers' "$setup_home"; }
 # setup_answers_write <key> <value> ...: the answers file, whole, with what every new installation has.
 setup_answers_write() {
   if [[ -f "$setup_home/release" ]]; then
-    set -- "$@" COMPOSITION release RELEASE "$(cat "$setup_home/release")"
+    # It has verified, and a pre-release was agreed to then.
+    set -- "$@" COMPOSITION release RELEASE "$(cat "$setup_home/release")" PRERELEASE yes
   else
     set -- "$@" COMPOSITION development
   fi
@@ -1469,7 +1472,8 @@ request_restore() {
   [[ "$(setup_fact reach)" == tunnel ]] || rm -f -- "$(setup_tunnel_token)"
   if [[ "$(setup_backup_fact composition)" == release ]]; then
     version="$(setup_backup_fact version)"
-    composition=(COMPOSITION release RELEASE "$version")
+    # The church ran it already, whatever it is.
+    composition=(COMPOSITION release RELEASE "$version" PRERELEASE yes)
   else
     composition=(COMPOSITION development)
   fi
@@ -1504,7 +1508,7 @@ setup_restore() {
   if [[ -n "$version" && "$version" != "$(cat "$setup_home/release" 2>/dev/null)" && ! -d "$there" ]]; then
     install -d -m 755 "$setup_releases"
     setup_facts_set step image
-    "$setup_installer" verify-release --release "$version" --into "$there" </dev/null >>"$setup_log" 2>&1 || return 1
+    setup_verify_release "$version" "$there" yes || return 1
   fi
   [[ ! "$(recorded_restore result)" =~ ^(verified|taking-over|taken-over)$ ]] || return 0
   [[ "$(setup_fact old)" != agreed ]] || anyway=(--even-if-running)
@@ -1749,7 +1753,7 @@ command_work() {
   *) die "setup has no work named ${job}." ;;
   esac
   setup_worked "$job" "$status"
-  touch "$setup_run/used"
+  touch "$setup_home/used"
 }
 
 # setup_install <its input> [option...]: the installer, with the page's answers.
@@ -1917,7 +1921,7 @@ setup_doing() { printf '%s ... ' "$1"; }
 setup_quietly() { "$@" </dev/null >>"$setup_log" 2>&1; }
 
 command_start() {
-  local release="" there
+  local release="" early=no there
   require_root
   case "$*" in
   "") ;;
@@ -1948,18 +1952,24 @@ command_start() {
     say "this one, for development."
     exec "$there/deploy/ekklesia-setup" open --development
   fi
-  release="$(setup_newest)" || setup_sorry "There is no release yet, or GitHub did not name it. Try again later."
-  setup_open_release "$release"
+  # Until there is a full release, the newest is a pre-release, and it is said that it is one.
+  if release="$(setup_newest)" && [[ -z "$release" ]]; then
+    early=yes
+    release="$(setup_newest_early)" || release=""
+  fi
+  [[ -n "$release" ]] || setup_sorry "There is no release yet, or GitHub did not name it. Try again later."
+  setup_open_release "$release" "$early"
 }
 
-# setup_open_release <version>: that release's own setup, once it is here and verified.
+# setup_open_release <version> <yes, when a pre-release will do>: that release's own setup, once it is here
+# and verified.
 setup_open_release() {
   local there="${setup_releases}/$1"
   # Only a release that verified is ever moved to its place there.
-  [[ -d "$there" ]] || setup_quietly "$setup_installer" verify-release --release "$1" --into "$there" ||
+  [[ -d "$there" ]] || setup_verify_release "$1" "$there" "$2" ||
     setup_sorry "Version $1 could not be verified, so nothing of it was installed. ${setup_log} says why."
   [[ -x "$there/deploy/ekklesia-setup" ]] || setup_sorry "Version $1 can't be set up in the browser."
-  say "$1, verified."
+  say "$1, $([[ "$2" == no ]] || printf 'an early version, ')verified."
   exec "$there/deploy/ekklesia-setup" open --release "$1"
 }
 
@@ -1973,12 +1983,14 @@ setup_only_one() {
 # setup_open_finished: the page of an installation that is done, by the version it runs with: a release that
 # was verified again if it is not here any more, or for a development build the checkout it was made from.
 setup_open_finished() {
-  local there
+  local there early=no
   install -d -m 700 "$setup_home" "$setup_home/logs"
   install -d -m 755 "$setup_releases"
   if [[ "$(recorded_composition kind)" == release ]]; then
     setup_doing "Getting the version this server runs"
-    setup_open_release "$(recorded_composition version)"
+    # One that was agreed to when it was installed is agreed to.
+    [[ "$(recorded_composition installed-as-prerelease)" != true ]] || early=yes
+    setup_open_release "$(recorded_composition version)" "$early"
   fi
   there="$(marker_get "$(installed_with_file)" installer)"
   there="${there%/ekklesia-install}"
@@ -2057,7 +2069,8 @@ setup_github() { curl --silent --show-error --fail --proto =https --max-time 30 
 # Docker from its own packages, for a server that has none. One that is there is never replaced.
 setup_docker() {
   local docker
-  if ! docker="$(command -v docker)"; then
+  # The program itself: `command -v` would find the installer's own function of that name.
+  if ! docker="$(type -P docker)"; then
     setup_docker_packages || setup_sorry "Docker could not be installed. ${setup_log} says why."
   elif [[ "$docker" == /snap/* ]]; then
     setup_sorry "This server's Docker is the snap, which can't see the files an installation needs. Remove it if nothing uses it (snap remove docker), then run the setup line again."
@@ -2088,12 +2101,33 @@ SOURCES
   setup_apt_install $SETUP_DOCKER_PACKAGES
 }
 
-# setup_newest: the newest release's version. GitHub names it; what it is, is verified after.
+# setup_newest: the newest full release's version, or nothing when there is none yet. GitHub names it; what
+# it is, is verified after.
 setup_newest() {
   local site="$DEFAULT_RELEASE_REPOSITORY/releases" where
-  where="$(setup_github --head --output /dev/null --write-out '%{redirect_url}' "$site/latest" 2>>"$setup_log")" &&
-    [[ "$where" == "$site/tag/v"* ]] && valid_answer RELEASE "${where#"$site/tag/v"}" >/dev/null &&
+  where="$(setup_github --head --output /dev/null --write-out '%{redirect_url}' "$site/latest" 2>>"$setup_log")" || return 1
+  [[ "$where" != "$site" ]] || return 0
+  [[ "$where" == "$site/tag/v"* ]] && valid_answer RELEASE "${where#"$site/tag/v"}" >/dev/null &&
     printf '%s' "${where#"$site/tag/v"}"
+}
+
+# setup_newest_early: the newest of all that are published. GitHub's list has no drafts for a stranger.
+setup_newest_early() {
+  local version newest=""
+  while IFS= read -r version; do
+    valid_answer RELEASE "$version" >/dev/null || continue
+    [[ -n "$newest" && "$(version_order "$version" "$newest")" != 1 ]] || newest="$version"
+  done < <(setup_github "https://api.github.com/repos/$(release_name "$DEFAULT_RELEASE_REPOSITORY")/releases?per_page=100" 2>>"$setup_log" |
+    grep -oE '"tag_name": *"v[^"]+"' | sed -E 's/.*"v([^"]+)"$/\1/')
+  [[ -n "$newest" ]] && printf '%s' "$newest"
+}
+
+# setup_verify_release <version> <directory> <yes, when a pre-release will do>: that release, there once it
+# has verified. Whether it is a pre-release, its signed manifest says (ADR 0108 §19), and the installer
+# refuses one that nobody agreed to.
+setup_verify_release() {
+  printf 'PRERELEASE=%s\n' "$3" | write_file "$setup_home/verify.answers" 600 root:root
+  setup_quietly "$setup_installer" verify-release --release "$1" --answers "$setup_home/verify.answers" --into "$2"
 }
 
 # --- Command: open --------------------------------------------------------------------------------
@@ -2144,13 +2178,18 @@ command_open() {
   setup_doing "Opening setup"
   revision="$(git -C "$checkout" rev-parse HEAD)" || setup_sorry "The installer's checkout has no commit."
   image="${SETUP_NAME}:${revision:0:12}"
+  install -d -m 700 "$setup_home"
+  resolve_setup_instance
+  docker_work_begins "$setup_home/docker-work" "$image" >/dev/null
+  # What Docker keeps of its own builds is as half saved as the rest.
+  ((!docker_was_cut_off)) || docker builder prune --all --force >/dev/null 2>&1 || true
   # From exactly the commit being installed, like the platform's image.
   docker image inspect "$image" >/dev/null 2>&1 ||
     git -C "$checkout" archive HEAD |
     docker build --quiet --file deploy/setup-connector.Dockerfile --tag "$image" - >/dev/null ||
     setup_sorry "Setup could not be built. Check this server's internet connection, then run the setup line again."
+  docker_work_done "$setup_home/docker-work"
 
-  install -d -m 700 "$setup_home"
   printf '%s\n' "$checkout" | write_file "$setup_home/checkout" 600 root:root
   printf '%s\n' "$address" | write_file "$setup_home/address" 600 root:root
   printf '%s\n' "$image" | write_file "$setup_home/image" 600 root:root
@@ -2187,7 +2226,8 @@ setup_open_door() {
   address="$(cat "$setup_home/address")"
   install -d -m 700 "$setup_run"
   install -d -m 710 -g "$SETUP_USER" "$setup_run/door"
-  touch "$setup_run/used"
+  # Opened with a new code. After a restart it is the browser's last use that counts.
+  [[ -z "${1-}" ]] || printf '' | write_file "$setup_home/used" 600 root:root
   setup_opening "${1-}"
   setup_connector "${1-}"
   setup_unit ekklesia-setup.socket <<UNIT
@@ -2305,6 +2345,11 @@ command_resume() {
   require_root
   [[ -f "$setup_home/pairing" && ! -d "$setup_run" ]] || return 0
   address="$(cat "$setup_home/address")"
+  # A restart is no use of it: without one for a day, the server off or on, the way back has ended.
+  if setup_rested; then
+    command_close
+    return 0
+  fi
   # The network can take a while longer than this server does.
   until [[ -n "$(ip -4 -oneline address show to "$address")" ]]; do
     ((SECONDS < until)) || setup_sorry "This server no longer has the address ${address}. Run the setup line again."
@@ -2365,7 +2410,7 @@ command_close() {
   systemctl stop ekklesia-setup-connector.service ekklesia-setup.socket ekklesia-setup-rest.timer 2>/dev/null || true
   docker rm --force "$SETUP_NAME" "$SETUP_TRIAL" >/dev/null 2>&1 || true
   systemctl --quiet disable "$SETUP_AGAIN" 2>/dev/null || true
-  rm -f -- "${setup_system_units:?}/${SETUP_AGAIN:?}" "${setup_home:?}/pairing"
+  rm -f -- "${setup_system_units:?}/${SETUP_AGAIN:?}" "${setup_home:?}/pairing" "${setup_home:?}/used"
   if ! setup_working; then
     for unit in "${SETUP_UNITS[@]}"; do rm -f -- "${setup_units:?}/${unit:?}"; done
     rm -f -- "${setup_restarts:?}/ekklesia-setup.conf"
@@ -2377,11 +2422,12 @@ command_close() {
 
 # An unfinished setup that nobody has used for a day is closed. The setup line opens it again.
 command_rest() {
-  if setup_working || [[ ! -f "$setup_run/used" ]] ||
-    (($(date +%s) - $(stat -c %Y -- "$setup_run/used") < SETUP_REST_SECONDS)); then
-    return 0
-  fi
+  if setup_working || ! setup_rested; then return 0; fi
   command_close
+}
+
+setup_rested() {
+  [[ ! -f "$setup_home/used" ]] || (($(date +%s) - $(stat -c %Y -- "$setup_home/used") >= SETUP_REST_SECONDS))
 }
 
 setup_main() {
