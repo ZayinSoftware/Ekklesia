@@ -15276,7 +15276,8 @@ claims_begun() {
 
 # claims_first: the installation's first claim, and its key, made with its backups' schedule: a new
 # installation's, or that of one set up before there were claims, once its upgrade is done
-# (upgrade_finish). Nothing once there is one.
+# (upgrade_finish). Nothing once there is one, unless a newer one can't be read and a person has said that
+# no other server runs (--old-server-off): then the next one, above it.
 claims_first() {
   ! claims_too_early || return 0
   claims_root="$(backup_mount_point)"
@@ -15286,7 +15287,7 @@ claims_first() {
   claims_read ||
     die "the backup share could not be read to see which server is in charge of this installation. Check the share, then run the installer again."
   # One that says it left this share is followed by another, once its backups come back to it.
-  if claims_ours && [[ "${claim[reason]}" != left ]]; then
+  if claims_ours && [[ "${claim[reason]}" != left ]] && ((!claim_unchecked || !claims_old_off)); then
     claims_record here
   elif ! claims_ours && [[ -n "${claim[number]-}" ]]; then
     die "$(claims_elsewhere_words) Nothing more was changed."
@@ -15690,6 +15691,8 @@ move_ready() {
   elsewhere) die "$(claims_elsewhere_words) Nothing was changed." ;;
   none) die "the backup share does not say yet that this server is in charge: run ekklesia-install install once, then move. Nothing was changed." ;;
   esac
+  ((claim_unchecked == 0)) ||
+    die "a newer claim on the backup share can't be read, so another server may be in charge. When none is, run ekklesia-install install --old-server-off, then move. Nothing was changed."
   free="$(backup_share_free)"
   [[ -z "$free" ]] || ((free >= BACKUP_SHARE_SPARE_KIB)) ||
     die "the backup share has $(size_words "$free") free, and the move's backup needs at least $(size_words "$BACKUP_SHARE_SPARE_KIB"). Free some room there first. Nothing was changed."
@@ -15771,7 +15774,7 @@ command_move() {
   claims_lock || status=1
   claims_root="$(backup_mount_point)"
   ((status)) || claims_read || status=1
-  if ((status)) || ! claims_ours; then
+  if ((status)) || ! claims_held; then
     resume_writers
     die "the backup share could not be read to note there that this server lets go, so the installation runs here as before. Nothing was changed."
   fi
@@ -16369,6 +16372,8 @@ verify_backup_schedule() {
   [[ "$(maintenance_units_state)" == ours && "$(anchors_units_state)" == ours && "$(claims_units_state)" == ours ]] &&
     units_loaded "$base" && units_loaded "$anchors" && units_loaded "$claims" || return 1
   claims_begun || claims_too_early || return 1
+  # Told that no other server runs, this one claims above what can't be read.
+  ((!claims_old_off)) || [[ -z "$(recorded_claims unchecked)" ]] || return 1
   maintenance_runner_intact || return 1
   cmp -s -- "$(backup_schedule_file)" <(backup_schedule_content) &&
     cmp -s -- "$(maintenance_answers_file)" <(maintenance_answers_content) &&
@@ -24078,7 +24083,7 @@ status_claims() {
   [[ "$(recorded_claims missing)" != yes ]] ||
     say "               claims are missing on the backup share: somebody removed them, or the share lost them"
   [[ -z "$(recorded_claims unchecked)" ]] ||
-    say "               the backup share holds claims that are not this installation's: they do not count"
+    say "               a newer claim on the backup share can't be read, so another server may be in charge. When none is, run the installer again with --old-server-off"
 }
 
 # status_remote: the listener for proxies on other machines, and V1's comparison (ADR 0114 §3). A change
