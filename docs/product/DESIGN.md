@@ -1067,9 +1067,11 @@ Version numbers do not need to dominate normal UI; they belong in details/diagno
 
 ## 12.2 Repository-based installer
 
-Initial canonical install flow:
+The first install flow:
 
-`Settings → Discover → Install module → Repository URL`
+`Settings → Discover → a module → Install`
+
+Discover lists our own modules (ADR 0143). Installing from a repository URL comes later, as a second way into the same flow.
 
 Discover's own page is the discovery layer over the same installer rather than a separate installation system. A future richer catalog/Marketplace experience should extend this flow rather than creating a second installation mechanism.
 
@@ -1114,7 +1116,7 @@ Examples:
 - Twilio.
 - Other vendor APIs.
 
-Technical details such as commit, manifest version, checksums, and migration files should be available under **Advanced**.
+Technical details such as version, manifest version, checksums, and migrations are under **Details**.
 
 ## 12.5 Updates
 
@@ -1164,7 +1166,7 @@ Historical metadata may be retained where needed for safe reinstall/migrations.
 
 Normal install/update should not require manually stopping the whole API.
 
-The product expectation is safe staging, validation, activation, health-checking, and switchover with only minimal reconnect disruption.
+The product expectation is safe staging, validation, activation, health-checking, and switchover with only minimal reconnect disruption. For now that is a short restart that happens by itself (ADR 0143): the review says so before, the Dashboard says "Back in a moment" during it, and a change that fails is undone.
 
 ---
 
@@ -1874,12 +1876,12 @@ The following are considered locked unless intentionally revisited:
 36. Roles are the baseline and direct additional grants are supported.
 37. Starter roles/templates may be edited/removed by churches.
 38. Temporary access is supported but optional.
-39. Repository-link installation is the initial module installer model.
+39. The first module installer lists our own modules; installing from a repository link comes later (ADR 0143).
 40. Installation inspects/stages before activation.
 41. New access requested by an update always requires approval.
 42. Automatic module updates may be enabled by the church.
 43. Disabled modules disappear from normal navigation; uninstalled modules are removed from active use.
-44. Normal module install/update should not require full API shutdown.
+44. Normal module install/update never needs anyone to shut the API down; a short automatic restart is fine for now (ADR 0143).
 45. People and households are separate first-class concepts.
 46. Household membership does not imply dependency/guardianship.
 47. Relationship links are modeled explicitly.
