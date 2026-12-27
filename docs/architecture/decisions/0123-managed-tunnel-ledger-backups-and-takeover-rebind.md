@@ -1,8 +1,13 @@
 # 0123: The managed Cloudflare tunnel's ledger, its backups, and binding a restored tunnel to its new host
 
-- Status: **Proposed** (2026-12-15), in S3c part 1's pull request (#253). It records the maintainer's
-  decisions C2-1, C2-2 and C2-3 of 2026-12-15, each approved as recommended (option A) in the S3c
-  plan. S3c parts 1 to 5 implement it.
+- Status: Accepted on the maintainer's approval of the pull request that accepts it (#333). Proposed
+  2026-12-15 in S3c part 1's pull request (#253). It records the maintainer's decisions:
+  - **2026-12-15:** C2-1, C2-2 and C2-3, each approved as recommended (option A) in the S3c plan.
+  - **2026-12-25:** C2-2 changed. Release 0.2.11 may go out before the attended run against the real
+    Cloudflare API. Its release notes say that the tunnel is untried on a real account, and the run is
+    due before anyone relies on it (§7).
+
+  S3c implements it: #253, #262, #265, #266, #268 and #286.
 - Date: 2026-12-15
 - **Amends [0109](0109-api-managed-cloudflare-tunnel.md):**
   - §5: what the journal holds. C2's record of what it made at Cloudflare moves to a second file, the
@@ -11,7 +16,8 @@
   - §7: what a backup holds, what a takeover puts back, and the rebind of a managed tunnel, which
     `tunnel-provision` performs (C2-1);
   - §8: the discard of an installation restored or cloned onto another host;
-  - §10: the proof against the real Cloudflare API, attended, before release 0.2.11 (C2-2).
+  - §10: the proof against the real Cloudflare API, attended, before a managed tunnel is relied on
+    (C2-2).
 - Leaves unchanged: ADR 0109's trust model, its credentials, its provisioning, publication and removal
   orders, and every bound, proof and requirement it sets for the exposure gate, the guard and its
   lease. ADR [0113](0113-existing-cloudflare-tunnel-c1.md)'s design for C1, whose journal is not
@@ -140,9 +146,10 @@
   confirmed removed, unless `LEAVE_CLOUDFLARE_RESOURCES` names the tunnel, and then its cleanup record
   is written first.
 
-### 7. Cloudflare's own behaviour, proven attended before 0.2.11 (C2-2)
+### 7. Cloudflare's own behaviour, proven attended before anyone relies on it (C2-2)
 
-- **An attended run against the real API, at S11,** before release 0.2.11:
+- **An attended run against the real API, part of S11,** before the first real church installation goes
+  into use, and before any installation the maintainer looks after relies on a managed tunnel:
   - on the maintainer's account, with a spare host name in a zone the maintainer chooses;
   - with a short-lived token of the documented scope, which the maintainer creates and then revokes;
   - covering provision, publish, the four readiness lines, `tunnel-remove` and the cleanup check;
@@ -151,6 +158,9 @@
     endpoint's shape.
 - **Nothing touches a real Cloudflare account,** and no real token is used, until the maintainer
   authorizes that run on the day (§10).
+- **Release 0.2.11 does not wait for that run** (the maintainer, 2026-12-25). Until the run is recorded
+  on #50, every release's notes and `deploy/README.md` say that a tunnel the installer makes has not
+  been tried on a real Cloudflare account.
 - **Until then, the client depends on none of those facts:** the ingress is compared by its rules when
   no version is given, names are compared again by the client, Zone Read stays in the documented
   scope, and a listing is used only when Cloudflare's documented paging facts show it complete.
@@ -178,4 +188,8 @@
   connector could still hold the old credential, and §7 requires a new one.
 - **Stop a takeover's install run at the binding mismatch.** Rejected: it would block the network
   record `tunnel-provision` needs (§4).
-- **Ship C2 in 0.2.11 proven only against the fake** (C2-2 B). Rejected by the maintainer.
+- **Ship C2 in 0.2.11 proven only against the fake** (C2-2 B). Rejected by the maintainer on
+  2026-12-15. On 2026-12-25 the maintainer chose to release before the run, with §7's conditions: the
+  release says so, and the run stays due.
+- **Hold 0.2.11 until the run is done.** Not chosen on 2026-12-25: the first real church installation
+  won't use that release, and module work, which waits for it, needs nothing of the tunnel.

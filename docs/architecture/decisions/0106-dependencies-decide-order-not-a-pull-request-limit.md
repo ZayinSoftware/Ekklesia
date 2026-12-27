@@ -3,6 +3,11 @@
 - Status: **Accepted** (2026-12-04). It records the maintainer's decisions of 2026-12-04, which
   correct how the two development tracks of 2026-12-01 were read and set how concurrent work is
   integrated.
+  - **Amended by [0137](0137-module-work-starts-once-0-2-11-is-published.md) (2026-12-25):** in rule
+    9, Stage 2.6's module implementation begins once Core 0.2.11 is published.
+  - **Amended by [0140](0140-module-work-and-encryption-tasks-start-once-0-2-12-is-published.md)
+    (2026-12-26):** in rule 9, a pre-release counts as published, and Stage 2 tasks 50, 51 and 53 of
+    Track A begin once Core 0.2.12 is published.
 - Date: 2026-12-04
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md), *Implementation slices*,
   *Order*: its last sentence, "At most two of these are open at once, for the CI runner," is

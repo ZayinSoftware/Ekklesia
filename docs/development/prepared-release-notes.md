@@ -5,6 +5,59 @@ Notes written with the change that needs them, for the maintainer to paste into 
 ([releases.md](releases.md#release-notes)). An entry is removed once a release carries it. Nothing
 here is a version number: which release carries a change is decided when it is released.
 
+## Before you use it: what has not been tried yet (ADR 0102, slice S11; ADR 0123 §7)
+
+This entry stays, shortened, until each check below is recorded on #50.
+
+- **Installing from the documentation alone has not been proven.** In the hands-on test, the server and
+  the settings files were prepared for the person installing it, and most checks were run for them.
+- **Moving to a new server is hard.** The restore works, but the whole move asks for long recovery keys
+  14 times. In a hands-on test, a person with step-by-step help could not finish it. Once the old
+  server is shut down for the move with `fence`, it can't be started again, so have both recovery
+  records at hand first. A simpler way is being designed (#328).
+- **A Cloudflare tunnel made by the installer has not been tried on a real Cloudflare account,** only
+  against a stand-in for Cloudflare's API. Don't rely on it yet. Certificates through Cloudflare's DNS
+  were tested for real, and worked.
+- **No upgrade between two published releases has been done yet.** Upgrade and rollback have only been
+  tested automatically, between test releases.
+- **Backups have not been tried on a real NAS.** The share must support SMB 3 with encryption, and the
+  installer refuses one that doesn't.
+- **Recovering after a break-in** has only been tested automatically.
+
+## Backups no longer fail once the database has grown (#241)
+
+**For operators, important.** In 0.2.12, `ekklesia-install backup`, the nightly backup, and an upgrade's
+restore point fail with "the database could not be backed up and read back" once the database holds more
+than about 64 KB of compressed rows, and now and then before that. Nothing already backed up is lost,
+`status` says that the backup failed, and the last good backup still restores. But there is no newer one
+from then on. A failed run also left restic's lock on the repository for 30 minutes, which stopped
+`maintenance keys` and a prune meanwhile. A run now reads the whole dump back, not only its list.
+
+**Upgrading from 0.2.12 can fail for the same reason,** because 0.2.12's own installer makes the
+upgrade's restore point (#388). Run its `ekklesia-install backup` first:
+
+- **It succeeds:** this doesn't stand in the way of the upgrade. If the restore point fails all the same,
+  nothing was changed: run the upgrade again.
+- **It fails every time:** this installation can't be upgraded, to this release or a later one. The
+  upgrade stops before it changes anything, and 0.2.12 runs on as before. Install this release new
+  instead. Don't edit 0.2.12's installer: one with changes refuses to upgrade.
+
+Once this release is installed, check that the next backup succeeds, with `ekklesia-install status`, or
+make one at once with `ekklesia-install backup`.
+
+No migration, and no API, permission, or module contract changes.
+
+## A module's page can keep a bar in view, and typing isn't interrupted (#371, #372)
+
+**For module authors:**
+
+- `position: sticky` works in a module's page. The Dashboard's page no longer scrolls sideways to make
+  that possible: content wider than the page is cut off, so give anything that has to be wide, such as
+  a table, its own `overflow-x: auto`.
+- `navigate(path, { replace: true })` leaves the focus and the scroll position alone while the focus is
+  inside the module, so a record can get its own address while someone types.
+- `@ekklesia/ui` has a multi-line `TextArea` (#339).
+
 ## A quiesced backup no longer refuses when a stopped service is found running (#231)
 
 **For operators:** a quiesced backup (`backup --quiesced`, and every upgrade's restore point) could,
@@ -814,3 +867,17 @@ identifiers were never affected.
   gives it a temporary one through the socket for recovery mode, and removes it again afterwards.
 
 No migration, permission, or contract changes.
+
+## The first backup starts right after setup, and is checked
+
+**For operators:** a new installation with a backup share had no backup until the next `BACKUP_TIME`,
+often most of a day later, and none that had been restored to check it for up to a week. Now the
+install run that enrolls the recovery keys starts the first backup as it ends, and that backup is then
+restored once into a database of its own, as the weekly check does. The same holds for an installation
+taken over on another host. Both go on by themselves, in a few minutes. Until they end, another
+installer command is refused, as during any backup, and `ekklesia-install status` says that the first
+one is running.
+
+An installation that already has its recovery keys is not affected: nothing starts by itself there.
+
+No migration, and no API, permission, or module contract changes.

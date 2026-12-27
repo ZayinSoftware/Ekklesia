@@ -51,6 +51,8 @@ function check(value: string): string {
 const grouped = (value: string) => value.replace(/(.{5})(?!$)/gu, "$1-");
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
 const RECOVERY = "act_backup_recovery && verify_backup_recovery && echo RECOVERY-VERIFIED";
+/** What enrolling them makes due (installer-backup-schedule.test.ts runs it). */
+const FIRST_DUE = "first-backup=due\nfirst-check=due\n";
 /** Enter, then record 1's values from each copy; Enter, then record 2's, the same way. */
 const CONFIRMED = ["", R, R2, R, R2, "", KEYS_PASSWORD, K, KEYS_PASSWORD, K];
 
@@ -173,6 +175,8 @@ describe("the recovery keys and records", () => {
       /^made=\d{4}-\d{2}-\d{2}\ndata-key=[0-9a-f]{64}\nanchors-key=[0-9a-f]{64}\nkeys-repository=[0-9a-f]{64}\nkeys-key=[0-9a-f]{64}\nsnapshot=[0-9a-f]{64}\nsigning-key=sha256:[0-9a-f]{64}\n$/u,
     );
     expect(await installation.mode("etc/backup/recovery")).toBe("600");
+    // Backups can now be read without this host: the first one, and its check, are due.
+    expect(await installation.read("state/maintenance")).toBe(FIRST_DUE);
     expect(await installation.exists("etc/backup/recovery.pending")).toBe(false);
     const backups = (await installation.record()).backups as { recovery?: Record<string, string> };
     expect(backups.recovery?.state).toBe("made");
@@ -277,6 +281,7 @@ describe("the recovery keys and records", () => {
     expect(result.output).toContain("pending=1");
     expect(result.output).toContain("need an operator at a terminal: this step stays pending");
     expect(result.output).toContain("NOT-VERIFIED");
+    expect(await installation.exists("state/maintenance")).toBe(false);
     expect(await installation.exists("etc/backup/recovery")).toBe(false);
     expect(await installation.exists("etc/backup/recovery.pending")).toBe(false);
     expect(await installation.lines("etc/backup/service/htpasswd")).toHaveLength(2);
@@ -369,6 +374,7 @@ describe("the recovery keys and records", () => {
     const recorded = await installation.read("etc/backup/recovery");
     expect(recorded).toMatch(/\nsigning-key=sha256:[0-9a-f]{64}\n$/u);
     expect(await installation.exists("etc/backup/recovery.pending")).toBe(true);
+    expect(await installation.exists("state/maintenance")).toBe(false);
     expect(
       (await installation.run("verify_backup_recovery || echo NOT-VERIFIED")).output,
     ).toContain("NOT-VERIFIED");
@@ -393,6 +399,7 @@ describe("the recovery keys and records", () => {
     expect(finished.output).toContain("RECOVERY-VERIFIED");
     expect(await installation.read("etc/backup/recovery")).toBe(recorded);
     expect(await installation.exists("etc/backup/recovery.pending")).toBe(false);
+    expect(await installation.read("state/maintenance")).toBe(FIRST_DUE);
     expect(await installation.read("values-used")).toBe("4\n");
   });
 

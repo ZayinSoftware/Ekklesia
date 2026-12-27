@@ -1,3 +1,5 @@
+import { isErrorOf } from "./error-identity.js";
+
 /**
  * How a module decides, inside its own request handler, whether the request's principal may act on a
  * particular resource (ADR 0076 §7, ADR 0094). Core implements it on every module route's handler
@@ -60,20 +62,6 @@ export interface ModuleRequestAuthorization {
 }
 
 /**
- * Whether `value` is an error of this name and code, from **any** copy of this package. An installed
- * module bundles its own `@ekklesia/contracts` (ADR 0049), so Core's instance of a class and a
- * module's class are different objects; these errors cross between them, and `instanceof` must still
- * hold (issue #250).
- */
-function isErrorOf(value: unknown, name: string, code: string): boolean {
-  return (
-    value instanceof Error &&
-    value.name === name &&
-    (value as { readonly code?: unknown }).code === code
-  );
-}
-
-/**
  * Thrown by `require` when the principal does not hold the permission at the given scopes. Core
  * answers it with the same `403` as a route gate's denial (`AUTHORIZATION_DENIED`). A handler that
  * must not reveal whether a resource exists catches it, or uses `check`, and answers as it does for a
@@ -83,7 +71,7 @@ export class ModuleAuthorizationDeniedError extends Error {
   readonly code = "AUTHORIZATION_DENIED" as const;
 
   static override [Symbol.hasInstance](value: unknown): boolean {
-    return isErrorOf(value, "ModuleAuthorizationDeniedError", "AUTHORIZATION_DENIED");
+    return isErrorOf(value, "ModuleAuthorizationDeniedError", ["AUTHORIZATION_DENIED"]);
   }
 
   constructor() {
@@ -103,7 +91,7 @@ export class ModuleAuthorizationUsageError extends Error {
   readonly code = "MODULE_AUTHORIZATION_USAGE" as const;
 
   static override [Symbol.hasInstance](value: unknown): boolean {
-    return isErrorOf(value, "ModuleAuthorizationUsageError", "MODULE_AUTHORIZATION_USAGE");
+    return isErrorOf(value, "ModuleAuthorizationUsageError", ["MODULE_AUTHORIZATION_USAGE"]);
   }
 
   constructor() {

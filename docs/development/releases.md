@@ -1,23 +1,15 @@
 # Releases and the public package train
 
-> **Publishing is not enabled on GitHub yet.** The first step of every job that starts a Release
-> Ekklesia run refuses it, unless it is a **dry run**: a dry run holds no secret, writes nothing,
-> and never reaches `publish`, and ADR 0108 §16 wants a green one on `main` before publishing is
-> enabled. An **Abandon** run is refused whatever its inputs. This page describes the GitHub-native
-> release process
-> ([ADR 0108](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)):
-> the release tool speaks GitHub's release API and npm's staged publishing, with
-> the release App's token, the `release` environment, the pinned npm, the read-only `verify` job, and
-> the `authorize` job that signs each release's authorization, once per version, with a copy kept
-> beyond Write's reach ([One authorization per version](#one-authorization-per-version)). The
-> installer requires that authorization before it runs any release code
-> ([Verifying a release authorization](#verifying-a-release-authorization), #7). The maintainer
-> enables publishing in a reviewed pull request, once the settings in
-> [Configuration the release relies on](#configuration-the-release-relies-on) are in place and a dry
-> run on `main` is green.
-> Versions continue from the releases
-> made on Gitea, recorded in `.github/earlier-releases.txt`, which the release tool reads; the first
-> release is 0.2.11, and the 0.3.0 gates are unchanged.
+Publishing is enabled
+([ADR 0108 §16](../architecture/decisions/0108-github-native-releases-and-npm-staged-publishing.md)):
+the release tool speaks GitHub's release API and npm's staged publishing, with the release App's
+token, the `release` environment, the pinned npm, the read-only `verify` job, and the `authorize` job
+that signs each release's authorization, once per version, with a copy kept beyond Write's reach
+([One authorization per version](#one-authorization-per-version)). The installer requires that
+authorization before it runs any release code
+([Verifying a release authorization](#verifying-a-release-authorization)). Versions continue from the
+releases made on Gitea, recorded in `.github/earlier-releases.txt`, which the release tool reads; the
+first release is 0.2.11, and the 0.3.0 gates are unchanged.
 
 An Ekklesia platform release is one version. The platform image, the private workspace packages,
 and the public `@ekklesia/*` module-development packages all carry it. This page covers the order a
@@ -118,7 +110,7 @@ could not be downloaded, finishes nothing either, until a run can check it.
 | `prepare` (read-only, no secret) | Check the release is allowed | Both actors, `main`, the version (in `main`'s development line, and the next release of that line after every tag, every release made before the move to GitHub, and every published version), existing tags, releases, branches and packages, one release at a time, and CI on `main`'s tip, by identity |
 | | Make the release commit | `main`'s tip plus the version edit and **nothing else**, locally |
 | | Check out, install, verify | `pnpm install --frozen-lockfile` and `pnpm verify` on that commit |
-| | Check every first-party module admits the version | Each module in `.github/first-party-modules.txt` (Signage): its latest release's `compatibility.platform` must admit the version, or the release is refused ([below](#first-party-modules)) |
+| | Check every first-party module admits the version | Each module in `.github/first-party-modules.txt`: its latest release's `compatibility.platform` must admit the version, or the release is refused ([below](#first-party-modules)) |
 | | Build, reproduce, and consume the train | The package gate ([below](#proving-the-artifacts)), from that commit |
 | | Seal | Writes the release manifest ([below](#the-release-manifest-of-a-release)); its SHA-256 is a job output |
 | `publish` (`release` environment) | Check who started this attempt | Both actors again, before any credential is used |
@@ -243,10 +235,10 @@ with its identity. A repository whose checks are not defined there authorizes no
 | Repository | Required checks |
 | --- | --- |
 | `ZayinSoftware/Ekklesia` | `published-bytes` (npm serves the sealed bytes), `npm-provenance` (each package's provenance, [Provenance verification](#provenance-verification)), `npm-audit-signatures` |
-| `ZayinSoftware/Signage` | `release-commit` (its pull request gate, on the release commit), `module-package` (the package validates and names the version and release commit), `integration` (installed and run in the pinned Ekklesia), `corresponding-source` (built and verified), `published-bytes` (the draft holds exactly the sealed files) |
+| Each first-party module: `ZayinSoftware/Signage`, `ZayinSoftware/Announcements`, `ZayinSoftware/Calendar` | `release-commit` (its pull request gate, on the release commit), `module-package` (the package validates and names the version and release commit), `integration` (installed and run in the pinned Ekklesia), `corresponding-source` (built and verified), `published-bytes` (the draft holds exactly the sealed files) |
 
-Signage's release workflow records these when it signs its own authorization (ADR 0108 §14).
-Renaming one is a change to every installer that verifies Signage, so a check is only ever added.
+A module's release workflow records these when it signs its own authorization (ADR 0108 §14).
+Renaming one is a change to every installer that verifies a module, so a check is only ever added.
 
 ### One authorization per version
 
@@ -405,7 +397,7 @@ shown to refuse the same bundles.
 | **What a release is** | The release commit: `main`'s tip plus the version edit, under the tag. Its packages, manifests, and image state the exact version | The workflow, from the version it was given |
 | **What `main` states** | `<line>.0-development` in every versioned file (today `0.2.0-development`): the line it is developed in, never a release | A reviewed pull request, only when a new minor line starts (`pnpm release:set-line 0.3`) |
 | **A development build** | That development version plus its Git revision, shown as `0.2.0-development+<revision>` by `pnpm doctor` | The build: the checkout's commit, or the image's `REVISION` build argument |
-| **What a development build is checked as** | `DEVELOPMENT_COMPATIBILITY_TARGET` (today `0.2.10`): the release whose capabilities it provides | A reviewed change adding those capabilities; `pnpm release:set-line` with the line |
+| **What a development build is checked as** | `DEVELOPMENT_COMPATIBILITY_TARGET` (today `0.2.12`): the release whose capabilities it provides | A reviewed change adding those capabilities; `pnpm release:set-line` with the line |
 
 The workflow finds the latest release from the tags, the earlier-releases file and the registry, never
 from `main`'s files, and never with `git describe` (release tags are on release commits, which are not
@@ -416,9 +408,9 @@ knows its version from its own files.
 **Module compatibility in a development build.** A development version is not a release, so a
 module's `compatibility.platform` and `compatibility.moduleSdk` are checked against the development
 build's explicit **compatibility target**, `DEVELOPMENT_COMPATIBILITY_TARGET` in
-`packages/contracts/src/versions.ts` (today `0.2.10`): the release whose capabilities this source is
+`packages/contracts/src/versions.ts` (today `0.2.12`): the release whose capabilities this source is
 known to provide. A `0.2.0-development` build runs Signage (`>=0.2.10 <0.3.0`) and the template
-(`>=0.2.10`), and refuses a module that needs `>=0.2.99 <0.3.0`, `>=0.2.11`, or `^0.3.0`. Raise the
+(`>=0.2.12 <0.3.0`), and refuses a module that needs `>=0.2.99 <0.3.0`, `>=0.2.13`, or `^0.3.0`. Raise the
 target only in the reviewed change that adds the capabilities a later release will carry; it must stay
 a release of the development line (`pnpm release:set-line` moves it to `<line>.0`), and without a valid
 one a development build accepts no module. A release is always checked as its own exact version. Where CI must test one exact release, it gives the build that version explicitly: the release
@@ -455,12 +447,29 @@ reading the module's releases anonymously (ADR 0108 §12):
   manifest was checked. It is used only while it is higher than every GitHub release of the module. A
   verified release of the same version with another manifest, or two records of one version, is
   refused.
-- A module whose releases cannot be listed, or that has neither a release nor a record, is refused
-  the same way, never assumed compatible.
+- A module that has **made no release yet** is named under `unreleased` in the same file (ADR 0141). It
+  passes only while the repository is the one the verifier pins by its numeric IDs, GitHub lists no
+  published release of it under any tag, and it holds no `v*` tag, `release/v*` branch or
+  `release-authorization/v*` branch. Those outlive a release, so from the first one on the statement
+  counts for nothing, even if GitHub stops listing it, and the release is verified like any other.
+- **A first release that was begun and not finished** refuses Ekklesia's release too. Finish it: run the
+  module's release workflow again. If it was given up before it was authorized, and the module's
+  `.github/unfinished-releases.txt` lists it as `abandoned`, add the version to the module's entry in a
+  reviewed pull request: `"abandoned": ["0.1.0"]`. A version with a `release-authorization/v*` branch is
+  never excused: finish it, or release a later version of the module.
+- A module whose releases cannot be listed, or that has neither a release, a record nor that statement,
+  is refused the same way, never assumed compatible.
 
 **Nothing overrides a refusal** (ADR 0108 §12): there is no input, variable or flag that lets a
 release pass a module that excludes it, or one whose release cannot be read or verified. The fix is
 to publish a release of the module whose range admits the version first, then release the platform.
+
+**Adding a first-party module** is one reviewed pull request, made before the module's first release, so
+that the installers of the next Ekklesia release accept it (ADR 0141). It adds the module to
+`.github/first-party-modules.txt`, to `SIGNERS` in `deploy/scripts/release-authorization.mjs` with its
+numeric repository ID (`gh api repos/<owner>/<repository> --jq .id`), to `deploy/module-catalog`, and to
+`unreleased` in `.github/first-party-module-releases.json`. Remove the `unreleased` entry in any pull
+request after the module's first release.
 
 `pnpm doctor` names the same thing on an installation: each installed module whose range excludes
 the next minor release (`modules.compatibility`).
@@ -907,8 +916,9 @@ dist-tags.
 
 ### Configuration the release relies on
 
-The maintainer makes these settings just before publishing is enabled, and none earlier than the
-step that needs it (ADR 0108 §16, §19 requirement 10). A dry run needs none of them:
+The maintainer made these settings before publishing was enabled (ADR 0108 §16, §19 requirement
+10), and keeps them, except the first publication's npm token, which is made only on the release
+day and deleted afterwards (below). A dry run needs none of them; a release needs every one:
 
 - **Rulesets on `main`:** no deletion, no force push, a pull request with one approval, and the
   required CI checks, each bound to GitHub Actions (integration 15368).
@@ -983,7 +993,7 @@ cover every version.
 A ruleset it cannot read, or whose bypass list it is not shown, is a refusal: an organization's
 ruleset shows its bypass list only to an organization owner. A disabled or evaluate-only ruleset
 counts for nothing. Otherwise it prints one line: each `release-authorization/v*` ruleset, the rules
-it was checked for, and when GitHub last changed it. Set that line as the
+it was checked for, and when GitHub last changed it, in UTC. Set that line as the
 variable, for example with
 `gh variable set EKKLESIA_RELEASE_AUTHORIZATION_RULESETS --env release --body '<the line>'`.
 Run it again on the day of each release, just before the run, and set the line again: it comes out
@@ -997,7 +1007,11 @@ authorization beyond Write's reach** reads, with the App's token:
   deleted, replaced, switched off, set to evaluate, narrowed so that it no longer covers the version,
   or that lost the rule, holds nothing, and the step refuses;
 - whether the App itself may bypass the rules that stop the copy moving or being deleted;
-- each recorded ruleset's `updated_at`. Any difference from the line refuses.
+- each recorded ruleset's `updated_at`. Any difference from the line refuses. It is compared as a
+  moment, not as text: GitHub writes a ruleset's times in the reader's time zone, so the
+  administrator's login and the App read the same moment differently (`10:59:23.088-06:00` and
+  `16:59:23.088Z`). Until 0.2.13 the line kept the administrator's form and the step compared text,
+  which refused 0.2.12's first run although nothing had changed.
 
 A missing, empty or unreadable line, rules or a ruleset that cannot be read, and anything the line
 does not cover are refusals, and nothing is kept. A ruleset added after the check is in no line: it
@@ -1178,6 +1192,11 @@ pnpm test:package-release      # scripts/test-package-release.sh
      - name the release's module-pack as its packager;
      - credit no Ekklesia package and exactly one React;
      - contain no local path.
+   - **A module that uses Drizzle builds too.** The fixture installs none, so a second module, made of
+     the template's own schema, migrations, and Drizzle Kit configuration, installs from the same
+     tarballs. Its schema entrypoint must build its declarations while importing only
+     `@ekklesia/module-database/drizzle`, and the template's `migration:generate` command must write a
+     migration for a new table.
 
 ## Reproducibility
 
