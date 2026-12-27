@@ -26,14 +26,14 @@ import {
 } from "./support/restricted-database.js";
 
 /**
- * Migration 0028 (ADR 0142) against the release before it: the earlier release's own built code,
+ * Migration 0029 (ADR 0142) against the release before it: the earlier release's own built code,
  * loaded from `EKKLESIA_EARLIER_CORE_DIST` (its `core/dist`), run against a database this release
- * migrated through 0028 and on which the owner has set the church's time zone. Skipped when the
+ * migrated through 0029 and on which the owner has set the church's time zone. Skipped when the
  * variable is unset, so CI does not need a second build; run it by building the earlier commit
- * (`0345315`) in a worktree and pointing the variable at it (docs/development/testing.md, *Historical
+ * (`b7ac817`) in a worktree and pointing the variable at it (docs/development/testing.md, *Historical
  * compatibility*).
  *
- * 0028 adds two columns to the church's identity row, which the earlier release already reads and
+ * 0029 adds two columns to the church's identity row, which the earlier release already reads and
  * changes. So the earlier release still reads and saves the name there, leaves the time zone alone,
  * seals and verifies the record of a field it doesn't know, and finds nothing wrong with the
  * database's roles; its own migrations:apply refuses a migration it does not know; and this release
@@ -41,11 +41,11 @@ import {
  */
 
 const earlier = process.env.EKKLESIA_EARLIER_CORE_DIST;
-/** A build with migration 0027 and without 0028: the release this migration follows. */
+/** A build with migration 0028 and without 0029: the release this migration follows. */
 const earlierFits =
   earlier !== undefined &&
-  existsSync(path.join(earlier, "..", "drizzle", "0027_password_reset_stored_hashed.sql")) &&
-  !existsSync(path.join(earlier, "..", "drizzle", "0028_installation_time_zone.sql"));
+  existsSync(path.join(earlier, "..", "drizzle", "0028_encryption_keys.sql")) &&
+  !existsSync(path.join(earlier, "..", "drizzle", "0029_installation_time_zone.sql"));
 const here = path.dirname(fileURLToPath(import.meta.url));
 const tracked = new Set<string>();
 
@@ -58,7 +58,7 @@ async function migrationsFor(
   coreMigrationsDirectory: string,
   discover: Loaded["discoverAllMigrations"],
 ) {
-  const modules = await mkdtemp(path.join(tmpdir(), "ekklesia-earlier-28-no-modules-"));
+  const modules = await mkdtemp(path.join(tmpdir(), "ekklesia-earlier-29-no-modules-"));
   try {
     return await discover({
       coreMigrationsDirectory,
@@ -119,10 +119,10 @@ afterAll(async () => {
   }
 }, 120_000);
 
-describe.skipIf(!earlierFits)("the earlier release against a database migrated to 0028", () => {
+describe.skipIf(!earlierFits)("the earlier release against a database migrated to 0029", () => {
   it("reads and saves the church's name beside a time zone it doesn't know, seals and verifies its record, refuses to migrate, and this release rolls forward with nothing lost", async () => {
     const report: Record<string, unknown> = {};
-    const name = `ekk_earlier28_${process.pid}_${randomBytes(3).toString("hex")}`;
+    const name = `ekk_earlier29_${process.pid}_${randomBytes(3).toString("hex")}`;
     tracked.add(name);
     const url = (await createRestrictedDatabase(name)).runtimeUrl;
     const aggregate = await migrationsFor(path.join(here, "..", "drizzle"), discoverAllMigrations);
@@ -160,7 +160,7 @@ describe.skipIf(!earlierFits)("the earlier release against a database migrated t
       resolve: old.sealer.resolveSecurityAuditStore,
       sealSecurityAudit: old.sealer.sealSecurityAudit,
     };
-    await through("0027_password_reset_stored_hashed");
+    await through("0028_encryption_keys");
     const pool = createValidatedPostgresPool(url);
     try {
       const oldStore = old.installation.createInstallationStore(
@@ -170,7 +170,7 @@ describe.skipIf(!earlierFits)("the earlier release against a database migrated t
       const actor = { id: "user-owner", kind: "account" } as const;
       // 1. The church is named under the earlier release, then upgraded, and its time zone set.
       await oldStore.setName({ actor, expectedRevision: 0, name: "Grace Fellowship" });
-      report.applied = (await through("0028_installation_time_zone")).applied.map(
+      report.applied = (await through("0029_installation_time_zone")).applied.map(
         (m) => m.identity,
       );
       await assertRestrictedRuntime(url);
@@ -211,7 +211,7 @@ describe.skipIf(!earlierFits)("the earlier release against a database migrated t
       }
 
       // 4. This release rolls forward: nothing to apply, and both releases' changes are there.
-      report.rollForward = (await through("0028_installation_time_zone")).applied.map(
+      report.rollForward = (await through("0029_installation_time_zone")).applied.map(
         (m) => m.identity,
       );
       report.timeZone = await store.readTimeZone();
@@ -231,7 +231,7 @@ describe.skipIf(!earlierFits)("the earlier release against a database migrated t
     }
 
     expect(report).toEqual({
-      applied: ["core:0028_installation_time_zone"],
+      applied: ["core:0029_installation_time_zone"],
       name: "Grace Chapel",
       oldApply: "MIGRATION_UNKNOWN_APPLIED",
       oldIntegrity: { ok: true, problems: [] },

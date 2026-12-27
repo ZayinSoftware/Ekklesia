@@ -281,6 +281,22 @@ address, a sender, the password, or anything else from the settings, and none na
 | `settings.mail.test` | each test message, committed durably before the relay is reached (refused when PostgreSQL runs with `fsync` off) | `attemptId`, `source` (`host` or `dashboard`), and the Dashboard settings' `revision` (`none` for host mail): the one revision the message may be sent with. A test whose attempt can't be recorded is not sent. |
 | `settings.mail.test.result` | each test message's outcome | `attemptId`, `result` (`accepted` by the relay, which is not delivery to an inbox; `rejected`; `not-sent`; or `unknown`), and a fixed mail error `code` (`none` when accepted; `MAIL_SETTINGS_CHANGED` when the settings changed after the attempt was recorded). `failed`, with the result as its reason code, unless accepted. Durable like the attempt, but best effort: the message may already have gone. |
 
+### Platform encryption's keys (ADR 0081 §10)
+
+Five records, each in the `platform` category, `administrative`, with the installation as target. None
+holds a key, a value, or whose data it is. Reading an encrypted value writes none of them
+([encryption.md](encryption.md)).
+
+| Action | Written for | What it holds |
+| --- | --- | --- |
+| `encryption.root.create` | the root key, by the host's command, with the `--operator` label | `version`, `provider` (`local`), and `fingerprint`, which reveals nothing about the key |
+| `encryption.key.create` | a domain's first domain key or data key, in the transaction that stores it | `keyId`, `purpose`, `domain`, `dataClass`, `version` |
+| `encryption.key.rotate` | a new data key in place of one that reached its limit or a year | the same |
+| `encryption.key.unavailable` | a recorded key that cannot be used, once each time that begins (`failed`; the reason code says why) | nothing else |
+| `encryption.integrity.failure` | five stored values in one domain failing their integrity check within ten minutes (`failed`) | `domain`, `failures` |
+
+The last two are boundary records: best effort, written after the call that met the failure.
+
 ### The operator's terminal reset of an owner's password (ADR 0117)
 
 `pnpm accounts:reset-owner-password` writes three records in its own transaction, each as the
@@ -1036,12 +1052,12 @@ every audited change, sign-ins included, because restore detection cannot run.
     declaration, and a grant at a type no installed module owns counts again under it. It never
     writes the new action itself. Assess scoped authorization and the module inventory before
     rolling back (`deploy/README.md`, *Rolling back*).
-- **Migration `core:0028_installation_time_zone`** (ADR 0142) is additive: two columns on the church's
+- **Migration `core:0029_installation_time_zone`** (ADR 0142) is additive: two columns on the church's
   identity row, under the privileges the row already has. No function, no trigger, no capture, and no
   digest: a change is described by its service record, `settings.identity.update` with the field
   `time-zone`, in the same transaction.
-  - **Shown with the earlier release's own code** (pre-PR `main`, `0345315`) by
-    `core/tests/earlier-release-0028.integration.ts`: it runs, reads and saves the church's name, seals
+  - **Shown with the earlier release's own code** (pre-PR `main`, `b7ac817`) by
+    `core/tests/earlier-release-0029.integration.ts`: it runs, reads and saves the church's name, seals
     and verifies this release's records, passes its role checks, and leaves the time zone alone. It
     cannot migrate (`MIGRATION_UNKNOWN_APPLIED`). Rolling forward applies nothing new and loses nothing.
 - **Migration `core:0025_installation_identity_branding`** (ADR 0102 §9, slice S4a) is additive: two

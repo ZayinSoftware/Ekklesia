@@ -40,7 +40,7 @@ it up, or looking at a page, may be somewhere other than the church.
 - **Nothing is guessed.** It is `null` until the owner chooses, in Core and for every module. Settings
   suggests the time zone of the device the owner is using, and says that is what it is.
 - **It is stored with the installation's identity** (`ekklesia_core_installation_identity`, Core
-  migration `0028_installation_time_zone`), with a revision of its own, as the name, the logo and the
+  migration `0029_installation_time_zone`), with a revision of its own, as the name, the logo and the
   sidebar's choice have. The migration only adds two columns. A stored name this server can't calculate
   with, as after moving to a server with older data, is read as `null` rather than handed to a module.
 

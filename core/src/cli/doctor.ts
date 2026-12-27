@@ -118,6 +118,7 @@ export function createDoctorOptions(
     sealerCredentialInEnvironment: host.sealerCredentialPresent,
     backupCredentialInEnvironment: host.backupCredentialPresent,
     auditEvidence: host.audit,
+    encryptionKeyDirectory: host.encryptionKeyDirectory,
     installationReportFile: host.installationReportFile,
   };
 }

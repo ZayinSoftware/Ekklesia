@@ -42,7 +42,8 @@ import {
   type DatabaseTransportPolicyInput,
   describeDatabaseTransport,
 } from "../database/transport.js";
-import { encryptionActivation } from "../encryption/index.js";
+import { diagnoseEncryption, type EncryptionDiagnosis } from "../encryption/diagnosis.js";
+import { localKeyProviderFor } from "../encryption/local-provider.js";
 import { type EventLogDiagnosis, readEventLogDiagnosis } from "../events/log.js";
 import type { HostAuditEvidenceInput } from "../host/index.js";
 import {
@@ -163,6 +164,12 @@ import {
   unavailableDatabaseRoleChecks,
 } from "./database-role-checks.js";
 import {
+  type EncryptionCheck,
+  type EncryptionCheckId,
+  type EncryptionReading,
+  encryptionChecks,
+} from "./encryption-checks.js";
+import {
   type EventLogCheckId,
   eventLogChecks,
   skippedEventLogChecks,
@@ -224,7 +231,7 @@ export type DoctorCheckId =
   | "object-storage.integration"
   | "object-storage.bindings"
   | "outbound-email.configuration"
-  | "security.encryption"
+  | EncryptionCheckId
   | StorageEncryptionCheckId
   | BackupStorageCheckId
   | BackupRecentCheckId
@@ -318,6 +325,9 @@ export interface DoctorOptions {
    * `audit`): the checkpoint file's directory and the signing key's public key file. Never the
    * private key, which only the audit worker reads (ADR 0084 §6, #197). */
   readonly auditEvidence?: HostAuditEvidenceInput | undefined;
+  /** `EKKLESIA_ENCRYPTION_KEY_DIR`, raw (ADR 0081 §4): the directory that holds the root key file.
+   * Unset on an installation that has no root key. The file is read only when a key is recorded. */
+  readonly encryptionKeyDirectory?: string | undefined;
   /** `EKKLESIA_INSTALLATION_REPORT_FILE`, raw: the installer's report on this host (ADR 0102 §3),
    * which `storage.encryption` reads. Unset or blank in a manual deployment, which skips the check. */
   readonly installationReportFile?: string | undefined;
@@ -383,6 +393,14 @@ export interface DoctorDependencies {
     connectionString: string,
     options: PostgresPoolOptions,
   ) => Promise<AccountIdentifierDiagnosis>;
+  /** Reads platform encryption's state read-only, and checks each stored key against the root key in
+   * `keyDirectory` (ADR 0081 §3 and §4), or `undefined` before migration 0028. Decrypts nobody's
+   * data. Behind the same dependency boundary as every other I/O Doctor performs. */
+  readonly readEncryption: (
+    connectionString: string,
+    options: PostgresPoolOptions,
+    keyDirectory: string | undefined,
+  ) => Promise<EncryptionDiagnosis | undefined>;
   /**
    * What waits for an administrator's review, read-only (ADR 0093, ADR 0097 §11; task 19d): the
    * review's own items (`createPermissionReview`), from the permission records, read as the runtime
@@ -582,6 +600,24 @@ async function readAccountIdentifiersForRuntime(
   }
 }
 
+/** Opens its own short-lived pool, reads, and always closes it, like the readers above. */
+async function readEncryptionForRuntime(
+  connectionString: string,
+  options: PostgresPoolOptions,
+  keyDirectory: string | undefined,
+): Promise<EncryptionDiagnosis | undefined> {
+  const { close, pool } = createValidatedPostgresPool(connectionString, options);
+  try {
+    const { rows } = await pool.query(
+      "SELECT to_regclass('public.ekklesia_core_key') IS NOT NULL AS installed",
+    );
+    if (rows[0]?.installed !== true) return undefined;
+    return await diagnoseEncryption(pool, localKeyProviderFor(keyDirectory));
+  } finally {
+    await close().catch(() => undefined);
+  }
+}
+
 /** Opens a provider client, probes, and always closes it — Doctor never leaves a connection behind. */
 async function probeStorageForRuntime(config: StorageProviderConfig): Promise<void> {
   const provider = createS3StorageProvider(config);
@@ -670,6 +706,7 @@ const productionDependencies: DoctorDependencies = Object.freeze({
   readSecurityAudit: readSecurityAuditForRuntime,
   readEventLog: readEventLogForRuntime,
   readAccountIdentifiers: readAccountIdentifiersForRuntime,
+  readEncryption: readEncryptionForRuntime,
   readPermissionReview: readPermissionReviewForRuntime,
   runtimeSatisfies: isVersionCompatible,
 });
@@ -1124,23 +1161,15 @@ function permissionClassificationDetails(
   return lines;
 }
 
-/**
- * Whether encryption is activated (Stage 2 plan decision D5). Inactive is this release's expected
- * state, not a fault an operator can fix, so it passes: the details say what it means.
- */
-function encryptionActivationCheck(): DoctorCheck {
-  const activation = encryptionActivation();
-  const refusal = protectedLevelRefusal();
-  const protectedLevels =
-    refusal === undefined
-      ? "Protected levels (sensitive, safeguarding) may be used."
-      : `${PROTECTED_LEVEL_REFUSAL_MESSAGES[refusal]} Modules that declare one are refused.`;
-  return activation.active
-    ? freezeCheck("security.encryption", "pass", "Encryption activated", [protectedLevels])
-    : freezeCheck("security.encryption", "pass", "Encryption not activated", [
-        "Encryption is activated in a later release. Until then this installation stores no encrypted data, and workflows that need it are unavailable.",
-        protectedLevels,
-      ]);
+/** Whether modules may declare protected permissions, for `security.encryption`. */
+function protectedLevelsLine(
+  environment: DatabaseTransportEnvironment,
+  encryptionActive: boolean,
+): string {
+  const refusal = protectedLevelRefusal(environment, encryptionActive);
+  return refusal === undefined
+    ? "Protected levels (sensitive, safeguarding) may be used."
+    : `${PROTECTED_LEVEL_REFUSAL_MESSAGES[refusal]} Modules that declare one are refused.`;
 }
 
 /**
@@ -2066,6 +2095,35 @@ export async function diagnoseEkklesia(
     }
   }
 
+  // Platform encryption (ADR 0081; plan task 50), only once PostgreSQL answered. Read-only.
+  let encryption: EncryptionReading = { kind: "not-read" };
+  if (databaseConfigured && postgresConnectionCheck.status === "pass") {
+    try {
+      const diagnosis = await dependencies.readEncryption(
+        databaseUrl as string,
+        {
+          connectionTimeoutMs: doctorPostgresTimeoutMs,
+          operationTimeoutMs: doctorPostgresTimeoutMs * 6,
+          transport: createDatabaseTransportPolicy(options.databaseTransport, {
+            environment: options.databaseEnvironment ?? "production",
+          }),
+        },
+        options.encryptionKeyDirectory,
+      );
+      encryption =
+        diagnosis === undefined ? { kind: "not-installed" } : { diagnosis, kind: "read" };
+    } catch {
+      encryption = { kind: "unreadable" };
+    }
+  }
+  const [activationCheck, ...encryptionKeyChecks] = encryptionChecks(encryption, {
+    environment: options.databaseEnvironment ?? "production",
+    protectedLevels: protectedLevelsLine(
+      options.databaseEnvironment ?? "production",
+      encryption.kind === "read" && encryption.diagnosis.setup.activated,
+    ),
+  }) as readonly [EncryptionCheck, ...EncryptionCheck[]];
+
   const encodingCheck = identifierChecks.filter((check) => check.id === "postgresql.encoding");
   const accountIdentifierCheck = identifierChecks.filter(
     (check) => check.id === "accounts.identifiers",
@@ -2383,7 +2441,8 @@ export async function diagnoseEkklesia(
     storageCheck,
     storageBindings,
     mailCheck,
-    encryptionActivationCheck(),
+    activationCheck,
+    ...encryptionKeyChecks,
     storageEncryption,
     backupStorage,
     backupRecent,

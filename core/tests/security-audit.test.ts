@@ -342,6 +342,24 @@ describe("Core's action schemas", () => {
       "device.permission.grant": [],
       "device.permission.revoke": [],
       "device.revoke": ["permissionsRevoked:count"],
+      // ADR 0081 §10: which key and which domain, never a key, a value, or whose it is.
+      "encryption.integrity.failure": ["domain:identifier", "failures:count"],
+      "encryption.key.create": [
+        "keyId:identifier",
+        "purpose:enum",
+        "domain:identifier",
+        "dataClass:enum",
+        "version:count",
+      ],
+      "encryption.key.rotate": [
+        "keyId:identifier",
+        "purpose:enum",
+        "domain:identifier",
+        "dataClass:enum",
+        "version:count",
+      ],
+      "encryption.key.unavailable": [],
+      "encryption.root.create": ["version:count", "provider:enum", "fingerprint:identifier"],
       "events.consumer.convert": [
         "subscription:identifier",
         "reason:enum",

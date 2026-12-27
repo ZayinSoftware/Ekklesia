@@ -557,6 +557,19 @@ with no logo and the name in the sidebar. Nothing existing changes, and nothing 
   `database.owner-rights`, naming the two tables it doesn't know, and its `migrations:apply` refuses.
   Roll forward to clear both: nothing is applied again.
 
+## The groundwork for encrypting private records (ADR 0081, Stage 2 plan task 50)
+
+**For operators. Migration `core:0028_encryption_keys` is applied by `pnpm migrations:apply`**, as every
+migration is. It adds two empty tables. **Nothing is encrypted yet, and there is nothing to do:** this is
+the part that later releases build on, and no installation can turn it on in this one. Don't create an
+encryption key or set `EKKLESIA_ENCRYPTION_KEY_DIR`: outside development, the command refuses.
+
+Doctor has three new checks, for the root key, the stored keys, and the recovery kit, which pass because
+there are none. When Doctor can't reach the database, it now reports encryption as not checked. The API
+logs one more line when it starts: "Encryption is not activated, and nothing is encrypted".
+
+No HTTP API, permission, or module contract changes.
+
 ## A replaced signing key can be marked suspect (ADR 0080 A8, ADR 0102 §15, slice S12-2)
 
 **For operators:** nothing to do on upgrade. After a compromise recovery has replaced the audit
@@ -875,7 +888,7 @@ module that uses it follows, with no restart. Nothing is chosen for you: until y
 set", and each module keeps using what it uses today.
 
 **For operators:**
-- **One Core migration, `0028_installation_time_zone`,** adds two columns and changes no existing value.
+- **One Core migration, `0029_installation_time_zone`,** adds two columns and changes no existing value.
   Until it is applied, the Time zone card can't be loaded and modules are told nothing; everything else
   works as before.
 - **New audit field:** a `settings.identity.update` record can name the field `time-zone`, never the

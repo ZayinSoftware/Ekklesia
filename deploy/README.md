@@ -3035,7 +3035,7 @@ ADR 0102 §9).**
 - **To recover,** roll forward: nothing is applied again, every check passes, and the name, logo, and
   sidebar choice are as they were. Or restore the backup taken in step 2.
 
-**Rolling back past the church's time zone (`core:0028_installation_time_zone`, ADR 0142).**
+**Rolling back past the church's time zone (`core:0029_installation_time_zone`, ADR 0142).**
 - **What the previous image does.** It runs, reads and saves the church's name, seals, and verifies,
   including the records this release wrote about the time zone. It leaves the time zone alone, and
   modules go back to their own setting, if they have one.

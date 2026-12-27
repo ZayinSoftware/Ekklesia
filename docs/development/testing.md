@@ -2295,7 +2295,7 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
   bash scripts/test-migrations-integration.sh core/tests/earlier-release-0025.integration.ts
 ```
 
-`earlier-release-0028` (ADR 0142) needs the build of `0345315`, a `main` before migration 0028, in the
+`earlier-release-0029` (ADR 0142) needs the build of `b7ac817`, a `main` before migration 0029, in the
 same way.
 
 ### The church's name and branding (migration 0025)
