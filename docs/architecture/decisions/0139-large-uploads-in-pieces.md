@@ -5,7 +5,9 @@
 - Date: 2026-12-26
 - **Amends:** [0042](0042-bounded-streaming-request-bodies.md) (which names media over 32 MiB as having
   no path in), [0030](0030-host-provided-module-object-storage.md) (a module may receive an object it
-  did not write itself), and [0017](0017-public-request-perimeter-hardening.md) (the API's
+  did not write itself), [0050](0050-module-database-abi-v1.md) and
+  [0096](0096-relationship-grants-in-the-module-transaction.md) §3 (Core may also accept an upload
+  inside a module's transaction, §4), and [0017](0017-public-request-perimeter-hardening.md) (the API's
   `requestTimeout`, §6).
 - **Related:** [0031](0031-direct-object-delivery.md),
   [0102](0102-stage-2-5a-installation-and-operational-setup.md) (every write goes through the API's own
@@ -34,8 +36,9 @@ one whose ETag was named.
 ### 1. A module declares an upload
 
 The manifest declares it: an id, the module's own bucket, the largest file, the content types, and the
-module permission that allows it. The largest file may be at most **10 GiB**. A module that declares
-none has no such path. This waits for the next manifest version, as 0138 §4's declarations do.
+module permission that allows it. The largest file may be at most **10 GiB**. The module must use the
+Database ABI (`database: { abi: 1 }`), which §4 needs. A module that declares no upload has no such
+path. This waits for the next manifest version, as 0138 §4's declarations do.
 
 ### 2. Core runs it
 
@@ -87,16 +90,22 @@ and the module accepts it through its storage service.
 - **Accepting is authorized as the upload was** (§2), at that moment: the account that began it, still
   signed in and still holding the declared permission, and the module and bucket it was declared for. The
   permission on the module's own route is checked as well, and never instead.
-- **Claim, record, confirm.** Claiming is atomic, and an upload can be claimed once. It returns the key,
-  the name, the type, the size, and the digests. The module writes its own record, which names the
-  upload, and confirms. Until it has confirmed, the same account's next claim returns the same answer, so
-  a retry carries on where the first one failed.
-- **A failure in between leaves nothing stuck.** A module that declares an upload also answers one
-  question: do you have a record of this upload? Core asks it about each claim that is unconfirmed after
-  an hour, and again each time the module starts. *Yes* confirms the claim. *No* releases it, and the
-  file is deleted. With no answer nothing changes, and Core asks again. A claimed file is never deleted
-  only because time passed. Diagnostics list every claim open for more than a day.
-- A released claim cannot be confirmed. A module that is told so removes the record it wrote.
+- **In the module's own transaction.** The module calls `accept` with its open Database ABI transaction
+  and the upload id, and writes its own record, which names the upload, in the same transaction. Core
+  marks the upload as accepted there, in a savepoint of its own, under the rules
+  [0096](0096-relationship-grants-in-the-module-transaction.md) §3 sets for relationship grants. Both
+  commit or neither does, so there is no moment when a file is taken and not recorded, or recorded and
+  not taken. A module that uses a savepoint puts both inside it. Core binds the call to the module and
+  to the request's account. Nothing the module passes names either.
+- **What it returns:** the key, the name, the type, the size, and the digests. A refusal throws and
+  leaves the module's transaction unable to commit, so no record is left, even if the module catches it.
+- **A retry is safe.** `accept` holds a lock on the upload until the module's transaction ends. A second
+  request for the same upload waits, and is then told that it is already accepted, so the module answers
+  with the record it has. If the first one rolled back, the second one is accepted.
+- **Deleting is decided under the same lock.** Core deletes a file nobody accepted (§6) by first marking
+  the upload as discarded, in a transaction that holds that lock. The mark is final: once it is
+  committed, every `accept` is refused. Only then does Core delete the file, and a sweep finishes that
+  if Core stops in between. An accepted file is only ever deleted by its module.
 
 The name and type are what the browser said. A module that needs to know what a file really is must
 look, as with any upload.
@@ -111,7 +120,7 @@ and resume, and Core never reads the file back to hash it.
 ### 6. Limits and cleaning up
 
 - One account may have three uploads open, and an installation twenty.
-- **An upload with no new piece for 24 hours is aborted.** A completed one that no module claimed is
+- **An upload with no new piece for 24 hours is aborted.** A completed one that no module accepted is
   deleted after 24 hours. A sweep does both, as the audit's and the pairing requests' do, and it also
   aborts multipart uploads that storage holds and Core does not know. After a restore, where the
   database may name uploads whose pieces are gone, it removes them.
@@ -138,8 +147,12 @@ The work that builds this is not complete without tests, against the pinned stor
   while it completes is refused. Stopping Core before, during, and after storage completes always ends in
   the whole file or no file. The object's bytes match the recorded digests, piece by piece;
 - **accepting:** another account, another module, and an account that lost the declared permission are
-  refused, also when the module's own route allows them. Two claims at once give one file. Stopping after
-  the claim, and after the module's record, ends with the file recorded or deleted, and never neither.
+  refused, also when the module's own route allows them. Two at once give one record. Stopping at any
+  point, or rolling back, leaves the file accepted and recorded, or neither, and a retry then works;
+- **accepting against deleting:** with the module's record written and not yet committed when the sweep
+  reaches that upload, and the other way round, the result is a record with its file, or no record. A
+  record never names a deleted file, also when Core stops before the module's transaction ends, or
+  between the discarded mark and the deletion.
 
 ## Consequences
 
@@ -149,7 +162,8 @@ The work that builds this is not complete without tests, against the pinned stor
   and the backup share needs the room. The installer's guide says so.
 - Deployments behind their own proxy need no new setting: a piece is smaller than the 32 MB the guide's
   example already allows.
-- A module that declares an upload has one more thing to implement: the answer in §4.
+- A module that declares an upload must use the Database ABI, and keep the transaction that accepts it
+  short: until it ends, that one upload stays locked.
 - Core gains two tables, one sweep, and a small set of routes that move many bytes. They need load
   tests with a file of the largest size.
 - A client that sends its body slowly can hold a connection for two minutes instead of half a minute.
@@ -162,6 +176,9 @@ The work that builds this is not complete without tests, against the pinned stor
   what ADR 0102's backups rely on.
 - **The tus protocol.** A good standard, but it appends in order to one resource, and would need a second
   mechanism in front of S3's own parts.
+- **Claim, record, confirm,** with Core asking the module, after a failure, whether it has a record.
+  Rejected: the answer can be out of date by the time Core acts on it, and each module would have to
+  build a guard against that. One transaction leaves nothing to ask.
 - **Each module builds its own.** Rejected: the hard parts are authorization, cleaning up, and resuming,
   and they should exist once.
 - **Copy videos onto the computers by hand.** What happens today. The file then has no record, no
