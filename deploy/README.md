@@ -25,6 +25,7 @@ specific to one organization.
 | [`scripts/database-state.sh`](scripts/database-state.sh) | Read-only: the facts about the database that the installer checks. |
 | [`scripts/restore-database.sh`](scripts/restore-database.sh) | A restore's: a backup run's dump into the empty database as the owner role, in one transaction that records which dump it was ([Restoring](#restoring)). |
 | [`scripts/set-aside-database.sh`](scripts/set-aside-database.sh) | An in-place restore's: sets the installation's database aside under another name, accepting no connection, with a new, empty one in its place; puts it back; or removes it ([Restoring in place](#restoring-in-place)). |
+| [`scripts/module-tables.sh`](scripts/module-tables.sh) | A change of modules': copies every module's tables before it, and puts them back when it is undone ([Modules from the Dashboard](#modules-from-the-dashboard)). |
 | [`scripts/account-fence.sh`](scripts/account-fence.sh) | Read-only: says whether any Account or owner exists, and holds them still (no Account, owner, or migration can be added) until it is released. `discard` decides with it. |
 | [`Dockerfile`](Dockerfile) | The one production image, for the API and every operator command ([The production image](#the-production-image)). |
 | [`display-kiosk.md`](display-kiosk.md) | Setting up an unattended display screen: launch, pairing, and recovery. |
@@ -289,7 +290,9 @@ on demand ([The backup job](#the-backup-job)), runs one every night
 release, from a restore point, once you have read its plan and confirmed it
 ([Upgrading with the installer](#upgrading-with-the-installer)), and rolls back an upgrade that has
 not ended ([Rolling an upgrade back](#rolling-an-upgrade-back)). It replaces the credentials it
-generated ([Replacing credentials](#replacing-credentials)).
+generated ([Replacing credentials](#replacing-credentials)). And it is what adds and removes modules
+when the owner asks for it in the Dashboard
+([Modules from the Dashboard](#modules-from-the-dashboard)).
 
 ```sh
 sudo deploy/ekklesia-install install --answers answers.env               # asks for the owner's password
@@ -303,6 +306,7 @@ sudo deploy/ekklesia-install confirm storage-encryption --instance main --locati
 sudo deploy/ekklesia-install confirm backup-storage --instance main --protection redundancy \
   --state confirmed --by "A. Operator" --note "Two disks, mirrored"
 sudo deploy/ekklesia-install maintenance certificates --instance main   # the daily task
+sudo deploy/ekklesia-install maintenance modules --instance main        # what the Dashboard asked for
 sudo deploy/ekklesia-install ca-rotate --instance main   # attended; see Internal certificates
 sudo deploy/ekklesia-install rotate --instance main      # new credentials; see Replacing credentials
 sudo deploy/ekklesia-install discard --instance main     # asks you to type the name
@@ -474,7 +478,7 @@ secret.
 | `BUILDER`, `BUILD_CPUS`, `BUILD_MEMORY` | The image builder's name and limits | `ekklesia-install`, `2`, `4G` |
 | `OWNER_EMAIL` | The address the initial owner is bootstrapped with. Recorded as the bootstrap's setting, which an install run keeps; it places no restriction on the owner's Account email afterwards. `later` leaves the `owner` step pending until a run is given an address, which is recorded once its account exists | asked |
 | `PASSWORD_BREACH_CHECK` | `off`, `haveibeenpwned`, or your range server's `https://` address ([The password breach check](#the-password-breach-check-optional)). Recorded; an install run never changes it, `configure` does | asked on a terminal, after saying what it sends; otherwise `off` |
-| `MODULE_1` to `MODULE_9` | A first module's pin: `<id> <version> <target> <repository on GitHub, https://github.com/<owner>/<repository>> <SHA-256 of the package>`, and `prerelease` to accept one its signed release manifest classifies as a prerelease. Recorded once installed | none |
+| `MODULE_1` to `MODULE_9` | A first module's pin: `<id> <version> <target> <repository on GitHub, https://github.com/<owner>/<repository>> <SHA-256 of the package>`, and `prerelease` to accept one its signed release manifest classifies as a prerelease. Recorded once installed; from then on modules are added and removed in the Dashboard, and a pin in an install's answers is ignored | none |
 | `MODULE_CA_FILE` | A PEM file of the CAs that sign GitHub's certificates, only where a private CA re-signs them, for the modules' releases. Validation stays on | the system's CAs |
 | `LIMIT_<SERVICE>_CPUS`, `LIMIT_<SERVICE>_MEMORY` | One service's limits, such as `LIMIT_OBJECT_STORAGE_MEMORY=1G` ([below](#resource-limits)) | the defaults |
 | `BACKUP_SHARE` | `later`, or the SMB 3 share backups go to, such as `//nas.example.org/backups` ([The backup destination](#the-backup-destination)). Recorded once mounted; an install run never changes it | `later` |
@@ -519,6 +523,7 @@ secret.
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `backup-job` | With a share: what the backup job needs. Object storage's read-only backup identity (`Read` and `List`), made once and given to object storage in a file of its own, restic's binary copied out of its pinned image, and the Compose overlay that starts object storage with the identity and defines the export. With `later`, nothing, and object storage is left as it is | [The backup job](#the-backup-job) |
 | `backup-schedule` | With a share: the nightly backup's systemd timer and service, and the off-host anchors' own pair ([Off-host anchors](#off-host-anchors)), each written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS`, `BACKUP_CHECK` and the retention (`BACKUP_KEEP_*`) recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
+| `module-requests` | What adds and removes modules when the owner asks in the Dashboard: a systemd path unit, a timer and their service, written once this installation's claim names them, enabled, and checked to load from its files alone. A unit by those names that this installation did not write is never changed. On a host without systemd, nothing, and the Dashboard says modules can't be added there | [Modules from the Dashboard](#modules-from-the-dashboard) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 | `backup-recovery` | With a share, at a terminal: the recovery kit, shown on the terminal alone and its code typed back, the recovery keys it gives, and the keys repository holding the audit signing key. Pending, with exit status 3, without a terminal; with `later`, nothing | [The recovery kit](#the-recovery-kit) |
@@ -605,6 +610,9 @@ use, with
   answers  installed-with     the last finished install run's answers, and its installer, root, 600
                               (Upgrading with the installer)
   storage-encryption.verifications   recorded independent verifications, root, 600, when any
+  modules                     which modules are installed: each one's pin and its package's identity
+  module-requests/            what adds and removes modules for the Dashboard: its copy of the
+                              installed revision's deploy directory, and its claim on its units
 <STATE_ROOT>/<instance>/      root, 700
   .ekklesia-installation
   installation.json           the record: paths, composition, limits, storage encryption, steps,
@@ -615,6 +623,11 @@ use, with
                                      read-only into migrate and api (ADR 0130)
   steps/  logs/               what is done, and each step's output
   modules/  audit/            module storage, and the audit directory
+  module-requests/asked/      what the Dashboard asks for: empty files, the API's to write
+  module-requests/told/       what was found and done, root's to write, the API's to read
+  module-offers/              each module's newest release that suits, checked, root, 700
+  module-change.journal       only while a module is being installed or removed: its journal, root,
+  module-change/              600, and what it needs to finish or to put everything back
   history                     each install and upgrade, and when, root, 600
   releases/<version>/         the checkout of the release it was upgraded to: its installer from then
                               on, root, 700 (Upgrading with the installer)
@@ -1394,6 +1407,8 @@ One server at a time runs an installation. With a share, which one is written th
   without the share, and stops when it is back and says that another is in charge.
 - **A backup and a copy of the anchors** look at the claims first, so an old server never adds to the
   repositories of the one in charge.
+- **What installs, removes and updates modules** starts with the host too, so it waits as `api` and
+  `audit` do. It looks again before each run, and changes nothing while another server is in charge.
 
 What it does not do: a server that cannot reach the share cannot know, and keeps running. So no sign of
 life for a while does not show that a server is off: before another one takes over, you make sure. An
@@ -1652,8 +1667,8 @@ sudo deploy/ekklesia-install fence --answers answers.env
   `tunnel-provision`, `ca-rotate` and `proxy-client` (all but `list`) refuse the instance, so nothing
   starts again what the fence stops.
 - **Then, in order,** it closes the tunnel's path (for `PROXY=tunnel`), removes the nightly
-  maintenance's, the anchors' and the claims' timers, stops every container of the installation and of its backup
-  service, and unmounts the backup share and removes its unit.
+  maintenance's, the anchors', the claims' and the modules' timers, stops every container of the
+  installation and of its backup service, and unmounts the backup share and removes its unit.
 - **It reports only what it confirmed.** A timer counts as removed once systemd answers that it is
   stopped and no longer loaded, and the share as unmounted once the kernel's mount table, read whole,
   shows nothing at its mount point. Until then the fence stays unfinished, and this installation's
@@ -1726,7 +1741,8 @@ backup share (`BACKUP_SHARE`) with the share account it already has, under its o
 - **Only a run of what the installation is now.** The run's composition and modules record must be
   the installation's, and this installer's checkout that composition: its migration plan is then empty.
   A rollback switches the composition back first. The plan says whether the run is the installation's
-  own composition.
+  own composition. So a run made before a module was added or removed is restored in place only once
+  the same modules, at the same versions, are installed again.
 - **Attended.** The recovery kit's code typed (or R and R′, from recovery record 1); the keys repository
   is never read: the signing key stays the installation's own.
   Once every check has passed, it says what is lost (everything the installation recorded since the
@@ -2442,8 +2458,10 @@ ADR 0102 §8. The installer asks, and records, two first-use answers before anyt
 - **The selection is always recorded,** in `<ETC_ROOT>/<instance>/modules`, an empty one too
   (`selection=0`). It holds each pin, and each package's identity: the SHA-256 of its
   `ekklesia.package.json`. The pins are recorded before the first package enters module storage, and
-  from then on never change in an install run: changing modules is not in this release of the
-  installer.
+  from then on never change in an install run: once these first modules are installed, modules are
+  added and removed in the Dashboard ([Modules from the Dashboard](#modules-from-the-dashboard)),
+  which keeps this record. An install run then keeps what is installed, whatever pins its answers
+  hold, and says so when they differ.
 - **Every run verifies the exact inventory:**
   - the record complete, with a package entry for every pin;
   - module storage holding exactly the recorded modules;
@@ -2470,7 +2488,7 @@ ADR 0102 §8. The installer asks, and records, two first-use answers before anyt
   - Every package is verified and extracted first, with module storage untouched. A run stopped
     there, or a package the verifier refuses, installs nothing, so the pins may still be corrected.
   - Then the pins, and each package's identity, are recorded, before the first package enters module
-    storage. From that moment every run must give exactly those pins.
+    storage. From that moment, until they are installed, every run must give exactly those pins.
   - A module already in storage counts as installed only if every file is the recorded package's,
     by the same check. Storage that holds anything else is refused.
 - **The initial owner:**
@@ -2489,6 +2507,104 @@ ADR 0102 §8. The installer asks, and records, two first-use answers before anyt
     interrupted. It does so whether `ekklesia.env` and the record disagree, or agree while the running
     API still has the previous setting.
   - Running `configure` again with the same value finishes it.
+
+#### Modules from the Dashboard
+
+The platform's owner installs and removes modules in the Dashboard, under **Discover** (ADR 0143).
+The Dashboard's API can't do it: it has no root, no Docker, and module storage read-only. It asks, and
+this host does it, as root, with `ekklesia-install maintenance modules`.
+
+**What it can be asked.** The API writes an empty file in `<STATE_ROOT>/<instance>/module-requests/asked`.
+The file's name is the whole request, and what is in it is never read:
+
+| Name, after the request's own 32 hexadecimal characters | What it asks |
+| --- | --- |
+| `.look` | Look for modules now |
+| `.install.<module>.<SHA-256 of the offer>` | Install exactly that offer |
+| `.remove.<module>` | Remove an installed module. Its data stays |
+| `.restart.<module>` | Start the API again: that module was turned on or off |
+
+A name of any other shape is removed and never acted on. So whoever controls the API can do no more
+than the owner can: ask for a module of the reviewed catalog, from its own verified release, as this
+host found it. The answers are in `module-requests/told`, which the API reads and can't write.
+
+**What answers.** The install's `module-requests` step makes three systemd units, named
+`ekklesia-<instance>-<first 8 characters of its id>-modules`:
+- a path unit, which starts the service while anything is asked;
+- a timer, which starts it every hour;
+- the service, which runs `maintenance modules` as root, and starts with the host too. It runs a copy
+  of the installed revision's `deploy` directory, never the checkout, as
+  [the nightly backup](#the-nightly-backup) does.
+
+A host without systemd has none of them.
+
+**Looking.** About once a day, and whenever the owner asks, it looks at the releases of each module in
+the installed revision's `deploy/module-catalog`. A module's newest release that suits is **offered**
+only once all of this passed, with none of its code run and nothing stopped:
+- its release authorization, verified exactly as a first module's is
+  ([First use](#first-use-the-initial-owner-the-breach-check-and-first-modules));
+- its package, by the image: its digest, its safety, every file, and what its manifest says of it;
+- the migration plan of the database with it, read-only.
+
+A prerelease is offered only where the platform itself is a prerelease or a development build. The
+offer names the package by its SHA-256, and every migration by its own. The SHA-256 of the offer is
+what the owner's click approves. It stands for the pin of a first install, and for the approval of
+exactly those migrations. When GitHub can't be reached, what was found before stays.
+
+**Installing and removing.** One change at a time, under the instance's lock. Waiting for a backup to
+end is part of it.
+1. **First, everything that can refuse it,** with nothing changed: the offer is still the one that was
+   approved; the package's bytes; the image's own verifier, which loads the module once in a container
+   of its own; every installed module's rules with it; room on the disk (512 MiB, twice the module's
+   size, and what every module's tables take); the API, the database and object storage healthy. A module
+   another one needs isn't removed.
+2. **The change is recorded** in `<STATE_ROOT>/<instance>/module-change.journal`. While it is there, no
+   other command starts or changes the instance, and `status` says so.
+3. **The API stops,** and the Dashboard with it, for a few seconds. Paired screens keep playing.
+   `scripts/module-tables.sh` copies every module's tables to `module-change/tables`, and puts them back
+   once in a transaction that is rolled back, so the way back is known to work.
+   The package is put in module storage, or taken out of it. The approved migrations are applied, in one
+   transaction, and no others.
+4. **The API starts behind a closed door:** the file `closed` in `module-requests/told`. It starts every
+   module, says so with the file `started` in `module-requests/asked`, and answers nobody. Doctor has to
+   find nothing it did not find before.
+5. **The change is decided.** The journal says so, the copy of the tables goes, and only then is the
+   door opened.
+6. **The modules record** names what is installed, and the journal goes.
+
+**Anything that fails before it is decided is undone:** module storage as it was, every module's tables as
+they were, the migration history with them, and the API started again. The tables go back in one
+transaction, which changes nothing when something that is no module's would be lost with them.
+**Once it is decided it is only ever finished,** since people may be using it.
+
+**What a module does as it starts.** Every module starts before the decision, and any of them may write
+its own tables then. Everything else waits for the door: Core holds what a module stores, replaces or
+deletes in its files, and the access it gives or takes away; the work a module does by itself begins
+afterwards ([`start()` may be a trial](../docs/module-development/README.md#start-may-be-a-trial)). So
+there is nothing of that to undo.
+
+If the server stops in the middle, the service deals with it when the host is back. A change whose API
+had not started yet is undone. A later one is finished, unless it isn't decided and the platform isn't
+well with it. Until then nobody is answered by an API that isn't decided about, also when Docker starts
+it again by itself. While the service can do neither, it tries again every two minutes, and the journal
+stays. A removed module's tables stay ([Installed modules](#installed-modules)).
+
+**When tables can't be put back.** The journal says `undoing`, and **the API stays stopped**: starting it
+would run the old modules on tables that aren't theirs. The service tries again every two minutes, so
+once the cause is gone, a full disk or a database that isn't healthy, it ends by itself. The cause is in
+`logs/module-tables.log`. Don't remove `module-change.journal` or `module-change/` by hand: the only copy
+of the tables is in there.
+
+Nothing updates by itself. After a rollback to a release from before this, the units stay and do
+nothing. To look at what it did, or to see why something was refused:
+
+```sh
+journalctl -u 'ekklesia-*-modules.service'
+sudo deploy/ekklesia-install maintenance modules --instance main   # the same, at a terminal
+```
+
+**Backups.** A run holds the modules it was made with. A restore elsewhere brings those back. A restore
+[in place](#restoring-in-place) takes only a run made with the modules installed now.
 
 ### Networking: a proxy, host names of their own, and exposure
 
@@ -2736,15 +2852,20 @@ never loads or unloads a module while it runs. Change module storage only while 
 it reads browser artifacts from disk as it serves them, so files changed under a running API would
 serve one version's browser code beside another's server code.
 
-The installer installs first modules this way, pinned, from the reviewed catalog
-([First use](#first-use-the-initial-owner-the-breach-check-and-first-modules)).
+**With the installer, none of the rest is yours to do.** It installs first modules this way, pinned,
+from the reviewed catalog
+([First use](#first-use-the-initial-owner-the-breach-check-and-first-modules)), and adds and removes
+them when the owner asks in the Dashboard
+([Modules from the Dashboard](#modules-from-the-dashboard)). It never adopts a module put there by
+hand, so on its installations don't follow the steps below. They are the manual deployment's.
 
 To **install or update** a module, with `<id>` its module id and the package and its `.sha256` in
 the current directory, first **verify** it with the image's own verifier. It checks the archive's
 digest, its safety (no links, special files, or escaping paths), every file's digest, the package's
 identity, target, and Node.js range against this platform, runs the platform's module and migration
-validation, and loads the backend once in a short-lived process with no environment. Only then does
-it write the verified module directory, to a new directory outside module storage:
+validation, and loads the backend once in a short-lived process with no environment. Other modules
+it requires aren't looked for here: `validate-modules.js`, below, checks them once it is installed.
+Only then does it write the verified module directory, to a new directory outside module storage:
 
 The backend probe executes the package's server-side code; the verifier container is its isolation
 boundary. Keep the general-purpose `/tmp` mount `noexec`, and give only this one-shot verifier a

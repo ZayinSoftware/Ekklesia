@@ -2287,7 +2287,7 @@ command_open --development`;
       (await did()).filter((line) => /^docker (?:image rm|builder)/u.test(line));
     await run(asked);
     expect(await cleared()).toEqual([]);
-    expect(await read("home/docker-work")).toBe("");
+    expect(await readdir(path.join(work, "home"))).not.toContain("docker-work");
     await writeFile(path.join(work, "home", "docker-work"), "the-start-before 1800000000\n");
     await writeFile(path.join(work, "built"), "");
     const { code, err, out } = await run(asked);
@@ -2296,7 +2296,7 @@ command_open --development`;
     expect(await cleared()).toContain("docker image rm ekklesia-setup:0123456789ab");
     expect((await cleared()).at(-1)).toBe("docker builder prune --all --force");
     expect(out).toMatch(/^Opening setup \.\.\. done\.\n/u);
-    expect(await read("home/docker-work")).toBe("");
+    expect(await readdir(path.join(work, "home"))).not.toContain("docker-work");
   });
 
   it("is for a development build under the page of main", async () => {

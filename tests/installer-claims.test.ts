@@ -511,6 +511,7 @@ const STOPS = [
   "take_anchors_lock() { calls anchors-lock; }; close_tunnel() { calls tunnel; }",
   'recorded_network() { [[ "$1" != proxy ]] || cat "$WORK/proxy" 2>/dev/null || true; }',
   'remove_backup_mount() { calls "unmount $(recorded_fence state)"; }',
+  'remove_module_units() { calls "module units $(recorded_fence state)"; }',
   'remove_maintenance_units() { calls "timers $(recorded_fence state)"; }',
   'lock_file="$WORK/instance.lock"; state_present() { :; }',
 ].join("\n");
@@ -548,6 +549,7 @@ describe("the minute's look at the claims", () => {
       "stop ekklesia-main stopping",
       "stop ekklesia-main_backup stopping",
       "unmount stopping",
+      "module units stopped",
       "timers stopped",
     ]);
     // Nothing that starts again by itself passes the gate.
@@ -661,6 +663,7 @@ describe("the minute's look at the claims", () => {
       ["backup_ready", "backup_compose up"],
       ["command_maintenance_anchors", "    anchors_upload"],
       ["install_run", "verify_composition"],
+      ["refuse_module_command", "refuse_foreign_resources"],
     ];
     for (const [name, act] of before) {
       const text = body(name);

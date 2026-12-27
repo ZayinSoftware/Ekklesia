@@ -1,0 +1,359 @@
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { parseModuleManifest } from "@ekklesia/contracts";
+import { afterEach, describe, expect, it } from "vitest";
+import { describeInspection } from "../src/cli/describe-module-package.js";
+import {
+  describeModule,
+  inspectModulePackage,
+  MODULE_REQUEST_REASONS,
+  MODULE_REQUEST_STEPS,
+  moduleAccess,
+  type ModuleOffer,
+  ModulePackageVerificationError,
+  parseModuleFindings,
+  parseModuleOffer,
+  parseModuleRequestStatus,
+} from "../src/modules/index.js";
+import {
+  modulePackageFixture,
+  type PackageFixtureOptions,
+} from "./support/module-package-fixture.js";
+
+const platform = {
+  databaseRuntime: { "drizzle-orm": "0.45.2" },
+  moduleSdkVersion: "0.2.0",
+  platformVersion: "0.2.0",
+} as const;
+
+const directories: string[] = [];
+
+afterEach(async () => {
+  await Promise.all(
+    directories.splice(0).map((directory) => rm(directory, { force: true, recursive: true })),
+  );
+});
+
+async function scratch(): Promise<string> {
+  const directory = await mkdtemp(path.join(tmpdir(), "ekklesia-offer-"));
+  directories.push(directory);
+  return directory;
+}
+
+async function inspected(options: PackageFixtureOptions = {}) {
+  const fixture = await modulePackageFixture(options);
+  const directory = await scratch();
+  const archivePath = path.join(directory, "package.tar.gz");
+  await writeFile(archivePath, fixture.archive);
+  const extractTo = path.join(directory, "extracted");
+  return {
+    extractTo,
+    fixture,
+    inspection: await inspectModulePackage({
+      archivePath,
+      expectedSha256: fixture.sha256,
+      extractTo,
+      platform,
+    }),
+  };
+}
+
+const manifest = {
+  manifestVersion: 10,
+  id: "announcements",
+  name: "Announcements",
+  description: "Write one, choose when it shows, and publish it.",
+  version: "0.1.0",
+  compatibility: { platform: ">=0.2.12 <0.3.0", moduleSdk: ">=0.2.12 <0.3.0" },
+  entrypoints: { server: "./dist/server/index.js" },
+};
+
+describe("what a module can do (ADR 0143 §9)", () => {
+  it("says nothing of a module that asks for nothing", () => {
+    expect(moduleAccess(parseModuleManifest(manifest))).toEqual([]);
+  });
+
+  it("comes from the manifest alone, each other module once, and never the module itself", () => {
+    const access = moduleAccess(
+      parseModuleManifest({
+        ...manifest,
+        account: {
+          displayNames: true,
+          events: [],
+          postRegistrationSteps: [
+            {
+              id: "announcements.welcome",
+              description: "Choose what to hear about.",
+            },
+          ],
+        },
+        capabilities: [{ id: "announcements.items", version: "1.0.0" }],
+        contributions: [
+          {
+            id: "announcements.signage-slide",
+            version: "1.0.0",
+            capability: "signage.slide-renderer",
+            capabilityRange: "^1.0.0",
+            artifact: "./dist/contributions/signage-slide/index.js",
+          },
+        ],
+        database: { abi: 1 },
+        dependencies: {
+          capabilities: {
+            optional: { "signage.content-providers": "^1.0.0", "signage.slide-renderer": "^1.0.0" },
+            required: { "people.directory": "^1.0.0" },
+          },
+        },
+        entrypoints: {
+          ...manifest.entrypoints,
+          display: { artifact: "./dist/display/index.js", permission: "announcements.show" },
+        },
+        permissions: [
+          {
+            id: "announcements.show",
+            baseline: "restricted",
+            description: "Show announcements on a screen.",
+            protection: "internal",
+          },
+        ],
+        storage: { buckets: [{ id: "pictures", protection: "internal" }] },
+      }),
+    );
+    expect(access).toEqual([
+      { kind: "files" },
+      { kind: "names" },
+      { kind: "sign-up" },
+      { kind: "screens" },
+      { kind: "module", module: "people", required: true },
+      { kind: "module", module: "signage", required: false },
+    ]);
+  });
+});
+
+describe("inspecting a module package without running it (ADR 0143 §4)", () => {
+  it("never runs the package's code, and extracts one that suits", async () => {
+    const { extractTo, fixture, inspection } = await inspected({
+      serverSource: 'throw new Error("run");\n',
+    });
+    expect(inspection).toMatchObject({
+      archiveSha256: fixture.sha256,
+      moduleId: "example",
+      suits: true,
+      target: "any",
+      version: "0.1.0",
+    });
+    expect(await readdir(extractTo)).toContain("ekklesia.module.json");
+    const [identity, suits, module] = describeInspection(inspection);
+    expect(identity).toBe("identity=example 0.1.0 any");
+    expect(suits).toBe("suits=yes");
+    expect(JSON.parse(module?.slice("module=".length) ?? "")).toMatchObject({
+      access: [],
+      id: "example",
+      target: "any",
+      version: "0.1.0",
+    });
+  });
+
+  it("introduces a module that needs another platform, and extracts nothing", async () => {
+    const { extractTo, inspection } = await inspected({
+      manifest: (made) => ({
+        ...made,
+        compatibility: { platform: ">=0.4.0", moduleSdk: ">=0.2.0" },
+        name: "Example",
+      }),
+    });
+    expect(inspection).toMatchObject({
+      introduction: { id: "example", name: "Example", version: "0.1.0" },
+      suits: false,
+    });
+    await expect(readdir(extractTo)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(describeInspection(inspection).slice(0, 2)).toEqual([
+      "identity=example 0.1.0 any",
+      "suits=no",
+    ]);
+  });
+
+  it("introduces a module whose manifest version this platform doesn't read yet", async () => {
+    const { inspection } = await inspected({
+      manifest: () => ({
+        manifestVersion: 99,
+        id: "example",
+        name: "Example",
+        description: "From later.",
+        version: "0.1.0",
+        somethingNew: { yes: true },
+      }),
+    });
+    expect(inspection).toMatchObject({
+      introduction: {
+        id: "example",
+        name: "Example",
+        description: "From later.",
+        version: "0.1.0",
+      },
+      suits: false,
+    });
+  });
+
+  it("says a module that requires another one suits, for the plan to judge", async () => {
+    const { extractTo, inspection } = await inspected({
+      manifest: (made) => ({
+        ...made,
+        dependencies: {
+          capabilities: { optional: {}, required: { "signage.content-providers": "^1.0.0" } },
+          modules: { optional: {}, required: { calendar: "^1.0.0" } },
+        },
+      }),
+    });
+    expect(inspection.suits).toBe(true);
+    expect(await readdir(extractTo)).toContain("ekklesia.module.json");
+    expect(JSON.parse(describeInspection(inspection)[2]?.slice("module=".length) ?? "")).toEqual(
+      expect.objectContaining({
+        access: [
+          { kind: "module", module: "calendar", required: true },
+          { kind: "module", module: "signage", required: true },
+        ],
+      }),
+    );
+  });
+
+  it.each<[string, PackageFixtureOptions, string]>([
+    [
+      "a later manifest that names another module",
+      { manifest: () => ({ manifestVersion: 99, id: "other", name: "Other", version: "0.1.0" }) },
+      "MODULE_PACKAGE_IDENTITY_MISMATCH",
+    ],
+    [
+      "a later manifest that introduces nothing",
+      { manifest: () => ({ manifestVersion: 99, id: "example" }) },
+      "MODULE_PACKAGE_MANIFEST_INVALID",
+    ],
+    [
+      "a file changed after its digest was taken",
+      { tamper: (files) => files.set("LICENSE", Buffer.from("Another license, just as long.")) },
+      "MODULE_PACKAGE_FILE_MISMATCH",
+    ],
+    [
+      "a package that needs another Node.js",
+      { metadata: (made) => ({ ...made, runtime: { node: ">=99" } }) },
+      "MODULE_PACKAGE_RUNTIME_INCOMPATIBLE",
+    ],
+    [
+      "a module with a missing file, whatever else it needs",
+      {
+        manifest: (made) => ({
+          ...made,
+          dependencies: { modules: { optional: {}, required: { calendar: "^1.0.0" } } },
+          entrypoints: { ...(made.entrypoints as object), schema: "./dist/schema/none.js" },
+        }),
+      },
+      "MODULE_PACKAGE_MODULE_INVALID",
+    ],
+  ])("refuses %s", async (_label, options, code) => {
+    const error = await inspected(options).then(
+      () => undefined,
+      (caught: unknown) => caught,
+    );
+    expect(error).toBeInstanceOf(ModulePackageVerificationError);
+    expect((error as ModulePackageVerificationError).code).toBe(code);
+  });
+});
+
+const digest = "ab".repeat(32);
+const offer: ModuleOffer = {
+  format: 1,
+  module: describeModule(parseModuleManifest(manifest), "any"),
+  repository: "https://github.com/ZayinSoftware/Announcements",
+  sha256: digest,
+  prerelease: true,
+  replaces: null,
+  migrations: [{ id: "announcements:0000_first", sha256: digest }],
+};
+const findings = {
+  format: 1,
+  lookedAt: "2026-12-27T00:10:00Z",
+  completeAt: null,
+  modules: [
+    { state: "ready", digest, offer },
+    { state: "needs-platform", module: { id: "calendar", name: "Calendar", version: "0.3.0" } },
+  ],
+};
+const status = {
+  format: 1,
+  verb: "remove",
+  module: "signage",
+  state: "failed",
+  step: null,
+  reason: "REQUIRED",
+  blockedBy: "countdown",
+  at: "2026-12-27T00:10:00Z",
+};
+
+describe("reading what the installer wrote", () => {
+  it("reads an offer, what a look found, and a request's status, as they are", () => {
+    expect(parseModuleOffer(JSON.stringify(offer))).toEqual(offer);
+    expect(parseModuleFindings(JSON.stringify(findings))).toEqual(findings);
+    expect(parseModuleRequestStatus(JSON.stringify(status))).toEqual(status);
+  });
+
+  /** Written by the installer itself, whose own tests check that they still are
+   * (tests/installer-modules.test.ts). */
+  it("reads every kind of finding and status exactly as the installer writes them", async () => {
+    const written = (file: string) =>
+      readFile(path.join(import.meta.dirname, "fixtures", "module-requests", file), "utf8");
+    const text = await written("findings.jsonl");
+    const read = parseModuleFindings(text);
+    expect(read).toEqual(JSON.parse(text));
+    expect(read?.modules.map((finding) => finding.state)).toEqual([
+      "ready",
+      "ready",
+      "needs-module",
+      "needs-platform",
+    ]);
+    const statuses = (await written("statuses.jsonl")).trimEnd().split("\n");
+    const reasons = new Set<string | null | undefined>();
+    const steps = new Set<string | null | undefined>();
+    for (const line of statuses) {
+      const status = parseModuleRequestStatus(line);
+      expect(status, line).toEqual(JSON.parse(line));
+      reasons.add(status?.reason);
+      steps.add(status?.step);
+    }
+    expect(reasons).toEqual(new Set([null, ...MODULE_REQUEST_REASONS]));
+    expect(steps).toEqual(new Set([null, ...MODULE_REQUEST_STEPS]));
+  });
+
+  it.each<[string, unknown]>([
+    ["another format", { ...offer, format: 2 }],
+    ["an unknown key", { ...offer, path: "/var/lib" }],
+    ["a missing key", { ...offer, sha256: undefined }],
+    ["a repository elsewhere", { ...offer, repository: "https://example.org/a/b" }],
+    ["a digest that isn't one", { ...offer, sha256: "AB" }],
+    ["an icon the Dashboard can't draw", { ...offer, module: { ...offer.module, icon: "skull" } }],
+    [
+      "a kind of access without words",
+      { ...offer, module: { ...offer.module, access: [{ kind: "everything" }] } },
+    ],
+    ["a list", [offer]],
+    ["nothing", null],
+  ])("refuses an offer with %s", (_label, given) => {
+    expect(parseModuleOffer(JSON.stringify(given))).toBeUndefined();
+  });
+
+  it("refuses findings that name a module twice, or that are not whole", () => {
+    expect(
+      parseModuleFindings(
+        JSON.stringify({ ...findings, modules: [findings.modules[0], findings.modules[0]] }),
+      ),
+    ).toBeUndefined();
+    expect(parseModuleFindings(JSON.stringify(findings).slice(0, -1))).toBeUndefined();
+    expect(parseModuleFindings("")).toBeUndefined();
+  });
+
+  it("refuses a status with a word it doesn't know", () => {
+    expect(
+      parseModuleRequestStatus(JSON.stringify({ ...status, reason: "/var/log" })),
+    ).toBeUndefined();
+  });
+});
