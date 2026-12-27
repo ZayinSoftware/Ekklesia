@@ -122,11 +122,10 @@ describe("Docker's work when the power failed", () => {
         (file) => readFile(path.join(checkout, "deploy", file), "utf8"),
       ),
     );
-    const pinned = compose
-      .join("\n")
-      .matchAll(/^\s*image: ([^$\s]\S*@sha256:[0-9a-f]{64})$/gmu)
-      .map(([, image]) => image)
-      .toArray();
+    const pinned = Array.from(
+      compose.join("\n").matchAll(/^\s*image: ([^$\s]\S*@sha256:[0-9a-f]{64})$/gmu),
+      ([, image]) => image,
+    );
     expect(pinned.length).toBeGreaterThan(5);
     const installer = await readFile(path.join(checkout, "deploy", "ekklesia-install"), "utf8");
     expect(new Set(images)).toEqual(
