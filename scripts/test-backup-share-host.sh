@@ -842,6 +842,11 @@ pass "a run whose database cannot be read fails, is recorded as failed with why,
 
 # 8. The nightly backup's timer (decision B4, slice S6b), on real systemd. The timer ticks every 15
 # minutes; the tests start its service, as a tick does, rather than wait for one.
+# A tick of its own, or of the anchors' timer every 5 minutes, would do first what a step here starts, or
+# hold the instance's lock meanwhile (#304, #393). This section takes about a minute and removes both
+# timers, so it begins only with two minutes left before they could tick.
+to_next_tick=$((300 - $(date +%s) % 300))
+((to_next_tick >= 120)) || sleep "$to_next_tick"
 maintenance="ekklesia-service-0f3c2a1b-maintenance"
 slot_file="$work/ekklesia-backup-share/service/maintenance"
 installer service //127.0.0.1/backups "${installation}; compose_up postgres-again postgres" >/dev/null 2>&1 ||
@@ -1375,6 +1380,13 @@ killed_after() {
   printf 'eval "original_$(declare -f %s)"\n%s() { original_%s "$@"; ! %s || kill -KILL "$$" "$BASHPID"; }\n' \
     "$1" "$1" "$1" "${2:-true}"
 }
+# interrupted_kit <make_kit's arguments>: that run, its output in `output`. It was killed there, and did not
+# end by itself.
+interrupted_kit() {
+  local status=0
+  output="$(when_unlocked make_kit "$@")" || status=$?
+  ((status == 137)) || fail "the new kit was not interrupted where it should be (exit ${status}): ${output}"
+}
 kit_grouped() { kit_function 'kit_grouped "$kit_code"' "$1"; }
 
 fi # starts from A
@@ -1731,12 +1743,12 @@ refused_with() {
 handover_started="$(date +%s)"
 second_kit="$(kit_function new_kit_code)" third_kit="$(kit_function new_kit_code)"
 
-output="$(when_unlocked make_kit "$(killed_after kit_opens_everything)" "$second_kit" "" "$(kit_grouped "$second_kit")")" && fail "the new kit was not interrupted: ${output}"
+interrupted_kit "$(killed_after kit_opens_everything)" "$second_kit" "" "$(kit_grouped "$second_kit")"
 [[ "$(keys_share)" == ".: ekklesia ekklesia-2 kits  kits: kit-1 " ]] || fail "the interrupted kit left another keys directory: $(keys_share)"
 opened_by "$kit" 1 "before the new kit's record is there"
 refused_with "$second_kit" "this recovery kit was never finished" "before its record is there"
 
-output="$(when_unlocked make_kit "$(killed_after kit_record_keep)" "$second_kit" "$(kit_grouped "$second_kit")")" && fail "the new kit was not interrupted: ${output}"
+interrupted_kit "$(killed_after kit_record_keep)" "$second_kit" "$(kit_grouped "$second_kit")"
 [[ "$(keys_share)" == ".: ekklesia ekklesia-2 kits  kits: kit-1 kit-2 " ]] || fail "the new kit's record is not on the share: $(keys_share)"
 opened_by "$kit" 1 "once the new kit's record is there"
 opened_by "$second_kit" 2 "once its record is there"
@@ -1744,8 +1756,7 @@ pass "a server lost before its new recovery kit's record is on the share is rest
 
 # Between the old kit's keys: it no longer opens the data repository, and still opens the anchors. With
 # the new one the restore goes on to its end.
-output="$(when_unlocked make_kit "$(killed_after keys_restic '[[ "$3 $4" == "key remove" ]]')" "$second_kit" "$(kit_grouped "$second_kit")")" &&
-  fail "the old kit's removal was not interrupted: ${output}"
+interrupted_kit "$(killed_after keys_restic '[[ "$3 ${4-}" == "key remove" ]]')" "$second_kit" "$(kit_grouped "$second_kit")"
 refused_with "$kit" "this recovery kit does not open the data repository on the share" "once its data key was removed"
 printf '%s\n' "$(kit_grouped "$second_kit")" >"$work/restore-typed"
 output="$(restore)" || fail "the new kit does not restore while the old one is being removed: ${output}"
@@ -1753,7 +1764,7 @@ output="$(restore)" || fail "the new kit does not restore while the old one is b
 discard_b
 
 # Its code lost, another takes its place, and is interrupted as well: the one it replaces still restores.
-output="$(when_unlocked make_kit "$(killed_after kit_record_keep)" "$third_kit" "" "" "$(kit_grouped "$third_kit")")" && fail "the third kit was not interrupted: ${output}"
+interrupted_kit "$(killed_after kit_record_keep)" "$third_kit" "" "" "$(kit_grouped "$third_kit")"
 [[ "$(keys_share)" == ".: ekklesia ekklesia-2 ekklesia-3 kits  kits: kit-1 kit-2 kit-3 " ]] || fail "the third kit's record is not on the share: $(keys_share)"
 opened_by "$second_kit" 2 "while another replaces it"
 opened_by "$third_kit" 3 "once its record is there"
@@ -1796,8 +1807,7 @@ if runs_part takeover; then
 # keys repository on the share, but nothing names it there yet. The kit there was is the one that restores.
 new_number=$((kit_number + 2))
 unfinished_kit="$(kit_function new_kit_code)"
-output="$(when_unlocked make_kit "$(killed_after kit_opens_everything)" "$unfinished_kit" "" "$(kit_grouped "$unfinished_kit")")" &&
-  fail "the old host's new kit was not interrupted: ${output}"
+interrupted_kit "$(killed_after kit_opens_everything)" "$unfinished_kit" "" "$(kit_grouped "$unfinished_kit")"
 docker exec "${servers[0]}" test -f "/srv/backups/ekklesia-backups/church-server-keys/ekklesia-$((kit_number + 1))/config" ||
   fail "the old host's new kit was interrupted before its keys repository was made: ${output}"
 output="$(when_unlocked bash "$installer" fence --answers "$work/service.answers" --confirm service)" ||
