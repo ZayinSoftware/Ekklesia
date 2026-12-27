@@ -17,6 +17,7 @@ export const OFFER = {
     { kind: "module", module: "signage", name: "Signage", required: false },
   ],
   accessReturns: false,
+  accessWaits: false,
   description: "Write announcements and choose when they show.",
   digest: "d".repeat(64),
   icon: "megaphone",
@@ -34,7 +35,6 @@ const installed = (
   name: string,
   more: Partial<InstalledModule> = {},
 ): InstalledModule => ({
-  earlier: null,
   id,
   name,
   neededBy: [],

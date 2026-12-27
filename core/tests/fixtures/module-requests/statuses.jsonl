@@ -10,7 +10,6 @@
 {"format":1,"verb":"install","module":"calendar","state":"failed","step":null,"reason":"OFFER_CHANGED","blockedBy":null,"at":"2026-12-27T03:10:00Z"}
 {"format":1,"verb":"remove","module":"calendar","state":"failed","step":null,"reason":"NOT_INSTALLED","blockedBy":null,"at":"2026-12-27T03:10:00Z"}
 {"format":1,"verb":"install","module":"calendar","state":"failed","step":null,"reason":"ALREADY_INSTALLED","blockedBy":null,"at":"2026-12-27T03:10:00Z"}
-{"format":1,"verb":"back","module":"calendar","state":"failed","step":null,"reason":"NO_EARLIER","blockedBy":null,"at":"2026-12-27T03:10:00Z"}
 {"format":1,"verb":"remove","module":"calendar","state":"failed","step":null,"reason":"REQUIRED","blockedBy":"countdown","at":"2026-12-27T03:10:00Z"}
 {"format":1,"verb":"install","module":"calendar","state":"failed","step":null,"reason":"NEEDS_MODULE","blockedBy":null,"at":"2026-12-27T03:10:00Z"}
 {"format":1,"verb":"install","module":"calendar","state":"failed","step":null,"reason":"CHECK_FAILED","blockedBy":null,"at":"2026-12-27T03:10:00Z"}

@@ -2,8 +2,8 @@ import type { EkklesiaHostConfig } from "./host-protocol.js";
 import { exact, invalid, request } from "./installation-protocol.js";
 
 /**
- * How Discover and Installed read which modules there are, and ask the server to install one, update it
- * or go back, remove it, or start again with it turned on or off (ADR 0143; the routes are
+ * How Discover and Installed read which modules there are, and ask the server to install one, update it,
+ * remove it, or start again with it turned on or off (ADR 0143; the routes are
  * `apps/api/src/module-installer-routes.ts`).
  *
  * Part of the shell's protocol boundary, as `installation-protocol.ts` is, with its requests and its
@@ -46,12 +46,6 @@ export interface ModuleUpdate extends ApprovedPackage {
   readonly access: readonly (ModuleAccess & { readonly isNew: boolean })[];
 }
 
-/** The version before the last update, which ran until then. */
-export interface EarlierModule {
-  readonly version: string;
-  readonly until: string;
-}
-
 export interface InstalledModule extends IntroducedModule {
   /** What someone decided: it runs, or it is turned off. */
   readonly on: boolean;
@@ -64,8 +58,6 @@ export interface InstalledModule extends IntroducedModule {
   readonly restricted: boolean;
   readonly neededBy: readonly NamedModule[];
   readonly update: ModuleUpdate | null;
-  /** What it can go back to. */
-  readonly earlier: EarlierModule | null;
 }
 
 export interface ModuleOffer extends IntroducedModule, ApprovedPackage {
@@ -73,6 +65,8 @@ export interface ModuleOffer extends IntroducedModule, ApprovedPackage {
   readonly access: readonly ModuleAccess[];
   /** Whether whoever could use it before it was removed can again. */
   readonly accessReturns: boolean;
+  /** Whether some access to it waits for review also then. */
+  readonly accessWaits: boolean;
 }
 
 /** A module that isn't installed: one to install, or one that waits for something else. */
@@ -81,7 +75,7 @@ export type FoundModule =
   | (IntroducedModule & { readonly state: "needs-module"; readonly needs: readonly NamedModule[] })
   | (IntroducedModule & { readonly state: "needs-platform" });
 
-export type ModuleChangeVerb = "install" | "update" | "back" | "remove" | "restart";
+export type ModuleChangeVerb = "install" | "update" | "remove" | "restart";
 
 /** Where something that was asked of the server stands. */
 export interface ModuleRequest {
@@ -226,14 +220,8 @@ function parseUpdate(value: unknown): ModuleUpdate {
   });
 }
 
-function parseEarlier(value: unknown): EarlierModule {
-  const { until, version } = exact(value, ["until", "version"]);
-  return Object.freeze({ until: time(until), version: text(version) });
-}
-
 function parseInstalled(value: unknown): InstalledModule {
   const { introduction, rest } = introduced(value, [
-    "earlier",
     "neededBy",
     "on",
     "restartRequired",
@@ -244,7 +232,6 @@ function parseInstalled(value: unknown): InstalledModule {
   ]);
   return Object.freeze({
     ...introduction,
-    earlier: orNull(parseEarlier, rest.earlier),
     neededBy: list(parseNamed, rest.neededBy),
     on: flag(rest.on),
     restartRequired: flag(rest.restartRequired),
@@ -261,6 +248,7 @@ function parseFound(value: unknown): FoundModule {
       const { introduction, rest } = introduced(value, [
         "access",
         "accessReturns",
+        "accessWaits",
         "digest",
         "migrations",
         "repository",
@@ -272,6 +260,7 @@ function parseFound(value: unknown): FoundModule {
         ...parsePackage(rest),
         access: list(parseAccess, rest.access),
         accessReturns: flag(rest.accessReturns),
+        accessWaits: flag(rest.accessWaits),
         state: "ready",
       });
     }
@@ -312,7 +301,7 @@ export function parseModuleRequest(value: unknown): ModuleRequest {
     reason: orNull(text, given.reason),
     state: oneOf(["waiting", "working", "done", "failed"] as const, given.state),
     step: orNull(text, given.step),
-    verb: oneOf(["look", "install", "update", "back", "remove", "restart"] as const, given.verb),
+    verb: oneOf(["look", "install", "update", "remove", "restart"] as const, given.verb),
   });
 }
 
@@ -406,11 +395,6 @@ export function askToUpdate(
   digest: string,
 ): Promise<string> {
   return ask(config, modulePath(moduleId, "update"), { digest });
-}
-
-/** Puts back the version its last update replaced. */
-export function askToGoBack(config: EkklesiaHostConfig, moduleId: string): Promise<string> {
-  return ask(config, modulePath(moduleId, "back"), {});
 }
 
 export function askToRemove(config: EkklesiaHostConfig, moduleId: string): Promise<string> {

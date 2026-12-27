@@ -34,10 +34,12 @@ interface Findings {
   readonly modules: readonly {
     readonly state: string;
     readonly digest?: string;
-    readonly offer?: { readonly module: { readonly id: string; readonly version: string } };
+    readonly offer?: {
+      readonly module: { readonly id: string; readonly version: string };
+      readonly returns: readonly string[];
+    };
     readonly module?: { readonly id: string; readonly version: string };
   }[];
-  readonly earlier: readonly { readonly id: string; readonly version: string }[];
 }
 
 /** With what differs from run to run as the fixtures have it. */
@@ -264,15 +266,10 @@ export class ModuleHost {
   }
 
   /** One request, and what became of it. */
-  async change(verb: "back" | "remove" | "restart", id: string): Promise<Told> {
+  async change(verb: "remove" | "restart", id: string): Promise<Told> {
     const request = await this.ask(verb, id);
     await this.serve();
     return this.told(request);
-  }
-
-  /** Which modules can go back, and to what. */
-  async earlier(): Promise<string[]> {
-    return (await this.findings()).earlier.map(({ id, version }) => `${id} ${version}`);
   }
 
   async installed(): Promise<string[]> {
@@ -291,9 +288,18 @@ export class ModuleHost {
     return this.installation.lines("calls");
   }
 
-  /** Nothing of a change is left: no journal, nothing it held, the API running. */
+  /** Whether the API answers anyone: it runs, and its door is open. */
+  async answers(): Promise<boolean> {
+    return (
+      (await this.read("api")) === "running\n" &&
+      !(await this.installation.exists(`${REQUESTS}/told/closed`))
+    );
+  }
+
+  /** Nothing of a change is left: no journal, nothing it held, the API running and its door open. */
   async settled(): Promise<void> {
     expect(await this.read(JOURNAL)).toBeUndefined();
+    expect(await this.installation.exists(`${REQUESTS}/told/closed`)).toBe(false);
     expect(await this.installation.exists("state/module-change")).toBe(false);
     expect(await this.read("api")).toBe("running\n");
   }

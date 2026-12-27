@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 /**
- * `deploy/scripts/module-tables.sh` (ADR 0143 §6) on a real PostgreSQL: one module's own tables copied
+ * `deploy/scripts/module-tables.sh` (ADR 0143 §5, §6) on a real PostgreSQL: one module's own tables copied
  * before an update and put back, exactly, with every kind of object a module may own, beside Core's
  * and other modules'. What it leaves is compared with what was there by dumping the whole database
  * before and after.
@@ -127,7 +127,7 @@ describe.sequential("a module's own tables, copied and put back (ADR 0143 §6)",
   const directory = async (name: string, migrations = [`people:0001_email@${sha("d")}`]) => {
     const made = path.join(root, name);
     await mkdir(made);
-    await writeFile(path.join(made, "migrations"), `${migrations.join("\n")}\n`);
+    await writeFile(path.join(made, "migrations"), migrations.map((line) => `${line}\n`).join(""));
     return made;
   };
   const owner = ["church_owner", "church"] as const;
@@ -220,6 +220,22 @@ describe.sequential("a module's own tables, copied and put back (ADR 0143 §6)",
     expect(await everything()).toBe(before);
   }, 60_000);
 
+  it("puts back what a version without migrations wrote as it started, however often it is asked", async () => {
+    const kept = await directory("started", []);
+    expect((await keep(kept)).status).toBe(0);
+    for (const _attempt of [1, 2]) {
+      await psql(`UPDATE people_members SET name = upper(name), code = 'xyz';
+        DELETE FROM people_groups WHERE id NOT IN (SELECT group_id FROM people_members);
+        SELECT nextval('people_tickets');`);
+      expect(await everything()).not.toBe(before);
+      expect(await putBack(kept)).toEqual({
+        output: "Module people: its tables are as they were before the update.",
+        status: 0,
+      });
+      expect(await everything()).toBe(before);
+    }
+  }, 60_000);
+
   it("takes away what the first migrations of a module without tables made", async () => {
     const kept = await directory("first", [`music:0000_initial@${sha("e")}`]);
     expect((await keep(kept, "music")).output).toBe("Module music: 0 table(s) copied.");
@@ -265,7 +281,5 @@ describe.sequential("a module's own tables, copied and put back (ADR 0143 §6)",
     const kept = await directory("names", [`calendar:0001_more@${sha("d")}`]);
     expect(await putBack(kept)).toMatchObject({ status: 64 });
     expect(await moduleTables("size", "people'; --")).toMatchObject({ status: 64 });
-    await writeFile(path.join(kept, "migrations"), "");
-    expect(await putBack(kept)).toMatchObject({ status: 64 });
   });
 });

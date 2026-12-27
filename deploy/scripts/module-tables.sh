@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# One module's own part of the database (ADR 0143 §6): copied before an update applies migrations, and
+# One module's own part of the database (ADR 0143 §5, §6): copied before an update changes anything, and
 # put back, exactly, when that update is undone. The installer (`deploy/ekklesia-install maintenance
 # modules`) runs it with the API stopped, and the same Compose arguments as every other command:
 #
@@ -13,9 +13,10 @@
 #     `<directory>/list`, the parts of it that are the module's. Then it is put back once, in a
 #     transaction that is rolled back, so nothing is changed before the way back is known to work.
 #   - put-back: in one transaction, as the owner role: every object of the module's dropped, the copy's
-#     put in its place, and the migrations `<directory>/migrations` names (`<identity>@<SHA-256>`, one a
-#     line) removed from the history. Either all of it, or nothing. When none of those is in the
-#     history, the update never reached the database, and nothing is done.
+#     put in its place, and the update's migrations, which `<directory>/migrations` names
+#     (`<identity>@<SHA-256>`, one a line, or none), removed from the history. Either all of it, or
+#     nothing. When it names some and none is in the history, the update never reached the database, and
+#     nothing is done.
 #
 # **What is a module's:** what is in schema public under its name: its id with `-` as `_`, then `_`
 # (`moduleTablePrefix`). Where another module's name begins the same (`people` and `people-notes`), the
@@ -229,13 +230,9 @@ put-back)
     migrations+="${migrations:+, }'${line}'"
     count=$((count + 1))
   done <"$directory/migrations"
-  ((count > 0)) || {
-    echo "module-tables: no migration is named, so nothing is put back." >&2
-    exit 64
-  }
-  of_the_update="identity || '@' || checksum IN (${migrations})"
+  of_the_update="identity || '@' || checksum IN (${migrations:-''})"
   applied="$(query "SELECT count(*) FROM public.ekklesia_core_migrations WHERE ${of_the_update}" "$@")"
-  if [[ "$applied" == 0 ]]; then
+  if ((count > 0)) && [[ "$applied" == 0 ]]; then
     echo "Module ${module}: the update never reached the database."
     exit 0
   fi

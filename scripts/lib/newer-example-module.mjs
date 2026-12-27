@@ -1,5 +1,5 @@
 // TEST-ONLY: makes the module template a newer version of itself, in a throwaway copy of the checkout,
-// for the installer's tests of updating a module (scripts/test-installer.sh; ADR 0143 §6, §7).
+// for the installer's tests of updating a module (scripts/test-installer.sh; ADR 0143 §6).
 //
 //   node scripts/lib/newer-example-module.mjs <version> [--with-migration]
 //

@@ -5349,6 +5349,18 @@ m_database() { # m_database <SQL>: as the superuser, through the container's own
   docker exec "$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=postgres")" \
     sh -c 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' x "$1"
 }
+m_api() { docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api"; }
+m_answers() { # whether the API answers anyone
+  docker exec "$(m_api)" node -e "fetch('http://127.0.0.1:3000/api/v1/health/live').then(() => process.exit(0), () => process.exit(1))"
+}
+m_waits_unanswered() { # m_waits_unanswered <when>: every module has started, and the API answers nobody
+  for _ in $(seq 1 60); do
+    ! hrun test -e "${m_requests}/asked/started" || break
+    sleep 1
+  done
+  hrun test -e "${m_requests}/asked/started" || fail "the API does not say that every module has started, $1."
+  ! m_answers || fail "the API answers $1."
+}
 m_running() {
   [[ "$(docker ps --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api" --format '{{.Status}}')" == *"(healthy)"* ]]
 }
@@ -5372,6 +5384,12 @@ hrun grep -q '"modules":\[\]}$' "${m_requests}/told/modules.json" || fail "a rel
 output_has_text "$api" docker ps --quiet --no-trunc || fail "a look stopped the API."
 pass "a look asks about every module of the catalog, offers no release whose authorization or package is refused, and stops nothing; what the API writes that is no request is removed, and it cannot write what it is told"
 
+m_permissions() { # m_permissions <state>: the module's permissions whose records are in that state
+  m_database "SELECT permission_id FROM ekklesia_core_permission_record WHERE module_id = 'example' AND state = '$1' ORDER BY permission_id COLLATE \"C\""
+}
+m_access="${state_root}/${m}/module-access/example"
+active="$(m_permissions active)"
+(($(grep -c . <<<"$active") > 1)) || fail "the installed module's permissions are not active."
 m_database "INSERT INTO example_records (id, value) VALUES (gen_random_uuid(), 'kept through a removal')"
 m_ask remove.example
 m_module_run remove 0
@@ -5381,6 +5399,16 @@ expect_told "a removal" done "$none_told"
 m_running || fail "the API is not healthy once a module was removed."
 [[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal'")" == 1 ]] ||
   fail "removing a module removed its data."
+[[ "$(hrun cat "$m_access")" == "$active" && "$(m_permissions dormant)" == "$active" ]] ||
+  fail "removing a module did not suspend its permissions, or not keep which were active."
+# As one that waited for review when the module was removed: it isn't among what is kept.
+waiting="$(sed -n 1p <<<"$active")"
+returning="$(sed 1d <<<"$active")"
+hrun sed -i 1d "$m_access"
+m_ask look
+m_module_run look-removed 0
+hrun grep -qF "\"returns\":[\"${returning//$'\n'/\",\"}\"]" "${m_requests}/told/modules.json" ||
+  fail "the offer does not name exactly the access that comes back with the module."
 m_offer() { # m_offer <version>: the digest of the offer of that version of example, if that is what is offered
   hrun sed -n -E 's/.*"state":"ready","digest":"([0-9a-f]{64})","offer":\{"format":1,"module":\{"id":"example",.*"version":"'"${1//./\\.}"'".*/\1/p' \
     "${m_requests}/told/modules.json"
@@ -5388,7 +5416,7 @@ m_offer() { # m_offer <version>: the digest of the offer of that version of exam
 offer="$(m_offer 0.1.0)"
 [[ "$offer" == "$(hrun sha256sum "${state_root}/${m}/module-offers/example/offer.json" | awk '{ print $1 }')" ]] ||
   fail "the removed module's newest release that suits is not offered by its offer's SHA-256."
-pass "a module is removed as asked: its package and its record go, its data stays, the API is healthy without it, and its newest release that suits is offered"
+pass "a module is removed as asked: its package and its record go, its data stays, the API is healthy without it, and its newest release that suits is offered, with the access that comes back named"
 
 m_ask "install.example.$(printf '0%.0s' {1..64})"
 m_module_run other-offer 0
@@ -5409,16 +5437,29 @@ hrun sh -c '! test -e "$1/module-change.journal" && ! test -e "$1/module-change"
 m_running || fail "the API is not healthy once a cut-off installation was undone."
 pass "an offer that was never made installs nothing; an installation cut off with the API stopped keeps every other run out, and the next one undoes it and starts the API again"
 
+# Cut off once everything about it is well, but before it is decided. Nobody may be answered then: not by
+# an API that is started again by itself either, as after a power cut.
 m_ask "install.example.${offer}"
+fault=module-change:checked
+m_module_run cut-off-undecided 137
+fault=""
+m_waits_unanswered "before an installation is decided"
+waiting="$(m_api)"
+docker stop "$waiting" >/dev/null && hrun rm "${m_requests}/asked/started" && docker start "$waiting" >/dev/null ||
+  fail "the API's container could not be started again."
+m_waits_unanswered "before an installation is decided, once it was started again by itself"
 m_module_run install 0
 expect_told "an installation" done "$none_told"
+m_answers || fail "the API does not answer once the installation is decided."
 m_running || fail "the API is not healthy with the module installed."
 [[ "$(hrun cat "$m_record")" == "$before" ]] || fail "the record of a module installed again is not what its first install recorded."
 [[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal'")" == 1 ]] ||
   fail "a module installed again did not find its data."
+[[ "$(m_permissions active)" == "$returning" && "$(m_permissions pending_review)" == "$waiting" ]] ||
+  fail "installing a module again did not give back exactly the access its offer named."
 installer m-after-modules 3 install --answers "${stage}/answers/m-install.env"
 expect_output "an install after a module change" "modules: done, and verified again"
-pass "the approved offer is installed: its record is exactly a first install's, it finds its data again, and an install run verifies it like any other"
+pass "an installation cut off once its module had started, with nobody answered until it is decided, is finished by the next run: its record is exactly a first install's, it finds its data again, the access its offer named is given back and the rest waits, and an install run verifies it like any other"
 
 github_publish_module 0.2.0
 m_ask look
@@ -5431,15 +5472,12 @@ expect_told "an update" done "$none_told"
 m_running || fail "the API is not healthy with the module updated."
 hrun grep -q '"version": *"0\.2\.0"' "${m_storage}/example/ekklesia.module.json" || fail "the update is not in module storage."
 hrun grep -q '^pin=example 0\.2\.0 any ' "$m_record" || fail "the record does not name the update."
-hrun grep -q '"earlier":\[{"id":"example","version":"0\.1\.0",' "${m_requests}/told/modules.json" ||
-  fail "the version before an update without migrations cannot be gone back to."
-m_ask back.example
-m_module_run back 0
-expect_told "going back" done "$none_told"
-m_running || fail "the API is not healthy with the version before."
-[[ "$(hrun cat "$m_record")" == "$before" ]] || fail "the record is not what it was before the update."
-hrun grep -q '"version": *"0\.1\.0"' "${m_storage}/example/ekklesia.module.json" || fail "the version before is not in module storage."
-pass "a module is updated to exactly the approved offer, and goes back to the version before, which is recorded as it was"
+hrun sh -c '! test -e "$1/module-change" && ! test -e "$1/module-access/example"' x "${state_root}/${m}" ||
+  fail "an update left what it could have been undone with, or the access of a module that is installed."
+[[ "$(m_permissions active)" == "$returning" && "$(m_permissions pending_review)" == "$waiting" ]] ||
+  fail "an update gave or took access."
+before="$(hrun cat "$m_record")"
+pass "a module is updated to exactly the approved offer, and recorded; nobody's access changes with it"
 
 github_publish_module 0.3.0
 m_ask look
@@ -5465,11 +5503,30 @@ m_module_run update-undone 0
 expect_told "a cut-off update" failed '"step":null,"reason":"FAILED","blockedBy":null'
 [[ "$(m_stored)" == "$stored_before" ]] || fail "undoing an update did not put back exactly what the module had stored."
 [[ "$(hrun cat "$m_record")" == "$before" ]] || fail "undoing an update changed the record."
-hrun grep -q '"version": *"0\.1\.0"' "${m_storage}/example/ekklesia.module.json" || fail "undoing an update left the new version in module storage."
+hrun grep -q '"version": *"0\.2\.0"' "${m_storage}/example/ekklesia.module.json" || fail "undoing an update left the new version in module storage."
 m_running || fail "the API is not healthy once an update was undone."
 installer m-after-module-updates 3 install --answers "${stage}/answers/m-install.env"
 expect_output "an install after an undone update" "modules: done, and verified again"
 pass "an update cut off once its migration was applied is undone: what the module had stored, its history, its package and its record are exactly as they were, and the API is healthy"
+
+# Cut off right after the API may answer: what is entered from then on is never lost.
+m_ask "update.example.${offer}"
+fault=module-change:answering
+m_module_run update-answering 137
+fault=""
+m_answers || fail "the API does not answer once the update is decided."
+hrun sh -c 'test -e "$1/module-change.journal" && ! test -e "$1/module-change"' x "${state_root}/${m}" ||
+  fail "the API answers while the update could still be undone."
+m_database "INSERT INTO example_records (id, value, mark) VALUES (gen_random_uuid(), 'entered at once', 'new')"
+m_module_run update-finished 0
+expect_told "an update cut off once it was decided" done "$none_told"
+[[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'entered at once' AND mark = 'new'")" == 1 ]] ||
+  fail "what was entered right after an update was decided is lost."
+hrun grep -q '^pin=example 0\.3\.0 any ' "$m_record" || fail "the record does not name the update that was finished."
+m_running || fail "the API is not healthy once a decided update was finished."
+installer m-after-finished-update 3 install --answers "${stage}/answers/m-install.env"
+expect_output "an install after a finished update" "modules: done, and verified again"
+pass "an update cut off once it was decided is finished, with what was entered in the meantime"
 
 step "First use: the password breach check, and the initial owner"
 hrun grep -qx 'password-breach-check=off' "${etc_root}/${m}/first-use" ||
@@ -5483,7 +5540,6 @@ installer m-breach-implicit 1 install --answers "${stage}/answers/m-breach-chang
 expect_output "an implicit change" "An install run never changes it: use ekklesia-install configure --password-breach-check <value>."
 [[ "$(instance_state "$m")" == "$before" ]] || fail "a refused change of the breach check changed M."
 pass "the breach check is off by default and recorded; an install run that would change it is refused, changing nothing"
-m_api() { docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api"; }
 m_api_breach_check() {
   docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(m_api)" | sed -n 's/^EKKLESIA_PASSWORD_BREACH_CHECK=//p'
 }

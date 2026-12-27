@@ -17,7 +17,6 @@ import {
 } from "../dashboard-routes.js";
 import type { DashboardSettings, EkklesiaHostConfig } from "../host-protocol.js";
 import type {
-  EarlierModule,
   FoundModule,
   InstalledModule,
   ModuleInstaller,
@@ -224,8 +223,6 @@ function InstalledRow(props: {
   const go = (destination: DashboardDestination) => () => history.push(dashboardPath(destination));
   const changeable = view.owner && view.available;
   const { update } = module;
-  const askToGoBack = (earlier: EarlierModule) => () =>
-    controls.ask({ kind: "back", module: { ...module, earlier } });
   const items: ActionMenuItem[] = [
     ...(settings.modules.some(({ available, id }) => id === module.id && available)
       ? [
@@ -244,17 +241,6 @@ function InstalledRow(props: {
             id: "access",
             label: "Who can use it",
             onSelect: go({ kind: "settings-section", section: "access" }),
-          } as const,
-        ]
-      : []),
-    ...(changeable && module.earlier !== null
-      ? [
-          {
-            icon: "goBack",
-            id: "back",
-            label: "Go back a version",
-            onSelect: askToGoBack(module.earlier),
-            testId: `back-${module.id}`,
           } as const,
         ]
       : []),
@@ -425,7 +411,6 @@ export function ModulesPage(props: ModulesPageProps): ReactElement {
         <ModuleChangeDialog
           controls={controls}
           dialog={dialog}
-          now={now}
           onOpen={(moduleId) =>
             hasPage(moduleId) ? go({ kind: "module", moduleId, path: "" }) : undefined
           }

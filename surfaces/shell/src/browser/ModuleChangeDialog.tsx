@@ -4,11 +4,11 @@ import type { ModuleInstaller, ModuleUpdate } from "../module-installer-protocol
 import { ModuleIcon } from "./module-icon.js";
 import {
   ACCESS_RETURNS,
+  ACCESS_WAITS,
   ACTION_COPY,
   AFTER_RESTART,
   accessLine,
   awayLine,
-  backTo,
   changeProgress,
   failureCopy,
   NO_WAY_BACK,
@@ -116,7 +116,6 @@ function WhatsNew(props: { readonly update: ModuleUpdate }): ReactElement {
 function AskDialog(props: {
   readonly action: ModuleAction;
   readonly changed: boolean;
-  readonly now: Date;
   readonly view: ModuleInstaller;
   readonly onBegin: (action: ModuleAction) => void;
   readonly onDismiss: () => void;
@@ -162,13 +161,7 @@ function AskDialog(props: {
         )
       : [];
   const description =
-    action.kind === "back"
-      ? backTo(module.name, new Date(action.module.earlier.until), props.now)
-      : kind === "remove"
-        ? REMOVE_KEEPS
-        : stopping.length > 0
-          ? stopsToo(stopping)
-          : undefined;
+    kind === "remove" ? REMOVE_KEEPS : stopping.length > 0 ? stopsToo(stopping) : undefined;
   return (
     <Dialog
       actions={
@@ -204,14 +197,19 @@ function AskDialog(props: {
           iconOf={iconOf}
         />
       )}
-      {action.kind === "update" && action.module.update.migrations > 0 ? (
-        <InlineNotice tone="warning">
-          <span data-testid="module-change-no-way-back">{NO_WAY_BACK}</span>
-        </InlineNotice>
+      {action.kind === "update" ? (
+        <Note icon="noWayBack" testId="module-change-no-way-back">
+          {NO_WAY_BACK}
+        </Note>
       ) : undefined}
       {action.kind === "install" && action.module.accessReturns ? (
         <Note icon="accessNames" testId="module-change-returns">
           {ACCESS_RETURNS}
+        </Note>
+      ) : undefined}
+      {action.kind === "install" && action.module.accessWaits ? (
+        <Note icon="accessAccounts" testId="module-change-waits">
+          {ACCESS_WAITS}
         </Note>
       ) : undefined}
       {restarts ? (
@@ -389,7 +387,6 @@ function FailedDialog(props: {
 export function ModuleChangeDialog(props: {
   readonly controls: ModuleInstallerControls;
   readonly dialog: ModuleDialog;
-  readonly now: Date;
   readonly view: ModuleInstaller;
   /** Opens the module, when the Dashboard has a page for it. */
   readonly onOpen: (moduleId: string) => (() => void) | undefined;
@@ -404,7 +401,6 @@ export function ModuleChangeDialog(props: {
           action={dialog.action}
           changed={dialog.changed === true}
           key="ask"
-          now={props.now}
           onBegin={controls.begin}
           onDismiss={controls.closeDialog}
           view={view}

@@ -16,7 +16,7 @@ import type { ShellIconName } from "./shell-icons.js";
  */
 
 /** What an owner can do to a module here. */
-export type ModuleActionKind = "install" | "update" | "back" | "remove" | "on" | "off";
+export type ModuleActionKind = "install" | "update" | "remove" | "on" | "off";
 
 /** "Countdown", "Countdown and Songs", "Countdown, Songs and Teams". */
 function together(modules: readonly NamedModule[]): string {
@@ -94,13 +94,6 @@ export const ACTION_COPY: Readonly<
     }
   >
 > = Object.freeze({
-  back: {
-    ask: () => "Go back to the last version?",
-    busy: () => "Going back to the last version",
-    button: "Go back",
-    doing: "Going back",
-    failed: (name) => `${name} couldn’t go back`,
-  },
   install: {
     ask: (name) => `Install ${name}?`,
     busy: (name) => `Installing ${name}`,
@@ -142,15 +135,11 @@ export const REMOVE_KEEPS = "What you wrote is kept, and comes back if you insta
 
 /** Said before installing a module that was here before. */
 export const ACCESS_RETURNS = "Everyone who could use it before can use it again.";
+/** …where not all of its access was given when it was removed. */
+export const ACCESS_WAITS = "Some access still waits for review.";
 
-/** Said before an update that changes what the module has stored. */
+/** Said before an update. */
 export const NO_WAY_BACK = "You can’t go back to the old version after this update.";
-
-/** What going back does. `until` is when the update was. */
-export function backTo(name: string, until: Date, now: Date, locale?: string): string {
-  const day = daysAgo(until, now) <= 0 ? "today" : sinceWhen(until, now, locale);
-  return `${name} returns to the version you had until ${day}. Nothing you entered is lost.`;
-}
 
 /** The Dashboard's short absence, and what happens on the screens meanwhile. */
 export function awayLine(action: ModuleActionKind, module: { readonly screens: boolean }): string {
@@ -182,7 +171,6 @@ export interface ChangeProgress {
 
 /** What puts a version of the module in place, which then starts. */
 const PUTTING: Readonly<Partial<Record<ModuleActionKind, string>>> = Object.freeze({
-  back: "Putting it back",
   install: "Adding it",
   update: "Updating it",
 });
@@ -236,8 +224,6 @@ function notStarted(action: ModuleActionKind, name: string): string {
       return "It didn’t start, so it was taken out again.";
     case "update":
       return `${name} is back on the version you had. Nothing was lost.`;
-    case "back":
-      return `The old version didn’t start, so ${name} is as it was.`;
     case "on":
       return "It didn’t start, so it’s off again.";
     default:
@@ -263,14 +249,12 @@ export function failureCopy(
     case "NOT_INSTALLED":
     case "MODULE_NOT_INSTALLED":
       return { again: false, text: "It isn’t installed any more." };
-    case "NO_EARLIER":
-      return { again: false, text: "The old version isn’t kept any more." };
     case "REQUIRED": {
       const other = blockedBy?.name ?? "Another module";
       return {
         again: false,
         text:
-          action === "update" || action === "back"
+          action === "update"
             ? `${other} needs the version you have. ${NOTHING_CHANGED}`
             : blockedBy === null
               ? `${other} needs it.`

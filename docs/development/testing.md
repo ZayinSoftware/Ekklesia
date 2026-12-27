@@ -821,9 +821,11 @@ Installing, updating and removing modules from the Dashboard
   against stand-ins for Docker, GitHub and systemd (`tests/fixtures/module-requests/host.sh`): what is
   refused, what an interruption at each step leaves, and that every failure puts everything back.
 - `core/tests/module-tables.integration.ts`, on a PostgreSQL of its own, copies a module's tables, lets a
-  migration change them, and puts them back: the same dump as before, and nothing else touched.
+  migration change them, or a version without one as it starts, and puts them back: the same dump as
+  before, and nothing else touched.
 - `apps/api/tests/permission-records-startup.integration.ts` proves that a start that fails suspends
-  nobody's access.
+  nobody's access. `core/tests/permission-review.integration.ts` and
+  `core/tests/permission-recovery.integration.ts` cover what comes back with a module and what waits.
 - `apps/api/tests/http-drain.test.ts` holds the API to a prompt stop while an open page keeps asking:
   every change of a module stops it once.
 - The rest is in [the API's guide](api.md) and `deploy/README.md`.

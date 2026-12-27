@@ -3,13 +3,11 @@ import type { DiscoverView } from "../dashboard-routes.js";
 import type { EkklesiaHostConfig } from "../host-protocol.js";
 import { HostInstallationError, type InstallationFailure } from "../installation-protocol.js";
 import {
-  askToGoBack,
   askToInstall,
   askToLook,
   askToRemove,
   askToRestart,
   askToUpdate,
-  type EarlierModule,
   type InstalledModule,
   type ModuleInstaller,
   type ModuleOffer,
@@ -35,7 +33,6 @@ import type { ModuleActionKind } from "./module-installer-copy.js";
 export type ModuleAction =
   | { readonly kind: "install"; readonly module: ModuleOffer }
   | { readonly kind: "update"; readonly module: InstalledModule & { update: ModuleUpdate } }
-  | { readonly kind: "back"; readonly module: InstalledModule & { earlier: EarlierModule } }
   | { readonly kind: "remove" | "on" | "off"; readonly module: InstalledModule };
 
 /** The change that is running. Its module is only a name when the page found it already running. */
@@ -340,8 +337,6 @@ export function useModuleInstaller(options: {
           id = await askToInstall(config, module.id, action.module.digest);
         } else if (action.kind === "update") {
           id = await askToUpdate(config, module.id, action.module.update.digest);
-        } else if (action.kind === "back") {
-          id = await askToGoBack(config, module.id);
         } else if (action.kind === "remove") {
           id = await askToRemove(config, module.id);
         } else if (await setModuleEnabled(config, module.id, action.kind === "on")) {

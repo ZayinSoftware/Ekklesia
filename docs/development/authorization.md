@@ -1176,10 +1176,14 @@ Every route needs `core.authorization.roles.manage`, and every response is `no-s
 - it would give access to somebody: it isn't `restricted`, or a role, a grant or an assignment names it
   or what implies it.
 
-The single item is found either way, for the pages that link to one permission. `givesAccessAgain` says
-the opposite of a removed module: whether somebody would hold one of its permissions once it is
-installed again. Installing it from the Dashboard, or going back to a version, reactivates them, because
-the owner approved that with it ([the server's side](../../deploy/README.md#modules-from-the-dashboard)).
+The single item is found either way, for the pages that link to one permission.
+
+**A removed module that is installed again** from the Dashboard gets back exactly the permissions that
+were active when it was removed there. The owner approves them with the module, by name
+([the server's side](../../deploy/README.md#modules-from-the-dashboard)). The rest waits, and is on this
+list from then on. `returningAccess` tells the Dashboard beforehand, for each such module: `returns`,
+whether somebody can use it again at once, and `waits`, whether anything will wait. The server reads
+which permissions are active with `permission-records.js --active --module <id>`, which changes nothing.
 
 **An item:**
 - **Identity:** `{ permission, moduleId, kind, state, registered }`.

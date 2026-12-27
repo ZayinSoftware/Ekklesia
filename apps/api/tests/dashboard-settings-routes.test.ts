@@ -319,6 +319,7 @@ describe("GET /api/v1/dashboard/settings", () => {
         prerelease: false,
         replaces,
         repository: `https://github.com/example-org/${id}`,
+        returns: [],
         sha256: "5".repeat(64),
       },
       state: "ready" as const,
@@ -326,7 +327,6 @@ describe("GET /api/v1/dashboard/settings", () => {
     const version = discovered("signage", { name: "Signage", settings: true }).manifest.version;
     const findings = {
       completeAt: null,
-      earlier: [],
       format: 1,
       lookedAt: "2026-12-27T03:10:00Z",
       modules: [

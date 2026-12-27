@@ -470,7 +470,7 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
     }
   });
 
-  it("knows which removed modules somebody could use, and can again once they are back", async () => {
+  it("knows who can use a removed module once it is back, and whose access still waits then", async () => {
     const install = await installation("again");
     try {
       const LEAD = P("teams.lead");
@@ -494,7 +494,12 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
         permissions: [LEAD],
         scopeType: "teams.team",
       });
-      await roles.assignRole({ actor, roleId: leaders.id, scope: "teams.team:1", userId: lee });
+      const lees = await roles.assignRole({
+        actor,
+        roleId: leaders.id,
+        scope: "teams.team:1",
+        userId: lee,
+      });
       // Nobody was given this one, and everyone signed in has the other without being given it.
       await roles.createRole({ actor, name: "Singers", permissions: [SING] });
       const readers = await roles.createRole({ actor, name: "Readers", permissions: [NOTES] });
@@ -505,12 +510,26 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
         observed: [...core, declared(NOTES)],
         scopeTypeOwners: new Set(),
       });
-      const asked = ["teams", "songs", "people", "calendar"];
-      expect(await review.givesAccessAgain(asked)).toEqual(new Set());
+      const returning = async (modules: Readonly<Record<string, readonly string[]>>) =>
+        Object.fromEntries(await review.returningAccess(new Map(Object.entries(modules))));
+      const everything = { calendar: [], people: [NOTES], songs: [SING, SEE], teams: [LEAD] };
+      expect(await returning(everything)).toEqual({});
       await install.reconcile([...core, declared(NOTES)], "startup-without");
-      expect(await review.givesAccessAgain(asked)).toEqual(new Set(["teams"]));
-      expect(await review.givesAccessAgain(["songs"])).toEqual(new Set());
-      expect(await review.givesAccessAgain([])).toEqual(new Set());
+      expect(await returning(everything)).toEqual({
+        songs: { returns: false, waits: false },
+        teams: { returns: true, waits: false },
+      });
+      // What wasn't active when its module was removed waits on, as the review will then list it.
+      expect(await returning({ songs: [SING], teams: [] })).toEqual({
+        songs: { returns: false, waits: true },
+        teams: { returns: false, waits: true },
+      });
+      expect(await returning({})).toEqual({});
+      // Access taken away while the module was gone doesn't come back with it.
+      await roles.revokeAssignment({ actor, assignmentId: lees.id });
+      expect(await returning({ teams: [LEAD] })).toEqual({
+        teams: { returns: false, waits: false },
+      });
     } finally {
       await install.close();
     }

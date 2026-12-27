@@ -269,6 +269,7 @@ const offer: ModuleOffer = {
   prerelease: true,
   replaces: null,
   migrations: [{ id: "announcements:0000_first", sha256: digest }],
+  returns: ["announcements.read"],
 };
 const findings = {
   format: 1,
@@ -278,7 +279,6 @@ const findings = {
     { state: "ready", digest, offer },
     { state: "needs-platform", module: { id: "calendar", name: "Calendar", version: "0.3.0" } },
   ],
-  earlier: [{ id: "signage", version: "0.4.0", until: "2026-12-26T18:00:00Z" }],
 };
 const status = {
   format: 1,
@@ -312,9 +312,6 @@ describe("reading what the installer wrote", () => {
       "needs-module",
       "needs-platform",
     ]);
-    expect(read?.earlier).toEqual([
-      { id: "people", until: "2026-12-27T03:10:00Z", version: "0.1.0" },
-    ]);
     const statuses = (await written("statuses.jsonl")).trimEnd().split("\n");
     const reasons = new Set<string | null | undefined>();
     const steps = new Set<string | null | undefined>();
@@ -334,6 +331,7 @@ describe("reading what the installer wrote", () => {
     ["a missing key", { ...offer, sha256: undefined }],
     ["a repository elsewhere", { ...offer, repository: "https://example.org/a/b" }],
     ["a digest that isn't one", { ...offer, sha256: "AB" }],
+    ["access that isn't a permission", { ...offer, returns: ["Everything"] }],
     ["an icon the Dashboard can't draw", { ...offer, module: { ...offer.module, icon: "skull" } }],
     [
       "a kind of access without words",
@@ -349,11 +347,6 @@ describe("reading what the installer wrote", () => {
     expect(
       parseModuleFindings(
         JSON.stringify({ ...findings, modules: [findings.modules[0], findings.modules[0]] }),
-      ),
-    ).toBeUndefined();
-    expect(
-      parseModuleFindings(
-        JSON.stringify({ ...findings, earlier: [findings.earlier[0], findings.earlier[0]] }),
       ),
     ).toBeUndefined();
     expect(parseModuleFindings(JSON.stringify(findings).slice(0, -1))).toBeUndefined();

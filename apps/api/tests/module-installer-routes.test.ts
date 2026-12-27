@@ -12,6 +12,7 @@ import { buildSecurityAuditEnvelope, type SecurityAuditRecordInput } from "@ekkl
 import {
   CORE_MODULES_LIFECYCLE_MANAGE,
   createAuthorizationEvaluator,
+  type PermissionReview,
 } from "@ekklesia/core/authorization";
 import type { EkklesiaIdentityRuntime } from "@ekklesia/core/identity";
 import {
@@ -21,7 +22,6 @@ import {
   type ModuleRequestStatus,
 } from "@ekklesia/core/modules";
 import {
-  askToGoBack,
   askToInstall,
   askToLook,
   askToRemove,
@@ -125,6 +125,7 @@ const ready = (
   replaces: string | null,
   access: readonly unknown[],
   more: Readonly<Record<string, unknown>> = {},
+  returns: readonly string[] = [],
 ) => ({
   digest: DIGEST,
   offer: {
@@ -134,13 +135,13 @@ const ready = (
     prerelease: false,
     replaces,
     repository: `https://github.com/example-org/${id}`,
+    returns,
     sha256: PACKAGE,
   },
   state: "ready",
 });
 const FINDINGS = {
   completeAt: "2026-12-26T03:10:00Z",
-  earlier: [] as readonly { id: string; until: string; version: string }[],
   format: 1,
   lookedAt: "2026-12-27T03:10:00Z",
   modules: [
@@ -199,7 +200,7 @@ const tell = (id: string, change: Partial<ModuleRequestStatus>) =>
 function harness(
   change: {
     readonly record?: (record: SecurityAuditRecordInput) => Promise<unknown>;
-    readonly returning?: (moduleIds: readonly string[]) => Promise<ReadonlySet<string>>;
+    readonly returning?: PermissionReview["returningAccess"];
     readonly store?: ReturnType<typeof createInMemoryModuleLifecycleStore>;
   } = {},
 ) {
@@ -233,7 +234,7 @@ function harness(
       },
       platformOwners: { isActivePlatformOwner: isOwner },
       registry,
-      review: { givesAccessAgain: change.returning ?? (async () => new Set()) },
+      review: { returningAccess: change.returning ?? (async () => new Map()) },
       runtime,
       snapshot: moduleLifecycleSnapshotFor(MODULES),
       storage: { providerConfigured: false },
@@ -299,6 +300,7 @@ describe("what there is", () => {
             { kind: "module", module: "live-video", name: "Live video", required: false },
           ],
           accessReturns: false,
+          accessWaits: false,
           digest: DIGEST,
           migrations: 1,
           repository: "https://github.com/example-org/announcements",
@@ -315,7 +317,6 @@ describe("what there is", () => {
       installed: [
         {
           description: "What Countdown is for.",
-          earlier: null,
           id: "countdown",
           name: "Countdown",
           neededBy: [],
@@ -346,7 +347,6 @@ describe("what there is", () => {
         },
         {
           description: "What Signage is for.",
-          earlier: null,
           id: "signage",
           name: "Signage",
           neededBy: [{ id: "countdown", name: "Countdown" }],
@@ -376,35 +376,41 @@ describe("what there is", () => {
     });
   });
 
-  it("offers an update and the way back only for the version that is installed", async () => {
-    const until = "2026-12-20T18:00:00Z";
-    const find = (change: Partial<typeof FINDINGS>) =>
-      writeFile(
-        path.join(directory, "told", "modules.json"),
-        JSON.stringify({ ...FINDINGS, ...change }),
-      );
-    // What was found before Countdown was updated, or before Signage went back, is over.
-    await find({
-      earlier: [
-        { id: "countdown", until, version: "0.3.0" },
-        { id: "signage", until, version: "0.4.0" },
-      ],
-      modules: [ready("countdown", "Countdown", "0.3.0", [], { version: "0.4.0" })],
-    });
+  it("offers an update only for the version that is installed", async () => {
+    // Found before Countdown was updated.
+    const modules = [ready("countdown", "Countdown", "0.3.0", [], { version: "0.4.0" })];
+    await writeFile(
+      path.join(directory, "told", "modules.json"),
+      JSON.stringify({ ...FINDINGS, modules }),
+    );
     const { body } = await harness().get();
     expect(body.installed).toMatchObject([
-      { earlier: { until, version: "0.3.0" }, id: "countdown", update: null },
-      { earlier: null, id: "signage", update: null },
+      { id: "countdown", update: null },
+      { id: "signage", update: null },
     ]);
     // Nor is an installed module ever one to install.
     expect(body.found).toEqual([]);
   });
 
-  it("says when who could use a module before can again", async () => {
-    const returning = vi.fn(async () => new Set(["announcements"]));
+  it("says when who could use a module before can again, and when some access still waits", async () => {
+    const returns = ["announcements.read"];
+    const modules = [
+      ready("countdown", "Countdown", "0.4.0", []),
+      ready("announcements", "Announcements", null, [], {}, returns),
+    ];
+    await writeFile(
+      path.join(directory, "told", "modules.json"),
+      JSON.stringify({ ...FINDINGS, modules }),
+    );
+    const returning = vi.fn(
+      async () => new Map([["announcements", { returns: true, waits: true }]]),
+    );
     const { body } = await harness({ returning }).get();
-    expect(body.found[0]).toMatchObject({ accessReturns: true, id: "announcements" });
-    expect(returning).toHaveBeenCalledWith(["announcements"]);
+    expect(body.found).toMatchObject([
+      { accessReturns: true, accessWaits: true, id: "announcements" },
+    ]);
+    // Only of what isn't installed: an update takes nobody's access away.
+    expect(returning).toHaveBeenCalledWith(new Map([["announcements", returns]]));
   });
 
   it("offers nothing where no installer listens, and nothing before the first look", async () => {
@@ -472,7 +478,6 @@ describe("who may ask", () => {
   it("lets whoever may turn modules on and off read, look and restart, and only an owner change what is installed", async () => {
     const { get, post } = harness();
     const attempts = {
-      back: () => post("/modules/countdown/back", undefined, "helper"),
       install: () => post(INSTALL, { digest: DIGEST }, "helper"),
       remove: () => post("/modules/countdown/remove", undefined, "helper"),
       update: () => post(UPDATE, { digest: DIGEST }, "helper"),
@@ -503,7 +508,7 @@ describe("who may ask", () => {
     const elsewhere = { "sec-fetch-site": "cross-site" };
     expect((await get("", "owner", elsewhere)).status).toBe(403);
     expect((await post("/look", undefined, "owner", elsewhere)).status).toBe(403);
-    for (const route of ["/look", INSTALL, UPDATE, "/modules/countdown/back"]) {
+    for (const route of ["/look", INSTALL, UPDATE, "/modules/countdown/remove"]) {
       const response = await post(route, { digest: DIGEST }, "owner", {
         origin: "https://evil.example.test",
       });
@@ -580,9 +585,9 @@ describe("asking", () => {
     expect(records).toEqual([]);
   });
 
-  it("removes, takes back and restarts only what is installed", async () => {
+  it("removes and restarts only what is installed", async () => {
     const { post } = harness();
-    for (const verb of ["back", "remove", "restart"]) {
+    for (const verb of ["remove", "restart"]) {
       const response = await post(`/modules/announcements/${verb}`);
       expect([response.status, response.body]).toEqual([404, { code: "MODULE_NOT_INSTALLED" }]);
     }
@@ -648,7 +653,6 @@ describe("the Dashboard's own requests (`@ekklesia/shell`)", () => {
     for (const [ask, file] of [
       [() => askToInstall(dashboard, "announcements", DIGEST), `install.announcements.${DIGEST}`],
       [() => askToUpdate(dashboard, "countdown", DIGEST), `update.countdown.${DIGEST}`],
-      [() => askToGoBack(dashboard, "countdown"), "back.countdown"],
       [() => askToRemove(dashboard, "countdown"), "remove.countdown"],
       [() => askToRestart(dashboard, "countdown"), "restart.countdown"],
       [() => askToLook(dashboard), "look"],

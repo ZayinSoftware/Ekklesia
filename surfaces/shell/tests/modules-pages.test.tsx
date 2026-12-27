@@ -309,6 +309,7 @@ describe("installing", () => {
     expect(said("module-change-returns")).toBe(
       "Everyone who could use it before can use it again.",
     );
+    expect(query("module-change-waits")).toBeNull();
     await click("module-change-confirm");
     await until(() => expect(again.asked).toHaveLength(1));
     installed(again);
@@ -319,6 +320,13 @@ describe("installing", () => {
     await gone("module-ready");
     // Install is no longer there to go back to, so focus goes on from the page.
     expect(document.activeElement).toBe(required("settings-discover-browse"));
+  });
+
+  it("says when some of a returning module's access still waits", async () => {
+    await render(createModuleServer({ found: [{ ...OFFER, accessWaits: true }] }));
+    await click("install-announcements");
+    expect(said("module-change-waits")).toBe("Some access still waits for review.");
+    expect(query("module-change-returns")).toBeNull();
   });
 
   it("shows the offer again when it isn't the one that was approved", async () => {
@@ -452,8 +460,6 @@ describe("a change that was already running", () => {
   });
 });
 
-/** Countdown, with what its last update replaced, or the next one. */
-const EARLIER = { until: "2026-12-30T12:00:00Z", version: "0.3.0" };
 const withCountdown = (change: object) =>
   createModuleServer({
     installed: [{ ...INSTALLED.countdown, ...change }, INSTALLED.signage],
@@ -489,8 +495,9 @@ describe("updating", () => {
       "_blank",
       "noreferrer",
     ]);
-    // It changes nothing that is stored, so there is a way back.
-    expect(query("module-change-no-way-back")).toBeNull();
+    expect(said("module-change-no-way-back")).toBe(
+      "You can’t go back to the old version after this update.",
+    );
     expect(said("module-change-details")).toContain(UPDATE.sha256);
 
     await click("module-change-confirm");
@@ -504,7 +511,7 @@ describe("updating", () => {
 
     server.view = {
       ...server.view,
-      installed: [{ ...INSTALLED.countdown, earlier: EARLIER, version: "0.5.0" }],
+      installed: [{ ...INSTALLED.countdown, version: "0.5.0" }],
     };
     server.request = { ...request, state: "done", step: null };
     await gone("module-changing");
@@ -512,13 +519,6 @@ describe("updating", () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     expect(query("update-countdown")).toBeNull();
     expect(onModulesChanged).toHaveBeenCalledOnce();
-  });
-
-  it("says beforehand when there is no way back", async () => {
-    await ask(withCountdown({ update: { ...UPDATE, migrations: 2 } }));
-    expect(said("module-change-no-way-back")).toBe(
-      "You can’t go back to the old version after this update.",
-    );
   });
 
   it("says that nothing was lost when the new version didn't start, and tries again", async () => {
@@ -591,13 +591,12 @@ describe("updating", () => {
 
   it("is an owner's, where the server can do it", async () => {
     for (const change of [{ owner: false }, { available: false }]) {
-      const server = withCountdown({ earlier: EARLIER, update: UPDATE });
+      const server = withCountdown({ update: UPDATE });
       server.view = { ...server.view, ...change };
       await render(server, { view: "installed" });
       expect(query("update-countdown")).toBeNull();
       await click("installed-actions-countdown");
       expect(query("switch-countdown")).not.toBeNull();
-      expect(query("back-countdown")).toBeNull();
       await act(async () => root.unmount());
       root = createRoot(container);
     }
@@ -620,40 +619,6 @@ describe("updating", () => {
     await shows("update-countdown");
     // The navigation counts them.
     await until(() => expect(onModulesChanged).toHaveBeenCalledOnce());
-  });
-});
-
-describe("going back", () => {
-  it("says since when, then puts the version before back", async () => {
-    const server = withCountdown({ earlier: EARLIER });
-    await render(server, { view: "installed" });
-    await chooseFrom("countdown", "back-countdown");
-    const window = required("module-change-back");
-    expect(window.querySelector("h2")?.textContent).toBe("Go back to the last version?");
-    expect(window.textContent).toContain(
-      "Countdown returns to the version you had until yesterday. Nothing you entered is lost.",
-    );
-    await click("module-change-confirm");
-    await until(() =>
-      expect(server.asked).toEqual(["POST /api/v1/module-installer/modules/countdown/back {}"]),
-    );
-    expect(required("module-changing").querySelector("h2")?.textContent).toBe(
-      "Going back to the last version",
-    );
-    const request = { ...REQUEST, module: "countdown", step: null, verb: "back" } as const;
-    server.request = { ...request, reason: "NOT_STARTED", state: "failed" };
-    await shows("module-change-failed");
-    expect(said("module-change-failed")).toContain(
-      "The old version didn’t start, so Countdown is as it was.",
-    );
-    server.request = undefined;
-    await click("module-change-again");
-    await until(() => expect(server.asked).toHaveLength(2));
-    server.request = { ...request, reason: "NO_EARLIER", state: "failed" };
-    await until(() =>
-      expect(said("module-change-failed")).toContain("The old version isn’t kept any more."),
-    );
-    expect(query("module-change-again")).toBeNull();
   });
 });
 
@@ -696,7 +661,6 @@ describe("Installed", () => {
         INSTALLED.signage,
         {
           ...INSTALLED.countdown,
-          earlier: EARLIER,
           id: "songs",
           name: "Songs",
           state: "blocked",
@@ -725,12 +689,7 @@ describe("Installed", () => {
     expect(await itemsOf("signage")).toEqual(["Settings", "Who can use it", "Turn off", "Remove"]);
     expect(await itemsOf("countdown")).toEqual(["Who can use it", "Turn on", "Remove"]);
     expect(await itemsOf("teams")).toEqual(["Who can use it", "Restart now", "Turn on", "Remove"]);
-    expect(await itemsOf("songs")).toEqual([
-      "Who can use it",
-      "Go back a version",
-      "Turn off",
-      "Remove",
-    ]);
+    expect(await itemsOf("songs")).toEqual(["Who can use it", "Turn off", "Remove"]);
 
     server.view = { ...server.view, owner: false };
     await render(server, {

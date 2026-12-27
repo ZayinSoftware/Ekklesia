@@ -1182,7 +1182,7 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     permission: "none",
     metadata: {
       requestId: { kind: "identifier" },
-      change: { kind: "enum", values: ["install", "update", "back", "remove", "restart"] },
+      change: { kind: "enum", values: ["install", "update", "remove", "restart"] },
       version: { kind: "identifier", optional: true },
       versionSha256: { kind: "identifier", optional: true },
       build: { kind: "identifier", optional: true },
@@ -1200,7 +1200,7 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     permission: "none",
     metadata: {
       requestId: { kind: "identifier" },
-      change: { kind: "enum", values: ["install", "update", "back", "remove", "restart"] },
+      change: { kind: "enum", values: ["install", "update", "remove", "restart"] },
     },
   }),
   // Someone had the server look for modules' releases again. It changes nothing.

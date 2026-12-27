@@ -61,6 +61,7 @@ No real values are shown here — configure per environment and never commit the
 | `EKKLESIA_API_HOST` | Optional. Listen address. Defaults to loopback (`127.0.0.1`). An explicit non-loopback address is permitted for future deployment. |
 | `EKKLESIA_API_PORT` | Optional. Listen port, `0`–`65535` (`0` requests an OS-assigned port). Defaults to `3000`. |
 | `EKKLESIA_MODULES_DIR` | Optional. The installed-modules directory, as an absolute path ([ADR 0048](../architecture/decisions/0048-generic-image-and-installed-module-storage.md)). Unset means the checkout's own `modules/`, where a missing directory is simply zero modules. Set, the directory must exist: a relative, blank, or unreadable value, or a missing directory, stops startup before any database connection with a sanitized `MODULES_DIRECTORY_INVALID` or `MODULES_DIRECTORY_UNREADABLE` that never contains the value. The production image sets `/var/lib/ekklesia/modules`. Every operator command and Doctor read the same value. |
+| `EKKLESIA_MODULE_REQUESTS_DIR` | Optional, set by the installer for its own installations. The directory in which this server's installer is asked to change modules and answers, as an absolute path (ADR 0143). Unset means nothing on this server changes them. |
 | `EKKLESIA_IDENTITY_SECRET` | At least 32 characters, high entropy (for example `openssl rand -base64 32`). Same requirement as Phase 4A. |
 | `EKKLESIA_IDENTITY_BASE_URL` | Exactly one canonical `http`/`https` origin — scheme, host, and non-default port only, with no path, trailing slash, query, fragment, credentials, or explicit default port. `https` is required in production; loopback and unspecified hosts are rejected in production. |
 | `EKKLESIA_IDENTITY_TRUSTED_ORIGINS` | Comma-separated list of canonical origins, validated identically to the base URL (no wildcards). Used for both Better Auth's own CSRF/origin checks and the API's CORS policy — there is only one trusted-origin list. The base URL's own origin is always trusted as well and need not be listed ([ADR 0045](../architecture/decisions/0045-split-dashboard-and-api-origins.md)). |
@@ -671,7 +672,11 @@ account.
 7. Create the Hono application, mounting the started module runtime's HTTP routes and realtime
    channels, publishing UI for that same eligible set, and passing the identical scoped runtime
    objects to module HTTP handlers.
-8. Bind the HTTP server.
+8. While this server's installer changes a module, say that every module has started, and wait for it to
+   decide that the change stays (`createModuleDoor`,
+   [ADR 0143 §5](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)). Only then
+   are permissions a module no longer declares recorded as such.
+9. Bind the HTTP server.
 
 Discovery and permission composition happen before any pool, Better Auth instance, module
 entrypoint import, or HTTP server exists, so a discovery or composition failure (an invalid
@@ -824,7 +829,6 @@ nothing: it leaves this server a request, and reads what the server says
 | `POST …/modules/<id>/restart` | the same | Starts the API again, after a module was turned on or off with `PUT /api/v1/module-lifecycle/<id>/enabled` |
 | `POST …/modules/<id>/install` | a platform owner | `{"digest"}`: installs exactly the offer with that digest, which `found` gave |
 | `POST …/modules/<id>/update` | a platform owner | `{"digest"}`: updates to exactly the offer with that digest, which the module's `update` gave |
-| `POST …/modules/<id>/back` | a platform owner | Puts back the version the last update replaced |
 | `POST …/modules/<id>/remove` | a platform owner | Removes the module and keeps its data |
 
 Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and is refused with:
@@ -833,7 +837,7 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 | --- | --- |
 | `400 INVALID_REQUEST` | The body is anything but a digest. |
 | `403 AUTHORIZATION_DENIED` | The viewer may not, or the request isn't the Dashboard's own. |
-| `404 MODULE_NOT_INSTALLED` | Nothing of that name to update, go back from, remove or restart for. |
+| `404 MODULE_NOT_INSTALLED` | Nothing of that name to update, remove or restart for. |
 | `409 OFFER_CHANGED` | The module has no offer, or another one by now. |
 | `409 MODULE_CHANGE_OPEN` | A change is waiting or being made. |
 | `409 MODULE_INSTALLER_UNAVAILABLE` | This server doesn't listen: a manual deployment, or one without systemd. |
@@ -841,14 +845,9 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 
 **What `installed` and `found` say beside the module itself:**
 - `update`: the newer version, the approval it takes (`digest`, `sha256`, `repository`, `migrations`), and
-  what the new version can do, each with `isNew`. `null` when there is none. An update with `migrations`
-  above 0 can't be gone back from.
-- `earlier`: `{ version, until }`, the version the last update replaced and when that was, or `null`.
-- `accessReturns`, of a module that isn't installed: somebody could use it before it was removed, and can
-  again once it is installed.
-
-Whether there still is a version to go back to is the server's to know: `back` is answered `202`, and
-fails with `NO_EARLIER` when there is none.
+  what the new version can do, each with `isNew`. `null` when there is none.
+- `accessReturns` and `accessWaits`, of a module that isn't installed: somebody could use it before it was
+  removed, and can again once it is installed; and some of its access will wait in Permission review.
 
 **How it is asked.** `EKKLESIA_MODULE_REQUESTS_DIR` holds `asked`, where a request is an empty file whose
 name is all of it, and `told`, which only root writes. The request is recorded first, as

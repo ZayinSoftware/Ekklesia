@@ -12,6 +12,7 @@ import {
   type AuthorizationPlatformOwnerPort,
   CORE_MODULES_LIFECYCLE_MANAGE,
   type PermissionReview,
+  type ReturningAccess,
 } from "@ekklesia/core/authorization";
 import {
   type DiscoveredModule,
@@ -51,7 +52,7 @@ import { serviceAuditContext } from "./request-audit-context.js";
 
 /**
  * Discover and Installed (ADR 0143): which modules there are and what they can do, and asking this
- * server to install one, update it or go back, remove it, or start again with it turned on or off.
+ * server to install one, update it, remove it, or start again with it turned on or off.
  *
  * The API does none of it. It leaves the server one fixed request (`ModuleRequests`), and reads what the
  * server found and where a request stands.
@@ -115,8 +116,6 @@ export interface InstalledModuleView extends IntroducedModuleView {
   readonly neededBy: readonly NamedModuleView[];
   /** The newer version it can be updated to. */
   readonly update: ModuleUpdateView | null;
-  /** The version its last update replaced, while it can go back to it, and until when that one ran. */
-  readonly earlier: { readonly version: string; readonly until: string } | null;
 }
 
 /** A module that isn't installed, as the last look found it. */
@@ -127,6 +126,8 @@ export type FoundModuleView = IntroducedModuleView &
         readonly access: readonly ModuleAccessView[];
         /** Whether people could use it before it was removed, and can again once it is installed. */
         readonly accessReturns: boolean;
+        /** Whether some access to it waits for review also then. */
+        readonly accessWaits: boolean;
       })
     | { readonly state: "needs-module"; readonly needs: readonly NamedModuleView[] }
     | { readonly state: "needs-platform" }
@@ -167,7 +168,7 @@ export interface ModuleInstallerOptions {
 export interface CreateModuleInstallerRoutesOptions extends AuthorizationMiddlewareOptions {
   readonly installer: ModuleInstallerOptions;
   readonly platformOwners: AuthorizationPlatformOwnerPort;
-  readonly review: Pick<PermissionReview, "givesAccessAgain">;
+  readonly review: Pick<PermissionReview, "returningAccess">;
   readonly snapshot: ModuleLifecycleSnapshot;
   readonly store: ModuleLifecycleStore;
   readonly configuration: {
@@ -341,14 +342,8 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
         }
         const { icon } = moduleManifestNavigation(manifest);
         const update = moduleUpdate(findings, manifest);
-        // Found before the last change, it may be the version that is installed now.
-        const earlier = findings?.earlier.find(
-          ({ id, version }) => id === manifest.id && version !== manifest.version,
-        );
         return {
           ...introduce({ ...manifest, ...(icon === undefined ? {} : { icon }) }),
-          earlier:
-            earlier === undefined ? null : { until: earlier.until, version: earlier.version },
           neededBy: [...access]
             .filter(([, needs]) => needs.includes(view.moduleId))
             .map(([id]) => named(id))
@@ -366,17 +361,19 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
 
   const viewOfFinding = (
     finding: ModuleFinding,
-    returning: ReadonlySet<string>,
+    returning: ReadonlyMap<string, ReturningAccess>,
     named: (id: string) => NamedModuleView,
   ): FoundModuleView => {
     switch (finding.state) {
       case "ready": {
         const { module } = finding.offer;
+        const { returns = false, waits = false } = returning.get(module.id) ?? {};
         return {
           ...introduce(module),
           ...viewOfPackage(finding),
           access: module.access.map((access) => viewOfAccess(access, named)),
-          accessReturns: returning.has(module.id),
+          accessReturns: returns,
+          accessWaits: waits,
           state: "ready",
         };
       }
@@ -415,8 +412,12 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
         openRequest(true),
       ]);
       const named = namesIn(modules);
-      const returning = await options.review.givesAccessAgain(
-        available ? modules.filter(isReady).map(findingModuleId) : [],
+      const returning = await options.review.returningAccess(
+        new Map(
+          available
+            ? modules.filter(isReady).map(({ offer }) => [offer.module.id, offer.returns] as const)
+            : [],
+        ),
       );
       return c.json(
         {
@@ -530,14 +531,10 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
         );
   });
 
-  const askAboutInstalled = (c: Context, verb: "back" | "remove" | "restart", module: string) =>
+  const askAboutInstalled = (c: Context, verb: "remove" | "restart", module: string) =>
     manifests.has(module)
       ? ask(c, { module, verb })
       : c.json({ code: "MODULE_NOT_INSTALLED" }, 404);
-  // The server knows whether there still is a version to go back to, and which.
-  routes.post(`${MODULE_PATH}/back`, ...asking, requireOwner, (c) =>
-    askAboutInstalled(c, "back", c.req.param("moduleId")),
-  );
   routes.post(`${MODULE_PATH}/remove`, ...asking, requireOwner, (c) =>
     askAboutInstalled(c, "remove", c.req.param("moduleId")),
   );

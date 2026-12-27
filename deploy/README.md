@@ -568,8 +568,7 @@ use, with
   module-requests/asked/      what the Dashboard asks for: empty files, the API's to write
   module-requests/told/       what was found and done, root's to write, the API's to read
   module-offers/              each module's newest release that suits, checked, root, 700
-  module-previous/            the version a module's last update replaced, while it can go back to it,
-                              root, 700
+  module-access/              the access that comes back with a module that was removed, root, 700
   module-change.journal       only while a module is being installed, updated or removed: its journal,
   module-change/              root, 600, and what it needs to finish or to put everything back
   history                     each install and upgrade, and when, root, 600
@@ -2322,7 +2321,6 @@ The file's name is the whole request, and what is in it is never read:
 | `.look` | Look for modules now |
 | `.install.<module>.<SHA-256 of the offer>` | Install exactly that offer |
 | `.update.<module>.<SHA-256 of the offer>` | Put exactly that offer in the place of the version installed |
-| `.back.<module>` | Put back the version the last update replaced |
 | `.remove.<module>` | Remove an installed module. Its data stays |
 | `.restart.<module>` | Start the API again: that module was turned on or off |
 
@@ -2365,33 +2363,44 @@ end is part of it.
 3. **The API stops,** and the Dashboard with it, for a few seconds. Paired screens keep playing. The
    package is put in module storage, or taken out of it. The approved migrations are applied, in one
    transaction, and no others.
-4. **The API starts.** The change is done once it is healthy, every module with it, and Doctor finds
-   nothing it did not find before. Only then does the modules record name what is installed.
+4. **The API starts behind a closed door:** the file `closed` in `module-requests/told`. It starts every
+   module, says so with the file `started` in `module-requests/asked`, and answers nobody. Doctor has to
+   find nothing it did not find before.
+5. **The change is decided.** The journal says so, and only then is the door opened.
+6. **The modules record** names what is installed, and the journal goes.
 
-**Anything that fails after step 2 is undone:** module storage as it was, and the API started again. If
-the server stops in the middle, the service deals with it when the host is back: a change whose API had
-not started yet is undone, and a later one is finished. While it can do neither, it tries again every
-two minutes, and the journal stays. A module's tables stay whatever becomes of its package
-([Installed modules](#installed-modules)).
+**Anything that fails before it is decided is undone:** module storage as it was, and the API started
+again. **Once it is decided it is only ever finished,** since people may be using it.
 
-**Updating.** Nothing updates by itself. Without migrations, an update is made as an install is. With
-them, the version before could not run with what the module has stored since, so:
+If the server stops in the middle, the service deals with it when the host is back. A change whose API
+had not started yet is undone. A later one is finished, unless it isn't decided and the platform isn't
+well with it. Until then nobody is answered by an API that isn't decided about, also when Docker starts
+it again by itself. While the service can do neither, it tries again every two minutes, and the journal
+stays. A module's tables stay whatever becomes of its package ([Installed modules](#installed-modules)).
+
+**Updating.** Nothing updates by itself. An update may change what the module has stored, with a migration
+or as the new version starts, so every one of them has a way back until it is decided:
 - with the API stopped, and before any migration, `scripts/module-tables.sh` copies the module's own
   tables to `module-change/tables`, and puts them back once in a transaction that is rolled back, so
   the way back is known to work;
-- Doctor is asked before the API starts, not after. Once the API is healthy, people may be using the
-  new version, so the update stays from then on, and the copy goes;
-- undoing it puts the tables back exactly as they were, and the migration history with them, in one
-  transaction. It changes nothing when something that isn't the module's would be lost with them.
+- undoing the update puts the tables back exactly as they were, and the migration history with them, in
+  one transaction. It changes nothing when something that isn't the module's would be lost with them;
+- once the update is decided the copy goes, before the door is opened, and with it the way back.
+  Stored files aren't copied, so a module must not remove one while it starts.
 
-**Going back.** The version an update without migrations replaced is kept in
-`<STATE_ROOT>/<instance>/module-previous/<module>`, until that module or the platform changes again, and
-the owner can put it back. After an update with migrations there is none.
+There is no way back to the old version afterwards. The Dashboard says so before the owner updates.
 
 **Who can use it.** Removing a module suspends its permissions, and the roles that list them keep them.
-Installing it again, or going back, gives them back, as `pnpm permissions:reactivate -- --module <id>`
-does: what they were, as far as the module still declares it. The owner's click approves that too. What
-is wider waits in Permission review. An update alone gives nobody anything new.
+- Right before a removal, the permissions that are active are written to
+  `<STATE_ROOT>/<instance>/module-access/<module>`. One that waits for review isn't among them.
+- An offer to install that module again names them in `returns`, so the owner approves them with it.
+- Once the install is decided, and before anyone is answered, exactly those are reactivated, as `pnpm
+  permissions:reactivate -- --permission <id>` does: what they were, as far as the module still
+  declares it. If that fails, the module is installed all the same, and they wait in Permission review.
+- Everything else waits there too: what waited before the removal, what the new version declares wider,
+  and all of a module that was removed without such a record, for example at a terminal.
+
+Access somebody took away in the meantime stays away. An update alone gives nobody anything new.
 
 **When tables can't be put back.** The journal says `undoing`, and **the API stays stopped**: starting it
 would run the old version on the new version's tables. The service tries again every two minutes, so

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  askToGoBack,
   askToInstall,
   askToLook,
   askToRemove,
@@ -50,13 +49,11 @@ describe("reading", () => {
     );
   });
 
-  it("reads an update, and which of what it can do is new, and what a module can go back to", () => {
-    const earlier = { until: "2026-12-20T18:00:00Z", version: "0.3.0" };
+  it("reads an update, and which of what it can do is new", () => {
     const [module] = parseModuleInstaller({
       ...VIEW,
-      installed: [{ ...INSTALLED.countdown, earlier, update: UPDATE }],
+      installed: [{ ...INSTALLED.countdown, update: UPDATE }],
     }).installed;
-    expect(module?.earlier).toEqual(earlier);
     expect(module?.update).toEqual({
       ...UPDATE,
       access: [
@@ -81,7 +78,6 @@ describe("reading", () => {
       { ...VIEW, lookedAt: "yesterday" },
       { ...VIEW, installed: [{ ...INSTALLED.signage, state: "asleep" }] },
       { ...VIEW, installed: [{ ...INSTALLED.signage, neededBy: ["countdown"] }] },
-      { ...VIEW, installed: [{ ...INSTALLED.signage, earlier: "0.3.0" }] },
       updated({ access: [{ kind: "names" }] }),
       updated({ access: [null] }),
       updated({ migrations: "none" }),
@@ -90,6 +86,7 @@ describe("reading", () => {
       updated({ repository: "example-org/signage" }),
       { ...VIEW, found: [{ ...OFFER, state: "free" }] },
       { ...VIEW, found: [{ ...OFFER, accessReturns: undefined }] },
+      { ...VIEW, found: [{ ...OFFER, accessWaits: "some" }] },
       { ...VIEW, found: [{ ...OFFER, digest: undefined }] },
       { ...VIEW, found: [{ ...OFFER, access: [{ kind: "everything" }] }] },
       { ...VIEW, found: [{ ...OFFER, access: [{ kind: "module", module: "signage" }] }] },
@@ -118,7 +115,6 @@ describe("asking", () => {
     const { config, send } = answering({ id: REQUEST.id }, 202);
     expect(await askToInstall(config, "announcements", OFFER.digest)).toBe(REQUEST.id);
     expect(await askToUpdate(config, "countdown", UPDATE.digest)).toBe(REQUEST.id);
-    expect(await askToGoBack(config, "countdown")).toBe(REQUEST.id);
     expect(await askToRemove(config, "countdown")).toBe(REQUEST.id);
     expect(await askToRestart(config, "countdown")).toBe(REQUEST.id);
     expect(await askToLook(config)).toBe(REQUEST.id);
@@ -139,7 +135,6 @@ describe("asking", () => {
         "/api/v1/module-installer/modules/countdown/update",
         JSON.stringify({ digest: UPDATE.digest }),
       ],
-      ["POST", "/api/v1/module-installer/modules/countdown/back", "{}"],
       ["POST", "/api/v1/module-installer/modules/countdown/remove", "{}"],
       ["POST", "/api/v1/module-installer/modules/countdown/restart", "{}"],
       ["POST", "/api/v1/module-installer/look", "{}"],

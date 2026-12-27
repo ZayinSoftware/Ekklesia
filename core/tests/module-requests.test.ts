@@ -67,16 +67,11 @@ describe("asking the server", () => {
     }
     const update = newModuleRequestId();
     await requests.ask(update, { digest: DIGEST, module: "calendar", verb: "update" });
-    for (const verb of ["back", "remove", "restart"] as const) {
+    for (const verb of ["remove", "restart"] as const) {
       await requests.ask(newModuleRequestId(), { module: "calendar", verb });
     }
     expect((await readdir(path.join(directory, "asked"))).map((name) => name.slice(33))).toEqual(
-      expect.arrayContaining([
-        `update.calendar.${DIGEST}`,
-        "back.calendar",
-        "remove.calendar",
-        "restart.calendar",
-      ]),
+      expect.arrayContaining([`update.calendar.${DIGEST}`, "remove.calendar", "restart.calendar"]),
     );
     expect(await requests.told(update)).toMatchObject({
       module: "calendar",

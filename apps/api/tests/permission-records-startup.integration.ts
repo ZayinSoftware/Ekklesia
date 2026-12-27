@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -25,7 +25,8 @@ import {
 /**
  * ADR 0087 §3 with the real API: an image started ahead of migration 0018 still starts and is ready,
  * logs one sanitized line, and records the permission records once the migration is applied, without
- * a restart. And ADR 0143 §6: a start whose modules don't all start takes nobody's access away.
+ * a restart. And ADR 0143 §6: a start whose modules don't all start, or whose change of modules isn't decided to
+ * stay, takes nobody's access away.
  */
 
 const coreMigrationsDirectory = path.join(
@@ -182,15 +183,15 @@ async function modulesWith(
   return modulesDirectory;
 }
 
-describe("a start whose module doesn't start (ADR 0143 §6)", () => {
-  it("records a new permission, and what a module no longer declares only once every module has started", async () => {
+describe("a start whose module doesn't start, or may not stay (ADR 0143 §6)", () => {
+  it("records a new permission, and what a module no longer declares only once the change stays", async () => {
     const name = `ekk_failstart_${process.pid}_${randomBytes(3).toString("hex")}`;
     databases.add(name);
     const restricted = await createRestrictedDatabase(name);
     const root = await mkdtemp(path.join(tmpdir(), "ekklesia-failed-start-modules-"));
     const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const pool = new Pool({ connectionString: restricted.runtimeUrl });
-    const start = async (modules: string) => {
+    const start = async (modules: string, moduleRequestsDirectory?: string) => {
       const port = await reservePort();
       const origin = `http://127.0.0.1:${port}`;
       return startApi(
@@ -209,7 +210,7 @@ describe("a start whose module doesn't start (ADR 0143 §6)", () => {
           },
           { environment: "development" },
         ),
-        { modulesDirectoryOverride: modules },
+        { moduleRequestsDirectory, modulesDirectoryOverride: modules },
       );
     };
     const states = async () =>
@@ -241,10 +242,22 @@ describe("a start whose module doesn't start (ADR 0143 §6)", () => {
         "people.write": "active",
       });
 
-      // The same update once it does come up: recorded before the API answers.
-      const running = await start(
-        await modulesWith(root, next, { starts: true, version: "2.0.1" }),
+      // One that comes up and isn't decided to stay yet (ADR 0143 §5): the same.
+      const requests = path.join(root, "module-requests");
+      await Promise.all(
+        ["asked", "told"].map((part) => mkdir(path.join(requests, part), { recursive: true })),
       );
+      await writeFile(path.join(requests, "told", "closed"), "closed\n");
+      const undecided = start(
+        await modulesWith(root, next, { starts: true, version: "2.0.1" }),
+        requests,
+      );
+      await vi.waitFor(() => access(path.join(requests, "asked", "started")), 30_000);
+      expect(await states()).toMatchObject({ "people.notes": "active" });
+
+      // Once it does: recorded before the API answers.
+      await rm(path.join(requests, "told", "closed"));
+      const running = await undecided;
       expect(await states()).toEqual({
         "people.notes": "dormant",
         "people.read": "active",

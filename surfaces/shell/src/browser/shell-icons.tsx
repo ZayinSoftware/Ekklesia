@@ -110,8 +110,8 @@ export const SHELL_ICONS = Object.freeze({
   overview: LayoutDashboard,
   /** A link that leaves the Dashboard, in a tab of its own. */
   opensElsewhere: ArrowUpRight,
-  /** Taking a module back a version, turning it on or off, and removing it. */
-  goBack: Undo2,
+  /** What an update can't undo; turning a module on or off, and removing it. */
+  noWayBack: Undo2,
   power: Power,
   remove: Trash2,
   restart: RotateCw,

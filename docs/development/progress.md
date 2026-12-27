@@ -1056,13 +1056,14 @@ checks one thing, anywhere or in one of your own areas. It is not recorded, and 
 milestone) has two parts. On the server, `ekklesia-install maintenance modules` looks at the releases of
 the catalog's modules about once a day. It checks each one's release authorization, package and
 migration plan, and keeps the newest that suits as an offer. It installs exactly the offer it is asked
-for, updates a module to it, or removes a module and keeps its data. A change that fails is undone, the
-tables an update changed included, and one that a power cut interrupts is finished or undone when the
-host is back. The API stops at once when it is told to, even while an open page keeps asking. **Settings
-→ Discover** and **Installed** ask for it: the owner sees in plain words what a module can do, and
-follows the change to its end, also over the seconds the API is away. The owner can go back to the
-version before an update that changed nothing stored. Whoever could use a module can again once it is
-back, and a start that fails suspends nobody's access ([Modules from the
+for, updates a module to it, or removes a module and keeps its data. A change that fails is undone, and
+one that a power cut interrupts is finished or undone when the host is back. Before an update the
+module's tables are copied, and one that fails puts them back. The API answers nobody until the change
+is decided, and nothing undoes it from then on: there is no way back from an update yet. The API stops
+at once when it is told to, even while an open page keeps asking. **Settings → Discover** and
+**Installed** ask for it: the owner sees in plain words what a module can do, and follows the change to
+its end, also over the seconds the API is away. Whoever could use a module can again once it is back,
+and a permission that waited for a decision waits on ([Modules from the
 Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
 
 ## Stage 2: accounts, access, and data protection

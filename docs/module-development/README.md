@@ -1893,6 +1893,17 @@ Entrypoint imports must have no top-level side effects. Modules are trusted back
 evaluation cannot be rolled back. Keep registration declarative; open resources in `start` and
 close them in `stop`.
 
+### `start()` runs before anyone is answered
+
+When a module is installed or updated from the Dashboard, the new version starts before the platform
+answers anybody. If it doesn't start, the update is undone, and your module's tables are put back as
+they were ([Modules from the Dashboard](../../deploy/README.md#modules-from-the-dashboard)). So:
+
+- `start` may change your own rows, but **must not remove a stored file**: files aren't put back, and
+  the version before still needs them. Remove them later, once the module is in use.
+- An update can be started more than once before it is decided. Write `start` so that a second run does
+  no harm.
+
 ### `stop()` may run after a partially completed `start()`
 
 If your `start` hook throws, **your own `stop` hook runs first**, ahead of the previously started

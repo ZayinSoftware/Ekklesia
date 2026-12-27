@@ -13,7 +13,7 @@ import {
 export type ModuleRequest =
   | { readonly verb: "look" }
   | { readonly verb: "install" | "update"; readonly module: string; readonly digest: string }
-  | { readonly verb: "back" | "remove" | "restart"; readonly module: string };
+  | { readonly verb: "remove" | "restart"; readonly module: string };
 
 export interface ToldModuleRequest {
   readonly id: string;
@@ -38,7 +38,7 @@ export interface ModuleRequests {
 }
 
 const REQUEST_ID = /^[0-9a-f]{32}$/u;
-const ASKED = /^([0-9a-f]{32})\.(look|install|update|back|remove|restart)(?:\.([a-z][a-z0-9-]*))?/u;
+const ASKED = /^([0-9a-f]{32})\.(look|install|update|remove|restart)(?:\.([a-z][a-z0-9-]*))?/u;
 
 export function newModuleRequestId(): string {
   return randomBytes(16).toString("hex");
@@ -51,7 +51,6 @@ function requestName(id: string, request: ModuleRequest): string {
     case "install":
     case "update":
       return `${id}.${request.verb}.${request.module}.${request.digest}`;
-    case "back":
     case "remove":
     case "restart":
       return `${id}.${request.verb}.${request.module}`;
