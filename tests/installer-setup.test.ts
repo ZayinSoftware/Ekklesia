@@ -229,7 +229,7 @@ const did = async () => (await read("did")).trim().split("\n").filter(Boolean);
 /** What setup keeps on the disk, beside what it was opened with. */
 const kept = async () =>
   (await readdir(path.join(work, "home")))
-    .filter((name) => !["address", "checkout", "image", "release", "spare"].includes(name))
+    .filter((name) => !["address", "checkout", "image", "release", "spare", "used"].includes(name))
     .sort();
 
 /** Every file there is, with what it holds. */
@@ -1371,11 +1371,9 @@ describe("bringing an installation back", () => {
     );
   }
 
+  type Found = Partial<Record<keyof typeof BACKUP, string>>;
   /** The installer looks, and writes what it found. */
-  async function finds(
-    found: Partial<Record<keyof typeof BACKUP, string>> = {},
-    ...lines: string[]
-  ): Promise<unknown> {
+  async function looks(found: Found = {}, ...lines: string[]): Promise<unknown> {
     const facts = Object.entries({ ...BACKUP, ...found }).map(
       ([name, value]) => `${name}=${value}`,
     );
@@ -1387,10 +1385,20 @@ describe("bringing an installation back", () => {
     await run("command_work");
     return await shown();
   }
+  /** The same, and the person says that an old server nothing is heard of is switched off. */
+  async function finds(found?: Found, ...lines: string[]): Promise<unknown> {
+    const { heard, old } = (await looks(found, ...lines)) as { heard?: string; old?: string };
+    if (old === "silent") {
+      expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "running" });
+      expect(await ask({ ask: "switched-off" })).toEqual({ ok: true });
+      expect(heard === undefined || Date.parse(heard) < Date.now()).toBe(true);
+    }
+    return await shown();
+  }
   const FOUND = {
     address: "https://grace.local",
     backup: BACKUP.completed,
-    old: "off",
+    old: "switched-off",
     place: "Büro NAS",
     reach: "church",
     stage: "found",
@@ -1700,6 +1708,34 @@ describe("bringing an installation back", () => {
     });
   });
 
+  it("takes no silence for an old server that is switched off", async () => {
+    await backups();
+    await ask(FIND);
+    const silent = { ...FOUND, old: "silent" };
+    expect(await looks()).toEqual(silent);
+    expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "running" });
+    // It answers after all, whatever the person says.
+    await writeFile(path.join(work, "names"), "grace.local 192.168.1.10\n");
+    expect(await ask({ ask: "switched-off" })).toEqual({ ok: true });
+    expect(await shown()).toEqual({ ...FOUND, old: "running" });
+    expect(await ask({ ask: "switched-off" })).toEqual({ ok: false, problem: "stage" });
+    await rm(path.join(work, "names"));
+    // It ran until now, so its newest backup is looked for again.
+    expect(await ask({ ask: "old" })).toEqual({ ok: true });
+    expect(await looks()).toEqual(silent);
+    expect(await ask({ ask: "switched-off" })).toEqual({ ok: true });
+    expect(await shown()).toEqual(FOUND);
+    // The person's word holds until something is heard of it.
+    expect(await ask({ ask: "old" })).toEqual({ ok: true });
+    expect(await shown()).toEqual(FOUND);
+    await writeFile(path.join(work, "names"), "grace.local 192.168.1.10\n");
+    expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "running" });
+    await rm(path.join(work, "names"));
+    expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+    expect(await shown()).toMatchObject({ job: "find", stage: "working" });
+    expect(await looks()).toEqual(silent);
+  });
+
   describe("from a server that would see this one take over", () => {
     const CLAIMS_KEY = "ab".repeat(32);
     /** The old server's claim on the backup place, and its sign of life, so many seconds ago. */
@@ -1793,13 +1829,49 @@ describe("bringing an installation back", () => {
       expect(await shown()).toMatchObject({ job: "takeover", problem: "checks", stage: "stopped" });
     });
 
+    it("asks again when it falls silent before it has said that it stopped", async () => {
+      await backups();
+      await claims("in-charge", 20);
+      await ask(FIND);
+      await finds(seen);
+      await ask({ ask: "anyway" });
+      await ask({ ask: "restore" });
+      await restores();
+      await run("command_work");
+      await writeFile(path.join(work, "asked"), "");
+      const silent = { ...FOUND, job: "takeover", old: "silent", stage: "stopped" };
+      await writeFile(path.join(work, "home/state"), "stage=working\njob=takeover\n");
+      await writeFile(path.join(work, "run/job"), "takeover\n");
+      await run(
+        `setup_facts_set reach church address https://grace.local backup ${BACKUP.completed} place "Büro NAS" old agreed`,
+      );
+      await installer(
+        `printf '%s\\n' "$*" >>"${work}/asked"; : >"${work}/state/claims-waiting"`,
+        '[[ "$*" == *--old-server-off ]] || { echo "ekklesia-install: x gave no word that it has stopped, and may y." >&2; exit 1; }',
+      );
+      await run("command_work");
+      expect(await shown()).toEqual({ ...silent, problem: "running" });
+      // Only the person's word brings it further.
+      expect(await ask({ ask: "again" })).toEqual({ ok: true });
+      await run("command_work");
+      expect(await shown()).toEqual({ ...silent, problem: "running" });
+      expect(await ask({ ask: "switched-off" })).toEqual({ ok: true });
+      await run("command_work");
+      expect(await shown()).toMatchObject({ old: "switched-off", stage: "ready" });
+      const told = (await read("asked")).trim().split("\n");
+      expect(told.map((line) => line.endsWith(" --old-server-off"))).toEqual([false, false, true]);
+    });
+
     it("looks for the newest again once that one has stopped, or was moved from", async () => {
       const LATER = "20261225T093000Z-5e5e5e5e";
       const looking = { job: "find", stage: "working" };
       await backups();
       await claims("in-charge", 400);
       await ask(FIND);
-      expect(await finds(seen)).toEqual(FOUND);
+      // Since when nothing was heard of it, by this server's clock.
+      const { heard, ...found } = (await finds(seen)) as { heard: string };
+      expect(found).toEqual(FOUND);
+      expect(Math.abs(Date.now() - 400_000 - Date.parse(heard))).toBeLessThan(60_000);
       expect(await ask({ ask: "anyway" })).toEqual({ ok: false, problem: "stage" });
       await claims("in-charge", 0);
       expect(await ask({ ask: "old" })).toEqual({ ok: true });
@@ -1808,13 +1880,14 @@ describe("bringing an installation back", () => {
       await claims("in-charge", 400);
       expect(await ask({ ask: "old" })).toEqual({ ok: true });
       expect(await shown()).toMatchObject(looking);
-      expect(await finds(seen)).toEqual(FOUND);
+      expect(await finds(seen)).toMatchObject(FOUND);
       // It was turned on again and moved from, and this page still has the one from before that.
       await claims("released", 0, `move ${LATER}`);
       expect(await ask({ ask: "restore" })).toEqual({ ok: true });
       expect(await shown()).toMatchObject(looking);
       const newest = { completed: "2026-12-25T09:31:40Z", run: LATER };
-      const last = { ...FOUND, backup: newest.completed };
+      // It said so itself, so nobody is asked.
+      const last = { ...FOUND, backup: newest.completed, old: "off" };
       expect(await finds({ ...seen, ...newest })).toEqual(last);
       expect(await ask({ ask: "restore" })).toEqual({ ok: true });
       expect(await shown()).toEqual({ ...last, job: "restore", stage: "working" });
@@ -1828,10 +1901,10 @@ describe("bringing an installation back", () => {
       const looks = `echo look >>"${work}/looks"`;
       await writeFile(path.join(work, "looks"), "");
       await finds(seen, looks);
-      expect(await shown()).toEqual(FOUND);
+      expect(await shown()).toEqual({ ...FOUND, old: "off" });
       expect(await read("looks")).toBe("look\nlook\n");
       expect(await ask({ ask: "old" })).toEqual({ ok: true });
-      expect(await shown()).toEqual(FOUND);
+      expect(await shown()).toEqual({ ...FOUND, old: "off" });
       await ask({ ask: "run", run: OLDER });
       await finds({ ...seen, run: OLDER });
       await claims("released", 0, "move 20261225T103000Z-6f6f6f6f");
@@ -1852,7 +1925,7 @@ describe("bringing an installation back", () => {
       await state("stage=found");
       await claims("in-charge", 0, "left");
       await ask(FIND);
-      expect(await finds(seen)).toMatchObject({ newer: "-", old: "off" });
+      expect(await finds(seen)).toMatchObject({ newer: "-", old: "switched-off" });
       // While it runs, it is turned off first, as one that can't see the place.
       await writeFile(path.join(work, "names"), "grace.local 192.168.1.10\n");
       expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "running" });
@@ -3517,6 +3590,28 @@ sleep() { printf 'eth0\n' >"$WORK/addresses"; }
     expect(await readdir(work)).not.toContain("run");
   });
 
+  it("ends a day after the browser's last use, however often the server restarts", async () => {
+    await ask(PAIRED);
+    await ask(TRIAL);
+    const used = path.join(work, "home", "used");
+    const hours = async () => (Date.now() - (await stat(used)).mtimeMs) / 3_600_000;
+    const ago = (count: number) => new Date(Date.now() - count * 3_600_000);
+    await utimes(used, ago(23), ago(23));
+    expect((await restart()).code).toBe(0);
+    expect(await did()).toContain(START);
+    // Coming back was not a use.
+    expect(await hours()).toBeGreaterThan(22);
+    await utimes(used, ago(25), ago(25));
+    const late = await restart();
+    expect(late.code, late.err).toBe(0);
+    expect(await did()).not.toContain(START);
+    expect(await read("home/pairing")).toBe("");
+    expect(await readdir(path.join(work, "system"))).toEqual([]);
+    expect(await readdir(work)).not.toContain("run");
+    // What was answered stays for whoever runs the line again.
+    expect(await kept()).toEqual(["answers", "state"]);
+  });
+
   it("is over once setup has closed", async () => {
     await ask(PAIRED);
     expect((await run("command_close")).code).toBe(0);
@@ -3580,7 +3675,7 @@ describe("closing", () => {
       expect((await run("command_rest")).code).toBe(0);
       return !(await readdir(work)).includes("run");
     };
-    const used = path.join(work, "run", "used");
+    const used = path.join(work, "home", "used");
     await writeFile(used, "");
     const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000);
     await utimes(used, ago(23), ago(23));
@@ -3593,7 +3688,7 @@ describe("closing", () => {
   });
 
   it("starts over at a request, which is use", async () => {
-    const used = path.join(work, "run", "used");
+    const used = path.join(work, "home", "used");
     const before = new Date(Date.now() - 90_000_000);
     await writeFile(used, "");
     await utimes(used, before, before);
