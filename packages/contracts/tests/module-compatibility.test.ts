@@ -212,12 +212,12 @@ describe("development versions (ADR 0082)", () => {
   it("are checked as their explicit compatibility target, exactly as that release would be", () => {
     const development = "0.2.0-development";
     expect(developmentCompatibilityTarget(development)).toBe("0.2.14");
-    // The template, modules built on the first npm release, Signage 0.3.0, Signage 0.2.0 (manifest
+    // The template, modules built on earlier npm releases, Signage 0.3.0, Signage 0.2.0 (manifest
     // 9), and SDK ranges.
     for (const range of [
       ">=0.2.14 <0.3.0",
+      ">=0.2.13 <0.3.0",
       ">=0.2.12 <0.3.0",
-      "^0.2.12",
       ">=0.2.10 <0.3.0",
       ">=0.2.10",
       "^0.2.6",

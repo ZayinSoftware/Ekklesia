@@ -132,17 +132,17 @@ import it yourself, because what it exports is the platform's, not a supported a
     "build": "tsc --project tsconfig.build.json && ekklesia-build-module-ui"
   },
   "dependencies": {
-    "@ekklesia/module-database": "^0.2.12",
-    "@ekklesia/module-sdk": "^0.2.12",
-    "@ekklesia/module-ui-sdk": "^0.2.12",
-    "@ekklesia/ui": "^0.2.12",
+    "@ekklesia/module-database": "^0.2.13",
+    "@ekklesia/module-sdk": "^0.2.13",
+    "@ekklesia/module-ui-sdk": "^0.2.13",
+    "@ekklesia/ui": "^0.2.13",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
   "devDependencies": {
-    "@ekklesia/module-pack": "0.2.12",
-    "@ekklesia/module-ui-build": "^0.2.12",
-    "@ekklesia/typescript-config": "^0.2.12",
+    "@ekklesia/module-pack": "0.2.13",
+    "@ekklesia/module-ui-build": "^0.2.13",
+    "@ekklesia/typescript-config": "^0.2.13",
     "typescript": "7.0.2"
   }
 }
@@ -186,20 +186,20 @@ range, when you add them; never add them without one.
 - **An exact version** installs exactly that release:
 
   ```bash
-  pnpm add @ekklesia/module-sdk@0.2.12
-  npm install --save-exact @ekklesia/module-sdk@0.2.12
+  pnpm add @ekklesia/module-sdk@0.2.13
+  npm install --save-exact @ekklesia/module-sdk@0.2.13
   ```
 
   Pin `@ekklesia/module-pack` this way.
 - **`next`** is the newest pre-release. pnpm and npm write the version it resolved to into your
-  `package.json`, as `^0.2.12`:
+  `package.json`, as `^0.2.13`:
 
   ```bash
   pnpm add @ekklesia/module-sdk@next
   ```
-- **A range** such as `^0.2.12` or `>=0.2.12 <0.3.0` selects the newest release inside it,
+- **A range** such as `^0.2.13` or `>=0.2.13 <0.3.0` selects the newest release inside it,
   pre-releases included, whatever `latest` names. Ekklesia's pre-releases have ordinary numeric
-  versions such as `0.2.12`, not semver pre-release suffixes such as `-rc.1`, so a range matches
+  versions such as `0.2.13`, not semver pre-release suffixes such as `-rc.1`, so a range matches
   them like any other version.
 - **`latest`** is the newest full release. Until the first one exists, it names `0.0.0-stage`. That
   is an empty placeholder npm made when the packages were first staged. It is deprecated, and it is
@@ -728,11 +728,11 @@ reads it beside versions 8 and 9.
 **Which Core loads it.** Release 0.2.9 published the contract, but its Core refuses a version 10
 module. Core reads version 10 from **0.2.10**, the first release that includes Stage 2 task 5.
 Loading is not everything, though: account events, route scopes, scope directories, and relationship
-grants all arrived in **0.2.12**, the first release on npm, so a version 10 module that uses them
-declares `"platform": ">=0.2.12 <0.3.0"`. `moduleSdk` is the oldest Module SDK whose API your code
-uses; at runtime the SDK is always the platform's own version, so the platform range decides where the
-module loads. A version 10 manifest
-whose platform range admits anything older is refused
+grants all arrived in **0.2.12**, the first release on npm. Start a version 10 module at **0.2.13**
+(`"platform": ">=0.2.13 <0.3.0"`): 0.2.12's installer refuses every release, so it can't install a
+released module (#390). `moduleSdk` is the oldest Module SDK whose API your code uses; at runtime the
+SDK is always the platform's own version, so the platform range decides where the module loads. A
+version 10 manifest whose platform range admits anything older is refused
 (`MANIFEST_COMPATIBILITY_PLATFORM_PRECEDES_MANIFEST_VERSION`): an older Core would refuse the whole
 module, and a refused module stops the platform from starting. See
 [Compatibility ranges](#compatibility-ranges).
