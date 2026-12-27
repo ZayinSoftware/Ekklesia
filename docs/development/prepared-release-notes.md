@@ -78,6 +78,15 @@ the run stopped is found stopped.
 
 No migration, and no API, permission, or module contract changes.
 
+## A backup or check no longer stops over a container that has just ended (#332)
+
+**For operators:** a backup, a weekly restore check or a run of the installer could, now and then, stop
+with "a Docker container of project … exists that this installation did not create (or Docker could not
+say who did)", and say to choose another instance name, though nothing was wrong. It happened when one
+of the installation's own short-lived backup containers, such as the copy made every 5 minutes, ended
+at the moment the run looked at it. The run now looks again, and passes over a container that is gone.
+One that is still there and isn't this installation's is refused as before.
+
 ## Password-reset links are stored only as hashes (ADR 0121)
 
 **For operators. Migration `core:0027_password_reset_stored_hashed` is applied by `pnpm
