@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-08-27
+- A path for files over 32 MiB decided by: [0139](0139-large-uploads-in-pieces.md)
 - Supersedes: none
 - Related: [ADR 0015](0015-static-module-http-routing-and-runtime-lifecycle.md),
   [ADR 0017](0017-public-request-perimeter-hardening.md),
