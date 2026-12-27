@@ -189,7 +189,7 @@ describe("a claim", () => {
     expect(await claimFiles(share)).toContain("00000002.claim");
     expect(await verdict()).toBe("here 1 2 1");
     expect((await old.run("status_claims")).output).toContain(
-      "the backup share holds claims that are not this installation's: they do not count",
+      "a newer claim on the backup share can't be read, so another server may be in charge. When none is, run the installer again with --old-server-off",
     );
     // A copy of a genuine one under a higher number, one changed, an empty one, and one cut short; one
     // whose claim is gone; and one that was given up, whatever it says.
@@ -210,6 +210,11 @@ describe("a claim", () => {
     await writeFile(path.join(share, CLAIMS, "00000008.claim"), genuine);
     await mkdir(path.join(share, CLAIMS, "00000008.outcome"));
     expect(await verdict()).toBe("here 1 8 6");
+    // It goes on by the one it has, and makes one above them only when a person knows that no other runs.
+    expect((await old.run("claims_first")).code).toBe(0);
+    expect(await verdict()).toBe("here 1 8 6");
+    expect((await old.run("claims_old_off=1; claims_first")).code).toBe(0);
+    expect(await verdict()).toBe("here 9 9 0");
   });
 
   it("counts once its outcome is there, and not when that is that it was given up", async () => {
