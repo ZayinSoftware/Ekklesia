@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-08-23
+- Amended by: [0143](0143-modules-are-installed-from-the-dashboard.md) §6: while a change of modules
+  isn't decided yet, storing, replacing or deleting an object waits.
 - Objects uploaded through Core and accepted by a module decided by: [0139](0139-large-uploads-in-pieces.md)
 - Extends: [0004](0004-replace-unmaintained-minio.md),
   [0016](0016-module-database-access.md),
