@@ -260,6 +260,9 @@ describe("the backup that was found", () => {
     expect(asked).toEqual([{ ask: "switched-off" }]);
     await show({ ...FOUND, old: "silent" });
     expect(text()).toContain("It doesn't answer, but it may still be running.");
+    // It was to stop by itself, and fell silent.
+    await show({ ...FOUND, job: "takeover", old: "silent", problem: "running", stage: "stopped" });
+    expect(heading()).toBe("Is the old server switched off?");
     await show({ ...FOUND, old: "switched-off" });
     expect(heading()).toBe("Found your backup");
     expect(text()).toContain("The old server is off");

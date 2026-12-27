@@ -1595,6 +1595,39 @@ describe("bringing an installation back", () => {
       ]);
     });
 
+    it("asks again when it falls silent before it has said that it stopped", async () => {
+      await backups();
+      await claims("in-charge", 20);
+      await ask(FIND);
+      await finds(seen);
+      await ask({ ask: "anyway" });
+      await ask({ ask: "restore" });
+      await restores();
+      await run("command_work");
+      await writeFile(path.join(work, "asked"), "");
+      const silent = { ...FOUND, job: "takeover", old: "silent", stage: "stopped" };
+      await writeFile(path.join(work, "home/state"), "stage=working\njob=takeover\n");
+      await writeFile(path.join(work, "run/job"), "takeover\n");
+      await run(
+        `setup_facts_set reach church address https://grace.local backup ${BACKUP.completed} place "Büro NAS" old agreed`,
+      );
+      await installer(
+        `printf '%s\\n' "$*" >>"${work}/asked"; : >"${work}/state/claims-waiting"`,
+        '[[ "$*" == *--old-server-off ]] || { echo "ekklesia-install: x gave no word that it has stopped, and may y." >&2; exit 1; }',
+      );
+      await run("command_work");
+      expect(await shown()).toEqual({ ...silent, problem: "running" });
+      // Only the person's word brings it further.
+      expect(await ask({ ask: "again" })).toEqual({ ok: true });
+      await run("command_work");
+      expect(await shown()).toEqual({ ...silent, problem: "running" });
+      expect(await ask({ ask: "switched-off" })).toEqual({ ok: true });
+      await run("command_work");
+      expect(await shown()).toMatchObject({ old: "switched-off", stage: "ready" });
+      const told = (await read("asked")).trim().split("\n");
+      expect(told.map((line) => line.endsWith(" --old-server-off"))).toEqual([false, false, true]);
+    });
+
     it("goes on once it gives no more sign of life, or was moved from", async () => {
       await backups();
       await claims("in-charge", 400);

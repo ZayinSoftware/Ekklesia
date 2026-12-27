@@ -1392,8 +1392,14 @@ request_old() {
 }
 
 # The person says that it is switched off, and stays off. Only for one that nothing is heard of: nobody
-# else can tell (ADR 0136 §8). One that answers after all is shown as it is.
+# else can tell (ADR 0136 §8). One that answers after all is shown as it is. One that fell silent only
+# once this server had taken over is waited for no longer, and this one goes on.
 request_switched_off() {
+  if [[ "$(setup_fact stage) $(setup_fact job) $(setup_fact old)" == "stopped takeover silent" ]]; then
+    setup_facts_set old switched-off
+    setup_with_kit takeover
+    return 0
+  fi
   [[ "$(setup_fact stage)" == found && "$(setup_fact old)" == silent ]] || {
     setup_refuse stage
     return 0
@@ -1508,6 +1514,7 @@ setup_takeover() {
   local name status=0
   local -a kit=() provision=(tunnel-provision --answers "$(setup_answers_file)")
   [[ ! -f "$(setup_kit)" ]] || kit=(--kit "$(setup_kit)")
+  [[ "$(setup_fact old)" != switched-off || ! -f "$state_directory/claims-waiting" ]] || kit+=(--old-server-off)
   setup_install /dev/null "${kit[@]}" || status=$?
   if ((status == 0)) && [[ "$(setup_fact reach)" == tunnel ]]; then
     setup_facts_set step tunnel
@@ -1624,6 +1631,11 @@ setup_worked() {
     fi
     # The account is there. What is left needs no password.
     setup_facts_set job install
+  fi
+  # The old server was to stop by itself, and did not say that it has (claims_take_over).
+  if [[ "$job" == takeover && "$reason" == *" gave no word that it has stopped"* ]]; then
+    setup_facts_set stage stopped old silent heard "" problem running details ""
+    return 0
   fi
   setup_facts_set stage stopped problem "$(setup_problem "$(setup_fact step)" "$job")" details "$reason"
 }

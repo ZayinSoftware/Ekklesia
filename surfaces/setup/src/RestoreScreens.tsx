@@ -97,12 +97,15 @@ function OldServerScreen(props: RestoreProps & { readonly go: () => void }): Rea
   );
 }
 
-/** Nothing is heard of the old server. That it is off, only a person can see (ADR 0136 §8). */
-function SilentServerScreen({ ask, state }: RestoreProps): ReactElement {
+/**
+ * Nothing is heard of the old server. That it is off, only a person can see (ADR 0136 §8): before a backup
+ * is brought back, and again when it was to stop by itself and fell silent instead.
+ */
+export function SilentServerScreen({ ask, state }: RestoreProps): ReactElement {
   const { asking, refused, send } = useAsk(ask);
   return (
     <Step
-      current="Backup"
+      current={state.stage === "found" ? "Backup" : "Restoring"}
       steps={restoreSteps(state.reach)}
       title="Is the old server switched off?"
     >

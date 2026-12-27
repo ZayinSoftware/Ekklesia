@@ -335,10 +335,8 @@ describe("two servers that claim at once", () => {
     }`;
 
   it.each([
-    // Its number was empty when it was given up.
     ["number", "0 4", "3 4"],
-    // Its claim was whole, so it counts for the other one, which steps back. Its own server claims anew.
-    ["written", "3 3", "0 4"],
+    ["written", "0 4", "3 4"],
   ])("leave one in charge however late a claim goes on after its %s", async (step, now, late) => {
     const { old, new: next, share } = await moved();
     await old.claim("released", "move");
@@ -362,10 +360,7 @@ describe("two servers that claim at once", () => {
     await old.claim("released", "move");
     const cut = await old.run(`EKKLESIA_INSTALL_FAULT=claim:${step}\n${MAKE}`);
     expect(cut.output).toContain(`fault injected at claim:${step}`);
-    const first = await next.run(MAKE);
-    // One that was whole, or done, is the server in charge: a takeover looks at it again.
-    expect(first.output).toBe({ number: "0 4\n", sealed: "0 4\n", written: "3 3\n" }[step]);
-    if (step === "written") expect((await next.run(MAKE)).output).toBe("0 4\n");
+    expect((await next.run(MAKE)).output).toBe("0 4\n");
     expect((await old.run(MAKE)).output).toBe("0 5\n");
   });
 
@@ -744,13 +739,13 @@ describe("a takeover claims before it leaves isolation", () => {
       ].join("\n"),
     );
     expect(result.code, result.output).toBe(0);
-    expect(result.output).toContain("Waiting for old-server to stop, five minutes at most:");
-    expect(result.output).toContain("    old-server has stopped.\nIN-CHARGE\n");
+    expect(result.output).toContain("Waiting for old-server to stop:");
+    expect(result.output).toContain("    old-server is off.\nIN-CHARGE\n");
     expect(await next.installation.lines("waits")).toEqual(["sleep 10", "sleep 10", "sleep 10"]);
     expect(await next.installation.exists("state/claims-waiting")).toBe(false);
   });
 
-  it("waits no longer than five minutes without a sign of life, and again after an interruption", async () => {
+  it("stays isolated when that server falls silent instead, until a person says that it is off", async () => {
     const { old, new: next, share } = await moved();
     await restored(next, "1 running old-server");
     const cut = await next.run(`EKKLESIA_INSTALL_FAULT=claims:taken\n${TAKE}`);
@@ -759,16 +754,26 @@ describe("a takeover claims before it leaves isolation", () => {
       /^[0-9a-f]{32} old-server\n$/u,
     );
     const alive = path.join(share, CLAIMS, `${await old.id()}.alive`);
-    const again = await next.run(
-      [
-        // The power went on the old one: its last sign grows older.
-        `without_lock() { echo "$*" >>"$WORK/waits"; touch -d "$((100 * $(wc -l <"$WORK/waits"))) seconds ago" ${JSON.stringify(alive)}; }`,
-        TAKE,
-      ].join("\n"),
+    const NO_WORD =
+      "old-server gave no word that it has stopped, and may only be cut off from the backup share.";
+    // One that goes on giving signs of life is not off, whatever a person says.
+    const running = await next.run(
+      `without_lock() { echo "$*" >>"$WORK/running"; touch ${JSON.stringify(alive)}; }; claims_old_off=1\n${TAKE}`,
     );
-    expect(again.code, again.output).toBe(0);
-    expect(again.output).toContain("IN-CHARGE");
+    expect(running.code).toBe(1);
+    expect(running.output).toContain(NO_WORD);
+    expect((await next.installation.lines("running")).length).toBe(60);
+    // The power went on the old one, or its way to the share: its last sign grows older.
+    const silent = `without_lock() { echo "$*" >>"$WORK/waits"; touch -d "$((100 * $(wc -l <"$WORK/waits"))) seconds ago" ${JSON.stringify(alive)}; }`;
+    const again = await next.run(`${silent}\n${TAKE}`);
+    expect(again.code).toBe(1);
+    expect(again.output).toContain(NO_WORD);
+    expect(again.output).not.toContain("IN-CHARGE");
     expect((await next.installation.lines("waits")).length).toBe(3);
+    const off = await next.run(`claims_old_off=1\n${TAKE}`);
+    expect(off.code, off.output).toBe(0);
+    expect(off.output).toContain("IN-CHARGE");
+    expect(await next.installation.exists("state/claims-waiting")).toBe(false);
     expect((await claimFiles(share)).length).toBe(2);
   });
 

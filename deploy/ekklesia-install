@@ -177,6 +177,7 @@ usage() {
   cat >&2 <<'EOF'
 Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--answers FILE]
        ekklesia-install install [--answers FILE] [--instance NAME] [--kit FILE]
+                        [--old-server-off]
        ekklesia-install status  [--answers FILE] [--instance NAME]
        ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install fence   [--answers FILE] [--instance NAME] [--confirm NAME]
@@ -14840,7 +14841,9 @@ claims_number_file() { printf '%s/%08d.%s' "$(claims_directory)" "$1" "$2"; }
 
 # claims_settle: no number is taken above a pending one. Whoever took it has a minute to seal it. Then it
 # is given up here, by making that seal: its server finds the seal there, however late it goes on, and
-# knows that its claim failed. Fails when the share would not say, or take the seal.
+# knows that its claim failed, whatever it had written. This one knows it too then (claims_void). Fails
+# when the share would not say, or take the seal.
+claims_void=0
 claims_settle() {
   local number="$claim_pending"
   ((number)) || return 0
@@ -14849,7 +14852,7 @@ claims_settle() {
     claims_read || return 1
     ((claim_pending == number)) || return 0
   done
-  claims_create "$(claims_number_file "$number" seal)" || true
+  ! claims_create "$(claims_number_file "$number" seal)" || claims_void="$number"
   claims_read && ((claim_pending != number))
 }
 
@@ -14866,7 +14869,7 @@ claims_make() {
   for _ in 1 2 3; do
     claims_settle || return 1
     if ((${claim[number]:-0} != before)); then
-      [[ "${claim[server]}" == "$(claims_server)" ]] || return 3
+      [[ "${claim[server]}" == "$(claims_server)" ]] || ((claim[number] == claims_void)) || return 3
       before="${claim[number]}"
     fi
     number=$((claim_highest + 1))
@@ -15318,7 +15321,10 @@ restore_claims_check() {
 # claims_take_over: a verified takeover becomes the server in charge, before anything of it leaves
 # isolation. It is one claim, the next after what the restore saw: when another server has claimed since,
 # this one changes nothing and stays isolated. An old server that ran then is waited for, until it says
-# that it has stopped, or gives no sign of life for five minutes. Run again, it goes on where it was.
+# that it has stopped. One that falls silent without a word may be off, or cut off from the share just
+# then, so this one stays isolated until a person says that it is off (--old-server-off; ADR 0136 §4).
+# Run again, it goes on where it was.
+claims_old_off=0
 claims_take_over() (
   trap 'claims_close || true' EXIT
   local number old waiting="$state_directory/claims-waiting" server name age waited=0 status=0
@@ -15359,15 +15365,19 @@ claims_take_over() (
   claims_alive || true
   if [[ -f "$waiting" ]]; then
     read -r server name <"$waiting"
-    say "This server is now in charge. Waiting for ${name} to stop, five minutes at most:"
+    say "This server is now in charge. Waiting for ${name} to stop:"
     until claims_stopped_note "$server" "${claim[number]}"; do
       age="$(claims_age "$server")" || age=0
-      [[ -n "$age" ]] && ((age < CLAIMS_STOPPED_SECONDS)) && ((waited < 2 * CLAIMS_STOPPED_SECONDS)) || break
+      if [[ -z "$age" ]] || ((age >= CLAIMS_STOPPED_SECONDS || waited >= 2 * CLAIMS_STOPPED_SECONDS)); then
+        ((claims_old_off)) && { [[ -z "$age" ]] || ((age >= CLAIMS_STOPPED_SECONDS)); } ||
+          die "${name} gave no word that it has stopped, and may only be cut off from the backup share. This server stays isolated until it is off: turn ${name} off, and leave it off. Five minutes later, run the installer again with --old-server-off."
+        break
+      fi
       without_lock sleep 10
       waited=$((waited + 10))
       claims_alive || true
     done
-    say "    ${name} has stopped."
+    say "    ${name} is off."
     rm -f -- "$waiting"
   fi
 )
@@ -25928,6 +25938,10 @@ main() {
     --even-if-running)
       [[ "$command" == restore ]] || usage
       restore_even_if_running=1
+      ;;
+    --old-server-off)
+      [[ "$command" == install ]] || usage
+      claims_old_off=1
       ;;
     --compromised-from)
       [[ "$command" == restore && $# -ge 2 && -n "$2" && -z "$restore_compromised_from" ]] || usage

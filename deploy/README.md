@@ -1553,7 +1553,9 @@ differences, and then `install` takes it over.
   or turn it off and wait three minutes, or give `--even-if-running`: it then stops by itself once this
   one takes over. An account that can only read the share works too, and takes three minutes longer to
   tell. A run from before there were claims says nothing of it. Nor does a missing sign of life show that
-  the old server is off: it may only be cut off from the share, and then it goes on running.
+  the old server is off: it may only be cut off from the share, and then it goes on running. One that
+  falls silent before it has said that it stopped keeps the takeover isolated, until you have turned it
+  off and run `install` with `--old-server-off`.
 - **The installation's own names.** `HOSTNAME` and `STORAGE_HOSTNAME` must be the run's: a takeover
   becomes the installation. A new name is a change of its own, once the takeover is done.
 - **The live signing key.** Proved by its fingerprint as in a proof, then restored into
@@ -1564,8 +1566,8 @@ differences, and then `install` takes it over.
   installation's own answers: its `PROXY`, `PRIVATE` and ingress, and its `BACKUP_SHARE` with
   `BACKUP_SHARE_CREDENTIALS` holding the share's new password. The run makes every check that can
   refuse it first (the tunnel and proxy checks, and the host names claimed under the host name lock),
-  claims the installation on the share, waits for an old server that still ran to stop (five minutes
-  at most), and records how the installation is reached (its `PROXY` replaces the restore's `none`, and its
+  claims the installation on the share, waits for an old server that still ran to say that it has
+  stopped, and records how the installation is reached (its `PROXY` replaces the restore's `none`, and its
   `PRIVATE` the one recorded with it, which decided nothing there). Only then does it stop the
   isolated services and remove the isolation overlay, and it brings the instance onto the network
   through its normal steps, under their normal authorization. A refused run leaves it isolated and
