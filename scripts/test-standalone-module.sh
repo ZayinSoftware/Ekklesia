@@ -16,6 +16,10 @@
 # reaches (`skipLibCheck: false`), builds its backend and UI, packages with the release's own
 # `@ekklesia/module-pack`, and verifies with Core's verifier.
 #
+# That module uses no Drizzle, and proves the packages never bring it. A second one does: the module
+# template's schema and migrations, installed the same way, must build their declarations (#55) and
+# generate a migration with the template's own `migration:generate` command (#31).
+#
 # `--allow-modified` accepts a release built from a modified source tree, for local development.
 # Core must be built (`core/dist`): the module is verified with Core's own verifier.
 set -euo pipefail
@@ -162,7 +166,8 @@ EOF
   while IFS=$'\t' read -r selector pinned_version; do
     echo "  \"$selector\": \"$pinned_version\""
   done <"$work/pins.tsv"
-} >"$module/pnpm-workspace.yaml"
+} >"$work/pnpm-workspace.yaml"
+cp "$work/pnpm-workspace.yaml" "$module/pnpm-workspace.yaml"
 
 # --prefer-offline, not --offline: resolving offline needs the registry metadata cache, and a store
 # filled by a frozen-lockfile install does not reliably come with it (#239). The pins above, and the
@@ -325,5 +330,65 @@ if (failures.length > 0) {
 }
 console.log(`incorporates ${JSON.stringify(incorporates)}`);
 EOF
+
+# A module that uses Drizzle, as the module guide writes one: the template's own schema entrypoint and
+# tables, which import nothing from Ekklesia but `@ekklesia/module-database/drizzle`, its migrations,
+# and its Drizzle Kit configuration and command. Only the package file is written here.
+echo "==> Installing a Drizzle module's schema from the release tarballs"
+schema_module="$work/standalone-drizzle"
+template="$repository_root/templates/module"
+mkdir -p "$schema_module/src"
+cp -R "$template/src/schema" "$schema_module/src/schema"
+cp -R "$template/drizzle" "$template/drizzle.config.ts" "$schema_module/"
+cp "$work/pnpm-workspace.yaml" "$schema_module/pnpm-workspace.yaml"
+node --input-type=module - "$template/package.json" "$schema_module" "$version" <<'EOF'
+import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+const [templatePackage, directory, version] = process.argv.slice(2);
+const template = JSON.parse(readFileSync(templatePackage, "utf8"));
+const write = (file, value) =>
+  writeFileSync(path.join(directory, file), `${JSON.stringify(value, null, 2)}\n`);
+write("package.json", {
+  name: "@ekklesia-fixtures/standalone-drizzle",
+  version: "0.1.0",
+  private: true,
+  type: "module",
+  scripts: { "migration:generate": template.scripts["migration:generate"] },
+  dependencies: {
+    "@ekklesia/module-database": version,
+    "drizzle-orm": template.dependencies["drizzle-orm"],
+  },
+  devDependencies: {
+    "@ekklesia/typescript-config": version,
+    "@types/node": template.devDependencies["@types/node"],
+    "drizzle-kit": template.devDependencies["drizzle-kit"],
+    typescript: template.devDependencies.typescript,
+  },
+});
+write("tsconfig.json", {
+  extends: "@ekklesia/typescript-config/node.json",
+  compilerOptions: { declaration: true, outDir: "dist", rootDir: "src" },
+  include: ["src/**/*.ts"],
+});
+EOF
+(cd "$schema_module" && pnpm install --prefer-offline --store-dir "$store" --reporter=append-only >"$work/drizzle.log" 2>&1) ||
+  { tail -40 "$work/drizzle.log" >&2; fail "install of the Drizzle module"; }
+
+echo "==> Building its schema entrypoint's declarations"
+(cd "$schema_module" && ./node_modules/.bin/tsc --project tsconfig.json) >"$work/drizzle.log" 2>&1 ||
+  { tail -40 "$work/drizzle.log" >&2; fail "the schema entrypoint's declaration build"; }
+
+echo "==> Generating a migration for a new table"
+cat >>"$schema_module/src/schema/tables.ts" <<'EOF'
+
+export const proofs = moduleTable("proofs", { id: uuid("id").primaryKey() });
+EOF
+(cd "$schema_module" && pnpm run migration:generate --name=proof) >"$work/drizzle.log" 2>&1 ||
+  { tail -40 "$work/drizzle.log" >&2; fail "migration:generate"; }
+generated=("$schema_module"/drizzle/*_proof.sql)
+[[ "${#generated[@]}" -eq 1 && -f "${generated[0]}" ]] ||
+  { tail -40 "$work/drizzle.log" >&2; fail "migration:generate wrote no migration"; }
+grep -q 'CREATE TABLE "example_proofs"' "${generated[0]}" || fail "the generated migration does not create the new table"
 
 echo "Standalone consumer proof passed for package train $version."

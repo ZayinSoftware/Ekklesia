@@ -10,7 +10,8 @@
     the module-ranges gate (§12);
   - how Signage releases today (its own ADR 0016).
 - Related: [0049](0049-ekklesia-module-package-v1.md) (the Module Package),
-  [0137](0137-module-work-starts-once-0-2-11-is-published.md) (module work has started).
+  [0137](0137-module-work-starts-once-0-2-11-is-published.md) and
+  [0140](0140-module-work-and-encryption-tasks-start-once-0-2-12-is-published.md) (module work has started).
 
 ## Context
 
