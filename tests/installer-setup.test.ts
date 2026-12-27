@@ -1703,6 +1703,53 @@ describe("bringing an installation back", () => {
       ]);
     });
 
+    it("looks for the newest backup when that one is in charge again meanwhile", async () => {
+      const source = await readFile(path.join(checkout, "deploy/ekklesia-install"), "utf8");
+      for (const sentence of [
+        `server \${name}, in charge of this installation since \${at}, is still running.`,
+        `server \${claim[name]} has been in charge of this installation since \${claim[at]}, after this`,
+        `server \${claim[name]}, in charge of this installation, is running again.`,
+        `server \${claim[name]-another} took charge of this installation just now.`,
+      ]) {
+        expect(source).toContain(sentence);
+        expect((await run(`setup_overtaken '${sentence}'`)).code, sentence).toBe(0);
+      }
+      await backups();
+      await ask(FIND);
+      await finds(seen);
+      await ask({ ask: "run", run: OLDER });
+      await finds(seen);
+      expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+      await installer(
+        `mkdir -p "${work}/state"; printf 'mode=takeover\\nresult=verified\\n' >"${work}/state/restore"`,
+        'echo "ekklesia-install: server old, in charge of this installation, is running again." >&2',
+        "exit 1",
+      );
+      await run("command_work");
+      expect(await shown()).toMatchObject({ job: "restore", problem: "running", stage: "stopped" });
+      // The copy here stays until another is looked for, and then the newest one is.
+      expect(await ask({ ask: "older" })).toMatchObject({ ok: true });
+      expect(await ask({ ask: "again" })).toEqual({ ok: true });
+      expect(await read("home/run")).toBe("\n");
+      await rm(path.join(work, "state"), { recursive: true });
+      await claims("in-charge", 0);
+      expect(await finds(seen)).toEqual(STOPS);
+    });
+
+    it("says nothing of the kind once this one has begun to be the installation", async () => {
+      await backups();
+      await ask(FIND);
+      await finds(seen);
+      await ask({ ask: "restore" });
+      await installer(
+        `mkdir -p "${work}/state"; printf 'mode=takeover\\nresult=taking-over\\n' >"${work}/state/restore"`,
+        'echo "ekklesia-install: server old, in charge of this installation, is running again." >&2',
+        '[[ "$1" == restore ]]',
+      );
+      await run("command_work");
+      expect(await shown()).toMatchObject({ job: "takeover", problem: "checks", stage: "stopped" });
+    });
+
     it("goes on once it gives no more sign of life, or was moved from", async () => {
       await backups();
       await claims("in-charge", 400);

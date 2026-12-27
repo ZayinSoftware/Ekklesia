@@ -513,6 +513,12 @@ describe("the end of a restore", () => {
     expect(alerts()).toContain("Your backup is fine. The old server can also go back on.");
     await press("Try again");
     expect(asked).toEqual([{ ask: "again" }]);
+    // The other one is in charge again, and has newer backups by now.
+    await show({ ...FOUND, job: "restore", problem: "running", stage: "stopped" });
+    expect(alerts()).toContain("The other server is running again");
+    expect(alerts()).toContain("So this one didn't take over. Nothing was lost.");
+    await press("Look for its newest backup");
+    expect(asked.at(-1)).toEqual({ ask: "again" });
     // One that failed its check would fail it again.
     await show({ ...FOUND, job: "restore", problem: "history", stage: "stopped" });
     expect(alerts()).toContain("Choose an older one.");

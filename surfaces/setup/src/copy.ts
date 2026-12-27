@@ -127,6 +127,11 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Check the two names, and the two ports on your router.",
     title: "The web address doesn't lead here yet",
   },
+  running: {
+    action: "Look for its newest backup",
+    advice: "So this one didn't take over. Nothing was lost.",
+    title: "The other server is running again",
+  },
   server: {
     advice: "Nothing was lost.",
     title: "Something went wrong on the server",
