@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-08-23
+- Objects uploaded through Core and accepted by a module decided by: [0139](0139-large-uploads-in-pieces.md)
 - Extends: [0004](0004-replace-unmaintained-minio.md),
   [0016](0016-module-database-access.md),
   [0021](0021-modules-as-hostable-products.md),

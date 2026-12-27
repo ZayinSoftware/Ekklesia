@@ -877,8 +877,8 @@ has three parts, each a restic snapshot tagged `ekklesia-run=<run>` and `ekklesi
 1. **The database:** `pg_dump` in custom format, as the backup role, over the database network's TLS
    (verified against the installation CA), **streamed into restic**: the dump is never written to a
    disk. The backup role's password is read from its env file into a file in the job container's
-   memory, never an argument or an environment variable. The snapshot is then **read back** from
-   the repository into `pg_restore --list`.
+   memory, never an argument or an environment variable. The snapshot is then **read back whole**
+   from the repository, and listed by `pg_restore --list`.
 2. **The files:** every bucket under the installation's prefix, exported through object storage's
    **read-only backup identity** (it can list and read, and is refused anything that writes); the
    configuration, named file by file; and module storage, read-only. The snapshot's file count is
