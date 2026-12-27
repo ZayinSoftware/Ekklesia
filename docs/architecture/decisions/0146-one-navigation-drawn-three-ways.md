@@ -10,8 +10,9 @@
   arrow, and the row of "Settings and the two ways in" that depends on it),
   **[0067](0067-administrator-owned-navigation-groups.md)** ("The collapsed rail: one icon per group, with
   a menu"), **[0058](0058-dashboard-shell-navigation-and-lucide-icons.md)** ("Phones: the same navigation
-  in a drawer"), and **[0064](0064-stage-1-shell-review-corrections.md)** ("Phones get a restrained sticky
-  header").
+  in a drawer"), **[0064](0064-stage-1-shell-review-corrections.md)** ("Phones get a restrained sticky
+  header"), and **[0134](0134-sidebar-choice-moves-to-settings-navigation.md) §4** (where the button that
+  collapses the sidebar sits).
 - **Amends [0062](0062-account-area-and-synced-appearance-preferences.md)** (one more stored preference)
   and **[0027](0027-dashboard-navigation-and-flat-modules.md)** (a question it left open: whether to list a
   module in which a person can do nothing). It carries
@@ -21,7 +22,6 @@
   [0057](0057-dashboard-urls-are-host-owned-routes.md) (addresses),
   [0061](0061-settings-hierarchy-and-module-settings-routes.md) (Settings in the same list),
   [0063](0063-module-navigation-contract-manifest-v9.md) (a module's pages),
-  [0134](0134-sidebar-choice-moves-to-settings-navigation.md) (what the top of the sidebar shows),
   [0145](0145-windowlight-materials-backgrounds-and-accessibility.md) (materials),
   [0147](0147-keeping-your-place-and-your-work.md) (keeping your place); DESIGN.md §4.
 
@@ -75,7 +75,13 @@ checked as before.
 ### 2. The expanded sidebar
 
 - It floats at the edge of the window on Thin glass (0145), with the page beside it, not beneath.
-- **Overview and Settings stay in sight,** and so do the church's name or logo at the top, the account at
+- **The church's branding stands above the list,** as the church chose in Settings → Navigation (ADR
+  0134). This decision draws whatever that choice shows and adds no choice of its own. With *Hidden* there
+  is nothing above the list and no room kept for it.
+- **The button that collapses it is at the bottom,** at the end of the account's row. It is there whatever
+  the church chose for its branding, so *Hidden* needs no extra row for it and the button never moves when
+  that choice changes.
+- **Overview and Settings stay in sight,** and so do the church's branding at the top, the account at
   the bottom, and **Not saved yet** when it is there. Only the church's groups between them scroll, with a
   soft edge that shows there is more.
 - **A group folds and unfolds** from its name. Which groups are folded is this browser's own state, as
@@ -127,6 +133,8 @@ address, so that opening it in a new tab goes to the same place.
   uses less.
 - The open module's pages appear as icons beneath it when every one of them declares an icon. Otherwise
   its icon opens the menu of them, as ADR 0068 built it.
+- At the top is the logo that the church's choice gives a collapsed sidebar, if it gives one, and otherwise
+  nothing. The button that expands the dock again is beneath the account, in the same piece of glass.
 - Overview, Settings, and the account stay in sight, and the groups scroll between them. So does **Not saved
   yet,** as an icon, while there is something to show.
 - Every icon keeps its name in the document and shows it on hover and on keyboard focus (ADR 0058).
@@ -198,9 +206,10 @@ address, so that opening it in a new tab goes to the same place.
 | 0068 | The module context, the back arrow, the live region, and "a link to its landing view" when the open module is chosen again. Its rejected alternative "Keep other modules visible" is adopted, in the form above | The menu of a module's pages; the module's own Settings last, only when this person may open it |
 | 0069 | The header with the back arrow, and what the *Back to …* table says about it | "The header identifies, the list navigates": the module's name is plain text. The landing entry first, its label and icon; pages in manifest order; a module with no pages is one entry. On a module's Settings opened from the module, no *Back to …* is drawn; reached any other way, it is |
 | 0027 | Its open question about "permission-aware navigation visibility" is answered (section 1) | Modules are flat, the server resolves the list, and arranging it grants nothing |
+| 0134 | §4: the collapse button beside the branding, or in a row of its own above the account with *Hidden*. It is now always at the account (section 2) | Where the choice is made, who may make it, how it saves, which choices there are, and that *Hidden* takes no room |
 | 0062 | — (one more nullable column with a `CHECK`: the side; null means left) | One table, one route, each person only their own |
 
-ADR 0028, 0057, 0061, 0063, and 0134 are not changed. The manifest is unchanged, and so is
+ADR 0028, 0057, 0061, and 0063 are not changed. The manifest is unchanged, and so is
 `context.navigation`: a module does not learn how the navigation is drawn. ADR 0061 already has Settings
 expand in place in the same list, with the same addresses.
 

@@ -786,24 +786,25 @@ There is one navigation, drawn in three ways: expanded, as a dock, and on a phon
 
 **Expanded** is a floating sidebar:
 
-- Church logo and church name if enabled.
+- The church's branding, as the church chose it (below).
 - Overview.
 - The church's groups, with their modules' icons and names.
 - The open module's own pages, beneath it (§4.4).
 - Settings.
-- The user/account area at the bottom.
+- The user/account area at the bottom, with the button that collapses the sidebar.
 
 **Collapsed** is a dock of icons:
 
-- Logo only if branding is enabled.
+- A logo at the top when the church's choice shows one, and nothing otherwise.
 - An open group shows its modules' icons. A folded group is one icon that opens a menu.
 - Every icon has an accessible name, and a tooltip on hover and on keyboard focus.
 
 In both:
 
-- The church's name or logo, Overview, Settings, and the account stay in sight. Only the groups scroll. The design has to work for a church with many modules, long names, and a small window.
+- The church's branding, Overview, Settings, and the account stay in sight. Only the groups scroll. The design has to work for a church with many modules, long names, and a small window.
 - The church chooses how the sidebar starts. After that, collapsed or expanded is remembered by each browser. The side, left or right, is each person's own choice and follows their account.
 - **Not saved yet** appears above the account while something in this tab has not been stored (§7.6). No arrangement hides it.
+- The button that collapses or expands it is always at the account, whatever the church chose for its branding.
 - Choosing where you already are changes nothing (§2.7).
 - A person sees the modules and Settings pages they can use. What the navigation shows is never what decides access: every page and every request is checked by itself.
 
