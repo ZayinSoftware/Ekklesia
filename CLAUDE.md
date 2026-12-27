@@ -52,15 +52,19 @@ Rules from those documents that every change here must respect:
   Existing hard-coded shell strings are known debt for Stage 1, not a pattern to copy.
 - **Visual direction.** Simple, minimal, and calm; responsive for phone, tablet, and desktop; light,
   dark, and system modes. Normal UI colours come only from the shared design tokens
-  (`@ekklesia/design-tokens`, ADR 0039) — never a hard-coded colour.
+  (`@ekklesia/design-tokens`, ADR 0039) — never a hard-coded colour. The look is Windowlight
+  (`DESIGN.md` P1, ADRs 0145 to 0147): no page moves to it before those decisions are accepted, and
+  then in the order `DESIGN.md` P13 gives.
+- **Pages.** Before you build or change a page, read `DESIGN.md` Part 1 (P1 to P14): the page frame,
+  lists, controls, feedback, and which shared component to use. Improve a shared component rather than
+  copy it.
 - **No browser-native dialogs.** `window.alert`, `window.confirm`, and `window.prompt` are prohibited
   in product UI. Destructive actions use in-product confirmation proportional to their impact.
 - **Displays are platform-owned.** A screen starts at the platform's own `/display/setup`, whatever
   modules are installed, and is paired in **Settings → Displays** (ADR 0064, ADR 0065); the sidebar
   is navigation only. Signage's own display roster is still a transitional implementation
   that Stage 1 replaces with the platform's displays. Keep existing paired displays working across
-  any change, and do not build a module installer, theme editor, or display features beyond what a
-  task asks for early.
+  any change, and do not build a theme editor or display features beyond what a task asks for early.
 
 ## ADRs are authoritative
 
@@ -113,9 +117,10 @@ your own memory of a prior session** — treat stale assumptions as a bug to cat
   ADR 0110 §3 and ADR 0120 meet it). How many tasks run at once follows CI, resource,
   and review capacity. This governs scheduling only: it authorizes no work (Stage 2.6's module
   implementation, and Stage 2 tasks 50, 51 and 53, start once Core 0.2.12 is published, pre-release
-  as it is; the rest of Track A waits for Stage 2.5a to be complete and released, and a real church
-  installation for it to be complete; ADR 0137, ADR 0140), and every security, review, verification,
-  and release requirement here still applies.
+  as it is; the Dashboard module installer comes next in Core; the rest of Track A waits for Stage
+  2.5a to be complete and released, and a real church installation for it to be complete; ADR 0137,
+  ADR 0140, ADR 0143), and every security, review, verification, and release requirement here still
+  applies.
 - Never create or push a release tag, and never start the `Release Ekklesia` workflow. A release is
   made only by that workflow, started by hand by a maintainer listed in
   `.github/release-maintainers.txt` (ADR 0070): there is no version-bump pull request and no manual
@@ -168,7 +173,9 @@ ever disagree:
   without the user's explicit intent.
 - `pnpm test:release-automation` — runs every phase of the release automation against a fake GitHub
   with the real rulesets and the npm staging registry (Docker). Run it for any change to
-  `scripts/release*.ts`, `.github/workflows/release.yml`, or the version files they edit.
+  `scripts/release*.ts`, `.github/workflows/release.yml`, or the version files they edit. It includes
+  `pnpm test:module-release`, the proof of the release tool first-party modules run
+  (`scripts/module-release/`, ADR 0141), which needs Python and no Docker.
 - `pnpm doctor` — read-only local readiness report. Never treat it as a substitute for `pnpm
   verify` or the integration suite.
 - `pnpm migrations:plan` / `pnpm migrations:apply` — read-only planning vs. mutating execution

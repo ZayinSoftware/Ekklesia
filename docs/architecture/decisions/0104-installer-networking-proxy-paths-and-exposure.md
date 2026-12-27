@@ -18,6 +18,9 @@
     **[0114](0114-remote-proxy-source-check-and-verification.md)** (§13: the proxy on another
     machine) and **[0125](0125-address-only-trial-installations.md)** (§2, §9, §11: a trial reached
     by its address alone).
+  - **Amended by [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md)** (2026-12-25;
+    §2, §9: the answer `ANNOUNCE`, setup's one UDP port while it is open, a short discovery container,
+    and one container that stays on the host's network, to answer for a `.local` name).
 - Date: 2026-12-03; amended 2026-12-04
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md) §7: how its paths are offered,
   checked and reported, and the slicing of S3.
