@@ -74,10 +74,11 @@
   claim of its own, that claim's outcome is on the file server's disk.
 - **While it can't be told, nothing starts.** When the file server doesn't answer, or a claim that counts
   can't be read or doesn't check out, no earlier claim is taken in its place: a move, a cancel and a
-  takeover stop there, and the server stays offline or isolated. What brings the installation back then is
-  a takeover for which a person has confirmed that no other server runs (§8), with a claim of its own above
-  the one that can't be read. Only the server that was running the installation all along goes on, and says
-  so, as when the backup place can't be read at all (§2): one damaged file must not take a church offline.
+  takeover stop there, and the server stays offline or isolated. Only the server that was running the
+  installation all along goes on, and says so, as when the backup place can't be read at all (§2): one
+  damaged file must not take a church offline. What leads out of it is a person who confirms that no other
+  server runs (§8). Then the one that goes on, or a takeover, makes a claim of its own above the one that
+  can't be read.
 - **Nothing else is asked of the file server** than that create and that flush. Renaming a complete file
   onto a free name would look simpler, but a file server may carry that out as a look and then a rename,
   between which another one fits. What a mount remembers of the share does not matter either: a server that
