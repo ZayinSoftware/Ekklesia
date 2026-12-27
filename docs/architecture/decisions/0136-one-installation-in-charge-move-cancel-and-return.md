@@ -60,14 +60,14 @@
   an earlier one: they are the history of where the installation ran.
 - **No number is taken above a pending one,** so a claim always follows the one that its server saw. A
   server whose number is pending may have been cut off, or only be slow. Another one waits a minute,
-  and then **makes that seal itself,** which gives the number up, and takes the next. The minute only
-  spares a slow writer. It decides nothing: whenever the first server goes on, a minute or a day
-  later, the seal is there, so its claim has failed, and it knows.
+  and then **makes that seal itself,** which gives the number up, and takes the next, whatever the first
+  one had written. The minute only spares a slow writer. It decides nothing: whenever the first server
+  goes on, a minute or a day later, the seal is there, so its claim has failed, and it knows.
 - **A server that was cut off while it claimed never guesses.** Whether its seal was made by itself or
   by another can't be told afterwards. So it does not go on from that claim, nor back to an earlier
-  one of its own: it stays stopped, or isolated, and claims anew with the next number. To every other
-  server, a sealed claim that checks out counts, so the doubt keeps servers stopped and never starts
-  one.
+  one of its own: it stays stopped, or isolated, and claims anew with the next number. Every server but
+  the one that knows it gave the number up counts a sealed claim that checks out, so the doubt keeps
+  servers stopped and never starts one.
 - **Nothing else is asked of the file server.** Renaming a complete file onto a free name would look
   simpler, but a file server may carry that out as a look and then a rename, between which another
   one fits. What a mount remembers of the share does not matter either: a server that acts on an old
@@ -124,7 +124,8 @@ On the old server, from the setup page (0135 §8), or `ekklesia-install move`:
 6. The page shows the line for the new server, and stays open for **Cancel** (§5).
 
 A loss of power in between is finished or undone by the next run: before the claim, the server starts
-as before; after it, it stays offline until it is cancelled.
+as before; after it, it stays offline until it is cancelled. Cut off in the claim itself, it stays
+offline until the backup place says which of the two it is, and claims anew before it starts (§1).
 
 ### 4. The new server takes over
 
@@ -150,9 +151,11 @@ as before; after it, it stays offline until it is cancelled.
    passed. It takes over from the claim it found in step 2 alone: when another server has claimed since,
    or the old one runs again, this one stays isolated, says so, and has changed nothing. From there it
    can look for the newest backup, which brings it back to step 2.
-4. **If the old server was still running,** it waits for its note that it has stopped, or for its sign
-   of life to stay still for five minutes. Its `.local` names (0135 §6) are free from then on, so they
-   are looked for here, not before the claim.
+4. **If the old server was still running,** it waits for its note that it has stopped. If the old one
+   falls silent for five minutes without that note, it may be off, or cut off from the backup place just
+   then. So the new one stays isolated, and the person is asked to confirm that it is switched off, as
+   for a silent one. While it still gives signs of life, no answer makes the new one go on. Its `.local`
+   names (0135 §6) are free from then on, so they are looked for here, not before the claim.
 5. **Only then does it leave isolation,** change the name's records or make its tunnel, publish, and
    take its first own backup at once.
 
@@ -219,7 +222,8 @@ either. **This is a choice between two dangers, and accepting this ADR makes it:
   else here, and a church should not go offline with it.
 - **So a server that takes over from a silent one needs three things:** no sign of life for three
   minutes, no answer at the installation's address, and a person who confirms that the old one is
-  switched off. None of them is enough alone, and the page never calls the first two proof.
+  switched off. None of them is enough alone, and the page never calls the first two proof. The same
+  holds for one that falls silent before it has written that it stopped (§4).
 - **What remains:** the person is wrong, *and* the old server is cut off from the backup place, *and* it
   still has a network of its own. Then both run until it can read the backup place again, and it stops
   within a minute of that. Until then it could send mail and run its modules' work, and whoever still
@@ -280,7 +284,7 @@ On two running servers and one share, in the plan's scenarios:
 - **a partition:** the old server cut off from the backup place and still serving, while the new one
   reaches it. Where its address answers, the new one refuses. Where it does not, nothing goes on without
   the person's confirmation, and once the old one can read the backup place again it stops within a
-  minute;
+  minute. The same with the old one cut off just after the new one claimed;
 - an upgrade from a release without claims, rolled back: no claim is left behind;
 - the old server switched off, restored elsewhere, then switched on again: it stops itself, sends
   nothing, and adds nothing to the repositories;
