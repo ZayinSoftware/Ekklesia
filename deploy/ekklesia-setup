@@ -1918,6 +1918,7 @@ setup_moved_problem() {
     printf unchecked
   else
     case "$2" in
+    *"audit checkpoint"*) printf unchecked ;;
     *"backup share"* | *"move's backup"*) printf backups ;;
     *"still stopping"*) printf busy ;;
     *) printf checks ;;
