@@ -223,8 +223,10 @@ memory and 12 GB of free disk space. In turn, it:
   `apt-get`: a few of the system's own packages, and Docker from Docker's own repository, whose
   signing key is `deploy/docker.asc`. It only ever adds packages. A Docker that is there is used, or
   the reason why it can't be is given;
-- verifies the newest release and checks it out in `/opt/ekklesia/<version>`, with
-  [`verify-release`](#before-a-first-install), before any of that release's code runs;
+- finds the newest release, verifies it and checks it out in `/opt/ekklesia/<version>`, with
+  [`verify-release`](#before-a-first-install), before any of that release's code runs. Until there is a
+  full release, that is the newest pre-release: it says "an early version", and gives the installer the
+  `PRERELEASE=yes` that one needs;
 - opens setup on UDP port 8443 of the church's network, and shows a QR code, a link and the pairing
   code for it.
 
