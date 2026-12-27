@@ -128,7 +128,7 @@ describe("scope directory registration (ADR 0095 §1)", () => {
     try {
       expect(seen.values).toEqual([
         "register:capabilities,config,http,moduleId,realtime,scopes:directory",
-        "start:capabilities,config,moduleId,realtime,services,storage",
+        "start:capabilities,config,moduleId,realtime,services,storage,whenOpen",
       ]);
       expect([...runtime.scopeDirectories.keys()].sort()).toEqual(["people.site", "people.team"]);
       const team = runtime.scopeDirectories.get("people.team");
