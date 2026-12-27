@@ -373,6 +373,14 @@ describe("a request", () => {
     expect(await read("mountinfo")).toBe("");
   });
 
+  it("says that a place has no space when it has none left for this login", async () => {
+    await ask(CHURCH);
+    const command = "backup_share_write_check() { echo full; }; command_request";
+    const { out } = await run(command, `${JSON.stringify(PLACE)}\n`);
+    expect(JSON.parse(out)).toEqual({ free: "0 MB", needed: "1 GB", ok: false, problem: "space" });
+    expect(await read("mountinfo")).toBe("");
+  });
+
   it("finds storage by the name people know, where only the church's network does", async () => {
     await ask(CHURCH);
     await writeFile(path.join(work, "names"), "church-nas.local 192.168.1.40\n");
