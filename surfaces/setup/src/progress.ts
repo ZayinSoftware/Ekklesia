@@ -31,6 +31,7 @@ const STEPS: readonly (readonly [step: string, part: Part, share: number])[] = [
   ["backup-repositories", "address", 1],
   ["backup-job", "address", 1],
   ["backup-schedule", "address", 1],
+  ["module-requests", "address", 1],
   ["doctor", "address", 5],
   ["owner", "address", 1],
   ["backup-recovery", "address", 1],
