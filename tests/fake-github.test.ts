@@ -370,6 +370,52 @@ describe("rulesets", () => {
     expect(asWriter.json.bypass_actors).toBeUndefined();
   });
 
+  it("writes a ruleset's times in the reader's time zone: the Time-Zone header, the user's own, else UTC", async () => {
+    const repository = await seedRepository("ruleset-time-zones");
+    const id = github.addRuleset(repository.fullName, {
+      name: "kept copies: never moved",
+      target: "branch",
+      include: ["refs/heads/kept/*"],
+      rules: [{ type: "update" }],
+    });
+    const inChicago = github.addUser("in-chicago", { timeZone: "America/Chicago" }).token;
+    github.setCollaborator(repository.fullName, "in-chicago", "read");
+    const read = async (token: string | undefined, headers: Record<string, string> = {}) => {
+      const shown = (
+        await call("GET", `/repos/${repository.fullName}/rulesets/${id}`, {
+          headers,
+          ...(token === undefined ? {} : { token }),
+        })
+      ).json as { created_at: string; updated_at: string };
+      const listed = (
+        (
+          await call("GET", `/repos/${repository.fullName}/rulesets`, {
+            headers,
+            ...(token === undefined ? {} : { token }),
+          })
+        ).json as { id: number; updated_at: string }[]
+      ).find((entry) => entry.id === id);
+      expect(listed?.updated_at).toBe(shown.updated_at);
+      return shown.updated_at;
+    };
+    const inUtc = await read(tokens.writer);
+    expect(inUtc).toMatch(/Z$/u);
+    const appToken = github.issueAppToken(releaseApp.slug, {
+      repositories: [repository.fullName],
+      contents: "write",
+    });
+    expect(await read(appToken)).toBe(inUtc);
+    expect(await read(undefined)).toBe(inUtc);
+    // One moment, three ways of writing it.
+    const local = await read(inChicago);
+    expect(local).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}-0[56]:00$/u);
+    expect(Date.parse(local)).toBe(Date.parse(inUtc));
+    const asked = await read(tokens.writer, { "Time-Zone": "Asia/Kolkata" });
+    expect(asked).toMatch(/\+05:30$/u);
+    expect(Date.parse(asked)).toBe(Date.parse(inUtc));
+    expect(await read(inChicago, { "Time-Zone": "Asia/Kolkata" })).toBe(asked);
+  });
+
   it("refuses a Git push that a ruleset forbids, with GitHub's GH013 refusal, and moves nothing", async () => {
     const repository = await seedRepository("push-rules");
     github.addRuleset(repository.fullName, {

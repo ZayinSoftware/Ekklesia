@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-07-26
+- `requestTimeout` raised by: [0139](0139-large-uploads-in-pieces.md)
 - Amends: [0011](0011-identity-http-transport-and-public-enrollment.md)
 - Extends: [0015](0015-static-module-http-routing-and-runtime-lifecycle.md)
 
