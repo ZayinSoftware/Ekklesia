@@ -998,6 +998,21 @@ describe("the first backup", () => {
     expect(await installation.lines("runs")).toEqual(["backup", "check"]);
   });
 
+  it("waits for the first look for modules, which takes longer", async () => {
+    const installation = await enrolled();
+    const result = await installation.run(
+      [
+        'lock_file="$WORK/.main.lock"; exec {held}>>"$lock_file"; flock -n "$held"; echo "maintenance modules" >"$lock_file"',
+        // It ends after a minute and a half.
+        'sleep() { echo "$1" >>"$WORK/waits"; (($(wc -l <"$WORK/waits") < 90)) || flock -u "$held"; }',
+        `(${TICK})`,
+      ].join("\n"),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(await installation.lines("waits")).toHaveLength(90);
+    expect(await installation.lines("runs")).toEqual(["backup", "check"]);
+  });
+
   it("is not made due again by a later enrollment, nor on an installation set up before it", async () => {
     const installation = await enrolled();
     expect((await installation.run(TICK)).code).toBe(0);
