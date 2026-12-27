@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isErrorOf } from "./error-identity.js";
 import { type PermissionId, permissionIdSchema } from "./identifiers.js";
 
 /** A module-local channel name. Core supplies the owning module namespace; modules cannot publish
@@ -133,9 +134,14 @@ const realtimeErrorMessages: Readonly<Record<ModuleRealtimeErrorCode, string>> =
   REALTIME_UNAVAILABLE: "Realtime delivery is not available.",
 });
 
-/** A fixed-code, fixed-message failure with no cause, payload, URL, path, or transport detail. */
+/** A fixed-code, fixed-message failure with no cause, payload, URL, path, or transport detail.
+ * `instanceof` holds across copies of this package. */
 export class ModuleRealtimeError extends Error {
   readonly code: ModuleRealtimeErrorCode;
+
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return isErrorOf(value, "ModuleRealtimeError", MODULE_REALTIME_ERROR_CODES);
+  }
 
   constructor(code: ModuleRealtimeErrorCode) {
     super(realtimeErrorMessages[code]);

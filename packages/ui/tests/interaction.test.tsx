@@ -759,6 +759,12 @@ describe("PageHeader", () => {
     expect(container.querySelector(".ek-page-header__back")).toBeNull();
   });
 
+  it("wraps a long email address instead of widening the page", () => {
+    expect(EKKLESIA_UI_STYLESHEET).toMatch(
+      /\.ek-page-header__copy \{[^}]*min-width: 0;[^}]*overflow-wrap: anywhere;/u,
+    );
+  });
+
   it("puts a Back link above the title when Back is a real place", () => {
     const onBack = vi.fn();
     render(

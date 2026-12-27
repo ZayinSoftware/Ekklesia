@@ -33,6 +33,8 @@ export interface Signer {
 export declare const SIGNERS: Readonly<{
   "ZayinSoftware/Ekklesia": Signer;
   "ZayinSoftware/Signage": Signer;
+  "ZayinSoftware/Announcements": Signer;
+  "ZayinSoftware/Calendar": Signer;
 }>;
 
 export interface VerifierArchive {

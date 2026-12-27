@@ -4,7 +4,7 @@ import { ModuleAuthorizationDeniedError, ModuleAuthorizationUsageError } from ".
 /**
  * The module-facing authorization errors (ADR 0094 §4). An installed module bundles its own copy of
  * this package (ADR 0049), so Core's instance and a module's class are different objects: `instanceof`
- * must hold across them (issue #250).
+ * must hold across them (issue #30).
  */
 
 /** Another copy of the package's classes, as a bundled module would have: same names and codes. */
