@@ -575,6 +575,7 @@ describe("a copy that stayed on its server, once the installation is back there"
       "add_ingress_overlay() { :; }; add_backup_overlay() { :; }; list_project_resources() { :; }",
       'managed_discard_check() { calls cloudflare; }; refuse_discard_with_backups() { die "has backups"; }',
       "volume_exists() { :; }; start_account_fence() { calls accounts; }; remove_maintenance_units() { :; }",
+      "remove_module_units() { :; }",
       "discard_remove_resources() { calls removed; }; remove_backup_service() { :; }; docker() { return 1; }",
       "is main; confirm_name=main",
     ].join("\n");
