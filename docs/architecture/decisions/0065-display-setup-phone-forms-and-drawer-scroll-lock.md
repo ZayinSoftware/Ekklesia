@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-10-16
+- Settings → Displays becoming Settings → Devices decided by: [0138](0138-devices-rooms-and-managed-computers.md)
 - Supersedes, in part: [0036](0036-managed-device-identity-and-pairing.md) (every pairing request
   names a module display)
 - Extends: [0033](0033-display-kiosk-host-contract.md),

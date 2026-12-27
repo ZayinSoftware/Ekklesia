@@ -5,6 +5,7 @@
 - Extended by: [0096](0096-relationship-grants-in-the-module-transaction.md) §3: Core may run its own statements inside a module's open ABI transaction, in
   a savepoint it names, for the relationship-grant service only, and only while the transaction is
   actually `read committed` read-write; the ABI a module sees is unchanged.
+- Accepting an uploaded file inside a module's transaction, under the same rules, added by: [0139](0139-large-uploads-in-pieces.md) §4
 - Manifest version acceptance extended by: [0063](0063-module-navigation-contract-manifest-v9.md) — version 8 stays accepted beside version 9
 - Supersedes (partial): [0016](0016-module-database-access.md) — for modules that declare ABI v1,
   only its definition of the module database service as `Pick<NodePgDatabase, …>`, a facade over
