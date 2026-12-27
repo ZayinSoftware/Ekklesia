@@ -940,6 +940,14 @@ describe("a request", () => {
     expect(await read("mountinfo")).toBe("");
   });
 
+  it("says that a place has no space when it has none left for this login", async () => {
+    await ask(CHURCH);
+    const command = "backup_share_write_check() { echo full; }; command_request";
+    const { out } = await run(command, `${JSON.stringify(PLACE)}\n`);
+    expect(JSON.parse(out)).toEqual({ free: "0 MB", needed: "1 GB", ok: false, problem: "space" });
+    expect(await read("mountinfo")).toBe("");
+  });
+
   it("finds storage by the name people know, where only the church's network does", async () => {
     await ask(CHURCH);
     await writeFile(path.join(work, "names"), "church-nas.local 192.168.1.40\n");
@@ -1352,6 +1360,16 @@ describe("bringing an installation back", () => {
     expect(await read("run/kit")).toBe(`code=${KIT}\n`);
     expect((await stat(path.join(work, "run", "kit"))).mode & 0o777).toBe(0o600);
     expect((await everything()).split(KIT)).toHaveLength(2);
+  });
+
+  it("looks at a place its backups filled to the brim, and at none where this login can't write", async () => {
+    await backups();
+    const tried = async (check: string): Promise<unknown> => {
+      const command = `backup_share_write_check() { ${check}; }; command_request`;
+      return JSON.parse((await run(command, `${JSON.stringify(FIND)}\n`)).out);
+    };
+    expect(await tried("return 1")).toEqual({ ok: false, problem: "readonly" });
+    expect(await tried("echo full")).toEqual({ ok: true });
   });
 
   it("keeps nothing of a kit or a place that doesn't fit, and says why in a word", async () => {
