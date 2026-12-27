@@ -434,6 +434,39 @@ describe("the backup job's scripts", () => {
     );
     expect(result.output).not.toMatch(/dbname=[^"\n]*password/u);
   });
+
+  it("read a dump back whole, though pg_restore stops after its list (#241)", async () => {
+    const installation = await Installation.create();
+    // The real script, with restic and pg_restore stubbed: the dump is larger than a pipe holds, and
+    // pg_restore ends once it has its list, as the real one does. restic cut off there fails the run.
+    const result = await installation.run(
+      [
+        'mkdir -p "$WORK/bin" "$WORK/run"',
+        "printf 'EKKLESIA_BACKUP_DATABASE_URL=postgresql://backup:secret@postgres:5432/ekklesia\\n' >\"$WORK/run/backup.env\"",
+        "cat >\"$WORK/bin/restic\" <<'STUB'",
+        "#!/bin/bash",
+        "set -e",
+        'case "$1" in',
+        'backup) printf \'{"message_type":"summary","snapshot_id":"%s"}\\n\' "$(printf \'d%.0s\' {1..64})" ;;',
+        'dump) echo locked >"$WORK/lock"; echo "1; list"; head -c 1000000 /dev/zero; rm "$WORK/lock" ;;',
+        "esac",
+        "STUB",
+        "cat >\"$WORK/bin/pg_restore\" <<'STUB'",
+        "#!/bin/bash",
+        "IFS= read -r line",
+        "printf '; a comment\\n%s\\n2; another\\n' \"$line\"",
+        "STUB",
+        'chmod 755 "$WORK/bin/"*',
+        'script="${BACKUP_DATABASE_SCRIPT//\\/run\\/backup/$WORK/run}"',
+        "export WORK EKKLESIA_BACKUP_HOST=h EKKLESIA_BACKUP_RUN=r EKKLESIA_BACKUP_KIND=online",
+        'PATH="$WORK/bin:$PATH" bash -euc "${script//\\/tmp\\/pgpass/$WORK/pgpass}"',
+        '[[ ! -e "$WORK/lock" ]] && echo "no lock left"',
+      ].join("\n"),
+    );
+    expect(result.output).toContain(`database ${HEX("d")} 2`);
+    expect(result.output).toContain("no lock left");
+    expect(result.code).toBe(0);
+  });
 });
 
 describe("the backup-job step", () => {
