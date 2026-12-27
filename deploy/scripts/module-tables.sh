@@ -11,14 +11,15 @@
 #   bash scripts/module-tables.sh put-back <directory> <owner role> <database> -f compose.yaml
 #
 #   - size: how many bytes the modules' tables and their indexes take, on one line.
-#   - keep: `<directory>/copy`, a custom-format dump that holds every table of every module, whole, and
-#     `<directory>/list`, the parts of it that are the modules'. Then it is put back once, in a
-#     transaction that is rolled back, so nothing is changed before the way back is known to work.
+#   - keep: `<directory>/copy`, a custom-format dump that holds every table of every module, whole,
+#     `<directory>/list`, the parts of it that are the modules', and `<directory>/history`, every
+#     migration of a module that was applied by then (`<identity>@<SHA-256>`, one a line). Then it is put
+#     back once, in a transaction that is rolled back, so nothing is changed before the way back is known
+#     to work.
 #   - put-back: in one transaction, as the owner role: every object of the modules' dropped, the copy's
-#     put in its place, and the change's migrations, which `<directory>/migrations` names
-#     (`<identity>@<SHA-256>`, one a line, or none), removed from the history. Either all of it, or
-#     nothing. When it names some and none is in the history, the change never reached the database, and
-#     nothing is done.
+#     put in its place, and what was applied since the copy removed from the modules' part of the history.
+#     The history is then exactly the kept one, or nothing is changed. What was to be applied says nothing
+#     here: only what was in the history before does.
 #
 # **What is a module's:** what is in schema public under its name: its id with `-` as `_`, then `_`
 # (`moduleTablePrefix`), and never under Core's. Every module that ever had a table is in the migration
@@ -190,6 +191,12 @@ END
     } | '"${PSQL}"' --output /dev/null --username "$MODULE_OWNER" --dbname "$MODULE_DATABASE"' "$@"
 }
 
+# applied_migrations <compose arguments...>: every module's applied migrations, in the byte order of their lines.
+applied_migrations() {
+  query "SELECT ${MIGRATION} FROM public.ekklesia_core_migrations WHERE module_id <> 'core' ORDER BY 1" "$@"
+}
+readonly MIGRATION="(identity || '@' || checksum) COLLATE \"C\""
+
 directory="" owner="" database=""
 if [[ "$action" == keep || "$action" == put-back ]]; then
   (($# >= 3)) || usage
@@ -209,6 +216,7 @@ size)
 
 keep)
   umask 077
+  applied_migrations "$@" >"$directory/history"
   query "WITH ${names}, ${objects}
     SELECT 'object 1255 ' || f.oid || ' ' || f.name FROM f, p WHERE $(a_modules f.name)
     UNION ALL SELECT 'object 1247 ' || t.oid || ' ' || t.name FROM t, p WHERE $(a_modules t.owner)
@@ -228,40 +236,42 @@ keep)
     echo "module-tables: the modules' tables could not be put back from the copy, so it is not used. Nothing was changed." >&2
     exit 1
   }
+  # The tables and the history belong together.
+  [[ "$(applied_migrations "$@")" == "$(<"$directory/history")" ]] || {
+    echo "module-tables: migrations were applied while the tables were copied, so the copy is not used. Nothing was changed." >&2
+    exit 1
+  }
   echo "Modules' tables copied: ${kept}."
   ;;
 
 put-back)
-  migrations="" count=0
+  [[ -f "$directory/history" ]] || {
+    echo "module-tables: ${directory} does not hold what was applied before the change." >&2
+    exit 1
+  }
+  since="$(applied_migrations "$@" | LC_ALL=C comm -13 "$directory/history" -)"
+  added=""
   while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
     [[ "$line" =~ ^[a-z][a-z0-9-]*:[A-Za-z0-9_-]+@[0-9a-f]{64}$ && "$line" != core:* ]] || {
-      echo "module-tables: ${directory}/migrations holds something that is no migration of a module." >&2
-      exit 64
+      echo "module-tables: the history holds something that is no migration of a module." >&2
+      exit 1
     }
-    migrations+="${migrations:+, }'${line}'"
-    count=$((count + 1))
-  done <"$directory/migrations"
-  of_the_change="identity || '@' || checksum IN (${migrations:-''})"
-  applied="$(query "SELECT count(*) FROM public.ekklesia_core_migrations WHERE ${of_the_change}" "$@")"
-  if ((count > 0)) && [[ "$applied" == 0 ]]; then
-    echo "The change never reached the database."
-    exit 0
-  fi
+    added+="${added:+, }'${line}'"
+  done <<<"$since"
+  before="$(printf '%s' "$(<"$directory/history")" | md5sum | awk '{ print $1 }')"
   closing="DO \$do\$
-DECLARE
-  removed bigint;
 BEGIN
-  DELETE FROM public.ekklesia_core_migrations WHERE ${of_the_change};
-  GET DIAGNOSTICS removed = ROW_COUNT;
-  IF removed <> ${count} THEN
-    RAISE EXCEPTION 'ekklesia module tables: the history does not hold the change as it was approved';
+  DELETE FROM public.ekklesia_core_migrations WHERE module_id <> 'core' AND ${MIGRATION} IN (${added:-''});
+  IF (SELECT md5(coalesce(string_agg(${MIGRATION}, chr(10) ORDER BY ${MIGRATION}), ''))
+        FROM public.ekklesia_core_migrations WHERE module_id <> 'core') <> '${before}' THEN
+    RAISE EXCEPTION 'ekklesia module tables: the history is not what it was before the change';
   END IF;
 END
 \$do\$;
 COMMIT;"
   replace_tables "$closing" "$@"
-  applied="$(query "SELECT count(*) FROM public.ekklesia_core_migrations WHERE ${of_the_change}" "$@")"
-  [[ "$applied" == 0 ]] || {
+  [[ "$(applied_migrations "$@")" == "$(<"$directory/history")" ]] || {
     echo "module-tables: the modules' tables could not be put back; nothing was changed." >&2
     exit 1
   }

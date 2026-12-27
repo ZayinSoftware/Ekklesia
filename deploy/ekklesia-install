@@ -23787,6 +23787,8 @@ readonly MODULE_VERSIONS_READ=20
 readonly MODULE_LOCK_WAIT_SECONDS=$((7 * 3600))
 # How long the API may take to be healthy with a changed set of modules, before the change is undone.
 readonly MODULE_START_SECONDS=180
+# How often, a fifth of a second apart, an API that waits behind the door is looked for to say so again.
+readonly MODULE_WAITING_LOOKS=50
 # How long a change waits for the platform to be healthy before it begins.
 readonly MODULE_HEALTHY_SECONDS=60
 # What stays free on the disk that holds module storage, beside twice the module's own size.
@@ -23803,6 +23805,8 @@ module_door_file() { printf '%s/closed' "$(module_told_directory)"; }
 module_started_file() { printf '%s/started' "$(module_asked_directory)"; }
 module_change_directory() { printf '%s/module-change' "$state_directory"; }
 module_change_file() { printf '%s/module-change.journal' "$state_directory"; }
+# The migrations approved with the change, `<identity>@<SHA-256>` each.
+module_approved_file() { printf '%s/approved' "$(module_change_directory)"; }
 recorded_module_change() { marker_get "$(module_change_file)" "$1"; }
 
 # --- Step: module-requests ---
@@ -24524,7 +24528,7 @@ module_prepare_install() {
     module_refuse CHECK_FAILED "" "the installed modules with module ${module_name} ${version} were refused by the platform's own checks."
   }
   rm -rf -- "$(module_set_directory)"
-  ((${#module_migrations[@]} == 0)) || printf '%s\n' "${module_migrations[@]}" >"$(module_change_directory)/tables/migrations"
+  ((${#module_migrations[@]} == 0)) || printf '%s\n' "${module_migrations[@]}" >"$(module_approved_file)"
   # Durable before the journal names them.
   sync --file-system "$(module_change_directory)"
   [[ "$(marker_get "$kept/release" prerelease)" != true ]] || flag=" prerelease"
@@ -24592,11 +24596,37 @@ module_open_door() {
   rm -f -- "$(module_started_file)"
 }
 
-# module_api_up: whether the API says that every module has started, behind a closed door; whether it is
-# healthy, which it is only then, behind an open one.
+# module_api_attempt: the start of the API that runs now: its container, and since when. Fails when none
+# does.
+module_api_attempt() {
+  local id attempt
+  id="$(compose ps --all --quiet api 2>/dev/null)" || return 1
+  attempt="$(docker inspect --format '{{.State.Status}} {{.Id}} {{.State.StartedAt}}' "${id:-none}" 2>/dev/null)" || return 1
+  [[ "$attempt" == "running "* ]] || return 1
+  printf '%s' "$attempt"
+}
+
+# module_waiting: the start of the API that waits behind the door now, with every module started. Fails
+# when none does. The file alone may be left of one that has ended since: so it is taken away, and the
+# same start has to say it again, which it does as long as it waits.
+module_waiting() {
+  local attempt look
+  attempt="$(module_api_attempt)" || return 1
+  rm -f -- "$(module_started_file)"
+  for ((look = 0; look < MODULE_WAITING_LOOKS; look++)); do
+    [[ ! -e "$(module_started_file)" ]] || break
+    without_lock sleep 0.2
+  done
+  [[ -e "$(module_started_file)" && "$(module_api_attempt)" == "$attempt" ]] || return 1
+  printf '%s' "$attempt"
+}
+
+# module_api_up: whether the API waits behind a closed door with every module started, and then which
+# start of it that is; whether it is healthy, which it is only once they have, behind an open one.
+module_started_attempt=""
 module_api_up() {
   if [[ -e "$(module_door_file)" ]]; then
-    [[ -e "$(module_started_file)" ]]
+    [[ -e "$(module_started_file)" ]] && module_started_attempt="$(module_waiting)"
   else
     healthy api
   fi
@@ -24693,14 +24723,15 @@ module_place() {
   sync -- "$storage"
 }
 
-# module_migrate: the approved migrations, in one transaction: any other pending one, and nothing is
-# applied. With none, it still gives the runtime role what the module's tables need, or takes it back.
+# module_migrate: the approved migrations, in one transaction. Whatever else is pending, or no longer is,
+# nothing is applied. With none, it still gives the runtime role what the module's tables need, or takes
+# it back.
 module_migrate() {
   local migration approved=()
   [[ "$(writer_state api)" == stopped ]] || die "the API is running again, so no migration is applied."
   while IFS= read -r migration; do
     approved+=(--approve "$migration")
-  done <"$(module_change_directory)/tables/migrations"
+  done <"$(module_approved_file)"
   compose run --rm --no-deps -T migrations node core/dist/cli/apply-migrations.js "${approved[@]}" --only-approved \
     >"$state_directory/logs/module-migrations.log" 2>&1 || {
     tail -n 20 -- "$state_directory/logs/module-migrations.log" >&2
@@ -24733,6 +24764,9 @@ module_go_on() {
     fault_point module-change started
     [[ "$module_verb" == restart ]] || module_doctor_agrees || die "the installation is not well with the change."
     fault_point module-change checked
+    # What was checked is what stays: not an API that has ended meanwhile, or started again.
+    [[ "$(module_waiting)" == "$module_started_attempt" ]] ||
+      die "the API ended after it had started with the change."
     module_change_set step decided
   fi
   # Decided: it is on the disk, whichever run wrote it, and what could undo the change goes, before
@@ -24845,8 +24879,7 @@ module_change() {
   rm -rf -- "$(module_change_directory)"
   install -d -m 755 -o root -g root -- "$(module_change_directory)"
   install -d -m 700 -o root -g root -- "$(module_change_directory)/tables"
-  # The migrations approved with the change, which undoing it takes out of the history again.
-  : >"$(module_change_directory)/tables/migrations"
+  : >"$(module_approved_file)"
   module_attempt "module_prepare_${module_verb}"
   if ! module_change_open; then
     tell_module_refusal
