@@ -1622,6 +1622,7 @@ describe("Ekklesia API module runtime startup and shutdown", () => {
         close: vi.fn(() => server),
         closeAllConnections,
         closeIdleConnections,
+        prependListener: vi.fn(() => server),
       });
       serveMock.mockImplementation((_options: unknown, listeningListener?: () => void) => {
         // Deferred exactly like `mockSuccessfulServe`: `bindServer` resolves with `server`, which

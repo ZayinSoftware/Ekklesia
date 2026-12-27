@@ -2134,7 +2134,8 @@ executable entry point and tests) returns `{app, server, shutdown}`. `shutdown()
 shared promise the first time it is called: every caller, concurrent or sequential, awaits the
 exact same operation, and that operation runs exactly once no matter how many times `shutdown()`
 is called. In order: it refuses new realtime subscribers and closes every existing stream; then
-stops the HTTP listener from accepting new connections and lets finite in-flight requests finish;
+stops the HTTP listener from accepting new connections and lets finite in-flight requests finish,
+keeping no connection for a next one, so a proxy with an open page behind it can't hold the drain;
 then stops the module runtime in reverse dependency order; then closes storage and the one shared
 PostgreSQL pool (identity, authorization, and the module database facade all read from it — see
 [Authorization](authorization.md#shared-database-composition)). Unlike a startup-failure cleanup

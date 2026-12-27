@@ -97,6 +97,7 @@ import { type ApiDatabaseHandle, createApiDatabase } from "./database.js";
 import { withDevicePrincipals } from "./device-principal.js";
 import { loadDisplayHostAssets } from "./display-host-assets.js";
 import { READINESS_DATABASE_TIMEOUT_MS } from "./health-routes.js";
+import { drainHttpServer } from "./http-drain.js";
 import {
   createModuleRequestAuthorization,
   modulePermissionScopeTypes,
@@ -362,66 +363,6 @@ export class ApiShutdownError extends Error {
     this.moduleStopError = moduleStopError;
     this.stack = `${this.name}: ${this.message}`;
     Object.freeze(this);
-  }
-}
-
-/**
- * Stops accepting new connections, then waits up to `timeoutMs` for existing HTTP work to finish.
- *
- * At the deadline it closes idle and then still-active connections using Node's own supported
- * public `Server` APIs (`closeIdleConnections`/`closeAllConnections`, both called only after
- * `server.close()`), and stops waiting for the close callback. No private socket or server field is
- * touched.
- *
- * Force-closing a connection ends the transport. It does **not** prove that arbitrary in-process
- * handler JavaScript was canceled — a handler promise may still be running and may still settle.
- * What is guaranteed is that shutdown no longer waits for it, and that the pool closes afterwards,
- * so its late database work fails.
- */
-/** `ServerType` is a union that also covers HTTP/2 servers, which do not expose these two methods.
- * `serve()` here always creates a plain `http.Server`, which does; narrowing with a real capability
- * check keeps that honest instead of asserting a cast. */
-interface ConnectionClosingServer {
-  closeAllConnections(): void;
-  closeIdleConnections(): void;
-}
-
-function supportsConnectionClosing(
-  server: ServerType,
-): server is ServerType & ConnectionClosingServer {
-  const candidate = server as Partial<ConnectionClosingServer>;
-  return (
-    typeof candidate.closeIdleConnections === "function" &&
-    typeof candidate.closeAllConnections === "function"
-  );
-}
-
-async function drainHttpServer(
-  server: ServerType,
-  timeoutMs: number,
-): Promise<"drained" | "forced"> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const closed = new Promise<void>((resolve) => {
-    server.close(() => resolve());
-  });
-  try {
-    const outcome = await Promise.race([
-      closed.then(() => "drained" as const),
-      new Promise<"forced">((resolve) => {
-        timer = setTimeout(() => resolve("forced"), timeoutMs);
-      }),
-    ]);
-    if (outcome === "drained") {
-      return "drained";
-    }
-    if (supportsConnectionClosing(server)) {
-      server.closeIdleConnections();
-      server.closeAllConnections();
-    }
-    return "forced";
-  } finally {
-    clearTimeout(timer);
-    // The close callback may still fire later; nothing awaits it, and it carries no rejection.
   }
 }
 
