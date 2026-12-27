@@ -836,6 +836,33 @@ describe("restore: the run's files (step 1)", () => {
     expect(await installation.exists("state-root/.restore/restored.files.log")).toBe(false);
   });
 
+  it("says why restic could not read them, which it says first", async () => {
+    const installation = await Installation.create();
+    const damaged =
+      "ignoring error for /backup/configuration/a: decrypting blob <data/528c4fde> from pack 197d20b6 failed: ciphertext verification failed";
+    const said = [
+      "restoring snapshot 087a6398 of [/backup] to /target",
+      damaged,
+      ...["a", "b"].map(
+        (name) => `ignoring error for /backup/${name}: lchown /target/${name}: no such file`,
+      ),
+      "Summary: Restored 51 / 52 files/dirs (94.156 KiB / 100.897 KiB) in 0:00",
+      "Fatal: There were 3 errors",
+    ];
+    const result = await installation.run(
+      [
+        TARGET,
+        `docker() { cat >/dev/null; printf '%s\\n' ${said.map((line) => `'${line}'`).join(" ")}; return 1; }`,
+        "restore_stage_files",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain(`    ${damaged}\n`);
+    expect(result.output).toContain("    Fatal: There were 3 errors\n");
+    expect(result.output).not.toContain("Summary");
+    expect(result.output).toContain(`run ${RUN}'s files could not be restored and verified`);
+  });
+
   it("refuses a files part that holds another number of files than its manifest counted", async () => {
     const installation = await Installation.create();
     const result = await installation.run(
