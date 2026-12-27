@@ -2173,7 +2173,7 @@ Cookie: better-auth.session_token=<redacted, now revoked>
 
 ## What's next
 
-See the repository root [README](../../README.md#current-status) and
+See [Development progress](progress.md) and
 [platform architecture](../architecture/platform-architecture.md#current-implementation-status)
 for what has landed across every phase and what remains. Surface work is underway; the API now
 serves the built Dashboard ([Dashboard host](#dashboard-host)) in either topology, while the full
