@@ -374,6 +374,20 @@ describe("setting up", () => {
     expect(container.textContent).toContain("You can close this page and come back.");
   });
 
+  it("stays where it was while the installer goes over its steps a second time", async () => {
+    const now = () =>
+      container.querySelector("[role=progressbar]")?.getAttribute("aria-valuenow") ?? "";
+    await show({ job: "install", stage: "working", step: "ingress" });
+    const before = now();
+    await show({ job: "install", stage: "working", step: "tls" });
+    expect(now()).toBe(before);
+    await show({ job: "install", stage: "working", step: "publish" });
+    expect(Number(now())).toBeGreaterThan(Number(before));
+    // Other work begins at its own beginning.
+    await show({ job: "restore", stage: "working", step: "directories" });
+    expect(Number(now())).toBeLessThan(5);
+  });
+
   it("only ever goes forward, whatever the installer calls its steps", () => {
     const steps = ["directories", "image", "tls", "services", "ingress", "backup-job", "publish"];
     const shown = [undefined, ...steps].map((name) => progressAt(name));
