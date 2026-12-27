@@ -145,7 +145,7 @@ export class Installation {
       ...Object.entries(answers).map(([key, value]) => `answers[${key}]=${JSON.stringify(value)}`),
       "chown() { :; }",
       'ensure_directory() { mkdir -p -- "$3"; }',
-      "require_root() { :; }; take_lock() { :; }; owned_directory() { :; }",
+      'require_root() { :; }; take_lock() { lock_file="$WORK/lock"; }; owned_directory() { :; }',
       'require_local_docker() { printf "%s\\n" "$*" >>"$WORK/locality"; }',
       `installation_id() { printf '%s' "$install_id"; }`,
       'PATH="$WORK/bin:$PATH"',
