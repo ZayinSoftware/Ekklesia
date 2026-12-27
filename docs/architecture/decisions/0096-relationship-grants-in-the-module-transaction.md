@@ -33,6 +33,7 @@
 - Implements [0076](0076-roles-grants-and-effective-authorization.md) §4's relationship grants and §9's
   `grant.relationship.create` and `grant.relationship.revoke` (slice 5, part c; Stage 2
   implementation plan, task 18c).
+- §3's use for a second service, accepting an uploaded file, added by: [0139](0139-large-uploads-in-pieces.md) §4
 - **Amends:**
   - [0050](0050-module-database-abi-v1.md): Core may run its own statements inside a module's open
     ABI transaction, in a savepoint it names, for this service only (§3). The ABI a module sees does

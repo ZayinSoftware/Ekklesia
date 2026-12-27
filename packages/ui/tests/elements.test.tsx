@@ -23,6 +23,7 @@ import {
   TableHead,
   TableRow,
   Tabs,
+  TextArea,
   TextInput,
   Toast,
   ToastStack,
@@ -84,6 +85,36 @@ describe("Ekklesia elements", () => {
     expect(input?.getAttribute("aria-invalid")).toBe("true");
     expect(input?.getAttribute("aria-describedby")?.split(" ")).toContain(error?.id);
     expect(error?.getAttribute("role")).toBe("alert");
+  });
+
+  it("renders a multi-line text box as a real textarea that a field labels like any control", () => {
+    render(
+      <Field error="Write a message." hint="Shown to everyone." label="Message">
+        {(control) => (
+          <TextArea {...control} defaultValue={"First line\nSecond line"} name="body" />
+        )}
+      </Field>,
+    );
+
+    const box = container.querySelector("textarea");
+    expect(box?.value).toBe("First line\nSecond line");
+    expect(box?.name).toBe("body");
+    expect(box?.getAttribute("rows")).toBe("4");
+    expect([...(box?.classList ?? [])]).toEqual([
+      "ek-control",
+      "ek-control--multiline",
+      "ek-focusable",
+    ]);
+    expect(container.querySelector("label")?.htmlFor).toBe(box?.id);
+    expect(box?.getAttribute("aria-invalid")).toBe("true");
+    expect(box?.getAttribute("aria-describedby")?.split(" ")).toEqual([
+      container.querySelector(".ek-field__error")?.id,
+      container.querySelector(".ek-field__hint")?.id,
+    ]);
+
+    render(<TextArea aria-label="Notes" className="mine" rows={8} />);
+    expect(container.querySelector("textarea")?.getAttribute("rows")).toBe("8");
+    expect(container.querySelector("textarea")?.classList.contains("mine")).toBe(true);
   });
 
   it("renders a select and a labelled checkbox as real form controls", () => {

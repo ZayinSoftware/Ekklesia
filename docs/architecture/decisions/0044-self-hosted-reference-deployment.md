@@ -47,8 +47,8 @@ Several gaps only become concrete with a real deployment:
 ## Decision
 
 Ekklesia provides **one reference self-hosted deployment**, kept in this repository under
-`deploy/`, that any organization can run on a single Linux host with Docker Compose. River of
-Glory Church is its first instance, but nothing church-specific enters this repository.
+`deploy/`, that any organization can run on a single Linux host with Docker Compose. Its first
+instance is one church's, but nothing church-specific enters this repository.
 
 ### Topology
 

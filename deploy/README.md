@@ -290,22 +290,26 @@ verifier's pin and the signer's numeric repository and owner IDs in
 `deploy/scripts/release-authorization.mjs`, and the Node image `deploy/Dockerfile` pins. Nothing from
 the release is trusted until that installer has verified it.
 
+Every release so far is a pre-release, which needs `PRERELEASE=yes` in your answers file. Run this
+beside that file, outside any checkout:
+
 ```sh
 bash -euo pipefail <<'SCRIPT'
-V=0.2.11                                   # the release to install
+V=0.2.12                                   # the release to install
 main="$(mktemp -d)"
 # main, from GitHub over HTTPS only, following no redirect, with this host's Git configuration ignored.
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.followRedirects=false \
   -c protocol.allow=never -c protocol.https.allow=always \
   clone --quiet --depth 1 --branch main https://github.com/ZayinSoftware/Ekklesia.git "$main"
-sudo "$main/deploy/ekklesia-install" verify-release --release "$V" --into "$PWD/ekklesia-$V" </dev/null
+sudo "$main/deploy/ekklesia-install" verify-release --release "$V" --into "$PWD/ekklesia-$V" \
+  --answers "$PWD/answers.env" </dev/null
 SCRIPT
 ```
 
 The block must succeed, and print `Release <version> verified:` and `Checked out at`. Otherwise stop,
 install nothing, and report it. A refusal says why, leaves no checkout behind, and never says the
-release verified. A prerelease needs `PRERELEASE=yes`, and another release repository, CA file or
-configuration root needs its answer: give them with `--answers`, as your install will.
+release verified. Another release repository, CA file or configuration root needs its answer in that
+file too, as your install will. A full release needs no answers file here.
 `verify-release` reads and keeps nothing of any installation. Its verifier and trust state are its
 own, from the pinned verifier's embedded trust root, and are removed when it ends. Like the installer,
 it needs root, Docker and git.
@@ -313,7 +317,7 @@ it needs root, Docker and git.
 Then install from the checkout it made:
 
 ```sh
-sudo "ekklesia-0.2.11/deploy/ekklesia-install" install --answers answers.env
+sudo "ekklesia-0.2.12/deploy/ekklesia-install" install --answers answers.env
 ```
 
 The image is built locally from exactly that commit: an archive of it, never the working tree, so
@@ -931,8 +935,8 @@ has three parts, each a restic snapshot tagged `ekklesia-run=<run>` and `ekklesi
 1. **The database:** `pg_dump` in custom format, as the backup role, over the database network's TLS
    (verified against the installation CA), **streamed into restic**: the dump is never written to a
    disk. The backup role's password is read from its env file into a file in the job container's
-   memory, never an argument or an environment variable. The snapshot is then **read back** from
-   the repository into `pg_restore --list`.
+   memory, never an argument or an environment variable. The snapshot is then **read back whole**
+   from the repository, and listed by `pg_restore --list`.
 2. **The files:** every bucket under the installation's prefix, exported through object storage's
    **read-only backup identity** (it can list and read, and is refused anything that writes); the
    configuration, named file by file; and module storage, read-only. The snapshot's file count is
@@ -3902,6 +3906,10 @@ public, so it needs `PRIVATE=no` and `PUBLIC_HOSTNAMES` naming exactly the insta
 Everything of [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) about how it is reached,
 the guard, the exposure gate, the clearance and the fence holds for it too.
 
+**Not tried on a real Cloudflare account yet.** It has only been tested against a stand-in for
+Cloudflare's API. Don't rely on it for an installation in real use until that has been done
+(ADR 0123 §7).
+
 **The installer provisions, publishes, removes and reprovisions it:** the tunnel, with its routes
 closed, and its connector, at `tunnel`; its routes and DNS records at `publish`; everything it made at
 Cloudflare taken down by `tunnel-remove`; a new tunnel by `tunnel-provision`. `discard` never changes
@@ -4546,7 +4554,8 @@ could no longer be reached.
 ```text
 INSTANCE=trial
 COMPOSITION=release
-RELEASE=0.2.11
+RELEASE=0.2.12
+PRERELEASE=yes
 ADDRESS_ONLY=yes
 LISTEN_ADDRESS=192.168.1.10
 OWNER_EMAIL=you@example.org
@@ -4741,7 +4750,7 @@ docker build \
   .
 ```
 
-Build from a release tag (`git checkout v0.2.11`) for a release image: its files state that release's
+Build from a release tag (`git checkout v0.2.12`) for a release image: its files state that release's
 version. A checkout of `main` states a development version, `0.2.0-development` (ADR 0082), and the
 image reports itself as a development build of that line, with its revision.
 

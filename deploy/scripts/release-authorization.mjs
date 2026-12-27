@@ -81,6 +81,25 @@ export const LIMITS = Object.freeze({
   verifierMs: 120_000,
 });
 
+/** What a first-party module's release workflow proves before it authorizes a release: the same for
+ * every module, first Signage's (its ADR 0016). */
+const MODULE_CHECKS = Object.freeze([
+  "release-commit",
+  "module-package",
+  "integration",
+  "corresponding-source",
+  "published-bytes",
+]);
+
+/** A first-party module's signer: its repository's numeric ID, in the same organization as Ekklesia. */
+const moduleSigner = (repositoryId) =>
+  Object.freeze({
+    repositoryId,
+    ownerId: "364608089",
+    packages: Object.freeze([]),
+    checks: MODULE_CHECKS,
+  });
+
 /**
  * The repositories whose release workflow may authorize a release, pinned by their numeric IDs, so a
  * renamed, transferred or re-created repository fails. Ekklesia, and every first-party module in
@@ -108,19 +127,9 @@ export const SIGNERS = Object.freeze({
     ]),
     checks: Object.freeze(["published-bytes", "npm-provenance", "npm-audit-signatures"]),
   }),
-  // What Signage's release workflow proves before it authorizes (Signage's `authorize`, SG1).
-  "ZayinSoftware/Signage": Object.freeze({
-    repositoryId: "1482795056",
-    ownerId: "364608089",
-    packages: Object.freeze([]),
-    checks: Object.freeze([
-      "release-commit",
-      "module-package",
-      "integration",
-      "corresponding-source",
-      "published-bytes",
-    ]),
-  }),
+  "ZayinSoftware/Signage": moduleSigner("1482795056"),
+  "ZayinSoftware/Announcements": moduleSigner("1513058459"),
+  "ZayinSoftware/Calendar": moduleSigner("1513058733"),
 });
 
 /**
