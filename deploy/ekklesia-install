@@ -9695,6 +9695,9 @@ remove_run_files() {
   local status=$?
   if [[ -n "$release_work" && -d "$release_work" ]]; then rm -rf -- "$release_work"; fi
   if [[ -n "$verify_incoming" && -d "$verify_incoming" ]]; then rm -rf -- "$verify_incoming"; fi
+  # A run that stopped by itself has nothing under way with Docker any more. Of one that was ended
+  # (status 0 here, or above 128) that can't be said.
+  if ((docker_at_work && status > 0 && status <= 128)); then docker_work_done "$lock_file"; fi
   # An upgrade's target installer that stopped says what goes on with it, whatever stopped it.
   if ((upgrading && status != 0)); then upgrade_stopped_note; fi
   if ((rolling_back && status != 0)) && rollback_begun; then rollback_stopped_note; fi
@@ -15532,7 +15535,9 @@ claims_take_over() (
   # One of its own is what a run that was cut off left.
   if ! claims_held; then
     read -r number old _ <<<"$(recorded_restore claim)" || true
-    ((claim_unchecked == 0)) || [[ "${old-}" == unknown ]] ||
+    # A compromise recovery reads none of the old ones: its key is new, as whoever broke in had the old
+    # one, and the person confirmed that the old host is cut off (ADR 0102 §15).
+    ((claim_unchecked == 0)) || [[ "${old-}" == unknown ]] || compromise_takeover ||
       die "the backup share holds a newer note of who is in charge than this restore saw, and it can't be read. This server stays isolated, and nothing was changed. Restore the newest backup instead."
     if [[ -n "${claim[number]-}" ]] && ! claims_ours; then
       [[ ! "${number-}" =~ ^[0-9]+$ || "$old" == unknown || "${claim[number]}" == "$number" ]] ||
@@ -23257,7 +23262,7 @@ restore_attended() {
   restore_end || status=1
   trap - EXIT INT TERM HUP
   # A rollback's restore: whatever stops the rest says what goes on with it.
-  ((!rolling_back)) || trap remove_run_files EXIT
+  trap remove_run_files EXIT
   exec {recovery_terminal}>&-
   ((status == 0)) || exit 1
   # In place, verified isolated: it leaves isolation by an install run with its own answers.
@@ -23502,6 +23507,7 @@ command_install() {
   refuse_fenced_instance
   refuse_upgrading_instance
   refuse_rotating_instance
+  trap remove_run_files EXIT
   docker_work_begins "$lock_file"
   install_run
   docker_work_done "$lock_file"
@@ -23915,6 +23921,9 @@ command_discard() {
       rm -rf -- "$started"
       note "removed ${started}, left by an install interrupted before it began."
     done
+    # An install that was ended before it had anything may have said that Docker is at work.
+    docker_work_begins "$lock_file"
+    docker_work_done "$lock_file"
     note "there is no installation named ${instance}; nothing else to discard."
     return 0
   fi
@@ -23939,6 +23948,8 @@ command_discard() {
   elif [[ -z "$(marker_get "$state_root/$back/backup-check-status" last-pass)" ]]; then
     die "instance ${instance} stayed here when another server took the installation over, and is kept until a backup of ${back}, which runs here now, was checked by restoring it. Nothing was removed."
   fi
+  trap remove_run_files EXIT
+  docker_work_begins "$lock_file"
 
   # A takeover's copy goes with whatever was put back by then: its database can be half there.
   if takeover_copy; then
@@ -24025,7 +24036,8 @@ command_discard() {
       die "${directory} no longer carries this installation's marker; it was not removed."
     rm -rf -- "$directory"
   done
-  # The lock file stays: removing it while holding its lock would let a run that opened it before the
+  docker_work_done "$lock_file"
+  # The lock file stays, empty: removing it while holding its lock would let a run that opened it before the
   # removal and one that creates it again afterwards both believe they hold the instance's lock.
   say "Discarded. The image ${image_tag} is kept; remove it with \`docker image rm ${image_tag}\` when nothing uses it."
   # An upgrade's images, beside it, are kept too.
@@ -25287,6 +25299,7 @@ upgrade_image() {
     [[ "$owner" == "$install_id" ]] ||
       die "the image ${tag} was not built by this installation; nothing was built, and it was left as it is. Find out where it came from, remove it (docker image rm ${tag}), and plan again."
     if upgrade_image_is_target; then
+      docker_work_done "$lock_file"
       upgrade_image_words="built by an earlier plan, as ${tag}"
       return 0
     fi
