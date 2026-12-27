@@ -273,6 +273,23 @@ describe("another login, or another address, for the same place", () => {
     expect(await church.installation.exists("state-root/.restore")).toBe(false);
   });
 
+  it("refuses a login that can't write there, and takes one when the place is full", async () => {
+    const church = await Church.create();
+    const before = await church.backups("nas");
+    const says = (problem: string) => `dd() { echo "dd: failed: ${problem}" >&2; return 1; }`;
+    const refused = await church.share({ BACKUP_SHARE: MOVED }, says("Permission denied"));
+    expect(refused.code, refused.output).toBe(1);
+    expect(refused.output).toContain(
+      "a file could not be written to the backup share and removed again. Give its account permission to change files there; nothing was changed.",
+    );
+    const destination = (await church.installation.read("etc/backup/destination")) ?? "";
+    expect(field(destination, "share")).toBe(SHARE);
+    const changed = await church.share({ BACKUP_SHARE: MOVED }, says("No space left on device"));
+    expect(changed.code, changed.output).toBe(0);
+    expect(await church.backups("nas")).toEqual(before);
+    expect((await place(church)).output).toContain("OPENS encrypted");
+  });
+
   it("changes nothing while something still uses the place, and the backup service runs on", async () => {
     const church = await Church.create();
     const running = await church.installation.read("fake/running-label");
