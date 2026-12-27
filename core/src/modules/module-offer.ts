@@ -1,4 +1,5 @@
 import {
+  isClassifiedManifest,
   isModuleNavigationIcon,
   type ModuleManifest,
   type ModuleNavigationIcon,
@@ -169,7 +170,7 @@ export function moduleAccess(manifest: ModuleManifest): readonly ModuleAccess[] 
   if (manifest.storage.buckets.length > 0) {
     access.push({ kind: "files" });
   }
-  if (manifest.manifestVersion === 10) {
+  if (isClassifiedManifest(manifest)) {
     const { displayNames, events, postRegistrationSteps } = manifest.account;
     if (displayNames) {
       access.push({ kind: "names" });

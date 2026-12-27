@@ -69,7 +69,26 @@ const manifest = {
   entrypoints: { server: "./dist/server/index.js" },
 };
 
-describe("what a module can do (ADR 0143 §9)", () => {
+/** The same module as each manifest version states it. Version 11's own fields say nothing here. */
+const versions = [
+  { manifest, permission: {}, version: 10 },
+  {
+    manifest: {
+      ...manifest,
+      manifestVersion: 11,
+      compatibility: { platform: ">=0.2.14 <0.3.0", moduleSdk: ">=0.2.14 <0.3.0" },
+      dataReadableBy: [],
+      externalConnections: [],
+    },
+    permission: { access: "read", label: "Screens" },
+    version: 11,
+  },
+] as const;
+
+describe.each(versions)("what a module can do, manifest version $version (ADR 0143 §9)", ({
+  manifest,
+  permission,
+}) => {
   it("says nothing of a module that asks for nothing", () => {
     expect(moduleAccess(parseModuleManifest(manifest))).toEqual([]);
   });
@@ -115,6 +134,7 @@ describe("what a module can do (ADR 0143 §9)", () => {
             baseline: "restricted",
             description: "Show announcements on a screen.",
             protection: "internal",
+            ...permission,
           },
         ],
         storage: { buckets: [{ id: "pictures", protection: "internal" }] },
