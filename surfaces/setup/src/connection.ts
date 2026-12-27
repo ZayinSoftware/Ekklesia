@@ -81,7 +81,7 @@ export const connectToServer: Connect = async (server, kind, secret, signal) => 
     }
   };
   const abort = (): void => conversation.ended();
-  signal.addEventListener("abort", abort, { once: true });
+  whenAborted(signal, abort);
   const late = setTimeout(abort, CONNECT_TIMEOUT_MS);
   try {
     return await conversation.paired;
@@ -89,6 +89,15 @@ export const connectToServer: Connect = async (server, kind, secret, signal) => 
     clearTimeout(late);
   }
 };
+
+/** Also when it was aborted before, while something else was awaited. */
+function whenAborted(signal: AbortSignal, action: () => void): void {
+  if (signal.aborted) {
+    action();
+  } else {
+    signal.addEventListener("abort", action, { once: true });
+  }
+}
 
 /** An `ArrayBuffer`, also one that belongs to the empty frame of `createPeer`. */
 function isBuffer(data: unknown): data is ArrayBuffer {
@@ -142,8 +151,6 @@ async function opened(
         settle(() => reject(new UnreachableError()));
       }
     };
-    signal.addEventListener("abort", () => settle(() => reject(new PairingError("lost"))), {
-      once: true,
-    });
+    whenAborted(signal, () => settle(() => reject(new PairingError("lost"))));
   });
 }
