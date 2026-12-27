@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-08-23
+- Objects uploaded through Core and accepted by a module decided by: [0139](0139-large-uploads-in-pieces.md)
 - Extends: [0004](0004-replace-unmaintained-minio.md),
   [0016](0016-module-database-access.md),
   [0021](0021-modules-as-hostable-products.md),
@@ -34,7 +35,7 @@ then nothing anywhere read the field. Doctor said so plainly: *"Core storage int
 been implemented yet."*
 
 Meanwhile the product that will become Ekklesia's first storage consumer does this
-(`The_River/Announcements`, commit `9aab486`):
+(the Announcements repository, commit `9aab486`):
 
 ```js
 const response = await fetch("http://192.0.2.10:9000/announcements?list-type=2");

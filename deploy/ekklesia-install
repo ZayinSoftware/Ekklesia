@@ -16519,16 +16519,17 @@ maintenance_check() {
   [[ "$check" =~ ^(mon|tue|wed|thu|fri|sat|sun)\ ([01][0-9]|2[0-3]):[0-5][0-9]$ ]] ||
     die "the weekly check's schedule ($(backup_schedule_file)) is damaged; run the installer again to rewrite it."
   slot="$(backup_check_slot "$(date +%s)" "$check")"
-  if [[ "$(marker_get "$(maintenance_state_file)" first-check)" == due &&
-    -n "$(marker_get "$(backup_status_file)" last-success)" ]] && backups_set_up; then
+  if [[ "$(marker_get "$(maintenance_state_file)" first-check)" == due ]]; then
+    # While the first check waits, a week that is due waits with it: there is nothing it could check.
+    [[ -n "$(marker_get "$(backup_status_file)" last-success)" ]] && backups_set_up || return 0
     take_own_anchors
-    if ((own_anchors)); then
-      maintenance_record first-check started
-      # One an operator has run already, that passed, is the first.
-      [[ -n "$(marker_get "$(backup_check_status_file)" last-pass)" ]] || first=1
-    else
+    if ! ((own_anchors)); then
       say "The first restore check waits until this host, which took the installation over, has copied an audit checkpoint of its own to the backup share; the next tick tries again."
+      return 0
     fi
+    maintenance_record first-check started
+    # One an operator has run already, that passed, is the first.
+    [[ -n "$(marker_get "$(backup_check_status_file)" last-pass)" ]] || first=1
   fi
   ((first)) || backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" check-slot)" || return 0
   maintenance_record check-slot "$slot"
@@ -18114,7 +18115,9 @@ summary="$(restic backup --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag 
   grep "\"message_type\":\"summary\"")"
 snapshot="$(printf "%s" "$summary" | sed -n "s/.*\"snapshot_id\":\"\([0-9a-f]\{64\}\)\".*/\1/p")"
 [ -n "$snapshot" ]
-entries="$(restic dump --no-cache "$snapshot" /database.dump | pg_restore --list | grep -c "^[0-9]")"
+# Read whole: pg_restore stops reading after the list, and a restic cut off there fails, with its lock
+# left on the repository.
+entries="$(restic dump --no-cache "$snapshot" /database.dump | { pg_restore --list && cat >/dev/null; } | grep -c "^[0-9]")"
 # A quiesced run (and an upgrade restore point, which is one): the audit as the dump has it.
 [ "$EKKLESIA_BACKUP_KIND" = online ] || printf "audit %s\n" "$(audit_state)"
 printf "database %s %s\n" "$snapshot" "$entries"'

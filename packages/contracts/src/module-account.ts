@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isErrorOf } from "./error-identity.js";
 import { postRegistrationStepIdSchema } from "./identifiers.js";
 import type { EkklesiaUserId } from "./identity.js";
 import { ekklesiaUserIdSchema } from "./identity.js";
@@ -133,9 +134,13 @@ export const ACCOUNT_LOOKUP_ERROR_CODES = Object.freeze([
 export type AccountLookupErrorCode = (typeof ACCOUNT_LOOKUP_ERROR_CODES)[number];
 
 /** A refused account lookup: one stable code, no partial result, nothing about which identifiers
- * exist. */
+ * exist. `instanceof` holds across copies of this package. */
 export class AccountLookupError extends Error {
   readonly code: AccountLookupErrorCode;
+
+  static override [Symbol.hasInstance](value: unknown): boolean {
+    return isErrorOf(value, "AccountLookupError", ACCOUNT_LOOKUP_ERROR_CODES);
+  }
 
   constructor(code: AccountLookupErrorCode) {
     super(

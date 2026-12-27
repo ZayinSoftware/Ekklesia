@@ -1127,7 +1127,8 @@ describe("Ekklesia shell — mount lifecycle", () => {
     expect(shell.style.gridTemplateColumns).toBe("auto minmax(0, 1fr)");
     expect(aside.style.width).toBe("16rem");
     expect(main.style.minWidth).toBe("0");
-    expect(main.style.overflowX).toBe("auto");
+    // Clipped, never scrolled here: a scrolling box that never moves would hold every sticky element.
+    expect(main.style.overflowX).toBe("clip");
     expect(frame.style.minWidth).toBe("0");
   });
 

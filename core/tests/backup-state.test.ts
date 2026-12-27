@@ -22,9 +22,16 @@ function ago(hours: number): string {
   return new Date(NOW - hours * 3_600_000).toISOString().replace(/\.\d{3}Z$/u, "Z");
 }
 
-function standing(runs?: Entry) {
+/** The audit's checkpoints beside the backups: a copy that holds one, unless a test says otherwise. */
+const COPIED: Entry = {
+  lastAttempt: { at: ago(1), result: "succeeded" },
+  lastCopy: { at: ago(1), through: "48" },
+};
+
+function standing(runs?: Entry, anchors: Entry | null = COPIED) {
   const reading = parseInstallationReport({
     backups: {
+      ...(anchors === null ? {} : { anchors }),
       destination: "share",
       protections: BACKUP_PROTECTIONS.map((id) => ({ id, state: "unverified" })),
       ...(runs === undefined
@@ -68,6 +75,23 @@ describe("the six backup states (ADR 0135 §9)", () => {
       state: "first-running",
     });
     expect(standing({ ...succeeded(0.1), ...passed(0) })).toMatchObject({ state: "backed-up" });
+  });
+
+  it("waits for an audit checkpoint beside the backup, which a restore needs", () => {
+    const checked = { ...succeeded(0.1), ...passed(0) };
+    const lastAttempt = { at: ago(0.1), result: "succeeded" };
+    for (const anchors of [
+      null,
+      { lastAttempt: { ...lastAttempt, result: "failed" } },
+      { lastAttempt, lastCopy: { at: ago(0.1) } },
+    ]) {
+      expect(standing(checked, anchors)).toMatchObject({ state: "first-running" });
+      // Something is wrong when none came for as long as a check may be late.
+      expect(
+        standing({ ...checked, checkScheduledAt: ago(CHECK_WARN_HOURS + 1) }, anchors),
+      ).toMatchObject({ problem: "check", state: "overdue" });
+    }
+    expect(standing(checked)).toMatchObject({ state: "backed-up" });
   });
 
   it("calls a first backup that never came, or never ended, overdue", () => {
