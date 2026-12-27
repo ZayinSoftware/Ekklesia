@@ -13,7 +13,9 @@ import { repositoryRoot } from "./release-test-support.ts";
  * holds the instance's lock (the anchors' one for a moment, the 15-minute one while it runs), and an
  * installer command that takes the lock then refuses at once (#250). Every such command goes through
  * one helper, `when_unlocked`, which runs it again only while that refusal is the only reason it
- * failed. These tests run the helper as the script defines it, and pin that the suite uses it.
+ * failed. An anchors tick the suite runs itself goes through it too: one that finds the timer's tick
+ * copying does nothing and succeeds, before that copy is recorded (#292), so it is run again as well.
+ * These tests run the helper as the script defines it, and pin that the suite uses it.
  */
 
 const run = promisify(execFile);
@@ -21,6 +23,7 @@ const script = () =>
   readFile(path.join(repositoryRoot, "scripts/test-backup-share-host.sh"), "utf8");
 const REFUSAL = (instance: string) =>
   `ekklesia-install: another run of the installer holds instance ${instance}'s lock.`;
+const COPYING = "The off-host anchors are being copied by another run; the next tick tries again.";
 
 /** The helper's definition, exactly as the script has it. */
 async function helper(): Promise<string> {
@@ -117,12 +120,36 @@ describe("when_unlocked, as the backup share suite defines it", () => {
     expect([result.status, result.calls.length, result.sleeps.length]).toEqual([0, 1, 0]);
   });
 
-  it("gives up after 5 minutes of refusals, with the refusal", async () => {
-    const result = await unlocked([[1, REFUSAL("taken")]]);
-    expect(result.status).toBe(1);
-    expect(result.output).toBe(REFUSAL("taken"));
-    expect(result.calls).toHaveLength(60);
-    expect(result.sleeps.reduce((total, seconds) => total + Number(seconds), 0)).toBe(300);
+  it("runs an anchors tick again while the timer's is copying, though it succeeds, until it ran itself (#292)", async () => {
+    const result = await unlocked(
+      [
+        [0, COPYING],
+        [0, COPYING],
+        [0, ""],
+      ],
+      "maintenance",
+      "anchors",
+    );
+    expect([result.status, result.output]).toEqual([0, ""]);
+    expect(result.calls).toEqual(Array(3).fill("fake maintenance anchors"));
+    expect(result.sleeps).toEqual(["5", "5"]);
+    // What the installer says, word for word.
+    const installer = await readFile(path.join(repositoryRoot, "deploy/ekklesia-install"), "utf8");
+    expect(installer).toContain(`say "${COPYING}"`);
+  });
+
+  it("gives up after 5 minutes of refusals, or of another tick copying, and fails with what was said", async () => {
+    for (const [status, said] of [
+      [1, REFUSAL("taken")],
+      [0, COPYING],
+    ] as const) {
+      const result = await unlocked([[status, said]]);
+      expect(result.status).toBe(1);
+      expect(result.output).toBe(said);
+      expect(result.calls).toHaveLength(60);
+      expect(result.sleeps.reduce((total, seconds) => total + Number(seconds), 0)).toBe(300);
+      await rm(work as string, { recursive: true, force: true });
+    }
   });
 });
 
@@ -153,14 +180,14 @@ describe("the backup share suite's takeover and tunnel parts", () => {
     expect(text.match(/holds instance/gu)).toHaveLength(1);
   });
 
-  it("runs every command that takes the lock of an instance whose timers tick through when_unlocked", async () => {
+  it("runs every command that takes the lock of an instance whose timers tick, and every anchors tick there, through when_unlocked", async () => {
     const locking =
-      /(?:installer" (?:backup|rotate|fence|ca-rotate|configure|upgrade|maintenance (?:keys|prune))[ "]|on_(?:new|recovered)_host (?:maintenance (?:keys|prune)|restore --mode in-place)|on_tunnel_host (?:install|backup|fence|tunnel-provision|maintenance) )/u;
+      /(?:installer" (?:backup|rotate|fence|ca-rotate|configure|upgrade|maintenance (?:anchors|keys|prune))[ "]|on_(?:new|recovered)_host (?:maintenance (?:keys|prune)|restore --mode in-place)|on_tunnel_host (?:install|backup|fence|tunnel-provision|maintenance) )/u;
     const commands = (await takeoverPart()).filter(({ text }) => locking.test(text));
     // C's first backup, its keys' removal, rotation, its last backup, D's first backup, the
-    // in-place restore and the backups around it; the tunnel part's install runs once its timers
-    // tick, anchors tick, backups, fence and tunnel-provision: all of them.
-    expect(commands.length).toBeGreaterThanOrEqual(15);
+    // in-place restore and the backups around it, and C's anchors ticks; the tunnel part's install
+    // runs once its timers tick, anchors tick, backups, fence and tunnel-provision: all of them.
+    expect(commands.length).toBeGreaterThanOrEqual(19);
     for (const { line, text } of commands) {
       expect(text, `line ${line}`).toMatch(
         /\bwhen_unlocked (?:bash "\$installer"|on_(?:new|recovered|tunnel)_host) /u,
