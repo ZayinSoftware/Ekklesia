@@ -194,6 +194,14 @@ lab_power_off() {
   wait "${lab_pid[$1]}" 2>/dev/null || true
 }
 
+# lab_cable <server> pulled | plugged: its network cable. What runs on it goes on either way.
+lab_cable() {
+  local state=up
+  [[ "$2" != pulled ]] || state=down
+  lab_say "The network cable of $1 is $2"
+  ip link set "$(lab_tap "$1")" "$state"
+}
+
 lab_ssh() { # <server> <seconds to connect> <command>
   ssh -i "$lab/key" -o BatchMode=yes -o ConnectTimeout="$2" -o LogLevel=ERROR \
     -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$lab/known" "root@${lab_address[$1]}" "$3"

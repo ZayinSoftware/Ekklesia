@@ -19,7 +19,9 @@
 #             from the Dashboard, then get a new recovery kit, and another place. Everything moves to a
 #             new server, whose power fails halfway; the move is cancelled, and the old server goes on.
 #             The new one, on again, takes nothing over. The second move brings it what was added in
-#             between, at another web address, and the old one stays off after its power fails.
+#             between, at another web address, and the old one stays off after its power fails. Last, the
+#             new one can't reach the storage any more and goes on: the old one refuses while it answers,
+#             asks a person once it doesn't, takes over, and the other stops when it reads the storage again.
 #
 # .github/workflows/setup-servers.yml runs both every night, and by hand; no pull request waits for
 # them. It needs what scripts/lib/setup-lab.sh says, about 12 GB of memory and 25 GB of disk, and half an
@@ -301,6 +303,44 @@ move() {
   [[ -z "$(lab_find hope.local)" ]] || lab_fail "the old name still answers."
   pass "the old server stays off, after a power cut too"
   no_secrets second
+
+  cut_off second first
+}
+
+# cut_off <server in charge> <the other one>: what silence is and isn't (ADR 0136 §8). The one in charge
+# can't reach the storage, and serves the church as before.
+cut_off() {
+  local storage
+  storage="$(lab_storage_address)"
+  protected "$1"
+  rows "$1" "$lab/rows-cut"
+  backup "$1" cut
+  lab_say "$1 can't reach the storage any more"
+  lab_run "$1" "iptables -I OUTPUT -d ${storage} -j DROP && iptables -I FORWARD -d ${storage} -j DROP" </dev/null
+  # Longer than a sign of life counts for.
+  sleep 240
+  in_charge "$1" grace.local
+  lab_setup "$2"
+  lab_person phone back --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-3.pdf \
+    --until "The other server is still running"
+  lab_run "$2" 'grep -qx old=running /var/lib/ekklesia-setup/state' </dev/null ||
+    lab_fail "a server that can't read the storage was taken for one that stops by itself."
+  pass "$2 took nothing over from one that gives no sign of life, and answers"
+
+  lab_run "$1" "iptables -D OUTPUT -d ${storage} -j DROP && iptables -D FORWARD -d ${storage} -j DROP" </dev/null
+  lab_cable "$1" pulled
+  lab_person phone back --link "$lab_link" --kit /kits/kit-3.pdf --until "Is the other server switched off?"
+  lab_run "$2" 'grep -qx old=silent /var/lib/ekklesia-setup/state' </dev/null || lab_fail "silence was taken for more than it is."
+  # The person says that it is, and is wrong.
+  lab_person phone back --link "$lab_link" --kit /kits/kit-3.pdf --certificate /devices/new-phone/grace.crt
+  in_charge "$2" grace.local
+  rows "$2" "$lab/rows-back"
+  same_data "what the one that was cut off had" "$lab/rows-cut" "$lab/rows-back"
+
+  lab_cable "$1" plugged
+  lab_wait 15 "$1 stops by itself" is_off "$1"
+  in_charge "$2" grace.local
+  pass "$1 stopped by itself as soon as it could read the storage again"
 }
 
 # from_dashboard: setup is opened by an owner in the Dashboard, which says the link and the code.

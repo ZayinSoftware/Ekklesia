@@ -262,6 +262,9 @@ function setupPage({ page, shot }) {
         await restore.click();
       }
     },
+    // Silence is no proof, so a person says it.
+    "Is the old server switched off?": () => press("It's switched off"),
+    "Is the other server switched off?": () => press("It's switched off"),
     "Move to a new server": async () => {
       const go = page.getByRole("button", { name: "Back up and take offline" });
       if (!(await go.isVisible())) {
