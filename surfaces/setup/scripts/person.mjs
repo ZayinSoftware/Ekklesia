@@ -338,6 +338,9 @@ function setupPage({ page, shot }) {
       // Some jobs end where they began, or go on with what was begun before.
       const begun = answered.has(HOME) || answered.has("Save your new recovery kit");
       if (ends.includes(now) && (now !== HOME || job === "cancel" || begun)) {
+        if (options.until !== undefined) {
+          throw new Stopped(`the page never said: ${options.until}`);
+        }
         return;
       }
       if (options.until !== undefined && at.includes(options.until)) {
@@ -546,7 +549,8 @@ try {
     const setup = setupPage(browser);
     await setup.open();
     await setup.until(ENDS[job]);
-    if (job === "install" || job === "restore" || job === "back") {
+    // Whoever only waited for something to be said (`--until`) has nothing to leave yet.
+    if (["install", "restore", "back"].includes(job) && options.until === undefined) {
       await leave(browser, setup);
     }
   } else {
