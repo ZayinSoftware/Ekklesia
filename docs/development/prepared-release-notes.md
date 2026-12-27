@@ -24,6 +24,17 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## A module's page can keep a bar in view, and typing isn't interrupted (#371, #372)
+
+**For module authors:**
+
+- `position: sticky` works in a module's page. The Dashboard's page no longer scrolls sideways to make
+  that possible: content wider than the page is cut off, so give anything that has to be wide, such as
+  a table, its own `overflow-x: auto`.
+- `navigate(path, { replace: true })` leaves the focus and the scroll position alone while the focus is
+  inside the module, so a record can get its own address while someone types.
+- `@ekklesia/ui` has a multi-line `TextArea` (#339).
+
 ## A quiesced backup no longer refuses when a stopped service is found running (#231)
 
 **For operators:** a quiesced backup (`backup --quiesced`, and every upgrade's restore point) could,
@@ -842,3 +853,17 @@ identifiers were never affected.
   gives it a temporary one through the socket for recovery mode, and removes it again afterwards.
 
 No migration, permission, or contract changes.
+
+## The first backup starts right after setup, and is checked
+
+**For operators:** a new installation with a backup share had no backup until the next `BACKUP_TIME`,
+often most of a day later, and none that had been restored to check it for up to a week. Now the
+install run that enrolls the recovery keys starts the first backup as it ends, and that backup is then
+restored once into a database of its own, as the weekly check does. The same holds for an installation
+taken over on another host. Both go on by themselves, in a few minutes. Until they end, another
+installer command is refused, as during any backup, and `ekklesia-install status` says that the first
+one is running.
+
+An installation that already has its recovery keys is not affected: nothing starts by itself there.
+
+No migration, and no API, permission, or module contract changes.
