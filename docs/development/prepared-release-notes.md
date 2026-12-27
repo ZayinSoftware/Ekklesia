@@ -945,6 +945,6 @@ takes a key as the record shows it, by the same names. Nothing to do.
 
 `ekklesia-install maintenance kit` makes a new kit while the server works, for a lost kit or in place of
 the two records. It doesn't ask for the old one, which keeps working until the new kit has opened every
-backup, and then opens nothing.
+backup, and then opens nothing. If the server is lost meanwhile, one of the two always restores.
 
 No migration, and no API, permission, or module contract changes.

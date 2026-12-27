@@ -94,8 +94,13 @@
 #      internal and no port published, its API reaching nothing off the host and its audit worker
 #      without a key; Doctor reports READY; it is recorded as proved, and R, R′, K and the key reach
 #      no output or file of B. It is never restored twice, nor installed; and discard removes it,
-#      Accounts and all, leaving the installation it was taken from untouched.
-#  15. a takeover (ADR 0102 §15, slices S8-4b, S8-4b2 and S12-3), as disaster recovery: the real
+#      Accounts and all, leaving the installation it was taken from untouched. Then a server lost while
+#      it makes a new recovery kit (ADR 0135 §7): the installer's own `maintenance kit` on A, killed
+#      before its new kit's record is on the share, after it, and between the old kit's keys, then
+#      thrown away for another; and after each, the real restore on B's empty host, from the share
+#      alone, with each kit that must open it, and refused with each that must not.
+#  15. a takeover (ADR 0102 §15, slices S8-4b, S8-4b2 and S12-3), as disaster recovery, of a server lost
+#      while it made a new recovery kit, with the kit there was: the real
 #      `fence` stops the old installation for good (every service and its backup service stopped, not
 #      removed; its timers removed; the share unmounted and its unit removed; backup and the anchors
 #      tick then refused) and the share's password is changed, the old one refused; then the real
@@ -105,8 +110,8 @@
 #      (this host's new keys added with the recovery kit, which stays, its code typed once in each of the
 #      two commands and no value in a file, the output or the server's log); its first backup is a
 #      whole run there, its anchors copy a checkpoint signed with the live key, and status names the old
-#      host's keys. The real `maintenance keys` on the new host, with the kit and the instance's name
-#      typed (S12-3b), removes them: they then open neither repository, R, R′ and the new host's own
+#      host's keys and the unfinished kit's. The real `maintenance keys` on the new host, with the kit and
+#      the instance's name typed (S12-3b), removes them: they then open neither repository, R, R′ and the new host's own
 #      keys still do, status names none, and its backups and anchors go on. The real `maintenance kit`
 #      then makes a new kit without the old one, which opens nothing afterwards.
 #  16. rotation (ADR 0102 §15, slice S12-4) on C: the share account's password changed on its server,
@@ -640,6 +645,7 @@ audit_key_body="$(sed -n 2p "$work/etc/service/audit-key/signing-key.pem")"
 kit="$(kit_function new_kit_code)"
 kit_shown="$(kit_function 'kit_grouped "$kit_code"' "$kit")"
 mapfile -t values < <(kit_values "$kit")
+kit_number=1
 [[ "$kit_shown" =~ ^([A-Z2-7]{4}-){7}[A-Z2-7]{4}$ && ${#values[@]} == 4 ]] || fail "no recovery kit could be made to type."
 printf '%s' "$kit" >"$work/kit"
 printf '%s\n' "" "$kit_shown" >"$work/typed"
@@ -666,6 +672,7 @@ docker exec "${servers[0]}" test -f /srv/backups/ekklesia-backups/church-server-
 kit_record="$(docker exec "${servers[0]}" cat /srv/backups/ekklesia-backups/church-server-keys/kits/kit-1)" ||
   fail "the recovery kit's record is not on the share's server."
 grep -qx "signing-key=$(cut -d ' ' -f 2 <<<"$audit_key_line")" <<<"$kit_record" &&
+  grep -qx "keys-place=ekklesia" <<<"$kit_record" &&
   grep -qx "data=$(sed -n 's/^data=//p' "$work/etc/service/backup/repositories")" <<<"$kit_record" &&
   grep -qx "keys=$(sed -n 's/^keys-repository=//p' "$work/etc/service/backup/recovery")" <<<"$kit_record" ||
   fail "the recovery kit's record does not name its repositories and the signing key: ${kit_record}"
@@ -1352,6 +1359,24 @@ fi
 [[ -z "$(ls -A "$work/ekklesia-backup-share/service/backup-check")" ]] || fail "the check left its anchors copies behind."
 pass "the weekly check verifies the quiesced run by the anchors, and, once something is checkpointed after it, finds the expected truncation and names its range"
 
+# make_kit <where it is killed, or nothing> <kit> <typed line>...: the installer's own `maintenance kit` on
+# A, whose new kit is <kit>, its operator at a terminal stood in for by files.
+make_kit() {
+  printf '%s' "$2" >"$work/kit"
+  printf '%s\n' "${@:3}" >"$work/kit-typed"
+  installer service //127.0.0.1/backups 'exec {operator_input}<"$work/kit-typed"
+    recovery_attended() { :; }; recovery_terminal_path="$work/kit-terminal"
+    new_kit_code() { cat "$work/kit"; }
+    '"$1"'
+    command_maintenance_kit' 2>&1
+}
+# killed_after <function> [<when>]: for make_kit: that function as it is, then the run killed.
+killed_after() {
+  printf 'eval "original_$(declare -f %s)"\n%s() { original_%s "$@"; ! %s || kill -KILL "$$" "$BASHPID"; }\n' \
+    "$1" "$1" "$1" "${2:-true}"
+}
+kit_grouped() { kit_function 'kit_grouped "$kit_code"' "$1"; }
+
 fi # starts from A
 
 if runs_part proof; then
@@ -1677,6 +1702,71 @@ output="$(bash "$installer" discard --answers "$work/restore.answers" --confirm 
   fail "discarding the proof restore touched A."
 pass "a proof restore is never restored again or installed; discard removes it, its data and Accounts, and leaves A untouched"
 
+# A server lost while it makes a new recovery kit (ADR 0135 §7): A's `maintenance kit` is killed at each
+# point the share is handed over at, and what is on the share then is restored on B's empty host by the
+# real command, with nothing of A's but the share: a kit restores at every one of them.
+installer service //127.0.0.1/backups 'backup_compose up --detach --wait --wait-timeout "$BACKUP_SERVICE_SECONDS" rest-server' >/dev/null 2>&1 ||
+  fail "A's backup service could not be started again."
+keys_share() { docker exec "${servers[0]}" sh -c 'cd /srv/backups/ekklesia-backups/church-server-keys && ls . kits' | tr '\n' ' '; }
+discard_b() {
+  output="$(bash "$installer" discard --answers "$work/restore.answers" --confirm restored 2>&1)" ||
+    fail "the restore made to try a kit could not be discarded: ${output}"
+}
+# opened_by <kit> <number> <when>: B's restore with that kit goes past the signing key's proof, which is
+# the last of what it reads with the kit's three keys; then it is stopped, and discarded.
+opened_by() {
+  printf '%s\n' "$(kit_grouped "$1")" >"$work/restore-typed"
+  output="$(EKKLESIA_INSTALL_FAULT=restore-audit-key:after restore)" && fail "the restore with kit $2 did not stop, $3: ${output}"
+  [[ "$output" == *"Recovery kit $2, made "*": its record on the share is this kit's."* &&
+    "$output" == *"is the key recovery kit $2's record names"* && "$output" == *"fault injected at restore-audit-key:after"* ]] ||
+    fail "recovery kit $2 does not restore from the share $3: ${output}"
+  discard_b
+}
+# refused_with <kit> <text> <when>: B's restore with that kit is refused, and makes nothing.
+refused_with() {
+  printf '%s\n' "$(kit_grouped "$1")" >"$work/restore-typed"
+  output="$(restore)" && fail "a kit that must not restore did, $3: ${output}"
+  [[ "$output" == *"$2"* && ! -e "$restored_etc" ]] || fail "the kit was refused for another reason, or made something, $3: ${output}"
+}
+handover_started="$(date +%s)"
+second_kit="$(kit_function new_kit_code)" third_kit="$(kit_function new_kit_code)"
+
+output="$(when_unlocked make_kit "$(killed_after kit_opens_everything)" "$second_kit" "" "$(kit_grouped "$second_kit")")" && fail "the new kit was not interrupted: ${output}"
+[[ "$(keys_share)" == ".: ekklesia ekklesia-2 kits  kits: kit-1 " ]] || fail "the interrupted kit left another keys directory: $(keys_share)"
+opened_by "$kit" 1 "before the new kit's record is there"
+refused_with "$second_kit" "this recovery kit was never finished" "before its record is there"
+
+output="$(when_unlocked make_kit "$(killed_after kit_record_keep)" "$second_kit" "$(kit_grouped "$second_kit")")" && fail "the new kit was not interrupted: ${output}"
+[[ "$(keys_share)" == ".: ekklesia ekklesia-2 kits  kits: kit-1 kit-2 " ]] || fail "the new kit's record is not on the share: $(keys_share)"
+opened_by "$kit" 1 "once the new kit's record is there"
+opened_by "$second_kit" 2 "once its record is there"
+pass "a server lost before its new recovery kit's record is on the share is restored with the old kit, and once it is there, with either"
+
+# Between the old kit's keys: it no longer opens the data repository, and still opens the anchors. With
+# the new one the restore goes on to its end.
+output="$(when_unlocked make_kit "$(killed_after keys_restic '[[ "$3 $4" == "key remove" ]]')" "$second_kit" "$(kit_grouped "$second_kit")")" &&
+  fail "the old kit's removal was not interrupted: ${output}"
+refused_with "$kit" "this recovery kit does not open the data repository on the share" "once its data key was removed"
+printf '%s\n' "$(kit_grouped "$second_kit")" >"$work/restore-typed"
+output="$(restore)" || fail "the new kit does not restore while the old one is being removed: ${output}"
+[[ "$output" == *"Recovery kit 2, made "* && "$output" == *"Proved: run ${quiesced_run}"* ]] || fail "the restore with the new kit was not proved: ${output}"
+discard_b
+
+# Its code lost, another takes its place, and is interrupted as well: the one it replaces still restores.
+output="$(when_unlocked make_kit "$(killed_after kit_record_keep)" "$third_kit" "" "" "$(kit_grouped "$third_kit")")" && fail "the third kit was not interrupted: ${output}"
+[[ "$(keys_share)" == ".: ekklesia ekklesia-2 ekklesia-3 kits  kits: kit-1 kit-2 kit-3 " ]] || fail "the third kit's record is not on the share: $(keys_share)"
+opened_by "$second_kit" 2 "while another replaces it"
+opened_by "$third_kit" 3 "once its record is there"
+output="$(when_unlocked make_kit "" "$third_kit" "$(kit_grouped "$third_kit")")" || fail "the interrupted kit was not finished: ${output}"
+[[ "$output" == *"Recovery kit 3 opens every backup."* && "$(keys_share)" == ".: ekklesia-3 kits  kits: kit-3 " ]] ||
+  fail "the share holds more than the third kit's keys repository and record: $(keys_share): ${output}"
+opened_by "$third_kit" 3 "alone"
+refused_with "$second_kit" "is not one for the backups of computer church-server on that share" "once another replaced it"
+kit="$third_kit" kit_number=3
+kit_shown="$(kit_grouped "$kit")"
+mapfile -t values < <(kit_values "$kit")
+pass "a server lost while the old kit's keys are removed is restored whole with the new one, and one lost while another kit replaces an interrupted one with either; at the end one kit is left ($(($(date +%s) - handover_started)) s)"
+
 fi # proof
 
 if starts_from_a; then
@@ -1702,6 +1792,14 @@ if runs_part takeover; then
 # every anchors copy, restores the live signing key and starts it isolated, verified; then `install` takes it over. It leaves
 # isolation, and its backups continue in the run's repositories: this host's new keys added with the kit,
 # which stays; the share's new password is shown, to write on it.
+# The old host was making a new recovery kit when it was lost: its keys are in the repositories, and its
+# keys repository on the share, but nothing names it there yet. The kit there was is the one that restores.
+new_number=$((kit_number + 2))
+unfinished_kit="$(kit_function new_kit_code)"
+output="$(when_unlocked make_kit "$(killed_after kit_opens_everything)" "$unfinished_kit" "" "$(kit_grouped "$unfinished_kit")")" &&
+  fail "the old host's new kit was not interrupted: ${output}"
+docker exec "${servers[0]}" test -f "/srv/backups/ekklesia-backups/church-server-keys/ekklesia-$((kit_number + 1))/config" ||
+  fail "the old host's new kit was interrupted before its keys repository was made: ${output}"
 output="$(when_unlocked bash "$installer" fence --answers "$work/service.answers" --confirm service)" ||
   fail "the old host could not be fenced: ${output}"
 [[ "$output" == *"Fenced: nothing of instance service runs, ticks or holds the backup share on this host."* ]] ||
@@ -1761,7 +1859,7 @@ printf '%s\n' "$kit_shown" taken >"$work/taken-typed"
 takeover_started="$(date +%s)"
 output="$(on_new_host restore --mode takeover --answers "$work/taken.answers")" || fail "the takeover restore failed: ${output}"
 for expected in "A takeover makes this host the live installation" \
-  "Recovery kit 1, made " "is the key recovery kit 1's record names" \
+  "Recovery kit ${kit_number}, made " "is the key recovery kit ${kit_number}'s record names" \
   "[7/19] restore-audit-key: the keys repository's copy of the audit signing key, read with K, proved by its fingerprint, and restored" \
   "EXPECTED TRUNCATION. An anchor holds links " "==> [18/19] services: starting every service, isolated" "Result: READY" \
   "It stays isolated until you take it over" "Verified: run ${quiesced_run}"; do
@@ -1815,7 +1913,7 @@ takeover_output="$output"
 for expected in "Taking over: instance taken, restored from run ${quiesced_run} and verified isolated, leaves isolation and becomes the live installation." \
   "backup-repositories: run ${quiesced_run}'s data and anchors repositories, taken over: this host's unattended keys added with R and R′" \
   "This host's keys are in the repositories run ${quiesced_run} came from." \
-  "Recovery kit 1 opens every backup, and the signing key is backed up with it."; do
+  "Recovery kit ${kit_number} opens every backup, and the signing key is backed up with it."; do
   [[ "$output" == *"$expected"* ]] || fail "the install run did not say: ${expected}: ${output}"
 done
 grep -qx 'result=taken-over' "$taken_state/restore" && [[ ! -e "$taken_etc/isolation.yaml" ]] ||
@@ -1831,12 +1929,12 @@ for field in data anchors; do
   [[ "$(sed -n "s/^${field}=//p" "$taken_etc/backup/repositories")" == "$(sed -n "s/^${field}=//p" "$work/etc/service/backup/repositories")" ]] ||
     fail "C's ${field} repository is not the run's."
 done
-for field in made data-key anchors-key keys-repository keys-key kit kit-record; do
+for field in made data-key anchors-key keys-repository keys-key keys-place kit kit-record; do
   [[ "$(sed -n "s/^${field}=//p" "$taken_etc/backup/recovery")" == "$(sed -n "s/^${field}=//p" "$work/etc/service/backup/recovery")" ]] ||
     fail "C's recovery record does not name the run's ${field}."
 done
 grep -qx "adopted=${quiesced_run}" "$taken_etc/backup/recovery" || fail "C's recovery record does not say it was taken over."
-grep -qF "RECOVERY KIT 1 KEEPS WORKING, with the same code." "$work/taken-terminal" &&
+grep -qF "RECOVERY KIT ${kit_number} KEEPS WORKING, with the same code." "$work/taken-terminal" &&
   grep -qF "Password:         ${new_password}" "$work/taken-terminal" && ! grep -qF -- "$kit_shown" "$work/taken-terminal" ||
   fail "the recovery kit was not kept, with the share's new password to write on it."
 taken_server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-taken_backup --filter label=com.docker.compose.service=rest-server)"
@@ -1868,11 +1966,13 @@ mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,crede
   fail "C's anchors copy is not of a checkpoint signed with the live key."
 umount -- "$work/read-only"
 output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)" || fail "status of C failed: ${output}"
-[[ "$output" == *"recovery kit 1, made "*", which came with run ${quiesced_run}'s repositories; kept off this host"* &&
+[[ "$output" == *"recovery kit ${kit_number}, made "*", which came with run ${quiesced_run}'s repositories; kept off this host"* &&
   "$output" == *"data                a key the record does not name: "* &&
   "$output" == *"anchors             a key the record does not name: "* ]] ||
   fail "status does not show C's recovery kit, or the old host's keys: ${output}"
-pass "C's first backup, started by the install run that took it over and restored once to check it, is a whole run in the run's data repository, its anchors copy a checkpoint signed with the live key, and status names the old host's keys for attended removal"
+[[ "$(grep -c "a key the record does not name: " <<<"$output")" == 4 ]] ||
+  fail "status does not name the old host's key and its unfinished kit's in each repository: ${output}"
+pass "C's first backup, started by the install run that took it over and restored once to check it, is a whole run in the run's data repository, its anchors copy a checkpoint signed with the live key, and status names the old host's keys, and its unfinished kit's, for attended removal"
 
 # The old host's keys, removed at a terminal by the real `maintenance keys` on C (slice S12-3b): the
 # recovery kit's code typed, then the instance's name. A's unattended keys open the repositories until then, and neither
@@ -1886,14 +1986,14 @@ read_directly "$(old_key data)" church-server/ekklesia cat config >/dev/null &&
 umount -- "$work/read-only"
 printf '%s\n' "$kit_shown" no >"$work/taken-typed"
 output="$(when_unlocked on_new_host maintenance keys --answers "$work/taken-install.answers")" && fail "maintenance keys ran without the instance's name."
-[[ "$output" == *"not confirmed; nothing was removed."* && "$output" == *"  data    1 key(s)"* && "$output" == *"  anchors 1 key(s)"* ]] ||
-  fail "maintenance keys did not show the old host's keys and stop: ${output}"
+[[ "$output" == *"not confirmed; nothing was removed."* && "$output" == *"  data    2 key(s)"* && "$output" == *"  anchors 2 key(s)"* ]] ||
+  fail "maintenance keys did not show the old host's keys and its unfinished kit's, and stop: ${output}"
 printf '%s\n' "$kit_shown" taken >"$work/taken-typed"
 keys_started="$(date +%s)"
 output="$(when_unlocked on_new_host maintenance keys --answers "$work/taken-install.answers")" || fail "maintenance keys failed on C: ${output}"
-[[ "$output" == *"Removed 2 key(s) the record did not name: 1 from the data repository and 1 from the anchors repository. The recovery kit's keys and this host's own keys remain."* ]] ||
+[[ "$output" == *"Removed 4 key(s) the record did not name: 2 from the data repository and 2 from the anchors repository. The recovery kit's keys and this host's own keys remain."* ]] ||
   fail "maintenance keys did not remove the old host's keys: ${output}"
-grep -qx 'data=1' "$taken_state/backup-keys-status" && grep -qx 'anchors=1' "$taken_state/backup-keys-status" ||
+grep -qx 'data=2' "$taken_state/backup-keys-status" && grep -qx 'anchors=2' "$taken_state/backup-keys-status" ||
   fail "the removal is not recorded: $(cat "$taken_state/backup-keys-status")"
 [[ ! -e "$taken_state/backup-keys/work" ]] || fail "maintenance keys left its work directory behind."
 for value in "${values[0]}" "${values[1]}"; do
@@ -1911,17 +2011,18 @@ done
   fail "R and R′ do not open their repositories, or a repository has other than its recovery key and C's."
 umount -- "$work/read-only"
 output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)" || fail "status of C failed: ${output}"
-[[ "$output" != *"a key the record does not name"* && "$output" == *"old keys removed    "*": 1 from data, 1 from anchors, at a terminal"* ]] ||
+[[ "$output" != *"a key the record does not name"* && "$output" == *"old keys removed    "*": 2 from data, 2 from anchors, at a terminal"* ]] ||
   fail "status still names a key the record does not, or does not show the removal: ${output}"
 output="$(when_unlocked bash "$installer" backup --answers "$work/taken-install.answers")" || fail "C's backup failed after the old keys' removal: ${output}"
 [[ "$output" == *"Backed up: run "*", complete and checked"* ]] || fail "C's backup did not complete after the old keys' removal: ${output}"
 output="$(when_unlocked bash "$installer" maintenance anchors --answers "$work/taken-install.answers")" ||
   fail "C's anchors tick failed after the old keys' removal: ${output}"
-pass "maintenance keys on C, with the recovery kit and the instance's name, removes the old host's keys: they open nothing, and C's backups and anchors go on ($(($(date +%s) - keys_started)) s)"
+pass "maintenance keys on C, with the recovery kit and the instance's name, removes the old host's keys and its unfinished kit's: they open nothing, and C's backups and anchors go on ($(($(date +%s) - keys_started)) s)"
 
 # A new kit on C, by the real `maintenance kit` (ADR 0135 §7), which never asks for the old one: shown and
 # typed back, it opens every repository on the share, and the old kit nothing, though both open the same
-# backups' repositories. Sections 16 to 18 go on with it.
+# backups' repositories. It takes no number the lost host's unfinished one had, and leaves nothing of it.
+# Sections 16 to 18 go on with it.
 old_kit_shown="$kit_shown"
 old_values=("${values[@]}")
 kit="$(kit_function new_kit_code)"
@@ -1933,9 +2034,9 @@ printf '%s' "$kit" >"$work/taken-kit"
 kit_started="$(date +%s)"
 output="$(when_unlocked on_new_host maintenance kit --answers "$work/taken-install.answers")" || fail "maintenance kit failed on C: ${output}"
 rm -f -- "$work/taken-kit"
-[[ "$output" == *"Recovery kit 2 opens every backup."* && "$output" == *"Recovery kit 1 opens nothing any more: destroy its copies."* ]] ||
+[[ "$output" == *"Recovery kit ${new_number} opens every backup."* && "$output" == *"Recovery kit ${kit_number} opens nothing any more: destroy its copies."* ]] ||
   fail "maintenance kit did not say what it replaced: ${output}"
-[[ "$(grep -c 'RECOVERY KIT 2: CONFIDENTIAL' "$work/taken-terminal")" == 1 && "$(grep -c 'Type ' "$work/taken-terminal")" == 1 ]] ||
+[[ "$(grep -c "RECOVERY KIT ${new_number}: CONFIDENTIAL" "$work/taken-terminal")" == 1 && "$(grep -c 'Type ' "$work/taken-terminal")" == 1 ]] ||
   fail "maintenance kit asked for more than the new kit's code typed back."
 taken_server="$(docker ps --quiet --filter label=com.docker.compose.project=ekklesia-taken_backup --filter label=com.docker.compose.service=rest-server)"
 logs="$(docker logs "$taken_server" 2>&1)"
@@ -1943,26 +2044,26 @@ for value in "$kit" "$kit_shown" "${values[@]}"; do
   [[ "$output" != *"$value"* && "$logs" != *"$value"* ]] || fail "the new kit reached the output or the server's log."
   ! grep -rqF --exclude-dir=.backup -- "$value" "$taken_root" || fail "the new kit was written to C's files."
 done
-[[ "$(docker exec "${servers[0]}" sh -c 'cd /srv/backups/ekklesia-backups/church-server-keys && ls . kits' | tr '\n' ' ')" == ".: ekklesia kits  kits: kit-2 " ]] ||
+[[ "$(docker exec "${servers[0]}" sh -c 'cd /srv/backups/ekklesia-backups/church-server-keys && ls . kits' | tr '\n' ' ')" == ".: ekklesia-${new_number} kits  kits: kit-${new_number} " ]] ||
   fail "the share holds more of the keys repository than the new kit's."
 mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-new.credentials" ||
   fail "the share could not be mounted read-only by hand."
 read_directly "${values[0]}" church-server/ekklesia cat config >/dev/null &&
   read_directly "${values[1]}" church-server-anchors/ekklesia cat config >/dev/null &&
-  cmp -s <(read_directly "${values[3]}" church-server-keys/ekklesia dump latest signing-key.pem) "$taken_etc/audit-key/signing-key.pem" ||
+  cmp -s <(read_directly "${values[3]}" "church-server-keys/ekklesia-${new_number}" dump latest signing-key.pem) "$taken_etc/audit-key/signing-key.pem" ||
   fail "the new kit does not open every repository."
 [[ "$(read_directly "${values[0]}" church-server/ekklesia snapshots --json --tag "ekklesia-run=${quiesced_run}" | jq length)" == 3 ]] ||
   fail "the new kit does not read the runs made before it."
 ! read_directly "${old_values[0]}" church-server/ekklesia cat config >/dev/null 2>&1 &&
   ! read_directly "${old_values[1]}" church-server-anchors/ekklesia cat config >/dev/null 2>&1 &&
-  ! read_directly "${old_values[3]}" church-server-keys/ekklesia cat config >/dev/null 2>&1 ||
+  ! read_directly "${old_values[3]}" "church-server-keys/ekklesia-${new_number}" cat config >/dev/null 2>&1 ||
   fail "the old kit still opens a repository."
 umount -- "$work/read-only"
 printf '%s\n' "$old_kit_shown" >"$work/taken-typed"
 output="$(when_unlocked on_new_host maintenance prune --answers "$work/taken-install.answers")" && fail "the old kit still prunes."
 [[ "$output" == *"this recovery kit does not open the data repository on the share"* ]] || fail "the old kit was refused for another reason: ${output}"
 output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)" || fail "status of C failed: ${output}"
-[[ "$output" == *"recovery kit 2, made "* && "$output" != *"does not name"* && "$output" != *"NOT FINISHED"* && "$output" != *"NOT REMOVED"* ]] ||
+[[ "$output" == *"recovery kit ${new_number}, made "* && "$output" != *"does not name"* && "$output" != *"NOT FINISHED"* && "$output" != *"NOT REMOVED"* ]] ||
   fail "status does not show C's new kit alone: ${output}"
 output="$(when_unlocked bash "$installer" backup --answers "$work/taken-install.answers" 2>&1)" || fail "C's backup failed after the new kit: ${output}"
 pass "maintenance kit on C makes a new kit without the old one: it opens every backup, those made before it included, the old kit opens nothing, and C's backups go on ($(($(date +%s) - kit_started)) s)"
