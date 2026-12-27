@@ -1,8 +1,7 @@
 # 0135: Guided setup in the browser, and one recovery kit
 
-- Status: **Proposed** (2026-12-25). It is built and tried on branches, as the maintainer asked on
-  2026-12-25, and nothing of it merges before the maintainer accepts it. It records the maintainer's
-  direction of 2026-12-25:
+- Status: Accepted on the maintainer's approval of the pull request that adds it. Nothing built on it
+  merged before that. It records the maintainer's direction of 2026-12-25:
   - **15:54 UTC**, during the attended 0.2.11 test: recovery asks for far too much typing, and the
     names and order of the keys at restore are not those at setup (#328).
   - **16:14 UTC:** the installer was meant to be guided by the product, in the browser, so that a
@@ -15,7 +14,7 @@
     kit's wording, six backup states with a reminder that stays, the design kept, and every changed
     decision named. §3 to §7, §9 and §12 answer them.
 - Date: 2026-12-25
-- **On acceptance it amends:**
+- **Amends:**
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) **§3** (a terminal or an answers
     file: a setup page too), **§5** (`discard` refuses once there is an owner or any Account: a
     takeover restore's copy that never left isolation is discarded too, §10), **§15** (a takeover moves
@@ -230,7 +229,7 @@ a reviewed library, never code of our own. The pairing code is the password.
   included. The page never has to move to another address, so setup needs no temporary name anywhere.
 - **Nothing is published before the first account exists** (0112 §4, 0104 §6), as today. ROADMAP says
   the account comes before networking. Here its password never depends on how the installation will be
-  reached. ROADMAP's sentence is corrected when this is accepted.
+  reached. ROADMAP's sentence is corrected in a pull request of its own.
 - **At the end the page opens the installation at its own address,** which shows at once whether this
   device reaches it and trusts it. The page does not try that itself: browsers have begun to ask the
   person before a website may reach their network.

@@ -1,12 +1,11 @@
 # 0136: One installation in charge: moving to a new server, cancelling, and coming back
 
-- Status: **Proposed** (2026-12-25). It is built and tried on branches, as the maintainer asked on
-  2026-12-25, and nothing of it merges before the maintainer accepts it. It records the maintainer's
-  requirements of 2026-12-25, 16:41 UTC: moving is a feature of the product;
-  the old server can take over again when the move fails; and two servers must not run as the same
-  installation, whatever a person answers.
+- Status: Accepted on the maintainer's approval of the pull request that adds it. Nothing built on it
+  merged before that. It records the maintainer's requirements of 2026-12-25, 16:41 UTC: moving is a
+  feature of the product; the old server can take over again when the move fails; and two servers must
+  not run as the same installation, whatever a person answers.
 - Date: 2026-12-25
-- **On acceptance it amends:**
+- **Amends:**
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) **§15:** `fence` for good is no
     longer the only way to stop an old host; a planned move, and a lost server that nobody else
     holds, no longer need the share account's password changed first; and *planned migration* gets a

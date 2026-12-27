@@ -1,13 +1,12 @@
 # Guided setup: implementation plan
 
-- Status: **Proposed** (2026-12-25), with [ADR 0135](../architecture/decisions/0135-guided-setup-in-the-browser-and-one-recovery-kit.md)
+- Status: the plan of [ADR 0135](../architecture/decisions/0135-guided-setup-in-the-browser-and-one-recovery-kit.md)
   (the setup page and one recovery kit) and
   [ADR 0136](../architecture/decisions/0136-one-installation-in-charge-move-cancel-and-return.md)
-  (which server is in charge). Slices marked **ADR** wait for the maintainer to accept them. The
-  others change nothing those ADRs decide and may start on a branch.
-- Nothing of it merges into `main` before the first GitHub release is out.
-- When it merges, against the other work after that release, is the maintainer's decision, and not made.
-  ROADMAP's *Future installation experience* changes with it, in a pull request of its own.
+  (which server is in charge), and accepted with them. A slice marked **ADR** builds on what they decide,
+  and merges after them. The others change nothing they decide.
+- Each slice merges on the maintainer's approval of its own pull request. ROADMAP's *Future installation
+  experience* changes in one of its own.
 
 **The goal:** a church administrator or volunteer installs, keeps, restores and moves Ekklesia alone,
 from the browser. A church never loses access because the person who installed it is away.
