@@ -353,12 +353,13 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
           declared(NOTES),
           declared(EXPORT, { implies: [NOTES], scopes: ["people.team"], version: "2.0.0" }),
         ],
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set(),
       });
 
       const items = await review.list();
+      // Nobody ever had people.export, so it waits for nobody (ADR 0143 §8); it is still found.
       expect(items.map((item) => [item.permission, item.kind, item.state])).toEqual([
-        [EXPORT, "returned", "pending_review"],
         [READ, "dormant", "dormant"],
       ]);
       const read = items.find((item) => item.permission === READ);
@@ -384,8 +385,10 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
         impliedBy: [],
         registered: false,
       });
-      const exported = items.find((item) => item.permission === EXPORT);
+      const exported = await review.get(EXPORT);
       expect(exported).toMatchObject({
+        kind: "returned",
+        state: "pending_review",
         changes: {
           baseline: "same",
           impliesAdded: [NOTES],
@@ -397,8 +400,71 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
         scopeTypesWithoutOwner: ["people.team"],
       });
       // No Account id anywhere: counts only.
-      expect(JSON.stringify(items)).not.toMatch(/u_ada|u_sam|u_lee/u);
+      expect(JSON.stringify([items, exported])).not.toMatch(/u_ada|u_sam|u_lee/u);
       expect(await review.get(NOTES)).toBeUndefined();
+    } finally {
+      await install.close();
+    }
+  });
+
+  it("lists a suspended permission only while its module is installed and it would give access to anyone", async () => {
+    const install = await installation("waits");
+    try {
+      await withHolders(install);
+      const open = P("people.open");
+      const Y = P("people.y");
+      const PRINT = P("people.print");
+      const all = [
+        ...core,
+        declared(NOTES),
+        declared(WRITE),
+        declared(PRINT),
+        declared(EXPORT, { implies: [Y] }),
+        declared(Y),
+        declared(open, { baseline: "authenticated" }),
+      ];
+      await install.reconcile(all, "startup-all");
+      const roles = createRoleStore(install.db, { registry: registryOf(all) });
+      await roles.createRole({ actor, name: "Writers", permissions: [WRITE] });
+      const exporters = await roles.createRole({
+        actor,
+        name: "Exporters",
+        permissions: [EXPORT],
+      });
+      await roles.assignRole({ actor, roleId: exporters.id, userId: lee });
+      // The whole module is away, but for people.notes: everything else is dormant.
+      const left = [...core, declared(NOTES)];
+      await install.reconcile(left, "startup-left");
+      const listed = async (
+        installedModules: ReadonlySet<string>,
+        observed: readonly ObservedPermission[] = left,
+      ) =>
+        (
+          await createPermissionReview({
+            db: install.db,
+            installedModules,
+            observed,
+            scopeTypeOwners: new Set(),
+          }).list()
+        ).map((item) => item.permission);
+
+      // people.print: nobody ever had it. people.open: everyone signed in, with nothing naming it.
+      // people.write is on a role nobody has been given yet, and people.y came with people.export.
+      const waiting = [EXPORT, open, READ, WRITE, Y];
+      expect(await listed(new Set(["people"]))).toEqual(waiting);
+      // A module that declares no permission any more is still installed; one that is away is not.
+      expect(await listed(new Set(["people"]), core)).toEqual(waiting);
+      expect(await listed(new Set(["calendar"]))).toEqual([]);
+      expect(await listed(new Set())).toEqual([]);
+      // A link from the role still opens it, and it can still be kept switched off.
+      const away = createPermissionReview({
+        db: install.db,
+        installedModules: new Set(),
+        observed: core,
+        scopeTypeOwners: new Set(),
+      });
+      expect((await away.get(READ))?.state).toBe("dormant");
+      expect((await away.keepDormant({ permission: READ, reviewer: ada })).state).toBe("dormant");
     } finally {
       await install.close();
     }
@@ -411,6 +477,7 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
       const review = createPermissionReview({
         db: install.db,
         observed: [...core, declared(NOTES)],
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set(),
       });
       const before = JSON.stringify(await stateOf(install, READ));
@@ -469,6 +536,7 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
       const review = createPermissionReview({
         db: install.db,
         observed: [...core, ...people],
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set(),
       });
       // The recovery holds its lock, waiting on a row this session holds.
@@ -1002,7 +1070,12 @@ describe.sequential("who may decide, and on what (ADR 0093)", () => {
       // people.export, which this start records for the first time.
       await install.reconcile(wider, "startup-wider");
       const review = (observed: readonly ObservedPermission[]) =>
-        createPermissionReview({ db: install.db, observed, scopeTypeOwners: new Set() });
+        createPermissionReview({
+          db: install.db,
+          installedModules: new Set(["people"]),
+          observed,
+          scopeTypeOwners: new Set(),
+        });
 
       const items = await review(wider).list();
       expect(items.map((item) => [item.permission, item.kind, item.hostActions])).toEqual([
@@ -1190,6 +1263,7 @@ describe.sequential("impact, baseline eligibility, and scope disclosure (review 
       const review = createPermissionReview({
         db: install.db,
         observed: declarations,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set(),
       });
 
@@ -1263,6 +1337,7 @@ describe.sequential("impact, baseline eligibility, and scope disclosure (review 
       const review = createPermissionReview({
         db: install.db,
         observed: declarations,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set(["people.team"]),
       });
 
@@ -1326,6 +1401,7 @@ describe.sequential("impact, baseline eligibility, and scope disclosure (review 
       const review = createPermissionReview({
         db: install.db,
         observed: narrowed,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set([team, site]),
       });
 
@@ -1373,6 +1449,7 @@ describe.sequential("impact, baseline eligibility, and scope disclosure (review 
       const review = createPermissionReview({
         db: install.db,
         observed: wider,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set(),
       });
 
@@ -1429,9 +1506,12 @@ describe.sequential("impact, baseline eligibility, and scope disclosure (review 
       const review = createPermissionReview({
         db: install.db,
         observed,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set(),
       });
-      const items = await review.list();
+      const items = (
+        await Promise.all([EXPORT, open, READ, TOP, WRITE, Y].map((id) => review.get(id)))
+      ).filter((item) => item !== undefined);
       expect(items.map((item) => [item.permission, item.hostActions])).toEqual([
         [EXPORT, ["reactivate", "start-fresh"]],
         [open, ["reactivate"]],
@@ -1488,7 +1568,12 @@ describe.sequential("impact, baseline eligibility, and scope disclosure (review 
       await install.reconcile([...core, ...people], "startup-open-gone");
       const returned = [...core, ...people, declared(open, { baseline })];
       const review = (observed: readonly ObservedPermission[]) =>
-        createPermissionReview({ db: install.db, observed, scopeTypeOwners: new Set() });
+        createPermissionReview({
+          db: install.db,
+          installedModules: new Set(["people"]),
+          observed,
+          scopeTypeOwners: new Set(),
+        });
       const snapshot = async () => JSON.stringify(await readPermissionRecords(install.db));
       const before = await snapshot();
       for (const dryRun of [true, false]) {

@@ -150,7 +150,10 @@ export class PermissionReviewError extends Error {
 }
 
 export interface PermissionReview {
-  /** Every record that waits for a decision, in permission-id order. */
+  /**
+   * What waits for somebody, in permission-id order: every wider declaration, and a suspended
+   * permission while its module is installed and it would give access to anyone (ADR 0143 §8).
+   */
   list(): Promise<readonly PermissionReviewItem[]>;
   /** One record's facts; `undefined` when it does not wait for a decision. */
   get(permission: PermissionId): Promise<PermissionReviewItem | undefined>;
@@ -166,6 +169,8 @@ export interface CreatePermissionReviewOptions {
   readonly db: AuthorizationDrizzleDatabase;
   /** The installed software's declarations (`composeObservedPermissions`), as the start read them. */
   readonly observed: readonly ObservedPermission[];
+  /** The installed modules, enabled or not: also those that declare no permission. */
+  readonly installedModules: ReadonlySet<string>;
   /** Scope types the installed modules declare (manifest version 10). */
   readonly scopeTypeOwners: ReadonlySet<string>;
   /** The scope types the **running** modules declare (ADR 0095 §3), as the evaluator is given them,
@@ -389,6 +394,24 @@ export function createPermissionReview(options: CreatePermissionReviewOptions): 
     );
   }
 
+  /**
+   * Whether an item is a question at all. A removed module's permissions come back with it, and a
+   * permission that would give nobody anything needs no answer. `get` still finds both, for the
+   * places that link to one permission.
+   */
+  function waitsForSomebody(item: PermissionReviewItem): boolean {
+    if (item.kind === "expansion") return true;
+    if (item.moduleId !== null && !options.installedModules.has(item.moduleId)) return false;
+    const { affects } = item;
+    const { ineffective } = affects;
+    return (
+      affects.baseline !== "restricted" ||
+      [affects.roles.direct, affects.roles.indirect, affects.accounts].some((n) => n > 0) ||
+      Object.values(affects.references).some((n) => n > 0) ||
+      Object.values(ineffective).some((n) => n > 0)
+    );
+  }
+
   const review: PermissionReview = {
     get: async (permission) => {
       try {
@@ -438,7 +461,7 @@ export function createPermissionReview(options: CreatePermissionReviewOptions): 
     },
     list: async () => {
       try {
-        return await read(options.db);
+        return Object.freeze((await read(options.db)).filter(waitsForSomebody));
       } catch {
         throw new PermissionReviewError("PERMISSION_REVIEW_FAILED");
       }

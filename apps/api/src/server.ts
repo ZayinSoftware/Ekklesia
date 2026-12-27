@@ -742,15 +742,22 @@ export async function startApi(
   // The registry against the permission records (ADR 0076 §11, ADR 0087 §2–§3): each permission
   // that is new, went missing, returned, or changed its declaration, from the same discovered modules
   // the registry is composed from, with this start's correlation id, which the module records above
-  // share. Best effort, like the inventory: nothing reads the records for authorization yet.
-  const permissionRecordReconciliation = await startPermissionRecordReconciliation({
+  // share. Best effort, like the inventory. Only what is new here: the rest is compared once every
+  // module has started (below), so a start that fails takes nobody's access away (ADR 0143 §6).
+  const permissionRecordOptions = {
     db: databaseHandle.authorization,
     input: {
       actor: { kind: "system" },
       audit: { correlationId: startupCorrelationId },
       observed: composeObservedPermissions(inventory.modules),
     },
-    log: (line) => console.error(line),
+    log: (line: string) => console.error(line),
+  } as const;
+  const newPermissionRecords = await startPermissionRecordReconciliation({
+    ...permissionRecordOptions,
+    input: { ...permissionRecordOptions.input, onlyNew: true },
+    // The whole comparison writes what this could not, and says so.
+    log: () => undefined,
   });
 
   // Relationship grants (ADR 0096): one writer, bound per module, for modules on the Database ABI,
@@ -883,6 +890,7 @@ export async function startApi(
         review: createPermissionReview({
           db: databaseHandle.authorization,
           observed: composeObservedPermissions(inventory.modules),
+          installedModules: new Set(inventory.modules.map((module) => module.manifest.id)),
           // Scope types the installed modules declare (manifest version 10), for the review's
           // "no owner" fact.
           scopeTypeOwners: installedScopeTypes,
@@ -1030,6 +1038,11 @@ export async function startApi(
     ...options.nodeServerTimeoutOverride,
   };
 
+  // Every module has started, and no request has been answered: the whole comparison now.
+  await newPermissionRecords.stop();
+  const permissionRecordReconciliation =
+    await startPermissionRecordReconciliation(permissionRecordOptions);
+
   let server: ServerType;
   try {
     server = await bindServer(app, config.host, config.port, clientAddressResolver, timeouts);
@@ -1038,6 +1051,7 @@ export async function startApi(
     await safeCloseStorage(storageProvider);
     await safeCloseMail(mailProvider);
     await securityAuditRecorder.stop().catch(() => undefined);
+    await permissionRecordReconciliation.stop().catch(() => undefined);
     await safeCloseDatabase(databaseHandle);
     throw error;
   }

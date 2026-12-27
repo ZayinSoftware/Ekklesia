@@ -1351,6 +1351,7 @@ describe.sequential("the reviewed flag and the permission's state (ADR 0096 §7)
       const item = await createPermissionReview({
         db: install.db,
         observed: install.observed,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: new Set(["people.team"]),
       }).get(READ);
       expect(item).toMatchObject({
