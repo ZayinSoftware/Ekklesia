@@ -181,7 +181,8 @@ replace() {
   lab_person phone add early --name hope.local --certificate /devices/phone/hope.crt
   rows first "$lab/rows-early"
   backup first early
-  from_dashboard
+  # The Overview has nothing to say about these backups, so there is no way to setup from there.
+  from_dashboard --settings
   lab_person phone kit --link "$lab_link" --code "$lab_shown_code" --old-kit /kits/kit.pdf --kit /kits/kit-2.pdf
   lab_person phone add late --name hope.local --certificate /devices/phone/hope.crt
   rows first "$lab/rows-late"
@@ -344,8 +345,8 @@ cut_off() {
 }
 
 # from_dashboard: setup is opened by an owner in the Dashboard, which says the link and the code.
-from_dashboard() {
-  lab_person phone open-setup /kits/opened --name hope.local --certificate /devices/phone/hope.crt
+from_dashboard() { # [--settings]: from Settings, instead of what the Overview offers
+  lab_person phone open-setup /kits/opened --name hope.local --certificate /devices/phone/hope.crt "$@"
   { read -r lab_link && read -r lab_shown_code; } <"$lab/kits/opened"
 }
 
