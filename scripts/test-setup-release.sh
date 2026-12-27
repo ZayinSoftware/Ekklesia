@@ -29,6 +29,8 @@ for try in {1..15}; do
   sleep 240
 done
 
+# Why it stopped is in the log of the line, which a hosted runner throws away with itself.
+if ((status != 0)); then tail -n 40 -- /var/lib/ekklesia-setup/logs/*.log >&2 || true; fi
 version="$(cd /opt/ekklesia && printf '%s\n' [0-9]*.[0-9]*.[0-9]* | sort --version-sort | tail -n 1)"
 grep -hE "^Release ${version//./\\.} verified: " /var/lib/ekklesia-setup/logs/*.log ||
   { echo "FAIL: no release was found and verified." >&2; exit 1; }
