@@ -134,6 +134,8 @@ resolve_setup_instance() {
   fi
 }
 recorded_network() { marker_get "$WORK/network" "$1"; }
+# Where this installation's keys and its kits' records are, on the backup share.
+keys_directory() { printf '%s/share-keys' "$WORK"; }
 # What the church's network answers when it is asked for names.
 names_on_network() {
   printf '%s\\n' "$*" >"$WORK/names-asked"
@@ -2313,6 +2315,18 @@ compose() {
         path.join(work, "etc", "backup", "share.credentials"),
         "username=keeper\npassword=maple\n",
       );
+      await mkdir(path.join(work, "share-keys", "kits"), { recursive: true });
+      await writeFile(path.join(work, "share-keys", "kits", "kit-1"), "");
+    });
+
+    it("numbered after every kit on the share, which has to be there", async () => {
+      // A server that was lost while it made these left them, before this one took over with kit 1.
+      await writeFile(path.join(work, "share-keys", "kits", "kit-4"), "");
+      await mkdir(path.join(work, "share-keys", "ekklesia-5"));
+      await state(...RENEWS);
+      expect(await asks({ ask: "kit" })).toMatchObject({ kit: { number: 6 }, ok: true });
+      await rm(path.join(work, "share-keys"), { recursive: true });
+      expect(await asks({ ask: "kit" })).toEqual({ ok: false, problem: "server" });
     });
 
     it("for an owner alone: with the next number, kept, and then in the old one's place", async () => {
