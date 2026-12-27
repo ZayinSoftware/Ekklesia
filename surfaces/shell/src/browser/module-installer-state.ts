@@ -27,6 +27,10 @@ import type { ModuleActionKind } from "./module-installer-copy.js";
  * The server does the change, and is away for part of it. So once it is asked for, this only reads
  * where it stands, every second, and takes no answer for "not yet". A page opened, or opened again,
  * while a change runs finds it in the server's answer and follows it from there.
+ *
+ * Only the answer to asking says which request is this page's own. When that is lost, what the server is
+ * doing may be someone else's, and what it did may be over: the page shows what there is, and says of
+ * neither that this page's change was made.
  */
 
 /** A change, as someone is asked about it. */
@@ -233,6 +237,14 @@ export function useModuleInstaller(options: {
       setDialog({ failure: { ...failure, at: new Date() }, kind: "failed" });
     };
 
+    /** Reads again a little later, and goes on with what the server is doing by then. */
+    const loadLater = (): void => {
+      const running = signal();
+      for (const after of timing.rereadMs) {
+        void wait(after).then(() => (running.aborted || changing.current ? undefined : load()));
+      }
+    };
+
     /** Follows a change to its end, with what it was asked as when this page asked for it. */
     const followChange = async (
       id: string,
@@ -290,9 +302,7 @@ export function useModuleInstaller(options: {
               : undefined,
         );
       }
-      for (const after of timing.rereadMs) {
-        void wait(after).then(() => (running.aborted || changing.current ? undefined : read()));
-      }
+      loadLater();
     };
 
     const followLook = async (id: string): Promise<void> => {
@@ -318,12 +328,18 @@ export function useModuleInstaller(options: {
       if (open.verb === "look" || open.module === null) {
         await (looking.current ? undefined : followLook(open.id));
       } else if (!changing.current) {
-        await followChange(open.id, kindOf(open, view), moduleNamed(open.module, view));
+        await followOpen(open, open.module, view);
       }
     };
 
+    /** Follows what the server is doing by its own words: it may not be what this page asked for. */
+    const followOpen = (open: ModuleRequest, id: string, view: ModuleInstaller): Promise<void> =>
+      followChange(open.id, kindOf(open, view), moduleNamed(id, view));
+
     const begin = async (action: ModuleAction): Promise<void> => {
       if (changing.current) {
+        // Found meanwhile, and one at a time.
+        setDialog({ kind: "changing" });
         return;
       }
       const { kind, module } = action;
@@ -354,14 +370,15 @@ export function useModuleInstaller(options: {
         setDialog(undefined);
       } catch (error) {
         const { code, status } = failureOf(error);
-        const view = await read();
+        const lost = code === UNREACHABLE.code;
+        // What was asked may have been done by now.
+        const [view] = await Promise.all([read(), lost ? onModulesChanged() : undefined]);
         if (running.aborted) {
           return;
         }
         const open = view?.open;
-        if (code === UNREACHABLE.code && open?.module === module.id) {
-          // The answer was lost, not the request.
-          await followChange(open.id, kind, module, action);
+        if (lost && view !== undefined && open?.module === module.id) {
+          await followOpen(open, module.id, view);
           return;
         }
         const offered = offeredNow(action, view);
@@ -378,6 +395,9 @@ export function useModuleInstaller(options: {
             module,
             reason: status === 403 ? "AUTHORIZATION_DENIED" : code,
           });
+          if (lost) {
+            loadLater();
+          }
         }
       }
       changing.current = false;

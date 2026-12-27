@@ -379,22 +379,114 @@ describe("installing", () => {
     expect(document.activeElement).toBe(required("settings-discover-browse"));
   });
 
-  it("goes on when only the answer to asking was lost, and says so when the request was", async () => {
+  describe("when the answer to asking is lost", () => {
+    /** Confirms the install, and loses the answer; by then the server is as `then` leaves it. */
+    const confirm = async (server: ModuleServer, then: () => void = () => undefined) => {
+      await render(server);
+      await click("install-announcements");
+      server.refuse = { status: 502 };
+      then();
+      await click("module-change-confirm");
+    };
+    const title = (testId: string) => required(testId).querySelector("h2")?.textContent;
+
+    it("follows an install the server is doing, which may be someone else's, and claims nothing at its end", async () => {
+      const server = createModuleServer();
+      await confirm(server, () => {
+        server.view = { ...server.view, open: { ...REQUEST, state: "waiting", step: null } };
+        server.request = { ...REQUEST, step: "checking" };
+      });
+      await until(() => expect(said("module-changing-step")).toBe("Checking it"));
+      expect(title("module-changing")).toBe("Installing Announcements");
+      installed(server);
+      server.view = { ...server.view, open: null };
+      await gone("module-changing");
+      expect(container.querySelector('[role="dialog"]')).toBeNull();
+      expect(said("discover-module-announcements")).toContain("Installed");
+      expect(server.asked).toEqual([INSTALL_CALL]);
+    });
+
+    it("says why that install failed, and offers nothing again that this page may not have asked", async () => {
+      const server = createModuleServer();
+      await confirm(server, () => {
+        server.view = { ...server.view, open: REQUEST };
+        server.request = { ...REQUEST, reason: "NOT_STARTED", state: "failed", step: null };
+      });
+      server.view = { ...server.view, open: null };
+      await shows("module-change-failed");
+      expect(said("module-change-failed")).toContain("It didn’t start");
+      expect(query("module-change-again")).toBeNull();
+    });
+
+    it("names another change of the same module as what it is", async () => {
+      const open = { ...REQUEST, verb: "remove" } as const;
+      const server = createModuleServer();
+      await confirm(server, () => {
+        server.view = { ...server.view, open };
+        server.request = open;
+      });
+      await shows("module-changing");
+      expect(title("module-changing")).toBe("Removing Announcements");
+      server.view = { ...server.view, open: null };
+      server.request = { ...open, state: "done", step: null };
+      await gone("module-changing");
+      expect(container.querySelector('[role="dialog"]')).toBeNull();
+      expect(query("install-announcements")).not.toBeNull();
+    });
+
+    it("says it can't tell when nothing is being done: it may be over, or never have been asked", async () => {
+      const server = createModuleServer();
+      await confirm(server, () => installed(server));
+      await shows("module-change-failed");
+      expect(title("module-change-failed")).toBe("Installing Announcements");
+      expect(said("module-change-failed")).toContain(
+        "The server didn’t answer, so this page can’t tell whether it worked.",
+      );
+      // What there is now is shown behind it.
+      expect(said("discover-module-announcements")).toContain("Installed");
+      expect(onModulesChanged).toHaveBeenCalled();
+    });
+
+    it("asks once more when told to, and finds what is being done a little later", async () => {
+      const server = createModuleServer();
+      await confirm(server);
+      await shows("module-change-failed");
+      server.request = undefined;
+      await click("module-change-again");
+      await until(() => expect(server.asked).toEqual([INSTALL_CALL, INSTALL_CALL]));
+      await shows("module-changing");
+      server.request = { ...REQUEST, reason: "BUSY", state: "failed", step: null };
+      await shows("module-change-failed");
+
+      server.refuse = { status: 502 };
+      await click("module-change-again");
+      await until(() => expect(said("module-change-failed")).toContain("can’t tell"));
+      // It had been asked after all.
+      server.view = { ...server.view, open: REQUEST };
+      server.request = REQUEST;
+      await until(() => expect(said("discover-module-announcements")).toContain("Installing"));
+      expect(said("module-change-failed")).toContain("can’t tell");
+      await click("module-change-again");
+      await shows("module-changing");
+      expect(server.asked).toHaveLength(3);
+      installed(server);
+      server.view = { ...server.view, open: null };
+      await gone("module-changing");
+      expect(query("module-ready")).toBeNull();
+    });
+  });
+
+  it("doesn't say it failed when the server no longer knows what was asked", async () => {
     const server = createModuleServer();
     await render(server);
     await click("install-announcements");
-    server.refuse = { status: 502 };
-    server.view = { ...server.view, open: { ...REQUEST, state: "waiting", step: null } };
-    server.request = { ...REQUEST, step: "checking" };
     await click("module-change-confirm");
-    await until(() => expect(said("module-changing-step")).toBe("Checking it"));
-    server.view = { ...server.view, open: null };
-    server.request = { ...REQUEST, reason: "BUSY", state: "failed", step: null };
+    await until(() => expect(server.asked).toHaveLength(1));
+    server.request = undefined;
     await shows("module-change-failed");
-
-    server.refuse = { status: 502 };
-    await click("module-change-again");
-    await until(() => expect(said("module-change-failed")).toContain("The server didn’t answer."));
+    const window = required("module-change-failed");
+    expect(window.querySelector("h2")?.textContent).toBe("Installing Announcements");
+    expect(window.textContent).toContain("This page can’t tell how it went.");
   });
 
   it("can be put away while the server is busy, and still says when it fails", async () => {

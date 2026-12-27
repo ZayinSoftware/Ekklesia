@@ -231,7 +231,8 @@ function notStarted(action: ModuleActionKind, name: string): string {
   }
 }
 
-/** Why it wasn't done, and whether trying again can help. `title` where the usual one says less. */
+/** Why it wasn't done, and whether trying again can help. `title` where the usual one says less, or would
+ * say that it wasn't done when this page can't tell. */
 export function failureCopy(
   action: ModuleActionKind,
   reason: string,
@@ -286,9 +287,17 @@ export function failureCopy(
     case "AUTHORIZATION_DENIED":
       return { again: false, text: "Only an owner can do this." };
     case "UNREACHABLE":
-      return { again: true, text: "The server didn’t answer." };
+      return {
+        again: true,
+        text: "The server didn’t answer, so this page can’t tell whether it worked.",
+        title: ACTION_COPY[action].busy(name),
+      };
     case "LOST":
-      return { again: false, text: "This page can’t tell how it went. Reload it to see." };
+      return {
+        again: false,
+        text: "This page can’t tell how it went. Reload it to see.",
+        title: ACTION_COPY[action].busy(name),
+      };
     default:
       return { again: true, text: `Something went wrong. ${NOTHING_CHANGED}` };
   }

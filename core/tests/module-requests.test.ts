@@ -1,4 +1,14 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -48,8 +58,17 @@ function statusOf(change: Partial<ModuleRequestStatus>): ModuleRequestStatus {
   };
 }
 
-const tell = (id: string, change: Partial<ModuleRequestStatus>) =>
-  writeFile(path.join(directory, "told", id), JSON.stringify(statusOf(change)));
+/** Whole at once, as the installer writes it: it is read while it is being told. */
+const tell = async (id: string, change: Partial<ModuleRequestStatus>) => {
+  await writeFile(path.join(directory, "next"), JSON.stringify(statusOf(change)));
+  await rename(path.join(directory, "next"), path.join(directory, "told", id));
+};
+
+/** What is at `file` can't be read, whoever runs this: a link that leads to itself is there. */
+const block = async (file: string) => {
+  await symlink(path.basename(file), path.join(directory, "next"));
+  await rename(path.join(directory, "next"), file);
+};
 
 describe("asking the server", () => {
   it("leaves one empty file whose name is the whole request", async () => {
@@ -89,9 +108,12 @@ describe("asking the server", () => {
       const none = createModuleRequests(nowhere);
       expect(await none.listens()).toBe(false);
       expect(await none.findings()).toBeUndefined();
+      await expect(none.ask("a".repeat(32), { verb: "look" })).rejects.toThrow();
+    }
+    for (const nowhere of [undefined, "", "relative/path"]) {
+      const none = createModuleRequests(nowhere);
       expect(await none.all()).toEqual([]);
       expect(await none.told("a".repeat(32))).toBeUndefined();
-      await expect(none.ask("a".repeat(32), { verb: "look" })).rejects.toThrow();
     }
   });
 });
@@ -153,6 +175,45 @@ describe("what the server tells", () => {
   });
 });
 
+describe("what can't be read", () => {
+  it("is an error, and never told as something that isn't there", async () => {
+    const id = "a".repeat(32);
+    const told = path.join(directory, "told");
+    await block(path.join(told, id));
+    await expect(requests.told(id)).rejects.toThrow();
+    await expect(requests.all()).rejects.toThrow();
+    await block(path.join(told, "ready"));
+    await expect(requests.listens()).rejects.toThrow();
+    await block(path.join(told, "modules.json"));
+    await expect(requests.findings()).rejects.toThrow();
+
+    await tell(id, { state: "working", step: "starting" });
+    for (const part of ["asked", "told"]) {
+      const kept = path.join(directory, "kept");
+      await rename(path.join(directory, part), kept);
+      // Nor is a directory that is gone an empty one.
+      await expect(requests.all(), part).rejects.toThrow();
+      await block(path.join(directory, part));
+      await expect(requests.all(), part).rejects.toThrow();
+      await rm(path.join(directory, part));
+      await rename(kept, path.join(directory, part));
+    }
+    expect(await requests.all()).toHaveLength(1);
+    expect(await requests.told(id)).toMatchObject({ state: "working" });
+
+    // Listed, and gone by the time it is read: the list is not whole, whatever the rest says.
+    const gone = "b".repeat(32);
+    await symlink("nowhere", path.join(told, gone));
+    await expect(requests.all()).rejects.toThrow();
+    await rm(path.join(told, gone));
+    await symlink("nowhere", path.join(directory, "asked", `${gone}.look`));
+    await expect(requests.all()).rejects.toThrow();
+    // Taken meanwhile: it is told.
+    await tell(gone, { module: null, verb: "look" });
+    expect(await requests.all()).toHaveLength(2);
+  });
+});
+
 describe("recording what became of a change", () => {
   const failed = "f".repeat(32);
   const done = "d".repeat(32);
@@ -198,6 +259,45 @@ describe("recording what became of a change", () => {
     await vi.waitFor(() => expect(records).toHaveLength(3));
     expect(records[2]).toMatchObject({ metadata: { change: "remove", requestId: open } });
     await results.stop();
+  });
+
+  it("keeps looking for the end of a change while what the server tells can't be read", async () => {
+    for (const what of [`told/${open}`, "told", "asked"]) {
+      await tell(open, { state: "working", step: "starting" });
+      const all = vi.fn(requests.all);
+      const record = vi.fn(async () => undefined);
+      const results = createModuleRequestResults({ again: 5, record, requests: { all } });
+      const looks = (more: number) => {
+        const before = all.mock.calls.length;
+        return vi.waitFor(() =>
+          expect(all.mock.calls.length, what).toBeGreaterThanOrEqual(before + more),
+        );
+      };
+      results.follow();
+      await looks(2);
+
+      // For a few looks it can't be read, and by then the change is over.
+      const place = path.join(directory, what);
+      const kept = path.join(directory, "kept");
+      const isDirectory = !what.includes("/");
+      if (isDirectory) {
+        await rename(place, kept);
+      }
+      await block(place);
+      await looks(4);
+      expect(record, what).not.toHaveBeenCalled();
+      if (isDirectory) {
+        await rm(place);
+        await rename(kept, place);
+      }
+      await tell(open, {});
+
+      await vi.waitFor(() => expect(record, what).toHaveBeenCalledOnce());
+      expect(record, what).toHaveBeenCalledWith(
+        expect.objectContaining({ idempotencyKey: `module.change.result:${open}` }),
+      );
+      await results.stop();
+    }
   });
 
   it("tries again after a record that could not be written, and nothing more once stopped", async () => {
