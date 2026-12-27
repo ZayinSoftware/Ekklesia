@@ -1066,9 +1066,10 @@ sets, never the code):
 A name is kept as typed, in Unicode NFC, with its outer spaces removed and each inner run of spaces
 made one. Two names are the same when they differ only in letter case or spacing: `Foyer TV` and
 `foyer tv` are one name, for devices and, apart from them, for rooms. A revoked device's name and an
-archived room's are free again. Devices that shared a name before ADR 0138 keep it and are listed with
-`needsNewName: true` until each is renamed; none is renamed for them. An unknown or revoked device, and
-an unknown or archived room, is `404`.
+archived room's are free again. Devices that shared a name before ADR 0138 keep it and keep working:
+all but the one paired first are listed with `needsNewName: true` until no other device has their
+name; none is renamed for them. An unknown or revoked device, and an unknown or archived room, is
+`404`.
 
 The pairing code travels in request **bodies**, never a path or query, so it does not land in access
 logs, browser history, or a `Referer`. Expired, consumed, mistyped, and never-existed codes all

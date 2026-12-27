@@ -49,8 +49,8 @@ import {
  * (docs/development/testing.md, *Historical compatibility*).
  *
  * The earlier release knows no rooms and no name keys. It lists, pairs, and revokes screens as before; a
- * screen it pairs has no key, so this release asks for a new name for it, whatever it is called. Its
- * audit check reports the replaced capture function, so its sealer waits, and this release seals
+ * screen it pairs holds no key, and where it took a name another has, this release asks for a new one.
+ * Its audit check reports the replaced capture function, so its sealer waits, and this release seals
  * everything once it runs again.
  */
 

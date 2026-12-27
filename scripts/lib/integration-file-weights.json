@@ -75,6 +75,7 @@
   "core/tests/postgres-migration.integration.ts": 15.9,
   "core/tests/relationship-grants.integration.ts": 5.0,
   "core/tests/role-permission-records.integration.ts": 8.3,
+  "core/tests/rooms-and-device-names.integration.ts": 8.0,
   "core/tests/scoped-management.integration.ts": 5.5,
   "core/tests/security-audit-capture.integration.ts": 12.9,
   "core/tests/security-audit-checkpoints.integration.ts": 11.8,

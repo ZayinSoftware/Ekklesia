@@ -287,6 +287,8 @@ describe.sequential("live Core authorization store", () => {
       "ekklesia_core_role",
       "ekklesia_core_role_assignment",
       "ekklesia_core_role_permission",
+      // The church's rooms, which devices are put in (migration 0028, ADR 0138).
+      "ekklesia_core_room",
       // The security audit: records, their recorded function digests, the sealed chain, and the
       // sealer's progress (ADR 0080).
       "ekklesia_core_security_audit",

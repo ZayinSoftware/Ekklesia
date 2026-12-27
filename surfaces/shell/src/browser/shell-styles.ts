@@ -1027,8 +1027,6 @@ a.ek-shell-device-row:hover {
 /* One room: its handle, its name, how many devices are in it, and what can be done with it. */
 .ek-shell-room-row {
   align-items: center;
-  background: ${designToken("background.surface")};
-  border-radius: ${designToken("radius.lg")};
   display: flex;
   gap: ${designToken("spacing.sm")};
   min-height: ${designToken("control.height-lg")};

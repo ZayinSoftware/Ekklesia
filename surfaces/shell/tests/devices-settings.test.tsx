@@ -699,7 +699,7 @@ describe("a device's own page (ADR 0138 §1)", () => {
   it("saves a new name once it is complete, and puts it back with Undo", async () => {
     const platform = await renderPage({}, PATH);
     expect(required("device-facts").textContent).toBe(
-      `Last seenwithin the last hourAdded${new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date("2026-10-01T09:00:00.000Z"))}`,
+      `Last seenWithin the last hourAdded${new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(new Date("2026-10-01T09:00:00.000Z"))}`,
     );
     await type("device-name", " Lobby  TV ");
     expect(changes(platform)).toEqual([]);

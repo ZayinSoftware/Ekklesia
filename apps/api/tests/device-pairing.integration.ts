@@ -1324,7 +1324,7 @@ describe.sequential("rooms, names, and moving a paired screen (ADR 0138)", () =>
       room: async (name: string) => {
         const made = await ask("POST", "/api/v1/rooms", { name });
         expect(made.status, name).toBe(201);
-        return (made.body?.room as { id: string }).id;
+        return (made.body as { room: { id: string } }).room.id;
       },
     };
   };

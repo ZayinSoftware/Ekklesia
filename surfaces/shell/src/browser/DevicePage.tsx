@@ -73,6 +73,11 @@ export function DevicePage(props: DevicePageProps): ReactElement {
   );
 }
 
+/** A phrase standing on its own: "Within the last hour", "Yesterday". */
+function sentenceCase(phrase: string): string {
+  return `${phrase.charAt(0).toLocaleUpperCase()}${phrase.slice(1)}`;
+}
+
 /** The page's list with one device changed. */
 function withDevice(
   list: HostDeviceList,
@@ -236,7 +241,7 @@ function DeviceDetails(
         {device.lastSeenAt === undefined ? undefined : (
           <div>
             <dt>Last seen</dt>
-            <dd>{lastSeenPhrase(device.lastSeenAt, now)}</dd>
+            <dd>{sentenceCase(lastSeenPhrase(device.lastSeenAt, now))}</dd>
           </div>
         )}
         {device.pairedAt === undefined ? undefined : (

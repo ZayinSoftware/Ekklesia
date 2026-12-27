@@ -1050,7 +1050,7 @@ every audited change, sign-ins included, because restore detection cannot run.
   - **Shown with the earlier release's own code** (pre-PR `main`, `f7d6da5`) by
     `core/tests/earlier-release-0028.integration.ts`:
     - **It runs.** It lists screens under the names they have now, and pairs and revokes them. One it
-      pairs has no key, so this release asks for a new name for it.
+      pairs holds no key; where it took a name another has, this release asks for a new one.
     - **Its protection check fails** on the replaced function (`function-changed`, `digest-changed`), so
       **its sealer stops** until rolling forward. Its verifier finds the chain intact, the room records
       included.
