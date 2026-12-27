@@ -13,6 +13,10 @@
   - **Amended by [0126](0126-attended-client-address-check-for-the-managed-proxy.md)** (2026-12-20;
     §2: how the attended second-machine check runs against this listener, where its result is kept,
     what makes it stale, and what a passed check changes).
+  - **Amended by [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md)** (2026-12-25;
+    §2, §3a, §7: in private mode the managed proxy refuses visitors whose address is not private, the
+    setup page also offers the site CA's certificate, and a restore at another web address makes a new
+    one).
 - Date: 2026-12-06
 - **Amends [0104](0104-installer-networking-proxy-paths-and-exposure.md):**
   - §2, the answers for `PROXY=caddy`;

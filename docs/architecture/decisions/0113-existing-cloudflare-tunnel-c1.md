@@ -3,6 +3,8 @@
 - Status: **Accepted** (2026-12-07, when the maintainer approved the pull request that implements it,
   S3a part 2b, #132). Proposed 2026-12-06 in that pull request. It records the maintainer's decisions
   C1-1 to C1-3 of 2026-12-06, approved with the clarifications below.
+  - **Amended by [0136](0136-one-installation-in-charge-move-cancel-and-return.md) (2026-12-25):** a
+    cancelled move lifts the fence that it made itself.
 - Date: 2026-12-06
 - **Amends [0104](0104-installer-networking-proxy-paths-and-exposure.md):**
   - §2: the answer `TUNNEL_TOKEN_FILE`;
