@@ -23,7 +23,7 @@ Checking the chosen host before the first publication showed what keeping the pa
 take:
 
 - Gitea 1.27.2 decides package read access by the package **owner's** visibility, never a
-  repository's. The `River_of_Glory_Church` owner is a public organization, so its packages are
+  repository's. The owner that holds these packages is a public organization, so its packages are
   readable anonymously.
 - That organization's repositories, Ekklesia's source among them, are already publicly readable.
 - The instance allows self-registration, so "limited" visibility, readable by any signed-in user,
@@ -53,7 +53,7 @@ protect nothing, and would still cost every module author an account and a token
    requires.
 5. **Published versions stay immutable by Ekklesia policy.** A published version is never deleted or
    republished with other bytes, whatever the registry technically allows.
-6. **The current Gitea owner is an acceptable host.** The `River_of_Glory_Church` package namespace
+6. **The current Gitea owner is an acceptable host.** That owner's package namespace
    on the current Gitea may host this phase, as long as publishing permission stays restricted to
    the publisher. No private package organization is needed.
 7. **A public launch is a separate decision.** Launching or promoting Ekklesia publicly, and anything
