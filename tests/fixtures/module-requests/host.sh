@@ -13,6 +13,9 @@
 #   makes-doctor-fail      Doctor fails `module.tables` with it
 #   migration-fails        its migrations are refused by the database
 # A release is a tar of that directory, in $WORK/releases/<id>/<version>/<file>.
+#
+# What a module has stored is $WORK/tables/<id>, a line for each thing that changed it: a migration, a
+# start beside the modules there were then, and what people entered.
 
 lock_file="$WORK/lock"
 composition_kind=release
@@ -137,6 +140,7 @@ host_api() {
   local module
   [[ "$(cat -- "$WORK/api")" == running ]] || return 1
   for module in "$state_directory"/modules/*/; do
+    host_stores "$module" "started with"
     [[ -e "$module/does-not-start" ]] || continue
     ! grep -qxF "$(basename -- "$module")" "$WORK/turned-off" 2>/dev/null || continue
     echo $(($(cat -- "$WORK/restarts") + 1)) >"$WORK/restarts"
@@ -147,6 +151,14 @@ host_api() {
     return 1
   fi
   printf 'with %s\n' "$(ls "$state_directory/modules" | paste -sd' ')" >>"$WORK/entered"
+  for module in "$state_directory"/modules/*/; do host_stores "$module" "entered with"; done
+}
+# host_stores <module's directory> <what happened>: a line of the module's own, once.
+host_stores() {
+  local line stored="$WORK/tables/$(basename -- "$1")"
+  [[ -f "$1/migrations" ]] || return 0
+  line="$2 $(cat -- "$state_directory"/modules/*/ekklesia.package.json | awk '{ print $1 "@" $2 }' | paste -sd' ')"
+  grep -qxF -- "$line" "$stored" 2>/dev/null || printf '%s\n' "$line" >>"$stored"
 }
 healthy() {
   local service
@@ -154,6 +166,24 @@ healthy() {
     [[ ! -e "$WORK/unhealthy-${service}" ]] || return 1
     [[ "$service" != api ]] || host_api || return 1
   done
+}
+# module-tables.sh, whose own subject is a real database (core/tests/module-tables.integration.ts).
+owner_role_and_database() { printf 'owner database'; }
+module_tables() {
+  local action="$1"
+  printf 'tables %s\n' "$1" >>"$WORK/calls"
+  [[ ! -e "$WORK/tables-${action}-fails" ]] || return 1
+  case "$action" in
+  size) cat -- "$WORK/tables-size" 2>/dev/null || echo 4096 ;;
+  keep) cp -R -- "$WORK/tables" "$2/copy" ;;
+  put-back)
+    [[ ! -s "$2/migrations" ]] || grep -qxFf "$2/migrations" "$WORK/applied" || return 0
+    grep -vxFf "$2/migrations" "$WORK/applied" >"$WORK/applying" || true
+    rm -rf -- "$WORK/tables"
+    cp -R -- "$2/copy" "$WORK/tables"
+    mv -- "$WORK/applying" "$WORK/applied"
+    ;;
+  esac
 }
 host_pending() {
   local file
@@ -182,7 +212,7 @@ host_plan() {
 }
 # host_apply [--approve <migration>…] --only-approved: all of them, or none.
 host_apply() {
-  local approved=() storage="$state_directory/modules"
+  local approved=() storage="$state_directory/modules" migration
   while [[ "${1-}" == --approve ]]; do
     approved+=("$2")
     shift 2
@@ -195,6 +225,9 @@ host_apply() {
   [[ -z "$(find "$storage" -name migration-fails -print -quit)" ]] || return 1
   host_pending "$storage" >"$WORK/applying"
   cat -- "$WORK/applying" >>"$WORK/applied"
+  while IFS= read -r migration; do
+    [[ -z "$migration" ]] || echo "changed by ${migration%%@*}" >>"$WORK/tables/${migration%%:*}"
+  done <"$WORK/applying"
   # What the runtime role may reach afterwards: the tables of the modules that are installed.
   ls "$storage" | paste -sd' ' >"$WORK/rights"
 }

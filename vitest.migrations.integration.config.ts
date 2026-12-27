@@ -61,6 +61,7 @@ export default defineConfig({
       "core/tests/backup-storage-roundtrip.integration.ts",
       "core/tests/module-delivery.integration.ts",
       "core/tests/module-database-abi.integration.ts",
+      "core/tests/module-tables.integration.ts",
       "core/tests/identity-transaction-adapter.integration.ts",
       "core/tests/snapshot-reader.integration.ts",
       "core/tests/snapshot-reader-functions.integration.ts",

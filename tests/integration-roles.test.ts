@@ -110,6 +110,11 @@ const suites: Readonly<Record<string, Classification>> = {
     reason: "Object storage only.",
   },
   "core/tests/module-database-abi.integration.ts": runtime,
+  "core/tests/module-tables.integration.ts": {
+    kind: "single-role",
+    reason:
+      "The host's own script (ADR 0143), on a server of its own that it reaches as the installer does, over the container's socket.",
+  },
   "core/tests/identity-transaction-adapter.integration.ts": runtime,
   "core/tests/snapshot-reader.integration.ts": runtime,
   "core/tests/snapshot-reader-functions.integration.ts": runtime,

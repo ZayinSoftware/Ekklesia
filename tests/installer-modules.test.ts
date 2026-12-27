@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
@@ -19,7 +19,8 @@ import {
  * - what a look offers, and what it tells, exactly as Core's reader is tested with
  *   (core/tests/fixtures/module-requests, core/tests/module-offer.test.ts);
  * - installing, removing and starting again: what is told, recorded, and left alone;
- * - a change that fails, or is cut off after any of its steps, finished or put back;
+ * - a change that fails, or is cut off after any of its steps, finished or put back, with what every
+ *   module had stored (the copy itself: core/tests/module-tables.integration.ts);
  * - what keeps modules from being changed, and what an interrupted change keeps from starting.
  *
  * The real thing, with real packages, is in scripts/test-installer.sh, part `releases`.
@@ -132,6 +133,7 @@ class ModuleHost {
       "etc/module-requests",
       "releases",
       "runner/deploy",
+      "tables",
     ]) {
       await mkdir(host.path(directory), { recursive: true });
     }
@@ -158,6 +160,10 @@ class ModuleHost {
     await host.write("restarts", "0\n");
     let record = `selection=${installed.length}\n`;
     let applied = "core:0000_identity\n";
+    const beside = installed
+      .map(({ id, version = "0.1.0" }) => `${id}@${version}`)
+      .sort()
+      .join(" ");
     for (const module of installed) {
       const identity = await moduleDirectory(host.path(`state/modules/${module.id}`), module);
       const { stdout } = await execFileAsync("sha256sum", [
@@ -166,6 +172,18 @@ class ModuleHost {
       record += `pin=${identity.trim()} https://github.com/example-org/${module.id} ${digest("e")}\n`;
       record += `package=${module.id} ${stdout.slice(0, 64)}\n`;
       applied += (module.migrations ?? []).map((line) => `${line}\n`).join("");
+      if (module.migrations !== undefined) {
+        await host.write(
+          `tables/${module.id}`,
+          [
+            ...module.migrations.map((line) => `changed by ${line.split("@")[0]}`),
+            `started with ${beside}`,
+            `entered with ${beside}`,
+          ]
+            .map((line) => `${line}\n`)
+            .join(""),
+        );
+      }
     }
     await host.write("etc/modules", record);
     await host.write("applied", applied);
@@ -286,6 +304,16 @@ class ModuleHost {
 
   async calls(): Promise<string[]> {
     return this.installation.lines("calls");
+  }
+
+  /** What every module has stored: `<module>: <what happened>`, in order. */
+  async stored(): Promise<string[]> {
+    const stored: string[] = [];
+    for (const module of (await readdir(this.path("tables"))).sort()) {
+      const lines = ((await this.read(`tables/${module}`)) ?? "").trimEnd().split("\n");
+      stored.push(...lines.map((line) => `${module}: ${line}`));
+    }
+    return stored;
   }
 
   /** Whether the API answers anyone: it runs, and its door is open. */
@@ -568,6 +596,16 @@ describe("what a look offers", () => {
   });
 });
 
+/** What a change did, in order. */
+const steps = async (host: ModuleHost): Promise<string[]> =>
+  (await host.calls()).flatMap(
+    (call) =>
+      /^compose (stop|up)|^compose run .*(doctor|apply)|^tables (keep|put-back)/u
+        .exec(call)
+        ?.slice(1)
+        .filter((step) => step !== undefined) ?? [],
+  );
+
 describe("installing what was offered", () => {
   it("installs it, applies its migrations and no others, and records it", async () => {
     const host = await ModuleHost.create([SIGNAGE]);
@@ -589,17 +627,9 @@ describe("installing what was offered", () => {
     expect(await host.read("state/installation.json")).toContain(
       `{ "name": "modules", "state": "done", "inputs": "${inputs}" },\n`,
     );
-    // The API is stopped before the package is in place, and Doctor asked before and after.
-    const calls = (await host.calls()).filter((call) =>
-      /^compose (stop|up|run.*(doctor|apply))/u.test(call),
-    );
-    expect(calls.map((call) => /stop|up|doctor|apply/u.exec(call)?.[0])).toEqual([
-      "doctor",
-      "stop",
-      "apply",
-      "up",
-      "doctor",
-    ]);
+    // The API is stopped before the modules' tables are copied and the package is in place, and Doctor
+    // asked before and after.
+    expect(await steps(host)).toEqual(["doctor", "stop", "keep", "apply", "up", "doctor"]);
     // Nothing is offered that is installed already.
     expect(await host.found()).toEqual([]);
   });
@@ -763,16 +793,20 @@ describe("starting again, after a module was turned on or off", () => {
       ...DONE,
     });
     expect(await host.read("etc/modules")).toBe(record);
-    expect((await host.calls()).filter((call) => /^compose (stop|up)/u.test(call))).toHaveLength(2);
+    // With the same way back as any other change: another module may write as it starts beside it.
+    expect(await steps(host)).toEqual(["stop", "keep", "up"]);
     await host.settled();
   });
 
   it("turns the module off again when the API doesn't start with it", async () => {
     const host = await ModuleHost.create([SIGNAGE, { ...CALENDAR, flags: ["does-not-start"] }]);
+    const stored = await host.stored();
     const request = await host.ask("restart", "calendar");
     await host.serve();
     expect(await host.told(request)).toMatchObject(failed("NOT_STARTED"));
     expect(await host.read("turned-off")).toBe("calendar\n");
+    expect(await steps(host)).toEqual(["stop", "keep", "up", "stop", "put-back", "up"]);
+    expect(await host.stored()).toEqual(stored);
     await host.settled();
   });
 });
@@ -782,14 +816,24 @@ describe("a change that fails, or is cut off", () => {
     ["the API doesn't start with it", { ...CALENDAR, flags: ["does-not-start"] }, "NOT_STARTED"],
     ["Doctor finds something new", { ...CALENDAR, flags: ["makes-doctor-fail"] }, "NOT_STARTED"],
     ["its migrations fail", { ...CALENDAR, flags: ["migration-fails"] }, "FAILED"],
+    // It has nothing in the database itself, but the others start beside it.
+    [
+      "it has no tables, and the API doesn't start with it",
+      { id: "calendar", flags: ["does-not-start"] },
+      "NOT_STARTED",
+    ],
   ])("puts everything back when %s", async (_label, module, reason) => {
     const host = await ModuleHost.create([SIGNAGE]);
     // What Doctor already failed before the change is no reason to undo it.
     await host.write("doctor", "mail.transport");
     await host.release(module);
     const record = await host.read("etc/modules");
+    const [applied, stored] = [await host.read("applied"), await host.stored()];
     expect(await host.install("calendar")).toMatchObject(failed(reason));
     await host.settled();
+    // What every module had stored, and nothing of the one that isn't there.
+    expect(await host.stored()).toEqual(stored);
+    expect(await host.read("applied")).toBe(applied);
     expect(await host.installed()).toEqual(["signage"]);
     expect(await host.read("etc/modules")).toBe(record);
     expect(await host.read("rights")).toBe("signage\n");
@@ -814,6 +858,7 @@ describe("a change that fails, or is cut off", () => {
   const POINTS: readonly [string, "undone" | "finished", "answers" | "silent"][] = [
     ["opened", "undone", "answers"],
     ["stopped", "undone", "silent"],
+    ["kept", "undone", "silent"],
     ["changed", "undone", "silent"],
     ["migrated", "undone", "silent"],
     ["started", "finished", "silent"],
@@ -831,14 +876,28 @@ describe("a change that fails, or is cut off", () => {
     await host.release(CALENDAR);
     await host.ask("look");
     await host.serve();
+    const [applied, stored] = [await host.read("applied"), await host.stored()];
     const request = await host.ask("install", "calendar", await host.offer("calendar"));
     await host.serve(point);
     expect(await host.told(request)).toMatchObject({ state: "working" });
     expect(await host.read(JOURNAL)).toContain("module=calendar\n");
     expect(await host.answers()).toBe(api === "answers");
+    // Whatever could put something back is gone before anyone is answered.
+    if (point !== "opened" && api === "answers") {
+      expect(await host.installation.exists("state/module-change")).toBe(false);
+    }
+    const between = await host.stored();
     await host.serve();
     expect(await host.told(request)).toMatchObject(end === "finished" ? DONE : failed("FAILED"));
     await host.settled();
+    if (end === "undone") {
+      expect(await host.stored()).toEqual(stored);
+      expect(await host.read("applied")).toBe(applied);
+    } else {
+      expect(await host.stored()).toEqual(expect.arrayContaining(between));
+      expect(await host.stored()).toContain("signage: entered with calendar@0.1.0 signage@0.4.0");
+      expect(await host.stored()).toContain("calendar: changed by calendar:0001_places");
+    }
     expect(await host.installed()).toEqual(
       end === "finished" ? ["calendar", "signage"] : ["signage"],
     );
@@ -857,12 +916,19 @@ describe("a change that fails, or is cut off", () => {
   )("a removal cut off once %s is %s by the next run, and the API %s", async (point, end, api) => {
     const host = await ModuleHost.create([SIGNAGE, CALENDAR]);
     await host.release(CALENDAR);
+    const stored = await host.stored();
     const request = await host.ask("remove", "calendar");
     await host.serve(point);
     expect(await host.answers()).toBe(api === "answers");
     await host.serve();
     expect(await host.told(request)).toMatchObject(end === "finished" ? DONE : failed("FAILED"));
     await host.settled();
+    // What it had stored is there either way; what signage wrote without it only when it is gone.
+    expect(await host.stored()).toEqual(
+      end === "undone"
+        ? stored
+        : [...stored, "signage: started with signage@0.4.0", "signage: entered with signage@0.4.0"],
+    );
     expect(await host.installed()).toEqual(
       end === "finished" ? ["signage"] : ["calendar", "signage"],
     );
@@ -878,16 +944,70 @@ describe("a change that fails, or is cut off", () => {
     await host.release({ ...CALENDAR, flags: ["does-not-start"] });
     await host.ask("look");
     await host.serve();
+    const stored = await host.stored();
     const request = await host.ask("install", "calendar", await host.offer("calendar"));
     await host.serve(point);
     expect(await host.read(JOURNAL)).toContain(`step=${step}\n`);
     // Once somebody may be using what was put back, nothing is left that could put anything back again.
     expect(await host.answers()).toBe(point === "undone");
     expect(await host.installation.exists("state/module-change")).toBe(point === "undoing");
+    const entered = (await host.answers()) ? ["signage: what somebody was quick to enter"] : [];
+    if (entered.length > 0) {
+      await host.write(
+        "tables/signage",
+        `${await host.read("tables/signage")}what somebody was quick to enter\n`,
+      );
+    }
     await host.serve();
     expect(await host.told(request)).toMatchObject({ state: "failed" });
     await host.settled();
     expect(await host.installed()).toEqual(["signage"]);
+    expect(await host.stored()).toEqual([...stored, ...entered]);
+  });
+
+  it("changes nothing when what is stored can't be copied, or there is no room for it", async () => {
+    const host = await ModuleHost.create([SIGNAGE, CALENDAR]);
+    const stored = await host.stored();
+    await host.write("tables-size-fails", "");
+    const unread = await host.ask("remove", "calendar");
+    await host.serve();
+    expect(await host.told(unread)).toMatchObject(failed("BUSY"));
+    await rm(host.path("tables-size-fails"));
+    await host.write("tables-size", `${2 ** 50}\n`);
+    const large = await host.ask("remove", "calendar");
+    await host.serve();
+    expect(await host.told(large)).toMatchObject(failed("NO_SPACE"));
+    expect(await steps(host)).toEqual([]);
+    await host.write("tables-size", "4096\n");
+    await host.write("tables-keep-fails", "");
+    const uncopied = await host.ask("remove", "calendar");
+    await host.serve();
+    expect(await host.told(uncopied)).toMatchObject(failed("FAILED"));
+    await host.settled();
+    expect(await steps(host)).not.toContain("put-back");
+    expect(await host.installed()).toEqual(["calendar", "signage"]);
+    expect(await host.stored()).toEqual(stored);
+  });
+
+  it("keeps the journal and the copy while the tables can't be put back, and tries again", async () => {
+    const host = await ModuleHost.create([SIGNAGE]);
+    await host.release(CALENDAR);
+    await host.ask("look");
+    await host.serve();
+    const stored = await host.stored();
+    const request = await host.ask("install", "calendar", await host.offer("calendar"));
+    await host.serve("migrated");
+    await host.write("tables-put-back-fails", "");
+    const stuck = await host.run("command_maintenance_modules");
+    expect(stuck.code, stuck.output).toBe(1);
+    expect(await host.read(JOURNAL)).toContain("step=undoing\n");
+    expect(await host.installation.exists("state/module-change/tables/copy")).toBe(true);
+    expect(await host.read("api")).toBe("stopped\n");
+    await rm(host.path("tables-put-back-fails"));
+    await host.serve();
+    expect(await host.told(request)).toMatchObject(failed("FAILED"));
+    await host.settled();
+    expect(await host.stored()).toEqual(stored);
   });
 
   it.each([
