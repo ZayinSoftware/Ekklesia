@@ -374,6 +374,14 @@ describe("what there is", () => {
       verb: "remove",
     });
     expect((await get("", "helper")).body.open).toBeNull();
+
+    // A look that is open too says nothing of the change, whichever came last.
+    const change = "c".repeat(32);
+    await tell(change, { at: "2026-12-27T03:12:00Z" });
+    await tell("e".repeat(32), { at: "2026-12-27T03:13:00Z", module: null, verb: "look" });
+    expect((await get()).body.open).toMatchObject({ id: change, verb: "install" });
+    await rm(path.join(directory, "told", change));
+    expect((await get()).body.open).toMatchObject({ module: null, verb: "look" });
     expect((await get(`/requests/${open.id}`)).body).toMatchObject({
       blockedBy: { id: "countdown", name: "Countdown" },
       reason: "REQUIRED",
@@ -512,6 +520,73 @@ describe("asking", () => {
       expect([response.status, response.body]).toEqual([409, { code: "MODULE_CHANGE_OPEN" }]);
     }
     expect(await asked()).toHaveLength(2);
+  });
+
+  it("asks for one change however many ask at the same moment, and looks once", async () => {
+    // As slow as the audit can be: whoever comes meanwhile finds nothing asked yet.
+    const { post } = harness({
+      record: async (record) => {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        records.push(record);
+      },
+    });
+    const looks = await Promise.all([1, 2, 3].map(() => post("/look")));
+    expect(looks.map(({ status }) => status)).toEqual([202, 202, 202]);
+    expect(new Set(looks.map(({ body }) => body.id)).size).toBe(1);
+    expect(records).toMatchObject([{ action: "module.look" }]);
+
+    const changes = await Promise.all([
+      post(INSTALL, { digest: DIGEST }),
+      post("/modules/countdown/remove"),
+      post(INSTALL, { digest: DIGEST }),
+      post("/modules/countdown/restart", undefined, "helper"),
+    ]);
+    expect(changes.map(({ status }) => status).sort()).toEqual([202, 409, 409, 409]);
+    const [change] = changes.filter(({ status }) => status === 202);
+    expect((await asked()).filter((name) => !name.endsWith(".look"))).toEqual([
+      expect.stringContaining(change?.body.id),
+    ]);
+    expect(records).toHaveLength(2);
+    expect(records[1]).toMatchObject({ metadata: { requestId: change?.body.id } });
+  });
+
+  it("asks the next one after one that failed", async () => {
+    const record = vi
+      .fn<(record: SecurityAuditRecordInput) => Promise<unknown>>()
+      .mockRejectedValueOnce(new Error(`away: ${SECRET}`))
+      .mockResolvedValue(undefined);
+    const { post } = harness({ record });
+    const [first, second] = await Promise.all([
+      post(INSTALL, { digest: DIGEST }),
+      post("/modules/countdown/remove"),
+    ]);
+    expect([first?.status, second?.status].sort()).toEqual([202, 503]);
+    expect(await asked()).toHaveLength(1);
+  });
+
+  it("asks nothing, and says nothing is unknown, while what the server tells can't be read", async () => {
+    const { get, post } = harness();
+    const id = "a".repeat(32);
+    // A directory in its place: reading it as a file fails, whoever runs this.
+    await mkdir(path.join(directory, "told", id));
+    const answers = await Promise.all([
+      get(),
+      get(`/requests/${id}`),
+      post(INSTALL, { digest: DIGEST }),
+      post("/look"),
+    ]);
+    expect(answers.map(({ body, status }) => [status, body])).toEqual([
+      [503, { code: "MODULE_INSTALLER_READ_FAILED" }],
+      [503, { code: "MODULE_INSTALLER_READ_FAILED" }],
+      [503, { code: "MODULE_REQUEST_FAILED" }],
+      [503, { code: "MODULE_REQUEST_FAILED" }],
+    ]);
+    await rm(path.join(directory, "told", "modules.json"));
+    await mkdir(path.join(directory, "told", "modules.json"));
+    const unread = await post(INSTALL, { digest: DIGEST });
+    expect([unread.status, unread.body]).toEqual([503, { code: "MODULE_REQUEST_FAILED" }]);
+    expect(await asked()).toEqual([]);
+    expect(records).toEqual([]);
   });
 
   it("asks nothing that can't be recorded, or that nobody would answer", async () => {

@@ -58,7 +58,7 @@ import { serviceAuditContext } from "./request-audit-context.js";
  *   turning a module on or off needs too. Installing and removing are the platform owner's alone.
  * - A request is recorded in the security audit before it is made. One that can't be recorded isn't. What
  *   became of it is recorded by `ModuleRequestResults`.
- * - One change is asked for at a time.
+ * - One change is asked for at a time, whoever asks at the same moment.
  *
  * Only fixed states and what modules' own verified manifests say leave here: no path, log or cause.
  */
@@ -251,10 +251,13 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
     step,
     verb,
   });
-  const openRequest = async (looks: boolean) =>
-    (await requests.all()).findLast(
-      ({ status }) => isOpenModuleRequest(status) && (looks || status.verb !== "look"),
+  /** The change that is open; when there is none and `looks`, a look that is. */
+  const openRequest = async (looks: boolean) => {
+    const open = (await requests.all()).filter(({ status }) => isOpenModuleRequest(status));
+    return (
+      open.findLast(({ status }) => status.verb !== "look") ?? (looks ? open.at(-1) : undefined)
     );
+  };
 
   const installed = async (
     named: (id: string) => NamedModuleView,
@@ -369,11 +372,24 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
 
   routes.get(`${MODULE_INSTALLER_PATH}/requests/:id`, refuseCrossSite, requireManage, async (c) => {
     const id = c.req.param("id");
-    const status = await requests.told(id);
-    return status === undefined
-      ? c.json({ code: "NOT_FOUND" }, 404)
-      : c.json(viewOfRequest(id, status, namesIn((await found()).modules)), 200);
+    try {
+      const status = await requests.told(id);
+      return status === undefined
+        ? c.json({ code: "NOT_FOUND" }, 404)
+        : c.json(viewOfRequest(id, status, namesIn((await found()).modules)), 200);
+    } catch {
+      return c.json({ code: "MODULE_INSTALLER_READ_FAILED" }, 503);
+    }
   });
+
+  let lastTurn: Promise<unknown> = Promise.resolve();
+  /** Finding nothing open, recording a request and making it are one step: nobody else's comes between
+   * them. This is the only process that asks. What can't be done is answered as that, with no cause. */
+  const inTurn = (work: () => Promise<Response>, c: Context): Promise<Response> => {
+    const turn = lastTurn.then(work).catch(() => c.json({ code: "MODULE_REQUEST_FAILED" }, 503));
+    lastTurn = turn;
+    return turn;
+  };
 
   /** Records the request, asks it of the server, and answers its id. */
   const ask = async (
@@ -394,31 +410,27 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
     // Both gates admit only an Account.
     const accountId = (getAuthorizedPrincipal(c) as { readonly userId: EkklesiaUserId }).userId;
     const id = newModuleRequestId();
-    try {
-      const who = {
-        actor: { id: accountId, kind: "account" },
-        ...securityAuditContextFields(await serviceAuditContext(c, options.runtime, accountId)),
-      } as const;
-      await record(
-        request.verb === "look"
-          ? { ...who, action: "module.look" }
-          : {
-              ...who,
-              action: "module.change.request",
-              metadata: { ...approved, change: request.verb, requestId: id },
-              targetId: request.module,
-            },
-      );
-      await requests.ask(id, request);
-    } catch {
-      return c.json({ code: "MODULE_REQUEST_FAILED" }, 503);
-    }
+    const who = {
+      actor: { id: accountId, kind: "account" },
+      ...securityAuditContextFields(await serviceAuditContext(c, options.runtime, accountId)),
+    } as const;
+    await record(
+      request.verb === "look"
+        ? { ...who, action: "module.look" }
+        : {
+            ...who,
+            action: "module.change.request",
+            metadata: { ...approved, change: request.verb, requestId: id },
+            targetId: request.module,
+          },
+    );
+    await requests.ask(id, request);
     results.follow();
     return c.json({ id }, 202);
   };
 
   routes.post(`${MODULE_INSTALLER_PATH}/look`, ...asking, requireManage, (c) =>
-    ask(c, { verb: "look" }),
+    inTurn(() => ask(c, { verb: "look" }), c),
   );
 
   routes.post(`${MODULE_PATH}/install`, ...asking, requireOwner, async (c) => {
@@ -427,25 +439,27 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
       return c.json({ code: "INVALID_REQUEST" }, 400);
     }
     const module = c.req.param("moduleId");
-    const offer = (await found()).modules.find(
-      (finding) => finding.state === "ready" && findingModuleId(finding) === module,
-    );
-    // The owner approves what they were shown. The server checks it once more, against its own copy.
-    return offer?.state !== "ready" || offer.digest !== digest
-      ? c.json({ code: "OFFER_CHANGED" }, 409)
-      : ask(
-          c,
-          { digest, module, verb: "install" },
-          {
-            ...recordedModuleVersion(offer.offer.module.version),
-            packageSha256: offer.offer.sha256,
-          },
-        );
+    return inTurn(async () => {
+      const offer = (await found()).modules.find(
+        (finding) => finding.state === "ready" && findingModuleId(finding) === module,
+      );
+      // The owner approves what they were shown. The server checks it once more, against its own copy.
+      return offer?.state !== "ready" || offer.digest !== digest
+        ? c.json({ code: "OFFER_CHANGED" }, 409)
+        : ask(
+            c,
+            { digest, module, verb: "install" },
+            {
+              ...recordedModuleVersion(offer.offer.module.version),
+              packageSha256: offer.offer.sha256,
+            },
+          );
+    }, c);
   });
 
   const askAboutInstalled = (c: Context, verb: "remove" | "restart", module: string) =>
     manifests.has(module)
-      ? ask(c, { module, verb })
+      ? inTurn(() => ask(c, { module, verb }), c)
       : c.json({ code: "MODULE_NOT_INSTALLED" }, 404);
   routes.post(`${MODULE_PATH}/remove`, ...asking, requireOwner, (c) =>
     askAboutInstalled(c, "remove", c.req.param("moduleId")),

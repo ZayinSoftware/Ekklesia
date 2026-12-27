@@ -188,12 +188,13 @@ export const SLOW_LINE = Object.freeze({
 
 const NOTHING_CHANGED = "Nothing was changed.";
 
-/** Why it wasn't done, and whether trying again can help. */
+/** Why it wasn't done, and whether trying again can help. `unknown`: this page can't tell whether it was,
+ * and must not say that it wasn't. */
 export function failureCopy(
   action: ModuleActionKind,
   reason: string,
   blockedBy: NamedModule | null,
-): { readonly text: string; readonly again: boolean } {
+): { readonly text: string; readonly again: boolean; readonly unknown?: true } {
   switch (reason) {
     case "BUSY":
     case "MODULE_CHANGE_OPEN":
@@ -239,9 +240,17 @@ export function failureCopy(
     case "AUTHORIZATION_DENIED":
       return { again: false, text: "Only an owner can do this." };
     case "UNREACHABLE":
-      return { again: true, text: "The server didn’t answer." };
+      return {
+        again: true,
+        text: "The server didn’t answer, so this page can’t tell whether it worked.",
+        unknown: true,
+      };
     case "LOST":
-      return { again: false, text: "This page can’t tell how it went. Reload it to see." };
+      return {
+        again: false,
+        text: "This page can’t tell how it went. Reload it to see.",
+        unknown: true,
+      };
     default:
       return { again: true, text: `Something went wrong. ${NOTHING_CHANGED}` };
   }

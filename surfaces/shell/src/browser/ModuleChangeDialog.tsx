@@ -279,6 +279,7 @@ function FailedDialog(props: {
 }): ReactElement {
   const { action, at, blockedBy, kind, module, reason } = props.failure;
   const copy = failureCopy(kind, reason, blockedBy);
+  const { doing, failed } = ACTION_COPY[kind];
   return (
     <Dialog
       actions={
@@ -302,7 +303,7 @@ function FailedDialog(props: {
       description={copy.text}
       onDismiss={props.onDismiss}
       open
-      title={ACTION_COPY[kind].failed(module.name)}
+      title={copy.unknown ? `${doing} ${module.name}` : failed(module.name)}
     >
       <Details
         rows={[

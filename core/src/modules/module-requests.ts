@@ -23,6 +23,9 @@ export interface ToldModuleRequest {
 /**
  * How the API has this server look for, install and remove modules, and what it is told
  * (ADR 0143 §3). `deploy/ekklesia-install maintenance modules` is the other side.
+ *
+ * What isn't there is answered as that. What can't be read is an error, which may name a path: "nothing
+ * is open" is never said of requests that couldn't be looked at.
  */
 export interface ModuleRequests {
   /** Whether this server listens. A deployment without the installer, or without systemd, never does. */
@@ -56,32 +59,39 @@ function requestName(id: string, request: ModuleRequest): string {
   }
 }
 
+async function ifThere<T>(reading: Promise<T>): Promise<T | undefined> {
+  try {
+    return await reading;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 /**
  * `directory` holds two: `asked`, the only one of the installer's that the API can write in, where a
  * request is an empty file whose name is all of it, and `told`, which is root's and which the API reads.
+ * The installer makes both, so one that is configured and isn't there can't be read either.
  */
 export function createModuleRequests(directory: string | undefined): ModuleRequests {
   const root = directory !== undefined && path.isAbsolute(directory) ? directory : undefined;
   const read = async (name: string): Promise<string | undefined> =>
-    root === undefined
-      ? undefined
-      : readFile(path.join(root, "told", name), "utf8").catch(() => undefined);
+    root === undefined ? undefined : ifThere(readFile(path.join(root, "told", name), "utf8"));
   const names = async (part: "asked" | "told"): Promise<readonly string[]> =>
-    root === undefined ? [] : readdir(path.join(root, part)).catch(() => []);
+    root === undefined ? [] : readdir(path.join(root, part));
 
   /** A request that is still in `asked`: the server states every state but this one. */
   const waiting = async (name: string): Promise<ToldModuleRequest | undefined> => {
     const [, id, verb, module] = ASKED.exec(name) ?? [];
-    const at = await stat(path.join(root ?? "", "asked", name)).then(
-      (file) => file.mtime,
-      () => undefined,
-    );
-    return id === undefined || at === undefined
+    const file = await ifThere(stat(path.join(root ?? "", "asked", name)));
+    return id === undefined || file === undefined
       ? undefined
       : {
           id,
           status: {
-            at: `${at.toISOString().slice(0, 19)}Z`,
+            at: `${file.mtime.toISOString().slice(0, 19)}Z`,
             blockedBy: null,
             format: 1,
             module: module ?? null,
@@ -111,17 +121,27 @@ export function createModuleRequests(directory: string | undefined): ModuleReque
 
   return Object.freeze({
     async all() {
-      const asked = await Promise.all((await names("asked")).map(waiting));
-      const stated = await Promise.all(
-        (await names("told"))
-          .filter((name) => REQUEST_ID.test(name))
-          .map(async (id) => ({ id, status: await status(id) })),
-      );
+      const asked = (await names("asked")).filter((name) => ASKED.test(name));
       const known = new Map<string, ModuleRequestStatus>();
-      for (const request of [...asked, ...stated]) {
-        if (request?.status !== undefined) {
+      for (const request of await Promise.all(asked.map(waiting))) {
+        if (request !== undefined) {
           known.set(request.id, request.status);
         }
+      }
+      const stated = (await names("told")).filter((name) => REQUEST_ID.test(name));
+      await Promise.all(
+        stated.map(async (id) => {
+          // It was there a moment ago, so one that is gone can't be read either.
+          const text = await readFile(path.join(root ?? "", "told", id), "utf8");
+          const status = parseModuleRequestStatus(text);
+          if (status !== undefined) {
+            known.set(id, status);
+          }
+        }),
+      );
+      // The server tells of a request before it takes it from `asked`: one taken meanwhile is told.
+      if (asked.some((name) => !known.has(name.slice(0, name.indexOf("."))))) {
+        throw new Error("A request went away while the requests were read.");
       }
       return [...known]
         .map(([id, status]) => ({ id, status }))
