@@ -247,7 +247,12 @@ function setupPage({ page, shot }) {
       } else if (options["new-name"] !== undefined && !answered.has("Name at church")) {
         await press("Use a different address");
       } else {
-        await press("Restore");
+        const restore = page.getByRole("button", { exact: true, name: "Restore" });
+        // Agreeing that the old server stops was the answer: this shows until the server has it.
+        if (!(await restore.isEnabled({ timeout: 2_000 }).catch(() => false))) {
+          return false;
+        }
+        await restore.click();
       }
     },
     "Move to a new server": async () => {
