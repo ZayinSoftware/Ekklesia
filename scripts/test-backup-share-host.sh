@@ -814,6 +814,11 @@ pass "a run whose database cannot be read fails, is recorded as failed with why,
 
 # 8. The nightly backup's timer (decision B4, slice S6b), on real systemd. The timer ticks every 15
 # minutes; the tests start its service, as a tick does, rather than wait for one.
+# A tick of its own, or of the anchors' timer every 5 minutes, would do first what a step here starts, or
+# hold the instance's lock meanwhile (#304, #393). This section takes about a minute and removes both
+# timers, so it begins only with two minutes left before they could tick.
+to_next_tick=$((300 - $(date +%s) % 300))
+((to_next_tick >= 120)) || sleep "$to_next_tick"
 maintenance="ekklesia-service-0f3c2a1b-maintenance"
 slot_file="$work/ekklesia-backup-share/service/maintenance"
 installer service //127.0.0.1/backups "${installation}; compose_up postgres-again postgres" >/dev/null 2>&1 ||
@@ -842,13 +847,7 @@ runner="$work/etc/service/backup/maintenance-runner"
   fail "the runner is not the installed revision's deploy directory."
 [[ "$(systemctl show -p TimersCalendar --value "${maintenance}.timer")" == *"OnCalendar=*-*-* *:00/15:00"* ]] ||
   fail "the timer does not tick every 15 minutes: $(systemctl show -p TimersCalendar --value "${maintenance}.timer")"
-# While one runs, there is no next one yet, and this may be a quarter hour.
-for _ in {1..60}; do
-  next_tick="$(systemctl show -p NextElapseUSecRealtime --value "${maintenance}.timer")"
-  [[ -z "$next_tick" ]] || break
-  sleep 2
-done
-[[ -n "$next_tick" ]] || fail "the timer has no next tick."
+[[ -n "$(systemctl show -p NextElapseUSecRealtime --value "${maintenance}.timer")" ]] || fail "the timer has no next tick."
 # The slots each part last ran for (the weekly check's, slice S6c, beside the night's).
 slot() { sed -n "s/^${1}-slot=//p" "$slot_file"; }
 field() { sed -n "s/^${1}=//p" "$slot_file"; }
