@@ -5,6 +5,9 @@
   amends this command's prompts and replaces its 8–128 bounds with the password policy. 0101 is
   authoritative for them. This ADR's text is unchanged, and 0101 is implemented (task 24a, complete
   2026-11-30).
+- Cross-reference (2026-12-25): [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md)
+  amends where the first password is typed: it may be typed into the setup page as well, which gives it
+  to the same command on its standard input.
 - Date: 2026-08-24
 - Extends: [0011](0011-identity-http-transport-and-public-enrollment.md),
   [0019](0019-durable-authorization-history-and-grant-management.md),
