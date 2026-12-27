@@ -73,7 +73,7 @@ interface FakeModule {
   readonly migrations?: readonly string[];
   /** How it misbehaves (host.sh). */
   readonly flags?: readonly string[];
-  /** How its release does: `prerelease`, `no-answer`, `unauthorized`. */
+  /** How its release does: `prerelease`, `no-answer`, `unauthorized`, `unpublished`. */
   readonly release?: readonly string[];
 }
 
@@ -489,6 +489,31 @@ describe("what a look offers", () => {
     await host.ask("look");
     await host.serve();
     expect(await host.found()).toEqual(["calendar 0.2.0 ready"]);
+  });
+
+  it("goes past versions that were never published, and tries the newest five that were", async () => {
+    const newer = (count: number, release: string) =>
+      Array.from({ length: count }, (_, index) => ({
+        ...CALENDAR,
+        version: `0.${index + 2}.0`,
+        release: [release],
+      }));
+    const host = await ModuleHost.create([]);
+    for (const module of [CALENDAR, ...newer(9, "unpublished")]) {
+      await host.release(module);
+    }
+    await host.ask("look");
+    await host.serve();
+    expect(await host.found()).toEqual(["calendar 0.1.0 ready"]);
+    const other = await ModuleHost.create([]);
+    for (const module of [CALENDAR, ...newer(5, "unauthorized")]) {
+      await other.release(module);
+    }
+    await other.ask("look");
+    expect((await other.serve()).match(/could not be verified; it is not offered/gu)).toHaveLength(
+      5,
+    );
+    expect(await other.found()).toEqual([]);
   });
 
   it("says when a module needs another one, and offers it once that is installed", async () => {
