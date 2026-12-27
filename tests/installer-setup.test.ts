@@ -1535,8 +1535,10 @@ describe("bringing an installation back", () => {
     expect(await ask({ ask: "old" })).toEqual({ ok: true });
     expect(await shown()).toEqual({ ...FOUND, old: "running" });
     await rm(path.join(work, "answers"));
+    // It may have made another backup until now.
     expect(await ask({ ask: "old" })).toEqual({ ok: true });
-    expect(await shown()).toEqual(FOUND);
+    expect(await shown()).toMatchObject({ job: "find", stage: "working" });
+    expect(await finds()).toEqual(FOUND);
     // Its address may be this server's by now.
     await rm(path.join(work, "curl"));
     await writeFile(path.join(work, "home", "address"), "192.168.1.10\n");
@@ -1545,7 +1547,7 @@ describe("bringing an installation back", () => {
     await writeFile(path.join(work, "no-network"), "");
     expect(await ask({ ask: "old" })).toEqual({ ok: false, problem: "server" });
     expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "server" });
-    expect((await did()).filter((line) => line === START)).toHaveLength(1);
+    expect((await did()).filter((line) => line === START)).toHaveLength(2);
   });
 
   describe("to the server that another one took over from", () => {
