@@ -16495,16 +16495,27 @@ command_maintenance() {
 }
 
 maintenance_failed=0
+# How long a tick waits for the instance's lock while the first backup is due.
+readonly FIRST_BACKUP_LOCK_SECONDS=60
 maintenance_due() {
+  local wait=0 waited=0
   require_root
   set_installation_id "$(installation_id)"
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}."
   exec {lock_fd}>>"$lock_file"
-  if ! flock -n "$lock_fd"; then
-    say "Instance ${instance} is busy (another run of the installer holds its lock); the next tick tries again."
-    return 0
-  fi
+  # The first backup starts when the install run says so, not at the next quarter hour: the anchors' tick
+  # may hold the lock just then, for the moment it writes the report (#394). Any other work waits for the
+  # next tick, so that none gets in between an operator's commands.
+  ! first_backup_due || wait="$FIRST_BACKUP_LOCK_SECONDS"
+  until flock -n "$lock_fd"; do
+    if ((waited >= wait)); then
+      say "Instance ${instance} is busy (another run of the installer holds its lock); the next tick tries again."
+      return 0
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
   refuse_fenced_instance
   refuse_upgrading_instance
   refuse_rotating_instance
@@ -16542,8 +16553,8 @@ first_backup_due() {
 }
 
 # start_first_backup: an install run's last act, when the first backup is due: the tick that makes it,
-# at once. The instance's lock goes first, since a tick does nothing while a run holds it; the run does
-# not wait. A tick that could not be started comes by the timer.
+# at once. The instance's lock goes first, since a tick waits for it only a minute; the run does not wait.
+# A tick that could not be started comes by the timer.
 start_first_backup() {
   first_backup_due || return 0
   say "The first backup starts now, and is then restored once to check it. Both go on by themselves and take"
