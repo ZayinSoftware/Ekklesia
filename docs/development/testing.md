@@ -797,9 +797,10 @@ The Stage 1 review corrections
   - no display-pairing block in the sidebar or drawer, and no field focused on arrival;
   - the collapsed geometry left to the stylesheet;
   - the sticky phone header and the drawer opening from it.
-- `surfaces/shell/tests/displays-settings.test.tsx` covers Settings → Displays: the list, empty and
-  refused states, the Add display flow focusing each next step, Cancel, and revocation behind a product
-  dialog.
+- `surfaces/shell/tests/devices-settings.test.tsx` covers Settings → Devices (ADR 0138): the list by
+  room, empty and refused states, the Add device flow focusing each next step and keeping what was typed
+  through each refusal, a device's own page saving each field, removal behind a product dialog, and the
+  Rooms dialog, by keyboard, by menu, and by dragging.
 - `packages/ui/tests/tokens.test.ts` holds the checkbox and radio indicators to tokens: never
   `accent-color`, and the strong accent for the selected state.
 - None of these defects showed until the product was assembled, so a change to the shell's layout

@@ -27,6 +27,7 @@ import {
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
+  PcCase,
   Pencil,
   Plus,
   Server,
@@ -35,6 +36,7 @@ import {
   SunMoon,
   Tag,
   Trash2,
+  Tv,
   Upload,
   UsersRound,
   X,
@@ -55,7 +57,8 @@ import type { ReactElement } from "react";
  */
 export const SHELL_ICONS = Object.freeze({
   account: CircleUserRound,
-  addDisplay: Plus,
+  /** Settings → Devices: adding a device, or a room. */
+  addDevice: Plus,
   /** Leaving a module's own navigation for the list of every module. */
   allModules: ArrowLeft,
   appearance: SunMoon,
@@ -66,6 +69,13 @@ export const SHELL_ICONS = Object.freeze({
   disclosure: ChevronRight,
   /** Grabbing an item to drag it to a new place (Settings → Navigation). */
   dragHandle: GripVertical,
+  /** At the end of a row that opens something: the row is the link. */
+  openItem: ChevronRight,
+  /** What a device is, on its row (ADR 0138 §1). */
+  deviceComputer: PcCase,
+  deviceScreen: Tv,
+  roomRemove: Trash2,
+  roomRename: Pencil,
   /** Opening a menu of actions on one item. */
   moreActions: EllipsisVertical,
   expandSidebar: PanelLeftOpen,
@@ -98,7 +108,7 @@ export const SHELL_ICONS = Object.freeze({
   /** Roles & Access (ADR 0097). */
   settingsAccess: ShieldCheck,
   settingsBranding: Palette,
-  settingsDisplays: MonitorSmartphone,
+  settingsDevices: MonitorSmartphone,
   settingsDiscover: Compass,
   /** Email, how the installation sends it (ADR 0107). */
   settingsEmail: Mail,

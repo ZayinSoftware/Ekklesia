@@ -287,7 +287,7 @@ describe("GET /api/v1/dashboard/settings", () => {
         "email",
         "accounts",
         "access",
-        "displays",
+        "devices",
         "navigation",
         "discover",
         "system",
@@ -295,10 +295,10 @@ describe("GET /api/v1/dashboard/settings", () => {
     });
   });
 
-  it("shows Displays exactly to whoever may manage devices", async () => {
+  it("shows Devices exactly to whoever may manage devices", async () => {
     const { body } = await settings({ grants: [String(CORE_DEVICES_MANAGE)] });
 
-    expect(body).toEqual({ access: NO_ACCESS, modules: [], sections: ["displays"] });
+    expect(body).toEqual({ access: NO_ACCESS, modules: [], sections: ["devices"] });
   });
 
   it("shows Navigation exactly to whoever may organize the Dashboard (ADR 0067)", async () => {
@@ -338,7 +338,7 @@ describe("GET /api/v1/dashboard/settings", () => {
       ],
     });
 
-    expect(body?.sections).toEqual(["displays", "discover"]);
+    expect(body?.sections).toEqual(["devices", "discover"]);
   });
 
   it("shows Email to the platform owner alone, whatever else a person holds (ADR 0107 §1)", async () => {

@@ -112,7 +112,7 @@ The cursor table has the reader's identity columns (`text`) and four fixed colum
   until ADR 0075's re-baseline runs (the dispatcher's, [event-delivery.md](event-delivery.md)); `SNAPSHOT_READER_FENCED` means another process holds
   the reader, and the stale one should stop.
 - Advisory locks are per database, in two-key namespaces `1_500_000_011` (event consumers) and
-  `1_500_000_012` (the sealer), apart from the migration runner's, the bootstrap's, the initial
+  `1_500_000_012` (the sealer), apart from `1_500_000_015` (changes to device and room names), the migration runner's, the bootstrap's, the initial
   owner's, and the grant serializer's.
 
 ## Tests

@@ -228,7 +228,7 @@ for the others and `CREATE` for nobody else.
 | `ekklesia_core_installation`, `…_authorization_audit` (frozen) | Everything | Read; alter; writes refused by triggers | Read | Read (installation) | Read |
 | Audit functions and every capture or refusal trigger | Everything | Alter, detected by the integrity check (#210) and the runner's guard (P3) | `EXECUTE` on the append function and the capture helpers only; nothing else | — | — |
 | Identity tables (users, accounts with password hashes, sessions, verifications) | Everything | Everything | Read, write | — | Read |
-| Grants, owners, bootstrap, devices, module state and configuration | Everything | Everything | Read, write (captured by triggers) | — | Read |
+| Grants, owners, bootstrap, devices, rooms, module state and configuration | Everything | Everything | Read, write (captured by triggers) | — | Read |
 | `ekklesia_core_migrations` (history) | Everything | Everything | Read | — | Read |
 | Module tables | Everything | Everything | Read, write. Track M1: only the module's own role. | — | Read |
 | Event log, stream heads, delivery state (Task 10 and 11) | Everything | Everything | Read; writes only through Core functions (#206) | — | Read |

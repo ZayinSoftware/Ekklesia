@@ -938,10 +938,12 @@ function SettingsNavigation(props: {
                     />
                   ) : (
                     <NavigationItem
-                      // An Account's details sits beneath Accounts, which no item lists: Accounts
-                      // is current there too (design §2.1).
+                      // An Account's details sits beneath Accounts, and a device's page beneath
+                      // Devices, which no item lists: Accounts, or Devices, is current there too
+                      // (design §2.1).
                       current={
                         (route.kind === "settings-section" && route.section === section) ||
+                        (section === "devices" && route.kind === "device") ||
                         (section === "accounts" &&
                           (route.kind === "account-details" ||
                             (route.kind === "account-link" && route.page === "account-details")))

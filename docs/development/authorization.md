@@ -311,7 +311,7 @@ list:
 | `core.dashboard.navigation.manage` | `restricted` | Organize the Dashboard for everyone in Settings → Navigation: create, rename, re-icon, order, and delete navigation groups, and place modules in them (ADR 0067). Grants no module authority. |
 | `core.modules.lifecycle.manage` | `restricted` | Read and change which installed modules are enabled. |
 | `core.modules.configuration.manage` | `restricted` | Read and change an installed module's own configuration values. |
-| `core.devices.manage` | `restricted` | Approve display device pairing, list paired devices, and revoke a device. |
+| `core.devices.manage` | `restricted` | Settings → Devices: approve display device pairing; list, rename, move, and revoke devices; set what a screen shows; and add, rename, order, and archive rooms (ADR 0138 §3). |
 | `core.account.self.manage` | `authenticated` | Read your own account and read and change your own preferences. |
 
 Every Core permission is a **platform** permission and can never be declared, gated, or influenced by
@@ -1097,7 +1097,7 @@ task 19c) the pages over the administrative Account reads. They hold no authorit
 - **Refusals** are explained in the panel or dialog where they happen. A denial naming a permission
   is described from the viewer's own unrecorded explanation, once per permission per page visit,
   never recursively, and generically if that fails. No change is retried by itself; a `404` on a row
-  reloads its list. Settings → Displays and Navigation do not describe named denials yet (#266).
+  reloads its list. Settings → Devices and Navigation do not describe named denials yet (#266).
 - **Names**: an Account is named by its display name for a viewer who may read names, otherwise by the
   address typed into Find an Account (in page memory only, while Roles & Access stays open), otherwise
   as "An Account · «first 8 characters»".

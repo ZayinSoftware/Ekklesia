@@ -85,9 +85,10 @@ const SECTION_ACCESS: Readonly<
   Record<Exclude<SettingsSectionName, "accounts" | "access">, PermissionId | "platform-owner">
 > = Object.freeze({
   branding: "platform-owner",
+  // Pairing, naming, moving and removing devices, and the rooms they are in (ADR 0138).
+  devices: CORE_DEVICES_MANAGE,
   // Finding, installing, turning on and off, and updating modules: deciding which modules run.
   discover: CORE_MODULES_LIFECYCLE_MANAGE,
-  displays: CORE_DEVICES_MANAGE,
   email: "platform-owner",
   // How modules are organized in everyone's Dashboard (ADR 0067): the permission ADR 0027
   // created for exactly that, never a module's.

@@ -96,7 +96,7 @@ async function edgeChecks() {
   // is installed yet at this point; a module's own address is reloaded in a real browser later.
   for (const deepLink of [
     "/settings",
-    "/settings/displays/add",
+    "/settings/devices/6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
     "/account",
     "/account/appearance",
   ]) {
@@ -218,7 +218,7 @@ async function splitRoutingChecks() {
   );
   check(await refusedByProxy(`${apiOrigin}/`), "the API hostname serves nothing at /");
   check(
-    await refusedByProxy(`${apiOrigin}/settings/displays`),
+    await refusedByProxy(`${apiOrigin}/settings/devices`),
     "the API hostname serves no Dashboard page either",
   );
   check(

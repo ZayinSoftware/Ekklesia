@@ -220,7 +220,7 @@ Requirements:
 - A module must not reset to its home page simply because the browser refreshed.
 - Platform deep links preserve a useful return destination.
 
-If Signage sends the user to **Settings → Displays → Add display**, returning should take the user back to the Signage workflow that sent them there.
+If Signage sends the user to **Settings → Devices → Add device**, returning should take the user back to the Signage workflow that sent them there.
 
 Back navigation should reflect actual history/context rather than forcing a link to an unrelated app/home page.
 
@@ -495,7 +495,7 @@ Do not invent a completely different information architecture on mobile.
 
 If a path is:
 
-`Settings → Displays → Add display`
+`Settings → Devices → Add device`
 
 that conceptual path should remain the same on desktop and mobile.
 
@@ -985,7 +985,7 @@ Do not require an actual screenshot of the physical display. A visual display/ic
 Canonical flow:
 
 1. Screen shows pairing code.
-2. Administrator opens **Settings → Displays → Add display**.
+2. Administrator opens **Settings → Devices → Add device**.
 3. Administrator enters/approves pairing code.
 4. Administrator gives the display a globally unique name.
 5. Pairing completes.

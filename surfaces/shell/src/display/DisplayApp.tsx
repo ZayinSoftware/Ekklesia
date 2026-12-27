@@ -60,7 +60,7 @@ export interface DisplayAppProps {
 }
 
 /** A paired screen asks the platform this often whether it should still show this module, so a
- * change in Settings → Displays reaches it within this interval (ADR 0065). */
+ * change in Settings → Devices reaches it within this interval (ADR 0065). */
 export const DISPLAY_ASSIGNMENT_CHECK_MS = 30_000;
 
 /** A Wi-Fi reassociation or a switch reboot lasts seconds and needs no comment on a lobby wall. Only
@@ -332,7 +332,7 @@ export function DisplayApp(props: DisplayAppProps): ReactElement {
   }, [periodicRevalidationMs, revalidate, state.status]);
 
   // A paired screen asks the platform, now and then, whether it should still show this module, so a
-  // change made in Settings → Displays reaches it without anyone touching the screen (ADR 0065). A
+  // change made in Settings → Devices reaches it without anyone touching the screen (ADR 0065). A
   // person previewing the page is not a device, and is never moved.
   const viewerIsDevice = state.status === "ready" && state.bootstrap.principal.kind === "device";
   useEffect(() => {

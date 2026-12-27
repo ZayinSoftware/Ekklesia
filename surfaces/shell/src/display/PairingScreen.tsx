@@ -206,7 +206,7 @@ export function PairingScreen(props: PairingScreenProps): ReactElement {
           </p>
           <p style={pairingStyles.hint}>
             {props.hint ??
-              "Enter this code in Settings → Displays → Add display. Waiting for approval…"}
+              "Enter this code in Settings → Devices → Add device. Waiting for approval…"}
           </p>
         </>
       ) : undefined}

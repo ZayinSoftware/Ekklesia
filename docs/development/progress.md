@@ -967,17 +967,19 @@ schemes, and corners scale from one `radius.scale` token. Displays stay light.
 
 **Settings** has its own place in the sidebar
 ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)): a
-landing page at `/settings` that summarises the installation — paired displays, installed modules,
+landing page at `/settings` that summarises the installation — paired devices, installed modules,
 how the navigation is organized, whether email is being sent — and links to where each is changed;
-the platform's Branding, Email, Displays, Navigation, Discover, and System; and
+the platform's Branding, Email, Devices, Navigation, Discover, and System; and
 each module's settings at `/settings/<module-id>`. Discover is where modules are found and installed
 (`/settings/discover`), with Installed and Updates beneath it (`/settings/discover/installed`,
-`/updates`); configuring a module is its own Settings page. **Settings → Displays** sets up, pairs, and revokes
-display screens, whatever modules are installed: a new screen opens the platform's own
-`/display/setup` and shows a code; *Add display* names it and, optionally, chooses which installed
-module it shows; the paired displays show what each shows and when it was last seen
-([ADR 0064](../architecture/decisions/0064-stage-1-shell-review-corrections.md),
-[ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)).
+`/updates`); configuring a module is its own Settings page. **Settings → Devices** sets up, pairs, and
+removes screens, whatever modules are installed: a new screen opens the platform's own
+`/display/setup` and shows a code; *Add device* names it and, optionally, puts it in a room and chooses
+which installed module it shows. The list is by room, with what each screen shows and when it was last
+seen; each device has a page of its own, where its name, its room, and what it shows change
+([ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md),
+[ADR 0138](../architecture/decisions/0138-devices-rooms-and-managed-computers.md)). It was
+**Settings → Displays** before, and that address still opens it.
 **Settings → Navigation** organizes the Dashboard for everyone
 ([ADR 0067](../architecture/decisions/0067-administrator-owned-navigation-groups.md)): an
 administrator creates named groups with an optional icon from the platform's set, and places

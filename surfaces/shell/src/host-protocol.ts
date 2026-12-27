@@ -88,7 +88,17 @@ export type HostProtocolErrorCode =
   /** The navigation changed elsewhere since this page read it: a group was added or removed. */
   | "NAVIGATION_LAYOUT_STALE"
   /** The signed-in principal may not mount the requested display. */
-  | "DISPLAY_ACCESS_DENIED";
+  | "DISPLAY_ACCESS_DENIED"
+  /** Another device already has that name (ADR 0138 §3). */
+  | "DEVICE_NAME_TAKEN"
+  /** The device was removed somewhere else, or never existed. */
+  | "DEVICE_NOT_FOUND"
+  /** Another room already has that name (ADR 0138 §2). */
+  | "ROOM_NAME_TAKEN"
+  /** No more rooms can be added. */
+  | "ROOM_LIMIT_REACHED"
+  /** The rooms changed elsewhere since this page read them: one was added, removed, or is gone. */
+  | "ROOMS_CHANGED";
 
 const errorMessages: Readonly<Record<HostProtocolErrorCode, string>> = Object.freeze({
   HOST_ACCESS_DENIED: "You do not have access to this Dashboard.",
@@ -100,9 +110,14 @@ const errorMessages: Readonly<Record<HostProtocolErrorCode, string>> = Object.fr
   DISPLAY_ACCESS_DENIED: "You do not have access to this display.",
   DISPLAY_NOT_AVAILABLE: "This display is not available.",
   DISPLAY_ROUTE_INVALID: "This is not a valid display address.",
+  DEVICE_NAME_TAKEN: "Another device already has that name.",
+  DEVICE_NOT_FOUND: "That device was removed.",
   NAVIGATION_GROUP_LIMIT_REACHED: "No more groups can be created.",
   NAVIGATION_GROUP_NAME_TAKEN: "Another group already has that name.",
   NAVIGATION_LAYOUT_STALE: "The navigation was changed somewhere else.",
+  ROOM_LIMIT_REACHED: "No more rooms can be added.",
+  ROOM_NAME_TAKEN: "Another room already has that name.",
+  ROOMS_CHANGED: "The rooms were changed somewhere else.",
 });
 
 /**
@@ -505,6 +520,84 @@ async function requestPlatformMutation(
   }
 }
 
+type ChangeMethod = "POST" | "PATCH" | "PUT" | "DELETE";
+
+/** What the server's refusals of one kind of change mean to the page that asked for it. */
+interface ChangeRefusals {
+  /** The code of a `409`, each with this shell's own. */
+  readonly conflicts: Readonly<Record<string, HostProtocolErrorCode>>;
+  /** What a `404` means: the thing being changed is gone. */
+  readonly missing: HostProtocolErrorCode;
+}
+
+/**
+ * One administrator's change to something the platform keeps (the navigation, a device, a room),
+ * same-origin and credentialed like every platform mutation, with `redirect: "error"`. A conflict the
+ * server names (a name already taken, the list changed elsewhere, a thing that is gone) becomes its
+ * own error code so the page can say what happened; everything else is a plain request failure. No
+ * thrown value carries the request body or the response.
+ */
+async function requestChange(
+  config: EkklesiaHostConfig,
+  rootRelativePath: string,
+  method: ChangeMethod,
+  refusals: ChangeRefusals,
+  body?: unknown,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const performRequest = config.fetch ?? fetch;
+  let response: Response;
+  try {
+    response = await performRequest(resolveApiUrl(config, rootRelativePath), {
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      cache: "no-store",
+      credentials: "include",
+      headers: {
+        accept: "application/json",
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      method,
+      redirect: "error",
+      ...(signal ? { signal } : {}),
+    });
+  } catch (error) {
+    throw new HostProtocolError("HOST_REQUEST_FAILED", { cause: error });
+  }
+  if (response.status === 401) {
+    throw new HostProtocolError("HOST_UNAUTHENTICATED");
+  }
+  if (response.status === 403) {
+    throw new HostProtocolError("HOST_ACCESS_DENIED");
+  }
+  if (response.status === 404) {
+    throw new HostProtocolError(refusals.missing);
+  }
+  if (response.status === 409) {
+    let code: unknown;
+    try {
+      code = ((await response.json()) as { code?: unknown }).code;
+    } catch {
+      code = undefined;
+    }
+    throw new HostProtocolError(
+      typeof code === "string" && Object.hasOwn(refusals.conflicts, code)
+        ? (refusals.conflicts[code] ?? "HOST_REQUEST_FAILED")
+        : "HOST_REQUEST_FAILED",
+    );
+  }
+  if (!response.ok) {
+    throw new HostProtocolError("HOST_REQUEST_FAILED");
+  }
+  if (response.status === 204) {
+    return undefined;
+  }
+  try {
+    return (await response.json()) as unknown;
+  } catch (error) {
+    throw new HostProtocolError("HOST_RESPONSE_INVALID", { cause: error });
+  }
+}
+
 /**
  * Asks the host to start pairing this screen, and returns the code to put on it.
  *
@@ -562,17 +655,38 @@ export async function pollDevicePairing(
   return status;
 }
 
-/** One paired display, as Settings → Displays shows it. Deliberately no credential, no hash, and no
+/** What a device is (ADR 0138 §1): a screen showing a page of this installation, or a computer. */
+export type HostDeviceKind = "screen" | "computer";
+
+/** One paired device, as Settings → Devices shows it. Deliberately no credential, no hash, and no
  * pairing history — none of that is anything an operator can act on. `lastSeenAt` is coarse by
  * design (the server records it at most every few minutes), so it says when a screen was last in
  * touch, never that it is online right now. */
 export interface HostDeviceSummary {
   readonly id: string;
+  readonly kind: HostDeviceKind;
   readonly name: string;
+  /** Another device had this name first, before names were unique (ADR 0138 §3): it needs one of its
+   * own. */
+  readonly needsNewName: boolean;
+  /** The room it is in, one of the list's `rooms`; none when it is in no room, or its room is gone. */
+  readonly roomId: string | undefined;
   readonly permissions: readonly string[];
   readonly revoked: boolean;
   readonly pairedAt: Date | undefined;
   readonly lastSeenAt: Date | undefined;
+}
+
+/** A room devices are in (ADR 0138 §2). */
+export interface HostRoom {
+  readonly id: string;
+  readonly name: string;
+}
+
+/** Every device, and the rooms in the order the church put them in. */
+export interface HostDeviceList {
+  readonly devices: readonly HostDeviceSummary[];
+  readonly rooms: readonly HostRoom[];
 }
 
 /** An optional ISO timestamp from the server: a `Date`, or `undefined` when absent or unreadable. */
@@ -623,54 +737,207 @@ export async function lookupDevicePairing(
   return Object.freeze({ moduleId, permissionId });
 }
 
-/** Approves a waiting screen and names it. `moduleId`, for a platform display, is the installed
- * display module the administrator chose for it to show (ADR 0065); omitted, it shows nothing yet. */
+const DEVICE_REFUSALS: ChangeRefusals = Object.freeze({
+  conflicts: Object.freeze({
+    DEVICE_NAME_TAKEN: "DEVICE_NAME_TAKEN",
+    ROOM_LIMIT_REACHED: "ROOM_LIMIT_REACHED",
+    ROOM_NAME_TAKEN: "ROOM_NAME_TAKEN",
+    ROOM_NOT_FOUND: "ROOMS_CHANGED",
+    ROOM_ORDER_STALE: "ROOMS_CHANGED",
+  }),
+  missing: "DEVICE_NOT_FOUND",
+} as const);
+
+const ROOM_REFUSALS: ChangeRefusals = Object.freeze({
+  conflicts: DEVICE_REFUSALS.conflicts,
+  missing: "ROOMS_CHANGED",
+} as const);
+
+const DEVICES_PATH = "/api/v1/devices";
+const ROOMS_PATH = "/api/v1/rooms";
+
+/**
+ * Approves a waiting screen, names it, and puts it in a room. `moduleId`, for a platform display, is
+ * the installed display module the administrator chose for it to show (ADR 0065); omitted, it shows
+ * nothing yet. `DEVICE_NAME_TAKEN` and `ROOMS_CHANGED` leave the screen waiting, so another choice
+ * can be made with the same code.
+ */
 export async function approveDevicePairing(
   config: EkklesiaHostConfig,
-  code: string,
-  deviceName: string,
-  moduleId?: string,
+  approval: {
+    readonly code: string;
+    readonly deviceName: string;
+    readonly moduleId?: string | undefined;
+    readonly roomId?: string | undefined;
+  },
   signal?: AbortSignal,
 ): Promise<void> {
-  await requestPlatformMutation(
+  await requestChange(
     config,
     "/api/v1/device-pairing/approvals",
-    moduleId === undefined ? { code, deviceName } : { code, deviceName, moduleId },
+    "POST",
+    DEVICE_REFUSALS,
+    {
+      code: approval.code,
+      deviceName: approval.deviceName,
+      ...(approval.moduleId === undefined ? {} : { moduleId: approval.moduleId }),
+      ...(approval.roomId === undefined ? {} : { roomId: approval.roomId }),
+    },
     signal,
   );
 }
 
+function parseHostRoom(value: unknown): HostRoom {
+  const id = nonEmptyString((value as { id?: unknown } | null)?.id);
+  const name = nonEmptyString((value as { name?: unknown } | null)?.name);
+  if (id === undefined || name === undefined) {
+    throw new HostProtocolError("HOST_RESPONSE_INVALID");
+  }
+  return Object.freeze({ id, name });
+}
+
+/** Every device, removed ones included, and the rooms in order. Requires `core.devices.manage`; anyone
+ * else is refused (`HOST_ACCESS_DENIED`). */
 export async function listHostDevices(
   config: EkklesiaHostConfig,
   signal?: AbortSignal,
-): Promise<readonly HostDeviceSummary[]> {
-  const payload = await requestPlatformJson(config, "/api/v1/devices", signal, {
+): Promise<HostDeviceList> {
+  const payload = await requestPlatformJson(config, DEVICES_PATH, signal, {
     forbidden: "HOST_ACCESS_DENIED",
   });
-  if (typeof payload !== "object" || payload === null || !("devices" in payload)) {
+  if (
+    !hasExactKeys(payload, ["devices", "rooms"]) ||
+    !Array.isArray(payload.devices) ||
+    !Array.isArray(payload.rooms)
+  ) {
     throw new HostProtocolError("HOST_RESPONSE_INVALID");
   }
-  const entries = (payload as { devices: unknown }).devices;
-  if (!Array.isArray(entries)) {
+  const rooms = Object.freeze(payload.rooms.map(parseHostRoom));
+  const devices = payload.devices.map((entry: unknown) => {
+    const device = (entry ?? {}) as Readonly<Record<string, unknown>>;
+    const id = nonEmptyString(device.id);
+    const name = nonEmptyString(device.name);
+    const { kind, permissions } = device;
+    if (
+      id === undefined ||
+      name === undefined ||
+      !Array.isArray(permissions) ||
+      (kind !== "screen" && kind !== "computer")
+    ) {
+      throw new HostProtocolError("HOST_RESPONSE_INVALID");
+    }
+    const roomId = nullableString(device.roomId);
+    return Object.freeze({
+      id,
+      kind,
+      lastSeenAt: optionalTimestamp(device.lastSeenAt),
+      name,
+      needsNewName: device.needsNewName === true,
+      pairedAt: optionalTimestamp(device.createdAt),
+      permissions: Object.freeze(permissions.map((permission) => String(permission))),
+      revoked: device.revoked === true,
+      // A room removed between the server's two reads left its devices in none.
+      roomId: rooms.some((room) => room.id === roomId) ? roomId : undefined,
+    });
+  });
+  return Object.freeze({ devices: Object.freeze(devices), rooms });
+}
+
+/** Gives a device another name (ADR 0138 §3), and returns it as the server keeps it. */
+export async function renameHostDevice(
+  config: EkklesiaHostConfig,
+  deviceId: string,
+  name: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const payload = await requestChange(
+    config,
+    `${DEVICES_PATH}/${encodeURIComponent(deviceId)}/name`,
+    "PUT",
+    DEVICE_REFUSALS,
+    { name },
+    signal,
+  );
+  return storedName(payload);
+}
+
+function storedName(payload: unknown): string {
+  const name = hasExactKeys(payload, ["name"]) ? nonEmptyString(payload.name) : undefined;
+  if (name === undefined) {
     throw new HostProtocolError("HOST_RESPONSE_INVALID");
   }
-  return Object.freeze(
-    entries.map((entry) => {
-      const id = nonEmptyString((entry as { id?: unknown }).id);
-      const name = nonEmptyString((entry as { name?: unknown }).name);
-      const permissions = (entry as { permissions?: unknown }).permissions;
-      if (id === undefined || name === undefined || !Array.isArray(permissions)) {
-        throw new HostProtocolError("HOST_RESPONSE_INVALID");
-      }
-      return Object.freeze({
-        id,
-        name,
-        permissions: Object.freeze(permissions.map((permission) => String(permission))),
-        revoked: (entry as { revoked?: unknown }).revoked === true,
-        pairedAt: optionalTimestamp((entry as { createdAt?: unknown }).createdAt),
-        lastSeenAt: optionalTimestamp((entry as { lastSeenAt?: unknown }).lastSeenAt),
-      });
-    }),
+  return name;
+}
+
+/** Puts a device in a room (ADR 0138 §2), or in none. */
+export async function moveHostDevice(
+  config: EkklesiaHostConfig,
+  deviceId: string,
+  roomId: string | undefined,
+  signal?: AbortSignal,
+): Promise<void> {
+  await requestChange(
+    config,
+    `${DEVICES_PATH}/${encodeURIComponent(deviceId)}/room`,
+    "PUT",
+    DEVICE_REFUSALS,
+    { roomId: roomId ?? null },
+    signal,
+  );
+}
+
+/** Adds a room after the others. */
+export async function createHostRoom(
+  config: EkklesiaHostConfig,
+  name: string,
+  signal?: AbortSignal,
+): Promise<HostRoom> {
+  const payload = await requestChange(config, ROOMS_PATH, "POST", ROOM_REFUSALS, { name }, signal);
+  if (!hasExactKeys(payload, ["room"])) {
+    throw new HostProtocolError("HOST_RESPONSE_INVALID");
+  }
+  return parseHostRoom(payload.room);
+}
+
+export async function renameHostRoom(
+  config: EkklesiaHostConfig,
+  roomId: string,
+  name: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const payload = await requestChange(
+    config,
+    `${ROOMS_PATH}/${encodeURIComponent(roomId)}/name`,
+    "PUT",
+    ROOM_REFUSALS,
+    { name },
+    signal,
+  );
+  return storedName(payload);
+}
+
+/** Puts the rooms in this order. `roomIds` is every room, once each. */
+export async function orderHostRooms(
+  config: EkklesiaHostConfig,
+  roomIds: readonly string[],
+  signal?: AbortSignal,
+): Promise<void> {
+  await requestChange(config, `${ROOMS_PATH}/order`, "PUT", ROOM_REFUSALS, { roomIds }, signal);
+}
+
+/** Takes a room off the list for good. Its devices are in no room from then on (ADR 0138 §2). */
+export async function archiveHostRoom(
+  config: EkklesiaHostConfig,
+  roomId: string,
+  signal?: AbortSignal,
+): Promise<void> {
+  await requestChange(
+    config,
+    `${ROOMS_PATH}/${encodeURIComponent(roomId)}/archive`,
+    "POST",
+    ROOM_REFUSALS,
+    {},
+    signal,
   );
 }
 
@@ -724,7 +991,7 @@ export interface HostDisplayModule {
 
 /**
  * The modules a display can be set to show (`GET /api/v1/devices/display-modules`, ADR 0065), for
- * the Add display choice and for naming what each paired display shows. Requires
+ * the Add device choice and for naming what each paired display shows. Requires
  * `core.devices.manage`. An empty list means no installed module uses displays yet.
  */
 export async function listHostDisplayModules(
@@ -1157,76 +1424,25 @@ function parseNavigationGroupSummary(value: unknown): NavigationGroupSummary {
   });
 }
 
-const NAVIGATION_CONFLICTS: Readonly<Record<string, HostProtocolErrorCode>> = Object.freeze({
-  DASHBOARD_GROUP_LABEL_TAKEN: "NAVIGATION_GROUP_NAME_TAKEN",
-  DASHBOARD_GROUP_LIMIT_REACHED: "NAVIGATION_GROUP_LIMIT_REACHED",
-  DASHBOARD_LAYOUT_STALE: "NAVIGATION_LAYOUT_STALE",
-});
+const NAVIGATION_REFUSALS: ChangeRefusals = Object.freeze({
+  conflicts: Object.freeze({
+    DASHBOARD_GROUP_LABEL_TAKEN: "NAVIGATION_GROUP_NAME_TAKEN",
+    DASHBOARD_GROUP_LIMIT_REACHED: "NAVIGATION_GROUP_LIMIT_REACHED",
+    DASHBOARD_LAYOUT_STALE: "NAVIGATION_LAYOUT_STALE",
+  }),
+  // The group was deleted somewhere else: the arrangement this page holds is out of date.
+  missing: "NAVIGATION_LAYOUT_STALE",
+} as const);
 
-/**
- * One change to the Dashboard's navigation (ADR 0067), same-origin and credentialed like every
- * platform mutation, with `redirect: "error"`. A conflict the server names — a name already taken,
- * the arrangement changed elsewhere, a group that is gone — becomes its own error code so the page
- * can say what happened; everything else is a plain request failure. No thrown value carries the
- * request body or the response.
- */
-async function requestNavigationChange(
+/** One change to the Dashboard's navigation (ADR 0067). */
+function requestNavigationChange(
   config: EkklesiaHostConfig,
   rootRelativePath: string,
-  method: "POST" | "PATCH" | "PUT" | "DELETE",
+  method: ChangeMethod,
   body?: unknown,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const performRequest = config.fetch ?? fetch;
-  let response: Response;
-  try {
-    response = await performRequest(resolveApiUrl(config, rootRelativePath), {
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      cache: "no-store",
-      credentials: "include",
-      headers: {
-        accept: "application/json",
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-      },
-      method,
-      redirect: "error",
-      ...(signal ? { signal } : {}),
-    });
-  } catch (error) {
-    throw new HostProtocolError("HOST_REQUEST_FAILED", { cause: error });
-  }
-  if (response.status === 401) {
-    throw new HostProtocolError("HOST_UNAUTHENTICATED");
-  }
-  if (response.status === 403) {
-    throw new HostProtocolError("HOST_ACCESS_DENIED");
-  }
-  if (response.status === 404) {
-    // The group was deleted somewhere else: the arrangement this page holds is out of date.
-    throw new HostProtocolError("NAVIGATION_LAYOUT_STALE");
-  }
-  if (response.status === 409) {
-    let code: unknown;
-    try {
-      code = ((await response.json()) as { code?: unknown }).code;
-    } catch {
-      code = undefined;
-    }
-    throw new HostProtocolError(
-      (typeof code === "string" ? NAVIGATION_CONFLICTS[code] : undefined) ?? "HOST_REQUEST_FAILED",
-    );
-  }
-  if (!response.ok) {
-    throw new HostProtocolError("HOST_REQUEST_FAILED");
-  }
-  if (response.status === 204) {
-    return undefined;
-  }
-  try {
-    return (await response.json()) as unknown;
-  } catch (error) {
-    throw new HostProtocolError("HOST_RESPONSE_INVALID", { cause: error });
-  }
+  return requestChange(config, rootRelativePath, method, NAVIGATION_REFUSALS, body, signal);
 }
 
 /** The arrangement Settings → Navigation edits. Requires `core.dashboard.navigation.manage`; anyone

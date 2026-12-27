@@ -553,7 +553,7 @@ describe("Ekklesia shell — browser authentication", () => {
       // Who is signed in and their own preferences, asked alongside them too (ADR 0062).
       "/api/v1/account",
       // Nothing else: the sidebar is navigation only, so the shell no longer asks for the device
-      // list on every page. Displays are Settings → Displays' own business (ADR 0064).
+      // list on every page. Devices are Settings → Devices' own business (ADR 0138).
     ]);
   });
 

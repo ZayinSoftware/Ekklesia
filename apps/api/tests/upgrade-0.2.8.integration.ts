@@ -578,7 +578,8 @@ describe("people and displays keep working through the API", () => {
   it("shows every account every Settings section 0.2.8 showed it: the owner all of them", async () => {
     // ADR 0097 §9 only adds Accounts and Roles & Access, each by its own route's check, and the
     // `access` views, and ADR 0107 §1 adds Email, the owner's: everything 0.2.8 showed is unchanged,
-    // but General, which joined Branding (ADR 0129): its address opens Branding.
+    // but General, which joined Branding (ADR 0129), and Displays, which became Devices (ADR 0138
+    // §1): each address opens the section that took it over.
     const added = new Set(["accounts", "access", "email"]);
     const joined = new Set(["general"]);
     const kept = (sections: readonly string[]) => sections.filter((section) => !added.has(section));
@@ -589,14 +590,16 @@ describe("people and displays keep working through the API", () => {
     };
     expect(fixture.settings.owner?.sections).toContain("general");
     expect(kept(owner.sections)).toEqual(
-      fixture.settings.owner?.sections?.filter((section) => !joined.has(section)),
+      fixture.settings.owner?.sections
+        ?.filter((section) => !joined.has(section))
+        .map((section) => (section === "displays" ? "devices" : section)),
     );
     expect(owner.sections).toEqual([
       "branding",
       "email",
       "accounts",
       "access",
-      "displays",
+      "devices",
       "navigation",
       "discover",
       "system",

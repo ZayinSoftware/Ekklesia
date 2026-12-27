@@ -523,7 +523,7 @@ describe("the proxies' Dashboard-page matcher", () => {
   it("forwards every Dashboard page and module-shaped name", () => {
     for (const path of [
       "/settings",
-      "/settings/displays/add",
+      "/settings/devices/6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
       "/account",
       "/signage",
       "/signage/",
