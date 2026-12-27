@@ -2855,6 +2855,28 @@ export function trustedEvidenceSha256(
 }
 
 /**
+ * Brings the draft's staging evidence back to the copy an earlier attempt of this run kept as its
+ * own artifact, before a re-run restores it (#396). An attempt keeps its evidence on the draft and
+ * then as the run's copy whatever the draft push did, so a push that failed (a refused read, the
+ * network) leaves the draft behind the run's copy, and the restore would refuse it on every re-run.
+ * The run's copy is what the run itself wrote, which nothing outside the run can change (§9), so it
+ * replaces the draft's under the draft push's own rules: the same train, every package the draft's
+ * copy names, never evidence an authorization covers. Once the version's authorization is kept, or
+ * with no draft, nothing is changed and the restore decides.
+ */
+export async function catchUpEvidence(
+  environment: ReleaseEnvironment,
+  state: ReleaseState,
+  kept: Uint8Array,
+): Promise<"current" | "attached" | "replaced"> {
+  if ((await readKeptCopy(environment, state.version)) !== undefined) return "current";
+  const { draft } = await theDraft(environment, state);
+  if (draft === undefined) return "current";
+  const outcome = await pushEvidence(environment, state, kept);
+  return outcome === "unchanged" ? "current" : outcome;
+}
+
+/**
  * Keeps this run's staging evidence in the draft. The draft's copy is replaced only by evidence of
  * the same train that still names every package the earlier copy named, so evidence is never lost
  * by being overwritten.
@@ -4727,6 +4749,14 @@ async function main(argv: readonly string[]): Promise<void> {
           keptPath === undefined || keptPath === ""
             ? undefined
             : await readFile(keptPath).catch(() => undefined);
+        if (kept !== undefined) {
+          const caughtUp = await catchUpEvidence(environment, state, kept);
+          if (caughtUp !== "current") {
+            process.stdout.write(
+              `${STAGING_EVIDENCE} on ${state.tag}'s draft was not the copy this run kept earlier, so it was ${caughtUp === "attached" ? "attached" : "replaced"} with that copy (SHA-256 ${sha256(kept)}).\n`,
+            );
+          }
+        }
         const trusted = trustedEvidenceSha256(kept, process.env.EARLIER_EVIDENCE_SHA256);
         const data = await pullEvidence(environment, state, trusted);
         if (data !== undefined) await writeFile(target, data);

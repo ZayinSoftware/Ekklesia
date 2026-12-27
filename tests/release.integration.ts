@@ -762,6 +762,19 @@ async function adminApi<T>(method: string, route: string, body?: unknown): Promi
   return (text === "" ? undefined : JSON.parse(text)) as T;
 }
 
+/** The staging evidence the draft of v0.2.11 holds now, as the maintainer reads it. */
+async function draftEvidence(): Promise<Buffer> {
+  const draft = (await adminApi<ReleaseObject[]>("GET", "/releases")).find(
+    (entry) => entry.tag_name === "v0.2.11" && entry.draft,
+  ) as ReleaseObject;
+  const asset = draft.assets.find((entry) => entry.name === EVIDENCE);
+  const response = await fetch(`${origins.api}/repos/${REPOSITORY}/releases/assets/${asset?.id}`, {
+    headers: { Accept: "application/octet-stream", Authorization: `Bearer ${admin}` },
+  });
+  expect(response.status).toBe(200);
+  return Buffer.from(await response.arrayBuffer());
+}
+
 async function anonymousReleases(): Promise<ReleaseObject[]> {
   const response = await fetch(`${origins.api}/repos/${REPOSITORY}/releases?per_page=100`);
   expect(response.status).toBe(200);
@@ -1218,20 +1231,12 @@ describe("release 0.2.11: the first publication, with the stage-only token", () 
     expect(await readFile(summaryOf(workflow), "utf8")).toBe(summary);
     expect(await lastStatedEvidence(workflow)).toBe(stated);
     // A rerun cannot be given another input, so the copy an earlier attempt of the run kept as its
-    // own artifact decides: the swapped draft is refused with it too, even with no input at all.
+    // own artifact decides, which nothing outside the run can write: the rerun puts it back on the
+    // draft in place of the swapped copy, whatever the run's first input said, and resumes from it.
+    // The new run below then finds the draft as the summary states it.
     const runCopy = path.join(fresh, "release-staging-kept", EVIDENCE);
     await mkdir(path.dirname(runCopy), { recursive: true });
     await writeFile(runCopy, kept);
-    const rerun = await release(job, "evidence", {
-      env: { EARLIER_EVIDENCE_SHA256: "", RUN_KEPT_EVIDENCE: runCopy },
-      flags: ["pull", "--out", EVIDENCE],
-      token: appToken(),
-    });
-    expect(rerun.code).not.toBe(0);
-    expect(rerun.stderr).toMatch(/is not the one the earlier run kept/u);
-    // The maintainer puts back the copy the run kept; the rerun then resumes from it, whatever
-    // the run's first input said, and so does the new run below.
-    await putOnDraft(kept);
     const resumed = await release(job, "evidence", {
       env: { EARLIER_EVIDENCE_SHA256: "f".repeat(64), RUN_KEPT_EVIDENCE: runCopy },
       flags: ["pull", "--out", "rerun-evidence.json"],
@@ -1239,7 +1244,9 @@ describe("release 0.2.11: the first publication, with the stage-only token", () 
     });
     expect(resumed.code, resumed.stderr).toBe(0);
     expect(resumed.outputs.sha256).toBe(stated);
+    expect(resumed.stdout).toContain("was replaced with that copy");
     expect(resumed.stdout).toContain("at the copy this run kept earlier");
+    expect(sha256(await draftEvidence())).toBe(stated);
   });
 
   it("is run again from a new job: it restores the evidence, stages only the rest, and waits for approval", async () => {
@@ -1258,6 +1265,81 @@ describe("release 0.2.11: the first publication, with the stage-only token", () 
     expect(new Set(stages.map((entry) => entry.packageName)).size).toBe(NAMES.length);
     expect(shim.stages().length - before).toBe(NAMES.length - before);
     expect(await anonymousReleases()).toEqual([]);
+  });
+
+  it("re-runs the approval job after keeping its evidence on the draft failed (#396)", async () => {
+    // 0.2.13's release: the wait found every package approved, then keeping the evidence on the
+    // draft failed, because GitHub refused a read once the runner's allowance for requests without a
+    // credential was spent. The workflow still kept the new evidence as the run's own copy, so every
+    // re-run found the draft behind that copy and refused it.
+    await approvePending("0.2.11");
+    const dir = workflow.publish as string;
+    const runCopy = path.join(dir, "release-staging-kept", EVIDENCE);
+    await mkdir(path.dirname(runCopy), { recursive: true });
+    await cp(path.join(dir, EVIDENCE), runCopy);
+    const restored = await release(workflow, "evidence", {
+      env: { RUN_KEPT_EVIDENCE: runCopy },
+      flags: ["pull", "--out", EVIDENCE],
+      token: appToken(),
+    });
+    expect(restored.code, restored.stderr).toBe(0);
+    const wait = await publishTool(
+      workflow,
+      "await",
+      [
+        "--evidence",
+        EVIDENCE,
+        "--out",
+        EVIDENCE,
+        "--timeout-seconds",
+        "2",
+        "--interval-seconds",
+        "1",
+      ],
+      "token",
+    );
+    expect(wait.code, wait.stderr).toBe(0);
+    const after = await readFile(path.join(dir, EVIDENCE));
+    expect(sha256(after)).not.toBe(sha256(await draftEvidence()));
+    github.setAnonymousRateLimit(0);
+    try {
+      const pushed = await release(workflow, "evidence", {
+        flags: ["push", "--file", EVIDENCE],
+        token: appToken(),
+      });
+      expect(pushed.code).not.toBe(0);
+      expect(pushed.stderr).toMatch(/HTTP 403/u);
+    } finally {
+      github.setAnonymousRateLimit(60);
+    }
+    // The run's copy is kept whatever the push did, as the workflow keeps it.
+    await cp(path.join(dir, EVIDENCE), runCopy);
+    expect(sha256(await draftEvidence())).not.toBe(sha256(after));
+
+    // The re-run: a new job, with only the run's artifact and the draft.
+    const fresh = await freshCheckout("approval-");
+    await cp(path.join(dir, OUTPUT), path.join(fresh, OUTPUT), { recursive: true });
+    const freshCopy = path.join(fresh, "release-staging-kept", EVIDENCE);
+    await mkdir(path.dirname(freshCopy), { recursive: true });
+    await cp(runCopy, freshCopy);
+    const job: WorkflowRun = { ...workflow, publish: fresh };
+    const rerun = await release(job, "evidence", {
+      env: { RUN_KEPT_EVIDENCE: freshCopy },
+      flags: ["pull", "--out", EVIDENCE],
+      token: appToken(),
+    });
+    expect(rerun.code, rerun.stderr).toBe(0);
+    expect(rerun.stdout).toContain("was replaced with that copy");
+    expect(rerun.outputs.sha256).toBe(sha256(after));
+    expect(sha256(await draftEvidence())).toBe(sha256(after));
+    // Its own push then finds the draft as it is, and states the evidence for a later run.
+    const kept = await release(job, "evidence", {
+      flags: ["push", "--file", EVIDENCE],
+      token: appToken(),
+    });
+    expect(kept.code, kept.stderr).toBe(0);
+    expect(kept.stdout).toContain("unchanged");
+    statedEvidence.set(workflow.version, sha256(after));
   });
 
   it("finishes once the maintainer approves on npm: verified, promoted, published and immutable", async () => {
