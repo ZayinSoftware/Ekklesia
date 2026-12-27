@@ -596,10 +596,14 @@ command_share() {
     echo encryption
   elif [[ -n "$free" ]] && ((free < BACKUP_SHARE_SPARE_KIB)); then
     printf '%s\n' space "$(setup_size "$free")" "$(setup_size "$BACKUP_SHARE_SPARE_KIB")"
-  elif said="$(backup_share_write_check)" && [[ -z "$said" ]]; then
-    echo works
   else
-    echo readonly
+    said="$(backup_share_write_check)" || said=write
+    case "$said" in
+    "") echo works ;;
+    # Full, or this login's quota there is: whatever the place has free, there is none for it.
+    full) printf '%s\n' space "$(setup_size 0)" "$(setup_size "$BACKUP_SHARE_SPARE_KIB")" ;;
+    *) echo readonly ;;
+    esac
   fi
   umount -- "$point" || true
 }
