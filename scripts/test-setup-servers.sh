@@ -273,7 +273,7 @@ move() {
   lab_person new-phone restore --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-3.pdf \
     --until "Can't reach the server" &
   person=$!
-  lab_wait 25 "second at restore-database" lab_at_step second restore-database
+  lab_reach second restore-database
   lab_power_off second
   wait "$person" || lab_fail "the phone didn't see the new server fail."
   person=""

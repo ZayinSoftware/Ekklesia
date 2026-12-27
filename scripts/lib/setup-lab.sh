@@ -262,16 +262,21 @@ lab_wait() {
   until "$@"; do
     ((SECONDS < end)) || lab_fail "this didn't happen: ${what}"
     [[ -z "${person-}" ]] || kill -0 "$person" 2>/dev/null || lab_fail "nobody goes on, so this won't happen: ${what}"
-    sleep 5
+    sleep "${lab_pause:-5}"
   done
 }
 
-# lab_at_step <server> <step of the installer>: setup is there.
-lab_at_step() { [[ "$(lab_run "$1" 'cat /var/lib/ekklesia-setup/state' </dev/null 2>/dev/null)" == *$'\n'"step=$2"* ]]; }
+# lab_reach <server> <step of the installer>: returns as soon as setup is there. Some steps take a second or
+# two, so the server itself looks, five times a second.
+lab_at_step() {
+  lab_run "$1" "for _ in \$(seq 100); do grep -q '^step=$2' /var/lib/ekklesia-setup/state && exit; sleep 0.2; done; exit 1" \
+    </dev/null 2>/dev/null
+}
+lab_reach() { lab_pause=0 lab_wait 25 "$1 at $2" lab_at_step "$1" "$2"; }
 
 # lab_blackout <server> <step>: its power fails in that step, and comes back.
 lab_blackout() {
-  lab_wait 25 "$1 at $2" lab_at_step "$1" "$2"
+  lab_reach "$1" "$2"
   sleep "$((RANDOM % 6))"
   lab_power_off "$1"
   sleep 5
@@ -282,7 +287,7 @@ lab_blackout() {
 # restarts every service that uses what was replaced. What setup is doing goes on.
 lab_updates() {
   local which='systemctl show --property InvocationID --value ekklesia-setup-work.service' before
-  lab_wait 25 "$1 at $2" lab_at_step "$1" "$2"
+  lab_reach "$1" "$2"
   lab_say "An update: $1"
   before="$(lab_run "$1" "$which" </dev/null)"
   lab_run "$1" 'DEBIAN_FRONTEND=noninteractive apt-get --option DPkg::Lock::Timeout=600 install --yes --reinstall libc6' \
