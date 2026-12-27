@@ -922,10 +922,16 @@ command_share() {
     echo "${found:-server}"
   elif [[ -z "$kit_file" && -n "$free" ]] && ((free < BACKUP_SHARE_SPARE_KIB)); then
     printf '%s\n' space "$(setup_size "$free")" "$(setup_size "$BACKUP_SHARE_SPARE_KIB")"
-  elif said="$(backup_share_write_check)" && [[ -z "$said" ]]; then
-    printf 'works\n%s\n' "$found"
   else
-    echo readonly
+    said="$(backup_share_write_check)" || said=write
+    # Backups that are already there are what filled it.
+    [[ -z "$found" || "$said" != full ]] || said=""
+    case "$said" in
+    "") printf 'works\n%s\n' "$found" ;;
+    # Full, or this login's quota there is: whatever the place has free, there is none for it.
+    full) printf '%s\n' space "$(setup_size 0)" "$(setup_size "$BACKUP_SHARE_SPARE_KIB")" ;;
+    *) echo readonly ;;
+    esac
   fi
   umount -- "$point" || true
 }
