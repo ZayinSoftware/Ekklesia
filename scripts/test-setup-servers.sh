@@ -9,11 +9,12 @@
 #   sudo bash scripts/test-setup-servers.sh replace | move
 #
 #   replace   A server is set up "Only at church" with backups, and its power fails twice on the way. A
-#             backup is made, and something is added after it. Then the server is destroyed. A new one
-#             brings the backup back from the kit alone, its power fails too, and what is there is
-#             exactly what the backup had. The old server, switched on after all, stops by itself, and
-#             then takes its place again, with the code typed from paper. Last, it is lost too, and an
-#             older backup comes back on the second.
+#             backup is made, then a new recovery kit and another backup, and something is added after
+#             that. Then the server is destroyed. A new one refuses the old kit and brings the backup
+#             back from the new one alone, its power fails too, and what is there is exactly what the
+#             backup had. The old server, switched on after all, stops by itself, and then takes its
+#             place again, with the code typed from paper. Last, it is lost too, and a backup from before
+#             the new kit comes back on the second.
 #   move      A server is set up without backups, and updates itself meanwhile. Backups are set up later,
 #             from the Dashboard, then get a new recovery kit, and another place. Everything moves to a
 #             new server; the move is cancelled, and begun again. The new server has what was added in
@@ -177,6 +178,8 @@ replace() {
   lab_person phone add early --name hope.local --certificate /devices/phone/hope.crt
   rows first "$lab/rows-early"
   backup first early
+  from_dashboard
+  lab_person phone kit --link "$lab_link" --code "$lab_shown_code" --old-kit /kits/kit.pdf --kit /kits/kit-2.pdf
   lab_person phone add late --name hope.local --certificate /devices/phone/hope.crt
   rows first "$lab/rows-late"
   backup first late
@@ -189,12 +192,13 @@ replace() {
   lab_server second
   lab_code second
   lab_setup second
-  lab_person new-phone restore --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit.pdf \
-    --certificate /devices/new-phone/hope.crt --interruptions 1 &
+  lab_person new-phone restore --link "$lab_link" --code "$lab_shown_code" --old-kit /kits/kit.pdf \
+    --kit /kits/kit-2.pdf --certificate /devices/new-phone/hope.crt --interruptions 1 &
   person=$!
   lab_blackout second restore-objects
   wait "$person" || lab_fail "the phone couldn't bring it back."
   person=""
+  pass "the first kit opens nothing any more, and the second brings it back"
   in_charge second hope.local
   closed second
   rows second "$lab/rows-second"
@@ -209,7 +213,7 @@ replace() {
   in_charge second hope.local
   pass "the old server stopped by itself"
   lab_setup first
-  lab_person phone back --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit.pdf --paper \
+  lab_person phone back --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-2.pdf --paper \
     --storage church-nas --certificate /devices/phone/hope.crt
   in_charge first hope.local
   lab_wait 15 "the second server stops by itself" is_off second
@@ -221,11 +225,11 @@ replace() {
   lab_power_off first
   lab_setup second
   # The one before the last of the list: only the backup that setup made itself is older.
-  lab_person phone back --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit.pdf --older=-2 \
+  lab_person phone back --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-2.pdf --older=-2 \
     --certificate /devices/phone/hope.crt
   in_charge second hope.local
   rows second "$lab/rows-older"
-  same_data "an older backup" "$lab/rows-early" "$lab/rows-older"
+  same_data "an older backup, from before the second kit" "$lab/rows-early" "$lab/rows-older"
   ! grep -q 'Ushers, late' "$lab/rows-older" || lab_fail "what is newer than the older backup came back with it."
 }
 

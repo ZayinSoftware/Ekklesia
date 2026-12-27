@@ -154,6 +154,9 @@ function setupPage({ page, shot }) {
   let interruptions = Number(options.interruptions);
   let patience = 10;
   let retries = Number(options.retries);
+  let refusedKit = false;
+  /** The kit that is asked for: the old one, if there is any, until that is refused. */
+  const kitAtHand = () => (refusedKit ? undefined : options["old-kit"]) ?? need("kit");
 
   async function download(file) {
     const link = page.getByRole("link", { name: "Download" });
@@ -276,7 +279,7 @@ function setupPage({ page, shot }) {
     "Restore anyway?": () => press("Stop it and restore"),
     [HOME]: enter,
     "Type the code": async () => {
-      const { code } = await readKit(options["old-kit"] ?? need("kit"));
+      const { code } = await readKit(kitAtHand());
       for (const [place, group] of (code.match(/.{4}/gu) ?? []).entries()) {
         await fill(`Group ${place + 1}`, group.toLowerCase());
       }
@@ -284,7 +287,7 @@ function setupPage({ page, shot }) {
     },
     "Where are the backups?": async () => {
       // The paper says it too, for a storage that doesn't show itself.
-      const { share } = await readKit(options["old-kit"] ?? need("kit"));
+      const { share } = await readKit(kitAtHand());
       const [, , server, folder] = share.split("/");
       await place(options.storage === undefined ? { folder, storage: server } : options);
     },
@@ -303,7 +306,7 @@ function setupPage({ page, shot }) {
       if (options.paper) {
         await press("Type it from paper");
       } else {
-        await page.locator('input[type="file"]').setInputFiles(options["old-kit"] ?? need("kit"));
+        await page.locator('input[type="file"]').setInputFiles(kitAtHand());
       }
     },
   };
@@ -349,6 +352,13 @@ function setupPage({ page, shot }) {
         await press("Continue");
         // Once is enough: the screen stays until the server has answered.
         await page.getByText("The server was interrupted").waitFor({ state: "detached" });
+      } else if (
+        at.includes("This kit doesn't open these backups") &&
+        kitAtHand() !== options.kit
+      ) {
+        refusedKit = true;
+        await press("Use another kit");
+        await page.getByRole("alert").waitFor({ state: "detached" });
       } else if (at.includes("Try again in a moment.") && patience > 0) {
         patience -= 1;
         await page.waitForTimeout(10_000);
