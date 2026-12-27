@@ -856,14 +856,14 @@ request_storage() {
 setup_credentials() { printf '%s/share.credentials' "$setup_home"; }
 
 request_backups() {
-  local computer="" share=""
+  local computer="" share="" number=""
   setup_place_open || {
     setup_refuse stage
     return 0
   }
   setup_try_place || return 0
   if [[ "$(setup_fact job)" == place ]]; then
-    setup_change_place "$share" "$computer"
+    setup_change_place "$share" "$computer" "$number"
     return 0
   fi
   computer="$(marker_get "$(setup_answers_file)" BACKUP_COMPUTER)"
@@ -874,12 +874,14 @@ request_backups() {
   setup_start install
 }
 
-# setup_change_place <share> [ours]: where the backups of a server that has them go from now on: to another
-# place; or `ours`, where they are, with another login or address. A new kit says so. It comes first, and
-# nothing is changed before a copy of it is kept.
+# setup_change_place <share> [ours <number>]: where the backups of a server that has them go from now on: to
+# another place; or `ours`, where they are, with another login or address. A new kit says so. It comes
+# first, and nothing is changed before a copy of it is kept. Its number is what was found with the new login:
+# the old one may open nothing any more.
 setup_change_place() {
   local change=another computer
   computer="$(setup_computer)"
+  rm -f -- "$(setup_next_kit)"
   if [[ "$2" == ours ]]; then
     change=same computer="$(backup_computer)"
     if [[ "$1" == "$(recorded_backup share)" ]] && cmp -s -- "$(setup_credentials)" "$(backup_credentials_file)"; then
@@ -887,6 +889,7 @@ setup_change_place() {
       setup_refuse already
       return 0
     fi
+    printf '%s\n' "$3" | write_file "$(setup_next_kit)" 600 root:root
   elif ! backup_configured; then
     change=left
   fi
@@ -897,6 +900,7 @@ setup_change_place() {
   setup_answer
 }
 setup_place_answers() { printf '%s/place.answers' "$setup_home"; }
+setup_next_kit() { printf '%s/next-kit' "$setup_home"; }
 
 # What the person calls a backup place is kept here, `<share>=<name>`, for when they come back to it.
 setup_place_names() { printf '%s/places' "$setup_home"; }
@@ -953,7 +957,7 @@ setup_try_place() {
   fi
   write_file "$(setup_credentials)" 600 root:root <"$setup_run/share.credentials"
   rm -f -- "${setup_run:?}/share.credentials"
-  computer="${tried[1]-}"
+  computer="${tried[1]-}" number="${tried[2]-}"
 }
 
 # setup_storage_address <name or address>: how this server can reach it. A name that only the church's
@@ -996,7 +1000,8 @@ setup_computer() {
 # share <//storage/folder> [kit file]: tries a backup place with the login that was kept for it, and says
 # `works`, or the word the page has a sentence for: encryption, folder, login, readonly, space (with what
 # there is and what is needed), unreachable or server. With a kit it is where backups already are, and it
-# says whose the kit opens, or `empty` or `kit`; without one it says `ours` where this installation's are.
+# says whose the kit opens, or `empty` or `kit`; without one it says `ours` where this installation's are,
+# and the number of its next kit there.
 # Either place may be full. Nothing but one file of its own is written, and removed.
 command_share() {
   local share="$1" point="$setup_run/share" host said free found=""
@@ -1029,7 +1034,10 @@ command_share() {
     # Backups that are already there are what filled it.
     [[ -z "$found" || "$said" != full ]] || said=""
     case "$said" in
-    "") printf 'works\n%s\n' "$found" ;;
+    "")
+      printf 'works\n%s\n' "$found"
+      [[ "$found" != ours ]] || new_kit_number || true
+      ;;
     # Full, or this login's quota there is: whatever the place has free, there is none for it.
     full) printf '%s\n' space "$(setup_size 0)" "$(setup_size "$BACKUP_SHARE_SPARE_KIB")" ;;
     *) echo readonly ;;
@@ -1160,31 +1168,37 @@ request_kit() {
 # setup_kit_values: what is on the kit's page, each name and value ended by a NUL. For another place, or
 # another login, it is what will be true once that work is done.
 setup_kit_values() {
-  local credentials share computer
+  local credentials share computer number
   credentials="$(backup_credentials_file)" share="$(recorded_backup share)" computer="$(backup_computer)"
   if [[ "$(setup_fact job)" == place ]]; then
     credentials="$(setup_credentials)"
     share="$(marker_get "$(setup_answers_file)" BACKUP_SHARE)"
     computer="$(marker_get "$(setup_answers_file)" BACKUP_COMPUTER)"
   fi
+  number="$(setup_kit_number)" && [[ -n "$number" ]] || return 1
   printf '%s\0' code "$(marker_get "$(setup_kit)" code)" made "$(marker_get "$(setup_kit)" made)" \
-    number "$(setup_kit_number)" \
+    number "$number" \
     address "$(setup_fact address)" share "$share" computer "$computer" \
     username "$(sed -n 's/^username=//p' "$credentials")" password "$(sed -n 's/^password=//p' "$credentials")" \
     domain "$(sed -n 's/^domain=//p' "$credentials")"
 }
 
 # setup_kit_number: the first one's there, or the next. A new kit whose work was stopped keeps the one it
-# has.
+# has. With another place, or another login, the share there is may not answer: it is the one after those
+# this installation knows (as maintenance leave-share has it) and, in the same place, after every one that
+# was found there.
 setup_kit_number() {
   if ! backup_recovery_enrolled; then
     first_kit_number
   elif [[ "$(marker_get "$(new_kit_file)" kit-check)" == "$(recovery_check "$(marker_get "$(setup_kit)" code)")" ]]; then
     marker_get "$(new_kit_file)" kit
-  else
+  elif [[ "$(setup_fact job)" != place ]]; then
     new_kit_number
+  else
+    printf '%s\n' "$(($(kit_number_here) + 1))" "$(cat -- "$(setup_next_kit)" 2>/dev/null)" | sort -n | tail -n 1
   fi
 }
+
 # The last group on the copy says that there is one. Only now does the kit open anything.
 request_kept() {
   local code
@@ -1333,7 +1347,7 @@ setup_forget_backup() {
 # The kit and the place it is for. What the kit opens there is known at once, and the newest backup is
 # then read whole.
 request_find() {
-  local share="" computer="" kit="$setup_run/kit.given"
+  local share="" computer="" number="" kit="$setup_run/kit.given"
   setup_find_open || {
     setup_refuse stage
     return 0
@@ -1822,7 +1836,7 @@ setup_here() {
   where="$(setup_where)"
   address="$(env_get "$settings" EKKLESIA_DASHBOARD_ORIGIN)"
   [[ -n "$address" ]] || address="$(env_get "$settings" EKKLESIA_IDENTITY_BASE_URL)"
-  rm -f -- "$(setup_credentials)" "$(setup_place_answers)"
+  rm -f -- "$(setup_credentials)" "$(setup_place_answers)" "$(setup_next_kit)"
   setup_facts_set stage "$where" job "${1-}" step "" problem "" details "" backup "" old "" heard "" newer "" was "" minutes "" place "" \
     reach "" installed "" change "$([[ "${1-}" != place ]] || setup_fact change)" \
     backups "$(! backups_set_up || echo yes)" earlier "$(setup_earlier)" address "$address" \
