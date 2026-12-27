@@ -5305,11 +5305,103 @@ installer m-rerun-recorded 3 install --answers "${stage}/answers/m-recorded.env"
 expect_output "a re-run" "modules: done, and verified again"
 ! grep -qF "Fetching module" <<<"$output" || fail "a re-run fetched the installed module again."
 module_answers changed "example 0.1.1 any ${signage} ${module_sha256} prerelease"
-installer m-changed 1 install --answers "${stage}/answers/m-changed.env"
-expect_output "a changed pin" "Changing modules is not in this release of the installer"
+installer m-changed 3 install --answers "${stage}/answers/m-changed.env"
+expect_output "a changed pin" "the modules pinned in these answers are not the ones installed, and were ignored"
+expect_output "a changed pin" "modules: done, and verified again"
 diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$m")") >&2 ||
   fail "a re-run, or a changed pin, changed the installation."
-pass "a re-run keeps the recorded pins and fetches nothing; a changed pin is refused, changing nothing"
+pass "a re-run keeps the recorded pins and fetches nothing; once modules are installed, another pin is ignored, and says so, changing nothing"
+
+step "Modules from the Dashboard: looked for, removed and installed as the API asks (ADR 0143)"
+# This host has no systemd, so what its units would start is started here. What is asked is written as
+# the API's own user, and what is told is read by Core's own readers in tests/installer-modules.test.ts.
+m_requests="${state_root}/${m}/module-requests"
+m_asked=0
+m_ask() { # m_ask <the request, after its id>: sets `asked` to its id
+  m_asked=$((m_asked + 1))
+  asked="$(printf '%032x' "$m_asked")"
+  hrun install -m 600 -o 1000 -g 1000 /dev/null "${m_requests}/asked/${asked}.$1"
+}
+m_told() { hrun cat "${m_requests}/told/${1:-$asked}"; }
+expect_told() { # expect_told <description> <state> <step, reason and blocked by, as JSON>
+  output_has_text "\"state\":\"$2\",$3," m_told || {
+    m_told >&2
+    fail "$1: the Dashboard was not told ${2} (${3})."
+  }
+}
+m_module_run() { # m_module_run <name> <expected status>
+  installer "m-modules-$1" "$2" maintenance modules --answers "${stage}/answers/m-install.env"
+}
+m_database() { # m_database <SQL>: as the superuser, through the container's own socket
+  docker exec "$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=postgres")" \
+    sh -c 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' x "$1"
+}
+m_running() {
+  [[ "$(docker ps --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api" --format '{{.Status}}')" == *"(healthy)"* ]]
+}
+none_told='"step":null,"reason":null,"blockedBy":null'
+[[ "$(hrun stat -c '%u %a' "${m_requests}/asked" "${m_requests}/told")" == $'1000 700\n0 750' ]] ||
+  fail "the Dashboard's requests are not in a directory of the API's own, and their answers in one it can only read."
+api="$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api")"
+docker exec "$api" sh -c ': >"$EKKLESIA_MODULE_REQUESTS_DIR/asked/not-a-request" && ! touch "$EKKLESIA_MODULE_REQUESTS_DIR/told/x"' 2>/dev/null ||
+  fail "the API cannot ask, or can write what it is told."
+before="$(hrun cat "$m_record")"
+m_ask look
+m_module_run look 0
+expect_output "a name that is no request" "something that is no request was in ${m_requests}/asked; it was removed."
+[[ -z "$(hrun ls -A "${m_requests}/asked")" ]] || fail "something that is no request was left where the API asks."
+expect_told "a look" done "$none_told"
+# Newer releases of the installed module, each refused on the way to being offered.
+expect_output "another signer" "module example 0.1.3's release was refused: its release authorization did not verify (AUTHORIZATION_REFUSED"
+expect_output "a package not covered" "module example 0.1.2's release was refused: its release authorization did not verify (AUTHORIZATION_MISMATCH"
+expect_output "a package the image refuses" "module example 0.1.1's package was refused by the image's checks; it is not offered."
+hrun grep -q '"modules":\[\]}$' "${m_requests}/told/modules.json" || fail "a release that was refused is offered."
+output_has_text "$api" docker ps --quiet --no-trunc || fail "a look stopped the API."
+pass "a look asks about every module of the catalog, offers no release whose authorization or package is refused, and stops nothing; what the API writes that is no request is removed, and it cannot write what it is told"
+
+m_database "INSERT INTO example_records (id, value) VALUES (gen_random_uuid(), 'kept through a removal')"
+m_ask remove.example
+m_module_run remove 0
+expect_told "a removal" done "$none_told"
+[[ -z "$(hrun ls -A "$m_storage")" && "$(hrun cat "$m_record")" == selection=0 ]] ||
+  fail "a removed module is still in module storage, or in the record."
+m_running || fail "the API is not healthy once a module was removed."
+[[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal'")" == 1 ]] ||
+  fail "removing a module removed its data."
+offer="$(hrun sed -n -E 's/.*"state":"ready","digest":"([0-9a-f]{64})","offer":\{"format":1,"module":\{"id":"example",.*"version":"0\.1\.0".*/\1/p' "${m_requests}/told/modules.json")"
+[[ "$offer" == "$(hrun sha256sum "${state_root}/${m}/module-offers/example/offer.json" | awk '{ print $1 }')" ]] ||
+  fail "the removed module's newest release that suits is not offered by its offer's SHA-256."
+pass "a module is removed as asked: its package and its record go, its data stays, the API is healthy without it, and its newest release that suits is offered"
+
+m_ask "install.example.$(printf '0%.0s' {1..64})"
+m_module_run other-offer 0
+expect_told "an offer that was never made" failed '"step":null,"reason":"OFFER_CHANGED","blockedBy":null'
+m_ask "install.example.${offer}"
+fault=module-change:migrated
+m_module_run cut-off 137
+fault=""
+[[ "$(hrun ls -A "$m_storage")" == example && -z "$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api")" ]] ||
+  fail "the run was not killed with the module in place and the API stopped."
+installer m-during-module-change 1 install --answers "${stage}/answers/m-install.env"
+expect_output "an install during a module change" "instance ${m}'s modules are being changed (module example being installed"
+m_module_run resumed 0
+expect_told "a cut-off installation" failed '"step":null,"reason":"FAILED","blockedBy":null'
+[[ -z "$(hrun ls -A "$m_storage")" ]] || fail "an installation cut off before the API started was not undone."
+hrun sh -c '! test -e "$1/module-change.journal" && ! test -e "$1/module-change"' x "${state_root}/${m}" ||
+  fail "a module change that was undone left its journal, or what it held."
+m_running || fail "the API is not healthy once a cut-off installation was undone."
+pass "an offer that was never made installs nothing; an installation cut off with the API stopped keeps every other run out, and the next one undoes it and starts the API again"
+
+m_ask "install.example.${offer}"
+m_module_run install 0
+expect_told "an installation" done "$none_told"
+m_running || fail "the API is not healthy with the module installed."
+[[ "$(hrun cat "$m_record")" == "$before" ]] || fail "the record of a module installed again is not what its first install recorded."
+[[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal'")" == 1 ]] ||
+  fail "a module installed again did not find its data."
+installer m-after-modules 3 install --answers "${stage}/answers/m-install.env"
+expect_output "an install after a module change" "modules: done, and verified again"
+pass "the approved offer is installed: its record is exactly a first install's, it finds its data again, and an install run verifies it like any other"
 
 step "First use: the password breach check, and the initial owner"
 hrun grep -qx 'password-breach-check=off' "${etc_root}/${m}/first-use" ||

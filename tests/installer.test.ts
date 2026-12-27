@@ -1040,8 +1040,13 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
       install.indexOf("refuse_foreign_directories"),
     );
     // The digest is checked before the image's verifier ever opens the package, and handed to it.
-    expect(code).toContain("does not have its pinned SHA-256; nothing was opened or made.");
-    expect(code).toContain('--sha256 "$sha256" --extract-to "/staging/$id"');
+    const fetch = code.slice(code.indexOf("\nfetch_modules() {"));
+    expect(fetch).toMatch(
+      /\[\[ "\$module_digest" == "\$sha256" \]\] \|\|\n\s+die "[^\n]* does not have its pinned SHA-256; nothing was opened or made\."/u,
+    );
+    expect(code).toMatch(
+      /module_package_command verify-module-package "\$packages" "\$staging" "\/package\/\$file" (?:\\\n\s+)?--sha256 "\$sha256" (?:\\\n\s+)?--extract-to "\/staging\/\$id"/u,
+    );
     // The catalog comes from the verified commit, never the working tree.
     expect(code).toContain('show "${source_revision}:deploy/module-catalog"');
   });
@@ -1091,7 +1096,12 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(modules).toContain('if [[ "${recorded_ids[$index]}" == "$1" ]]; then');
     // Module storage is listed only through a listing whose failure is a refusal, never "empty"; so
     // is the keys repository on the backup share, which discard reads (keys_repository_snapshots).
-    const listings = code.split("\n").filter((line) => line.includes("-mindepth 1 -maxdepth 1"));
+    // What the Dashboard asked for and was told, and kept offers (ADR 0143), are listed in their own
+    // part, where nothing is decided by one being empty.
+    const listings = code
+      .slice(0, code.indexOf("\nmodule_requests_directory() {"))
+      .split("\n")
+      .filter((line) => line.includes("-mindepth 1 -maxdepth 1"));
     expect(listings.map((line) => line.trim())).toEqual([
       "find \"$storage\" -mindepth 1 -maxdepth 1 -printf '%f\\n'",
       // directory_entries: one `/` for each entry, whatever its name (the backup and restore mount
@@ -1330,6 +1340,35 @@ function withMailDirectory(golden: string, instances: readonly string[]): string
   );
 }
 
+/**
+ * What modules added in the Dashboard give `api` (ADR 0143): where it asks, which it may write, and where
+ * it is told, which it may only read. Applied to golden output from before it, with the report mount
+ * already added (withReportMount), once for each instance's `api` and to nothing else.
+ */
+function withModuleRequests(golden: string, count: number): string {
+  const api =
+    /^( {2}api:\n(?: {4}.*\n)*? {4}environment:\n {6}EKKLESIA_INSTALLATION_REPORT_FILE: .*\n)( {4}volumes:\n {6}- type: bind\n {8}source: <work>\/state\/([a-z]+)\/report\n(?: {8}.*\n)*)/gmu;
+  expect(golden.match(api) ?? []).toHaveLength(count);
+  return golden.replaceAll(
+    api,
+    (_, environment: string, volumes: string, instance: string) =>
+      `${environment}      EKKLESIA_MODULE_REQUESTS_DIR: /run/ekklesia/module-requests\n${volumes}${[
+        "      - type: bind",
+        `        source: <work>/state/${instance}/module-requests/asked`,
+        "        target: /run/ekklesia/module-requests/asked",
+        "        bind:",
+        "          create_host_path: false",
+        "      - type: bind",
+        `        source: <work>/state/${instance}/module-requests/told`,
+        "        target: /run/ekklesia/module-requests/told",
+        "        read_only: true",
+        "        bind:",
+        "          create_host_path: false",
+        "",
+      ].join("\n")}`,
+  );
+}
+
 describe("an installation made before S3a, re-run by this installer (ADR 0102 S3)", () => {
   it("computes every same-origin setting, input and Compose argument as main's installer did before S3a", async () => {
     const fixture = path.join(repositoryRoot, "tests", "fixtures", "installer-same-origin");
@@ -1345,12 +1384,14 @@ describe("an installation made before S3a, re-run by this installer (ADR 0102 S3
     // difference means an installation made before S3a would have its settings, its steps' inputs, or
     // its Compose project changed by the next run, with no networking answer given.
     //
-    // Two differences are intended, and are the only ones allowed, each applied here rather than by
+    // Three differences are intended, and are the only ones allowed, each applied here rather than by
     // editing golden.txt, so the evidence stays exactly what that installer printed: `migrate`'s and
-    // `api`'s report mount (withReportMount), and Dashboard mail's host directory in compose.env
-    // (withMailDirectory).
+    // `api`'s report mount (withReportMount), what `api` asks of the server for modules
+    // (withModuleRequests), and Dashboard mail's host directory in compose.env (withMailDirectory).
     const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
-    expect(stdout).toBe(withMailDirectory(withReportMount(golden, 2), ["main", "main"]));
+    expect(stdout).toBe(
+      withMailDirectory(withModuleRequests(withReportMount(golden, 2), 2), ["main", "main"]),
+    );
   });
 });
 
@@ -1368,10 +1409,13 @@ describe("an installation made with an existing proxy by S3a part 1, re-run by t
     // golden.txt is what the installer on main at 569ba12 (S3a part 1) printed from the same inputs and
     // the `network` file it recorded. A difference means an installation made with PROXY=existing would
     // have its networking record, its ingress network, its proxy's routes, or its steps' inputs changed
-    // by the next run. The differences allowed are `migrate`'s and `api`'s report mount (withReportMount) and
-    // Dashboard mail's host directory in compose.env (withMailDirectory), once for each instance.
+    // by the next run. The differences allowed are `migrate`'s and `api`'s report mount (withReportMount),
+    // what `api` asks of the server for modules (withModuleRequests), and Dashboard mail's host directory
+    // in compose.env (withMailDirectory), once for each instance.
     const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
-    expect(stdout).toBe(withMailDirectory(withReportMount(golden, 2), ["x", "m"]));
+    expect(stdout).toBe(
+      withMailDirectory(withModuleRequests(withReportMount(golden, 2), 2), ["x", "m"]),
+    );
   });
 });
 
