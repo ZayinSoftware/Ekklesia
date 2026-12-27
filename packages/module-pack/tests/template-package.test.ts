@@ -2,13 +2,9 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstat, readdir, readFile, realpath } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import {
-  isVersionBelow,
-  MODULE_MANIFEST_FIRST_PLATFORM_VERSIONS,
-  MODULE_MANIFEST_VERSION,
-} from "@ekklesia/contracts";
+import { AccountLookupError } from "@ekklesia/contracts";
 import { verifyModulePackage } from "@ekklesia/core/modules";
 import { afterEach, describe, expect, it } from "vitest";
 import { packModule } from "../src/index.js";
@@ -48,21 +44,10 @@ async function platform(databaseRuntimeVersion?: string) {
     moduleSdkVersion: String(
       (await readJson(path.join(repositoryRoot, "packages", "module-sdk", "package.json"))).version,
     ),
-    platformVersion: platformOfThisCheckout(
-      String((await readJson(path.join(repositoryRoot, "package.json"))).version),
-    ),
+    // A development build is checked as its declared compatibility target (ADR 0082), so the template
+    // is verified against exactly what this checkout says it provides.
+    platformVersion: String((await readJson(path.join(repositoryRoot, "package.json"))).version),
   };
-}
-
-/**
- * The platform version this checkout's code is. `main`'s version files stay at the base of the line
- * between patch releases (ADR 0070), but this code reads manifest version 10, which only 0.2.10 and
- * later contain, so it is at least the first platform that reads the current manifest version. The
- * template declares exactly that floor, and is verified against it.
- */
-function platformOfThisCheckout(recorded: string): string {
-  const first = MODULE_MANIFEST_FIRST_PLATFORM_VERSIONS[MODULE_MANIFEST_VERSION];
-  return isVersionBelow(recorded, first) ? first : recorded;
 }
 
 async function fingerprint(file: string): Promise<string> {
@@ -212,6 +197,53 @@ describe("the module template as a Module Package v1", () => {
       const inside = url.startsWith(`file://${target}/`);
       expect(inside || url.startsWith("node:"), url).toBe(true);
     }
+  });
+
+  it("recognises an error Core throws, though it bundles its own copy of the contracts (issue #30)", async () => {
+    const { result } = await packTemplate();
+    const target = path.join(await scratchDirectory("ekklesia-error-identity-"), "example");
+    await verifyModulePackage({
+      archivePath: result.archivePath,
+      extractTo: target,
+      platform: await platform(),
+    });
+
+    // The packaged server, loaded from its installed place, with only what this route needs.
+    const loaded = (await import(
+      pathToFileURL(path.join(target, "dist", "server", "index.js")).href
+    )) as {
+      default: { register(context: unknown): Promise<void> | void };
+    };
+    const routes = new Map<string, (request: Request, context: unknown) => Promise<Response>>();
+    await loaded.default.register({
+      accounts: { handle: () => undefined, reconcile: () => undefined },
+      capabilities: { provide: () => undefined, resolve: () => undefined },
+      http: {
+        route: (route: {
+          handler: (request: Request, context: unknown) => Promise<Response>;
+          method: string;
+          path: string;
+        }) => routes.set(`${route.method} ${route.path}`, route.handler),
+      },
+      scopes: { directory: () => undefined },
+    });
+    const accountLinks = routes.get("GET /account-links");
+    if (accountLinks === undefined) throw new Error("Expected the template's account links route.");
+    const answer = async (failure: Error) =>
+      await accountLinks(new Request("http://localhost/account-links"), {
+        accounts: { displayNames: () => Promise.reject(failure) },
+        services: { database: { query: async () => ({ rows: [{ account_id: "ada" }] }) } },
+      });
+
+    // Core's own class, from this workspace: a viewer who may not see names still gets the list.
+    const response = await answer(new AccountLookupError("ACCOUNT_DISPLAY_NAMES_DENIED"));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      links: [{ accountId: "ada", displayName: null }],
+      names: false,
+    });
+    // Any other failure still reaches Core.
+    await expect(answer(new Error("unavailable"))).rejects.toThrow("unavailable");
   });
 
   it("credits every third-party package its bundles say they contain", async () => {

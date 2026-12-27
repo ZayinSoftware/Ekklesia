@@ -29,6 +29,9 @@ export interface CreateModuleUiNavigationOptions {
   /** Whether this module has a Settings page this viewer may open (ADR 0061) — read each time it is
    * asked, so a Settings view that finishes loading after the module mounted is still honoured. */
   readonly hasSettings: () => boolean;
+  /** Told of each address the module is about to put in place of its current one, before the address
+   * bar changes. The shell uses it to tell a respelled page from a move to another one. */
+  readonly onReplace?: (path: string) => void;
 }
 
 /**
@@ -128,6 +131,7 @@ export function createModuleUiNavigation(
     navigate(path: string, navigateOptions?: { readonly replace?: boolean }) {
       const href = routeFor(path);
       if (navigateOptions?.replace === true) {
+        options.onReplace?.(href);
         history.replace(href);
       } else {
         history.push(href);
