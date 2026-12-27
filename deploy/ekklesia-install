@@ -15521,6 +15521,12 @@ restore_claims_check() {
   esac
 }
 
+# claims_share_full: whether there is no room where the claims are, not even for the check's own file.
+claims_share_full() (
+  backup_mount_point() { printf '%s' "$claims_root"; }
+  [[ "$(backup_share_write_check)" == full ]]
+)
+
 # claims_take_over: a verified takeover becomes the server in charge, before anything of it leaves
 # isolation. It is one claim, the next after what the restore saw: when another server has claimed since,
 # this one changes nothing and stays isolated. An old server that ran then is waited for, until it says
@@ -15565,6 +15571,8 @@ claims_take_over() (
     claims_make in-charge restore "$(recorded_restore run)" || status=$?
     ((status != 3)) ||
       die "server ${claim[name]-another} took charge of this installation just now. This one stays isolated, and nothing was changed."
+    ((status == 0)) || ! claims_share_full ||
+      die "the backup share is full, so this server could not note there that it is now in charge. What was restored is kept, and the instance is still isolated. Free some room on the share, then run the installer again: it goes on from here."
     ((status == 0)) ||
       die "this server could not note on the backup share that it is now in charge. Check the share and its account's right to write, then run the installer again; the instance is still isolated."
   fi

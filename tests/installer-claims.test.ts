@@ -865,6 +865,40 @@ describe("a takeover claims before it leaves isolation", () => {
     }
   });
 
+  it("only once there is room for its claim, and says so when the share is full", async () => {
+    const { old, new: next, share } = await moved();
+    await old.claim("released", "move");
+    await restored(next, "2 released old-server");
+    // Files can be made there, and nothing written into them.
+    const dd = path.join(next.installation.work, "bin", "dd");
+    const writes = (problem: string) =>
+      writeFile(
+        dd,
+        `#!/bin/bash\n[[ "$1" != if=/dev/null ]] || exec /usr/bin/dd "$@"\necho "dd: ${problem}" >&2\nexit 1\n`,
+        { mode: 0o755 },
+      );
+    await writes("fsync failed: No space left on device");
+    const waiting = await next.run(TAKE);
+    expect(waiting.code).not.toBe(0);
+    expect(waiting.output).toContain(
+      "the backup share is full, so this server could not note there that it is now in charge. What was restored is kept, and the instance is still isolated. Free some room on the share, then run the installer again: it goes on from here.",
+    );
+    expect(waiting.output).not.toContain("IN-CHARGE");
+    // Any other failure to write is not called a full share.
+    await writes("failed to open: Permission denied");
+    const refused = await next.run(TAKE);
+    expect(refused.code).not.toBe(0);
+    expect(refused.output).toContain("Check the share and its account's right to write");
+    // With room again it takes the next number: what the two left never counts.
+    await rm(dd);
+    expect((await next.run(TAKE)).output).toBe("IN-CHARGE\n");
+    const files = await claimFiles(share);
+    const claim = await readFile(path.join(share, CLAIMS, files.at(-1) ?? ""), "utf8");
+    expect(field(claim, "state")).toBe("in-charge");
+    expect(field(claim, "server")).toBe(await next.id());
+    expect((await readdir(share)).filter((name) => name.startsWith(".ekklesia"))).toEqual([]);
+  });
+
   it("waits for a server that still ran, until it says that it has stopped", async () => {
     const { old, new: next, share } = await moved();
     await restored(next, "1 running old-server");
