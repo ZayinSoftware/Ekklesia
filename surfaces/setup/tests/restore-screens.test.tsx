@@ -250,6 +250,24 @@ describe("the backup that was found", () => {
     expect(button("Restore")).toBeDefined();
   });
 
+  it("asks whether an old server that nothing is heard of is switched off", async () => {
+    await show({ ...FOUND, heard: "2026-12-25T08:31:00Z", old: "silent" });
+    expect(heading()).toBe("Is the old server switched off?");
+    expect(text()).toContain("No sign of it since today, 8:31 AM, but it may still be running.");
+    expect(text()).toContain("Switch it off and leave it off, so nothing is lost.");
+    expect(button("Restore")).toBeUndefined();
+    await press("It's switched off");
+    expect(asked).toEqual([{ ask: "switched-off" }]);
+    await show({ ...FOUND, old: "silent" });
+    expect(text()).toContain("It doesn't answer, but it may still be running.");
+    // It was to stop by itself, and fell silent.
+    await show({ ...FOUND, job: "takeover", old: "silent", problem: "running", stage: "stopped" });
+    expect(heading()).toBe("Is the old server switched off?");
+    await show({ ...FOUND, old: "switched-off" });
+    expect(heading()).toBe("Found your backup");
+    expect(text()).toContain("The old server is off");
+  });
+
   it("asks what else is needed before the old server stops", async () => {
     await show({
       ...FOUND,

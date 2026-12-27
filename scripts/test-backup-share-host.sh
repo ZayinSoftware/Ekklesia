@@ -53,7 +53,8 @@
 #      records it, the next finds nothing due, a tick while the instance's lock is held does nothing,
 #      the first tick after the recovery keys restores the first backup (here, one made by hand) once,
 #      a failed run leaves the service failed, and removing the units stops and removes the timer; and the
-#      first claim on the share says that this server is in charge (ADR 0136 §1);
+#      first claim on the share says that this server is in charge, and of two servers that want the
+#      same claim the share's server gives it to one (ADR 0136 §1);
 #   9. the weekly restore check (slice S6c): `ekklesia-install backup --check` restores the newest
 #      complete run's dump into a disposable PostgreSQL of its own, as the owner role between two
 #      provisionings, finds the migration plan against it empty, records it, and leaves nothing: no
@@ -899,6 +900,43 @@ grep -qx 'state=in-charge' <<<"$first_claim" && grep -qx 'reason=backups' <<<"$f
 service_server="$(sed -n 's/^server=//p' <<<"$first_claim")"
 docker exec "${servers[0]}" test -s "${claims_on_share}/${service_server}.alive" || fail "this server gives no sign of life on the share."
 pass "the first claim on the share puts this server in charge, and its timer leaves a sign of life there"
+
+# What the claims ask of the share's server (ADR 0136 §1): a file is made for one alone, and only where
+# there is none. Two mounts with a connection of their own, as two servers have, want the same files at
+# the same moment, by the installer's own function; what the one that got it wrote, the other one reads.
+claim_rounds=50
+claim_side() ( # <this side> <the other>
+  # shellcheck source=deploy/ekklesia-install
+  source "$installer"
+  for ((round = 1; round <= claim_rounds; round++)); do
+    : >"$work/claim-sides/ready-${round}-$1"
+    until [[ -e "$work/claim-sides/ready-${round}-$2" ]]; do :; done
+    ! claims_create "$work/claim-$1/claims-proof/${round}" "$1" || printf '%s %s\n' "$round" "$1" >>"$work/claim-sides/made"
+  done
+)
+mkdir -p "$work/claim-sides"
+for side in one two; do
+  mkdir -p "$work/claim-${side}"
+  mount -t cifs //127.0.0.1/backups "$work/claim-${side}" -o "vers=3.1.1,seal,nosharesock,credentials=$work/share.credentials" ||
+    fail "the share could not be mounted for the claims' proof."
+done
+mkdir "$work/claim-one/claims-proof"
+claim_side one two &
+claim_side_one=$!
+claim_side two one || fail "one side of the claims' proof failed."
+wait "$claim_side_one" || fail "the other side of the claims' proof failed."
+[[ "$(cut -d ' ' -f 1 "$work/claim-sides/made" | sort -n | paste -sd ' ')" == "$(seq -s ' ' "$claim_rounds")" ]] ||
+  fail "of two servers that wanted the same file, not exactly one got it each time: $(sort -n "$work/claim-sides/made" | paste -sd ,)"
+while read -r round side; do
+  other=one
+  [[ "$side" != one ]] || other=two
+  [[ "$(cat "$work/claim-${other}/claims-proof/${round}")" == "$side" ]] ||
+    fail "what one server wrote into file ${round} is not what the other one reads."
+done <"$work/claim-sides/made"
+rm -r "$work/claim-one/claims-proof"
+umount "$work/claim-one" "$work/claim-two"
+rm -r "$work/claim-sides" "$work/claim-one" "$work/claim-two"
+pass "of two servers that want the same claim at the same moment, exactly one gets it, ${claim_rounds} times out of ${claim_rounds}, and the other one reads what it wrote"
 
 # A night since: the tick runs it, under systemd, and records it; the next tick finds nothing due.
 night_missed
