@@ -353,7 +353,7 @@ function setupPage({ page, shot }) {
         // Once is enough: the screen stays until the server has answered.
         await page.getByText("The server was interrupted").waitFor({ state: "detached" });
       } else if (
-        at.includes("This kit doesn't open these backups") &&
+        at.includes("This kit doesn't open") &&
         kitAtHand() !== options.kit
       ) {
         refusedKit = true;
