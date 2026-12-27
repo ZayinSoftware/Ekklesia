@@ -1138,13 +1138,18 @@ command_open() {
   setup_doing "Opening setup"
   revision="$(git -C "$checkout" rev-parse HEAD)" || setup_sorry "The installer's checkout has no commit."
   image="${SETUP_NAME}:${revision:0:12}"
+  install -d -m 700 "$setup_home"
+  resolve_setup_instance
+  docker_work_begins "$setup_home/docker-work" "$image" >/dev/null
+  # What Docker keeps of its own builds is as half saved as the rest.
+  ((!docker_was_cut_off)) || docker builder prune --all --force >/dev/null 2>&1 || true
   # From exactly the commit being installed, like the platform's image.
   docker image inspect "$image" >/dev/null 2>&1 ||
     git -C "$checkout" archive HEAD |
     docker build --quiet --file deploy/setup-connector.Dockerfile --tag "$image" - >/dev/null ||
     setup_sorry "Setup could not be built. Check this server's internet connection, then run the setup line again."
+  docker_work_done "$setup_home/docker-work"
 
-  install -d -m 700 "$setup_home"
   printf '%s\n' "$checkout" | write_file "$setup_home/checkout" 600 root:root
   printf '%s\n' "$address" | write_file "$setup_home/address" 600 root:root
   printf '%s\n' "$image" | write_file "$setup_home/image" 600 root:root

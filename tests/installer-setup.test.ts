@@ -1260,6 +1260,27 @@ git() { [[ "$*" != *rev-parse* ]] || echo 0123456789abcdef; }
     expect(await open("--release", "0.2.12")).toMatchObject({ code: 1, out: "" });
   });
 
+  it("builds its program anew when this server went off while it was built", async () => {
+    const asked = `${SERVER}
+docker() { printf 'docker %s\\n' "$*" >>"$WORK/did"; [[ "$1 $2" != "image inspect" || -f "$WORK/built" ]]; }
+etc_root="$WORK/etc" image_tag=""
+command_open --development`;
+    const cleared = async () =>
+      (await did()).filter((line) => /^docker (?:image rm|builder)/u.test(line));
+    await run(asked);
+    expect(await cleared()).toEqual([]);
+    expect(await read("home/docker-work")).toBe("");
+    await writeFile(path.join(work, "home", "docker-work"), "the-start-before 1800000000\n");
+    await writeFile(path.join(work, "built"), "");
+    const { code, err, out } = await run(asked);
+    expect(code, err).toBe(0);
+    // Its own image goes with the rest, and what Docker keeps of its builds.
+    expect(await cleared()).toContain("docker image rm ekklesia-setup:0123456789ab");
+    expect((await cleared()).at(-1)).toBe("docker builder prune --all --force");
+    expect(out).toMatch(/^Opening setup \.\.\. done\.\n/u);
+    expect(await read("home/docker-work")).toBe("");
+  });
+
   it("is for a development build under the page of main", async () => {
     await open("--development");
     expect(JSON.parse(await read("run/connector.json")).page).toBe("main");
