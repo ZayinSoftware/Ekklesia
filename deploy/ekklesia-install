@@ -15495,7 +15495,9 @@ claims_take_over() (
   # One of its own is what a run that was cut off left.
   if ! claims_held; then
     read -r number old _ <<<"$(recorded_restore claim)" || true
-    ((claim_unchecked == 0)) || [[ "${old-}" == unknown ]] ||
+    # A compromise recovery reads none of the old ones: its key is new, as whoever broke in had the old
+    # one, and the person confirmed that the old host is cut off (ADR 0102 §15).
+    ((claim_unchecked == 0)) || [[ "${old-}" == unknown ]] || compromise_takeover ||
       die "the backup share holds a newer note of who is in charge than this restore saw, and it can't be read. This server stays isolated, and nothing was changed. Restore the newest backup instead."
     if [[ -n "${claim[number]-}" ]] && ! claims_ours; then
       [[ ! "${number-}" =~ ^[0-9]+$ || "$old" == unknown || "${claim[number]}" == "$number" ]] ||

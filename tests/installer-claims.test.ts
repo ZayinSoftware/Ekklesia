@@ -959,6 +959,14 @@ describe("a takeover claims before it leaves isolation", () => {
     expect(unseen.code, unseen.output).toBe(0);
     expect(unseen.output).toContain("claims that this installation's key does not open");
     expect((await claimFiles(second)).length).toBe(2);
+    // A compromise recovery saw them, but its key is new, so that whoever had the old one can't claim.
+    const { old: broken, new: recovered, share: third } = await servers();
+    expect((await broken.run("claims_first")).code).toBe(0);
+    await restored(recovered, "1 off old-server\ncompromised-from=2026-12-01T09:30:00Z");
+    const recovery = await recovered.run(TAKE);
+    expect(recovery.code, recovery.output).toBe(0);
+    expect(recovery.output).toContain("claims that this installation's key does not open");
+    expect(await claimFiles(third)).toEqual(["00000001.claim", "00000002.claim"]);
     const later = await other.run(TAKE, { BACKUP_SHARE: "later" });
     expect(later.code, later.output).toBe(0);
     expect(later.output).toContain("no backup share is set up");
