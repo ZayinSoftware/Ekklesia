@@ -1,7 +1,8 @@
 # 0136: One installation in charge: moving to a new server, cancelling, and coming back
 
-- Status: **Proposed** (2026-12-25). Nothing in it is built before the maintainer accepts it. It
-  records the maintainer's requirements of 2026-12-25, 16:41 UTC: moving is a feature of the product;
+- Status: **Proposed** (2026-12-25). It is built and tried on branches, as the maintainer asked on
+  2026-12-25, and nothing of it merges before the maintainer accepts it. It records the maintainer's
+  requirements of 2026-12-25, 16:41 UTC: moving is a feature of the product;
   the old server can take over again when the move fails; and two servers must not run as the same
   installation, whatever a person answers.
 - Date: 2026-12-25
@@ -111,12 +112,16 @@ as before; after it, it stays offline until it is cancelled.
 | *In charge*, and it left for another backup place | These backups end there. The page says since when newer ones are elsewhere, and that the old server has to stay off: it does not look here any more, so nothing would stop it |
 | No claims (an installation from before this) | The address is checked, and the person is asked, as today |
 
+   **Once the old server has stopped or moved, the newest backup is looked for again,** unless an older
+   one was chosen: it may have made one since, and a move always does.
+
    How old a sign of life is, the backup place's own clock tells: a directory made there now and the
    sign both have its time. Two servers' clocks are never compared. With an account that can only read
    there, the sign is watched for three minutes instead: one that changes is alive.
 3. **It claims to be in charge,** with the next number, only once Doctor's required checks have
    passed. It takes over from the claim it found in step 2 alone: when another server has claimed since,
-   or the old one runs again, this one stays isolated, says so, and has changed nothing.
+   or the old one runs again, this one stays isolated, says so, and has changed nothing. From there it
+   can look for the newest backup, which brings it back to step 2.
 4. **If the old server was still running,** it waits for its note that it has stopped, or for its sign
    of life to stay still for five minutes. Its `.local` names (0135 §6) are free from then on, so they
    are looked for here, not before the claim.

@@ -1,7 +1,8 @@
 # 0135: Guided setup in the browser, and one recovery kit
 
-- Status: **Proposed** (2026-12-25). Nothing security-relevant in it is built before the maintainer
-  accepts it. It records the maintainer's direction of 2026-12-25:
+- Status: **Proposed** (2026-12-25). It is built and tried on branches, as the maintainer asked on
+  2026-12-25, and nothing of it merges before the maintainer accepts it. It records the maintainer's
+  direction of 2026-12-25:
   - **15:54 UTC**, during the attended 0.2.11 test: recovery asks for far too much typing, and the
     names and order of the keys at restore are not those at setup (#328).
   - **16:14 UTC:** the installer was meant to be guided by the product, in the browser, so that a
@@ -435,7 +436,7 @@ and adds a camera library to the page.
 | Backups not set up | Skipped, or chosen for later | **Not protected yet.** *Set up backups* |
 | Backup place set | A place and a kit exist, and no backup has started | **Not protected yet.** The first backup starts by itself; *Start it now* if it is late |
 | First backup running | It is being made, or checked | **Not protected yet,** with how far it is |
-| Backed up | The newest backup was completed and is recent, and one was restored to check it, with its time | Nothing |
+| Backed up | The newest backup was completed and is recent, one was restored to check it, with its time, and a signed audit checkpoint lies beside the backups | Nothing |
 | Backup failed | The newest try failed. The last good backup's time stays | What went wrong, and *Try again* |
 | Backups overdue | No good backup within the limit | Since when, and what to look at |
 
