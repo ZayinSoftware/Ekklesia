@@ -223,7 +223,7 @@ Phone, tablet, and desktop must support normal administration intentionally. Lar
 
 Use shared semantic tokens and components. First-party UI uses Lucide icons as specified by DESIGN and ADR 0058, with readable or accessible labels. Core typography stays controlled by the design system; theme configuration must not become arbitrary Dashboard CSS.
 
-Support light, dark, and system appearance. System is the default, personal appearance preferences sync across devices, and reduced motion follows the system unless the user overrides it. Instance branding supplies normal visible identity; do not hard-code Ekklesia branding into ordinary user workflows.
+Support light, dark, and system appearance. System is the default, personal appearance preferences sync across devices, and reduced motion follows the system unless the user overrides it. Instance branding supplies normal visible identity; do not hard-code Ekklesia branding into ordinary user workflows. The product's name and icon only stand in, in the Dashboard, until the church sets its own (ADR 0144).
 
 The shell owns global navigation. Modules contribute primary sub-navigation to the shared sidebar and preserve the same conceptual hierarchy in the mobile drawer. Local resource tabs are appropriate within one detail view. Dashboard navigation groups and Overview layout remain church-global; this document does not introduce personal layout customization.
 

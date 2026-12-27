@@ -24,8 +24,8 @@ const PREVIEW_MODULES = 2;
  * this church's name and logos, so the picture shows what the choice really does: Logo and Icon show
  * that logo, Name and icon the icon beside the name, each logo standing in for the other when it is
  * the only one (ADR 0133); a long name wraps and stops where it would, a
- * wordmark goes above the name, and with no logo yet the logo choices show the name, as the sidebar
- * does, never a stand-in logo. Hidden shows no card and keeps no room for one: the rows start at the
+ * wordmark goes above the name, and what stands in until there is a name or a logo is what the
+ * sidebar shows (ADR 0144). Hidden shows no card and keeps no room for one: the rows start at the
  * top.
  *
  * Decorative: the choices beside it name what it shows, so the page hides the whole picture from
@@ -78,7 +78,8 @@ export function sidebarChoiceNote(
   /** The logo this choice names; `both` names the compact one (the Icon), beside the name. */
   const wanted = choice === "logo" ? "full" : choice === "name" ? undefined : "compact";
   const word = wanted === "full" ? "logo" : "icon";
-  const missingName = wantsName && shown?.name === undefined;
+  // The product's name and icon may stand in (ADR 0144); neither is the church's.
+  const missingName = wantsName && (presentation.name === null || shown?.name === undefined);
   const missingLogo = wanted !== undefined && shown?.logo !== wanted;
   if (missingName && missingLogo) {
     return `No name or ${word} yet`;

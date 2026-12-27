@@ -22,10 +22,10 @@ import { NEUTRAL_PRESENTATION, SIDEBAR_CHOICES } from "../src/installation-proto
 import { act, beginSteps, endSteps } from "./support/react-steps.js";
 
 /**
- * No person-facing screen names the product (ADR 0046, ADR 0102 §9). An installation that has not
- * set its own name sees neutral wording everywhere: "Sign in", not "Sign in to" the product. The
- * installation's name, once it is set, comes from the platform at run time; the shell never writes
- * a name of its own.
+ * No person-facing screen names the product of its own accord (ADR 0046, ADR 0102 §9). The product's
+ * name and icon stand in for the church's in the Dashboard until the church sets its own (ADR 0144),
+ * and that one rule lives in `branding.ts`; no screen writes the name itself. A screen that isn't
+ * given a name uses neutral wording: "Sign in", not "Sign in to" the product.
  *
  * The guard has two parts:
  *
@@ -35,7 +35,7 @@ import { act, beginSteps, endSteps } from "./support/react-steps.js";
  *    message when the page's own markup is missing, and a `console` line. Identifiers, package
  *    names, test ids, class names, storage keys and asset paths are code, and the scan does not
  *    read them as words.
- * 2. Each screen a person can reach before they sign in, rendered with no name configured.
+ * 2. Each screen a person can reach before they sign in, rendered with no name given to it.
  */
 
 declare global {
@@ -170,8 +170,11 @@ describe("the scan for the product's name", () => {
   });
 });
 
+/** The one place the product's name is written for a person to read: the stand-in (ADR 0144). */
+const STAND_IN_SOURCE = path.join("src", "browser", "product-identity.tsx");
+
 describe("the shell's own text never names the product", () => {
-  it("in any source file the shell builds", async () => {
+  it("in any source file the shell builds, but the stand-in's own", async () => {
     const files = await sourceFiles(path.join(shellRoot, "src"));
     expect(files.length).toBeGreaterThan(20);
 
@@ -181,7 +184,25 @@ describe("the shell's own text never names the product", () => {
         findings.push(`${path.relative(shellRoot, file)}:${line}`);
       }
     }
-    expect(findings).toEqual([]);
+    const standIn = findings.filter((finding) => finding.startsWith(`${STAND_IN_SOURCE}:`));
+    expect(standIn).toHaveLength(1);
+    expect(findings.filter((finding) => !standIn.includes(finding))).toEqual([]);
+  });
+
+  it("and only branding.ts reads the stand-in's name, so one rule decides where it shows", async () => {
+    const readers: string[] = [];
+    for (const file of await sourceFiles(path.join(shellRoot, "src"))) {
+      if (/\bPRODUCT_NAME\b/u.test(await readFile(file, "utf8"))) {
+        readers.push(path.relative(shellRoot, file));
+      }
+    }
+    expect(readers.sort()).toEqual([path.join("src", "browser", "branding.ts"), STAND_IN_SOURCE]);
+  });
+
+  it("nor does the display's own code, which never uses the stand-in (ADR 0144)", async () => {
+    for (const file of await sourceFiles(path.join(shellRoot, "src", "display"))) {
+      expect(await readFile(file, "utf8"), file).not.toMatch(/product-identity|shownName/u);
+    }
   });
 
   it("in the Dashboard's and the display's HTML pages, before any script runs", async () => {
@@ -201,7 +222,7 @@ describe("the shell's own text never names the product", () => {
   });
 });
 
-describe("every screen before sign-in, and the identity's own Settings, with no name configured", () => {
+describe("every screen before sign-in, with no name given to it, and the identity's own Settings", () => {
   const apiBaseUrl = "https://church.example.test";
   let container: HTMLDivElement;
   let root: Root;
@@ -367,15 +388,18 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
     expect(container.querySelector('[data-testid="sidebar-choice"]')).not.toBeNull();
-    // No card, no stand-in: the picture shows only the navigation, and the words say what's missing.
-    expect(container.querySelector(".ek-shell-sidebar-preview .ek-shell-brand")).toBeNull();
+    // The picture shows what stands in (ADR 0144), and the words say what's missing. Nothing else
+    // names the product.
+    const card = container.querySelector(".ek-shell-sidebar-preview .ek-shell-brand");
+    expect(card?.textContent).toBe(PRODUCT_NAME);
     expect(container.querySelector('[data-testid="sidebar-choice-note"]')?.textContent).toBe(
       "No name or icon yet",
     );
+    card?.remove();
     expectNeutral(container.textContent ?? "");
   });
 
-  it("the sidebar shows no identity card, whatever its choice", async () => {
+  it("the sidebar shows no identity card, whatever its choice, until the server says what is set", async () => {
     for (const sidebar of SIDEBAR_CHOICES) {
       for (const collapsed of [false, true]) {
         await show(

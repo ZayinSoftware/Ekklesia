@@ -36,6 +36,7 @@ import {
   uploadInstallationLogo,
 } from "../installation-protocol.js";
 import { type AutosavedField, useAutosavedField } from "./autosave-field.js";
+import { shownName, showsProductIcon } from "./branding.js";
 import {
   type ActionFailure,
   actionFailure,
@@ -45,6 +46,7 @@ import {
   type SharedIdentity,
   useIdentitySettings,
 } from "./identity-settings.js";
+import { ProductIcon } from "./product-identity.js";
 import { SETTINGS_SECTION_COPY } from "./settings-catalog.js";
 import { SaveStatus, ShellPage } from "./settings-layout.js";
 import { ShellIcon, type ShellIconName } from "./shell-icons.js";
@@ -60,13 +62,13 @@ import { carriesFiles, UploadDialog } from "./upload-dialog.js";
  *
  * - **The name**, in a panel of its own with no heading: the church's name in large type, edited
  *   where it is shown, with a pencil beside it. It shows when people sign in, in the sidebar and the
- *   browser tab, on a display being set up, and in emails. Without one, every screen uses neutral
- *   wording, and the product's own name never takes its place (ADR 0046). It saves for everyone once
- *   it is complete: when the owner leaves the field or presses Enter, never while they type, since
- *   autosave never applies part of a church-wide change (DESIGN.md §2.8). Escape puts back what is
- *   stored. Saving, then Saved with Undo, show beside it; a name the server refuses stays in the
- *   field with the reason. None of that is spelled out on the page: Enter, Escape and leaving a field
- *   are what people already do.
+ *   browser tab, on a display being set up, and in emails. Until the church sets a name or a logo, the
+ *   field shows the product's name, greyed, as the Dashboard does (ADR 0144); a display and an email
+ *   use neutral wording. It saves for everyone once it is complete: when the owner leaves the field
+ *   or presses Enter, never while they type, since autosave never applies part of a church-wide
+ *   change (DESIGN.md §2.8). Escape puts back what is stored. Saving, then Saved with Undo, show
+ *   beside it; a name the server refuses stays in the field with the reason. None of that is spelled
+ *   out on the page: Enter, Escape and leaving a field are what people already do.
  * - **The logos** (ADR 0133), side by side, neither ranked above the other and either left unset: the
  *   **Logo**, the church's full logo or wordmark, in a tile twice as wide as it is tall, and the
  *   **Icon**, a smaller emblem, in a square tile as tall, each named beneath its tile. Wherever a
@@ -76,10 +78,11 @@ import { carriesFiles, UploadDialog } from "./upload-dialog.js";
  *   upload and remove. With a mouse they show while the pointer is on the tile or focus
  *   is in it; on a touch screen, always. Upload opens the shell's upload dialog, which is the only
  *   place that says which files it takes; a file can also be dropped straight on a tile. An empty
- *   tile is one button that opens the dialog. The server checks every file, and refuses an SVG that
- *   could run a script, load another file, or animate; the page says so only when that happens. A
- *   logo is only ever shown as an image, never placed in the page. Removing one asks first, and says
- *   what shows in its place.
+ *   tile is one button that opens the dialog. Until there is a logo of either kind, the Icon's tile
+ *   shows the product's icon, which stands in for it (ADR 0144): there is nothing to remove. The
+ *   server checks every file, and refuses an SVG that could run a script, load another file, or
+ *   animate; the page says so only when that happens. The church's logo is only ever shown as an
+ *   image, never placed in the page. Removing one asks first, and says what shows in its place.
  *
  * Each change names the revision of its own field that the page read, so two people can't overwrite
  * each other unseen, and the tab that saved it shows it at once. Whatever a change says about itself
@@ -237,6 +240,8 @@ function NameForm(props: {
   readonly name: AutosavedField<string>;
   /** What is stored, which Escape puts back. */
   readonly stored: string;
+  /** What the empty field says: the name that stands in for the church's, or what to type. */
+  readonly placeholder: string;
   readonly disabled: boolean;
   readonly onChoose: (name: string) => void;
 }): ReactElement {
@@ -280,7 +285,10 @@ function NameForm(props: {
           // pencil sits right after the name; edited, it keeps one width (see the styles). Pressing
           // the pencil is pressing the name. The browser offers no earlier entries: this is the
           // church's name, not the owner's own details, and its list would cover the page.
-          <span className="ek-shell-name-edit" data-value={shown === "" ? PLACEHOLDER : shown}>
+          <span
+            className="ek-shell-name-edit"
+            data-value={shown === "" ? props.placeholder : shown}
+          >
             <TextInput
               {...control}
               autoComplete="off"
@@ -302,7 +310,7 @@ function NameForm(props: {
                   }
                 }
               }}
-              placeholder={PLACEHOLDER}
+              placeholder={props.placeholder}
               ref={field}
               size={1}
               value={shown}
@@ -337,8 +345,8 @@ function NameForm(props: {
   );
 }
 
-/** What the empty name's field says. */
-const PLACEHOLDER = "Your church's name";
+/** What the empty name's field says when no other name stands in for it. */
+const NAME_PLACEHOLDER = "Your church's name";
 
 /** One of the round buttons in a logo tile's corner: an icon, and its name for assistive technology
  * only. No tag beside it: the icon says enough, and a tag beside one button would cover the other. */
@@ -379,6 +387,8 @@ function TileAction(props: {
 function LogoTile(props: {
   readonly slot: InstallationLogoSlot;
   readonly logo: InstallationLogo | null;
+  /** The product's icon stands in for this one (ADR 0144). */
+  readonly productIcon: boolean;
   /** Another change is on its way: the logo waits. */
   readonly locked: boolean;
   /** This logo's change on its way. */
@@ -389,7 +399,7 @@ function LogoTile(props: {
   readonly onUpload: () => void;
   readonly onRemove: () => void;
 }): ReactElement {
-  const { locked, logo, slot } = props;
+  const { locked, logo, productIcon, slot } = props;
   const words = LOGO_SLOT[slot];
   const [dragging, setDragging] = useState(false);
 
@@ -418,7 +428,7 @@ function LogoTile(props: {
         className="ek-shell-logo-tile"
         data-busy={props.busy === "upload" ? "true" : undefined}
         data-dragging={dragging ? "true" : undefined}
-        data-has-logo={logo === null ? undefined : "true"}
+        data-has-logo={logo === null && !productIcon ? undefined : "true"}
         data-shape={slot === "logo" ? "full" : "compact"}
         data-testid={`${words.testId}-tile`}
         onDragEnter={dragOver}
@@ -426,7 +436,7 @@ function LogoTile(props: {
         onDragOver={dragOver}
         onDrop={drop}
       >
-        {logo === null ? (
+        {logo === null && !productIcon ? (
           // Never `disabled`, so a file dropped while the logo waits is still caught by the tile
           // (see `drop`).
           <button
@@ -448,13 +458,20 @@ function LogoTile(props: {
           </button>
         ) : (
           <>
-            <img
-              alt={words.alt}
-              className="ek-shell-logo-tile__image"
-              data-testid={`${words.testId}-preview`}
-              decoding="async"
-              src={logo.url}
-            />
+            {logo === null ? (
+              <ProductIcon
+                className="ek-shell-logo-tile__product-icon"
+                testId={`${words.testId}-product-icon`}
+              />
+            ) : (
+              <img
+                alt={words.alt}
+                className="ek-shell-logo-tile__image"
+                data-testid={`${words.testId}-preview`}
+                decoding="async"
+                src={logo.url}
+              />
+            )}
             <span className="ek-shell-logo-tile__actions">
               <TileAction
                 buttonRef={props.chooseRef}
@@ -464,14 +481,16 @@ function LogoTile(props: {
                 onClick={props.onUpload}
                 testId={`${words.testId}-choose`}
               />
-              <TileAction
-                disabled={locked}
-                icon="logoRemove"
-                label={`Remove ${words.word}`}
-                onClick={props.onRemove}
-                testId={`${words.testId}-remove`}
-                tone="danger"
-              />
+              {logo === null ? undefined : (
+                <TileAction
+                  disabled={locked}
+                  icon="logoRemove"
+                  label={`Remove ${words.word}`}
+                  onClick={props.onRemove}
+                  testId={`${words.testId}-remove`}
+                  tone="danger"
+                />
+              )}
             </span>
           </>
         )}
@@ -761,6 +780,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
               disabled={busy !== undefined}
               name={name}
               onChoose={chooseName}
+              placeholder={shownName(view) ?? NAME_PLACEHOLDER}
               stored={view.name ?? ""}
             />
           </Panel>
@@ -792,6 +812,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
                     onRemove={() => setRemoving(slot)}
                     onTake={(file) => take(slot, file)}
                     onUpload={() => openUpload(slot)}
+                    productIcon={slot === "compactLogo" && showsProductIcon(view)}
                     slot={slot}
                     status={logoStatus(slot)}
                   />

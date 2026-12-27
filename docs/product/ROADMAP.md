@@ -140,6 +140,8 @@ All visible product identity comes from instance branding configuration, includi
 - Mobile application branding.
 - Public website branding.
 
+Until a church sets its own, the product's name and icon stand in for them in the Dashboard, never on a display, in an email, or in a module ([ADR 0144](../architecture/decisions/0144-product-name-and-icon-until-the-church-sets-its-own.md)).
+
 Internal package names, repository names, diagnostics, and developer tooling may use Ekklesia terminology.
 
 Normal user-facing language should prefer neutral wording such as:
@@ -604,7 +606,7 @@ there, and nothing here interrupts it. **Owner** is the repository that implemen
 | Requested access is understandable to a non-developer administrator | Not met: there is no approval step without the installer | The approval summary (§5.5) and update review (§5.6) | Core | Stage 1 completion milestone, in Track A |
 | Approved modules can be installed without a manual full API shutdown | Not met: changing modules is a controlled restart ([ADR 0048](../architecture/decisions/0048-generic-image-and-installed-module-storage.md)) | Safe activation (§5.7) | Core | Stage 1 completion milestone, in Track A |
 | Signage follows the same UI/installation rules future modules will follow | Partly met: Signage uses the shared UI packages and the module navigation contract, and is responsive | Platform displays (above); installing and updating through the Dashboard installer and module manager | Signage | Track B, Signage, for displays; acceptance against the installer is part of the Stage 1 completion milestone, in Track A, coordinated with Track B |
-| User-facing product branding is configurable and not hard-coded | Met: no shell screen names the product, and the owner sets the church's name, logo and sidebar choice in Settings at run time, shown on sign-in, in the sidebar, the tab title and the pairing screen (Stage 2.5a slice S4; [ADR 0046](../architecture/decisions/0046-installation-owned-branding.md)) | — (colours and theme editing, and the mobile app's and public website's branding in §3.1, come with those features; [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md) keeps theme editing out of 2.5a) | — | — |
+| User-facing product branding is configurable and not hard-coded | Met: no shell screen names the product once the church sets its name or a logo (until then the product's name and icon stand in, [ADR 0144](../architecture/decisions/0144-product-name-and-icon-until-the-church-sets-its-own.md)), and the owner sets the church's name, logo and sidebar choice in Settings at run time, shown on sign-in, in the sidebar, the tab title and the pairing screen (Stage 2.5a slice S4; [ADR 0046](../architecture/decisions/0046-installation-owned-branding.md)) | — (colours and theme editing, and the mobile app's and public website's branding in §3.1, come with those features; [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md) keeps theme editing out of 2.5a) | — | — |
 
 ### Stage 1 completion milestone
 

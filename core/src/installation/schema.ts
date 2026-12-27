@@ -7,7 +7,7 @@ const bytea = customType<{ data: Buffer; driverData: Buffer }>({
 
 /**
  * The church's name (ADR 0102 §9, ADR 0046): one row, seeded by migration 0025 with no name, so
- * an installation shows neutral wording until its owner sets one. A set name is the exact value
+ * an installation has none until its owner sets one (what shows meanwhile: ADR 0144). A set name is the exact value
  * `parseInstallationName` returned, and `CHECK`s here hold the outer limits beneath that parser.
  *
  * `name_revision` counts changes to the name alone. A Settings tab sends the revision it read, and a
@@ -37,7 +37,8 @@ export const ekklesiaCoreInstallationIdentity = pgTable(
 
 /**
  * The installation's logos and how the sidebar shows the church (ADR 0102 §9, ADR 0133): one row,
- * seeded by migration 0025 with no logo and the name in the sidebar.
+ * seeded by migration 0025 with no logo. The sidebar starts with the name and the icon (migration
+ * 0029, ADR 0144); 0025 started it with the name alone.
  *
  * Two logos, each optional and neither ranked above the other: the full logo (`logo_*`, the church's
  * full logo or wordmark, and the one logo installations had before ADR 0133) and the compact logo
@@ -63,7 +64,7 @@ export const ekklesiaCoreInstallationBranding = pgTable(
     compactLogoBytes: bytea("compact_logo_bytes"),
     compactLogoDigest: text("compact_logo_digest"),
     compactLogoRevision: bigint("compact_logo_revision", { mode: "number" }).notNull().default(0),
-    sidebar: text("sidebar").notNull().default("name"),
+    sidebar: text("sidebar").notNull().default("both"),
     sidebarRevision: bigint("sidebar_revision", { mode: "number" }).notNull().default(0),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },

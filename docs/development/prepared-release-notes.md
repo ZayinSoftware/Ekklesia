@@ -24,6 +24,27 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## The Dashboard starts with a name and a logo (ADR 0144)
+
+**For operators. Migration `core:0029_installation_sidebar_default` is applied by
+`pnpm migrations:apply`** (and so by an install or upgrade run). It changes the default of the sidebar's
+choice from *Name* to *Name and icon*, and moves the stored choice only where the church has no name, no
+logo, and has never changed the choice. No new table, column, privilege, trigger or audit action.
+
+- **Until your church sets its own,** the Dashboard shows "Ekklesia" and its logo: at the top of the
+  sidebar, on the sign-in, recovery and verification pages, in the browser tab, and in Settings →
+  Branding.
+- **Yours always comes first.** Type your church's name in Settings → Branding and "Ekklesia" is gone
+  everywhere; the logo stays beside your church's name in the sidebar only, until you upload an Icon or
+  a Logo. To show no icon before then, choose *Name* in Settings → Navigation.
+- **Displays and emails never show either.**
+- **What an upgrade changes:** nothing, if your church has a logo, or has a name and the sidebar shows
+  *Name*. With a name, no logo, and *Name and logo* chosen, the product's logo shows beside your church's
+  name until you upload one.
+- **Rolling back the Core release after applying it:** the earlier release shows neutral wording again,
+  and knows the new choice. Its `migrations:apply` refuses a migration it doesn't know
+  (`MIGRATION_UNKNOWN_APPLIED`), as after any rollback across a migration. Roll forward to clear it.
+
 ## Settings → Branding: a Logo and an Icon, and five sidebar choices (ADR 0133)
 
 **For operators. Migration `core:0028_installation_compact_logo` is applied by

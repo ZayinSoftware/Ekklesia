@@ -21,10 +21,11 @@ import {
 import { ekklesiaCoreInstallationBranding, ekklesiaCoreInstallationIdentity } from "./schema.js";
 
 /**
- * How the sidebar shows the church (ADR 0102 §9, ADR 0133): its name (the default), its compact logo
+ * How the sidebar shows the church (ADR 0102 §9, ADR 0133): its name, its compact logo
  * alone (`compact-logo`), its full logo alone (`logo`, the value an installation chose as "the logo"
- * before it had two), the name with a logo (`both`), or `hidden`, which leaves the sidebar with no
- * branding card and no space for one, and never the product's branding in its place. It is the
+ * before it had two), the name with a logo (`both`, a new installation's, ADR 0144), or `hidden`,
+ * which leaves the sidebar with no branding card and no space for one, and never the product's
+ * branding in its place. It is the
  * sidebar's choice only: a hidden name and logos stay stored and are still shown everywhere else
  * they are used. In the order Settings → Branding offers them.
  */
@@ -57,8 +58,9 @@ export interface InstallationLogoReference {
 
 /**
  * What every person-facing screen and email may show about the installation (ADR 0102 §9). Public:
- * it is served before sign-in. `name` is `null` when none is set, and the shell then uses neutral
- * wording (ADR 0046). `logo` (the full logo) and `compactLogo` (ADR 0133) are each present only
+ * it is served before sign-in. `name` is `null` when none is set: the Dashboard then shows the
+ * product's while nothing at all is set (ADR 0144), and everything else uses neutral wording
+ * (ADR 0046). `logo` (the full logo) and `compactLogo` (ADR 0133) are each present only
  * when that stored logo passed its check. `sidebar` is the owner's stored choice, as chosen: which
  * logo a choice shows, and what stands in for a missing one, is the shell's (ADR 0133 §3). `hidden`
  * hides them in the sidebar only, so the name and both logos are still given here.

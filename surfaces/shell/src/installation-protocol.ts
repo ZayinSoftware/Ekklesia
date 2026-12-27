@@ -74,14 +74,20 @@ export interface InstallationPresentation {
   readonly logo: InstallationLogo | null;
   /** The compact logo: a smaller emblem or icon, for constrained spaces (ADR 0133). */
   readonly compactLogo: InstallationLogo | null;
+  /**
+   * The server hasn't said, because it didn't answer or not in time. Then nothing stands in for the
+   * church's name or logos (ADR 0144): a church that has its own never sees the product's instead.
+   */
+  readonly unknown?: true;
 }
 
-/** Nothing configured: neutral wording, no logo, and the default sidebar choice. */
+/** Not known, or not known yet: neutral wording, and no name or logo of any kind. */
 export const NEUTRAL_PRESENTATION: InstallationPresentation = Object.freeze({
   compactLogo: null,
   logo: null,
   name: null,
   sidebar: "name",
+  unknown: true,
 });
 
 /** Settings → Branding's view: the presentation, with each field's revision. */

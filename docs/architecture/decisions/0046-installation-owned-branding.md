@@ -8,6 +8,9 @@
   - **Revised:** *How installations configure it*. It first proposed a name read from configuration
     once, at startup, and rendered into the page. That conflicted with DESIGN.md's branding, which
     is edited in Settings at run time (#101). The section now gives the run-time model.
+  - **Amended by [ADR 0144](0144-product-name-and-icon-until-the-church-sets-its-own.md)**
+    (2026-12-27): in the Dashboard, on its sign-in pages and in the browser tab, the product's name and
+    icon stand in for the church's until it sets its own.
 - Date: 2026-10-03; revised 2026-11-30
 - Related: [ADR 0021](0021-modules-as-hostable-products.md),
   [ADR 0034](0034-host-owned-browser-authentication.md),

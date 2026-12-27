@@ -286,10 +286,10 @@ describe.sequential("the church's name and branding over HTTP, without a restart
     memberCookie = await signIn(memberEmail);
   }, 180_000);
 
-  it("starts neutral: no name, no logo, and the sidebar's default", async () => {
+  it("starts with no name, no logo, and the name and icon in the sidebar (ADR 0144)", async () => {
     const shown = await send("GET", "/api/v1/installation/presentation");
     expect(shown.status).toBe(200);
-    expect(shown.body).toEqual({ compactLogo: null, logo: null, name: null, sidebar: "name" });
+    expect(shown.body).toEqual({ compactLogo: null, logo: null, name: null, sidebar: "both" });
     expect(shown.headers.get("cache-control")).toBe("no-cache");
     expect(shown.headers.get("etag")).toMatch(/^"[A-Za-z0-9_-]{43}"$/u);
     expect(await records()).toEqual([]);
@@ -310,7 +310,7 @@ describe.sequential("the church's name and branding over HTTP, without a restart
       headers: { "if-none-match": etag },
     });
     expect(shown.status).toBe(200);
-    expect(shown.body).toEqual({ compactLogo: null, logo: null, name: CHURCH, sidebar: "name" });
+    expect(shown.body).toEqual({ compactLogo: null, logo: null, name: CHURCH, sidebar: "both" });
     const unchanged = await send("GET", "/api/v1/installation/presentation", {
       headers: { "if-none-match": shown.headers.get("etag") ?? "" },
     });
@@ -334,7 +334,7 @@ describe.sequential("the church's name and branding over HTTP, without a restart
       compactLogo: null,
       logo: { mediaType: "image/svg+xml", url: logoUrl },
       name: CHURCH,
-      sidebar: "name",
+      sidebar: "both",
     });
 
     const served = await send("GET", logoUrl);
@@ -371,7 +371,7 @@ describe.sequential("the church's name and branding over HTTP, without a restart
       compactLogo: { mediaType: "image/svg+xml", url: compactUrl },
       logo: before.logo,
       name: CHURCH,
-      sidebar: "name",
+      sidebar: "both",
     });
     const served = await send("GET", compactUrl);
     expect(served.status).toBe(200);
@@ -447,7 +447,7 @@ describe.sequential("the church's name and branding over HTTP, without a restart
     const refused = await send("PUT", "/api/v1/installation/settings/sidebar", {
       cookie: ownerCookie,
       headers: { origin: "http://elsewhere.localhost:5173" },
-      json: { revision: before.sidebarRevision, sidebar: "both" },
+      json: { revision: before.sidebarRevision, sidebar: "name" },
     });
     expect(refused.status).toBe(403);
     expect(refused.body).toEqual({ code: "UNTRUSTED_ORIGIN" });

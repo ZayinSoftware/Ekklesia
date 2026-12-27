@@ -298,6 +298,10 @@ function png(size = 64): File {
   return new File([bytes], "logo.png", { type: "image/png" });
 }
 
+/** The sidebar's card while the church has set nothing and shows its name: the product's stands in
+ * (ADR 0144). */
+const STAND_IN = Object.freeze({ name: "Ekklesia" });
+
 /** The sidebar's identity card, as the shell shows it now. */
 function sidebarCard(): { readonly name?: string; readonly logo?: string } | undefined {
   const brand = query("shell-brand");
@@ -335,8 +339,8 @@ describe("Settings → Branding: the church's name (ADR 0129)", () => {
 
     expect(required("settings-section-branding").querySelector("h1")?.textContent).toBe("Branding");
     expect((required("branding-name") as HTMLInputElement).value).toBe("");
-    expect(sidebarCard()).toBeUndefined();
-    expect(titles.at(-1)).toBe("Branding settings");
+    expect(sidebarCard()).toEqual(STAND_IN);
+    expect(titles.at(-1)).toBe("Branding settings · Ekklesia");
 
     await typeName(`  ${NAME}  `);
     // Half a name is never applied for everyone (DESIGN §2.8).
@@ -390,7 +394,7 @@ describe("Settings → Branding: the church's name (ADR 0129)", () => {
     expect(document.activeElement).toBe(required("branding-name"));
   });
 
-  it("clears the name with an empty field, and every screen goes back to neutral wording", async () => {
+  it("clears the name with an empty field, and the product's stands in for it again (ADR 0144)", async () => {
     const { platform, titles } = await render("/settings/branding", { name: NAME });
     expect(sidebarCard()).toEqual({ name: NAME });
 
@@ -399,8 +403,8 @@ describe("Settings → Branding: the church's name (ADR 0129)", () => {
 
     expect(writes(platform)[0]?.body).toEqual({ name: null, revision: 0 });
     expect((required("branding-name") as HTMLInputElement).value).toBe("");
-    expect(sidebarCard()).toBeUndefined();
-    expect(titles.at(-1)).toBe("Branding settings");
+    expect(sidebarCard()).toEqual(STAND_IN);
+    expect(titles.at(-1)).toBe("Branding settings · Ekklesia");
   });
 
   it("says a name is too long while it is typed, and never sends it", async () => {
@@ -1594,7 +1598,7 @@ describe("a change whose answer is lost after the owner left its page", () => {
     await click("select-settings-branding");
     expect((required("branding-name") as HTMLInputElement).value).toBe("");
     expect(query("branding-logo-choose")).not.toBeNull();
-    expect(sidebarCard()).toBeUndefined();
+    expect(sidebarCard()).toEqual(STAND_IN);
     return commit;
   }
 
@@ -1639,7 +1643,7 @@ describe("a change whose answer is lost after the owner left its page", () => {
       "Branding could not be loaded",
     );
     expect(buttonsIn("settings-section-branding")).toEqual(["Retry"]);
-    expect(sidebarCard()).toBeUndefined();
+    expect(sidebarCard()).toEqual(STAND_IN);
 
     await click("branding-retry");
 
@@ -1696,7 +1700,7 @@ describe("a change whose answer is lost after the owner left its page", () => {
     await typeName(NAME);
     await leaveName();
     await click("select-overview");
-    expect(sidebarCard()).toBeUndefined();
+    expect(sidebarCard()).toEqual(STAND_IN);
 
     await commit.release();
 
@@ -1723,7 +1727,7 @@ describe("a change whose answer is lost after the owner left its page", () => {
     await click("select-overview");
 
     await commit.release();
-    expect(sidebarCard()).toBeUndefined();
+    expect(sidebarCard()).toEqual(STAND_IN);
 
     await act(async () => {
       history.push("/settings/branding");
@@ -1757,6 +1761,11 @@ describe("Settings → Navigation draws the sidebar choice as the sidebar would 
         (row) => row.textContent,
       ),
     };
+  }
+
+  /** How many times the picture draws the product's icon. */
+  function productIcons(): number {
+    return required("sidebar-choice-preview").querySelectorAll(".ek-shell-product-icon").length;
   }
 
   function note(): string | undefined {
@@ -1797,12 +1806,13 @@ describe("Settings → Navigation draws the sidebar choice as the sidebar would 
     expect(sidebarCard()).toBeUndefined();
   });
 
-  it("shows the real fallback without a logo, never a stand-in, and says what is missing", async () => {
+  it("shows what really stands in without a logo, and says what is missing", async () => {
     await render("/settings/navigation", { name: NAME, sidebar: "both" });
 
-    // Name and icon, and each logo choice, fall back to the name, as the sidebar does (ADR 0102 §9,
-    // ADR 0133).
-    expect(preview()).toMatchObject({ brand: "name", logo: undefined, name: NAME });
+    // Name and icon shows the product's icon beside the church's name, as the sidebar does (ADR
+    // 0144). Each logo choice falls back to the name (ADR 0133).
+    expect(preview()).toMatchObject({ brand: "both", logo: undefined, name: NAME });
+    expect(productIcons()).toBe(1);
     expect(note()).toBe("No icon yet");
     expect(required("sidebar-choice").getAttribute("aria-describedby")).toBe(
       required("sidebar-choice-note").id,
@@ -1810,24 +1820,34 @@ describe("Settings → Navigation draws the sidebar choice as the sidebar would 
     await chooseSidebar("logo");
     expect(preview()).toMatchObject({ brand: "name", logo: undefined, name: NAME });
     expect(note()).toBe("No logo yet");
+    expect(productIcons()).toBe(0);
     await chooseSidebar("compact-logo");
     expect(preview()).toMatchObject({ brand: "name", logo: undefined, name: NAME });
     expect(note()).toBe("No icon yet");
+    expect(productIcons()).toBe(0);
     expect(required("sidebar-choice-preview").querySelectorAll("img")).toHaveLength(0);
     await chooseSidebar("name");
     expect(note()).toBeUndefined();
     expect(required("sidebar-choice").getAttribute("aria-describedby")).toBeNull();
   });
 
-  it("shows no card at all while there is no name or logo, and never the product's name", async () => {
-    await render("/settings/navigation", { name: null, sidebar: "name" });
+  it("shows the product's name and icon while there is no name or logo, and still says so (ADR 0144)", async () => {
+    await render("/settings/navigation", { name: null, sidebar: "both" });
 
-    expect(preview().brand).toBeUndefined();
-    expect(preview().cardRow).toBe(false);
-    expect(note()).toBe("No name yet");
-    await chooseSidebar("both");
+    expect(preview()).toMatchObject({ brand: "both", logo: undefined, name: "Ekklesia" });
+    expect(productIcons()).toBe(1);
     expect(note()).toBe("No name or icon yet");
-    expect(required("sidebar-choice-section").textContent).not.toMatch(/ekklesia/iu);
+    await chooseSidebar("compact-logo");
+    expect(preview()).toMatchObject({ brand: "logo", logo: undefined, name: undefined });
+    expect(productIcons()).toBe(1);
+    expect(note()).toBe("No icon yet");
+    await chooseSidebar("name");
+    expect(preview()).toMatchObject({ brand: "name", logo: undefined, name: "Ekklesia" });
+    expect(productIcons()).toBe(0);
+    expect(note()).toBe("No name yet");
+    await chooseSidebar("hidden");
+    expect(preview().cardRow).toBe(false);
+    expect(productIcons()).toBe(0);
   });
 
   it("lists the installation's first two running modules beneath Overview, in the sidebar's order", async () => {
@@ -2054,13 +2074,57 @@ describe("Settings → Branding: the Icon beside the Logo (ADR 0133)", () => {
     );
   });
 
+  it("shows the product's icon in the Icon's tile until there is a logo, with nothing to remove (ADR 0144)", async () => {
+    const { platform } = await render("/settings/branding", { sidebar: "both" });
+    const tile = required("branding-compact-logo-tile");
+    const buttons = () =>
+      [...tile.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
+
+    // The name's field shows what stands in for the name, as a placeholder: nothing is stored.
+    const name = required("branding-name") as HTMLInputElement;
+    expect(name.value).toBe("");
+    expect(name.placeholder).toBe("Ekklesia");
+    expect(query("branding-compact-logo-product-icon")).not.toBeNull();
+    expect(buttons()).toEqual(["Upload icon"]);
+    // The Logo has no stand-in: its tile is the upload button alone.
+    expect(query("branding-logo-product-icon")).toBeNull();
+    expect(required("branding-logo-tile").textContent).toBe("Upload logo");
+    expect(sidebarCard()).toEqual(STAND_IN);
+    expect(query("shell-brand-product-icon")).not.toBeNull();
+
+    // The church's name takes over from the product's; the icon still stands in for its own.
+    await typeName(NAME);
+    await leaveName();
+    expect(sidebarCard()).toEqual({ name: NAME });
+    expect(query("shell-brand-product-icon")).not.toBeNull();
+    expect(query("branding-compact-logo-product-icon")).not.toBeNull();
+
+    // The church's own icon replaces it everywhere at once.
+    await chooseFile(png(), "branding-compact-logo");
+    expect(sidebarCard()).toEqual({
+      logo: `${apiBaseUrl}${platform.compactLogoPath()}`,
+      name: NAME,
+    });
+    expect(container.querySelector(".ek-shell-product-icon")).toBeNull();
+    expect(buttons()).toEqual(["Upload icon", "Remove icon"]);
+  });
+
+  it("leaves the Icon's tile empty while there is a Logo, which stands in for it", async () => {
+    await render("/settings/branding", { logo: true, sidebar: "both" });
+
+    expect(required("branding-compact-logo-tile").textContent).toBe("Upload icon");
+    expect(container.querySelector(".ek-shell-product-icon")).toBeNull();
+    // A church with a logo and no name isn't given the product's.
+    expect((required("branding-name") as HTMLInputElement).placeholder).toBe("Your church's name");
+  });
+
   it("takes an Icon dropped on its own tile, and checks it as it checks a chosen one", async () => {
     const { platform } = await render("/settings/branding", { name: NAME, sidebar: "both" });
 
     const refused = await dropFile(new File(["GIF89a"], "logo.gif", { type: "image/gif" }), {
       on: "branding-compact-logo-tile",
     });
-    expect(refused).toMatchObject({ highlighted: true, taken: true, words: "Upload icon" });
+    expect(refused).toMatchObject({ highlighted: true, taken: true });
     expect(required("branding-compact-logo-error").textContent).toBe(
       "The logo must be a PNG or SVG image.",
     );

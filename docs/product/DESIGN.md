@@ -53,6 +53,8 @@ Internal repositories, packages, diagnostics, logs, source code, and advanced sy
 
 Church branding in the Dashboard shell is optional. A church may show its logo/name or hide either/both.
 
+Until a church sets its own, the product's name and icon stand in for them in the Dashboard: in the sidebar, on the sign-in pages, in the browser tab, and in Settings → Branding. The church's own always comes first and replaces each part as it is set. They never show on a display, in an email, or in a module (ADR 0144).
+
 ### Preferred user-facing language
 
 Prefer neutral labels such as:
@@ -426,9 +428,9 @@ Collapsed state:
 - Navigation icons only.
 - Clear accessible tooltips/labels for icon-only controls.
 
-Sidebar branding has five settings, chosen at the top of Settings → Navigation beside a live picture of the sidebar (ADR 0134): Name (the default), Logo, Icon, Name and icon, or Hidden. Hidden removes the whole branding region and the space it takes, expanded and collapsed, and never substitutes product branding; the sidebar's collapse button then sits above the account area. It is a sidebar presentation preference only: the configured church name and logos stay stored and available for their other uses. Hidden was decided by the maintainer on 2026-12-04 (Stage 2.5a slice S4; ADR 0102 §9), the five settings on 2026-12-21 (ADR 0133), and the names Logo and Icon on 2026-12-25.
+Sidebar branding has five settings, chosen at the top of Settings → Navigation beside a live picture of the sidebar (ADR 0134): Name, Logo, Icon, Name and icon (the default, ADR 0144), or Hidden. Hidden removes the whole branding region and the space it takes, expanded and collapsed, and never substitutes product branding; the sidebar's collapse button then sits above the account area. It is a sidebar presentation preference only: the configured church name and logos stay stored and available for their other uses. Hidden was decided by the maintainer on 2026-12-04 (Stage 2.5a slice S4; ADR 0102 §9), the five settings on 2026-12-21 (ADR 0133), and the names Logo and Icon on 2026-12-25.
 
-Each setting names the logo it shows, so no second control picks one: Logo shows the church's Logo, its full logo or wordmark; Icon shows its Icon, a smaller emblem; and Name and icon shows the Icon beside the name. The collapsed sidebar shows the Icon for every setting that shows a logo. A setting whose logo isn't set uses the other logo, then the name, so the sidebar is never blank unless Hidden is chosen. A logo always keeps its own shape: never cropped, stretched, or held in a square when it is a wordmark.
+Each setting names the logo it shows, so no second control picks one: Logo shows the church's Logo, its full logo or wordmark; Icon shows its Icon, a smaller emblem; and Name and icon shows the Icon beside the name. The collapsed sidebar shows the Icon for every setting that shows a logo. A setting whose logo isn't set uses the other logo, then the name, so the sidebar is never blank unless Hidden is chosen. Until there is a logo of either kind, Name and icon shows the product's icon beside the name (ADR 0144). A logo always keeps its own shape: never cropped, stretched, or held in a square when it is a wordmark.
 
 No persistent top navigation bar is required for ordinary application navigation.
 
@@ -1837,7 +1839,7 @@ Installing a first-party module should produce a coherent working UI, not a back
 
 The following are considered locked unless intentionally revisited:
 
-1. Normal user-facing UI does not hard-code Ekklesia branding.
+1. Normal user-facing UI does not hard-code Ekklesia branding; the product's name and icon only stand in, in the Dashboard, until the church sets its own (ADR 0144).
 2. The design language is simple, minimal, modern, and calm.
 3. Dashboard administration is responsive.
 4. Desktop navigation is a collapsible left sidebar.
