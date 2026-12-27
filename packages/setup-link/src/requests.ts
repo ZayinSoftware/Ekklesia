@@ -294,6 +294,7 @@ const PROBLEMS = [
   "backups",
   "checks",
   "database",
+  "disk",
   "download",
   "health",
   "interrupted",

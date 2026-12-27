@@ -82,6 +82,10 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Nothing was lost.",
     title: "The database isn't ready",
   },
+  disk: {
+    advice: "Nothing was lost. Make some room on it, then try again.",
+    title: "This server's disk is full",
+  },
   download: {
     advice: "Check that the server has internet, and enough free space.",
     title: "The download didn't finish",

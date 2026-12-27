@@ -229,7 +229,7 @@ const did = async () => (await read("did")).trim().split("\n").filter(Boolean);
 /** What setup keeps on the disk, beside what it was opened with. */
 const kept = async () =>
   (await readdir(path.join(work, "home")))
-    .filter((name) => !["address", "checkout", "image", "release"].includes(name))
+    .filter((name) => !["address", "checkout", "image", "release", "spare"].includes(name))
     .sort();
 
 /** Every file there is, with what it holds. */
@@ -1167,6 +1167,38 @@ describe("the work", () => {
     expect(JSON.parse(await read("seen-2")).step).toBe("data-services");
     expect(after).toEqual({ address: "https://192.168.1.20", reach: "trial", stage: "account" });
     expect(await read("installer-arguments")).toBe(`install --answers ${work}/home/answers\n`);
+  });
+
+  it("says that this server's disk is full, now or when it stopped", async () => {
+    const stops = ['echo "==> [8/24] data-services: x"', "exit 1"];
+    expect(await start("install", ...stops)).toMatchObject({ problem: "database" });
+    await writeFile(path.join(work, "free"), "900000\n");
+    expect(await start("install", ...stops)).toMatchObject({ problem: "disk", stage: "stopped" });
+    await rm(path.join(work, "free"));
+    // A build leaves room again once it has failed.
+    const full = 'echo "ERROR: write /layer: no space left on device" >&2';
+    const after = await start("install", 'echo "==> [2/24] image: x"', full, "exit 1");
+    expect(after).toMatchObject({ problem: "disk", step: "image" });
+    // The installer wants more of it than nothing before it begins.
+    const wants = "less than 1 GiB is free for";
+    expect(await readFile(path.join(checkout, "deploy/ekklesia-install"), "utf8")).toContain(wants);
+    const refused = `echo "ekklesia-install: ${wants} /etc/ekklesia." >&2`;
+    expect(await start("install", refused, "exit 1")).toMatchObject({ problem: "disk" });
+  });
+
+  it("never has half of what it wrote down, whatever the disk has room for", async () => {
+    await state("stage=working", "job=install", "step=image", "address=https://grace.local");
+    const before = await read("home/state");
+    // The step is noted where a failure stops nothing by itself.
+    const half = 'cat() { (($# > 0)) || { head -c 9; return 1; }; command cat "$@"; }';
+    await run(`${half}\nsetup_facts_set step modules || true`);
+    expect(await read("home/state")).toBe(before);
+    // What is kept free for it makes way.
+    await run("setup_facts_set step modules");
+    expect(await read("home/spare")).toHaveLength(65536);
+    await run("head() { return 1; }; setup_facts_set step tls");
+    expect(await readdir(path.join(work, "home"))).not.toContain("spare");
+    expect(await read("home/state")).toContain("step=tls\n");
   });
 
   it("hands the account's password on, on standard input, and forgets it", async () => {
