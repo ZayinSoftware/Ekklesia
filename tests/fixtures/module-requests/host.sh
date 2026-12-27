@@ -62,6 +62,10 @@ verify_module_release() {
     module_refusal="module $1 $2's release could not be asked for"
     return 2
   fi
+  if [[ -e "$from/unpublished" ]]; then
+    module_refusal="module $1 has no published release v$2"
+    return 4
+  fi
   if [[ ! -f "$from/$4" ]]; then
     module_refusal="module $1 $2's release has no $4"
     return 3

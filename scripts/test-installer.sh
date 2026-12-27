@@ -5400,7 +5400,7 @@ m_offer() { # m_offer <version>: the digest of the offer of that version of exam
     "${m_requests}/told/modules.json"
 }
 offer="$(m_offer 0.1.0)"
-[[ "$offer" == "$(hrun sha256sum "${state_root}/${m}/module-offers/example/offer.json" | awk '{ print $1 }')" ]] ||
+[[ -n "$offer" && "$offer" == "$(hrun sha256sum "${state_root}/${m}/module-offers/example/offer.json" | awk '{ print $1 }')" ]] ||
   fail "the removed module's newest release that suits is not offered by its offer's SHA-256."
 pass "a module is removed as asked: its package and its record go, its data stays, the API is healthy without it, and its newest release that suits is offered"
 
