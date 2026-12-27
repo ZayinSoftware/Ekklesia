@@ -25,7 +25,6 @@ beforeEach(async () => {
     ["bin", "etc", "state/main/steps"].map((at) => mkdir(path.join(work, at), { recursive: true })),
   );
   await writeFile(path.join(work, "boot"), "this-start\n");
-  await writeFile(path.join(work, "lock"), "");
   await writeFile(path.join(work, "leases"), "ID CREATED AT LABELS\n");
   await writeFile(
     path.join(work, "bin", "ctr"),
@@ -43,6 +42,7 @@ afterEach(() => rm(work, { force: true, recursive: true }));
 const FAKES = `
 export PATH="$WORK/bin:$PATH"
 boot_id_file="$WORK/boot"
+lock_file="$WORK/.main.lock"
 etc_root="$WORK/etc" state_directory="$WORK/state/main" instance=main image_tag=ekklesia-main:release-1
 checkout="$CHECKOUT"
 sed() { if [[ "\${*: -1}" == /proc/stat ]]; then echo ${BOOT}; else command sed "$@"; fi; }
@@ -74,20 +74,21 @@ const did = async () =>
   (await readFile(path.join(work, "did"), "utf8").catch(() => "")).split("\n").filter(Boolean);
 const removed = async () =>
   (await did()).flatMap((line) => /^docker image rm (.*)$/u.exec(line)?.[1] ?? []);
-const lock = (content: string) => writeFile(path.join(work, "lock"), content);
-const BEGIN = 'docker_work_begins "$WORK/lock"';
+const FILE = ".main.docker-work";
+const says = (content: string) => writeFile(path.join(work, FILE), content);
+/** What is said there, or nothing once that file is gone. */
+const said = () => readFile(path.join(work, FILE), "utf8").catch(() => undefined);
+const BEGIN = 'docker_work_begins "$(docker_work_file)"';
 
 describe("Docker's work when the power failed", () => {
   it("is known by the start of the server it began in, until it is done", async () => {
-    expect(await run(`${BEGIN}; cat "$WORK/lock"; ${BEGIN}`)).toEqual({
+    expect(await run(`${BEGIN}; cat "$WORK/${FILE}"; ${BEGIN}`)).toEqual({
       code: 0,
       out: expect.stringMatching(/^this-start \d+\n$/u),
     });
     expect(await removed()).toEqual([]);
-    expect(await run(`docker_work_done "$WORK/lock"; cat "$WORK/lock"`)).toEqual({
-      code: 0,
-      out: "",
-    });
+    await run('docker_work_done "$(docker_work_file)"');
+    expect(await said()).toBeUndefined();
     // Everything is on the disk before it counts as done.
     expect((await did()).at(-1)).toBe("sync ");
     // The server started again since, with nothing under way.
@@ -97,7 +98,7 @@ describe("Docker's work when the power failed", () => {
   });
 
   it("is made again: every image it may have left half saved, and the hold on what it was downloading", async () => {
-    await lock(`the-start-before ${BOOT - 600}\n`);
+    await says(`the-start-before ${BOOT - 600}\n`);
     await writeFile(
       path.join(work, "leases"),
       [
@@ -109,7 +110,7 @@ describe("Docker's work when the power failed", () => {
         "",
       ].join("\n"),
     );
-    const { code, out } = await run(`${BEGIN} ekklesia-setup:1; cat "$WORK/lock"`);
+    const { code, out } = await run(`${BEGIN} ekklesia-setup:1; cat "$WORK/${FILE}"`);
     expect(code, out).toBe(0);
     expect(out).toMatch(/^This server went off while Docker was at work.*\nthis-start \d+\n$/u);
     // One that someone began since then goes on, and what containers and builds use is not touched.
@@ -140,8 +141,18 @@ describe("Docker's work when the power failed", () => {
     expect((await did()).join("\n")).not.toContain("image rm -");
   });
 
+  it("is still known after another run had the lock, which the server starts by itself", async () => {
+    await says(`the-start-before ${BOOT - 600}\n`);
+    const { code, out } = await run(
+      `( take_lock; note_lock_holder "$MODULES_RUN" )\ntake_lock\n${BEGIN}`,
+    );
+    expect(code, out).toBe(0);
+    expect(out).toContain("This server went off while Docker was at work");
+    expect((await removed()).length).toBeGreaterThan(5);
+  });
+
   it("keeps the installation's own image once that is recorded as done", async () => {
-    await lock(`the-start-before ${BOOT - 600}\n`);
+    await says(`the-start-before ${BOOT - 600}\n`);
     await writeFile(path.join(work, "state", "main", "steps", "image"), "inputs=abc\n");
     await run(BEGIN);
     const images = await removed();
@@ -156,7 +167,7 @@ describe("Docker's work when the power failed", () => {
     ["another's", "foreign", BOOT - 500, false],
     ["another installation's", "another-root", BOOT - 500, false],
   ])("starts with a new builder, but leaves what it didn't make: %s", async (_what, state, made, goes) => {
-    await lock(`the-start-before ${BOOT - 600}\n`);
+    await says(`the-start-before ${BOOT - 600}\n`);
     const created = new Date(made * 1000).toISOString();
     const { code, out } = await run(
       [
@@ -176,7 +187,7 @@ describe("Docker's work when the power failed", () => {
   });
 
   it("leaves a builder alone that another installation is building with", async () => {
-    await lock(`the-start-before ${BOOT - 600}\n`);
+    await says(`the-start-before ${BOOT - 600}\n`);
     await run(
       `builder_state() { echo ours; }; exec 8>>"$WORK/etc/.builder.ekklesia-install.lock"; flock 8; ${BEGIN}`,
     );
@@ -184,7 +195,7 @@ describe("Docker's work when the power failed", () => {
   });
 
   it("goes on where Docker keeps its images another way, or answers nothing", async () => {
-    await lock(`the-start-before ${BOOT - 600}\n`);
+    await says(`the-start-before ${BOOT - 600}\n`);
     await rm(path.join(work, "bin", "ctr"));
     expect((await run(`type() { return 1; }; docker() { return 1; }; ${BEGIN}`)).code).toBe(0);
   });
@@ -196,7 +207,7 @@ describe("a run that Docker was at work for", () => {
       [
         "require_root() { :; }; resolve_install_answers() { :; }; installation_id() { :; }; set_installation_id() { :; }",
         'for name in restored fenced upgrading rotating; do eval "refuse_${name}_instance() { :; }"; done',
-        `lock_file="$WORK/lock"; install_finish() { :; }; install_run() { ${end}; }`,
+        `install_finish() { :; }; install_run() { ${end}; }`,
         "command_install",
       ].join("\n"),
     );
@@ -206,7 +217,7 @@ describe("a run that Docker was at work for", () => {
     ["met with an error", "set -e; false"],
   ])("leaves nothing said when it %s", async (_what, end) => {
     expect((await install(end)).code).toBe(1);
-    expect(await readFile(path.join(work, "lock"), "utf8")).toBe("");
+    expect(await said()).toBeUndefined();
     // Everything is on the disk first, as when it is done.
     expect((await did()).at(-1)).toBe("sync ");
     // So nothing is made again after a restart of the server that was not a power cut.
@@ -217,19 +228,19 @@ describe("a run that Docker was at work for", () => {
 
   it.each(["KILL", "TERM"])("leaves it said when it is ended (%s)", async (signal) => {
     await install(`kill -${signal} $$; sleep 1`);
-    expect(await readFile(path.join(work, "lock"), "utf8")).toMatch(/^this-start \d+\n$/u);
+    expect(await said()).toMatch(/^this-start \d+\n$/u);
   });
 
   it.each([
     ["with nothing there yet", ""],
     ["with everything of its own", "id"],
   ])("is over once the instance is discarded, %s", async (_what, id) => {
-    await lock(`this-start ${BOOT + 60}\n`);
+    await says(`this-start ${BOOT + 60}\n`);
     const { code, out } = await run(
       [
-        `lock_file="$WORK/lock"; state_root="$WORK/state"; etc_directory="$WORK/etc/main"; confirm_name=main; project=test`,
+        `state_root="$WORK/state"; etc_directory="$WORK/etc/main"; confirm_name=main; project=test`,
         `require_root() { :; }; installation_id() { echo "${id}"; }; set_installation_id() { install_id="$1"; }`,
-        "for name in add_ingress_overlay add_backup_overlay refuse_foreign_directories refuse_foreign_resources managed_discard_check discard_backup_unit refuse_discard_with_backups volume_exists database_was_created write_cleanup_record recorded_network close_remote discard_remove_resources list_project_resources remove_maintenance_units remove_backup_service routing_endpoint_directory upgrade_image_tag previous_image_tag; do",
+        "for name in add_ingress_overlay add_backup_overlay refuse_foreign_directories refuse_foreign_resources managed_discard_check discard_backup_unit refuse_discard_with_backups volume_exists database_was_created write_cleanup_record recorded_network close_remote discard_remove_resources list_project_resources remove_maintenance_units remove_module_units remove_backup_service routing_endpoint_directory upgrade_image_tag previous_image_tag; do",
         '  eval "${name}() { :; }"',
         "done",
         "volume_exists() { return 1; }; database_was_created() { return 1; }; owned_directory() { return 0; }",
@@ -238,7 +249,7 @@ describe("a run that Docker was at work for", () => {
       ].join("\n"),
     );
     expect(code, out).toBe(0);
-    expect(await readFile(path.join(work, "lock"), "utf8")).toBe("");
+    expect(await said()).toBeUndefined();
   });
 });
 
