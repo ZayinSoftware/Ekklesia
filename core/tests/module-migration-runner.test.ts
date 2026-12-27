@@ -810,6 +810,34 @@ describe("module migration apply", () => {
     expect(approvals.requests).toEqual([]);
   });
 
+  it("applies only what was approved when every migration needs it, ADR 0143", async () => {
+    const first = migration("calendar", 0);
+    const second = migration("calendar", 1);
+    const inventory = aggregate({ id: "calendar", migrations: [first, second] });
+    const changed = new FakeMigrationDatabase();
+
+    const error = await captureRunnerError(
+      applyModuleMigrations({
+        aggregate: inventory,
+        approvals: new CapturingApprovalProvider([approvalFor(first)]),
+        approveEveryMigration: true,
+        database: changed,
+      }),
+      "MIGRATION_APPROVAL_REQUIRED",
+    );
+    expect(error.migrationIdentity).toBe(second.identity);
+    expect(changed.committedHistory).toEqual([]);
+
+    const approved = new FakeMigrationDatabase();
+    const result = await applyModuleMigrations({
+      aggregate: inventory,
+      approvals: new CapturingApprovalProvider([approvalFor(first), approvalFor(second)]),
+      approveEveryMigration: true,
+      database: approved,
+    });
+    expect(result.appliedCount).toBe(2);
+  });
+
   it("accepts an exact destructive approval bound to module, identity, and checksum", async () => {
     const destructive = migration("people", 0, { approvalRequired: true });
     const approvals = new CapturingApprovalProvider([approvalFor(destructive)]);

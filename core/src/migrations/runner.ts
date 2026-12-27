@@ -210,6 +210,11 @@ export interface PlanModuleMigrationsOptions {
 
 export interface ApplyModuleMigrationsOptions extends PlanModuleMigrationsOptions {
   readonly approvals?: MigrationApprovalProvider;
+  /**
+   * Whether every pending migration needs an exact approval, not only a destructive one: then what is
+   * applied is what was approved, and a plan that has changed since is refused whole (ADR 0143 §4).
+   */
+  readonly approveEveryMigration?: boolean;
   readonly lockTimeoutMs?: number;
   /**
    * Split-role mode (ADR 0084). The transaction first confirms it runs as `ownerRole`, and after the
@@ -632,9 +637,10 @@ function approvalRequest(migration: DiscoveredModuleMigration): MigrationApprova
 async function preflightApprovals(
   pending: readonly DiscoveredModuleMigration[],
   provider: MigrationApprovalProvider,
+  every: boolean,
 ): Promise<void> {
   const required = Object.freeze(
-    pending.filter((migration) => migration.approvalRequired).map(approvalRequest),
+    pending.filter((migration) => every || migration.approvalRequired).map(approvalRequest),
   );
   if (required.length === 0) {
     return;
@@ -734,7 +740,11 @@ export async function applyModuleMigrations(
     const pending = Object.freeze(
       options.aggregate.migrations.filter((migration) => !applied.has(migration.identity)),
     );
-    await preflightApprovals(pending, options.approvals ?? denyAllMigrationApprovals);
+    await preflightApprovals(
+      pending,
+      options.approvals ?? denyAllMigrationApprovals,
+      options.approveEveryMigration ?? false,
+    );
 
     const privileges = options.privileges;
     if (pending.length === 0 && privileges === undefined) {

@@ -18,6 +18,7 @@ import { fileURLToPath } from "node:url";
 import {
   isVersionCompatible,
   type ModuleManifest,
+  moduleManifestSchema,
   safeParseModuleManifest,
 } from "@ekklesia/contracts";
 import {
@@ -35,6 +36,11 @@ import {
   type ModulePackageHost,
 } from "./module-package-host.js";
 import { discoverModuleMigrations, ModuleMigrationDiscoveryError } from "./migration-discovery.js";
+import {
+  introduceLaterManifest,
+  introduceModule,
+  type ModuleIntroduction,
+} from "./module-offer.js";
 import {
   type ModulePackageArchive,
   ModulePackageArchiveError,
@@ -648,9 +654,18 @@ export async function verifyInstalledModulePackage(
   });
 }
 
-export async function verifyModulePackage(
-  options: VerifyModulePackageOptions,
-): Promise<ModulePackageVerificationResult> {
+interface ReadModulePackage {
+  readonly archive: ModulePackageArchive;
+  readonly archiveSha256: string;
+  readonly files: ReadonlyMap<string, Buffer>;
+  readonly metadata: ModulePackageMetadata;
+}
+
+/** The archive itself, decided from its bytes alone: its digest, its safety, its metadata, and every
+ * payload file against that metadata. Nothing is written. */
+async function readModulePackage(
+  options: Pick<VerifyModulePackageOptions, "archivePath" | "expectedSha256">,
+): Promise<ReadModulePackage> {
   let compressed: Buffer;
   try {
     compressed = await readFile(options.archivePath);
@@ -679,42 +694,86 @@ export async function verifyModulePackage(
 
   const metadata = readMetadata(files);
   checkPayload(metadata, files);
+  return { archive, archiveSha256, files, metadata };
+}
+
+type CandidateDiscoveryOptions = Pick<
+  Parameters<typeof discoverModules>[0],
+  "moduleSdkVersion" | "modulesDirectory" | "modulesDirectoryRequired" | "platformVersion"
+>;
+
+/** Writes the candidate, alone, to an inventory of its own under `scratch` (never module storage),
+ * and runs the same static validation the platform runs. A module that requires another module is
+ * validated with its dependencies when it is installed. Nothing is executed. */
+async function validateCandidate(
+  scratch: string,
+  read: ReadModulePackage,
+  platform: ModulePackagePlatform,
+): Promise<{
+  readonly discovered: Awaited<ReturnType<typeof discoverModules>>[number];
+  readonly discoveryOptions: CandidateDiscoveryOptions;
+}> {
+  const modulesDirectory = path.join(scratch, "candidates");
+  await mkdir(modulesDirectory, { mode: 0o755 });
+  await writeTree(path.join(modulesDirectory, read.metadata.module.id), read.archive);
+
+  const discoveryOptions = {
+    moduleSdkVersion: platform.moduleSdkVersion,
+    modulesDirectory,
+    modulesDirectoryRequired: true,
+    platformVersion: platform.platformVersion,
+  } as const;
+  try {
+    const [discovered] = await discoverModules(discoveryOptions);
+    if (discovered === undefined) {
+      fail("MODULE_PACKAGE_MODULE_INVALID");
+    }
+    await discoverModuleMigrations(discoveryOptions);
+    return { discovered, discoveryOptions };
+  } catch (error) {
+    if (error instanceof ModulePackageVerificationError) {
+      throw error;
+    }
+    fail("MODULE_PACKAGE_MODULE_INVALID", discoveryIssueCodes(error));
+  }
+}
+
+async function extractPackage(extractTo: string, archive: ModulePackageArchive): Promise<void> {
+  let created = false;
+  try {
+    await mkdir(extractTo, { mode: 0o755 });
+    created = true;
+    await rm(extractTo, { recursive: true });
+    await writeTree(extractTo, archive);
+  } catch {
+    // Never leave a partial module directory behind; never remove one this call did not create.
+    if (created) {
+      await rm(extractTo, { force: true, recursive: true }).catch(() => undefined);
+    }
+    fail("MODULE_PACKAGE_EXTRACTION_FAILED");
+  }
+}
+
+export async function verifyModulePackage(
+  options: VerifyModulePackageOptions,
+): Promise<ModulePackageVerificationResult> {
+  const read = await readModulePackage(options);
+  const { archive, files, metadata } = read;
   const manifest = checkIdentity(archive, metadata, files);
   checkCompatibility(metadata, manifest, files, options.platform);
 
   const scratch = await createExecutionScratch(options.executionScratchDirectory ?? tmpdir());
   try {
-    // The candidate alone, in a scratch inventory of its own: never module storage.
-    const modulesDirectory = path.join(scratch, "candidates");
-    await mkdir(modulesDirectory, { mode: 0o755 });
-    await writeTree(path.join(modulesDirectory, metadata.module.id), archive);
-
-    const discoveryOptions = {
-      moduleSdkVersion: options.platform.moduleSdkVersion,
-      modulesDirectory,
-      modulesDirectoryRequired: true,
-      platformVersion: options.platform.platformVersion,
-    } as const;
-    let entrypoints: Record<string, string>;
-    try {
-      // The same static validation the platform runs, against this package alone. A module that
-      // requires another module is validated with its dependencies when it is installed.
-      const [discovered] = await discoverModules(discoveryOptions);
-      if (discovered === undefined) {
-        fail("MODULE_PACKAGE_MODULE_INVALID");
-      }
-      await discoverModuleMigrations(discoveryOptions);
-      entrypoints = {
-        server: discovered.entrypoints.server,
-        ...(discovered.entrypoints.schema ? { schema: discovered.entrypoints.schema } : {}),
-        ...(discovered.entrypoints.jobs ? { jobs: discovered.entrypoints.jobs } : {}),
-      };
-    } catch (error) {
-      if (error instanceof ModulePackageVerificationError) {
-        throw error;
-      }
-      fail("MODULE_PACKAGE_MODULE_INVALID", discoveryIssueCodes(error));
-    }
+    const { discovered, discoveryOptions } = await validateCandidate(
+      scratch,
+      read,
+      options.platform,
+    );
+    const entrypoints = {
+      server: discovered.entrypoints.server,
+      ...(discovered.entrypoints.schema ? { schema: discovered.entrypoints.schema } : {}),
+      ...(discovered.entrypoints.jobs ? { jobs: discovered.entrypoints.jobs } : {}),
+    };
 
     // Executed only now, and first in isolation: a schema is imported in this process below only
     // after the probe proved it loads on its own.
@@ -726,30 +785,124 @@ export async function verifyModulePackage(
     }
 
     if (options.extractTo !== undefined) {
-      const extractTo = options.extractTo;
-      let created = false;
-      try {
-        await mkdir(extractTo, { mode: 0o755 });
-        created = true;
-        await rm(extractTo, { recursive: true });
-        await writeTree(extractTo, archive);
-      } catch {
-        // Never leave a partial module directory behind; never remove one this call did not create.
-        if (created) {
-          await rm(extractTo, { force: true, recursive: true }).catch(() => undefined);
-        }
-        fail("MODULE_PACKAGE_EXTRACTION_FAILED");
-      }
+      await extractPackage(options.extractTo, archive);
     }
   } finally {
     await rm(scratch, { force: true, recursive: true });
   }
 
   return Object.freeze({
-    archiveSha256,
+    archiveSha256: read.archiveSha256,
     fileCount: metadata.files.length,
     moduleId: metadata.module.id,
     target: metadata.target,
     version: metadata.module.version,
   });
+}
+
+export type ModulePackageInspection = ModulePackageVerificationResult &
+  (
+    | {
+        /** The package passed every check that can be made without running it. */
+        readonly suits: true;
+        readonly manifest: ModuleManifest;
+      }
+    | {
+        /** A sound package that needs another platform than this one: a range that does not admit it,
+         * or a manifest version it does not read yet. Nothing more was checked. */
+        readonly suits: false;
+        readonly introduction: ModuleIntroduction;
+      }
+  );
+
+/** The newest manifest version this platform reads. */
+const NEWEST_MANIFEST_VERSION = Math.max(
+  ...moduleManifestSchema.options.map((option) => option.shape.manifestVersion.value),
+);
+
+/**
+ * A manifest of a version later than this platform reads: what introduces the module, each field held
+ * to the rule every version gives it, and nothing else. `undefined` for any other manifest.
+ */
+function laterManifestIntroduction(raw: unknown): ModuleIntroduction | undefined {
+  if (
+    !isRecord(raw) ||
+    !Number.isInteger(raw.manifestVersion) ||
+    (raw.manifestVersion as number) <= NEWEST_MANIFEST_VERSION
+  ) {
+    return undefined;
+  }
+  return introduceLaterManifest(raw);
+}
+
+/** The candidate is alone here, so a module it requires is always missing: that says nothing of the
+ * package, and what is installed beside it is checked when the change is planned. */
+function onlyNeedsOtherModules(error: unknown): boolean {
+  return (
+    error instanceof ModulePackageVerificationError &&
+    error.issueCodes.length > 0 &&
+    error.issueCodes.every(
+      (code) => code === "MODULE_CAPABILITY_MISSING" || code === "MODULE_DEPENDENCY_MISSING",
+    )
+  );
+}
+
+/**
+ * Checks a module package without running any of its code (ADR 0143 §4), to tell a person what it is
+ * and what it can do before they are asked to install it: everything `verifyModulePackage` checks but
+ * the load of its entrypoints, which an installation does before anything is installed. A package made
+ * for another platform version isn't an error here: the module is introduced, and `suits` says so. Nor
+ * is one that requires another module, which only what is installed with it can answer.
+ */
+export async function inspectModulePackage(
+  options: Omit<VerifyModulePackageOptions, "loadTimeoutMs">,
+): Promise<ModulePackageInspection> {
+  const read = await readModulePackage(options);
+  const { archive, files, metadata } = read;
+  const result = {
+    archiveSha256: read.archiveSha256,
+    fileCount: metadata.files.length,
+    moduleId: metadata.module.id,
+    target: metadata.target,
+    version: metadata.module.version,
+  };
+
+  const later = laterManifestIntroduction(parseJson(files.get(MODULE_MANIFEST_FILENAME)));
+  if (later !== undefined) {
+    if (
+      archive.topLevel !== metadata.module.id ||
+      later.id !== metadata.module.id ||
+      later.version !== metadata.module.version
+    ) {
+      fail("MODULE_PACKAGE_IDENTITY_MISMATCH");
+    }
+    return Object.freeze({ ...result, introduction: later, suits: false });
+  }
+
+  const manifest = checkIdentity(archive, metadata, files);
+  const { moduleSdk, platform } = manifest.compatibility;
+  if (
+    !isVersionCompatible(options.platform.platformVersion, platform) ||
+    !isVersionCompatible(options.platform.moduleSdkVersion, moduleSdk)
+  ) {
+    return Object.freeze({ ...result, introduction: introduceModule(manifest), suits: false });
+  }
+  checkCompatibility(metadata, manifest, files, options.platform);
+
+  const scratch = await createExecutionScratch(options.executionScratchDirectory ?? tmpdir());
+  try {
+    try {
+      await validateCandidate(scratch, read, options.platform);
+    } catch (error) {
+      if (!onlyNeedsOtherModules(error)) {
+        throw error;
+      }
+    }
+    if (options.extractTo !== undefined) {
+      await extractPackage(options.extractTo, archive);
+    }
+  } finally {
+    await rm(scratch, { force: true, recursive: true });
+  }
+  return Object.freeze({ ...result, manifest, suits: true });
 }
