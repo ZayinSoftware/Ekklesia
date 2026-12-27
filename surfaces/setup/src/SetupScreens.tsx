@@ -14,6 +14,7 @@ import { BackupsScreen } from "./BackupsScreen.js";
 import { AnotherKeyScreen, KEYS_AT_CLOUDFLARE } from "./CloudflareScreen.js";
 import { BACKUP_FINE, canReturn, PASSWORD_HINT, PROBLEM, WAITS } from "./copy.js";
 import { deviceKind, TRUST } from "./device.js";
+import { useScreen } from "./history.js";
 import { Icon } from "./icons.js";
 import { KitAskScreen } from "./KitGiven.js";
 import { KitScreen } from "./KitScreen.js";
@@ -254,8 +255,17 @@ function WorkingScreen(props: SetupScreensProps): ReactElement {
   );
 }
 
+const NONE: readonly "found"[] = [];
+
 function ShortWorkScreen(props: SetupScreensProps & { readonly job: SetupJob }): ReactElement {
   const { step, title } = workOf(props.job);
+  const { replace } = useScreen(NONE);
+  // What is found is shown next, whichever screen had it looked for.
+  useEffect(() => {
+    if (props.job === "find") {
+      replace("found");
+    }
+  }, [props.job, replace]);
   return (
     <Step current={step} steps={stepsIn(props.state)} title={title}>
       <p className="setup-waiting">
