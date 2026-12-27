@@ -175,11 +175,11 @@ describe("restore: the keys repository's copy of the signing key, proved (§15 s
       // Listed, its repository's identifier read, the copy read and proved; then the identifier and the
       // copy read again by the verification, with the same K and line.
       expect(await installation.lines("restic-calls")).toEqual([
-        "church-server-keys snapshots --json --host church-server --tag signing-key",
-        "church-server-keys cat config",
-        `church-server-keys dump ${NEWER} /signing-key.pem`,
-        "church-server-keys cat config",
-        `church-server-keys dump ${NEWER} /signing-key.pem`,
+        "church-server-keys/ekklesia snapshots --json --host church-server --tag signing-key",
+        "church-server-keys/ekklesia cat config",
+        `church-server-keys/ekklesia dump ${NEWER} /signing-key.pem`,
+        "church-server-keys/ekklesia cat config",
+        `church-server-keys/ekklesia dump ${NEWER} /signing-key.pem`,
       ]);
       expect(await installation.read("new/state/restored/restore-key")).toMatch(
         new RegExp(
@@ -350,8 +350,8 @@ describe("restore: the keys repository's copy of the signing key, proved (§15 s
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain("restore-audit-key: done, and verified again");
     expect(await installation.lines("restic-calls")).toEqual([
-      "church-server-keys cat config",
-      `church-server-keys dump ${NEWER} /signing-key.pem`,
+      "church-server-keys/ekklesia cat config",
+      `church-server-keys/ekklesia dump ${NEWER} /signing-key.pem`,
     ]);
     for (const [settings, line, refusal] of [
       // A mistyped K opens nothing: the step runs again, and says so.

@@ -5,8 +5,12 @@
   [ADR 0136](../architecture/decisions/0136-one-installation-in-charge-move-cancel-and-return.md)
   (which server is in charge), and accepted with them. A slice marked **ADR** builds on what they decide,
   and merges after them. The others change nothing they decide.
-- Each slice merges on the maintainer's approval of its own pull request. ROADMAP's *Future installation
-  experience* changes in one of its own.
+- Each slice is reviewed on its own, in a pull request on top of the one it needs. The maintainer approves
+  them in five parts, once every pull request of a part has passed its review, and a part merges on that
+  approval (decided 2026-12-27): (1) the backup states and the one recovery kit; (2) setting up a server;
+  (3) bringing a church back from a backup; (4) moving, cancelling and going back; (5) the Dashboard's side,
+  another address, and the acceptance runs. ROADMAP's *Future installation experience* changes in a pull
+  request of its own.
 
 **The goal:** a church administrator or volunteer installs, keeps, restores and moves Ekklesia alone,
 from the browser. A church never loses access because the person who installed it is away.
@@ -149,7 +153,7 @@ The maintainer's second message, after approving the screens.
 
 ## 2. The slices
 
-Each is its own pull request with its own tests. A release is useful without the next one.
+Each has its own tests. A release is useful without the next one.
 
 ### Release A: a new church server, from the browser
 
