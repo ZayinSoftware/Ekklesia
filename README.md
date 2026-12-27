@@ -1030,9 +1030,11 @@ schemes, and corners scale from one `radius.scale` token. Displays stay light.
 landing page at `/settings` that summarises the installation — paired displays, installed modules,
 how the navigation is organized, whether email is being sent — and links to where each is changed;
 the platform's Branding, Email, Displays, Navigation, Discover, and System; and
-each module's settings at `/settings/<module-id>`. Discover is where modules are found and installed
-(`/settings/discover`), with Installed and Updates beneath it (`/settings/discover/installed`,
-`/updates`); configuring a module is its own Settings page. **Settings → Displays** sets up, pairs, and revokes
+each module's settings at `/settings/<module-id>`. **Settings → Discover**
+([ADR 0143](docs/architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)) shows every
+module there is for this installation, and a platform owner installs one there; **Installed**, beneath
+it, turns a module off and on, or removes it and keeps its data. Configuring a module is its own
+Settings page. **Settings → Displays** sets up, pairs, and revokes
 display screens, whatever modules are installed: a new screen opens the platform's own
 `/display/setup` and shows a code; *Add display* names it and, optionally, chooses which installed
 module it shows; the paired displays show what each shows and when it was last seen

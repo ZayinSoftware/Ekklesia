@@ -2,6 +2,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemoryHostHistory, type MemoryHostHistory } from "../src/browser/host-history.js";
 import { ModulesPage } from "../src/browser/ModulesPages.js";
+import { SHELL_STYLESHEET } from "../src/browser/shell-styles.js";
 import type { DiscoverView } from "../src/dashboard-routes.js";
 import { type DashboardSettings, NO_SETTINGS_ACCESS } from "../src/host-protocol.js";
 import {
@@ -24,7 +25,10 @@ declare global {
  */
 
 const NOW = new Date("2026-12-31T12:00:00Z");
-const TIMING = { busyAfterMs: 40, longAfterMs: 40, pollMs: 2, rereadMs: [10] };
+/** Nothing is slow, however slow this computer is. */
+const TIMING = { busyAfterMs: 60_000, longAfterMs: 60_000, pollMs: 2, rereadMs: [10] };
+/** Everything is soon slow. */
+const IMPATIENT = { ...TIMING, busyAfterMs: 20, longAfterMs: 20 };
 const BACK = { href: "/settings", label: "Back to Settings", onBack: () => undefined };
 const SETTINGS: DashboardSettings = {
   access: NO_SETTINGS_ACCESS,
@@ -92,6 +96,7 @@ async function render(
     readonly pages?: readonly string[];
     readonly settings?: DashboardSettings;
     readonly revision?: number;
+    readonly timing?: typeof TIMING;
   } = {},
 ): Promise<void> {
   const config = configs.get(server) ?? {
@@ -110,7 +115,7 @@ async function render(
         onModulesChanged={onModulesChanged}
         revision={options.revision ?? 0}
         settings={options.settings ?? SETTINGS}
-        timing={TIMING}
+        timing={options.timing ?? TIMING}
         view={options.view ?? "browse"}
       />,
     );
@@ -160,6 +165,11 @@ describe("Discover", () => {
     // The last look went well, so nothing is said about it.
     expect(query("discover-look-line")).toBeNull();
     expect(query("discover-unavailable")).toBeNull();
+  });
+
+  it("keeps the cards inside a phone's screen", () => {
+    const rule = /\.ek-shell-modules \{([^}]*)\}/u.exec(SHELL_STYLESHEET)?.[1];
+    expect(rule).toContain("grid-template-columns: minmax(0, 1fr)");
   });
 
   it("offers Install only to an owner", async () => {
@@ -376,7 +386,7 @@ describe("installing", () => {
 
   it("can be put away while the server is busy, and still says when it fails", async () => {
     const server = createModuleServer();
-    await render(server);
+    await render(server, { timing: IMPATIENT });
     await click("install-announcements");
     await click("module-change-confirm");
     await until(() =>
@@ -393,7 +403,7 @@ describe("installing", () => {
 
   it("says when the server is away for longer than usual", async () => {
     const server = createModuleServer();
-    await render(server);
+    await render(server, { timing: IMPATIENT });
     await click("install-announcements");
     await click("module-change-confirm");
     await until(() => expect(server.asked).toHaveLength(1));
@@ -450,6 +460,24 @@ describe("Installed", () => {
     await click(`installed-actions-${id}`);
     return items;
   };
+
+  it("names the module that is turned off when another can't start without it", async () => {
+    await show(
+      createModuleServer({
+        installed: [
+          {
+            ...INSTALLED.countdown,
+            neededBy: [{ id: "songs", name: "Songs" }],
+            on: false,
+            state: "disabled",
+          },
+          { ...INSTALLED.countdown, id: "songs", name: "Songs", state: "blocked" },
+        ],
+      }),
+    );
+    expect(said("installed-module-countdown")).toContain("Off");
+    expect(said("installed-module-songs")).toContain("Needs Countdown");
+  });
 
   it("lists what is there, how it stands, and what this person can do", async () => {
     const server = createModuleServer({

@@ -2434,6 +2434,11 @@ html:has(.ek-shell-mobile-bar) {
 
 /* Discover and Installed (ADR 0143): a card for each module there is to add, a row for each that is
    there, and the window a change goes through. */
+.ek-shell-modules {
+  /* As wide as the page, never as wide as the cards could be. */
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .ek-shell-modules:focus {
   outline: none;
 }

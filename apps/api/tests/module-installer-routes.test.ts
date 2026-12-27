@@ -247,7 +247,7 @@ function harness(
     /** The Dashboard's own requests, as a signed-in owner's browser sends them. */
     dashboard: {
       apiBaseUrl: ORIGIN,
-      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+      fetch: (async (input: string | URL | Request, init?: RequestInit) => {
         const headers = new Headers(init?.headers);
         headers.set("cookie", "session=owner");
         headers.set("origin", ORIGIN);

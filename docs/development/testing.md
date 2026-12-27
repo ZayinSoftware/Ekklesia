@@ -786,9 +786,9 @@ The Stage 1 review corrections
 ([ADR 0064](../architecture/decisions/0064-stage-1-shell-review-corrections.md)) are proven here:
 
 - `surfaces/shell/tests/dashboard-routes.test.ts` reads Discover's own page at `/settings/discover`,
-  Installed and Updates beneath it, and `/settings/discover/browse` only as an alias that respells to
-  `/settings/discover`; and `/settings/general` only as an alias for Branding, which respells to
-  `/settings/branding` (ADR 0129).
+  Installed beneath it, and `/settings/discover/browse` and `/settings/discover/updates` only as
+  aliases that respell to `/settings/discover` and `/settings/discover/installed` (ADR 0127); and
+  `/settings/general` only as an alias for Branding, which respells to `/settings/branding` (ADR 0129).
 - `surfaces/shell/tests/settings-navigation.test.tsx` covers:
   - the Settings overview's summaries, read only for what the person may see;
   - Discover with no Browse child, its parent and child marking, and the collapsed rail showing
@@ -804,6 +804,20 @@ The Stage 1 review corrections
   `accent-color`, and the strong accent for the selected state.
 - None of these defects showed until the product was assembled, so a change to the shell's layout
   also gets a real-browser look at wide, collapsed, and phone widths in Light and Dark.
+
+Installing and removing modules from the Dashboard
+([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)) is proven here:
+
+- `surfaces/shell/tests/modules-pages.test.tsx` covers Discover and Installed: what each person may
+  do, each change followed from its question to its result, a page opened while a change runs, and
+  every way a change ends.
+- `surfaces/shell/tests/module-installer-protocol.test.ts` holds what the Dashboard reads and asks for
+  to the exact answers of the API, and `apps/api/tests/module-installer-routes.test.ts` runs those
+  same requests against the real routes.
+- `surfaces/shell/tests/server-presence.test.ts` and `server-away.test.tsx` cover the short absence of
+  a server that starts again: which answers mean it, the line that says so, and what is read again
+  once it is back.
+- The server's side is in [the API's guide](api.md) and `deploy/README.md`.
 
 The second review's corrections
 ([ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)) are

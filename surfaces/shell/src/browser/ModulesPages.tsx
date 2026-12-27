@@ -204,7 +204,7 @@ function InstalledRow(props: {
 }): ReactElement {
   const { controls, history, module, settings, view } = props;
   const change = controls.change?.module.id === module.id ? controls.change : undefined;
-  const badge = installedBadge(module);
+  const badge = installedBadge(module, view.installed);
   const go = (destination: DashboardDestination) => () => history.push(dashboardPath(destination));
   const items: ActionMenuItem[] = [
     ...(settings.modules.some(({ available, id }) => id === module.id && available)

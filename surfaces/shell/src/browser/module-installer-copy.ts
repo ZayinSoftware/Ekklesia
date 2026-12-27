@@ -54,9 +54,10 @@ export function needsModules(needs: readonly NamedModule[]): string {
   return `Needs ${together(needs)} first`;
 }
 
-/** What is said of an installed module that doesn't simply run. */
+/** What is said of an installed module that doesn't simply run. `installed` is every one there is. */
 export function installedBadge(
   module: InstalledModule,
+  installed: readonly InstalledModule[],
 ): { readonly label: string; readonly tone: EkklesiaStatusTone } | undefined {
   if (module.restartRequired) {
     return { label: module.on ? "On after a restart" : "Off after a restart", tone: "info" };
@@ -66,8 +67,15 @@ export function installedBadge(
       return undefined;
     case "disabled":
       return { label: "Off", tone: "neutral" };
-    case "blocked":
-      return { label: "Can’t start", tone: "warning" };
+    case "blocked": {
+      const needs = installed.filter(
+        ({ neededBy, state }) => state !== "running" && neededBy.some(({ id }) => id === module.id),
+      );
+      return {
+        label: needs.length > 0 ? `Needs ${together(needs)}` : "Can’t start",
+        tone: "warning",
+      };
+    }
   }
 }
 
