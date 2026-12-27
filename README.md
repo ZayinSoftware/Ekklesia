@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ekklesia-logo-dark.svg">
+  <img src="docs/assets/ekklesia-logo.svg" alt="" width="88" height="88">
+</picture>
+
 # Ekklesia
 
 > [!WARNING]
