@@ -214,7 +214,7 @@ replace() {
   in_charge second hope.local
   pass "the old server stopped by itself"
   lab_setup first
-  lab_person phone back --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-2.pdf --paper \
+  lab_person phone back --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-2.pdf --paper --anyway \
     --storage church-nas --certificate /devices/phone/hope.crt
   in_charge first hope.local
   lab_wait 15 "the second server stops by itself" is_off second
@@ -279,7 +279,7 @@ move() {
   lab_person phone add late --name hope.local --certificate /devices/phone/hope.crt
   rows first "$lab/rows-late"
   lab_power_on second
-  lab_person new-phone restore --link "$lab_link" --kit /kits/kit-3.pdf --until "The other server is running again"
+  lab_person new-phone restore --link "$lab_link" --kit /kits/kit-3.pdf --until "The old server is still running"
   in_charge first hope.local
   pass "the new server took nothing over from one that was in charge again"
 

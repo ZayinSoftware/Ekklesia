@@ -28,6 +28,8 @@ const { positionals, values: options } = parseArgs({
   options: {
     /** Another kit: the one a new kit replaces, or the one a restore is given. */
     "old-kit": text,
+    /** Brings it back although the other server still runs, which then stops by itself. */
+    anyway: { type: "boolean", default: false },
     certificate: text,
     code: text,
     device: text,
@@ -175,11 +177,11 @@ function setupPage({ page, shot }) {
     return kit;
   };
 
-  /** An older backup is chosen once the other server is off. The newest can come back before that. */
+  /** Until the other server is off, or has been moved from. */
   const stillRunning = async () => {
-    await press(options.older === undefined ? "Restore anyway" : "Check again");
+    await press(options.anyway ? "Restore anyway" : "Check again");
     await page.waitForTimeout(3_000);
-    return options.older === undefined;
+    return options.anyway;
   };
 
   /** Chooses the storage that was found, or types it when its folder is not the usual one. */
