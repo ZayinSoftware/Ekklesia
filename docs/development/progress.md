@@ -1051,6 +1051,18 @@ avatar image are not part of this. **Your access** (`/account/access`, also in t
 lists what you can do and why — from a role, given to you directly, or for everyone — and *Can I…?*
 checks one thing, anywhere or in one of your own areas. It is not recorded, and changes nothing.
 
+**The module installer** ([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md),
+Stage 1's completion milestone) has two parts. On the server, `ekklesia-install maintenance modules`
+looks at the releases of the catalog's modules about once a day. It checks each one's release
+authorization, package and migration plan, and keeps the newest that suits as an offer. It installs
+exactly the offer it is asked for, updates a module to it, or removes a module and keeps its data. A
+change that fails is undone, the tables an update changed included, and one that a power cut interrupts is finished or undone when the host is back. The API stops
+at once when it is told to, even while an open page keeps asking. **Settings →
+Discover** and **Installed** ask for it: the owner sees in plain words what a module can do, and follows
+the change to its end, also over the seconds the API is away. The owner can go back to the version
+before an update that changed nothing stored. Whoever could use a module can again once it is back, and
+a start that fails suspends nobody's access ([Modules from the Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
+
 ## Stage 2: accounts, access, and data protection
 
 Stage 2 (accounts, roles, administration without a permanent owner, protected content, enrollment,
