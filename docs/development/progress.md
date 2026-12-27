@@ -973,9 +973,9 @@ the platform's Branding, Email, Displays, Navigation, Discover, and System; and
 each module's settings at `/settings/<module-id>`. **Settings → Discover**
 ([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)) shows every
 module there is for this installation, and a platform owner installs one there; **Installed**, beneath
-it, updates a module, goes back to the version before, turns it off and on, or removes it and keeps its
-data. Configuring a module is its own Settings page. **Settings → Displays** sets up, pairs, and revokes
-display screens, whatever modules are installed: a new screen opens the platform's own
+it, updates a module, turns it off and on, or removes it and keeps its data. Configuring a module is its
+own Settings page. **Settings → Displays** sets up, pairs, and revokes display screens, whatever
+modules are installed: a new screen opens the platform's own
 `/display/setup` and shows a code; *Add display* names it and, optionally, chooses which installed
 module it shows; the paired displays show what each shows and when it was last seen
 ([ADR 0064](../architecture/decisions/0064-stage-1-shell-review-corrections.md),
