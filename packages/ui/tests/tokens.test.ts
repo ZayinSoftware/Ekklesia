@@ -177,6 +177,19 @@ describe("text controls never make iOS Safari zoom (ADR 0065)", () => {
     );
   });
 
+  it("lets a multi-line text box grow downwards only, with the phone size it shares", () => {
+    const box = ruleBody(".ek-control--multiline");
+    expect(box).toContain("height: auto");
+    expect(box).toContain("resize: vertical");
+    expect(box).toContain("min-height: var(--ekklesia-control-height-md)");
+    // It overrides the one-line control's height only by coming after it.
+    expect(EKKLESIA_UI_STYLESHEET.indexOf("\n.ek-control--multiline {")).toBeGreaterThan(
+      EKKLESIA_UI_STYLESHEET.indexOf("\n.ek-control {"),
+    );
+    // Its text takes the shared control's phone size, so it sets no size of its own.
+    expect(box).not.toContain("font-size");
+  });
+
   it("puts each overlay on its layer, so none sinks under the Dashboard's navigation (ADR 0072)", () => {
     const rule = (selector: string): string => {
       const start = EKKLESIA_UI_STYLESHEET.indexOf(`\n${selector} {`);
