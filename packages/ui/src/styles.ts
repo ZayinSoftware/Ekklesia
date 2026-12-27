@@ -187,6 +187,17 @@ export const EKKLESIA_UI_STYLESHEET = `
   border-color: ${designToken("border.strong")};
 }
 
+/* A text box of several lines: as tall as its rows, and taller when a person drags it. It never gets
+   shorter than a one-line control, nor wider than its field. */
+.ek-control--multiline {
+  display: block;
+  height: auto;
+  line-height: ${designToken("typography.line-height-normal")};
+  min-height: ${designToken("control.height-md")};
+  padding-block: ${designToken("spacing.sm")};
+  resize: vertical;
+}
+
 /*
  * Text a person types is never smaller than 16px on a phone or a touch screen. iOS Safari zooms the
  * whole page into any focused text field whose font is smaller than that, and leaves it zoomed after
@@ -713,6 +724,9 @@ export const EKKLESIA_UI_STYLESHEET = `
 .ek-page-header__copy {
   display: grid;
   gap: ${designToken("spacing.xs")};
+  min-width: 0;
+  /* A long email address or name in a page's heading must not widen the page. */
+  overflow-wrap: anywhere;
 }
 
 .ek-page-header__eyebrow {

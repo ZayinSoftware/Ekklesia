@@ -38,6 +38,8 @@ export interface UserAccount {
   readonly id: number;
   /** An organization owner: matches an `OrganizationAdmin` bypass actor, and administers every repository. */
   readonly orgAdmin: boolean;
+  /** The time zone GitHub knows for the user (an IANA name), which it writes a ruleset's times in. */
+  readonly timeZone?: string;
 }
 
 export interface AppAccount {
