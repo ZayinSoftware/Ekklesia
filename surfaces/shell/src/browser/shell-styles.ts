@@ -1027,6 +1027,8 @@ export const SHELL_STYLESHEET = `
   gap: ${designToken("spacing.sm")};
   grid-template-rows: auto 1fr auto;
   min-width: 0;
+  /* A card says names people chose, and one long word must not widen the page. */
+  overflow-wrap: anywhere;
   padding: ${designToken("spacing.lg")};
 }
 
