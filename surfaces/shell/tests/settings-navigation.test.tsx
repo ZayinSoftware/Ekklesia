@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { HostApp } from "../src/browser/HostApp.js";
 import { createMemoryHostHistory, type MemoryHostHistory } from "../src/browser/host-history.js";
 import { createMemoryHostViewport } from "../src/browser/host-viewport.js";
+import { SHELL_STYLESHEET } from "../src/browser/shell-styles.js";
 import { createMemorySidebarPreference } from "../src/browser/sidebar-preference.js";
 import { type DashboardSettings, NO_SETTINGS_ACCESS } from "../src/host-protocol.js";
 import { act, beginSteps, endSteps } from "./support/react-steps.js";
@@ -301,6 +302,10 @@ const current = () =>
   );
 
 describe("the Settings landing page", () => {
+  it("wraps a long name inside its card, since the page never scrolls sideways", () => {
+    expect(SHELL_STYLESHEET).toMatch(/\n\.ek-shell-summary \{[^}]*overflow-wrap: anywhere;/u);
+  });
+
   it("is a real page, not a redirect: an overview of the installation, not a copy of the sidebar", async () => {
     const { history, titles, calls } = await render("/settings");
     await settle();
