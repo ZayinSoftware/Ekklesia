@@ -15409,9 +15409,9 @@ move_ready() {
   free="$(backup_share_free)"
   [[ -z "$free" ]] || ((free >= BACKUP_SHARE_SPARE_KIB)) ||
     die "the backup share has $(size_words "$free") free, and the move's backup needs at least $(size_words "$BACKUP_SHARE_SPARE_KIB"). Free some room there first. Nothing was changed."
-  take_own_anchors
+  take_own_anchors any
   ((own_anchors)) ||
-    die "this server took the installation over a few minutes ago, and has not copied an audit checkpoint of its own to the backup share yet. Try again in a few minutes; nothing was changed."
+    die "there is no audit checkpoint of this server beside its backups yet, and a restore needs one. The first comes by itself, a few minutes after the installation: try again then. Nothing was changed."
   doctor_refusal_note="; nothing was stopped or changed"
   act_doctor
   doctor_refusal_note=""
@@ -19466,11 +19466,12 @@ release_anchors_lock() {
 # copy there is the old host's. It can hold checkpoints from after the backup the takeover restored, and
 # only a copy of this host's own shows that they are what that restore lost (ADR 0122 §2): a check would
 # stop on a history that is as it should be. own_anchors says whether there is one; every other
-# installation's copies are its own. Call it plainly, with the instance's lock held.
+# installation's copies are its own. With `any`, one made here must have one too: a move, whose backup
+# could not be restored without it. Call it plainly, with the instance's lock held.
 own_anchors=1
 take_own_anchors() {
   own_anchors=1
-  [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover ]] || return 0
+  [[ "${1-}" == any || (-f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover) ]] || return 0
   [[ ! "$(marker_get "$(anchors_status_file)" through)" =~ ^[0-9]+$ ]] || return 0
   take_anchors_lock
   set +e

@@ -2081,6 +2081,9 @@ compose() {
       details: "the backup share cannot be reached, and a move goes through it.",
       problem: "backups",
     });
+    const early = "there is no audit checkpoint of this server beside its backups yet, and more";
+    await installer(`echo 'ekklesia-install: ${early}' >&2`, "exit 1");
+    expect(await works("plan", `${backups}; ${checked}`)).toMatchObject({ problem: "unchecked" });
     await installer("echo 'ekklesia-install: something else.' >&2", "exit 1");
     expect(await works("plan", `${backups}; ${checked}`)).toMatchObject({ problem: "checks" });
     expect(await asks({ ask: "home" })).toEqual({ ok: true });
