@@ -1101,7 +1101,7 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
       // The claims (ADR 0136 §1): one claim by its name, all of them, and a server's sign of life. A
       // look that fails says so, and is never "none".
       'there="$(find . -mindepth 1 -maxdepth 1 -name "$name" -printf x)" || exit 1',
-      `find . -mindepth 1 -maxdepth 1 "(" -name "*.claim" -o -name "*.seal" ")" -printf "%f\\n"' sh "$claims_root" "$install_id" 2>/dev/null)" ||`,
+      `find . -mindepth 1 -maxdepth 1 "(" -name "*.claim" -o -name "*.outcome" ")" -printf "%y %f\\n"' sh "$claims_root" "$install_id" 2>/dev/null)" ||`,
       'seen="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf "%Ts")" || exit 1',
       'there="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf x)" || exit 1',
       'found="$(find "$1" -mindepth 1 -maxdepth 1 -type f -print 2>/dev/null)" || return 1',
