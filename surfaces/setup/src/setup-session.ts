@@ -85,7 +85,7 @@ export class SetupSession {
       return;
     }
     const { code, server } = waiting;
-    const returnKey = this.#options.returnKeys.read(server);
+    const returnKey = this.#options.returnKeys.read(server) ?? this.#returnKey;
     if (returnKey !== undefined) {
       // A scanned code comes second: the browser that paired is let in by its own key alone.
       this.#returnKey = returnKey;
@@ -126,10 +126,7 @@ export class SetupSession {
       if (attempt.signal.aborted) {
         return;
       }
-      if (kind === "return" && error instanceof PairingError && error.reason !== "lost") {
-        // Another setup on the same address, or one that is over.
-        this.#options.returnKeys.forget(server);
-        this.#returnKey = undefined;
+      if (kind === "return" && this.#refused(server, error)) {
         if (code !== undefined) {
           await this.#pair(server, "code", code);
           return;
@@ -139,6 +136,17 @@ export class SetupSession {
       }
       this.#failed(server, error);
     }
+  }
+
+  /** Whether the server doesn't know the return key: another setup on the same address, or one that is over. */
+  #refused(server: SetupServer, error: unknown): boolean {
+    const refused =
+      error instanceof PairingError && (error.reason === "ended" || error.reason === "mismatch");
+    if (refused) {
+      this.#options.returnKeys.forget(server);
+      this.#returnKey = undefined;
+    }
+    return refused;
   }
 
   #begin(): AbortController {
@@ -169,19 +177,25 @@ export class SetupSession {
   }
 
   async #welcomed(server: SetupServer, link: ServerLink, attempt: AbortController): Promise<void> {
-    const { page, returnKey } = link.welcome;
-    let kept = true;
-    if (returnKey !== undefined) {
-      kept = this.#options.returnKeys.keep(server, returnKey);
-      this.#returnKey = returnKey;
+    if (attempt.signal.aborted) {
+      // The person opened another link meanwhile. What this server gave is left unused.
+      link.close();
+      return;
     }
+    const { page, returnKey } = link.welcome;
+    const kept = returnKey === undefined || this.#options.returnKeys.keep(server, returnKey);
     if (page !== this.#options.page && !kept) {
       // The server's own page would have no way in. Its code still works in another browser.
       link.close();
       this.#show({ kind: "trouble", problem: "storage", server });
       return;
     }
+    this.#returnKey = returnKey ?? this.#returnKey;
     await link.kept();
+    if (attempt.signal.aborted) {
+      link.close();
+      return;
+    }
     this.#waiting = { server };
     if (page !== this.#options.page) {
       attempt.abort();
@@ -228,8 +242,7 @@ export class SetupSession {
         if (attempt.signal.aborted) {
           return;
         }
-        if (error instanceof PairingError && error.reason !== "lost") {
-          this.#options.returnKeys.forget(server);
+        if (this.#refused(server, error)) {
           break;
         }
       }

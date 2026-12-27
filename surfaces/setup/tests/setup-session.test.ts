@@ -14,21 +14,30 @@ const SERVER: SetupServer = { address: "192.168.1.20", port: 8443 };
 const CODE = "R3HNV6EC";
 const KEY = createReturnKey();
 
-/** A server in one variable: what it answers to the next attempts, and what it was asked. */
-function fakeServer(page = "main") {
+/**
+ * A server in one variable: what it answers to the next attempts, and what it was asked. `slowly` holds
+ * back its welcome, or its word that the code is used up.
+ */
+function fakeServer(
+  page = "main",
+  slowly: { ready?: Promise<void>; welcome?: Promise<void> } = {},
+) {
   const asked: [PairingSecretKind, string][] = [];
+  const links: ServerLink[] = [];
   const answers: (Error | "pair")[] = [];
   let drop: (how: "lost" | "replaced") => void = () => undefined;
   const link = (kind: PairingSecretKind): ServerLink => {
     const over = new Promise<"lost" | "replaced">((resolve) => {
       drop = resolve;
     });
-    return {
+    const made: ServerLink = {
       close: vi.fn(),
-      kept: vi.fn(async () => undefined),
+      kept: vi.fn(async () => slowly.ready),
       over,
       welcome: { kind: "welcome", page, ...(kind === "code" ? { returnKey: KEY } : {}) },
     };
+    links.push(made);
+    return made;
   };
   const connect: Connect = async (_server, kind, secret) => {
     asked.push([kind, secret]);
@@ -36,9 +45,10 @@ function fakeServer(page = "main") {
     if (answer !== "pair") {
       throw answer;
     }
+    await slowly.welcome;
     return link(kind);
   };
-  return { answers, asked, connect, drop: (how: "lost" | "replaced") => drop(how) };
+  return { answers, asked, connect, drop: (how: "lost" | "replaced") => drop(how), links };
 }
 
 function memoryStorage(): Storage {
@@ -49,6 +59,11 @@ function memoryStorage(): Storage {
     setItem: (name: string, value: string) => kept.set(name, value),
   } as unknown as Storage;
 }
+
+const keepsNothing = () =>
+  createReturnKeys(() => {
+    throw new Error("This browser keeps nothing.");
+  });
 
 let returnKeys: ReturnKeys;
 let openPage: ReturnType<typeof vi.fn<SetupSessionOptions["openPage"]>>;
@@ -202,9 +217,7 @@ describe("a visit to the setup page", () => {
   });
 
   it("comes back by itself after the connection was lost, also where nothing can be kept", async () => {
-    returnKeys = createReturnKeys(() => {
-      throw new Error("This browser keeps nothing.");
-    });
+    returnKeys = keepsNothing();
     const { answers, asked, connect, drop } = fakeServer();
     const session = visit(connect);
     session.open(`#192.168.1.20/${CODE}`);
@@ -233,6 +246,78 @@ describe("a visit to the setup page", () => {
     expect(session.view()).toEqual({ kind: "trouble", problem: "unreachable", server: SERVER });
   });
 
+  it("comes back when the person tries again after that, also where nothing can be kept", async () => {
+    returnKeys = keepsNothing();
+    const { answers, asked, connect, drop } = fakeServer();
+    const session = visit(connect, { retryDelaysMs: [0, 0] });
+    session.open(`#192.168.1.20/${CODE}`);
+    await settled();
+    answers.push(new UnreachableError(), new UnreachableError());
+    drop("lost");
+    await settled();
+    expect(session.view().kind).toBe("trouble");
+    session.retry();
+    await settled();
+    expect(session.view().kind).toBe("paired");
+    // The code is used up, so only the key opens it.
+    expect(asked.map(([kind]) => kind)).toEqual(["code", "return", "return", "return"]);
+    expect(asked.at(-1)).toEqual(["return", KEY]);
+  });
+
+  it("keeps the key also when the word that the code is used up got lost", async () => {
+    returnKeys = keepsNothing();
+    const { asked, connect } = fakeServer("main", {
+      ready: Promise.reject(new PairingError("lost")),
+    });
+    const session = visit(connect);
+    session.open(`#192.168.1.20/${CODE}`);
+    await settled();
+    expect(session.view()).toEqual({ kind: "trouble", problem: "lost", server: SERVER });
+    session.retry();
+    await settled();
+    expect(asked).toEqual([
+      ["code", CODE],
+      ["return", KEY],
+    ]);
+  });
+
+  it("never offers one server's key to another", async () => {
+    returnKeys = keepsNothing();
+    const { asked, connect } = fakeServer();
+    const session = visit(connect);
+    session.open(`#192.168.1.20/${CODE}`);
+    await settled();
+    session.open("#192.168.1.21");
+    await settled();
+    expect(session.view()).toMatchObject({ kind: "code", server: { address: "192.168.1.21" } });
+    expect(asked).toEqual([["code", CODE]]);
+  });
+
+  it("asks for the code once the server no longer knows the key", async () => {
+    const { answers, asked, connect, drop } = fakeServer();
+    const session = visit(connect);
+    session.open(`#192.168.1.20/${CODE}`);
+    await settled();
+    answers.push(new PairingError("ended"));
+    drop("lost");
+    await settled();
+    expect(session.view()).toEqual({ kind: "trouble", problem: "lost", server: SERVER });
+    session.retry();
+    expect(session.view()).toEqual({ kind: "code", server: SERVER });
+    expect(asked.map(([kind]) => kind)).toEqual(["code", "return"]);
+  });
+
+  it("keeps its key when the server is only busy", async () => {
+    const { answers, connect } = fakeServer();
+    returnKeys.keep(SERVER, KEY);
+    answers.push(new PairingError("busy"));
+    const session = visit(connect);
+    session.open("#192.168.1.20");
+    await settled();
+    expect(session.view()).toEqual({ kind: "trouble", problem: "busy", server: SERVER });
+    expect(returnKeys.read(SERVER)).toBe(KEY);
+  });
+
   it("does not take the connection back from another tab by itself", async () => {
     const { asked, connect, drop } = fakeServer();
     const session = visit(connect);
@@ -258,9 +343,7 @@ describe("a visit to the setup page", () => {
   });
 
   it("does not use up the code when the other page would have no way in", async () => {
-    returnKeys = createReturnKeys(() => {
-      throw new Error("This browser keeps nothing.");
-    });
+    returnKeys = keepsNothing();
     const { connect } = fakeServer("0.2.12");
     const session = visit(connect);
     session.open(`#192.168.1.20/${CODE}`);
@@ -280,5 +363,36 @@ describe("a visit to the setup page", () => {
     session.open("#192.168.1.21");
     expect(signals.map((signal) => signal.aborted)).toEqual([true]);
     expect(session.view()).toMatchObject({ kind: "code", server: { address: "192.168.1.21" } });
+  });
+
+  it.each([
+    ["welcome", "main"],
+    ["welcome", "0.2.12"],
+    ["ready", "main"],
+    ["ready", "0.2.12"],
+  ] as const)("leaves one server for another also when its %s comes late (page %s)", async (late, page) => {
+    let arrive: () => void = () => undefined;
+    const { asked, connect, links } = fakeServer(page, {
+      [late]: new Promise<void>((resolve) => {
+        arrive = resolve;
+      }),
+    });
+    const session = visit(connect);
+    session.open(`#192.168.1.20/${CODE}`);
+    await settled();
+    session.open("#192.168.1.21");
+    const now = session.view();
+    expect(now).toMatchObject({ kind: "code", server: { address: "192.168.1.21" } });
+    arrive();
+    await settled();
+    expect(session.view()).toBe(now);
+    expect(openPage).not.toHaveBeenCalled();
+    expect(links).toHaveLength(1);
+    expect(links[0]?.close).toHaveBeenCalledOnce();
+    // The code is used up only for a browser that stayed.
+    expect(links[0]?.kept).toHaveBeenCalledTimes(late === "ready" ? 1 : 0);
+    session.enter("AAAAAAAA");
+    expect(session.view()).toMatchObject({ server: { address: "192.168.1.21" } });
+    expect(asked.at(-1)).toEqual(["code", "AAAAAAAA"]);
   });
 });
