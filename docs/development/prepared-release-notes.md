@@ -150,6 +150,12 @@ Such a run stopped before it acted on the verification, and running it again wen
 
 No migration, and no API, permission, or module contract changes.
 
+## The first backup always starts when the installer says so (#394)
+
+**For operators:** when backups are set up, the installer starts the first one as it ends. When another of
+the installation's own tasks was running at that moment, the first backup could start up to 15 minutes
+later. It now waits for that task, which takes a few seconds.
+
 ## Restoring an installation that was restored before, onto another host (#240)
 
 **For operators:** a restore of a backup taken by an installation that was itself restored before
