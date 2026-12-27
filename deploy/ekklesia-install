@@ -19751,7 +19751,8 @@ share_is_ours() (
   place_is_ours "$claims_root" ||
     die "this installation's backups are not on that share. For another place, leave the one there is first (ekklesia-install maintenance leave-share); nothing was changed."
   backup_mount_point() { claims_mount_point; }
-  [[ -z "$(backup_share_write_check)" ]] ||
+  # A full one is still this installation's: its login can be changed before there is room again.
+  said="$(backup_share_write_check)" && [[ -z "$said" || "$said" == full ]] ||
     die "a file could not be written to the backup share and removed again. Give its account permission to change files there; nothing was changed."
 )
 
