@@ -70,6 +70,8 @@ export interface KitRecord {
   data: string;
   anchors: string;
   keys: string;
+  /** The keys repository's directory beside the kits' records: `ekklesia`, or a later kit's own. */
+  keysPlace?: string;
   signingKey: string;
 }
 
@@ -84,6 +86,7 @@ export function kitRecord(code: string, record: KitRecord): string {
     `data=${record.data}`,
     `anchors=${record.anchors}`,
     `keys=${record.keys}`,
+    `keys-place=${record.keysPlace ?? "ekklesia"}`,
     `signing-key=${record.signingKey}`,
     "",
   ].join("\n");

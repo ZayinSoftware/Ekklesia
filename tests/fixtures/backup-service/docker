@@ -10,6 +10,8 @@
 #     `refused unsigned` or `refused signing-key-other` unless that key signed it, as Core's reader
 #     answers. Nothing at all while $WORK/fake/checkpoint-reader-down exists. Each check is logged to
 #     $WORK/checkpoint-checks: the copy's digest, its path, and the key's path or `-`.
+#     A `run` of restic on `/repository` is a restore's: ./restic on that directory of the share, which it
+#     must mount read-only.
 #   - `compose up` starts the server when its configuration label differs from the running one.
 #   - `compose run ... restic` runs ./restic, the fake restic beside this file, as the container would:
 #     with the run's credentials mount as RESTIC_REPOSITORY_FILE and RESTIC_PASSWORD_FILE, any other
@@ -53,6 +55,14 @@ run)
     echo "$line"
     [[ "$line" != refused* ]]
     exit
+  fi
+  if [[ " $* " == *" --repo /repository "* ]]; then
+    for argument; do
+      [[ "$argument" != *:/repository:ro ]] || export FAKE_DIRECTORY="${argument%:/repository:ro}"
+    done
+    [[ -n "${FAKE_DIRECTORY-}" && " $* " == *" --password-file /dev/stdin "* ]] || exit 125
+    while [[ "$1" != --no-lock ]]; do shift; done
+    exec "$here/restic" "$@"
   fi
   user="${*: -1}"
   password="$(cat)"
