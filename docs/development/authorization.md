@@ -383,6 +383,11 @@ integration layer depends on authorization. The one exception is the relationshi
 `account.displayNames` requests the resolver only: every lookup still evaluates
 `core.accounts.display-names.read` for the request's principal.
 
+**Manifest version 11** adds each permission's `label` and `access`
+(`placedPermissionDeclarationSchema`): its row and box in the matrix a role is edited as (ADR 0128 §2).
+Like a description, they are presentation only, and authorization never reads them. Everything below
+about version 10 holds for version 11 too (`isClassifiedManifest`).
+
 Core reads version 10 (Stage 2 implementation plan, task 5), and **nothing above changes**:
 
 - `composePlatformPermissionRegistry` registers a version 10 permission's `id`, `baseline`, and
@@ -886,7 +891,7 @@ The role store's codes map as follows:
 
 ## Scoped delegation and scope labels (ADR 0095)
 
-Task 18b. A module that declares scope types (manifest version 10) provides a **scope directory**
+Task 18b. A module that declares scope types (manifest version 10 or later) provides a **scope directory**
 for each during `register` (`context.scopes.directory(type, { labels, contains? })`; see
 [Module development](../module-development/README.md#scope-directories-labels-and-containment)). Core
 stores no hierarchy and no label: it asks the owning module.

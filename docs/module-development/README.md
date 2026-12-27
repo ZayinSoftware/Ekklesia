@@ -499,13 +499,13 @@ without executing module code:
 
 ```json
 {
-  "manifestVersion": 10,
+  "manifestVersion": 11,
   "id": "calendar",
   "name": "Calendar",
   "version": "0.1.0",
   "compatibility": {
-    "platform": "^0.2.0",
-    "moduleSdk": "^0.2.0"
+    "platform": ">=0.2.13 <0.3.0",
+    "moduleSdk": ">=0.2.13 <0.3.0"
   },
   "dependencies": {
     "modules": {
@@ -531,12 +531,25 @@ without executing module code:
   "permissions": [
     {
       "id": "calendar.events.read",
+      "label": "Events",
+      "access": "read",
       "baseline": "restricted",
       "description": "Read calendar events.",
       "protection": "internal"
     },
     {
+      "id": "calendar.events.write",
+      "label": "Events",
+      "access": "write",
+      "implies": ["calendar.events.read"],
+      "baseline": "restricted",
+      "description": "Create and change calendar events.",
+      "protection": "internal"
+    },
+    {
       "id": "calendar.display.view",
+      "label": "Display",
+      "access": "read",
       "baseline": "authenticated",
       "description": "View the calendar display.",
       "protection": "internal"
@@ -561,6 +574,14 @@ without executing module code:
       "description": "Renders an upcoming-events slide for a signage timeline."
     }
   ],
+  "externalConnections": [
+    {
+      "id": "maps",
+      "name": "OpenStreetMap",
+      "purpose": "Shows where an event is."
+    }
+  ],
+  "dataReadableBy": [],
   "navigation": {
     "icon": "calendar",
     "pages": [
@@ -608,9 +629,11 @@ module release. Capability dependencies use semantic-version ranges. Optional me
 may be absent; if it is installed, its capability version must be compatible.
 
 `manifestVersion` (`packages/contracts/src/module-manifest.ts`) is required and selects exactly one
-strict schema: **10**, the current version and what a new module declares, or **9** or **8**, which
-stay accepted so released modules keep working unchanged
-([ADR 0063](../architecture/decisions/0063-module-navigation-contract-manifest-v9.md)). Version 10
+strict schema: **11**, the current version and what a new module declares, or **10**, **9** or **8**,
+which stay accepted so released modules keep working unchanged
+([ADR 0063](../architecture/decisions/0063-module-navigation-contract-manifest-v9.md)). Version 11
+is version 10 plus the additions described in
+[Manifest version 11](#manifest-version-11-rows-outside-services-and-going-back). Version 10
 classifies every permission and bucket and adds the declarations described in
 [Manifest version 10](#manifest-version-10-permissions-accounts-and-audit). Version 9 is
 version 8 plus the optional `navigation` field; a version 8 manifest that names `navigation` is
@@ -645,6 +668,52 @@ module's own HTTP routes ([HTTP routes](#http-routes)) and creating relationship
 module's own business logic ([Relationship grants](#relationship-grants)) are described below; this
 section only makes a declared permission *usable* through Core's existing, generic surface.
 
+### Manifest version 11: rows, outside services, and going back
+
+**Manifest version 11** is version 10 with four fields, all **required**, so that you have decided each
+one. Nothing else about version 10 changes: everything under
+[Manifest version 10](#manifest-version-10-permissions-accounts-and-audit) holds for version 11 too.
+Core reads it from **0.2.13**, so its platform range starts there
+([Compatibility ranges](#compatibility-ranges)).
+
+| Field | Meaning | Decided by |
+| --- | --- | --- |
+| `permissions[].label` | The permission's row in the matrix a role is edited as: a short name in plain words, 1 to 24 characters, such as "Events" | [ADR 0128](../architecture/decisions/0128-roles-as-a-read-write-permission-matrix.md) §2 |
+| `permissions[].access` | The box it fills in that row: `read` or `write` | ADR 0128 §2 |
+| `externalConnections` | The outside services your module talks to: `{ id, name, purpose }`. The owner reads `name` (up to 40 characters) and `purpose` (one short sentence, up to 80) before installing it. `[]` when it talks to none. | ADR 0143 |
+| `dataReadableBy` | The exact earlier versions of your module that can go on working with everything this version may have stored. `[]` when you have proven none. | ADR 0143 |
+
+To move from version 10: change `10` to `11`, start both ranges at `0.2.13`, give every permission a
+`label` and an `access`, and add the two lists.
+
+**Rows.** Permissions with the same `label` form one row, with at most one `read` and one `write`. When
+a row has both, the write must name the read in its own `implies`, so that Write always includes Read.
+A row may hold only one of them. A permission that is neither the plain reading nor the plain changing
+of an area, such as publishing, gets a row of its own. Both fields are presentation only: authorization
+never reads them, so changing one never changes what anyone may do.
+
+**Outside services are a statement, never a grant.** Declaring one opens nothing, and Core does not
+enforce the list: a service your module uses without declaring it is a defect in your module. Name the
+service as people know it, and say what it is used for, not how.
+
+**Name a version in `dataReadableBy` only when a test proves it.** An owner may go back to the version
+before when an update disappoints, and that version then works on the data the newer one wrote. Having
+no migration proves nothing: a new value in an old column can break the older version too. So your
+integration test must store everything the new version can store, and then run each version you name on
+it. The list stays in the manifest from release to release, so the test proves every version it names
+each time, or you take that version out.
+
+Each entry is an exact version, never a range, listed once, and earlier than your module's own version.
+While `version` is exactly `0.0.0-development`, which a module's `main` states between releases, the
+order isn't checked; the release commit states the real version, and there it is.
+
+Each rule is refused with a stable code: `MANIFEST_PERMISSION_ROW_DUPLICATED`,
+`MANIFEST_PERMISSION_ROW_WRITE_MUST_IMPLY_READ`, `MANIFEST_EXTERNAL_CONNECTION_DUPLICATED`,
+`MANIFEST_DATA_READABLE_BY_DUPLICATED`, and `MANIFEST_DATA_READABLE_BY_NOT_EARLIER`.
+
+**What loading means today.** Core validates and keeps these fields. The matrix, and the Dashboard's
+use of the two lists, arrive with the releases that build them.
+
 ### Manifest version 10: permissions, accounts, and audit
 
 Stage 2 adds **manifest version 10**
@@ -656,10 +725,10 @@ reads it beside versions 8 and 9.
 **Which Core loads it.** Release 0.2.9 published the contract, but its Core refuses a version 10
 module. Core reads version 10 from **0.2.10**, the first release that includes Stage 2 task 5.
 Loading is not everything, though: account events, route scopes, scope directories, and relationship
-grants all arrived in **0.2.12**, the first release on npm. Declare `"platform": ">=0.2.12 <0.3.0"`,
-as the template does. `moduleSdk` is the oldest Module SDK whose API your code uses (the template's
-`>=0.2.12 <0.3.0`); at runtime the SDK is always the platform's own version, so the platform range
-decides where the module loads. A version 10 manifest
+grants all arrived in **0.2.12**, the first release on npm, so a version 10 module that uses them
+declares `"platform": ">=0.2.12 <0.3.0"`. `moduleSdk` is the oldest Module SDK whose API your code
+uses; at runtime the SDK is always the platform's own version, so the platform range decides where the
+module loads. A version 10 manifest
 whose platform range admits anything older is refused
 (`MANIFEST_COMPATIBILITY_PLATFORM_PRECEDES_MANIFEST_VERSION`): an older Core would refuse the whole
 module, and a refused module stops the platform from starting. See
@@ -842,11 +911,12 @@ So the range is a promise to every installation:
   | 8 | 0.2.0 |
   | 9 | 0.2.6 |
   | 10 | 0.2.10 |
+  | 11 | 0.2.13 |
 
-  A version 10 manifest that admits anything older is refused. Versions 8 and 9 are not refused for
+  A version 10 or 11 manifest that admits anything older is refused. Versions 8 and 9 are not refused for
   this, because modules made from earlier templates declared `^0.2.0`, but `pnpm doctor` names them.
 - **End it before the next minor release, until you have tested on it.** Before 1.0 a minor release
-  may break modules, so write `>=0.2.12 <0.3.0` and widen it in a release you have tested on the next
+  may break modules, so write `>=0.2.13 <0.3.0` and widen it in a release you have tested on the next
   minor line. `pnpm doctor` names each installed module whose range excludes the next minor
   (`modules.compatibility`), and Ekklesia's release workflow refuses to release a version that a
   first-party module's latest release excludes (#153).
@@ -1948,8 +2018,8 @@ wildcard/all-method registration.
 
 ### Scoped routes and checking access in your handler
 
-A permission whose version 10 declaration accepts scope types (`"scopes": ["example.board"]`) can be
-held for one board and not the others (ADR 0076 §2, §7). Core decides every scoped question with its
+A permission whose declaration accepts scope types (`"scopes": ["example.board"]`, from manifest version
+10) can be held for one board and not the others (ADR 0076 §2, §7). Core decides every scoped question with its
 one evaluator (ADR 0094); your module says **where the scope comes from**, never who may pass.
 
 **The route's `scope`** says which holders its gate lets in:
@@ -2027,7 +2097,7 @@ const visible = await context.authorization.filter("example.notes.read", rows, (
 Core stores no hierarchy and no name for your scopes. When it explains someone's access, it asks
 your module what a scope is called, and whether the viewer may know it. When an administrator makes
 someone a manager of one of your scopes (`core.authorization.roles.assign` or `grants.manage` held at
-`example.board:youth`), it asks your module what lies within it. A module whose version 10 manifest
+`example.board:youth`), it asks your module what lies within it. A module whose manifest (version 10 or later)
 declares scope types receives `context.scopes` during `register`, and provides one **directory** per
 type it declares (ADR 0095):
 
@@ -2106,7 +2176,7 @@ A **relationship grant** is access your module gives because of a relationship i
 board, a team, or a rota (ADR 0076 §4, ADR 0096). Your module writes the relationship and the grant
 **in the same database transaction**, so they commit together or not at all.
 
-**Declare it.** Mark the permission `"relationshipGrantable": true` in your version 10 manifest. Only
+**Declare it.** Mark the permission `"relationshipGrantable": true` in your manifest (version 10 or later). Only
 your own permissions can be. Core never approves it from your manifest: a new permission's flag waits
 until the host operator accepts it (`pnpm permissions:accept-expansion`), which shows it first, and
 declaring it later for an existing permission waits the same way. Until then, `grant` is refused with

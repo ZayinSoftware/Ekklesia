@@ -1,4 +1,4 @@
-import type { PermissionId, ProtectionLevel } from "@ekklesia/contracts";
+import { isClassifiedManifest, type PermissionId, type ProtectionLevel } from "@ekklesia/contracts";
 import {
   CORE_PERMISSION_DECLARATIONS,
   CORE_PERMISSION_PROTECTION,
@@ -142,7 +142,7 @@ export function composePlatformPermissionClassification(
     const displayPermission = module.entrypoints.display?.permission;
     for (const declaration of manifest.permissions) {
       const classification: PermissionClassification =
-        manifest.manifestVersion === 10 && "protection" in declaration
+        isClassifiedManifest(manifest) && "protection" in declaration
           ? { kind: "classified", level: declaration.protection }
           : { display: declaration.id === displayPermission, kind: "unclassified" };
       entries.push(
@@ -189,7 +189,7 @@ export function composeObservedPermissions(
     const manifest = module.manifest;
     for (const declaration of manifest.permissions) {
       const metadata =
-        manifest.manifestVersion === 10 && "implies" in declaration
+        isClassifiedManifest(manifest) && "implies" in declaration
           ? {
               implies: declaration.implies,
               relationshipGrantable: declaration.relationshipGrantable === true,

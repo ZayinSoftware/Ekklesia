@@ -1,6 +1,7 @@
 # 0128: Roles as a Read and Write permission matrix, with roles given on the account page
 
-- Status: **Proposed** (2026-12-20). It records the maintainer's decisions:
+- Status: Accepted on the maintainer's approval of the pull request that adds it; Proposed until then. It
+  records the maintainer's decisions:
   - **2026-12-20, 16:39 UTC** (feedback from using the Dashboard): permission names are too long and
     unclear; a role should be a matrix of areas with Read and Write boxes, where Write includes
     Read; and Accounts is not useful while it can neither create an account nor give anyone access.
@@ -91,7 +92,8 @@ authorization never reads them, so changing them never changes what a permission
   `MANIFEST_PERMISSION_ROW_WRITE_MUST_IMPLY_READ`.
 
 **Manifest version 11** carries them, and requires both on every permission. It is the next manifest
-version; its first platform version is the Core release that ships this ADR. Versions 8 to 10 stay
+version; its first platform version is the first Core release that reads it. Other decisions may add
+their own fields to version 11 until that release is out, and not after it. Versions 8 to 10 stay
 accepted and load as before. **A permission without a row** (a module still on an older version)
 appears under its module, below that module's rows, as one box with its description, until the
 module adopts version 11.
@@ -188,13 +190,14 @@ The release and upgrade notes name the command.
 ### 7. Pull requests
 
 After 0.2.11, each its own pull request:
-1. This ADR and DESIGN.md §10.1 (Proposed).
-2. Contracts: `label` and `access`, manifest version 11 and its validation.
-3. Core: the five readers, the six `implies`, labels and short descriptions on Core's permissions,
+1. This ADR and DESIGN.md §10.1, with the contracts: `label` and `access`, manifest version 11 and its
+   validation. Until the next step, Core loads a version 11 module as it loads a version 10 one.
+2. Core: the five readers, the six `implies`, labels and short descriptions on Core's permissions,
    records keeping `label` and `access`, the catalog returning them, and the read routes' gates.
-4. Shell: the role matrix.
-5. Shell: Accounts with roles on the Account's page; Roles in place of Roles & Access.
-6. The template and Signage adopt version 11, each in its own repository, once Core's release is out.
+3. Shell: the role matrix.
+4. Shell: Accounts with roles on the Account's page; Roles in place of Roles & Access.
+5. The template and each module adopt version 11, each in its own repository, once Core's release is
+   out.
 
 ## Consequences
 
