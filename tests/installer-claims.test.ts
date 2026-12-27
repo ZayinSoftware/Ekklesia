@@ -298,6 +298,23 @@ describe("an upgrade from a release that knows no claims", () => {
     // One from a release that has them goes on with them all the while.
     expect((await old.run("rollback_possible() { :; }; claims_too_early")).code).toBe(1);
   });
+
+  it("stops when another server, a copy of this one, made one with a key of its own before", async () => {
+    const { old, new: copy, share } = await servers();
+    expect((await old.run("claims_first")).code).toBe(0);
+    for (const _ of [1, 2]) {
+      const stopped = await copy.run("claims_first");
+      expect(stopped.code).toBe(1);
+      expect(stopped.output).toContain(
+        "holds notes of who is in charge of this installation that can't be read here, so another server may run it. Make sure that none does, then run this again with --old-server-off.",
+      );
+      expect((await copy.run("claims_begun")).code).toBe(1);
+    }
+    expect(await claimFiles(share)).toEqual(["00000001.claim"]);
+    const sure = await copy.run("claims_old_off=1; claims_first && claims_begun && echo begun");
+    expect(sure.output).toBe("begun\n");
+    expect(await claimFiles(share)).toEqual(["00000001.claim", "00000002.claim"]);
+  });
 });
 
 describe("two servers that claim at once", () => {

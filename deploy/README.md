@@ -1365,7 +1365,9 @@ One server at a time runs an installation. With a share, which one is written th
   (`<ETC_ROOT>/<instance>/claims.key`), which every backup holds. Claims hold no secret.
 - **The first claim** is made with the nightly backup's schedule, by the first install run of an
   installer that knows them. After an upgrade from a release without claims it is made once the upgrade
-  is done and can't be rolled back any more.
+  is done and can't be rolled back any more. When the share already holds claims that this installation's
+  key does not open, a copy of this server made them: the run stops there, until you have made sure that
+  no other server runs it and give `--old-server-off`.
 - **Every minute,** `ekklesia-<instance>-<installation>-claims.timer` runs `ekklesia-install
   maintenance claims`. While this server is in charge, it leaves a sign of life beside the claims, and
   mounts the share again if it was away when the host started.
