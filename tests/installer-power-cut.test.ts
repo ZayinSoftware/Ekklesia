@@ -195,7 +195,7 @@ describe("a run that Docker was at work for", () => {
     run(
       [
         "require_root() { :; }; resolve_install_answers() { :; }; installation_id() { :; }; set_installation_id() { :; }",
-        "for name in restored fenced upgrading rotating; do eval \"refuse_${name}_instance() { :; }\"; done",
+        'for name in restored fenced upgrading rotating; do eval "refuse_${name}_instance() { :; }"; done',
         `lock_file="$WORK/lock"; install_finish() { :; }; install_run() { ${end}; }`,
         "command_install",
       ].join("\n"),
