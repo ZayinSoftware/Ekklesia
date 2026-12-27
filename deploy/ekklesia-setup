@@ -125,10 +125,22 @@ setup_facts_set() {
     facts[$1]="$2"
     shift 2
   done
+  setup_room
   for name in $SETUP_FACTS; do
     [[ -z "${facts[$name]}" ]] || printf '%s=%s\n' "$name" "${facts[$name]}"
   done | write_file "$file" 600 root:root
   setup_show
+}
+
+# setup_room: room for what setup writes down itself, kept by a file with nothing in it. When this
+# server's disk runs full, it makes way, so the page can still say so.
+setup_room() {
+  local spare="$setup_home/spare"
+  if head -c 65536 /dev/zero 2>/dev/null >"$spare.next"; then
+    mv -fT -- "$spare.next" "$spare"
+  else
+    rm -f -- "$spare.next" "$spare"
+  fi
 }
 
 # setup_show: `door/state.json`, which the connector may read and never write.
@@ -1994,6 +2006,10 @@ command_work() {
   *) die "setup has no work named ${job}." ;;
   esac
   setup_worked "$job" "$status"
+  if [[ "$(setup_fact stage)" == stopped && "$(setup_fact problem)" =~ ^(address|backups|checks|database|download|health|restore|server)$ ]] &&
+    setup_full; then
+    setup_facts_set problem disk
+  fi
   touch "$setup_run/used"
 }
 
@@ -2125,6 +2141,16 @@ setup_next() {
   fi
 }
 
+# setup_full: whether this server's disk is full, or was: a build that found it so leaves room again.
+setup_full() {
+  local place free
+  for place in /var/lib/docker "$state_root" "$setup_home"; do
+    free="$(df -Pk -- "$(existing_ancestor "$place")" | awk 'NR == 2 { print $4 }')"
+    [[ ! "$free" =~ ^[0-9]+$ ]] || ((free >= SETUP_FULL)) || return 0
+  done
+  [[ "$(setup_fact problem)" != backups ]] && grep -qiE "no space left on device|less than [0-9]+ GiB is free" "$setup_log"
+}
+
 # setup_problem <the installer's step> [job]: the word the page has a sentence for.
 setup_problem() {
   if [[ "${2-}" == restore ]]; then
@@ -2193,6 +2219,7 @@ readonly SETUP_DOCKER_SITE=https://download.docker.com/linux
 # In KiB: what building the image takes beside the system (BUILD_MEMORY), and the installer's own limits.
 readonly SETUP_MEMORY=5767168
 readonly SETUP_DISK=12582912
+readonly SETUP_FULL=1048576
 readonly SETUP_CLOCK_SECONDS=300
 
 # setup_sorry <sentence>: why it can't go on, for the person at this server.
@@ -2752,7 +2779,7 @@ command_close() {
   systemctl stop ekklesia-setup-connector.service ekklesia-setup.socket ekklesia-setup-rest.timer 2>/dev/null || true
   docker rm --force "$SETUP_NAME" "$SETUP_TRIAL" >/dev/null 2>&1 || true
   systemctl --quiet disable "$SETUP_AGAIN" 2>/dev/null || true
-  rm -f -- "${setup_system_units:?}/${SETUP_AGAIN:?}" "${setup_home:?}/pairing"
+  rm -f -- "${setup_system_units:?}/${SETUP_AGAIN:?}" "${setup_home:?}/pairing" "${setup_home:?}/spare"
   setup_told_nothing
   if ! setup_working; then
     for unit in "${SETUP_UNITS[@]}"; do rm -f -- "${setup_units:?}/${unit:?}"; done

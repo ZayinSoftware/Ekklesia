@@ -295,10 +295,8 @@ fault_point() {
 # write_file <path> <mode> <owner>: stdin to a temporary name beside it, synced, then renamed.
 write_file() {
   local path="$1" mode="$2" owner="$3" temporary="$1.next"
-  cat >"$temporary"
-  chmod "$mode" "$temporary"
-  chown "$owner" "$temporary"
-  sync "$temporary"
+  # Also where a caller handles the failure, and nothing else would stop here: a full disk leaves half a file.
+  cat >"$temporary" && chmod "$mode" "$temporary" && chown "$owner" "$temporary" && sync "$temporary" || return 1
   fault_point "$current_step" mid
   mv -fT "$temporary" "$path"
   sync "$(dirname -- "$path")"

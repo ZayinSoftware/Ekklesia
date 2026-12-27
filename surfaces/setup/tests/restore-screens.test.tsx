@@ -531,6 +531,10 @@ describe("the end of a restore", () => {
     expect(alerts()).toContain("So this one didn't take over. Nothing was lost.");
     await press("Look for its newest backup");
     expect(asked.at(-1)).toEqual({ ask: "again" });
+    await show({ ...FOUND, job: "restore", problem: "disk", stage: "stopped" });
+    expect(alerts()).toContain("This server's disk is full");
+    expect(alerts()).toContain("Make some room on it, then try again.");
+    expect(button("Try again")).toBeDefined();
     // One that failed its check would fail it again.
     await show({ ...FOUND, job: "restore", problem: "history", stage: "stopped" });
     expect(alerts()).toContain("Choose an older one.");
