@@ -270,6 +270,10 @@ deletes every draft of the version. The tag, the release branch and any kept cop
 stays spent. Deleting a draft resolves nothing by itself: the record does. Running it again deletes
 nothing more.
 
+**When it was the module's first release**, Ekklesia's own next release refuses until the module has
+released, or until Ekklesia records the version as abandoned too
+([First-party modules](../development/releases.md#first-party-modules)). Tell Ekklesia's maintainer.
+
 ### The version files
 
 The release edits exactly these, and only their version line:
