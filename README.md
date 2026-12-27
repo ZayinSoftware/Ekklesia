@@ -225,7 +225,7 @@ Drizzle's `select`/`selectDistinct`/`selectDistinctOn`/`insert`/`update`/`delete
 owns; registration remains declarative and database-free. Modules continue to own and import their
 own Drizzle schemas and generated migrations, applied explicitly and never automatically at
 startup. See [API](docs/development/api.md#module-database-access),
-[Module development](docs/module-development/README.md#database-access), and
+[Module development](docs/module-development/README.md#module-database-abi-v1), and
 [ADR 0016](docs/architecture/decisions/0016-module-database-access.md).
 
 Phase 5D pass 1 of 5 hardens the public request perimeter against an independent security audit
@@ -1162,7 +1162,7 @@ Ekklesia Doctor
 Platform
   ! Development build, not a release
     Version 0.2.0-development+<commit>: a development build of the 0.2 line.
-    Module ranges are checked as 0.2.10, the release whose capabilities it declares. A production installation should run a release.
+    Module ranges are checked as 0.2.12, the release whose capabilities it declares. A production installation should run a release.
   ✓ Runtime version supported
     Active Node.js satisfies the declared supported range.
 

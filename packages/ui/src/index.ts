@@ -30,6 +30,8 @@ export {
   type IconButtonProps,
   Select,
   type SelectProps,
+  TextArea,
+  type TextAreaProps,
   TextInput,
   type TextInputProps,
 } from "./controls.js";

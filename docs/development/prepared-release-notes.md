@@ -24,18 +24,16 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
-## The groundwork for encrypting private records (ADR 0081, Stage 2 plan task 50)
+## A module's page can keep a bar in view, and typing isn't interrupted (#371, #372)
 
-**For operators. Migration `core:0028_encryption_keys` is applied by `pnpm migrations:apply`**, as every
-migration is. It adds two empty tables. **Nothing is encrypted yet, and there is nothing to do:** this is
-the part that later releases build on, and no installation can turn it on in this one. Don't create an
-encryption key or set `EKKLESIA_ENCRYPTION_KEY_DIR`: outside development, the command refuses.
+**For module authors:**
 
-Doctor has three new checks, for the root key, the stored keys, and the recovery kit, which pass because
-there are none. When Doctor can't reach the database, it now reports encryption as not checked. The API
-logs one more line when it starts: "Encryption is not activated, and nothing is encrypted".
-
-No HTTP API, permission, or module contract changes.
+- `position: sticky` works in a module's page. The Dashboard's page no longer scrolls sideways to make
+  that possible: content wider than the page is cut off, so give anything that has to be wide, such as
+  a table, its own `overflow-x: auto`.
+- `navigate(path, { replace: true })` leaves the focus and the scroll position alone while the focus is
+  inside the module, so a record can get its own address while someone types.
+- `@ekklesia/ui` has a multi-line `TextArea` (#339).
 
 ## A quiesced backup no longer refuses when a stopped service is found running (#231)
 
@@ -535,6 +533,19 @@ with no logo and the name in the sidebar. Nothing existing changes, and nothing 
   verifies as before, and ignores the new tables. Its Doctor fails `database.privileges` and
   `database.owner-rights`, naming the two tables it doesn't know, and its `migrations:apply` refuses.
   Roll forward to clear both: nothing is applied again.
+
+## The groundwork for encrypting private records (ADR 0081, Stage 2 plan task 50)
+
+**For operators. Migration `core:0028_encryption_keys` is applied by `pnpm migrations:apply`**, as every
+migration is. It adds two empty tables. **Nothing is encrypted yet, and there is nothing to do:** this is
+the part that later releases build on, and no installation can turn it on in this one. Don't create an
+encryption key or set `EKKLESIA_ENCRYPTION_KEY_DIR`: outside development, the command refuses.
+
+Doctor has three new checks, for the root key, the stored keys, and the recovery kit, which pass because
+there are none. When Doctor can't reach the database, it now reports encryption as not checked. The API
+logs one more line when it starts: "Encryption is not activated, and nothing is encrypted".
+
+No HTTP API, permission, or module contract changes.
 
 ## A replaced signing key can be marked suspect (ADR 0080 A8, ADR 0102 §15, slice S12-2)
 
