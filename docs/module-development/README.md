@@ -1920,14 +1920,16 @@ no request reaches you. What you do in the meantime must not outlive a change th
 | --- | --- |
 | Read: tables, objects, an account's status | Do it. |
 | Write your own tables | Do it. An undone change puts them back. |
-| `storage` `put` and `delete`, `relationshipGrants` `grant` and `revoke` | They wait until the change is decided, and then go on. **Never wait for one in `start()`:** the decision comes only after every `start()` has returned, so Core ends such a start after ten seconds and the change is undone. |
+| `storage` `put` and `delete`, `relationshipGrants` `grant` and `revoke` | Do them in `whenOpen`. Called earlier, they wait until the change is decided, and then go on. **Never wait for one in `start()`:** the decision comes only after every `start()` has returned, so Core ends such a start after ten seconds and the change is undone. |
 | Schedules, queues, clean-ups, messages, calls to an outside service or a device | Begin them in `whenOpen`. |
 
 ```ts
   async start(context) {
     await prepareTables(context.services.database);
     const begin = () => {
-      timer = setInterval(() => void sendReminders(context), 60_000);
+      timer = setInterval(() => {
+        sendReminders(context).catch(() => console.error("Reminders could not be sent."));
+      }, 60_000);
     };
     // Absent before Core had it: there, nothing is undone, so begin at once.
     if (context.whenOpen === undefined) begin();
@@ -1938,6 +1940,7 @@ no request reaches you. What you do in the meantime must not outlive a change th
 `whenOpen` returns at once and runs its work once every module has started and the change is decided. On
 any other start that is as soon as every module has started. It never runs when the change is undone, so
 `stop()` must not expect that it did. Handle errors in the work itself: Core logs only that it failed.
+Don't leave a promise that nobody waits for, there or in `start()`: when it fails, the whole server stops.
 
 `start()` can run more than once before a change is decided, for example after a power cut. Write it so
 that a second run does no harm.

@@ -1312,16 +1312,21 @@ describe("Ekklesia API module runtime startup and shutdown", () => {
     });
     await writeFile(
       path.join(modulesDirectory, "alpha", "dist/server/index.js"),
-      `export default {
+      `let stored;
+      export default {
         id: "alpha",
         version: "0.1.0",
         async start({ storage, whenOpen }) {
           const slides = storage.bucket("slides");
           await slides.head("old.png");
-          void slides.put("old.png", new Uint8Array([1]), { contentType: "image/png" });
+          stored = slides.put("old.png", new Uint8Array([1]), { contentType: "image/png" });
           whenOpen(async () => {
             await fetch("http://127.0.0.1:${port}/reminders", { method: "POST" });
           });
+        },
+        // While storage is still there: one that is cut off would fail where nothing handles it.
+        async stop() {
+          await stored;
         },
       };`,
     );
