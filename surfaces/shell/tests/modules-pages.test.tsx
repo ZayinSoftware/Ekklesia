@@ -26,7 +26,7 @@ declare global {
  */
 
 const NOW = new Date("2026-12-31T12:00:00Z");
-/** Nothing is slow, however slow this computer is. */
+/** On a clock that only the tests move (`until`), so nothing here depends on how fast this computer is. */
 const TIMING = { busyAfterMs: 60_000, longAfterMs: 60_000, pollMs: 2, rereadMs: [10] };
 /** Everything is soon slow. */
 const IMPATIENT = { ...TIMING, busyAfterMs: 20, longAfterMs: 20 };
@@ -45,6 +45,8 @@ const onModulesChanged = vi.fn(async () => undefined);
 
 beforeEach(() => {
   beginSteps();
+  // With a real clock, a page that asks again sooner than it is drawn would never let `act` end.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement("div");
   document.body.append(container);
@@ -54,6 +56,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await endSteps(() => root.unmount());
+  vi.useRealTimers();
   container.remove();
 });
 
@@ -65,18 +68,15 @@ function required(testId: string): HTMLElement {
 }
 const said = (testId: string) => required(testId).textContent ?? "";
 
-/** Lets requests and waits pass until something is so. */
+/** Lets requests and waits pass, one look at the server at a time, until something is so. */
 async function until(check: () => void): Promise<void> {
-  const end = Date.now() + 4_000;
-  for (;;) {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 2));
-    });
+  for (let looks = 1; ; looks++) {
+    await act(() => vi.advanceTimersByTimeAsync(TIMING.pollMs));
     try {
       check();
       return;
     } catch (error) {
-      if (Date.now() > end) throw error;
+      if (looks === 500) throw error;
     }
   }
 }
