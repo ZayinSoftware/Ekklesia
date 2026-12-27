@@ -1035,7 +1035,7 @@ The Player and Controller work summarized on #297 (its 2026-11-29 status comment
 
 ### C. Settings → Devices
 
-Extend Core's global device management (§5.4) to computers and the on-site node. Core owns device identity, pairing and approval, credentials and revocation, rooms and naming, health and reported capabilities, desired and applied settings, and software-update infrastructure when implemented. Modules own their domain role behaviour and settings. Production reaches devices through an approved platform service, never through unrestricted device-control authority. **A new accepted ADR is required before implementation.**
+Extend Core's global device management (§5.4) to computers and the on-site node. Core owns device identity, pairing and approval, credentials and revocation, rooms and naming, health and reported capabilities, desired and applied settings, and software-update infrastructure when implemented. Modules own their domain role behaviour and settings. Production reaches devices through an approved platform service, never through unrestricted device-control authority. **A new accepted ADR is required before implementation:** Core ADR 0138. Uploads over 32 MiB, which Production needs, are Core ADR 0139.
 
 ### D. Production's first operational release
 
@@ -1068,8 +1068,8 @@ Recorded in the Stage 2 implementation plan; summarized here:
 - **Permission classification (tasks 20 and 24) stays unfinished.** Production uses the existing manifest classification model and only `public`/`internal` capabilities. The Devices ADR must state how new device principals and control permissions are enforced without assuming M4's protections exist. Tasks 20 and 24 are not accelerated.
 - **The module audit API is task 46 (M7).** Core-owned device pairing, revocation, role changes, and updates use Core's security audit. Whether Production needs the module audit API before Stage 2.6 completes is an open planning question; any acceleration needs approval.
 - **Database trust boundaries (ADR 0084).** The separate roles and privilege protections stay. P3 (migration runner safety) is a stated prerequisite of P5 (the installer) in the trust-boundaries design, and is done in Stage 2.5a, before the installer (decided 2026-11-30, Core ADR 0102). It is complete (Core PR #321, merged 2026-12-01).
-- **Offline authorization.** The node and Devices ADR must resolve the relationship with ADR 0043, distinguishing loss of internet, of Ekklesia, of the node, and of one device. Continuing an already-running operation is not accepting new commands on cached authority. The node's offline policy is not extended to Signage display authorization.
-- **Operational media.** Ownership, storage, backup, and synchronization of uploaded videos and device-local copies need a design. Playback never depends on an unnecessary internet connection, and device replacement distinguishes recoverable configuration from media that must be synchronized or restored.
+- **Offline authorization.** The node and Devices ADR must resolve the relationship with ADR 0043, distinguishing loss of internet, of Ekklesia, of the node, and of one device. Continuing an already-running operation is not accepting new commands on cached authority. The node's offline policy is not extended to Signage display authorization. *Decided in Core ADR 0138 §9: already approved controls keep working for up to 14 days without Ekklesia.*
+- **Operational media.** Ownership, storage, backup, and synchronization of uploaded videos and device-local copies need a design. Playback never depends on an unnecessary internet connection, and device replacement distinguishes recoverable configuration from media that must be synchronized or restored. *Decided for the platform's part in Core ADRs 0138 §10 and 0139.*
 
 ## Explicitly deferred beyond Stage 2.6
 
