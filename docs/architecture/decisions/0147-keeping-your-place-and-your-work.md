@@ -70,8 +70,8 @@ interface ModuleUiWorkspace {
 - **It is never written** to `localStorage`, `sessionStorage`, IndexedDB, the address, the history entry, the
   server, telemetry, or a log. It ends with the tab, the session, a reload, and a module that is
   turned off or replaced by another version.
-- **It holds positions and choices, never content.** An item's id, a filter, "the inspector is open". Not what
-  someone typed into a field, and not a record.
+- **It holds positions and choices, never content.** An item's id, a filter, the words in the search of a
+  collection such as Images, "the inspector is open". Not what someone wrote, and not a record.
 - **What should survive a reload** belongs in the address, or in a preference the module saves on its
   own server.
 - **A search for people is never kept,** in any module, as ADR 0097 decided for Accounts.

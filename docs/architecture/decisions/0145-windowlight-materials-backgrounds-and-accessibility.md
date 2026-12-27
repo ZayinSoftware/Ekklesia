@@ -101,10 +101,11 @@ What is behind a menu, a sheet, a floating inspector, or a dialog must not compe
 
 - The amounts are **Solid, Subtle, Balanced, and Full.** The church chooses one in Settings →
   Branding; the default is Balanced.
-- **Each person can choose for themselves,** in Account → Appearance: **System** (the default) or one of
-  the four. It is stored with their account (ADR 0062), and wins over the church's choice.
+- **Each person can choose less for themselves,** in Account → Appearance: **System** (the default) or one
+  of the four. It is stored with their account (ADR 0062). What they see is never more transparent than
+  the church chose.
 - **System means the church's amount, or Solid when the device asks for less transparency**
-  (`prefers-reduced-transparency`). Someone who chose an amount themselves gets it, as an explicit
+  (`prefers-reduced-transparency`). Someone who chose an amount themselves gets that one, as an explicit
   motion choice already wins over the device (ADR 0060). Safari and Firefox do not report that setting
   today, so the personal choice is what serves most people. It is never presented as a workaround.
 - **Solid has no transparency and no blur at all.** It is a complete design with the same layers, edges,

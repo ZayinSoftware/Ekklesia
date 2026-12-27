@@ -753,7 +753,7 @@ Do not require administrators to edit CSS variables directly.
 - A background never carries information, and nothing depends on seeing it.
 - Text, outlines, icons, and focus stay readable on any picture a church chooses, at its worst point and not on average. The product makes sure of that by itself. It never tells an administrator that their picture has too little contrast and leaves it there.
 - The church chooses how much glass: **Solid**, **Subtle**, **Balanced** (the default), or **Full**.
-- Each person may choose for themselves in their appearance settings. **System** uses the church's choice, or Solid when their device asks for less transparency.
+- Each person may choose less for themselves in their appearance settings. **System** uses the church's choice, or Solid when their device asks for less transparency.
 - Solid is a complete design, not a fallback. Where a browser cannot draw glass, or draws it badly, people get Solid.
 - Displays and kiosks don't use the church's background. What they show is content.
 
@@ -802,7 +802,7 @@ There is one navigation, drawn in three ways: expanded, as a dock, and on a phon
 In both:
 
 - The church's name or logo, Overview, Settings, and the account stay in sight. Only the groups scroll. The design has to work for a church with many modules, long names, and a small window.
-- Collapsed or expanded is remembered by each browser. The side, left or right, is each person's own choice and follows their account.
+- The church chooses how the sidebar starts. After that, collapsed or expanded is remembered by each browser. The side, left or right, is each person's own choice and follows their account.
 - Choosing where you already are changes nothing (§2.7).
 - What the navigation shows is never what decides access. Every page and every request is checked by itself.
 
@@ -824,6 +824,7 @@ Requirements:
 - Administrators can reorder groups.
 - Administrators can drag modules into/out of groups.
 - Navigation changes update the Dashboard immediately.
+- Administrators can leave a module out of the navigation. That takes no access away: its address and links to it still work. Turning a module off is something else, and happens in Discover.
 - Ungrouped modules still have a clear location.
 - Anyone can fold a group for themselves, in their own browser. Folding changes nothing for others.
 
@@ -872,7 +873,7 @@ Personal settings live here, not mixed into church-wide Settings.
 
 A phone has a **floating bar at the bottom**, within reach of a thumb:
 
-- Overview, the first three modules in the church's order that this person can open, and **All pages**.
+- Up to four places the church chose, and **All pages**. Until the church chooses, they are Overview and the first three modules in its order.
 - When the open page is somewhere else, All pages shows that place's name.
 - The open module's own pages are a second row in the same bar.
 - **All pages** opens a sheet with the whole navigation: the same groups, modules, and pages, in the same order as on a desktop.
@@ -2400,7 +2401,7 @@ The following are considered locked unless intentionally revisited:
 106. Undo is offered only where the system can really restore what was there (P9).
 107. A published event is cancelled, never deleted. Only an event that was never published can be deleted (§15.5).
 108. Every surface is one of four materials: thin, medium, dense, or elevated. What lies in front is clearly separate from what is behind it (P1, P14, ADR 0145).
-109. The church chooses a background and an amount of glass. Each person may choose their own amount. Text and controls stay readable on any background, and people who cannot or do not want to see through things get a complete opaque design (§3.8, ADR 0145).
+109. The church chooses a background and an amount of glass. Each person may choose less for themselves. Text and controls stay readable on any background, and people who cannot or do not want to see through things get a complete opaque design (§3.8, ADR 0145).
 110. There is one navigation structure, drawn as a sidebar, a dock, or a phone's bar and sheet. The open module expands in place and the others stay in sight. What is shown is never what is allowed (§4, ADR 0146).
 111. Navigation is not cancellation. Moving around never discards work, choosing the open module changes nothing, and returning to a module returns to the person's place in it (§2.7, ADR 0147).
 112. Work is called saved only when the server has confirmed it. Work that is not saved is kept until it is saved or the person lets go of it, and the shell never stores it (§7.6, ADR 0147).

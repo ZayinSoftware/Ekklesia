@@ -55,8 +55,8 @@ All three read the same list and the same rules for what is current, folded, and
 has entries, an order, or a setting of its own. What one shows, the others can reach.
 
 **What is shown is never what is allowed.** The list holds only running modules this person may
-open. Folding, order, side, and the choice of three on a phone change where something is drawn, never
-who can open it. Every address and every route is checked as before.
+open. Folding, order, side, leaving a module out, and the places in a phone's bar change where
+something is drawn, never who can open it. Every address and every route is checked as before.
 
 ### 2. The expanded sidebar
 
@@ -70,6 +70,7 @@ who can open it. Every address and every route is checked as before.
   landing entry first and the module's own Settings last, as ADR 0069 names and orders them. The other
   modules stay where they are. Only one module is ever expanded, because only one is open.
 - **A module with no pages** is one entry, as ADR 0069 decided.
+- **Settings works the same way.** Its landing page (ADR 0061) is its first entry, "All settings".
 
 ```text
 Overview
@@ -96,7 +97,8 @@ to the browser's history, close an inspector, or clear a selection.
   seems to do something. The module's first page is an entry of its own beneath it, and going there is a
   choice someone makes on purpose.
 - In the dock, the open module's icon opens the menu of its pages.
-- On a phone, the open module's button does nothing more than close the sheet if it is open.
+- On a phone, the bar's button for the open module does nothing, except to close the sheet if that is
+  open.
 - **An entry for a page is always an explicit choice.** On a detail beneath Timelines, choosing
   Timelines opens the list of timelines.
 
@@ -113,20 +115,36 @@ address, so that opening it in a new tab goes to the same place.
   its icon opens the menu of them, as ADR 0068 built it.
 - Overview, Settings, and the account stay in sight, and the groups scroll between them.
 - Every icon keeps its name in the document and shows it on hover and on keyboard focus (ADR 0058).
-  Collapsed or expanded stays a preference of this browser. With no choice made, it starts collapsed
-  in a window too narrow for a full page beside the sidebar.
+  Collapsed or expanded stays a preference of this browser. Until someone chooses, it is a dock in a
+  window too narrow for a full page beside the sidebar.
 
-### 5. Left or right
+### 5. Who sets what
 
-**The side is each person's own choice,** in Account → Appearance: left (the default) or right. It is
-stored with their account (ADR 0062), because it is about a person's hand and habit and not about one
-computer. The keyboard order and the landmark do not change with the side: the navigation still comes
-before the page.
+| | Set by | Where | Until someone chooses |
+| --- | --- | --- | --- |
+| Groups, their names, icons, and order | The church | Settings → Navigation | As today (ADR 0067) |
+| Which modules are in the list | The church | Settings → Navigation | Every running module |
+| Whether the sidebar starts expanded or as a dock | The church | Settings → Navigation | Expanded |
+| The places in a phone's bar, up to four | The church | Settings → Navigation | Overview and the first three modules |
+| Expanded or a dock after that | Each browser | The button in the sidebar | What the church chose |
+| Which groups are folded | Each browser | The group's name | All open |
+| Left or right | Each person | Account → Appearance | Left |
+
+- **The church's part is one arrangement,** the one ADR 0067 stores, with its one permission
+  (`core.dashboard.navigation.manage`), its one route, and its one revision. The new choices join it.
+- **Leaving a module out of the list is not turning it off, and takes no access away.** Its address, links to
+  it, and its place in Settings work as before. While it is open, it shows at the end of the
+  list, so that the navigation always says where you are. Turning a module off stays in Discover
+  (ADR 0028).
+- **The side is stored with the person's account** (ADR 0062), because it is about a hand and a habit and
+  not about one computer. The keyboard order and the landmark do not change with it: the navigation
+  still comes before the page.
 
 ### 6. Phones
 
-- **A bar floats at the bottom** on Dense glass, clear of the home indicator: Overview, the first three
-  modules this person can open in the church's order, and **All pages.**
+- **A bar floats at the bottom** on Dense glass, clear of the home indicator: up to four places the
+  church chose, and **All pages.** A place this person cannot open is left out, and the next module in the
+  church's order that they can open takes its room.
 - **When the open page is somewhere else,** All pages is the current button and carries that place's
   name, so the bar always says where you are.
 - **The open module's pages** are a second row in the same bar, which scrolls sideways when they do not
@@ -160,14 +178,14 @@ before the page.
 | 0058 | The drawer on phones, and its menu button above the page | The breakpoint, icons and tooltips, the browser's own collapsed mode, the account menu, that a change of layout never disturbs the page |
 | 0064 | The phone's sticky header with the page's name | Safe areas, viewport height, a new page starting at its top, the collapsed geometry |
 | 0065 | Nothing; the sheet takes over what it says about the drawer | The scroll lock, the focus trap, 16 px fields |
-| 0067 | In the dock, an open group's modules show as icons. Only a folded group is one icon with a menu | Groups belong to the whole church; the editor, its permission, and its API; order; an empty group is not drawn; folding is this browser's own state; arrival opens the group |
+| 0067 | In the dock, an open group's modules show as icons. Only a folded group is one icon with a menu. The stored arrangement also says which modules are left out, how the sidebar starts, and the places in a phone's bar | Groups belong to the whole church; the editor, its permission, and its API; order; an empty group is not drawn; folding is this browser's own state; arrival opens the group |
 | 0068 | The module context, the back arrow, the live region, and "a link to its landing view" when the open module is chosen again. Its rejected alternative "Keep other modules visible" is adopted, in the form above | The menu of a module's pages; the module's own Settings last, only when this person may open it |
 | 0069 | The header with the back arrow, and what the *Back to …* table says about it | "The header identifies, the list navigates": the module's name is plain text. The landing entry first, its label and icon; pages in manifest order; a module with no pages is one entry. On a module's Settings opened from the module, no *Back to …* is drawn; reached any other way, it is |
 | 0062 | — (one more nullable column with a `CHECK`: the side; null means left) | One table, one route, each person only their own |
 
 ADR 0027, 0028, 0057, 0061, 0063, and 0134 are not changed. The manifest is unchanged, and so is
-`context.navigation`: a module does not learn how the navigation is drawn. Settings already expands in
-place in the same list (ADR 0061), and now does so in the same way as a module.
+`context.navigation`: a module does not learn how the navigation is drawn. ADR 0061 already has Settings
+expand in place in the same list, with the same addresses.
 
 ## Alternatives
 
@@ -176,17 +194,20 @@ place in the same list (ADR 0061), and now does so in the same way as a module.
 - **Let every module be expanded at once.** Rejected: that is the long list ADR 0068 was right about.
 - **Choosing the open module goes to its first page.** This was the proposal. Rejected by the
   maintainer: it throws away the place of someone who only meant to look.
-- **Let each person choose their own three modules on a phone.** Wanted later, not now. The church's
-  order is the only arrangement today, and the first three of it need no new setting.
-- **Separate settings for the phone's bar.** Rejected: one arrangement, one place to change it.
+- **Let each person choose their own places on a phone.** Wanted later, not now.
+- **A separate arrangement for phones.** Rejected: two lists to keep in step. The church only picks which
+  places of the one list are in the bar.
+- **Use roles to leave a module out of someone's list.** Rejected: it would make the list look like the
+  place where access is decided.
 - **A bar at the bottom on desktop too.** Rejected: it costs height, which wide screens have least of.
 - **Store collapsed or expanded with the account.** Rejected for the reason ADR 0058 gave: a laptop
   and a large screen want different answers.
 
 ## Consequences
 
-- The shell's navigation is rebuilt on the shared parts (0145 §8). Its data, its routes, and its API
-  are not touched, except for the one preference column and its migration.
+- The shell's navigation is rebuilt on the shared parts (0145 §8).
+- One Core migration adds the three choices to the arrangement, and one the preference column. The
+  arrangement's API gains the same three, all optional, so that an arrangement saved before still reads.
 - `data-nav-context` and the announcements go. The checks that press the back arrow are rewritten. No
   module reads them.
 - Modules need no change and no release.
