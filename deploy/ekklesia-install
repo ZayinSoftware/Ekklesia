@@ -15586,8 +15586,8 @@ claims_take_over() (
 #   5. offline, as a server that another took over from stops (claims_stop). Nothing is deleted.
 # Interrupted before the claim, the next tick starts the writers again. While it is not known whether the
 # claim was made (<STATE_ROOT>/<instance>/move, from just before it), nothing starts until the share says.
-# When it was not, this server claims to be in charge anew before anything starts, so that what may
-# still come of the other one counts for nobody. After it, the claims' tick finishes the stop.
+# When it was not, that number is given up before anything starts, so that nothing of it can count later.
+# After it, the claims' tick finishes the stop.
 #
 # `move --plan` checks, says how long nobody can use the installation, and changes nothing.
 #
