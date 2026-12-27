@@ -1,6 +1,8 @@
 // @vitest-environment happy-dom
+
+import { PairingError } from "@ekklesia/setup-link";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createPeer } from "../src/connection.js";
+import { connectToServer, createPeer } from "../src/connection.js";
 
 /**
  * Where the page's connection is made from (ADR 0135 §4). That it reaches a server is
@@ -39,5 +41,27 @@ describe("the page's connection", () => {
     expect(peer).toBeInstanceOf(Peer);
     expect(document.querySelector("iframe")).toBeNull();
     discard();
+  });
+
+  it("ends at once when the person has gone on before it was made", async () => {
+    const closed: string[] = [];
+    const channel = { close: () => closed.push("channel") };
+    vi.stubGlobal(
+      "RTCPeerConnection",
+      class {
+        localDescription = { sdp: `a=ice-pwd:${"A".repeat(24)}\r\n` };
+        close = () => closed.push("peer");
+        createDataChannel = () => channel;
+        createOffer = async () => ({});
+        setLocalDescription = async () => undefined;
+        setRemoteDescription = async () => undefined;
+      },
+    );
+    vi.stubGlobal("navigator", { userAgent: SAFARI });
+    const server = { address: "192.168.1.20", port: 8443 };
+    await expect(connectToServer(server, "code", "R3HNV6EC", AbortSignal.abort())).rejects.toEqual(
+      new PairingError("lost"),
+    );
+    expect(closed).toEqual(["channel", "peer"]);
   });
 });
