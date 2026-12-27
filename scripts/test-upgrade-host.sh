@@ -313,11 +313,14 @@ for _ in $(seq 1 120); do
   [[ ! -s "$state_directory/backup-check-status" ]] || break
   sleep 5
 done
-first_run="$(sed -n 's/^run=//p' "$state_directory/backup-status" 2>/dev/null)"
+first_run="$(sed -n 's/^run=//p' "$state_directory/backup-status" 2>/dev/null || true)"
 [[ -n "$first_run" ]] && grep -qx 'result=succeeded' "$state_directory/backup-status" &&
   grep -qx 'result=passed' "$state_directory/backup-check-status" &&
   grep -qx "run=${first_run}" "$state_directory/backup-check-status" ||
-  fail "the first backup, or its restore check, did not succeed by itself: $(cat "$state_directory/backup-status" "$state_directory/backup-check-status" 2>&1)"
+  fail "the first backup, or its restore check, did not succeed by itself: $(
+    cat "$state_directory/backup-status" "$state_directory/backup-check-status" 2>&1
+    journalctl -u "ekklesia-${instance}-*" --no-pager -o short-iso | tail -n 40
+  )"
 saved="$etc_directory/answers"
 installed_with="$(sed -n 's/^installer=//p' "$etc_directory/installed-with")"
 [[ "$installed_with" == "$release_src/deploy/ekklesia-install" ]] ||
