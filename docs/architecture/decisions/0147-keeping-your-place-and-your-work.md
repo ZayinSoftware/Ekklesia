@@ -247,7 +247,7 @@ says only "Sign in again to keep what isn't saved", without a name or a title.
 
 | Compared with before | What happens |
 | --- | --- |
-| Every permission it had, in every scope, is still there | It may send again, and the host calls `flush`. When everything is saved it is unmounted, and the next visit gets a new instance with a new context. Its old context claims no more than the person has now. Otherwise the host calls its `onResume` handler, and **only after that has succeeded** can the instance be shown, with the person's words still in the fields |
+| Every permission it had, in every scope, is still there | It may send again, and the host calls `flush`. When everything is saved it is unmounted, and the next visit gets a new instance with a new context. Otherwise the instance keeps its old context, which claims no more than the person has now, and the host calls its `onResume` handler, and **only after that has succeeded** can the instance be shown, with the person's words still in the fields |
 | Some are gone | **It is never shown again.** It may send its save once more, and the server decides that with today's permissions. Then it is unmounted |
 | All are gone, or the module is turned off or removed | It sends nothing, and is unmounted |
 
