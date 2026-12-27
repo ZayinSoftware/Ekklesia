@@ -198,9 +198,13 @@ hold:
   changing a table.
 
 The statement is a manifest field, `dataReadableBy`, from the next manifest version: the exact earlier
-versions that can read, and go on working with, everything this version can have stored. It names
-versions, never a range. A module names one only when its integration test proves it: everything the new
-version can store is written with the new version, and that earlier version then runs on it.
+versions that can read, and go on working with, everything this version can have stored. It may be
+empty, and names versions, never a range. Each is lower than the module's own version, except where that
+is exactly `0.0.0-development`, as on a module's main branch between releases.
+
+A module names a version only while its integration test proves it: everything the new version can store
+is written with the new version, and that earlier version then runs on it. The list stays from release
+to release, so the test proves every version on it each time, not only when it is added.
 
 Anything else, every module without the field included, can't go back, and the review says so before the
 update: "You can't go back to the old version after this update."
@@ -260,7 +264,7 @@ Updates never install themselves. That still waits for updates and going back to
 - An attacker who controls the API can restart it, or install, update or remove our own released
   modules. They can't install anything else, or an older version.
 - Going back is offered only once a module's manifest states what §7 asks for, so by none of the
-  versions that exist today.
+  versions that exist today. It is built after the next manifest version.
 - Each change costs a short restart. Two APIs side by side would remove it, once sign-in limits and
   mail no longer live in one process.
 - Every release of a module must install and update through this path. The integration test in each
