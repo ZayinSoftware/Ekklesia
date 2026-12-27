@@ -262,7 +262,7 @@ const DISCARD = [
   'start_account_fence() { fence_verdict=accounts=none; fence_pid=$$; }; release_account_fence() { fence_pid=""; }',
   'for step in close_remote close_tunnel discard_remove_postgres discard_remove_resources remove_backup_service; do eval "${step}() { echo ${step} >>\"\$WORK/removed\"; }"; done',
   'mkdir -p "$etc_directory/env"; : >"$etc_directory/compose.env"; : >"$etc_directory/resources.yaml"',
-  "image_tag=ekklesia:test; confirm_name=main",
+  'image_tag=ekklesia:test; confirm_name=main; lock_file="$WORK/lock"',
   "command_discard",
 ].join("\n");
 const STEP =
