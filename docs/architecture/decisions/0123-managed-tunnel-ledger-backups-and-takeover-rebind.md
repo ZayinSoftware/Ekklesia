@@ -8,6 +8,8 @@
     due before anyone relies on it (§7).
 
   S3c implements it: #253, #262, #265, #266, #268 and #286.
+  - **Amended by [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md)** (2026-12-25;
+    §4: a restore at another web address may use another Cloudflare account or zone, or no tunnel).
 - Date: 2026-12-15
 - **Amends [0109](0109-api-managed-cloudflare-tunnel.md):**
   - §5: what the journal holds. C2's record of what it made at Cloudflare moves to a second file, the
