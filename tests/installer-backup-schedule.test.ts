@@ -939,6 +939,41 @@ describe("the first backup", () => {
     expect(await other.lines("runs")).toEqual(["backup", "check"]);
   });
 
+  it("keeps its check for itself when the week's check is due before it can run", async () => {
+    const taken = `printf 'mode=takeover\\nresult=taken-over\\n' >"$(restore_record_file)"`;
+    const copies = (through: string, code = 0) =>
+      `anchors_upload() { printf 'result=x\\nthrough=${through}\\n' >"$(anchors_status_file)"; return ${code}; }`;
+    const overdue = async (installation: Installation) =>
+      writeFile(
+        path.join(installation.work, "state", "maintenance"),
+        (await state(installation)).replace(/^check-slot=.*$/mu, "check-slot=2000-01-01"),
+      );
+    // The first backup failed, or the host that took over could not copy a checkpoint of its own.
+    for (const [waits, ready, runs] of [
+      ["FAILS=1", "", ["backup", "backup", "check"]],
+      [`${taken}\n${copies("", 1)}`, copies("48"), ["backup", "check"]],
+    ] as const) {
+      const installation = await enrolled();
+      await overdue(installation);
+      for (const tick of [waits, waits]) {
+        await installation.run(`${tick}\n${TICK}`);
+        expect(await installation.lines("runs"), waits).toEqual(["backup"]);
+        expect(await state(installation), waits).toMatch(/^check-slot=2000-01-01$/mu);
+        expect(await state(installation), waits).toMatch(/^first-check=due$/mu);
+      }
+      // Once it can, it runs once, and is that week's too.
+      if (ready === "") {
+        await nightLater(installation);
+      }
+      const recovered = await installation.run(`${ready}\n${TICK}`);
+      expect(recovered.code, recovered.output).toBe(0);
+      expect(recovered.output).toContain("The first restore check, of the first backup");
+      expect((await installation.run(TICK)).code).toBe(0);
+      expect(await installation.lines("runs"), waits).toEqual(runs);
+      expect(await state(installation), waits).not.toContain("check-slot=2000-01-01");
+    }
+  });
+
   it("waits while another run holds the instance's lock, and for the recovery keys", async () => {
     const installation = await enrolled();
     const busy = await installation.run(

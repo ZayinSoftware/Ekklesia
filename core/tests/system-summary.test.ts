@@ -39,6 +39,10 @@ function backups(runs?: Entry): Entry {
     backups: {
       destination: "share",
       transport: { state: "encrypted", checkedAt: at(-1) },
+      anchors: {
+        lastAttempt: { at: at(-1), result: "succeeded" },
+        lastCopy: { at: at(-1), through: "48" },
+      },
       ...(runs === undefined ? {} : { runs }),
       protections: BACKUP_PROTECTIONS.map((id) => ({ id, state: "unverified" })),
     },
