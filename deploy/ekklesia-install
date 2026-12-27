@@ -21045,7 +21045,8 @@ restore_stage_files() {
   say "Step 1: restoring run ${restore_chosen[run]}'s files (configuration, module storage and objects) with R, each file read back."
   restore_restic_into "$target" "$restore_r" "$(restore_computer)" restore "${restore_chosen[files]}" \
     --target /target --verify >"$log" 2>&1 || {
-    tail -n 3 -- "$log" | sed 's/^/    /' >&2
+    # The first of them is the reason; the last only count them.
+    { grep -m 5 -E 'error|failed|Fatal' -- "$log" || true; } | sed 's/^/    /' >&2
     rm -f -- "$log"
     die "run ${restore_chosen[run]}'s files could not be restored and verified; instance ${instance} was not changed by it."
   }
