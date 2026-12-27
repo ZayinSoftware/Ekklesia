@@ -255,7 +255,7 @@ Feedback appears where the change was made. §2.8 and §7 give the full rules.
 | --- | --- |
 | One field or control saved | Beside that control |
 | A whole draft saved, as in an editor | Beside the page title |
-| Work that could not be stored yet | There, and beside the module in the navigation: **Not saved yet** (§7.6) |
+| Work that could not be stored yet | There, and in the navigation: **Not saved yet**, which leads back to it (§7.6) |
 | Something left the view and can truly be brought back | A toast with **Undo** |
 | Something failed | Where it failed. It stays until resolved, and keeps what the person typed |
 | The page can't load | In place of the content, with "Try again" |
@@ -751,7 +751,7 @@ Do not require administrators to edit CSS variables directly.
 - The church chooses a background: a ready-made one drawn from its colors, a plain one, or its own picture. Each has to look intended, the plain one as much as any.
 - A background may move very slowly. It stops for reduced motion, and never delays the page.
 - A background never carries information, and nothing depends on seeing it.
-- Text, outlines, icons, and focus stay readable on any picture a church chooses, at its worst point and not on average. The product makes sure of that by itself. It never tells an administrator that their picture has too little contrast and leaves it there.
+- Text, outlines, icons, and focus stay readable on any picture a church chooses, at its worst point and not on average. The product makes sure of that by itself: a picture appears only once the browser showing it has checked it, and where it can't be checked, it is lifted or dimmed far enough for any picture there could be. It never tells an administrator that their picture has too little contrast and leaves it there.
 - The church chooses how much glass: **Solid**, **Subtle**, **Balanced** (the default), or **Full**.
 - Each person may choose less for themselves in their appearance settings. **System** uses the church's choice, or Solid when their device asks for less transparency.
 - Solid is a complete design, not a fallback. Where a browser cannot draw glass, or draws it badly, people get Solid.
@@ -803,6 +803,7 @@ In both:
 
 - The church's name or logo, Overview, Settings, and the account stay in sight. Only the groups scroll. The design has to work for a church with many modules, long names, and a small window.
 - The church chooses how the sidebar starts. After that, collapsed or expanded is remembered by each browser. The side, left or right, is each person's own choice and follows their account.
+- **Not saved yet** appears above the account while something in this tab has not been stored (§7.6). No arrangement hides it.
 - Choosing where you already are changes nothing (§2.7).
 - A person sees the modules and Settings pages they can use. What the navigation shows is never what decides access: every page and every request is checked by itself.
 
@@ -876,6 +877,7 @@ A phone has a **floating bar at the bottom**, within reach of a thumb:
 - Up to four places the church chose, and **All pages**. Until the church chooses, they are Overview and the first three modules in its order.
 - When the open page is somewhere else, All pages shows that place's name.
 - The open module's own pages are a second row in the same bar.
+- **Not saved yet** is a row of its own on the bar, while it is needed.
 - **All pages** opens a sheet with the whole navigation: the same groups, modules, and pages, in the same order as on a desktop.
 
 Do not invent a completely different information architecture on mobile.
@@ -1102,11 +1104,13 @@ Forms save as the person works (§2.8). A form does not need a Save button to ke
 Leaving a form never asks about unsaved changes. When the connection is down (ADR 0147):
 
 - The person can go on working and move anywhere. Their words stay as they typed them, and are there when they come back.
-- The navigation says **Not saved yet** beside the module, on every page, until it is stored.
+- The navigation shows **Not saved yet** on every page until it is stored, and choosing that leads back to it. It is there even when the module itself is folded away, left out of the navigation, or not in a phone's bar.
+- The same holds inside one module: opening another of its pages is not the end of what was being written.
 - Anything that needs the work to be stored, such as **Publish**, waits and says why.
 - Signing out tries once more, and then says what would be lost.
 - Only while something is not saved, the browser itself asks before the tab is closed or reloaded.
-- Nobody's unsaved words are written to the device or kept by the shell, and they are never shown to another person who signs in.
+- Nobody's unsaved words are written to the device or kept by the shell. They are never shown to another person who signs in, and never sent in that person's name.
+- When a session ends, the same person signs in again to go on. What they may see is checked before anything of the page comes back.
 
 ## 7.7 Resuming unfinished work
 
@@ -1201,6 +1205,7 @@ Keyboard shortcuts may be added for power users where discoverable and safe.
 *Added 2026-12-27 (ADR 0145).* A pair of colors that passes on a white page says nothing about glass over a photograph. Shared components and shell pages are checked in real browsers, on:
 
 - Awkward pictures: very dark, very bright, busy, striped, strongly colored, half dark and half light. And no picture.
+- A picture that arrives late, can't be checked, or is checked wrongly.
 - Light and dark, and all four amounts of glass.
 - Neutral and strong church colors.
 - Every state: rest, hover, focus, pressed, selected, disabled, busy, error.

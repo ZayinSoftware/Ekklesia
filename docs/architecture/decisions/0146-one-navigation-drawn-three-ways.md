@@ -55,6 +55,11 @@ Settings; and the person's account. The server sends it, for this person, in the
 All three read the same list and the same rules for what is current, folded, and in what order. None
 has entries, an order, or a setting of its own. What one shows, the others can reach.
 
+One more entry comes and goes: **Not saved yet,** while something in this tab has not been stored (ADR
+0147 §4). The host draws it in all three, outside the groups and above the account. It is not part of the
+church's arrangement, so nothing in that arrangement can hide it: not a module left out of the list, not
+a folded group, and not a phone's bar that has no place for the module.
+
 **A person's list holds the places they can use.** Settings already shows each person only the sections
 they may open. Modules do not follow that yet: today every running module is listed for everyone who is
 signed in, and ADR 0027 left open whether that is right. From now on, a module that declares
@@ -70,9 +75,9 @@ checked as before.
 ### 2. The expanded sidebar
 
 - It floats at the edge of the window on Thin glass (0145), with the page beside it, not beneath.
-- **Overview and Settings stay in sight,** and so do the church's name or logo at the top and the account
-  at the bottom. Only the church's groups between them scroll, with a soft edge that shows there is
-  more.
+- **Overview and Settings stay in sight,** and so do the church's name or logo at the top, the account at
+  the bottom, and **Not saved yet** when it is there. Only the church's groups between them scroll, with a
+  soft edge that shows there is more.
 - **A group folds and unfolds** from its name. Which groups are folded is this browser's own state, as
   ADR 0067 decided, and arriving at a page inside a folded group opens it.
 - **The open module expands in place:** its pages appear beneath it, in the manifest's order, with the
@@ -122,7 +127,8 @@ address, so that opening it in a new tab goes to the same place.
   uses less.
 - The open module's pages appear as icons beneath it when every one of them declares an icon. Otherwise
   its icon opens the menu of them, as ADR 0068 built it.
-- Overview, Settings, and the account stay in sight, and the groups scroll between them.
+- Overview, Settings, and the account stay in sight, and the groups scroll between them. So does **Not saved
+  yet,** as an icon with a number, while there is something to show.
 - Every icon keeps its name in the document and shows it on hover and on keyboard focus (ADR 0058).
   Collapsed or expanded stays a preference of this browser. Until someone chooses, it is a dock in a
   window too narrow for a full page beside the sidebar.
@@ -158,6 +164,7 @@ address, so that opening it in a new tab goes to the same place.
   name, so the bar always says where you are.
 - **The open module's pages** are a second row in the same bar, which scrolls sideways when they do not
   fit. The host draws it. A module still draws no tabs for its own pages (ADR 0063).
+- **Not saved yet** is a row of its own on the bar, with the number of pieces, for as long as it is needed.
 - **All pages opens a sheet** with the whole navigation, exactly as the sidebar draws it, with the
   church's name or logo at the top as the church chose (ADR 0134) and the account at the bottom.
   Targets are 48 px, and folding works in it.

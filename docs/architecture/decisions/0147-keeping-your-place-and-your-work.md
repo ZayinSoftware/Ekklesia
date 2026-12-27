@@ -99,8 +99,17 @@ follow the same rules as a module.
 
 ```ts
 interface ModuleUiUnsaved {
-  /** Tells the host about one piece of work for as long as it is open. Returns "stop telling". */
-  track(work: ModuleUiTrackedWork): () => void;
+  /** Tells the host about one piece of work, from its first change until it is settled. */
+  track(work: ModuleUiTrackedWork): ModuleUiTracking;
+  /** The same person signed in again after the session ended: forget everything read before, and
+   *  read again what the open work needs. Section 6. Returns "stop listening". */
+  onResume(handler: (options: { readonly signal: AbortSignal }) => Promise<void>): () => void;
+}
+
+interface ModuleUiTracking {
+  /** Ends it. "saved" is refused, and the work stays tracked, unless its state is "saved".
+   *  "discarded" is only for work the person themselves chose to throw away. */
+  settle(outcome: "saved" | "discarded"): boolean;
 }
 
 interface ModuleUiTrackedWork {
@@ -123,33 +132,62 @@ interface ModuleUiTrackedWork {
 - The module owns the work, the saving, the retries, and the conflicts. The host learns only these four
   words, a label, and a route. **It never receives the work.** The label is shown and never logged or kept.
 
+**Work belongs to the module, not to the page that shows it.** ADR 0063 keeps a module mounted while a
+person moves between its pages, so its editors come and go while the module stays.
+
+- **Work is tracked until it is settled,** not for as long as its editor is open. Closing an editor, showing
+  another page, or removing a component never ends it and never means that it was saved.
+- **The module holds its working copies in its mounted instance,** outside its pages, one for each item. The
+  SDK brings a small helper for that, so that no module invents its own.
+- **A page for an item with a working copy shows that copy** and its state. It never puts the server's older
+  version over it.
+- **There can be several at once,** on one route or on many. Each has its own state, label, and route, and
+  one that fails does not hold up the others.
+
 ### 3. The host never throws unsaved work away
 
-Before the host unmounts a module **for any reason** (another module chosen, a changed setting that
-needs a remount, a newer version), it looks at the tracked work:
+**Moving within a module.** The route changes at once and the module shows the page that was asked for,
+as today. Nothing is asked. The work left behind stays tracked and goes on being saved from its
+working copy.
+
+**Leaving a module.** Before the host unmounts a module **for any reason** (another module chosen, a
+changed setting that needs a remount, a newer version), it looks at all of its tracked work:
 
 1. **Everything is saved:** it unmounts, exactly as today. This is nearly always the case.
 2. **Something is not:** the person moves on at once, without a question or a delay. The module stays
    mounted but **set aside**: not displayed, inert, out of the accessibility tree. The host calls
    `flush`, and again when the connection returns and when the tab comes back into view.
 3. **When everything is saved,** the host unmounts it.
-4. **If the person comes back first,** the same instance is shown again, with the words still in the
-   fields. There is never a second copy of an editor.
+4. **If the person comes back first,** the same instance is shown again. There is never a second copy of
+   an editor.
+
+**Coming back by an address.** A link, a bookmark, Back, or Forward may name another route of a module that
+is set aside. The same instance is shown and is given that route, as in any move between its pages. It
+opens exactly what was asked for (section 1), and its other work stays tracked and in reach (section 4).
 
 - **Nothing stays mounted for any other reason.** Only a module with work that is not saved is set aside,
   once, and only until that work is saved. No module has to stay mounted for its place to be kept.
 - **A module set aside cannot act on the page.** Its navigation calls are refused, its location stays
-  what it was, and it cannot open a dialog or a toast. Its requests to its own server go through as
-  usual.
+  what it was, and it cannot open a dialog or a toast. Its live updates are closed, and begin again with
+  a fresh snapshot when it is shown (ADR 0032). Its requests to its own server go through as usual.
 - **A remount the host wants waits** until the work is saved.
 
 ### 4. What the person sees
 
 - **In the editor,** near the change (DESIGN §7.6): **Saving**, **Saved**, **Not saved yet**, or **Not
   saved** with the reason and what to do. "Saved" is never shown early.
-- **In the navigation,** a module with work that is not saved says "Not saved yet" beside its name, in the
-  sidebar, the dock, and the phone's bar. It is words for a screen reader, not only a dot.
-  Choosing it leads to that work.
+- **In the navigation, one entry of its own: Not saved yet.** The host draws it above the account in the
+  sidebar and in the dock, and as a row of its own on the phone's bar. It is there as long as any work
+  in this tab is `waiting` or `needs-you`, or is still `saving` a moment after the person left its page.
+  - **It does not depend on how the navigation is arranged.** It is there when the module was left out of
+    the list, is in a folded group, or has no place in the phone's bar (ADR 0146).
+  - **It leads to the work.** With one piece, choosing it opens that piece's route. With several, it opens
+    a menu with each one's label, its module, and its state, also when they belong to one module or to
+    the shell's own pages.
+  - **It is made from the tracked work in this tab and this session, and from nothing else.** It needs no
+    request, stores nothing, and gives no access: the route it opens is checked like any other.
+  - It is words and a number, not only a dot, and is announced once, politely, when it appears.
+- **The module's name says so too,** wherever it is in sight, and so does the name of a folded group it is in.
 - **An action that needs the work to be stored,** such as Publish, is not available meanwhile, and says why.
 - When the connection returns, all of it goes away by itself.
 
@@ -169,24 +207,67 @@ needs a remount, a newer version), it looks at the tracked work:
 
 ### 6. Signing out, and a session that ends
 
-- **Signing out** first calls `flush`, for a few seconds at most. If something is still not saved, an
-  in-product dialog names it and offers **Stay** and **Sign out and lose it** (ADR 0059). After that
-  everything is dropped before the sign-in page is drawn.
-- **A session that ends by itself** (expired, or ended elsewhere) shows sign-in at once, and everything of the
-  person's leaves the screen. Places are dropped. Modules with unsaved work stay set aside, **with
-  their requests refused by the host and their live updates closed.** The sign-in page says only "Sign in
-  again to keep what isn't saved", without a name or a title.
-  - **The same account signs in:** its permissions are read again, the modules may send again, and the
-    work is saved or says why it cannot be.
-  - **Another account signs in,** or someone chooses to discard it, or an hour passes: it is dropped, and for
-    another account that happens before anything of theirs is drawn.
+**Everything a module was given belongs to one signed-in period.** The shell already numbers these for its
+own sign-in and sign-out (ADR 0034). From now on the API, live updates, navigation, `workspace`, and
+`unsaved` that an instance holds carry the number of the period in which they were made. A period ends
+just before the request to sign out is sent, when the server says that nobody is signed in, and when it
+names another person.
+
+- **At that moment** the instance's open requests are cancelled, its live updates are closed, and nothing more
+  leaves it, retries included.
+- **An answer that arrives later is dropped.** It reaches neither the module nor the host, and it can neither
+  start nor overwrite a sign-in, as ADR 0034 already says for a module that was unmounted.
+- **A save that was cut off is not saved.** The module keeps it as `waiting`, though the server may have stored
+  it. A repeated save must therefore be harmless: it carries the same id as the first, and the
+  module's server answers it as it answered the first, not as a conflict.
+- **A request can never go out as somebody else.** All tabs share one session cookie, so another tab may
+  sign in as another person while this one is still trying. The host therefore names, on every module
+  request, the account it was made for, in a header the module cannot set. The API compares it with the
+  session before the module's route runs, and refuses a difference with one fixed code. The host treats
+  that as the end of the period. This comes on top of authorization, never in its place.
+
+**Signing out** first calls `flush`, for a few seconds at most. If something is still not saved, an
+in-product dialog names it and offers **Stay** and **Sign out and lose it** (ADR 0059). After that every
+instance is unmounted and every place dropped, **before** the request to sign out is sent. If signing out
+then fails, nothing comes back by itself (ADR 0034).
+
+**A session that ends by itself** (expired, or ended elsewhere) shows sign-in at once. Places are dropped, and
+modules with everything saved are unmounted. A module with unsaved work is **suspended**: its container is
+taken out of the document, and as its period is over, it can neither send nor receive. The sign-in page
+says only "Sign in again to keep what isn't saved", without a name or a title.
+
+**Signing in again resumes nothing by itself.** The host goes in this order:
+
+1. **Who is it?** It reads the principal. If that is another account, every suspended instance is dropped before
+   anything else is asked for or drawn. If it cannot be read, everything stays suspended, and the person
+   can try again.
+2. **What may they do now?** It reads the navigation again, with each module's permissions and scopes for this
+   person.
+3. **Is that still what the instance was given?** For each suspended module:
+
+| Compared with before | What happens |
+| --- | --- |
+| Every permission it had, in every scope, is still there | It may send again, and the host calls `flush`. When everything is saved it is unmounted, and the next visit gets a new instance with a new context. Its old context claims no more than the person has now. Otherwise the host calls its `onResume` handler, and **only after that has succeeded** can the instance be shown, with the person's words still in the fields |
+| Some are gone | **It is never shown again.** It may send its save once more, and the server decides that with today's permissions. Then it is unmounted |
+| All are gone, or the module is turned off or removed | It sends nothing, and is unmounted |
+
+- **A module without `onResume`, or whose handler fails, is treated like the second row.** What was read before
+  a session ended is never shown on trust.
+- **Work that could not be saved this way is not passed over in silence.** The person is told that their access
+  to that module changed and that something in it could not be saved. The message names the module and
+  not the item, which may be something they may no longer see.
+- After an hour, or when someone at the sign-in page chooses to discard it, it is dropped.
 - **No kept state ever crosses accounts.**
 
-### 7. When access changes meanwhile
+### 7. When access changes while signed in
 
 - The server decides on every save, as always. The host grants nothing by keeping something.
-- If the module is no longer available to this person, or was turned off or removed, the host says that
-  the named work could not be saved, and lets go of it once they have seen that.
+- **Showing an instance that was set aside** is preceded by the same comparison: the host reads this person's
+  permissions for the module again, and follows the table above. If the server cannot be reached, which
+  is the usual reason for work not being saved, the instance is shown as a page that stayed open would
+  be: the same person, the same session, and nothing new read.
+- A save that is refused for lack of permission is `needs-you`, and leads to ADR 0034's check of the
+  session.
 - If someone else changed the same thing, the module offers the choice between the two versions, as
   Announcements does. Nothing is overwritten because it waited.
 
@@ -204,12 +285,12 @@ The same rules hold for the shell's own pages, with the same machinery and no se
 | Decision | What changes | What stays |
 | --- | --- | --- |
 | 0022, 0063 | `ModuleUiHostContext` gains `workspace?` and `unsaved?`, both optional | One small context, nothing in it an Ekklesia implementation; the mount ABI stays at version 2 |
-| 0024 | A host that offers `unsaved` must not unmount while tracked work is not saved, except as section 6 says | `unmount()` is idempotent and final, the host owns the container, a failed mount leaves nothing |
-| 0026 | Leaving a module no longer always unmounts it: it may be set aside | One module is displayed. A stale module never runs unseen without a reason: here the reason is named, visible, and ends |
-| 0034 | At sign-out the host asks modules to save first. When a session ends, a module with unsaved work is set aside with its requests refused, instead of unmounted | The authenticated screen goes at once; the principal decides; login never shows anything of the last person; a failure is never a made-up logout |
-| 0063 | While a module is set aside, its `navigation` stays where it was and refuses calls | Everything else about it |
+| 0024 | A host that offers `unsaved` must not unmount while tracked work is not saved, except as sections 6 and 7 say | `unmount()` is idempotent and final, the host owns the container, a failed mount leaves nothing |
+| 0026 | Leaving a module no longer always unmounts it: it may be set aside. Permission answers are read again before such an instance is shown, and an instance that was given more than the person now has is never shown | One module is displayed. A stale module never runs unseen without a reason: here the reason is named, visible, and ends. Permission answers stay hints; the server decides |
+| 0034 | At sign-out the host asks modules to save first. When a session ends, a module with unsaved work is suspended instead of unmounted. Module requests name the account they are for, and the API refuses a difference (one more allowed request header where the browser and the API have separate origins) | The authenticated screen goes at once; the principal decides; login never shows anything of the last person; a failure is never a made-up logout |
+| 0063 | While a module is set aside, its `navigation` stays where it was and refuses calls | Moving between a module's pages never remounts it, and everything else about it |
 
-ADR 0057, 0059, 0062, and 0097 are not changed. The manifest is unchanged. The church time zone's
+ADR 0032, 0057, 0059, 0062, and 0097 are not changed. The manifest is unchanged. The church time zone's
 remount (planned as 0142) follows section 3.
 
 ### 10. Modules without it
@@ -218,10 +299,27 @@ remount (planned as 0142) follows section 3.
   standalone host and the display host do not offer them.
 - **A module that does not track its work behaves as today:** it is unmounted on leaving, and its last save
   goes out as it does now. Its last route and scroll position are kept all the same.
-- **What a module does to take part:** tell the host about each open piece of work, keep trying while it is
-  set aside, and use `workspace` for its view. Announcements' draft and Calendar's working copy already
-  have the four states and the save this asks for.
+- **What a module does to take part:** hold its working copies outside its pages, tell the host about each
+  one until it is settled, keep trying while it is set aside, give each save an id that makes repeating
+  it harmless, handle `onResume`, and use `workspace` for its view. Announcements' draft and Calendar's
+  working copy already save, retry, and report conflicts.
 - Core first and released, then each module against that release.
+
+### 11. What has to be shown to work
+
+This is finished only when it is proven in a real browser, with a real module and a real server. Every
+case asserts three things: nothing the person typed was lost without a word, nothing said "Saved" too
+early, and nothing of one person reached another.
+
+| Where | Cases, each with the connection cut and with a save that is refused |
+| --- | --- |
+| Within one module | Another of its pages while an editor is unsaved, by the navigation, a link inside the module, Back, and Forward; two unsaved items on two routes, and two on one; one of them failing while the other is saved; returning to an item, whose page shows the working copy |
+| Between modules | Leaving and coming back before and after the save; a link to another route of a module that is set aside, which opens that route and keeps the first item; a remount the host wants meanwhile |
+| Finding it again | **Not saved yet** for a module that was left out of the list, one in a folded group, and one without a place in the phone's bar, in the sidebar, the dock, and on a phone; one piece and several; a Settings page; after the save, it is gone |
+| The page | Hidden, closed, and reloaded, with and without unsaved work |
+| The session | It expires while a save is under way, with the answer arriving before, during, and after the next sign-in; the save had in fact been stored; signing out with unsaved work, and a sign-out that fails |
+| Another account | It signs in here: nothing of the first is requested or drawn, and its instances are gone. It signs in in another tab while this one retries: the API refuses the request, and nothing is written |
+| Permissions | The same person returns with all of them, some, a smaller scope, and none; the module was turned off; a module without `onResume`, and one whose handler fails. In every case but the first, records read before are never shown |
 
 ## Alternatives
 
@@ -242,17 +340,16 @@ remount (planned as 0142) follows section 3.
 
 - `@ekklesia/module-ui-sdk` and `@ekklesia/module-ui-host` gain a minor version. The module template and the
   development guide show both members, with a test kit that takes the connection away.
-- **This is finished only when it is proven** in a real browser, with a real module: the connection
-  drops while typing, the person changes module, comes back, closes the lid, signs out, signs in
-  as someone else; and the connection returns at every one of those moments. Each check asserts both
-  that nothing was lost and that nothing said "Saved" too early.
-- A module set aside uses memory until its work is saved. That is at most one instance for each module with
-  unsaved work.
+- The API's module routes gain one check before authorization, for the account a request names. A request
+  that names none, from a client other than the Dashboard, is handled as today.
+- A module set aside or suspended uses memory until its work is saved or dropped. That is at most one
+  instance for each module with unsaved work.
 - The checks that expect a module to be unmounted on leaving stay true for one with everything saved.
 
 ## Deferred
 
 - One list of a person's unfinished work across modules (DESIGN §7.7). It needs its own contract and is
-  not approved yet. The states here are about this tab only.
+  not approved yet. The entry in section 4 is not that list: it shows only
+  what this tab has not yet stored, and is empty in normal use.
 - Keeping unsaved words on the device, encrypted, for a module that needs to work offline.
 - Opening the same draft on two devices at once, beyond the refusal of an older copy that modules already do.

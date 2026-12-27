@@ -145,15 +145,31 @@ What is behind a menu, a sheet, a floating inspector, or a dialog must not compe
 
 ### 6. Staying readable on any picture
 
-- **The picture is measured when it is chosen.** The same step in the owner's browser finds the worst
-  places in it, not its average, for light and for dark. From them it works out how much to lift or dim
-  the picture so that text set straight on it stays readable, and the least opacity each material needs
-  on that picture. The numbers are stored with the picture.
-- **The API bounds the numbers** to the range the design allows, and stores nothing outside it. Only the
-  platform owner can write them, and the worst a wrong number can do is lower contrast on that church's
-  own pages, never below the floors of section 2, and Solid is always there.
+- **A church's picture is not shown until this browser has checked it.** Every page starts on the plain
+  background, which is readable by design, so nothing waits. When the picture has arrived, the browser
+  measures the very copy it is about to show, large or small, out of sight and off the main thread. It
+  looks for the darkest and the lightest places, in squares no larger than a letter, and not for an
+  average. From them the design system works out how far to lift the picture (light) or dim it (dark),
+  and the least opacity each material needs on it. Only then does the picture appear.
+- **Nobody's numbers are trusted.** A measurement is never uploaded, stored, or sent with the picture, and
+  the API refuses an upload that carries one. Core cannot tell a wrong number from a right one without
+  decoding the picture, and a number that is within bounds can still be wrong. The page where the
+  owner chooses a picture uses the same measurement, only to show the result.
+- **Where it cannot be measured, the safe strength is used, by itself.** This is one fixed lift and one fixed
+  dim, kept with the tokens. With it, everything that sits straight on the background is readable over
+  any pixel there can be, pure black and pure white included, and so is every material. It is calculated
+  from the token values, never from a picture, and a test holds it to that for every church colour. In
+  the approved model it lets about a fifth of the picture through: still the church's own, only quieter.
+- **It is used whenever there is doubt:** the browser has no canvas, refuses to read one back, gives back
+  altered pixels (some do, against fingerprinting), fails, or takes too long. Before each measurement
+  the browser reads back a small known pattern, and does not believe itself if the pattern is wrong.
+- **It covers everything drawn straight on the background:** titles, quiet text, links, icons, the outlines of
+  controls, and the focus ring; and the text and controls on every material above it.
 - **A material uses whichever is more opaque:** the chosen amount of glass, or what the picture needs.
-  "Full" on a very busy photograph is therefore less transparent than "Full" on a calm one.
+  "Full" on a very busy photograph is therefore less transparent than "Full" on a calm one. Neither a
+  measurement nor a setting takes anything below the floors of section 2.
+- **Ready-made backgrounds** are drawn within fixed limits from the church's colours. They need no
+  measurement, and the tests cover the whole range of colours.
 - **The church's colour** never sets text or an outline directly. The variants are derived for contrast,
   as ADR 0066 asks and #297 will build.
 - **The focus ring has two tones,** one light and one dark, so that one of them stands out on anything.
@@ -167,7 +183,8 @@ What is behind a menu, a sheet, a floating inspector, or a dialog must not compe
 | The browser has no backdrop filter | Every material is Solid's fill |
 | Solid is chosen, or the device asks for less transparency | No transparency and no blur |
 | High-contrast mode (`forced-colors`) | The system's colours and real borders; no background, blur, or shadow |
-| The background cannot be loaded | The plain background; every pane is readable at once, never after the picture |
+| The background has not arrived, or cannot be loaded | The plain background; every page is readable at once, never after the picture |
+| A picture cannot be measured in this browser | The safe strength (section 6), without asking anyone to change a setting |
 | Printing | White paper, no background, no panes |
 
 There is no automatic guess that a computer is slow. A guess would change how the product looks without
@@ -179,6 +196,10 @@ components. The approved model's own numbers are encouraging and prove nothing a
 
 - awkward church pictures: very dark, very bright, busy, striped, saturated, and half-and-half;
 - light and dark, all four amounts of glass, neutral and strong brand colours;
+- both copies of a picture, each in light and in dark, with a measurement that is refused, altered but
+  plausible, late, or fails; a picture that is replaced while a page is open; and an upload that carries
+  numbers of its own, which is refused;
+- the safe strength, over pure black, pure white, and every saturated colour;
 - text at WCAG 2.2 AA (4.5:1, and 3:1 for large text), and 3:1 for control outlines, icons that carry
   meaning, and the focus ring;
 - every interaction state: rest, hover, focus, pressed, selected, disabled, busy, error;
@@ -244,10 +265,12 @@ Every module built today must stay readable and usable in a Windowlight shell, w
 - **Freeze the opacities in this ADR.** Rejected by the maintainer: they need to be seen in real
   rendering first.
 - **Restrict churches to pictures we supply.** Rejected: recognising your own church is the point.
-- **Measure the picture on the server.** It would need an image decoder in the API's process, and the only
-  person who can send a wrong number is the owner, about their own church.
-- **Measure in every visitor's browser instead of storing it.** Rejected: the page would first draw with
-  the wrong strength, or wait for the picture.
+- **Measure the picture on the server.** Rejected: it would need an image decoder in the API's process.
+- **Measure once, when the picture is chosen, and store the numbers.** This was the first draft. Rejected in
+  review: Core cannot check them, and numbers that are wrong but within bounds would make a church's
+  pages hard to read, with Solid as the only way out and only for those who know of it.
+- **Use the safe strength for every picture.** Rejected: most pictures need much less, and would lose what
+  the church chose them for.
 - **Turn glass off by itself on slow computers.** Rejected for the reasons in section 7.
 - **A separate look for each module.** Rejected: one product.
 
@@ -258,7 +281,8 @@ Every module built today must stay readable and usable in a Windowlight shell, w
 - **One Core migration** adds the preference column, and one adds the background and the amount of glass.
   Their numbers are given when they are built.
 - `@ekklesia/ui` and `@ekklesia/design-tokens` grow, in new minor versions. Nothing is removed or renamed.
-- Sign-in loads one more public file. It is at most 1 MiB, cached by digest, and never waited for.
+- Sign-in loads one more public file. It is at most 1 MiB, cached by digest, and never waited for. Each page
+  load measures it once. The result is kept in memory, never stored.
 - Two audit actions are added to the one registry: the background, and the amount of glass.
 - Visual checks become part of CI. They need a browser there, which the integration jobs already have.
 
