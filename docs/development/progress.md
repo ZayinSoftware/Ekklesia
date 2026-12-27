@@ -1054,7 +1054,8 @@ Stage 1's completion milestone) begins with the server's part. `ekklesia-install
 looks at the releases of the catalog's modules about once a day. It checks each one's release
 authorization, package and migration plan, and keeps the newest that suits as an offer. It installs
 exactly the offer it is asked for, or removes a module and keeps its data. A change that fails is
-undone, and one that a power cut interrupts is finished or undone when the host is back. The API stops
+undone, and one that a power cut interrupts is finished or undone when the host is back. The API answers
+nobody until the change is decided, and nothing undoes it from then on. The API stops
 at once when it is told to, even while an open page keeps asking. Nothing in the Dashboard asks for any
 of it yet ([Modules from the Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
 

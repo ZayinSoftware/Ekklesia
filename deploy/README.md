@@ -2360,14 +2360,20 @@ end is part of it.
 3. **The API stops,** and the Dashboard with it, for a few seconds. Paired screens keep playing. The
    package is put in module storage, or taken out of it. The approved migrations are applied, in one
    transaction, and no others.
-4. **The API starts.** The change is done once it is healthy, every module with it, and Doctor finds
-   nothing it did not find before. Only then does the modules record name what is installed.
+4. **The API starts behind a closed door:** the file `closed` in `module-requests/told`. It starts every
+   module, says so with the file `started` in `module-requests/asked`, and answers nobody. Doctor has to
+   find nothing it did not find before.
+5. **The change is decided.** The journal says so, and only then is the door opened.
+6. **The modules record** names what is installed, and the journal goes.
 
-**Anything that fails after step 2 is undone:** module storage as it was, and the API started again. If
-the server stops in the middle, the service deals with it when the host is back: a change whose API had
-not started yet is undone, and a later one is finished. While it can do neither, it tries again every
-two minutes, and the journal stays. A module's tables stay whatever becomes of its package
-([Installed modules](#installed-modules)).
+**Anything that fails before it is decided is undone:** module storage as it was, and the API started
+again. **Once it is decided it is only ever finished,** since people may be using it.
+
+If the server stops in the middle, the service deals with it when the host is back. A change whose API
+had not started yet is undone. A later one is finished, unless it isn't decided and the platform isn't
+well with it. Until then nobody is answered by an API that isn't decided about, also when Docker starts
+it again by itself. While the service can do neither, it tries again every two minutes, and the journal
+stays. A module's tables stay whatever becomes of its package ([Installed modules](#installed-modules)).
 
 Nothing updates by itself. After a rollback to a release from before this, the units stay and do
 nothing. To look at what it did, or to see why something was refused:

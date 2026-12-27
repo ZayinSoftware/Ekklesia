@@ -61,6 +61,7 @@ No real values are shown here — configure per environment and never commit the
 | `EKKLESIA_API_HOST` | Optional. Listen address. Defaults to loopback (`127.0.0.1`). An explicit non-loopback address is permitted for future deployment. |
 | `EKKLESIA_API_PORT` | Optional. Listen port, `0`–`65535` (`0` requests an OS-assigned port). Defaults to `3000`. |
 | `EKKLESIA_MODULES_DIR` | Optional. The installed-modules directory, as an absolute path ([ADR 0048](../architecture/decisions/0048-generic-image-and-installed-module-storage.md)). Unset means the checkout's own `modules/`, where a missing directory is simply zero modules. Set, the directory must exist: a relative, blank, or unreadable value, or a missing directory, stops startup before any database connection with a sanitized `MODULES_DIRECTORY_INVALID` or `MODULES_DIRECTORY_UNREADABLE` that never contains the value. The production image sets `/var/lib/ekklesia/modules`. Every operator command and Doctor read the same value. |
+| `EKKLESIA_MODULE_REQUESTS_DIR` | Optional, set by the installer for its own installations. The directory in which this server's installer is asked to change modules and answers, as an absolute path (ADR 0143). Unset means nothing on this server changes them. |
 | `EKKLESIA_IDENTITY_SECRET` | At least 32 characters, high entropy (for example `openssl rand -base64 32`). Same requirement as Phase 4A. |
 | `EKKLESIA_IDENTITY_BASE_URL` | Exactly one canonical `http`/`https` origin — scheme, host, and non-default port only, with no path, trailing slash, query, fragment, credentials, or explicit default port. `https` is required in production; loopback and unspecified hosts are rejected in production. |
 | `EKKLESIA_IDENTITY_TRUSTED_ORIGINS` | Comma-separated list of canonical origins, validated identically to the base URL (no wildcards). Used for both Better Auth's own CSRF/origin checks and the API's CORS policy — there is only one trusted-origin list. The base URL's own origin is always trusted as well and need not be listed ([ADR 0045](../architecture/decisions/0045-split-dashboard-and-api-origins.md)). |
@@ -670,7 +671,11 @@ account.
 7. Create the Hono application, mounting the started module runtime's HTTP routes and realtime
    channels, publishing UI for that same eligible set, and passing the identical scoped runtime
    objects to module HTTP handlers.
-8. Bind the HTTP server.
+8. While this server's installer changes a module, say that every module has started, and wait for it to
+   decide that the change stays (`createModuleDoor`,
+   [ADR 0143 §5](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)). Only then
+   are permissions a module no longer declares recorded as such.
+9. Bind the HTTP server.
 
 Discovery and permission composition happen before any pool, Better Auth instance, module
 entrypoint import, or HTTP server exists, so a discovery or composition failure (an invalid
