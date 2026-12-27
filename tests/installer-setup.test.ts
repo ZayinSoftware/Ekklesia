@@ -229,7 +229,7 @@ const did = async () => (await read("did")).trim().split("\n").filter(Boolean);
 /** What setup keeps on the disk, beside what it was opened with. */
 const kept = async () =>
   (await readdir(path.join(work, "home")))
-    .filter((name) => !["address", "checkout", "image", "release", "spare"].includes(name))
+    .filter((name) => !["address", "checkout", "image", "release", "spare", "used"].includes(name))
     .sort();
 
 /** Every file there is, with what it holds. */
@@ -3590,6 +3590,28 @@ sleep() { printf 'eth0\n' >"$WORK/addresses"; }
     expect(await readdir(work)).not.toContain("run");
   });
 
+  it("ends a day after the browser's last use, however often the server restarts", async () => {
+    await ask(PAIRED);
+    await ask(TRIAL);
+    const used = path.join(work, "home", "used");
+    const hours = async () => (Date.now() - (await stat(used)).mtimeMs) / 3_600_000;
+    const ago = (count: number) => new Date(Date.now() - count * 3_600_000);
+    await utimes(used, ago(23), ago(23));
+    expect((await restart()).code).toBe(0);
+    expect(await did()).toContain(START);
+    // Coming back was not a use.
+    expect(await hours()).toBeGreaterThan(22);
+    await utimes(used, ago(25), ago(25));
+    const late = await restart();
+    expect(late.code, late.err).toBe(0);
+    expect(await did()).not.toContain(START);
+    expect(await read("home/pairing")).toBe("");
+    expect(await readdir(path.join(work, "system"))).toEqual([]);
+    expect(await readdir(work)).not.toContain("run");
+    // What was answered stays for whoever runs the line again.
+    expect(await kept()).toEqual(["answers", "state"]);
+  });
+
   it("is over once setup has closed", async () => {
     await ask(PAIRED);
     expect((await run("command_close")).code).toBe(0);
@@ -3653,7 +3675,7 @@ describe("closing", () => {
       expect((await run("command_rest")).code).toBe(0);
       return !(await readdir(work)).includes("run");
     };
-    const used = path.join(work, "run", "used");
+    const used = path.join(work, "home", "used");
     await writeFile(used, "");
     const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000);
     await utimes(used, ago(23), ago(23));
@@ -3666,7 +3688,7 @@ describe("closing", () => {
   });
 
   it("starts over at a request, which is use", async () => {
-    const used = path.join(work, "run", "used");
+    const used = path.join(work, "home", "used");
     const before = new Date(Date.now() - 90_000_000);
     await writeFile(used, "");
     await utimes(used, before, before);
