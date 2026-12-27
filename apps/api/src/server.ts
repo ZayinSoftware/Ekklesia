@@ -63,6 +63,8 @@ import {
 import {
   composeObservedPermissions,
   createModuleConfigurationStore,
+  createModuleDoor,
+  createModuleHold,
   createModuleLifecycleStore,
   createModuleUiPublicationRegistry,
   type DiscoveredModule,
@@ -96,6 +98,7 @@ import { type ApiDatabaseHandle, createApiDatabase } from "./database.js";
 import { withDevicePrincipals } from "./device-principal.js";
 import { loadDisplayHostAssets } from "./display-host-assets.js";
 import { READINESS_DATABASE_TIMEOUT_MS } from "./health-routes.js";
+import { drainHttpServer } from "./http-drain.js";
 import {
   createModuleRequestAuthorization,
   modulePermissionScopeTypes,
@@ -268,6 +271,9 @@ export interface StartApiOptions {
   /** The deployment's raw `EKKLESIA_SETUP_DIR`: how an owner has this server open the guided setup (ADR
    * 0135 §8). Unset, the Dashboard doesn't offer it. */
   readonly setupDirectory?: string | undefined;
+  /** The deployment's raw `EKKLESIA_MODULE_REQUESTS_DIR`: where this server's installer changes modules
+   * from, and has the API wait while it does (ADR 0143). Unset, nothing on this server changes them. */
+  readonly moduleRequestsDirectory?: string | undefined;
   /** The image's own revision (`EKKLESIA_BUILD_REVISION`, ADR 0082), named beside a development
    * build's version in Settings → System. */
   readonly buildRevision?: string | undefined;
@@ -365,66 +371,6 @@ export class ApiShutdownError extends Error {
 }
 
 /**
- * Stops accepting new connections, then waits up to `timeoutMs` for existing HTTP work to finish.
- *
- * At the deadline it closes idle and then still-active connections using Node's own supported
- * public `Server` APIs (`closeIdleConnections`/`closeAllConnections`, both called only after
- * `server.close()`), and stops waiting for the close callback. No private socket or server field is
- * touched.
- *
- * Force-closing a connection ends the transport. It does **not** prove that arbitrary in-process
- * handler JavaScript was canceled — a handler promise may still be running and may still settle.
- * What is guaranteed is that shutdown no longer waits for it, and that the pool closes afterwards,
- * so its late database work fails.
- */
-/** `ServerType` is a union that also covers HTTP/2 servers, which do not expose these two methods.
- * `serve()` here always creates a plain `http.Server`, which does; narrowing with a real capability
- * check keeps that honest instead of asserting a cast. */
-interface ConnectionClosingServer {
-  closeAllConnections(): void;
-  closeIdleConnections(): void;
-}
-
-function supportsConnectionClosing(
-  server: ServerType,
-): server is ServerType & ConnectionClosingServer {
-  const candidate = server as Partial<ConnectionClosingServer>;
-  return (
-    typeof candidate.closeIdleConnections === "function" &&
-    typeof candidate.closeAllConnections === "function"
-  );
-}
-
-async function drainHttpServer(
-  server: ServerType,
-  timeoutMs: number,
-): Promise<"drained" | "forced"> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const closed = new Promise<void>((resolve) => {
-    server.close(() => resolve());
-  });
-  try {
-    const outcome = await Promise.race([
-      closed.then(() => "drained" as const),
-      new Promise<"forced">((resolve) => {
-        timer = setTimeout(() => resolve("forced"), timeoutMs);
-      }),
-    ]);
-    if (outcome === "drained") {
-      return "drained";
-    }
-    if (supportsConnectionClosing(server)) {
-      server.closeIdleConnections();
-      server.closeAllConnections();
-    }
-    return "forced";
-  } finally {
-    clearTimeout(timer);
-    // The close callback may still fire later; nothing awaits it, and it carries no rejection.
-  }
-}
-
-/**
  * Binds the Node HTTP server. Two platform-owned transport concerns are applied at this exact
  * boundary, below Hono entirely: `wrapFetchWithClientAddress` resolves and sanitizes the caller's
  * address from the real socket peer before any route (including Better Auth's own rate limiter)
@@ -501,7 +447,8 @@ function bindServer(
  *    rediscovering modules a second time — passing the manifest-selected service map.
  * 6. Create the Hono application, mounting the started module runtime's published routes, publishing
  *    UI for that same eligible set, and passing the same per-module service map to HTTP handlers.
- * 7. Bind the Node HTTP server.
+ * 7. While this server's installer changes a module, wait for it to decide (`createModuleDoor`).
+ * 8. Bind the Node HTTP server.
  *
  * Discovery and permission composition happen before any pool, Better Auth instance, module
  * entrypoint import, or HTTP server exists, so a discovery or composition failure — an invalid
@@ -741,14 +688,30 @@ export async function startApi(
   // The registry against the permission records (ADR 0076 §11, ADR 0087 §2–§3): each permission
   // that is new, went missing, returned, or changed its declaration, from the same discovered modules
   // the registry is composed from, with this start's correlation id, which the module records above
-  // share. Best effort, like the inventory: nothing reads the records for authorization yet.
-  const permissionRecordReconciliation = await startPermissionRecordReconciliation({
+  // share. Best effort, like the inventory. Only what is new here: the rest is compared once every
+  // module has started and stays (below), so a change that is undone takes nobody's access away
+  // (ADR 0143 §6).
+  const permissionRecordOptions = {
     db: databaseHandle.authorization,
     input: {
       actor: { kind: "system" },
       audit: { correlationId: startupCorrelationId },
       observed: composeObservedPermissions(inventory.modules),
     },
+    log: (line: string) => console.error(line),
+  } as const;
+  const newPermissionRecords = await startPermissionRecordReconciliation({
+    ...permissionRecordOptions,
+    input: { ...permissionRecordOptions.input, onlyNew: true },
+    // The whole comparison writes what this could not, and says so.
+    log: () => undefined,
+  });
+
+  // Changes of modules, made on this server (ADR 0143): while one is not decided, what a module does
+  // beyond its own tables waits (§6), for undoing the change could not take it back.
+  const moduleDoor = createModuleDoor(options.moduleRequestsDirectory);
+  const moduleHold = createModuleHold({
+    held: await moduleDoor.isClosed(),
     log: (line) => console.error(line),
   });
 
@@ -759,7 +722,11 @@ export async function startApi(
     legacyDatabase: databaseHandle.module,
     moduleExecutor: (moduleId) => databaseHandle.moduleExecutor(moduleId),
     relationshipGrants: (moduleId) =>
-      createModuleRelationshipGrants({ moduleId, writer: relationshipGrantWriter }),
+      createModuleRelationshipGrants({
+        moduleId,
+        untilChangeable: () => moduleHold.untilOpen(moduleId),
+        writer: relationshipGrantWriter,
+      }),
   });
 
   // One scoped facade per eligible module, over the exact buckets that module's own manifest
@@ -771,6 +738,7 @@ export async function startApi(
       logicalBucketIds: module.manifest.storage.buckets.map((bucket) => bucket.id),
       moduleId: module.manifest.id,
     })),
+    (moduleId) => moduleHold.untilOpen(moduleId),
   );
 
   // This snapshot is inert metadata only: construction reads no artifact and executes no module.
@@ -810,6 +778,7 @@ export async function startApi(
       // The status lookup for every module that declares account events (ADR 0075 §2).
       accountStatus: databaseHandle.accountStatus,
       configurations: eligibility.configurations,
+      hold: moduleHold,
       storages: moduleStorages,
       ...(options.moduleHookTimeoutMsOverride === undefined
         ? {}
@@ -1022,6 +991,20 @@ export async function startApi(
     ...options.nodeServerTimeoutOverride,
   };
 
+  // Every module has started, and nobody has been answered. When this start is part of a change of
+  // modules, the installer decides now whether the change stays (ADR 0143 §5).
+  await moduleDoor.untilOpen(() =>
+    console.error(
+      "Every module has started. Nobody is answered until the installer has decided that the change of modules stays (ADR 0143).",
+    ),
+  );
+  // Whatever is installed now stays: modules go on with what was held, and with their own work.
+  moduleHold.open();
+  // And so the whole comparison.
+  await newPermissionRecords.stop();
+  const permissionRecordReconciliation =
+    await startPermissionRecordReconciliation(permissionRecordOptions);
+
   let server: ServerType;
   try {
     server = await bindServer(app, config.host, config.port, clientAddressResolver, timeouts);
@@ -1030,6 +1013,7 @@ export async function startApi(
     await safeCloseStorage(storageProvider);
     await safeCloseMail(mailProvider);
     await securityAuditRecorder.stop().catch(() => undefined);
+    await permissionRecordReconciliation.stop().catch(() => undefined);
     await safeCloseDatabase(databaseHandle);
     throw error;
   }
@@ -1193,6 +1177,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
   readonly modulesDirectory: string | undefined;
   readonly installationReportFile: string | undefined;
   readonly setupDirectory: string | undefined;
+  readonly moduleRequestsDirectory: string | undefined;
   readonly buildRevision: string | undefined;
 } {
   const host = loadHostConfiguration(processEnvironment);
@@ -1223,6 +1208,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
     modulesDirectory: host.modulesDirectory,
     installationReportFile: host.installationReportFile,
     setupDirectory: host.setupDirectory,
+    moduleRequestsDirectory: host.moduleRequestsDirectory,
     buildRevision: processEnvironment.EKKLESIA_BUILD_REVISION,
   };
 }
@@ -1235,6 +1221,7 @@ export async function main(): Promise<void> {
     modulesDirectory,
     installationReportFile,
     setupDirectory,
+    moduleRequestsDirectory,
     buildRevision,
   } = readConfigFromEnvironment(process.env);
   const config = createApiRuntimeConfig(input, { environment });
@@ -1242,6 +1229,7 @@ export async function main(): Promise<void> {
     buildRevision,
     configuredModulesDirectory: modulesDirectory,
     installationReportFile,
+    moduleRequestsDirectory,
     moduleSecrets,
     setupDirectory,
   });

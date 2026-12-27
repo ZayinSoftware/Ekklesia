@@ -89,6 +89,21 @@ export interface ModuleRuntimeContext<Database = ModuleDatabaseExecutor> {
    * manifest declared, and carries no endpoint, credential, or physical bucket name.
    */
   readonly storage: ModuleStorage;
+  /**
+   * Runs the module's own work once every module has started and people are about to be answered
+   * (ADR 0143 §6): schedules, queues, clean-ups, and whatever reaches an outside service or a device.
+   *
+   * A start may be the trial of a change of modules, which is undone when something fails. Until that is
+   * decided Core holds the changes it makes for the module itself: `storage` and `relationshipGrants`
+   * wait. It can't hold what the module does through a connection or a timer of its own, so that belongs
+   * here. The work never runs when the change is undone. Reading, and writing the module's own tables,
+   * needn't wait: they are put back.
+   *
+   * It returns at once, and the work begins only after `start` has returned, so `start` can't wait for
+   * it. Handle its errors in the work: Core logs only that it failed. Absent on a Core from before this;
+   * there, begin at once: `(context.whenOpen ?? ((work) => void work()))(…)`.
+   */
+  readonly whenOpen?: (work: () => Awaitable<void>) => void;
   /** This module's own publisher. Channel names are always resolved inside this module. */
   readonly realtime: ModuleRealtimePublisher;
   /**
