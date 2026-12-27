@@ -905,7 +905,7 @@ export const SHELL_STYLESHEET = `
   overflow-wrap: anywhere;
 }
 
-/* One device. The whole row is the link to its page. */
+/* One device. Its name is the link to its page, and covers the row, so anywhere in it opens it. */
 .ek-shell-device-row {
   align-items: center;
   border-radius: ${designToken("radius.md")};
@@ -915,10 +915,28 @@ export const SHELL_STYLESHEET = `
   gap: ${designToken("spacing.md")};
   min-width: 0;
   padding: ${designToken("spacing.md")};
+  position: relative;
 }
 
-a.ek-shell-device-row:hover {
+.ek-shell-device-row:has(.ek-shell-device-row__link):hover {
   background: ${designToken("state.hover-background")};
+}
+
+.ek-shell-device-row__link::after {
+  border-radius: ${designToken("radius.md")};
+  content: "";
+  inset: 0;
+  position: absolute;
+}
+
+/* The focus ring goes around what the link covers. */
+.ek-shell-device-row__link.ek-focusable:focus-visible {
+  outline: none;
+}
+
+.ek-shell-device-row__link:focus-visible::after {
+  outline: ${designToken("state.focus-visible-width")} solid ${designToken("accent.focus")};
+  outline-offset: ${designToken("state.focus-visible-offset")};
 }
 
 .ek-shell-device-row > .ek-badge {

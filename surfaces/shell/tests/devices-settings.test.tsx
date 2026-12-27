@@ -445,6 +445,8 @@ describe("Settings → Devices", () => {
 
     const row = required(`open-device-${FOYER_TV}`);
     expect(row.getAttribute("href")).toBe(`/settings/devices/${FOYER_TV}`);
+    // The name alone is the link, so it is announced by it; its row opens it too (shell-styles.ts).
+    expect(row.textContent).toBe("Foyer TV");
     await click(row);
     expect(history.pathname()).toBe(`/settings/devices/${FOYER_TV}`);
     expect(container.querySelector("h1")?.textContent).toBe("Foyer TV");
