@@ -3,6 +3,7 @@ import {
   type AccountEventHandler,
   type AccountEventType,
   type AccountReconciler,
+  type Awaitable,
   type CapabilityId,
   type CapabilityRegistrar,
   type CapabilityResolver,
@@ -42,6 +43,7 @@ import {
   discoverModules,
   type ModuleDiscoveryOptions,
 } from "./discovery.js";
+import { createModuleHold, ModuleHeldStartError, type ModuleHold } from "./module-hold.js";
 import {
   ModuleRealtimeRegistrationError,
   type ModuleRealtimeRegistry,
@@ -99,6 +101,7 @@ export type ModuleRuntimeIssueCode =
   | "MODULE_RUNTIME_IMPORT_FAILED"
   | "MODULE_RUNTIME_VERSION_MISMATCH"
   | "MODULE_START_FAILED"
+  | "MODULE_START_HELD"
   | "MODULE_STOP_FAILED"
   | "MODULE_STOP_TIMEOUT";
 
@@ -235,6 +238,12 @@ export interface ModuleRuntimeCompositionOptions extends ModuleRuntimeTimeoutOpt
    * `EMPTY_MODULE_CONFIGURATION`.
    */
   readonly configurations?: ModuleConfigurationLookup;
+  /**
+   * What is held while the change these modules start with is not decided (ADR 0143 §6), the same one
+   * their storage and services ask. Whoever makes it opens it once every module has started. Omitted by
+   * a caller with no such change: nothing is held then, and it is open as soon as they have.
+   */
+  readonly hold?: ModuleHold;
   /**
    * The per-module scoped storage facades this runtime hands to each module's `start`, `stop`, and
    * HTTP handler contexts (ADR 0030). Omitted by a caller exercising no storage; every module then
@@ -408,6 +417,7 @@ class StagedCapabilityRegistry {
     config: ModuleConfiguration,
     storage: ModuleStorage,
     realtime: ModuleRealtimePublisher,
+    hold: ModuleHold,
     accountStatus?: ModuleAccountStatusLookup,
   ): ModuleRuntimeContext<ModuleDatabase | ModuleDatabaseExecutor> {
     const capabilities: CapabilityResolver = Object.freeze({
@@ -428,6 +438,7 @@ class StagedCapabilityRegistry {
       realtime,
       services,
       storage,
+      whenOpen: (work: () => Awaitable<void>) => hold.whenOpen(module.manifest.id, work),
     });
   }
 
@@ -1071,6 +1082,7 @@ async function stopModules(
   configurations: ModuleConfigurationLookup,
   storages: ModuleStorageLookup,
   realtimeRegistry: StagedModuleRealtimeRegistry,
+  hold: ModuleHold,
   options: StopModulesOptions & { readonly accountStatus?: ModuleAccountStatusLookup } = {},
 ): Promise<readonly ModuleRuntimeIssue[]> {
   const timeoutMs = options.hookTimeoutMs ?? MODULE_STOP_HOOK_TIMEOUT_MS;
@@ -1096,6 +1108,7 @@ async function stopModules(
               configurationFor(configurations, moduleId),
               storageFor(storages, moduleId),
               realtimeRegistry.publisherFor(moduleId),
+              hold,
               options.accountStatus,
             ) as ModuleRuntimeContext<ModuleDatabase | ModuleDatabaseExecutor>,
           ),
@@ -1137,6 +1150,7 @@ async function startModules(
   configurations: ModuleConfigurationLookup,
   storages: ModuleStorageLookup,
   realtimeRegistry: StagedModuleRealtimeRegistry,
+  hold: ModuleHold,
   options: StopModulesOptions & { readonly accountStatus?: ModuleAccountStatusLookup } = {},
 ): Promise<void> {
   // A module joins the rollback set the moment its `start` hook is *invoked*, not when it
@@ -1149,16 +1163,19 @@ async function startModules(
   for (const module of modules) {
     rollbackCandidates.push(module);
     try {
-      await (module.definition.start as AnyRuntimeHook | undefined)?.(
-        registry.createRuntimeContext(
-          module.discovered,
-          "start",
-          servicesFor(services, module.discovered),
-          configurationFor(configurations, module.discovered.manifest.id),
-          storageFor(storages, module.discovered.manifest.id),
-          realtimeRegistry.publisherFor(module.discovered.manifest.id),
-          options.accountStatus,
-        ) as ModuleRuntimeContext<ModuleDatabase | ModuleDatabaseExecutor>,
+      await hold.start(module.discovered.manifest.id, () =>
+        (module.definition.start as AnyRuntimeHook | undefined)?.(
+          registry.createRuntimeContext(
+            module.discovered,
+            "start",
+            servicesFor(services, module.discovered),
+            configurationFor(configurations, module.discovered.manifest.id),
+            storageFor(storages, module.discovered.manifest.id),
+            realtimeRegistry.publisherFor(module.discovered.manifest.id),
+            hold,
+            options.accountStatus,
+          ) as ModuleRuntimeContext<ModuleDatabase | ModuleDatabaseExecutor>,
+        ),
       );
       const missingSnapshots = realtimeRegistry.missingSnapshots(module.discovered.manifest.id);
       if (missingSnapshots.length > 0) {
@@ -1182,12 +1199,19 @@ async function startModules(
                 module.discovered.manifest.id,
                 `Module ${module.discovered.manifest.id} realtime publication failed during startup.`,
               )
-            : runtimeIssue(
-                "MODULE_START_FAILED",
-                "start",
-                module.discovered.manifest.id,
-                `Module ${module.discovered.manifest.id} startup failed.`,
-              );
+            : error instanceof ModuleHeldStartError
+              ? runtimeIssue(
+                  "MODULE_START_HELD",
+                  "start",
+                  module.discovered.manifest.id,
+                  `Module ${module.discovered.manifest.id} waited, in start(), to change a stored file or somebody's access. That is held until the change of modules is decided, once every module has started.`,
+                )
+              : runtimeIssue(
+                  "MODULE_START_FAILED",
+                  "start",
+                  module.discovered.manifest.id,
+                  `Module ${module.discovered.manifest.id} startup failed.`,
+                );
       realtimeRegistry.closeSubscriptions();
       const rollbackIssues = await stopModules(
         rollbackCandidates,
@@ -1197,6 +1221,7 @@ async function startModules(
         configurations,
         storages,
         realtimeRegistry,
+        hold,
         options,
       );
       realtimeRegistry.deactivateAll();
@@ -1224,6 +1249,8 @@ export async function startDiscoveredModuleRuntime(
   const realtimeRegistry = new StagedModuleRealtimeRegistry();
   const configurations = timeouts.configurations ?? new Map<string, ModuleConfiguration>();
   const storages = timeouts.storages ?? new Map<string, ModuleStorage>();
+  const hold =
+    timeouts.hold ?? createModuleHold({ held: false, log: (line) => console.error(line) });
   const accountSubscriptions = new StagedAccountEventSubscriptions();
   const stagedScopeDirectories = new StagedScopeDirectories();
   await registerModules(
@@ -1242,8 +1269,12 @@ export async function startDiscoveredModuleRuntime(
     configurations,
     storages,
     realtimeRegistry,
+    hold,
     timeouts,
   );
+  if (timeouts.hold === undefined) {
+    hold.open();
+  }
 
   const capabilities = capabilityRegistry.publish();
   const accountEventSubscriptions = accountSubscriptions.publish();
@@ -1278,6 +1309,7 @@ export async function startDiscoveredModuleRuntime(
           configurations,
           storages,
           realtimeRegistry,
+          hold,
           timeouts,
         );
         realtimeRegistry.deactivateAll();
@@ -1296,6 +1328,7 @@ export async function startModuleRuntime(
   const discovered = await discoverModules(options);
   return startDiscoveredModuleRuntime(discovered, options.services, {
     ...(options.configurations === undefined ? {} : { configurations: options.configurations }),
+    ...(options.hold === undefined ? {} : { hold: options.hold }),
     ...(options.storages === undefined ? {} : { storages: options.storages }),
     ...(options.hookTimeoutMs === undefined ? {} : { hookTimeoutMs: options.hookTimeoutMs }),
     ...(options.accountStatus === undefined ? {} : { accountStatus: options.accountStatus }),
