@@ -42,7 +42,7 @@
     [0102](0102-stage-2-5a-installation-and-operational-setup.md); its §16 reports whether the host's
     storage is encrypted, which is separate from this ADR's encryption);
   - a hosted Ekklesia service and bring-your-own-key.
-- Implementation: **not started.** The slices are at the end.
+- Implementation: **slices 1 and 2 implemented** (Stage 2 plan tasks 50 and 51), dormant until activation; the others not started. The slices are at the end.
 
 > **Update — see [ADR 0083](0083-two-phase-key-destruction-and-rules-before-activation.md).** §9's
 > *Ordering* is replaced: key destruction is two-phase. The deletion's transaction marks the key

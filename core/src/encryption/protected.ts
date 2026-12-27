@@ -44,3 +44,8 @@ export class Protected<T> {
     return PROTECTED_PLACEHOLDER;
   }
 }
+
+/** What opening a value gives when its key was destroyed: it was deliberately erased, which is neither
+ * a fault nor a missing value (ADR 0081 §3 and §5). */
+export const SHREDDED = Object.freeze({ shredded: true } as const);
+export type Shredded = typeof SHREDDED;

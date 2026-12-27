@@ -17,8 +17,9 @@ export interface RootKeyVersion {
 
 export interface EncryptionKeyProvider {
   readonly kind: EncryptionKeyProviderKind;
-  /** Every root key version this provider holds now, oldest first. */
-  describe(): Promise<readonly RootKeyVersion[]>;
+  /** Every root key version this provider holds now, oldest first, or only the one named. Naming the
+   * one that matters keeps a damaged older version, which only old backups need, from hiding it. */
+  describe(only?: number): Promise<readonly RootKeyVersion[]>;
   /** Encrypts a key under a root version, bound to `aad`. */
   wrap(rootVersion: number, key: Uint8Array, aad: Uint8Array): Promise<string>;
   /** The key `wrap` was given, or an error. The caller fills it with zeros. */

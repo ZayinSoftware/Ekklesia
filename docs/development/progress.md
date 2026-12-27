@@ -1135,5 +1135,6 @@ any new identifier outside the creation rule, the same on every locale, and its 
 the contract (step 273e, migration 0024, which needs a UTF-8 database).
 Core records a version 10 module's role templates without acting on them, and
 refuses protected levels until the owner role is retired and encryption is activated.
-The cryptographic core of platform encryption is built and dormant (ADR 0081, task 50): nothing is
+The core of platform encryption (ADR 0081, tasks 50 and 51: sealing and opening values, keys for each
+person and record, changing keys, and destroying them for good) is built and dormant: nothing is
 encrypted yet, and no production installation can activate it ([encryption.md](encryption.md)).

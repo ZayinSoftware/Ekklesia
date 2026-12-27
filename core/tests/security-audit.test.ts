@@ -353,6 +353,19 @@ describe("Core's action schemas", () => {
         "dataClass:enum",
         "version:count",
       ],
+      // One whole entry of the destroyed-key ledger (ADR 0081 §9), and an opaque deletion id.
+      "encryption.key.destroy": [
+        "keyId:identifier",
+        "purpose:enum",
+        "domain:identifier",
+        "dataClass:enum",
+        "deletionId:identifier",
+        "holdCheck:enum",
+        "sequence:count",
+        "destroyedAt:identifier",
+        "previousHead:identifier",
+        "chainHead:identifier",
+      ],
       "encryption.key.rotate": [
         "keyId:identifier",
         "purpose:enum",
@@ -361,7 +374,44 @@ describe("Core's action schemas", () => {
         "version:count",
       ],
       "encryption.key.unavailable": [],
+      "encryption.ledger.fork": ["sequence:count", "missingThrough:count"],
+      "encryption.ledger.gap-accepted": [
+        "problem:enum",
+        "sequenceBefore:count",
+        "missingThrough:count",
+        "sequence:count",
+        "chainHead:identifier",
+      ],
+      "encryption.ledger.reconcile": [
+        "sequence:count",
+        "chainHead:identifier",
+        "fileRepaired:boolean",
+        "databaseRepaired:boolean",
+        "keysErased:count",
+      ],
+      "encryption.ledger.rollback": ["sequence:count", "missingThrough:count"],
+      "encryption.reencrypt.complete": [
+        "jobId:identifier",
+        "domain:identifier",
+        "dataClass:enum",
+        "field:identifier",
+        "examined:count",
+        "reencrypted:count",
+      ],
+      "encryption.reencrypt.start": [
+        "jobId:identifier",
+        "domain:identifier",
+        "dataClass:enum",
+        "field:identifier",
+      ],
       "encryption.root.create": ["version:count", "provider:enum", "fingerprint:identifier"],
+      "encryption.root.rotate": [
+        "version:count",
+        "previousVersion:count",
+        "provider:enum",
+        "fingerprint:identifier",
+        "domainKeys:count",
+      ],
       "events.consumer.convert": [
         "subscription:identifier",
         "reason:enum",
@@ -535,10 +585,11 @@ describe("Core's action schemas", () => {
         expect(SECURITY_AUDIT_TARGET_KINDS).toContain(definition.targetKind);
       }
       // Every schema is its first, except those that have gained versions: audit.verify.failed's
-      // (#209, task 12), and the acceptance, which now says whether it approved relationship grants
-      // (ADR 0096 §7).
+      // (#209, task 12), the acceptance, which now says whether it approved relationship grants
+      // (ADR 0096 §7), and a new encryption key's, which may be a lookup key (ADR 0081 §5).
       const versions: Readonly<Record<string, number>> = {
         "audit.verify.failed": 3,
+        "encryption.key.create": 2,
         "permission.declaration.accept": 2,
       };
       expect(definition.actionVersion, definition.action).toBe(versions[definition.action] ?? 1);

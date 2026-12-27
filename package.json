@@ -30,6 +30,8 @@
     "deploy:smoke": "bash scripts/smoke-deploy.sh",
     "database:provision": "bash scripts/provision-development-database.sh",
     "doctor": "node scripts/run-doctor.ts",
+    "encryption:domain-key": "turbo run build && node --env-file-if-exists=.env core/dist/cli/encryption-domain-key.js",
+    "encryption:ledger": "turbo run build && node --env-file-if-exists=.env core/dist/cli/encryption-ledger.js",
     "encryption:root-key": "turbo run build && node --env-file-if-exists=.env core/dist/cli/encryption-root-key.js",
     "events:list": "turbo run build && node --env-file-if-exists=.env core/dist/cli/events.js list",
     "events:pause": "turbo run build && node --env-file-if-exists=.env core/dist/cli/events.js pause",

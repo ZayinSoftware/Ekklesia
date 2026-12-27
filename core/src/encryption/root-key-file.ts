@@ -24,6 +24,9 @@ export type EncryptionKeyFileErrorCode =
   | "ENCRYPTION_KEY_DIRECTORY_INVALID"
   | "ENCRYPTION_KEY_DIRECTORY_MISSING"
   | "ENCRYPTION_KEY_DIRECTORY_UNSAFE"
+  | "ENCRYPTION_LEDGER_UNREADABLE"
+  | "ENCRYPTION_LEDGER_UNSAFE"
+  | "ENCRYPTION_LEDGER_UNWRITABLE"
   | "ENCRYPTION_ROOT_KEY_MISSING"
   | "ENCRYPTION_ROOT_KEY_UNSAFE"
   | "ENCRYPTION_ROOT_KEY_DAMAGED"
@@ -35,6 +38,10 @@ const messages: Readonly<Record<EncryptionKeyFileErrorCode, string>> = Object.fr
     "The encryption key directory does not exist or cannot be opened.",
   ENCRYPTION_KEY_DIRECTORY_UNSAFE:
     "The encryption key directory must be a directory owned by the user this process runs as, mode 700.",
+  ENCRYPTION_LEDGER_UNREADABLE: "The destroyed-key ledger cannot be read.",
+  ENCRYPTION_LEDGER_UNSAFE:
+    "The destroyed-key ledger must be a regular file owned by the user this process runs as, mode 600.",
+  ENCRYPTION_LEDGER_UNWRITABLE: "The destroyed-key ledger could not be written.",
   ENCRYPTION_ROOT_KEY_DAMAGED: "The root key file is damaged, or is not a root key.",
   ENCRYPTION_ROOT_KEY_MISSING: "The root key file does not exist or cannot be opened.",
   ENCRYPTION_ROOT_KEY_UNSAFE:
@@ -133,9 +140,15 @@ function parseRootKeyFile(content: string, version: number): Buffer {
 }
 
 /** Whether a file or directory belongs to this process's user, and to nobody else. */
-function isPrivate(stat: { readonly mode: number; readonly uid: number }): boolean {
+export function isPrivate(stat: { readonly mode: number; readonly uid: number }): boolean {
   const uid = process.getuid?.();
   return (stat.mode & 0o077) === 0 && (uid === undefined || stat.uid === uid);
+}
+
+/** Makes a new name in the directory last: without this, a power failure can undo it. */
+export async function syncDirectory(directory: string): Promise<void> {
+  const handle = await fs.open(directory, constants.O_RDONLY | constants.O_DIRECTORY);
+  await handle.sync().finally(() => handle.close());
 }
 
 /** Checks the directory itself. It is opened without following a link in its last part. */

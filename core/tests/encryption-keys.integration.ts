@@ -1,15 +1,10 @@
 import { spawn } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
-import { chmod, mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { Client, type Pool, type PoolClient } from "pg";
+import type { Client, PoolClient } from "pg";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import {
-  createValidatedPostgresClient,
-  createValidatedPostgresPool,
-} from "../src/database/index.js";
 import type { EncryptionEnvironment } from "../src/encryption/activation.js";
 import { encryptionKey } from "../src/encryption/cipher.js";
 import { diagnoseEncryption } from "../src/encryption/diagnosis.js";
@@ -17,30 +12,34 @@ import {
   coreEncryptionDomain,
   createEncryptionService,
   createLocalKeyProvider,
-  type EncryptionService,
-  isEncryptionError,
   moduleEncryptionDomain,
 } from "../src/encryption/index.js";
 import { unwrapKey, wrappingAad } from "../src/encryption/key-wrapping.js";
-import { createKeyring, KEYRING_LIMITS, type KeyringLimits } from "../src/encryption/keyring.js";
-import { createRootKey, RootKeyCreationError } from "../src/encryption/root-key.js";
+import { KEYRING_LIMITS, type KeyringLimits } from "../src/encryption/keyring.js";
+import { createLedgerFile, LEDGER_FILE } from "../src/encryption/ledger-file.js";
+import { createRootKey } from "../src/encryption/root-key.js";
 import { formatRootKeyFile, rootKeyFingerprint } from "../src/encryption/root-key-file.js";
+import { createServiceKeyring } from "../src/encryption/service.js";
 import { readRootKeys, readStoredKeys } from "../src/encryption/store.js";
 import {
-  applyModuleMigrations,
-  createPostgresMigrationDatabase,
-  discoverAllMigrations,
-} from "../src/migrations/index.js";
-import {
-  assertRestrictedRuntime,
-  createRestrictedDatabase,
-  dropRestrictedDatabase,
-  migrationPrivileges,
-  type RestrictedDatabase,
-} from "./support/restricted-database.js";
+  attempt,
+  auditRecords,
+  connectTo,
+  type Installation,
+  installation,
+  keyRef,
+  keyRows,
+  opened,
+  operator,
+  poolFor,
+  query,
+  refusal,
+  removeEncryptionInstallations,
+  type ServiceChoices,
+} from "./support/encryption-installation.js";
 
 /**
- * Platform encryption's keys against real PostgreSQL (ADR 0081, migration 0028; plan task 50): what
+ * Platform encryption's keys against real PostgreSQL (ADR 0081, migrations 0028 and 0029; plan task 50): what
  * only a database, and several processes, can prove. A value sealed by one process opens in another
  * and nowhere but its own place; processes writing at once never put more uses under a data key than
  * its limit, and a killed process's reserved uses stay spent; a missing or wrong root key makes
@@ -49,167 +48,10 @@ import {
  */
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const databases = new Set<string>();
-const directories = new Set<string>();
-const closers = new Set<() => Promise<void>>();
-
-const operator = { label: "test operator", systemUser: "tester" };
 const notes = coreEncryptionDomain("audit.notes", "sensitive");
 const contact = moduleEncryptionDomain("people", "person.contact", "personal");
 
-async function migrate(database: RestrictedDatabase): Promise<void> {
-  const modules = await keyDirectory();
-  const aggregate = await discoverAllMigrations({
-    coreMigrationsDirectory: path.join(here, "..", "drizzle"),
-    moduleDiscovery: {
-      moduleSdkVersion: "0.1.0",
-      modulesDirectory: modules,
-      platformVersion: "0.1.0",
-    },
-  });
-  expect(aggregate.migrations.map((migration) => migration.identity)).toContain(
-    "core:0028_encryption_keys",
-  );
-  await applyModuleMigrations({
-    aggregate,
-    database: createPostgresMigrationDatabase(database.ownerUrl),
-    privileges: migrationPrivileges(database),
-  });
-  await assertRestrictedRuntime(database.runtimeUrl);
-}
-
-async function keyDirectory(): Promise<string> {
-  const directory = await mkdtemp(path.join(tmpdir(), "ekklesia-encryption-"));
-  await chmod(directory, 0o700);
-  directories.add(directory);
-  return directory;
-}
-
-function poolFor(url: string): Pool {
-  const { close, pool } = createValidatedPostgresPool(url);
-  closers.add(close);
-  return pool;
-}
-
-/** Opens the connection key work runs on, as the API does. */
-function connectTo(url: string, opened: (client: Client) => void = () => undefined) {
-  return async () => {
-    const client = createValidatedPostgresClient(url);
-    opened(client);
-    await client.connect();
-    return client;
-  };
-}
-
-async function query<T>(url: string, text: string, values: unknown[] = []): Promise<T[]> {
-  const client = new Client({ connectionString: url });
-  client.on("error", () => undefined);
-  await client.connect();
-  try {
-    return (await client.query(text, values)).rows as T[];
-  } finally {
-    await client.end().catch(() => undefined);
-  }
-}
-
-/** The statement's outcome: `ok`, or the SQLSTATE it was refused with. */
-async function attempt(url: string, text: string, values: unknown[] = []): Promise<string> {
-  try {
-    await query(url, text, values);
-    return "ok";
-  } catch (error) {
-    return (error as { code?: string }).code ?? "error";
-  }
-}
-
-interface Installation {
-  readonly database: RestrictedDatabase;
-  readonly directory: string;
-  readonly pool: Pool;
-  /** A service as a separate process would have it: its own memory, the same database and files. */
-  service(options?: {
-    readonly environment?: EncryptionEnvironment;
-    readonly directory?: string | null;
-    readonly limits?: Partial<KeyringLimits>;
-    readonly now?: () => number;
-    readonly records?: unknown[];
-  }): EncryptionService;
-}
-
-async function installation(options: { readonly root?: boolean } = {}): Promise<Installation> {
-  const name = `encryption_${randomBytes(6).toString("hex")}`;
-  databases.add(name);
-  const database = await createRestrictedDatabase(name);
-  await migrate(database);
-  const directory = await keyDirectory();
-  const pool = poolFor(database.runtimeUrl);
-  if (options.root !== false) {
-    await createRootKey({ directory, environment: "development", operator, pool });
-  }
-  return {
-    database,
-    directory,
-    pool,
-    service: (given = {}) =>
-      createEncryptionService({
-        connect: connectTo(database.runtimeUrl),
-        environment: given.environment ?? "development",
-        provider:
-          given.directory === null
-            ? undefined
-            : createLocalKeyProvider(given.directory ?? directory),
-        ...(given.limits === undefined ? {} : { limits: given.limits }),
-        ...(given.now === undefined ? {} : { now: given.now }),
-        ...(given.records === undefined
-          ? {}
-          : { recorder: { record: ({ input }) => given.records?.push(input) } }),
-      }),
-  };
-}
-
-async function refusal(promise: Promise<unknown>): Promise<string> {
-  try {
-    await promise;
-    return "accepted";
-  } catch (error) {
-    if (isEncryptionError(error)) {
-      return error.reason === undefined ? error.code : `${error.code} ${error.reason}`;
-    }
-    if (error instanceof RootKeyCreationError) return error.code;
-    throw error;
-  }
-}
-
-const keyRows = (url: string) =>
-  query<{
-    id: string;
-    purpose: string;
-    domain: string | null;
-    version: number;
-    state: string;
-    uses_reserved: string;
-  }>(
-    url,
-    `SELECT id, purpose, domain, version, state, uses_reserved
-       FROM ekklesia_core_key ORDER BY purpose, domain, version`,
-  );
-
-const auditRecords = (url: string) =>
-  query<{ action: string; metadata: Record<string, unknown>; actor_kind: string }>(
-    url,
-    `SELECT action, metadata, actor_kind FROM ekklesia_core_security_audit
-      WHERE action LIKE 'encryption.%' ORDER BY position`,
-  );
-
-function keyRef(envelope: string): string {
-  return envelope.split(".")[1] as string;
-}
-
-afterAll(async () => {
-  for (const close of closers) await close().catch(() => undefined);
-  for (const name of databases) await dropRestrictedDatabase(name).catch(() => undefined);
-  for (const directory of directories) await rm(directory, { force: true, recursive: true });
-}, 120_000);
+afterAll(removeEncryptionInstallations, 120_000);
 
 describe.sequential("sealing and opening across processes", () => {
   let site: Installation;
@@ -223,7 +65,7 @@ describe.sequential("sealing and opening across processes", () => {
     const place = { domain: notes, field: "justification", recordId: "42" };
     const envelope = await site.service().seal({ ...place, value });
     const other = site.service();
-    expect((await other.open({ ...place, envelope })).reveal()).toBe(value);
+    expect(await opened(other.open({ ...place, envelope }))).toBe(value);
 
     expect(await refusal(other.open({ ...place, envelope, recordId: "43" }))).toBe(
       "INTEGRITY_FAILURE",
@@ -408,6 +250,7 @@ describe.sequential("no key and no value reaches PostgreSQL", () => {
     const service = createEncryptionService({
       connect: connectTo(runtimeUrl, listen),
       environment: "development",
+      ledger: createLedgerFile(site.directory),
       limits: { block: 2, maxUses: 4 },
       provider,
     });
@@ -417,10 +260,26 @@ describe.sequential("no key and no value reaches PostgreSQL", () => {
       const value = `plaintext-${randomBytes(12).toString("hex")}`;
       const place = { domain: notes, field: "justification", recordId: `record-${index}` };
       const envelope = await service.seal({ ...place, value });
-      expect((await service.open({ ...place, envelope })).reveal()).toBe(value);
+      expect(await opened(service.open({ ...place, envelope }))).toBe(value);
       secrets.push(value);
       envelopes.push(envelope);
     }
+    // What belongs to one person, the tokens it is found by, and a rotation of all their keys.
+    const rosa = { kind: "subject", subject: { id: "rosa", type: "person" } } as const;
+    for (const scope of [rosa, { ...rosa, kind: "record" }] as const) {
+      const value = `plaintext-${randomBytes(12).toString("hex")}`;
+      const place = { domain: notes, field: "summary", recordId: scope.kind };
+      const envelope = await service.seal({ ...place, scope, value });
+      expect(await opened(service.open({ ...place, envelope }))).toBe(value);
+      await service.lookupToken({ domain: notes, field: "summary", value });
+      secrets.push(value);
+    }
+    await createServiceKeyring({
+      connect: connectTo(runtimeUrl, listen),
+      environment: "development",
+      ledger: createLedgerFile(site.directory),
+      provider,
+    }).rotateDomain(notes, { operator, replaceKeys: true });
     // A caller stores the envelope, never the value: this one statement shows the log sees both the
     // text and the values of what runs, so finding nothing below means something.
     await pool.query("SELECT $1::text AS stored", [envelopes[0]]);
@@ -437,19 +296,23 @@ describe.sequential("no key and no value reaches PostgreSQL", () => {
     if (rootText === undefined) throw new Error("The key file's form changed.");
     const keys: Buffer[] = [Buffer.from(rootText, "base64url")];
     expect(rootKeyFingerprint(keys[0] as Buffer)).toBe(root.fingerprint);
-    const domainKeys = new Map<string, Buffer>();
+    const byId = new Map<string, Buffer>();
+    // Each comes after the key that wraps it.
     for (const stored of await readStoredKeys(pool)) {
-      if (stored.purpose === "domain") {
-        const bytes = await provider.unwrap(root.version, stored.wrappedKey, wrappingAad(stored));
-        domainKeys.set(stored.id, bytes);
-        keys.push(bytes);
-      } else {
-        const parent = domainKeys.get(stored.wrappedBy) as Buffer;
-        keys.push(unwrapKey(encryptionKey(parent), stored.wrappedKey, wrappingAad(stored)));
-      }
+      const bytes =
+        stored.purpose === "domain"
+          ? await provider.unwrap(root.version, stored.wrappedKey, wrappingAad(stored))
+          : unwrapKey(
+              encryptionKey(byId.get(stored.wrappedBy) as Buffer),
+              stored.wrappedKey,
+              wrappingAad(stored),
+            );
+      byId.set(stored.id, bytes);
+      keys.push(bytes);
     }
-    // The root key, the domain key, and three data keys of four uses each.
-    expect(keys).toHaveLength(5);
+    // The root key, two versions of the domain key, three data keys of four uses each, and Rosa's own
+    // key, her record's, and the field's lookup key.
+    expect(keys).toHaveLength(9);
     const everything = log.join("\n");
     const row = (
       await query<{ all: string }>(
@@ -487,13 +350,12 @@ describe.sequential("a root key that is missing or wrong", () => {
     const kept = `${file()}.kept`;
     await rename(file(), kept);
 
-    const cases: [string, Installation["service"] extends (o?: infer O) => unknown ? O : never][] =
-      [
-        ["root-missing", {}],
-        ["not-configured", { directory: null }],
-        ["provider-unavailable", { directory: path.join(site.directory, "gone") }],
-      ];
-    const tryAll = async (reason: string, options: (typeof cases)[number][1]) => {
+    const cases: [string, ServiceChoices][] = [
+      ["root-missing", {}],
+      ["not-configured", { directory: null }],
+      ["provider-unavailable", { directory: path.join(site.directory, "gone") }],
+    ];
+    const tryAll = async (reason: string, options: ServiceChoices) => {
       const records: unknown[] = [];
       const service = site.service({ ...options, records });
       expect(await service.status()).toEqual({ reason, state: "unavailable" });
@@ -531,11 +393,11 @@ describe.sequential("a root key that is missing or wrong", () => {
     expect(await again()).toBe("ENCRYPTION_ROOT_KEY_EXISTS");
     await rm(file());
     expect(await again()).toBe("ENCRYPTION_ROOT_KEY_EXISTS");
-    expect(await readdir(site.directory)).toEqual(["root-1.key.kept"]);
+    expect((await readdir(site.directory)).sort()).toEqual([LEDGER_FILE, "root-1.key.kept"]);
     expect(await keyRows(site.database.runtimeUrl)).toEqual(before);
 
     await rename(kept, file());
-    expect((await site.service().open({ ...place, envelope })).reveal()).toBe("kept");
+    expect(await opened(site.service().open({ ...place, envelope }))).toBe("kept");
   });
 
   it("works again once the key is back, without a restart", async () => {
@@ -549,12 +411,17 @@ describe.sequential("a root key that is missing or wrong", () => {
     expect(await service.status()).toEqual({ reason: "root-missing", state: "unavailable" });
     clock += 10_001;
     expect(await service.status()).toEqual({ state: "available" });
-    expect((await service.open({ ...place, envelope })).reveal()).toBe("kept");
+    expect(await opened(service.open({ ...place, envelope }))).toBe("kept");
   });
 
   it("finds a changed or damaged stored key, which nothing replaces", async () => {
-    const provider = createLocalKeyProvider(site.directory);
-    expect(await diagnoseEncryption(site.pool, provider)).toMatchObject({
+    const diagnose = () =>
+      diagnoseEncryption(
+        site.pool,
+        createLocalKeyProvider(site.directory),
+        createLedgerFile(site.directory),
+      );
+    expect(await diagnose()).toMatchObject({
       damagedDomains: [],
       dataKeys: 1,
       domainKeys: 1,
@@ -569,7 +436,7 @@ describe.sequential("a root key that is missing or wrong", () => {
          (SELECT wrapped_key FROM ekklesia_core_key WHERE purpose = 'domain' AND domain = 'audit.notes')
         WHERE purpose = 'domain' AND domain = 'person.contact'`,
     );
-    expect(await diagnoseEncryption(site.pool, provider)).toMatchObject({
+    expect(await diagnose()).toMatchObject({
       damagedDomains: ["module:people:person.contact"],
       dataKeys: 2,
       domainKeys: 2,
@@ -598,13 +465,14 @@ describe.sequential("a root key that is missing or wrong", () => {
       before.map(({ id }) => id),
     );
     // The other domain is not touched by it.
-    expect((await service.open({ ...place, envelope })).reveal()).toBe("kept");
+    expect(await opened(service.open({ ...place, envelope }))).toBe("kept");
   });
 });
 
 describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
   let site: Installation;
   let connections: number;
+  const shared = { purpose: "data" } as const;
 
   beforeAll(async () => {
     site = await installation();
@@ -617,9 +485,10 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
   const keyringWith = (limits: Partial<KeyringLimits> = {}) => {
     connections = 0;
     vi.useFakeTimers({ toFake: ["Date", "clearTimeout", "setTimeout"] });
-    return createKeyring({
+    return createServiceKeyring({
       connect: connectTo(site.database.runtimeUrl, () => (connections += 1)),
       environment: "development",
+      ledger: createLedgerFile(site.directory),
       limits,
       provider: createLocalKeyProvider(site.directory),
     });
@@ -633,7 +502,7 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
 
   it("leave on time from a domain nobody uses again, with the uses reserved under them", async () => {
     const keyring = keyringWith();
-    await keyring.encryptingKey(notes);
+    await keyring.encryptingKey(notes, shared);
     expect(keyring.held()).toEqual({ keys: 2, reservations: 1 });
     vi.advanceTimersByTime(KEYRING_LIMITS.keyLifetimeMs - 1_000);
     expect(keyring.held()).toEqual({ keys: 2, reservations: 1 });
@@ -641,7 +510,7 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
     expect(keyring.held()).toEqual({ keys: 0, reservations: 0 });
     // The 127 uses left are spent, not given back or used later.
     const before = await reservedIn("audit.notes");
-    await keyring.encryptingKey(notes);
+    await keyring.encryptingKey(notes, shared);
     expect(await reservedIn("audit.notes")).toBe(before + KEYRING_LIMITS.block);
   });
 
@@ -651,36 +520,59 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
       coreEncryptionDomain(`many.d${index}`, "personal"),
     );
     for (const domain of domains) {
-      await keyring.encryptingKey(domain);
+      await keyring.encryptingKey(domain, shared);
       const { keys, reservations } = keyring.held();
       expect(keys).toBeLessThanOrEqual(6);
       expect(reservations).toBeLessThanOrEqual(3);
     }
     // The first one's key left, and what was left of its block with it.
     expect(await reservedIn("many.d0")).toBe(KEYRING_LIMITS.block);
-    await keyring.encryptingKey(domains[0] as (typeof domains)[0]);
+    await keyring.encryptingKey(domains[0] as (typeof domains)[0], shared);
     expect(await reservedIn("many.d0")).toBe(2 * KEYRING_LIMITS.block);
     // All at once, more domains than fit still each get a key.
-    const all = await Promise.all(domains.map((domain) => keyring.encryptingKey(domain)));
+    const all = await Promise.all(domains.map((domain) => keyring.encryptingKey(domain, shared)));
     expect(new Set(all.map(({ id }) => id)).size).toBe(domains.length);
     expect(keyring.held().reservations).toBeLessThanOrEqual(3);
   });
 
+  it("are bounded when every record has a key of its own, under its subject's", async () => {
+    const keyring = keyringWith({ cachedDataKeys: 4 });
+    const seal = (index: number) =>
+      keyring.encryptingKey(contact, {
+        purpose: "record",
+        recordId: `r${index}`,
+        subject: { id: `p${index % 3}`, type: "person" },
+      });
+    for (let index = 0; index < 10; index += 1) await seal(index);
+    await keyring.lookupKey(contact, "email");
+    // The domain's key, the lookup key, and four of the records' and subjects'.
+    expect(keyring.held().keys).toBe(6);
+    expect(keyring.held().reservations).toBeLessThanOrEqual(4);
+    const used = connections;
+    const { id } = await seal(9);
+    expect((await seal(9)).id).toBe(id);
+    expect(connections).toBe(used);
+    vi.advanceTimersByTime(KEYRING_LIMITS.keyLifetimeMs);
+    expect(keyring.held()).toEqual({ keys: 0, reservations: 0 });
+  });
+
   it("encrypt no longer than they may be kept, whatever uses are left", async () => {
     const first = keyringWith();
-    const { id } = await first.encryptingKey(notes);
+    const { id } = await first.encryptingKey(notes, shared);
     const keyring = keyringWith();
     await keyring.decryptingKey(notes, id);
     vi.advanceTimersByTime(KEYRING_LIMITS.keyLifetimeMs - 1_000);
     // A block reserved just before the key's own time is up does not make it last longer.
-    await keyring.encryptingKey(notes);
+    await keyring.encryptingKey(notes, shared);
     const used = connections;
-    await keyring.encryptingKey(notes);
+    await keyring.encryptingKey(notes, shared);
     expect(connections).toBe(used);
     vi.advanceTimersByTime(2_000);
     const file = path.join(site.directory, "root-1.key");
     await rename(file, `${file}.kept`);
-    expect(await refusal(keyring.encryptingKey(notes))).toBe("ENCRYPTION_UNAVAILABLE root-missing");
+    expect(await refusal(keyring.encryptingKey(notes, shared))).toBe(
+      "ENCRYPTION_UNAVAILABLE root-missing",
+    );
     expect(keyring.held()).toEqual({ keys: 0, reservations: 0 });
     await rename(`${file}.kept`, file);
   });
@@ -758,7 +650,7 @@ describe.sequential("a data key's limit (ADR 0081 §2)", () => {
     const reader = site.service({ limits });
     for (const [recordId, envelope] of sealed) {
       expect(
-        (await reader.open({ domain: rotation, envelope, field: "note", recordId })).reveal(),
+        await opened(reader.open({ domain: rotation, envelope, field: "note", recordId })),
       ).toBe(`value ${recordId}`);
     }
     expect(
@@ -807,7 +699,7 @@ describe.sequential("a data key's limit (ADR 0081 §2)", () => {
     const fresh = site.service();
     const renewed = await fresh.seal({ ...place, value: "555 0100" });
     expect(keyRef(renewed)).not.toBe(keyRef(old));
-    expect((await fresh.open({ ...place, envelope: old })).reveal()).toBe("555 0100");
+    expect(await opened(fresh.open({ ...place, envelope: old }))).toBe("555 0100");
   });
 });
 
@@ -876,7 +768,7 @@ describe.sequential("creating the root key", () => {
         metadata: { fingerprint, provider: "local", version: 1 },
       },
     ]);
-    expect(await readdir(site.directory)).toEqual(["root-1.key"]);
+    expect((await readdir(site.directory)).sort()).toEqual([LEDGER_FILE, "root-1.key"]);
   });
 
   it("stays unavailable in production with a root key, until activation is recorded", async () => {
@@ -889,13 +781,17 @@ describe.sequential("creating the root key", () => {
     expect(await service().status()).toEqual({ state: "available" });
   });
 
-  it("works as the host's command, which prints no key and no path", async () => {
+  it("works as the host's commands, which print no key and no path", async () => {
     const other = await installation({ root: false });
-    const run = (args: string[], env: Record<string, string> = {}) =>
+    const run = (
+      args: string[],
+      env: Record<string, string> = {},
+      command = "encryption-root-key.js",
+    ) =>
       new Promise<{ code: number | null; output: string }>((resolve) => {
         const spawned = spawn(
           process.execPath,
-          [path.join(here, "..", "dist", "cli", "encryption-root-key.js"), ...args],
+          [path.join(here, "..", "dist", "cli", command), ...args],
           {
             env: {
               DATABASE_URL: other.database.runtimeUrl,
@@ -933,9 +829,36 @@ describe.sequential("creating the root key", () => {
     expect(again.code).toBe(1);
     expect(again.output).toContain("ENCRYPTION_ROOT_KEY_EXISTS");
 
+    await other.service().seal({ domain: notes, field: "note", recordId: "1", value: "x" });
+    const rotated = await run(["rotate", "--operator", "ops"]);
+    expect(rotated.output).toContain("Root key rotated. 1 domain key is wrapped by the new one.");
+    expect(rotated.output).toContain("Keep root-1.key too");
+    expect(rotated.code).toBe(0);
+    expect(await other.service().status()).toEqual({ state: "available" });
+
+    const domainKey = "encryption-domain-key.js";
+    expect((await run(["rotate", "--operator", "ops"], {}, domainKey)).code).toBe(64);
+    expect(
+      (await run(["rotate", "--domain", "notes", "--operator", "x"], {}, domainKey)).code,
+    ).toBe(64);
+    const domainRotated = await run(
+      ["rotate", "--domain", "core:audit.notes", "--replace-keys", "--operator", "ops"],
+      {},
+      domainKey,
+    );
+    expect(domainRotated).toEqual({
+      code: 0,
+      output: "core:audit.notes (sensitive) has domain key version 2. 1 key was wrapped again.\n",
+    });
+    const none = await run(["rotate", "--domain", "core:none", "--operator", "ops"], {}, domainKey);
+    expect(none).toEqual({
+      code: 0,
+      output: "That domain has no key yet, so there is nothing to rotate.\n",
+    });
+
     const file = await readFile(path.join(other.directory, "root-1.key"), "utf8");
     const key = /^key: (.+)$/mu.exec(file)?.[1] as string;
-    for (const { output } of [created, again, production]) {
+    for (const { output } of [created, again, production, rotated, domainRotated]) {
       expect(output).not.toContain(key);
       expect(output).not.toContain(other.directory);
       expect(output).not.toContain(other.database.name);

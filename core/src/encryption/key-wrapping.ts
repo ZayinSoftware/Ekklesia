@@ -5,13 +5,22 @@ import { EncryptionError } from "./errors.js";
 /**
  * Keys stored in PostgreSQL are always wrapped: encrypted by the key above them (ADR 0081 §2 and
  * §3), as `ekw1.<nonce>.<ciphertext+tag>`. The AAD binds a wrapped key to its own row: its id, its
- * purpose, its domain, its version, and the key that wraps it. Copied to another row, it does not
- * unwrap.
+ * purpose, its domain, its version, the key that wraps it, and whose it is. Copied to another row, or
+ * given to another subject, it does not unwrap.
  */
 const WRAPPED_KEY_PREFIX = "ekw1";
 
-/** What a key is for (ADR 0081 §3: purposes never mix). */
-export type StoredKeyPurpose = "domain" | "data";
+/** What a key is for (ADR 0081 §3: purposes never mix): it wraps a domain's keys, encrypts values, or
+ * makes lookup tokens. A subject's key also wraps the keys of the records that belong to that subject
+ * alone, as §3's hierarchy has it; each use is bound to its own label, so neither opens as the other. */
+export type StoredKeyPurpose = "domain" | "data" | "subject" | "record" | "object" | "lookup";
+
+/** The purposes that encrypt values. */
+export type ValueKeyPurpose = Exclude<StoredKeyPurpose, "domain" | "lookup">;
+
+export function isValueKeyPurpose(purpose: StoredKeyPurpose): purpose is ValueKeyPurpose {
+  return purpose !== "domain" && purpose !== "lookup";
+}
 
 export interface StoredKeyIdentity {
   readonly id: string;
@@ -21,6 +30,19 @@ export interface StoredKeyIdentity {
   readonly dataClass: string;
   readonly version: number;
   readonly wrappedBy: string;
+  readonly subjectType: string | undefined;
+  readonly subjectId: string | undefined;
+  readonly recordId: string | undefined;
+  readonly fieldId: string | undefined;
+}
+
+/** What a key belongs to within its domain. A domain's own keys belong to nothing narrower. */
+function referenceParts(key: StoredKeyIdentity): readonly string[] {
+  if (key.purpose === "domain" || key.purpose === "data") return [];
+  // Each part is either absent or present with its text, so the two never look alike.
+  return [key.subjectType, key.subjectId, key.recordId, key.fieldId].flatMap((part) =>
+    part === undefined ? ["absent"] : ["present", part],
+  );
 }
 
 export function wrappingAad(key: StoredKeyIdentity): Buffer {
@@ -32,6 +54,7 @@ export function wrappingAad(key: StoredKeyIdentity): Buffer {
     key.dataClass,
     String(key.version),
     key.wrappedBy,
+    ...referenceParts(key),
   ]);
 }
 

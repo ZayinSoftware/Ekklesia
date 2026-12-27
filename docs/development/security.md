@@ -85,9 +85,10 @@ people using the product and for cooperating modules. They do **not** keep prote
 another installed module's code, from an operator holding `DATABASE_URL`, or from anyone with a
 backup. Only field encryption with keys held outside the database protects data from the last two.
 [ADR 0081](../architecture/decisions/0081-encryption-keys-deletion-and-retention.md) designs it. Its
-cryptographic core is built and dormant: **nothing is encrypted yet**, and no production installation
-can activate it ([encryption.md](encryption.md)). Even then it protects data **at rest**, in dumps, backups, buckets, and
-from someone holding only `DATABASE_URL`. It does **not** protect against another installed module's
+cryptographic core and its keys' whole life, destruction included, are built and dormant: **nothing is
+encrypted yet**, and no production installation can activate it ([encryption.md](encryption.md)). Even
+then it protects data **at rest**, in dumps, backups, buckets, and from someone holding only
+`DATABASE_URL`. It does **not** protect against another installed module's
 code, which can call Core's decryption or read process memory, or against the host's administrator.
 No documentation or interface may describe a protection level as "isolated", or platform-encrypted
 data as "end-to-end encrypted", and none may call anything "encrypted" until Ekklesia really encrypts

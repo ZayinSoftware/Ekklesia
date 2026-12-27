@@ -1,5 +1,6 @@
 import { encryptionKey } from "./cipher.js";
 import { unwrapKey, wrapKey } from "./key-wrapping.js";
+import { createLedgerFile, type LedgerFile } from "./ledger-file.js";
 import type { EncryptionKeyProvider, RootKeyVersion } from "./provider.js";
 import {
   parseEncryptionKeyDirectory,
@@ -28,10 +29,11 @@ export function createLocalKeyProvider(directorySetting: string): EncryptionKeyP
   };
   return Object.freeze({
     kind: "local" as const,
-    async describe(): Promise<readonly RootKeyVersion[]> {
+    async describe(only?: number): Promise<readonly RootKeyVersion[]> {
       const directory = parseEncryptionKeyDirectory(directorySetting);
       const described: RootKeyVersion[] = [];
       for (const version of await rootKeyVersions(directory)) {
+        if (only !== undefined && version !== only) continue;
         const bytes = await readRootKeyFile(directory, version);
         try {
           described.push(Object.freeze({ fingerprint: rootKeyFingerprint(bytes), version }));
@@ -46,6 +48,13 @@ export function createLocalKeyProvider(directorySetting: string): EncryptionKeyP
     unwrap: (version: number, wrapped: string, aad: Uint8Array) =>
       withRootKey(version, (root) => unwrapKey(root, wrapped, aad)),
   });
+}
+
+/** The ledger's file for the same setting. */
+export function ledgerFileFor(configured: string | undefined): LedgerFile | undefined {
+  return configured === undefined || configured.trim() === ""
+    ? undefined
+    : createLedgerFile(configured);
 }
 
 /** The provider for a deployment's raw `EKKLESIA_ENCRYPTION_KEY_DIR`: none when it is unset or blank. */

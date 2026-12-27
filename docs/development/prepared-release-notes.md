@@ -253,15 +253,17 @@ one* in `docs/module-development/releasing.md`. Without it, a release stops befo
 
 No migration, and no API, permission, or module contract changes.
 
-## The groundwork for encrypting private records (ADR 0081, Stage 2 plan task 50)
+## The groundwork for encrypting private records (ADR 0081, Stage 2 plan tasks 50 and 51)
 
-**For operators. Migration `core:0028_encryption_keys` is applied by `pnpm migrations:apply`**, as every
-migration is. It adds two empty tables. **Nothing is encrypted yet, and there is nothing to do:** this is
-the part that later releases build on, and no installation can turn it on in this one. Don't create an
-encryption key or set `EKKLESIA_ENCRYPTION_KEY_DIR`: outside development, the command refuses.
+**For operators. Migrations `core:0028_encryption_keys` and `core:0029_encryption_key_lifecycle` are
+applied by `pnpm migrations:apply`**, as every migration is. They add five empty tables. **Nothing is
+encrypted yet, and there is nothing to do:** this is the part that later releases build on, and no
+installation can turn it on in this one. Don't create an encryption key or set
+`EKKLESIA_ENCRYPTION_KEY_DIR`: outside development, the command refuses.
 
-Doctor has three new checks, for the root key, the stored keys, and the recovery kit, which pass because
-there are none. When Doctor can't reach the database, it now reports encryption as not checked. The API
-logs one more line when it starts: "Encryption is not activated, and nothing is encrypted".
+Doctor has four new checks, for the root key, the stored keys, the ledger of destroyed keys, and the
+recovery kit, which pass because there are none. When Doctor can't reach the database, it now reports
+encryption as not checked. The API logs one more line when it starts: "Encryption is not activated, and
+nothing is encrypted".
 
 No HTTP API, permission, or module contract changes.

@@ -74,6 +74,12 @@ const none: readonly RuntimeTablePrivilege[] = Object.freeze([]);
 const readAndInsert: readonly RuntimeTablePrivilege[] = Object.freeze(["SELECT", "INSERT"]);
 /** Rows a service creates and changes but never deletes (ADR 0087 §1). */
 const noDelete: readonly RuntimeTablePrivilege[] = Object.freeze(["SELECT", "INSERT", "UPDATE"]);
+/** A copy a service rewrites, and never changes in place (ADR 0081 §9). */
+const readInsertAndDelete: readonly RuntimeTablePrivilege[] = Object.freeze([
+  "SELECT",
+  "INSERT",
+  "DELETE",
+]);
 /** A seeded row a service changes in place but never creates or deletes (ADR 0102 §9). */
 const readAndUpdate: readonly RuntimeTablePrivilege[] = Object.freeze(["SELECT", "UPDATE"]);
 
@@ -125,6 +131,12 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
   ekklesia_core_authorization_audit: table(readOnly, "Frozen by migration 0011."),
   ekklesia_core_dashboard_group: table(dml),
   ekklesia_core_dashboard_placement: table(dml),
+  // The database's copy of the destroyed-key ledger (ADR 0081 §9): a convenience, made to match the
+  // file on the host, which is what counts. So the runtime role may replace it, and gains nothing.
+  ekklesia_core_destroyed_key: table(
+    readInsertAndDelete,
+    "A copy of the host's ledger, replaced when it does not match (ADR 0081 §9).",
+  ),
   ekklesia_core_device: table(dml),
   ekklesia_core_device_pairing_request: table(dml),
   ekklesia_core_device_permission: table(dml),
@@ -177,7 +189,9 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
   ),
   // Platform encryption's keys, wrapped (ADR 0081 §3): created, retired, and their uses counted by
   // the runtime role, and never deleted. A lost row would make what it encrypted unreadable.
-  ekklesia_core_key: table(noDelete, "Retired, never deleted (ADR 0081 §3)."),
+  ekklesia_core_key: table(noDelete, "Retired or destroyed, never deleted (ADR 0081 §3)."),
+  // The deletions whose keys wait to be destroyed (ADR 0083 §1).
+  ekklesia_core_key_destruction: table(noDelete, "Completed, never deleted (ADR 0083 §1)."),
   ekklesia_core_migrations: table(readOnly, "Written only by pnpm migrations:apply, as the owner."),
   ekklesia_core_module_configuration: table(dml),
   // The module inventory (migration 0017, ADR 0086 §3): written only by reconciliation, as the runtime.
@@ -188,6 +202,8 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
   ekklesia_core_permission_record: table(noDelete, "Never deleted (ADR 0087 §1)."),
   ekklesia_core_platform_owner: table(dml),
   ekklesia_core_platform_owner_bootstrap: table(dml),
+  // Moving stored values to new encryption keys, resumably (ADR 0081 §9).
+  ekklesia_core_reencryption_job: table(noDelete, "Completed, never deleted (ADR 0081 §9)."),
   // Roles (migration 0018, ADR 0087 §1): a role is archived, never deleted; a permission leaves a
   // role by its row's deletion; an assignment is soft-revoked, and leaves only with its Account.
   ekklesia_core_role: table(noDelete, "Archived, never deleted (ADR 0076 §3, ADR 0087 §1)."),

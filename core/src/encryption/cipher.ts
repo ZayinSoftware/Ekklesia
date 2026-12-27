@@ -20,6 +20,8 @@ import { EncryptionError } from "./errors.js";
  * - A tag that does not verify is always `INTEGRITY_FAILURE`. Nothing partial is ever returned.
  */
 export const ENCRYPTION_ALGORITHM = "aes-256-gcm";
+/** What a lookup key is for: tokens to compare, never encryption (ADR 0081 §5). */
+export const LOOKUP_ALGORITHM = "hmac-sha-256";
 export const ENCRYPTION_KEY_BYTES = 32;
 export const ENCRYPTION_NONCE_BYTES = 12;
 export const ENCRYPTION_TAG_BYTES = 16;

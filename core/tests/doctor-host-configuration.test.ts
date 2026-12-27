@@ -9,7 +9,7 @@ import {
   diagnoseEkklesia,
   formatDoctorReport,
 } from "../src/diagnostics/index.js";
-import { type EncryptionDiagnosis, NO_ENCRYPTION_SETUP } from "../src/encryption/index.js";
+import { NOTHING_ENCRYPTED } from "../src/encryption/index.js";
 import type { EventLogDiagnosis } from "../src/events/log.js";
 import {
   type DiscoveredModule,
@@ -144,14 +144,6 @@ const healthyEventLog: EventLogDiagnosis = Object.freeze({
     oldestTransactionSeconds: null,
     consumers: Object.freeze([]),
   }),
-});
-
-const NOTHING_ENCRYPTED: EncryptionDiagnosis = Object.freeze({
-  damagedDomains: Object.freeze([]),
-  dataKeys: 0,
-  domainKeys: 0,
-  root: Object.freeze({ state: "none" as const }),
-  setup: NO_ENCRYPTION_SETUP,
 });
 
 const healthySecurityAudit: SecurityAuditDiagnosis = HEALTHY_SECURITY_AUDIT_DIAGNOSIS;
