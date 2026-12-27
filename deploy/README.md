@@ -2628,8 +2628,9 @@ To **install or update** a module, with `<id>` its module id and the package and
 the current directory, first **verify** it with the image's own verifier. It checks the archive's
 digest, its safety (no links, special files, or escaping paths), every file's digest, the package's
 identity, target, and Node.js range against this platform, runs the platform's module and migration
-validation, and loads the backend once in a short-lived process with no environment. Only then does
-it write the verified module directory, to a new directory outside module storage:
+validation, and loads the backend once in a short-lived process with no environment. Other modules
+it requires aren't looked for here: `validate-modules.js`, below, checks them once it is installed.
+Only then does it write the verified module directory, to a new directory outside module storage:
 
 The backend probe executes the package's server-side code; the verifier container is its isolation
 boundary. Keep the general-purpose `/tmp` mount `noexec`, and give only this one-shot verifier a

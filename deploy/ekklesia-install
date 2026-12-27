@@ -23930,7 +23930,7 @@ module_refuse() {
 }
 tell_module_refusal() {
   local reason="" blocked=""
-  read -r reason blocked < <(cat -- "$(module_refusal_file)" 2>/dev/null; echo) || true
+  read -r reason blocked <<<"$(cat -- "$(module_refusal_file)" 2>/dev/null)" || true
   tell_module_request failed "" "${reason:-FAILED}" "$blocked"
 }
 
