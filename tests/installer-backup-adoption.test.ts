@@ -223,7 +223,7 @@ describe("a takeover's backups", () => {
     const recorded = (await installation.read("etc/backup/recovery")) ?? "";
     expect(recorded).toMatch(
       new RegExp(
-        `^made=\\d{4}-\\d{2}-\\d{2}\\ndata-key=${data.keys.recovery}\\nanchors-key=${anchors.keys.recovery}\\nkeys-repository=${keys.id}\\nkeys-key=${keys.keys.k}\\nsnapshot=[0-9a-f]{64}\\nsigning-key=sha256:[0-9a-f]{64}\\nadopted=${RUN}\\n$`,
+        `^made=\\d{4}-\\d{2}-\\d{2}\\ndata-key=${data.keys.recovery}\\nanchors-key=${anchors.keys.recovery}\\nkeys-repository=${keys.id}\\nkeys-key=${keys.keys.k}\\nsnapshot=[0-9a-f]{64}\\nsigning-key=sha256:[0-9a-f]{64}\\nadopted=${RUN}\\nkeys-place=ekklesia\\n$`,
         "u",
       ),
     );
@@ -675,7 +675,7 @@ describe("a takeover's backups, from a recovery kit", () => {
 
     expect(await installation.read("etc/backup/recovery")).toMatch(
       new RegExp(
-        `^made=2026-12-05\\ndata-key=${data.keys.recovery}\\nanchors-key=${anchors.keys.recovery}\\nkeys-repository=${keys.id}\\nkeys-key=${keys.keys.k}\\nsnapshot=[0-9a-f]{64}\\nsigning-key=sha256:[0-9a-f]{64}\\nkit=3\\nkit-record=sha256:${sha256(RECORD)}\\nadopted=${RUN}\\n$`,
+        `^made=2026-12-05\\ndata-key=${data.keys.recovery}\\nanchors-key=${anchors.keys.recovery}\\nkeys-repository=${keys.id}\\nkeys-key=${keys.keys.k}\\nsnapshot=[0-9a-f]{64}\\nsigning-key=sha256:[0-9a-f]{64}\\nkit=3\\nkit-record=sha256:${sha256(RECORD)}\\nadopted=${RUN}\\nkeys-place=ekklesia\\n$`,
         "u",
       ),
     );
