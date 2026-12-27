@@ -43,6 +43,13 @@
   Publishing stays disabled (ADR 0105 §3) until the maintainer authorizes enabling it and approves
   the first release. Nothing here authorizes a publication, a release, a tag, a settings change or a
   deployment.
+  - **Amended by [0141](0141-new-first-party-modules-are-trusted-before-their-first-release.md)
+    (2026-12-26):** a first-party module is listed before its first release, and the module-ranges
+    gate passes it while a reviewed record says it has made none and GitHub's records bear that out
+    (§12).
+  - **Amended by [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md) (2026-12-25):** the
+    setup line reads GitHub's list of releases to find the newest, and until there is a full release it
+    gives the installer the consent to a pre-release itself (§11).
 - Date: 2026-12-04
 - Amends [0070](0070-one-workflow-releases.md):
   - the sequence: the release branch and tag are created before any package, not after;

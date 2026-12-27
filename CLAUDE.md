@@ -77,7 +77,8 @@ At minimum, read the current versions of:
 
 - `docs/architecture/decisions/README.md` and every ADR relevant to your change
 - `docs/architecture/platform-architecture.md` and `docs/architecture/repository-boundaries.md`
-- `README.md` (current platform status — what is and is not implemented)
+- `README.md` (what Ekklesia is and does today) and `docs/development/progress.md` (what has been
+  built, in detail; add what your change lands there, not to the README)
 - `docs/product/ROADMAP.md`, `docs/product/DESIGN.md`, and `docs/product/PRINCIPLES.md` (current
   product direction; see above)
 - `docs/development/repository-workflow.md` and `docs/development/testing.md`
@@ -167,7 +168,9 @@ ever disagree:
   without the user's explicit intent.
 - `pnpm test:release-automation` — runs every phase of the release automation against a fake GitHub
   with the real rulesets and the npm staging registry (Docker). Run it for any change to
-  `scripts/release*.ts`, `.github/workflows/release.yml`, or the version files they edit.
+  `scripts/release*.ts`, `.github/workflows/release.yml`, or the version files they edit. It includes
+  `pnpm test:module-release`, the proof of the release tool first-party modules run
+  (`scripts/module-release/`, ADR 0141), which needs Python and no Docker.
 - `pnpm doctor` — read-only local readiness report. Never treat it as a substitute for `pnpm
   verify` or the integration suite.
 - `pnpm migrations:plan` / `pnpm migrations:apply` — read-only planning vs. mutating execution
