@@ -41,6 +41,10 @@
   - [0130](0130-settings-system-reads-the-installation-report.md) **§1 and §3** (System's Backups card
     says "Backed up", "Needs attention", "Not set up" or "Not reported": §9's six states take the
     place of the first three, in the card and in the route's `state`);
+  - [0108](0108-github-native-releases-and-npm-staged-publishing.md) **§11** (the installer reads one
+    release, by its tag, and takes a pre-release only when the operator writes `PRERELEASE=yes`: the
+    setup line also reads GitHub's list to find the newest, and gives that consent itself until there is
+    a full release, §2);
   - [0103](0103-backup-responsibility-boundary.md) **§1 and §3** (capacity is the
     operator's, and Ekklesia adds no probe into the storage: §9 also reads the free space, as the
     server's own mount reports it, when a backup place is set up).
@@ -98,6 +102,12 @@ API never gets root or Docker's socket.
 - **It verifies the newest release before any of its code runs,** with `main`'s installer and
   `verify-release`, exactly as `deploy/README.md` describes today. The trust root does not change: it
   is `main` on GitHub, over verified HTTPS. A failure leaves nothing installed.
+- **Until there is a full release, it takes the newest pre-release.** Every release before 1.0 is one
+  unless the maintainer says otherwise (0108 §7), so without this the line would find nothing. GitHub
+  says which releases are full and which one is the newest, and that chooses the version, no more: the
+  signed manifest still says what it is, and once there is a full release a pre-release is refused, as
+  today. The line gives the installer the consent it asks for (`PRERELEASE=yes`) and says "an early
+  version". A restore gives it for the release that made the backup, which the church ran already.
 - **It opens setup** and shows a QR code, a link and the pairing code (§4).
 - **Run again, it carries on.** On an installed server it opens the page's other side: make a new
   recovery kit, move to a new server (0136).
