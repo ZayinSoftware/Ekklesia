@@ -1,8 +1,11 @@
 # 0143: Modules are installed, updated and removed from the Dashboard, by the installation's own installer
 
-- Status: Proposed. Accepted on the maintainer's approval of the pull request that adds it. It records
-  the maintainer's decision of 2026-12-26 (23:47 UTC) that the Dashboard module installer moves up:
-  it comes next in Core, and the rest of Stage 2 comes after it.
+- Status: Accepted on the maintainer's approval of the pull request that adds it. It records two of
+  the maintainer's decisions:
+  - **2026-12-26, 23:47 UTC:** the Dashboard module installer moves up: it comes next in Core, and the
+    rest of Stage 2 comes after it;
+  - **2026-12-27, 00:07 UTC:** its design is approved, from its pictures, with going back offered only
+    when nobody loses work (§7).
 - Date: 2026-12-26
 - Amends:
   - [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) rule 9 and ROADMAP §23: when
