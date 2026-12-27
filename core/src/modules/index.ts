@@ -13,6 +13,7 @@ export * from "./lifecycle-store.js";
 export * from "./migration-discovery.js";
 export * from "./modules-directory.js";
 export * from "./module-door.js";
+export * from "./module-hold.js";
 export * from "./module-offer.js";
 export * from "./module-package-host.js";
 export * from "./module-package-verification.js";

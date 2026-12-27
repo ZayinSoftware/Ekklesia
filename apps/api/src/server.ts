@@ -60,6 +60,7 @@ import {
   composeObservedPermissions,
   createModuleConfigurationStore,
   createModuleDoor,
+  createModuleHold,
   createModuleLifecycleStore,
   createModuleUiPublicationRegistry,
   type DiscoveredModule,
@@ -698,6 +699,14 @@ export async function startApi(
     log: () => undefined,
   });
 
+  // Changes of modules, made on this server (ADR 0143): while one is not decided, what a module does
+  // beyond its own tables waits (§6), for undoing the change could not take it back.
+  const moduleDoor = createModuleDoor(options.moduleRequestsDirectory);
+  const moduleHold = createModuleHold({
+    held: await moduleDoor.isClosed(),
+    log: (line) => console.error(line),
+  });
+
   // Relationship grants (ADR 0096): one writer, bound per module, for modules on the Database ABI,
   // whose transactions Core's work joins. A legacy module has no ABI transaction and gets none.
   const relationshipGrantWriter = createRelationshipGrantWriter({ installedScopeTypes });
@@ -705,7 +714,11 @@ export async function startApi(
     legacyDatabase: databaseHandle.module,
     moduleExecutor: (moduleId) => databaseHandle.moduleExecutor(moduleId),
     relationshipGrants: (moduleId) =>
-      createModuleRelationshipGrants({ moduleId, writer: relationshipGrantWriter }),
+      createModuleRelationshipGrants({
+        moduleId,
+        untilChangeable: () => moduleHold.untilOpen(moduleId),
+        writer: relationshipGrantWriter,
+      }),
   });
 
   // One scoped facade per eligible module, over the exact buckets that module's own manifest
@@ -717,6 +730,7 @@ export async function startApi(
       logicalBucketIds: module.manifest.storage.buckets.map((bucket) => bucket.id),
       moduleId: module.manifest.id,
     })),
+    (moduleId) => moduleHold.untilOpen(moduleId),
   );
 
   // This snapshot is inert metadata only: construction reads no artifact and executes no module.
@@ -756,6 +770,7 @@ export async function startApi(
       // The status lookup for every module that declares account events (ADR 0075 §2).
       accountStatus: databaseHandle.accountStatus,
       configurations: eligibility.configurations,
+      hold: moduleHold,
       storages: moduleStorages,
       ...(options.moduleHookTimeoutMsOverride === undefined
         ? {}
@@ -962,12 +977,14 @@ export async function startApi(
 
   // Every module has started, and nobody has been answered. When this start is part of a change of
   // modules, the installer decides now whether the change stays (ADR 0143 §5).
-  await createModuleDoor(options.moduleRequestsDirectory).untilOpen(() =>
+  await moduleDoor.untilOpen(() =>
     console.error(
       "Every module has started. Nobody is answered until the installer has decided that the change of modules stays (ADR 0143).",
     ),
   );
-  // Whatever is installed now stays, so the whole comparison.
+  // Whatever is installed now stays: modules go on with what was held, and with their own work.
+  moduleHold.open();
+  // And so the whole comparison.
   await newPermissionRecords.stop();
   const permissionRecordReconciliation =
     await startPermissionRecordReconciliation(permissionRecordOptions);
