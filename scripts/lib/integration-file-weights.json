@@ -17,6 +17,7 @@
   "apps/api/tests/permission-records-startup.integration.ts": 5.9,
   "apps/api/tests/recovery-credentials.integration.ts": 5.0,
   "apps/api/tests/module-start-failure.integration.ts": 3.0,
+  "apps/api/tests/module-changes-undecided.integration.ts": 7.0,
   "apps/api/tests/scoped-delegation.integration.ts": 16.2,
   "apps/api/tests/upgrade-0.2.8.integration.ts": 3.8,
   "core/tests/access-inspection.integration.ts": 10.3,

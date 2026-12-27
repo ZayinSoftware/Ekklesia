@@ -137,6 +137,7 @@ const suites: Readonly<Record<string, Classification>> = {
   "apps/api/tests/upgrade-0.2.8.integration.ts": runtime,
   "apps/api/tests/permission-records-startup.integration.ts": runtime,
   "apps/api/tests/module-start-failure.integration.ts": runtime,
+  "apps/api/tests/module-changes-undecided.integration.ts": runtime,
   "apps/api/tests/module-scoped-routes.integration.ts": runtime,
   "apps/api/tests/module-relationship-grants.integration.ts": runtime,
   "apps/api/tests/scoped-delegation.integration.ts": runtime,
