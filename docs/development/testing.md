@@ -1887,6 +1887,18 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   composition, build provenance, a disagreeing predicate and an archive that does not match its pin;
   the shipped verifier refuses the same bundles and, in CI, keeps Sigstore's TUF state where it is
   told. Set `EKKLESIA_TEST_GH_ARCHIVE` to a downloaded archive to run it without the download.
+- `pnpm test:module-release` (the next step of the same job) proves the release tool every first-party
+  module runs, `scripts/module-release/` (ADR 0141,
+  [Releasing a module](../module-development/releasing.md)). It is Python, with no dependency, and its
+  tests need Python 3.11 or later. They run every phase as a module's workflow does, for a repository
+  laid out as Announcements is, against a fake GitHub that enforces the rulesets, with this
+  repository's own verifier, the pinned GitHub CLI, and the same test Sigstore instance: a clean module
+  checkout that fetches the tool it pins with the workflow's own commands and runs it, a first
+  release and later ones, a module Ekklesia does not list refused before anything is built, reruns,
+  one release at a time, one authorization per version, abandoning a version, and every refusal in
+  between. `tests/module-release-workflow.test.ts`, in `pnpm test`, checks the release workflow every
+  module keeps a copy of (`scripts/module-release/release.yml`): which job holds which credential, in
+  which order, and that only the pinned release's code runs.
 
 ## The generic platform image and the reference deployment
 
