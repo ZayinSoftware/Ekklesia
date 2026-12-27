@@ -275,6 +275,26 @@ describe("a takeover's backups", () => {
     expect(again.output).toContain("NOTHING-ASKED");
   });
 
+  it("wait, before any key is asked for, while the share has no room for this host's keys", async () => {
+    const { installation, data, anchors } = await takenOver();
+    const full = `dd() { echo "dd: failed to open '\${1#of=}': No space left on device" >&2; return 1; }`;
+    const waiting = await installation.run(`${full}\n${ADOPT}`, { typed: [R, R2] });
+    expect(waiting.code).not.toBe(0);
+    expect(waiting.output).toContain(
+      "the backup share is full, and this server's keys have to be written there before its backups can go on. What was restored is kept. Free some room on the share, then run the installer again: it goes on from here.",
+    );
+    expect((await installation.read("terminal")) ?? "").not.toContain("Type R");
+    expect(await installation.exists("etc/backup/repositories")).toBe(false);
+    expect(await keyHashes(installation, "church-server")).toHaveLength(2);
+    expect(await keyHashes(installation, "church-server-anchors")).toHaveLength(2);
+    // With room again, the next run goes on.
+    const result = await installation.run(ADOPT, { typed: [R, R2] });
+    expect(result.code, result.output).toBe(0);
+    expect(await installation.read("etc/backup/repositories")).toBe(
+      `computer=church-server\ndata=${data.id}\nanchors=${anchors.id}\n`,
+    );
+  });
+
   it("take R and R′ from memory in the run that typed them", async () => {
     const { installation } = await takenOver();
     const result = await installation.run(`${ADOPT}\n${RECOVERY}`, {
