@@ -22,7 +22,7 @@ import { OwnSideScreen } from "./OwnScreens.js";
 import { PasswordField } from "./PasswordField.js";
 import { ProgressScreen } from "./ProgressScreen.js";
 import { backupsProgressAt, progressAt, restoreProgressAt } from "./progress.js";
-import { OlderScreen } from "./RestoreScreens.js";
+import { OlderScreen, SilentServerScreen } from "./RestoreScreens.js";
 import {
   Home,
   isServerJob,
@@ -405,6 +405,9 @@ export function SetupScreens(props: SetupScreensProps): ReactElement {
     case "working":
       return <WorkingScreen {...props} />;
     case "stopped":
+      if (job === "takeover" && props.state.old === "silent") {
+        return <SilentServerScreen ask={props.ask} state={props.state} />;
+      }
       return job === "find" ? <StartScreens {...props} /> : <StoppedScreen {...props} />;
     case "account":
       return <AccountScreen {...props} email={email} setEmail={setEmail} />;

@@ -98,6 +98,8 @@ export type SetupRequest =
   | { readonly ask: "run"; readonly run: string }
   /** Whether the server the backup is from still answers. */
   | { readonly ask: "old" }
+  /** Nothing is heard of it, and the person says that it is switched off, and stays off. */
+  | { readonly ask: "switched-off" }
   /** It does, and may: it stops once this one takes over. */
   | { readonly ask: "anyway" }
   /** Brings back the backup that was found. */
@@ -215,6 +217,7 @@ const REQUESTS: Readonly<Record<SetupRequest["ask"], Fields>> = {
   router: { address: isWebAddress },
   run: { run: isRun },
   storage: {},
+  "switched-off": {},
   token: { token: isTunnelToken },
 };
 
@@ -567,6 +570,8 @@ export interface SetupState {
   /** When the backup was made that is brought back. */
   readonly backup?: string;
   readonly old?: OldServer;
+  /** Since when a silent one gives no sign of life, when that is known. */
+  readonly heard?: string;
   /** Where that server's backups go by now, when it left this place for another: there are newer ones. */
   readonly newer?: string;
   /** What is new about where backups go: the place, or how this server signs in to the same one. */
@@ -622,10 +627,12 @@ function readEarlier(value: unknown): EarlierPlace[] {
   });
 }
 
-const OLD_SERVERS = ["off", "running", "stops", "agreed"] as const;
+const OLD_SERVERS = ["off", "running", "stops", "agreed", "silent", "switched-off"] as const;
 /**
  * The server a backup is from. One that still runs has to be turned off first (`running`), or stops by
- * itself once this one takes over (`stops`), which the person can agree to (`agreed`).
+ * itself once this one takes over (`stops`), which the person can agree to (`agreed`). One that gives no
+ * sign may still run (`silent`), until the person says that it is switched off (`switched-off`). `off` is
+ * one that said so itself.
  */
 export type OldServer = (typeof OLD_SERVERS)[number];
 
@@ -637,7 +644,8 @@ const isYes = (value: unknown): boolean => value === "yes" || value === true;
  */
 export function readSetupState(value: unknown): SetupState | undefined {
   const given = record(value) ?? {};
-  const { address, backup, details, job, minutes, old, place, problem, reach, since } = given;
+  const { address, backup, details, heard, job, minutes, old, place, problem, reach, since } =
+    given;
   const { backups, change, dashboard, home, installed, newer, stage, step, waits } = given;
   const earlier = readEarlier(given.earlier);
   if (!(STAGES as readonly unknown[]).includes(stage)) {
@@ -657,6 +665,7 @@ export function readSetupState(value: unknown): SetupState | undefined {
     ...(line(120)(place) ? { place: String(place) } : {}),
     ...(isMoment(backup) ? { backup } : {}),
     ...((OLD_SERVERS as readonly unknown[]).includes(old) ? { old: old as OldServer } : {}),
+    ...(isMoment(heard) ? { heard } : {}),
     ...(line(400)(newer) ? { newer: String(newer) } : {}),
     ...(typeof change === "string" ? { change: change === "same" ? "same" : "another" } : {}),
     ...(earlier.length > 0 ? { earlier } : {}),

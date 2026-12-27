@@ -178,6 +178,7 @@ usage() {
   cat >&2 <<'EOF'
 Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--answers FILE]
        ekklesia-install install [--answers FILE] [--instance NAME] [--kit FILE]
+                        [--old-server-off]
        ekklesia-install status  [--answers FILE] [--instance NAME]
        ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install fence   [--answers FILE] [--instance NAME] [--confirm NAME]
@@ -14709,15 +14710,18 @@ verify_backup_job() {
 # One server at a time runs an installation. Which one is written on the backup share, as claims:
 #
 #   ekklesia-claims/<installation id>/00000001.claim    a claim: this server is in charge, or has let go
+#   ekklesia-claims/<installation id>/00000001.seal     what makes it count
 #   ekklesia-claims/<installation id>/<server>.alive    a server's sign of life, written every minute
 #   ekklesia-claims/<installation id>/<server>.stopped  a server's note that it has stopped for a claim
 #
-# Claims are numbered, each number exists once, and the highest counts. A claim is made by creating its
-# file, which the share's server does for one server alone (SMB's create, only where nothing is), so two
-# servers that claim at once never both succeed. None is ever changed or removed. Each is authenticated
-# with a key of the installation's own (<ETC_ROOT>/<instance>/claims.key), made with the first claim and
-# in every backup, so the server that restores one can claim after it; a file that does not check out
-# never counts.
+# Claims are numbered, and the highest that is sealed counts. A server takes the next number by creating
+# its file, writes its claim there, and seals it by creating the seal. The share's server creates a file
+# for one server alone (SMB's create, only where nothing is), and whoever wants the number after one that
+# is not sealed makes that seal itself first. So of the servers that claim at once one succeeds, and one
+# that hangs or is cut off anywhere finds out that its claim failed, whenever it goes on: no time limit
+# decides. None is ever changed or removed. Each is authenticated with a key of the installation's own
+# (<ETC_ROOT>/<instance>/claims.key), made with the first claim and in every backup, so the server that
+# restores one can claim after it; a file that does not check out never counts.
 #
 # `maintenance claims`, by a timer of its own every minute, reads the highest claim. While it is this
 # server's, it leaves the sign of life. Once it is another's, this server stops itself: a restore has
@@ -14817,17 +14821,18 @@ claims_checked() {
     "${claim_read[at]}" =~ $claims_moment_pattern ]]
 }
 
-# claims_read: the claims on the share at claims_root, read afresh. `claim` is the highest that checks
-# out, or empty; claim_highest the highest number there is, checked or not (0 without any);
-# claim_unchecked how many above `claim` do not check out. Fails when the share cannot be read, which
-# is never taken for one without claims.
+# claims_read: the claims on the share at claims_root, read afresh. `claim` is the highest that is sealed
+# and checks out, or empty; claim_highest the highest number taken (0 without any); claim_pending that
+# number while it has no seal, else 0; claim_unchecked how many sealed ones above `claim` do not check
+# out. Fails when the share cannot be read, which is never taken for one without claims.
 declare -A claim=()
 claim_highest=0
+claim_pending=0
 claim_digest=""
 claim_unchecked=0
 claims_read() {
-  local listing name number content field
-  claim=() claim_highest=0 claim_digest="" claim_unchecked=0
+  local listing seals name number content field
+  claim=() claim_highest=0 claim_pending=0 claim_digest="" claim_unchecked=0
   listing="$(timeout -k 5 "$CLAIMS_READ_SECONDS" sh -c '
     cd -- "$1" || exit 1
     for name in ekklesia-claims "$2"; do
@@ -14835,21 +14840,29 @@ claims_read() {
       [ -n "$there" ] || exit 0
       cd -- "$name" || exit 1
     done
-    find . -mindepth 1 -maxdepth 1 -name "*.claim" -printf "%f\n"' sh "$claims_root" "$install_id" 2>/dev/null)" ||
+    find . -mindepth 1 -maxdepth 1 "(" -name "*.claim" -o -name "*.seal" ")" -printf "%f\n"' sh "$claims_root" "$install_id" 2>/dev/null)" ||
     return 1
+  seals="$(sed -nE 's/^([0-9]{8})\.seal$/\1/p' <<<"$listing")"
   while IFS= read -r name; do
-    number=$((10#${name%.claim}))
-    ((claim_highest)) || claim_highest="$number"
-    content="$(timeout -k 5 "$CLAIMS_READ_SECONDS" head -c 4096 -- "$(claims_directory)/${name}" 2>/dev/null | tr -d '\0')" ||
+    number=$((10#$name))
+    if ((!claim_highest)); then
+      claim_highest="$number"
+      grep -qxF -- "$name" <<<"$seals" || claim_pending="$number"
+    fi
+    grep -qxF -- "$name" <<<"$seals" || continue
+    # Opening it asks the file server, so what its server wrote before the seal is what is read.
+    content="$(timeout -k 5 "$CLAIMS_READ_SECONDS" head -c 4096 -- "$(claims_directory)/${name}.claim" 2>/dev/null | tr -d '\0')" ||
       return 1
     if claims_checked "$number" "$content"; then
       for field in "${!claim_read[@]}"; do claim[$field]="${claim_read[$field]}"; done
       claim_digest="$(printf '%s\n' "$content" | digest_of)"
       return 0
     fi
+    # Sealed and empty: given up (claims_settle).
+    [[ -n "$content" ]] || continue
     claim_unchecked=$((claim_unchecked + 1))
     ((claim_unchecked < 100)) || return 0
-  done < <(grep -E '^[0-9]{8}\.claim$' <<<"$listing" | sort -r)
+  done < <(sed -nE 's/^([0-9]{8})\.claim$/\1/p' <<<"$listing" | sort -r)
   return 0
 }
 
@@ -14860,31 +14873,76 @@ claims_ours() {
   [[ -n "$server" && "${claim[server]-}" == "$server" && "${claim[state]-}" == "${1:-in-charge}" ]]
 }
 
+# claims_made [<state>]: as claims_ours, and it is known that this server sealed it, so that it may act on
+# it. A run that was cut off while it claimed can't tell its own seal from another server's, which gave
+# the number up: it claims anew.
+claims_made_file() { printf '%s/claims-made' "$state_directory"; }
+claims_made() {
+  claims_ours "${1:-in-charge}" && [[ "$(cat -- "$(claims_made_file)" 2>/dev/null)" == "${claim[number]}" ]]
+}
+
+# claims_create <file> [<content>]: a file made on the share, in one step on its server and only where
+# there is none, and on that server's disk before this returns. The shell's noclobber asks for that.
+claims_create() {
+  timeout -k 5 "$CLAIMS_WRITE_SECONDS" sh -c 'set -C; printf "%s" "$2" >"$1" && sync -- "$1"' sh "$1" "${2-}" 2>/dev/null
+}
+claims_number_file() { printf '%s/%08d.%s' "$(claims_directory)" "$1" "$2"; }
+
+# claims_settle: no number is taken above a pending one. Whoever took it has a minute to seal it. Then it
+# is given up here, by making that seal: its server finds the seal there, however late it goes on, and
+# knows that its claim failed, whatever it had written. This one knows it too then (claims_void). Fails
+# when the share would not say, or take the seal.
+claims_void=0
+claims_settle() {
+  local number="$claim_pending"
+  ((number)) || return 0
+  for _ in {1..12}; do
+    without_lock sleep 5
+    claims_read || return 1
+    ((claim_pending == number)) || return 0
+  done
+  ! claims_create "$(claims_number_file "$number" seal)" || claims_void="$number"
+  claims_read && ((claim_pending != number))
+}
+
 # claims_make <state> <reason> [<run> [<place>]]: this server's claim, with the number after the highest there is
-# (claims_read's). 0 once it is there and is this server's; 3 when another server's is there instead; 1
-# when it could not be written. A number another run or server took without a claim in it is passed over,
-# once whoever took it had time to write it.
+# (claims_read's), in the three steps of ADR 0136 §1, so that of all the servers that want the number one
+# has it, however slow any of them is or wherever it is cut off. 0 once it is this server's; 3 when
+# another server's is there instead; 1 when it could not be made, or it is not known whether it was:
+# then this server must not act on it, nor on an earlier one of its own, but claim again.
 claims_make() {
-  local before="${claim[number]:-0}" number file content body try
+  local before="${claim[number]:-0}" number file body
   [[ -s "$(claims_server_file)" ]] ||
     openssl rand -hex 16 | write_file "$(claims_server_file)" 600 root:root
   timeout -k 5 "$CLAIMS_READ_SECONDS" mkdir -p -- "$(claims_directory)" 2>/dev/null || return 1
-  for try in 1 2 3; do
+  for _ in 1 2 3; do
+    claims_settle || return 1
+    if ((${claim[number]:-0} != before)); then
+      [[ "${claim[server]}" == "$(claims_server)" ]] || ((claim[number] == claims_void)) || return 3
+      before="${claim[number]}"
+    fi
     number=$((claim_highest + 1))
-    printf -v file '%s/%08d.claim' "$(claims_directory)" "$number"
+    file="$(claims_number_file "$number" claim)"
+    if ! claims_create "$file"; then
+      claims_read || return 1
+      ((claim_highest >= number)) || return 1
+      continue
+    fi
+    fault_point claim number
     body="$(
       printf 'format=ekklesia-claim-1\ninstallation=%s\nnumber=%s\nstate=%s\nserver=%s\nname=%s\nat=%s\n' \
         "$install_id" "$number" "$1" "$(claims_server)" "$(claims_server_name)" "$(now_moment)"
       printf 'reason=%s\nrun=%s\nprevious=%s\n' "$2" "${3:--}" "${claim_digest:--}"
       [[ -z "${4-}" ]] || printf 'place=%s\n' "$4"
     )"
-    content="${body}"$'\n'"mac=$(printf '%s\n' "$body" | hmac_sha256 "$(claims_key)")"
-    # noclobber: the file is created only where there is none, in one step on the share's server.
-    timeout -k 5 "$CLAIMS_WRITE_SECONDS" sh -c 'set -C; cat >"$1" && sync -- "$1"' sh "$file" \
-      <<<"$content" 2>/dev/null || true
-    # What is there says whose it is, whatever the write said.
-    claims_read || return 1
-    if [[ "${claim[number]:-0}" == "$number" ]] && claims_ours "$1"; then
+    timeout -k 5 "$CLAIMS_WRITE_SECONDS" sh -c 'cat >"$1" && sync -- "$1"' sh "$file" \
+      <<<"${body}"$'\n'"mac=$(printf '%s\n' "$body" | hmac_sha256 "$(claims_key)")" 2>/dev/null || return 1
+    fault_point claim written
+    if claims_create "$(claims_number_file "$number" seal)"; then
+      printf '%s\n' "$number" | write_file "$(claims_made_file)" 600 root:root
+      fault_point claim sealed
+      claims_read || return 1
+      claims_made "$1" || return 3
       if [[ "$1" == in-charge ]]; then
         rm -f -- "$(claims_directory)/$(claims_server).stopped" 2>/dev/null || true
         claims_record here
@@ -14893,13 +14951,8 @@ claims_make() {
       fi
       return 0
     fi
-    # Whoever took the number has this long to write its claim, and gives up before.
-    for _ in {1..12}; do
-      ((${claim[number]:-0} == before)) || return 3
-      ((claim_highest >= number)) || return 1
-      without_lock sleep 5
-      claims_read || return 1
-    done
+    # Given up by another, or made here without an answer: which one can't be told.
+    claims_read || return 1
   done
   return 1
 }
@@ -15062,9 +15115,18 @@ claims_elsewhere_words() {
   fi
 }
 
+# claims_too_early: while an upgrade from a release that knows no claims can still be rolled back to it,
+# there is none: that release would never look, and this server would not stop as its claim says.
+claims_too_early() { [[ ! -s "$(claims_key_file)" ]] && rollback_possible; }
+claims_begun() {
+  [[ -s "$(claims_key_file)" && -s "$(claims_server_file)" && "$(recorded_claims claim-server)" == "$(claims_server)" ]]
+}
+
 # claims_first: the installation's first claim, and its key, made with its backups' schedule: a new
-# installation's, or that of one set up before there were claims. Nothing once there is one.
+# installation's, or that of one set up before there were claims, once its upgrade is done
+# (upgrade_finish). Nothing once there is one.
 claims_first() {
+  ! claims_too_early || return 0
   claims_root="$(backup_mount_point)"
   if [[ ! -s "$(claims_key_file)" ]]; then
     openssl rand -hex 32 | write_file "$(claims_key_file)" 600 root:root
@@ -15072,7 +15134,7 @@ claims_first() {
   claims_read ||
     die "the backup share could not be read to see which server is in charge of this installation. Check the share, then run the installer again."
   # One that says it left this share is followed by another, once its backups come back to it.
-  if claims_ours && [[ "${claim[reason]}" != left ]]; then
+  if claims_made && [[ "${claim[reason]}" != left ]]; then
     claims_record here
   elif ! claims_ours && [[ -n "${claim[number]-}" ]]; then
     die "$(claims_elsewhere_words) Nothing more was changed."
@@ -15141,7 +15203,11 @@ command_maintenance_claims() {
     ;;
   *) return 0 ;;
   esac
-  claims_expected || return 0
+  claims_expected || {
+    # None is made yet: nothing to wait for.
+    claims_gate_open
+    return 0
+  }
   answers[BACKUP_SHARE]="$(recorded_backup share)"
   claims_check
   case "$claims_verdict" in
@@ -15330,7 +15396,7 @@ restore_claims_check() {
       die "server ${name} has kept its backups on another share since ${at}, so there are newer ones than these. It does not look here any more, and would not stop by itself. Restore from that share instead; or turn that server off for good, and give --even-if-running. Nothing was changed."
     say "Server ${name} has kept its backups on another share since ${at}. It would not stop by itself: keep it off for good."
     ;;
-  off) say "Server ${name}, in charge since ${at}, gives no sign of life. Should it start again, it stops by itself." ;;
+  off) say "Server ${name}, in charge since ${at}, gives no sign of life. That does not show that it is off: make sure that it is, and stays off. Should it start again, it stops by itself once it can read the backup share." ;;
   released) say "The installation was moved away from server ${name} on ${at}." ;;
   esac
 }
@@ -15338,7 +15404,10 @@ restore_claims_check() {
 # claims_take_over: a verified takeover becomes the server in charge, before anything of it leaves
 # isolation. It is one claim, the next after what the restore saw: when another server has claimed since,
 # this one changes nothing and stays isolated. An old server that ran then is waited for, until it says
-# that it has stopped, or gives no sign of life for five minutes. Run again, it goes on where it was.
+# that it has stopped. One that falls silent without a word may be off, or cut off from the share just
+# then, so this one stays isolated until a person says that it is off (--old-server-off; ADR 0136 §4).
+# Run again, it goes on where it was.
+claims_old_off=0
 claims_take_over() (
   trap 'claims_close || true' EXIT
   local number old waiting="$state_directory/claims-waiting" server name age waited=0 status=0
@@ -15351,9 +15420,10 @@ claims_take_over() (
     die "the backup share could not be mounted to write on it, so this server could not note there that it is now in charge. Check BACKUP_SHARE and its account; the instance is still isolated, and nothing was changed."
   claims_read ||
     die "the backup share could not be read to see which server is in charge. Check it, then run the installer again; the instance is still isolated, and nothing was changed."
-  if ! claims_ours; then
+  if ! claims_made; then
     read -r number old _ <<<"$(recorded_restore claim)" || true
-    if [[ -n "${claim[number]-}" ]]; then
+    # Its own means that it was cut off while it claimed: it claims anew.
+    if [[ -n "${claim[number]-}" ]] && ! claims_ours; then
       [[ ! "${number-}" =~ ^[0-9]+$ || "$old" == unknown || "${claim[number]}" == "$number" ]] ||
         die "server ${claim[name]} has been in charge of this installation since ${claim[at]}, after this restore was made. This one stays isolated, and nothing was changed. Restore the newest backup instead."
       if [[ "${claim[state]}" == in-charge ]]; then
@@ -15365,7 +15435,7 @@ claims_take_over() (
           ;;
         esac
       fi
-    elif ((claim_unchecked > 0)); then
+    elif [[ -z "${claim[number]-}" ]] && ((claim_unchecked > 0)); then
       note "the share holds claims this installation's key does not open. If the old server still runs, turn it off: it cannot see that this one is now in charge."
     fi
     claims_make in-charge restore "$(recorded_restore run)" || status=$?
@@ -15378,15 +15448,19 @@ claims_take_over() (
   claims_alive || true
   if [[ -f "$waiting" ]]; then
     read -r server name <"$waiting"
-    say "This server is now in charge. Waiting for ${name} to stop, five minutes at most:"
+    say "This server is now in charge. Waiting for ${name} to stop:"
     until claims_stopped_note "$server" "${claim[number]}"; do
       age="$(claims_age "$server")" || age=0
-      [[ -n "$age" ]] && ((age < CLAIMS_STOPPED_SECONDS)) && ((waited < 2 * CLAIMS_STOPPED_SECONDS)) || break
+      if [[ -z "$age" ]] || ((age >= CLAIMS_STOPPED_SECONDS || waited >= 2 * CLAIMS_STOPPED_SECONDS)); then
+        ((claims_old_off)) && { [[ -z "$age" ]] || ((age >= CLAIMS_STOPPED_SECONDS)); } ||
+          die "${name} gave no word that it has stopped, and may only be cut off from the backup share. This server stays isolated until it is off: turn ${name} off, and leave it off. Five minutes later, run the installer again with --old-server-off."
+        break
+      fi
       without_lock sleep 10
       waited=$((waited + 10))
       claims_alive || true
     done
-    say "    ${name} has stopped."
+    say "    ${name} is off."
     rm -f -- "$waiting"
   fi
 )
@@ -15403,8 +15477,9 @@ claims_take_over() (
 #   4. the claim: this server has let go, and that run is what the next one restores;
 #   5. offline, as a server that another took over from stops (claims_stop). Nothing is deleted.
 # Interrupted before the claim, the next tick starts the writers again. While it is not known whether the
-# claim was written (<STATE_ROOT>/<instance>/move, from just before it), nothing starts until the share
-# says. After it, the claims' tick finishes the stop.
+# claim was made (<STATE_ROOT>/<instance>/move, from just before it), nothing starts until the share says.
+# When it was not, this server claims to be in charge anew before anything starts, so that what may
+# still come of the other one counts for nobody. After it, the claims' tick finishes the stop.
 #
 # `move --plan` checks, says how long nobody can use the installation, and changes nothing.
 #
@@ -15462,25 +15537,32 @@ move_ready() {
   free="$(backup_share_free)"
   [[ -z "$free" ]] || ((free >= BACKUP_SHARE_SPARE_KIB)) ||
     die "the backup share has $(size_words "$free") free, and the move's backup needs at least $(size_words "$BACKUP_SHARE_SPARE_KIB"). Free some room there first. Nothing was changed."
-  take_own_anchors
+  take_own_anchors any
   ((own_anchors)) ||
-    die "this server took the installation over a few minutes ago, and has not copied an audit checkpoint of its own to the backup share yet. Try again in a few minutes; nothing was changed."
+    die "there is no audit checkpoint of this server beside its backups yet, and a restore needs one. The first comes by itself, a few minutes after the installation: try again then. Nothing was changed."
   doctor_refusal_note="; nothing was stopped or changed"
   act_doctor
   doctor_refusal_note=""
 }
 
-# move_unknown: an interrupted move whose claim may have been written: whether what it stopped must stay
+# move_unknown: an interrupted move whose claim may have been made: whether what it stopped must stay
 # stopped. Only the claims say. While the share cannot be read, or the claim's writer may still be at it,
-# it stays stopped.
+# it stays stopped. This server never goes back to the claim it had while a number above it was taken: it
+# claims anew first (ADR 0136 §1).
 move_unknown() {
-  local at
+  local at made=1
   [[ -f "$(move_file)" ]] || return 1
   at="$(date -u -d "$(recorded_move at)" +%s 2>/dev/null)" || at=0
   (($(date +%s) - at >= 2 * CLAIMS_WRITE_SECONDS)) || return 0
   answers[BACKUP_SHARE]="$(recorded_backup share)"
   claims_check
   [[ "$claims_verdict" == here ]] || return 0
+  if ! claims_made || ((claim_highest != claim[number])); then
+    made=0
+    claims_lock && claims_read && claims_ours && claims_make in-charge cancel && made=1
+    exec {claims_lock_fd}>&-
+  fi
+  ((made)) || return 0
   rm -f -- "$(move_file)"
   return 1
 }
@@ -15551,6 +15633,8 @@ command_move() {
   fi
   fault_point move released
   claims_stop
+  # Another server took over while this one's last backup was made, as one may that was told to.
+  ((status == 0)) || die "$(claims_elsewhere_words) It is offline now, and nothing on it was deleted."
   say_move_next
 }
 
@@ -15600,18 +15684,19 @@ move_cancelled() {
     trap 'claims_close || true' EXIT
     claims_open "$(recorded_backup share)" "$(backup_credentials_file)" && claims_read ||
       die "the backup share cannot be reached, so nothing shows that no other server has taken over. Check the share, then try again. Nothing was changed."
-    if ! claims_ours; then
-      if claims_ours released; then
+    if ! claims_made; then
+      # In charge without knowing that this server made that claim: a cancel was cut off in it.
+      if claims_ours released || claims_ours; then
         confirm_instance "This brings instance ${instance} back on this server. A new server that is being set up for it will not take over any more"
         claims_make in-charge "$reason" || status=$?
       elif ((move_back)); then
         move_back_ready
-        confirm_instance "This starts instance ${instance} again with the data it stopped with here on $(recorded_fence at). Everything entered on server ${claim[name]:-that took over} since is lost, unless a backup of it is restored here instead"
+        confirm_instance "This starts instance ${instance} again with the data it stopped with here on $(recorded_fence at). Everything entered on server ${claim[name]:-that took over} since is lost, unless a backup of it is restored here instead. That it gives no sign of life does not show that it is off: make sure that it is, and stays off"
         claims_make in-charge "$reason" || status=$?
       fi
       ((status != 1)) ||
-        die "the note that this server is in charge again could not be written on the backup share. Check the share, then try again. Nothing was changed."
-      claims_ours || {
+        die "it is not known whether the note that this server is in charge again was written on the backup share. Check the share, then try again. Nothing starts here until it is there."
+      claims_made || {
         claims_stopped_follow
         ((!move_back)) || die "$(claims_elsewhere_words) Nothing was changed."
         die "$(claims_elsewhere_words) The move can not be cancelled any more; nothing was changed."
@@ -16130,7 +16215,7 @@ verify_backup_schedule() {
   claims="$(claims_unit_base)"
   [[ "$(maintenance_units_state)" == ours && "$(anchors_units_state)" == ours && "$(claims_units_state)" == ours ]] &&
     units_loaded "$base" && units_loaded "$anchors" && units_loaded "$claims" || return 1
-  [[ -s "$(claims_key_file)" && "$(recorded_claims claim-server)" == "$(claims_server)" ]] || return 1
+  claims_begun || claims_too_early || return 1
   maintenance_runner_intact || return 1
   cmp -s -- "$(backup_schedule_file)" <(backup_schedule_content) &&
     cmp -s -- "$(maintenance_answers_file)" <(maintenance_answers_content) &&
@@ -19512,7 +19597,7 @@ command_maintenance_share() {
 saved_answers_set() { env_set "$1" "$2" <"$(saved_answers_file)" | write_file "$(saved_answers_file)" 600 root:root; }
 
 command_maintenance_leave_share() {
-  local typed="${confirm_name:-}" at share computer kit unit next="${answers[BACKUP_SHARE]-}"
+  local typed="${confirm_name:-}" at share computer kit unit status next="${answers[BACKUP_SHARE]-}"
   place_ready leaving
   if ! backup_configured && [[ "$(recorded_leaving state)" != leaving ]]; then
     say "Instance ${instance} has no backup share. Nothing was changed."
@@ -19549,11 +19634,23 @@ command_maintenance_leave_share() {
     answers[BACKUP_SHARE]="$share"
     # Word for a restore from there: newer backups are elsewhere. A share that is gone gets none.
     claims_root="$(backup_mount_point)"
-    if ! claims_expected || ! claims_share_mounted || ! claims_read || ! claims_ours; then
-      note "the share could not be told that the backups go elsewhere from now on. Whoever restores from it later is not warned that there are newer ones."
+    status=0
+    if ! claims_expected || ! claims_share_mounted || ! claims_read || [[ -z "${claim[number]-}" ]]; then
+      status=1
+    elif ! claims_ours; then
+      status=3
     elif [[ "${claim[reason]}" != left ]]; then
-      claims_make in-charge left - "$(recorded_leaving next)" || note "the share could not be told that the backups go elsewhere from now on."
+      claims_make in-charge left - "$(recorded_leaving next)" || status=$?
     fi
+    if ((status == 3)); then
+      # Another server took over just now, and nothing would look at the claims any more once this is done.
+      rm -f -- "$(leaving_file)"
+      release_anchors_lock
+      claims_stop
+      die "$(claims_elsewhere_words) It is offline now, and nothing on it was deleted."
+    fi
+    ((status == 0)) ||
+      note "the share could not be told that the backups go elsewhere from now on. Whoever restores from it later is not warned that there are newer ones."
     fault_point maintenance leave-noted
     remove_backup_service
     unit="$(recorded_backup unit)"
@@ -19797,11 +19894,12 @@ release_anchors_lock() {
 # copy there is the old host's. It can hold checkpoints from after the backup the takeover restored, and
 # only a copy of this host's own shows that they are what that restore lost (ADR 0122 §2): a check would
 # stop on a history that is as it should be. own_anchors says whether there is one; every other
-# installation's copies are its own. Call it plainly, with the instance's lock held.
+# installation's copies are its own. With `any`, one made here must have one too: a move, whose backup
+# could not be restored without it. Call it plainly, with the instance's lock held.
 own_anchors=1
 take_own_anchors() {
   own_anchors=1
-  [[ -f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover ]] || return 0
+  [[ "${1-}" == any || (-f "$(restore_record_file)" && "$(recorded_restore mode)" == takeover) ]] || return 0
   [[ ! "$(marker_get "$(anchors_status_file)" through)" =~ ^[0-9]+$ ]] || return 0
   take_anchors_lock
   set +e
@@ -25971,6 +26069,10 @@ upgrade_finish() {
       write_file "$history" 600 root:root
   fi
   fault_point upgrade history
+  if backup_configured && ! claims_begun; then
+    answers[BACKUP_SHARE]="$(recorded_backup share)"
+    claims_first
+  fi
   write_saved_answers
   write_record
   if docker image inspect "$(previous_image_tag)" >/dev/null 2>&1; then
@@ -26527,6 +26629,10 @@ main() {
     --even-if-running)
       [[ "$command" == restore ]] || usage
       restore_even_if_running=1
+      ;;
+    --old-server-off)
+      [[ "$command" == install ]] || usage
+      claims_old_off=1
       ;;
     --compromised-from)
       [[ "$command" == restore && $# -ge 2 && -n "$2" && -z "$restore_compromised_from" ]] || usage

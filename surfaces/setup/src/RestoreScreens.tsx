@@ -98,6 +98,42 @@ function OldServerScreen(props: RestoreProps & { readonly go: () => void }): Rea
   );
 }
 
+/**
+ * Nothing is heard of the old server. That it is off, only a person can see (ADR 0136 §8): before a backup
+ * is brought back, and again when it was to stop by itself and fell silent instead.
+ */
+export function SilentServerScreen({ ask, state }: RestoreProps): ReactElement {
+  const { asking, refused, send } = useAsk(ask);
+  return (
+    <Step
+      current={state.stage === "found" ? "Backup" : "Restoring"}
+      steps={restoreSteps(state.reach)}
+      title="Is the old server switched off?"
+    >
+      {state.heard === undefined ? (
+        <p>It doesn't answer, but it may still be running.</p>
+      ) : (
+        <p>
+          No sign of it since <strong>{when(state.heard)}</strong>, but it may still be running.
+        </p>
+      )}
+      <p>Switch it off and leave it off, so nothing is lost.</p>
+      <Panel icon="server" title={nameIn(state)} />
+      <Refused refusal={refused} />
+      <Actions>
+        <Button
+          disabled={asking}
+          onClick={() => void send({ ask: "switched-off" })}
+          size="lg"
+          variant="primary"
+        >
+          It's switched off
+        </Button>
+      </Actions>
+    </Step>
+  );
+}
+
 /** What the kit opened: from when it is, and whose. */
 export function FoundScreen(
   props: RestoreProps & {
@@ -112,6 +148,9 @@ export function FoundScreen(
   const go = () => (next ? next() : void send({ ask: "restore" }));
   if (state.old === "running" || state.old === "stops") {
     return <OldServerScreen ask={props.ask} go={go} state={state} />;
+  }
+  if (state.old === "silent") {
+    return <SilentServerScreen ask={props.ask} state={state} />;
   }
   return (
     <Step current="Backup" steps={restoreSteps(state.reach)} title="Found your backup">
