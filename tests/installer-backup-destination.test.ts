@@ -100,7 +100,8 @@ class Installation {
     await writeFile(path.join(work, "bin", "mount.cifs"), "#!/bin/sh\nexit 1\n");
     await chmod(path.join(work, "bin", "mount.cifs"), 0o755);
     // The share's room as `df -Pk` gives it (`fake/room`, "<total> <free>" in KiB; none: 2 TiB free of 4),
-    // and Docker: no volume of the installation yet, unless `fake/objects` says how many KiB it holds.
+    // and Docker: no volume of the installation yet, unless `fake/objects` or `fake/database` says how
+    // many KiB it holds (`unreadable`: it can't be measured). With `fake/no-docker` there is no daemon.
     await writeFile(
       path.join(work, "bin", "df"),
       [
@@ -117,10 +118,17 @@ class Installation {
       [
         "#!/usr/bin/env bash",
         `WORK=${JSON.stringify(work)}`,
-        '[[ -e "$WORK/fake/objects" ]] || exit 1',
+        '[[ ! -e "$WORK/fake/no-docker" ]] || exit 1',
         'case "$1 $2" in',
-        '"volume inspect") ;;',
-        '"run --rm") printf "%s\\t/volume\\n" "$(cat "$WORK/fake/objects")" ;;',
+        '"volume ls") [[ ! -e "$WORK/fake/objects" ]] || echo ekklesia-main_object-storage-data; [[ ! -e "$WORK/fake/database" ]] || echo ekklesia-main_postgres-data ;;',
+        '"run --rm")',
+        '  case "$*" in',
+        '  *source=ekklesia-main_object-storage-data,target=/volume,readonly*" -sk /volume") held=objects ;;',
+        '  *source=ekklesia-main_postgres-data,target=/volume,readonly*" -c du -sk /volume/*/docker/base") held=database ;;',
+        "  *) exit 1 ;;",
+        "  esac",
+        '  size="$(cat "$WORK/fake/$held")"; [[ "$size" != unreadable ]] || exit 1',
+        '  printf "%s\\t/volume\\n" "$size" ;;',
         "*) exit 1 ;;",
         "esac",
         "",
@@ -260,13 +268,15 @@ const DISCARD = [
   "recorded_network() { :; }; list_project_resources() { :; }; compose_up() { :; }",
   'volume_exists() { [[ "$1" == "${project}_postgres-data" ]]; }',
   'start_account_fence() { fence_verdict=accounts=none; fence_pid=$$; }; release_account_fence() { fence_pid=""; }',
-  'for step in close_remote close_tunnel discard_remove_postgres discard_remove_resources remove_backup_service; do eval "${step}() { echo ${step} >>\"\$WORK/removed\"; }"; done',
+  'for step in close_remote close_tunnel discard_remove_postgres discard_remove_resources remove_backup_service; do eval "${step}() { echo ${step} >>"$WORK/removed"; }"; done',
   'mkdir -p "$etc_directory/env"; : >"$etc_directory/compose.env"; : >"$etc_directory/resources.yaml"',
   'image_tag=ekklesia:test; confirm_name=main; lock_file="$WORK/lock"',
   "command_discard",
 ].join("\n");
 const STEP =
   'act_backup_destination && verify_backup_destination && printf "verified %s\\n" "$(inputs_backup_destination)"';
+/** The installation came from a takeover restore. */
+const TAKEOVER = `printf 'mode=takeover\\n' >"$(restore_record_file)"`;
 
 describe("the backup share's answers and credentials", () => {
   it("accepts later or an SMB share's address, and nothing that could carry an option or a credential", async () => {
@@ -418,7 +428,7 @@ describe("mounting the backup share", () => {
   it("writes a file of its own to a new share, reads it back and removes it, and says how much room there is", async () => {
     const installation = await Installation.create();
     const seen = await installation.run(
-      `sync() { [[ "$*" != *ekklesia-check-* ]] || { cp -- "\${@: -1}" "$WORK/seen"; printf '%s' "\${@: -1}" >"$WORK/seen-name"; }; }\n${STEP}`,
+      `dd() { command dd "$@" && cp -- "\${1#of=}" "$WORK/seen" && printf '%s' "\${1#of=}" >"$WORK/seen-name"; }\n${STEP}`,
     );
     expect(seen.code, seen.output).toBe(0);
     expect(seen.output).toContain("the backup share can be written to, and has 2048.0 GiB free.");
@@ -430,30 +440,33 @@ describe("mounting the backup share", () => {
     // A recorded destination is never written to by a later run's check.
     await rm(path.join(installation.work, "seen"));
     const again = await installation.run(
-      `sync() { [[ "$*" != *ekklesia-check-* ]] || : >"$WORK/seen"; }\nresolve_backup_answers && act_backup_destination`,
+      `dd() { : >"$WORK/seen"; }\nresolve_backup_answers && act_backup_destination`,
     );
     expect(again.code, again.output).toBe(0);
     expect(await installation.exists("seen")).toBe(false);
   });
 
-  it("refuses and unmounts a share that can't be written to, and records nothing, so another can be named", async () => {
+  it("refuses and unmounts a share that can't be written to, a takeover's too, and records nothing, so another can be named", async () => {
     // It can't be made, can't be flushed to the share, or isn't read back as it was written.
     for (const broken of [
       "openssl() { printf 'no/such'; }",
-      'sync() { [[ "$*" != *ekklesia-check-* ]]; }',
+      `dd() { echo "dd: failed to open '\${1#of=}': Permission denied" >&2; return 1; }`,
+      `dd() { command dd "$@"; echo "dd: fsync failed for '\${1#of=}': Input/output error" >&2; return 1; }`,
       'cat() { [[ "$*" != *ekklesia-check-* ]] || { echo other; return; }; command cat "$@"; }',
     ]) {
-      const installation = await Installation.create();
-      const result = await installation.run(`${broken}\n${STEP}`);
-      expect(result.code, broken).not.toBe(0);
-      expect(result.output).toContain(
-        "a file could not be written to the backup share and read back, so it was refused and unmounted. Give the share's account permission to change files there",
-      );
-      expect(await installation.read("mountinfo")).toBe("");
-      expect(await installation.exists("etc/backup/destination")).toBe(false);
-      expect(await readdir(path.join(installation.work, "state-root/.backup/main"))).toEqual([]);
-      const fixed = await installation.run(STEP);
-      expect(fixed.code, fixed.output).toBe(0);
+      for (const restored of ["", TAKEOVER]) {
+        const installation = await Installation.create();
+        const result = await installation.run(`${restored}\n${broken}\n${STEP}`);
+        expect(result.code, broken).not.toBe(0);
+        expect(result.output).toContain(
+          "a file could not be written to the backup share and read back, so it was refused and unmounted. Give the share's account permission to change files there",
+        );
+        expect(await installation.read("mountinfo")).toBe("");
+        expect(await installation.exists("etc/backup/destination")).toBe(false);
+        expect(await readdir(path.join(installation.work, "state-root/.backup/main"))).toEqual([]);
+        const fixed = await installation.run(STEP);
+        expect(fixed.code, fixed.output).toBe(0);
+      }
     }
   });
 
@@ -498,12 +511,90 @@ describe("mounting the backup share", () => {
     );
   });
 
-  it("never stops a takeover for a full share: it says so, and goes on", async () => {
+  it("allows for the database in what the backups need", async () => {
+    const installation = await Installation.create();
+    const step = `checkout=${JSON.stringify(repositoryRoot)}\nmkdir -p "$state_directory/modules"\n${STEP}`;
+    // Hardly any files, and 30 GiB of databases.
+    await installation.fake("objects", "1024");
+    await installation.fake("database", String(30 * 1048576));
+    await installation.fake("room", `4294967296 ${20 * 1048576}`);
+    const small = await installation.run(step);
+    expect(small.code).not.toBe(0);
+    expect(small.output).toMatch(
+      /has 20\.0 GiB free, and this installation's backups need at least 31\.0 GiB/u,
+    );
+    expect(await installation.exists("etc/backup/destination")).toBe(false);
+    await installation.fake("room", `4294967296 ${50 * 1048576}`);
+    const enough = await installation.run(step);
+    expect(enough.code, enough.output).toBe(0);
+    expect(enough.output).toContain("the backup share can be written to, and has 50.0 GiB free.\n");
+  });
+
+  it("says that what the backups need is not known when it can't be measured, and never calls the room enough", async () => {
+    const step = `checkout=${JSON.stringify(repositoryRoot)}\nmkdir -p "$state_directory/modules"\n${STEP}`;
+    for (const [name, value] of [
+      ["database", "unreadable"],
+      ["objects", "unreadable"],
+      ["no-docker", ""],
+    ] as const) {
+      const installation = await Installation.create();
+      await installation.fake(name, value);
+      await installation.fake("room", `4294967296 ${50 * 1048576}`);
+      const result = await installation.run(step);
+      expect(result.code, result.output).toBe(0);
+      expect(result.output, name).toContain(
+        "has 50.0 GiB free. How much this installation's backups need could not be measured, so whether they fit is not known.",
+      );
+      // Less than any backup needs is still too little.
+      const little = await Installation.create();
+      await little.fake(name, value);
+      await little.fake("room", "4294967296 1048575");
+      const refused = await little.run(step);
+      expect(refused.code, name).not.toBe(0);
+      expect(refused.output).toContain("this installation's backups need at least 1.0 GiB");
+    }
+  });
+
+  it("refuses a share with no room for the check's own file, and goes on in a takeover", async () => {
+    // Found while it is written, or only when it is flushed; the share's room, or the account's quota.
+    for (const full of [
+      `dd() { echo "dd: failed to open '\${1#of=}': No space left on device" >&2; return 1; }`,
+      `dd() { command dd "$@"; echo "dd: fsync failed for '\${1#of=}': No space left on device" >&2; return 1; }`,
+      `dd() { command dd "$@"; echo "dd: error writing '\${1#of=}': Disk quota exceeded" >&2; return 1; }`,
+    ]) {
+      const installation = await Installation.create();
+      const refused = await installation.run(`${full}\n${STEP}`);
+      expect(refused.code, full).not.toBe(0);
+      expect(refused.output).toContain(
+        "the backup share is full: a file could not be written there, so it was refused and unmounted. Free some room there, name another share, or set backups up later.",
+      );
+      expect(await installation.read("mountinfo")).toBe("");
+      expect(await installation.exists("etc/backup/destination")).toBe(false);
+      const takeover = await installation.run(`${TAKEOVER}\n${full}\n${STEP}`);
+      expect(takeover.code, takeover.output).toBe(0);
+      expect(takeover.output).toContain(
+        "the backup share is full: not even a small file fits there. Free some room there now",
+      );
+      expect(await installation.read("etc/backup/destination")).toContain(`share=${SHARE}\n`);
+      expect(await readdir(path.join(installation.work, "state-root/.backup/main"))).toEqual([]);
+    }
+  });
+
+  it("refuses a full share whose check's file can't be removed again, a takeover's too", async () => {
+    const installation = await Installation.create();
+    const result = await installation.run(
+      `${TAKEOVER}\ndd() { command dd "$@"; echo "dd: fsync failed: No space left on device" >&2; return 1; }\n` +
+        `rm() { [[ "$*" != *ekklesia-check-* ]] || return 1; command rm "$@"; }\n${STEP}`,
+    );
+    expect(result.code).not.toBe(0);
+    expect(result.output).toMatch(/\(\.ekklesia-check-[0-9a-f]{32}\) could not be removed again/u);
+    expect(await installation.exists("etc/backup/destination")).toBe(false);
+  });
+
+  it("never refuses a takeover's share for too little room: it says so, and goes on", async () => {
     const installation = await Installation.create();
     await installation.fake("room", "4294967296 1000");
-    const result = await installation.run(
-      `printf 'mode=takeover\\n' >"$(restore_record_file)"\n${STEP}`,
-    );
+    const result = await installation.run(`${TAKEOVER}\n${STEP}`);
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain(
       "The recovery goes on: free some room there soon, or the next backup fails.",
