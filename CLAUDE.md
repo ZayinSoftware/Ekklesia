@@ -77,7 +77,8 @@ At minimum, read the current versions of:
 
 - `docs/architecture/decisions/README.md` and every ADR relevant to your change
 - `docs/architecture/platform-architecture.md` and `docs/architecture/repository-boundaries.md`
-- `README.md` (current platform status — what is and is not implemented)
+- `README.md` (what Ekklesia is and does today) and `docs/development/progress.md` (what has been
+  built, in detail; add what your change lands there, not to the README)
 - `docs/product/ROADMAP.md`, `docs/product/DESIGN.md`, and `docs/product/PRINCIPLES.md` (current
   product direction; see above)
 - `docs/development/repository-workflow.md` and `docs/development/testing.md`
@@ -93,7 +94,8 @@ your own memory of a prior session** — treat stale assumptions as a bug to cat
   `https://github.com/ZayinSoftware/Ekklesia.git` (this one), `ZayinSoftware/Signage`, and
   `ZayinSoftware/Ekklesia-Module-Template` (ADR 0105). A local clone may be behind the server:
   `git fetch --prune --tags` and branch from `origin/main`, never from whatever is checked out.
-  Publishing is disabled until GitHub-native publishing is ready (ADR 0105 §3).
+  Publishing happens only through the `Release Ekklesia` workflow, started by a listed maintainer
+  (ADR 0108).
 - One branch per PR, off an up-to-date `origin/main`. Never commit or push directly to `main`, never
   merge a PR, and never change branch-protection settings. `main` merges only through its merge
   queue (ADR 0110). Add a PR to the queue only as ADR 0110 §4 allows: the maintainer has approved its
@@ -109,9 +111,11 @@ your own memory of a prior session** — treat stale assumptions as a bug to cat
   resolve and review them. The queue then runs the complete required CI suite on the resulting
   commit, or reuses a pull request run that passed it on exactly the same files (ADR 0106 rule 5, as
   ADR 0110 §3 and ADR 0120 meet it). How many tasks run at once follows CI, resource,
-  and review capacity. This governs scheduling only: it authorizes no work (Stage 2.6's module implementation
-  still waits for Stage 2.5a to be complete and released), and every security, review,
-  verification, and release requirement here still applies.
+  and review capacity. This governs scheduling only: it authorizes no work (Stage 2.6's module
+  implementation, and Stage 2 tasks 50, 51 and 53, start once Core 0.2.12 is published, pre-release
+  as it is; the rest of Track A waits for Stage 2.5a to be complete and released, and a real church
+  installation for it to be complete; ADR 0137, ADR 0140), and every security, review, verification,
+  and release requirement here still applies.
 - Never create or push a release tag, and never start the `Release Ekklesia` workflow. A release is
   made only by that workflow, started by hand by a maintainer listed in
   `.github/release-maintainers.txt` (ADR 0070): there is no version-bump pull request and no manual
