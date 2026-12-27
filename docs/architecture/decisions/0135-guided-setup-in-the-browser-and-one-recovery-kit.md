@@ -128,7 +128,10 @@ API never gets root or Docker's socket.
 - **Authorization is checked by the installer's side, never by the page or the connector** (§8).
 - **Secrets cross only on the encrypted connection, on that socket and in pipes.** They are never an
   argument, an environment variable, a URL, a log line, the progress file or a saved answer. What
-  must outlast one request is kept in root's memory-only directory under `/run`.
+  must outlast one request is kept in root's memory-only directory under `/run`. Two are on the disk
+  instead, in files only root can read, because work that was cut off could not go on without them:
+  the login of the backup place, until the installer has its own copy, and the key from Cloudflare,
+  until the installation can be opened (§6).
 - **The ordinary API gets no power over the server:** no root and neither socket. It can only ask for
   setup to be opened (§8).
 - **Pairing stands apart from the platform.** The page (`surfaces/setup`), the connector (`apps/setup`)
@@ -194,8 +197,24 @@ a reviewed library, never code of our own. The pairing code is the password.
   ends.
 - **It ends when setup ends.** The connector, its socket, its units and every pairing key are removed,
   and the run checks that nothing listens on the port before it reports the end. Unfinished, it
-  closes after a day without use, and the line opens it again where it stopped. While an installation
-  is being set up, a restart of the server brings it back for the same browser.
+  closes after a day without use, and the line opens it again where it stopped.
+
+**When the server restarts,** setup comes back only if a browser had paired, and for that browser alone.
+
+| What | Where it is kept | After the restart |
+| --- | --- | --- |
+| How far setup is, and the answers so far (no secret) | On the disk, root's alone | It goes on from there. Work that was cut off starts again by itself, unless it needs one of the secrets below |
+| The record that recognizes the paired browser: OPAQUE's registration of its return key | On the disk, root's alone. It is not the key, and nobody can connect with it | The same browser comes back with the key it kept. A new session key is made, as on every connection |
+| The pairing code | In the connector's memory | Gone. One that nobody had used yet is over, and setup with it: the line is run again |
+| The backup place's login, and the key from Cloudflare | On the disk, root's alone (§3) | Still there |
+| The first account's password, and the kit's code | In memory | Gone. The page asks again for the one it needs, and the kit's code has to be the same one |
+| That someone proved to be an owner, or has the kit (§8) | Nowhere | What was begun with it goes on. Anything else asks again, restart or not |
+
+- **The way back expires a day after the browser last used it, restarts included.** The time of the last
+  use is on the disk, and a restart does not count as one. A server that was off for longer closes
+  setup when it starts, and nothing goes on until the line is run again.
+- **It is revoked at once** when setup ends, and when the line is run again, which makes a new code. Both
+  delete the record before anything else is opened, so a restart finds nothing to come back for.
 
 **Its limits,** which the page explains where they apply:
 - The phone or computer needs the internet once, to load the page, and must reach the server: the
