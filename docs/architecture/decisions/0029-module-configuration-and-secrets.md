@@ -23,7 +23,7 @@ blocked, running or not. It answered *whether* a module runs. It said nothing ab
 behave once it does*, and the repository had no answer at all — no configuration API, no settings
 table, no schema, no concept.
 
-That gap has a concrete shape. The Announcements product (`The_River/Announcements`, commit
+That gap has a concrete shape. The Announcements product (commit
 `9aab486`) is the first real module Ekklesia will absorb, and it currently contains **zero
 environment variables and zero configuration files**. Every deployment-specific value is a literal
 in source:
