@@ -685,6 +685,15 @@ for call in PutObject "PutObject over an existing object" CopyObject DeleteObjec
 done
 pass "through the backup's storage identity, every write (put, copy, delete, bucket creation and removal, policy) is refused and changes nothing; listing and reading are allowed"
 
+# More rows than a pipe holds, as a church has after a while: the run reads its dump back whole (#241).
+sql="INSERT INTO ekklesia_core_verification (id, identifier, value, expires_at)
+  SELECT 'filler-' || n, 'filler-' || n, md5(n::text) || md5((n * 7)::text) || md5((n * 13)::text), now()
+  FROM generate_series(1, 5000) AS n"
+output="$(installer service //127.0.0.1/backups "${installation}; sql=$(printf '%q' "$sql")"'
+  read -r owner name <<<"$(owner_role_and_database)"
+  compose exec -T postgres psql --no-psqlrc --quiet --set ON_ERROR_STOP=1 --username "$owner" --dbname "$name" --command "$sql"' 2>&1)" ||
+  fail "the database could not be filled: ${output}"
+
 # The run itself, as the operator starts it.
 mkdir -p "$work/ekklesia-backup-share/service/modules/example/1.0.0"
 printf '{"id":"example"}\n' >"$work/ekklesia-backup-share/service/modules/example/1.0.0/ekklesia.module.json"
@@ -725,7 +734,8 @@ jq -e --arg run "$run" --arg database "$database" --arg files "$files" '
   .parts[1].part == "files" and .parts[1].snapshot == $files and .parts[1].mail == "none"' "$work/manifest.json" >/dev/null ||
   fail "the manifest does not name the run's parts: $(cat "$work/manifest.json")"
 postgres_image="$(sed -n 's/^[[:space:]]*image: \(postgres:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$repository_root/deploy/compose.yaml")"
-data dump "$database" /database.dump | docker run --rm -i --network none "$postgres_image" pg_restore --list >"$work/database.list" ||
+data dump "$database" /database.dump |
+  docker run --rm -i --network none "$postgres_image" sh -c 'pg_restore --list && cat >/dev/null' >"$work/database.list" ||
   fail "the database dump read back from the share is not one pg_restore reads."
 [[ "$(grep -c '^[0-9]' "$work/database.list")" == "$(jq '.parts[0].checks[0].entries' "$work/manifest.json")" ]] &&
   grep -q ' TABLE DATA ' "$work/database.list" || fail "the database dump read back from the share is not the one the manifest names."
