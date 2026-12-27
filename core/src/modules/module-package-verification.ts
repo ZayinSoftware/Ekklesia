@@ -699,12 +699,17 @@ async function readModulePackage(
 
 type CandidateDiscoveryOptions = Pick<
   Parameters<typeof discoverModules>[0],
-  "moduleSdkVersion" | "modulesDirectory" | "modulesDirectoryRequired" | "platformVersion"
+  | "moduleSdkVersion"
+  | "modulesDirectory"
+  | "modulesDirectoryRequired"
+  | "platformVersion"
+  | "requirementsAnsweredLater"
 >;
 
 /** Writes the candidate, alone, to an inventory of its own under `scratch` (never module storage),
- * and runs the same static validation the platform runs. A module that requires another module is
- * validated with its dependencies when it is installed. Nothing is executed. */
+ * and runs the same static validation the platform runs, but for the modules and capabilities it
+ * requires: alone, they are always missing, which says nothing of the package. They are checked with
+ * the modules it is installed with (`validate-modules`). Nothing is executed. */
 async function validateCandidate(
   scratch: string,
   read: ReadModulePackage,
@@ -722,6 +727,7 @@ async function validateCandidate(
     modulesDirectory,
     modulesDirectoryRequired: true,
     platformVersion: platform.platformVersion,
+    requirementsAnsweredLater: true,
   } as const;
   try {
     const [discovered] = await discoverModules(discoveryOptions);
@@ -835,24 +841,11 @@ function laterManifestIntroduction(raw: unknown): ModuleIntroduction | undefined
   return introduceLaterManifest(raw);
 }
 
-/** The candidate is alone here, so a module it requires is always missing: that says nothing of the
- * package, and what is installed beside it is checked when the change is planned. */
-function onlyNeedsOtherModules(error: unknown): boolean {
-  return (
-    error instanceof ModulePackageVerificationError &&
-    error.issueCodes.length > 0 &&
-    error.issueCodes.every(
-      (code) => code === "MODULE_CAPABILITY_MISSING" || code === "MODULE_DEPENDENCY_MISSING",
-    )
-  );
-}
-
 /**
  * Checks a module package without running any of its code (ADR 0143 §4), to tell a person what it is
  * and what it can do before they are asked to install it: everything `verifyModulePackage` checks but
  * the load of its entrypoints, which an installation does before anything is installed. A package made
- * for another platform version isn't an error here: the module is introduced, and `suits` says so. Nor
- * is one that requires another module, which only what is installed with it can answer.
+ * for another platform version isn't an error here: the module is introduced, and `suits` says so.
  */
 export async function inspectModulePackage(
   options: Omit<VerifyModulePackageOptions, "loadTimeoutMs">,
@@ -891,13 +884,7 @@ export async function inspectModulePackage(
 
   const scratch = await createExecutionScratch(options.executionScratchDirectory ?? tmpdir());
   try {
-    try {
-      await validateCandidate(scratch, read, options.platform);
-    } catch (error) {
-      if (!onlyNeedsOtherModules(error)) {
-        throw error;
-      }
-    }
+    await validateCandidate(scratch, read, options.platform);
     if (options.extractTo !== undefined) {
       await extractPackage(options.extractTo, archive);
     }

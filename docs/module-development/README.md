@@ -353,7 +353,9 @@ require exact agreement with Core. The legacy facade has not been removed.
 
 `node core/dist/cli/verify-module-package.js <archive> --sha256-file <archive>.sha256`, run from an
 Ekklesia installation (`/opt/ekklesia` in the image), checks a package against that platform without
-installing it. Pass `--extract-to <new directory>` to receive the verified module directory.
+installing it. Pass `--extract-to <new directory>` to receive the verified module directory. The
+modules and capabilities your module requires aren't looked for: they are checked once it is
+installed, with the modules it is installed with (`validate-modules.js`).
 [deploy/README.md](../../deploy/README.md#installed-modules) shows the supported hardened container
 invocation; use it rather than inventing mount flags. Backend verification executes package code.
 Its container is therefore the isolation boundary: general `/tmp` remains `noexec`, while a narrow,
