@@ -234,7 +234,7 @@ most churches need. What a church already runs is behind **We already have somet
 | --- | --- | --- |
 | **Only at church** | Nothing. The name `church.local` can be changed | `PROXY=caddy`, `CERTIFICATES=private-ca`, `PRIVATE=yes`, `ANNOUNCE=yes` |
 | … our network or VPN has its own names | The two names | The same, `ANNOUNCE=no` |
-| … we have a web address at Cloudflare | The address and a key | `PROXY=caddy`, `CERTIFICATES=dns-01`, `PRIVATE=yes` |
+| … we have a web address at Cloudflare | Not on the page yet: in the terminal, as today (0112 §5) | `PROXY=caddy`, `CERTIFICATES=dns-01`, `PRIVATE=yes` |
 | … our own web server handles it | The address | `PROXY=other`, `PRIVATE=yes` |
 | **Anywhere** | How: Cloudflare, or the church's router | |
 | … Cloudflare does it | The address and a key | `PROXY=tunnel`, `TUNNEL=managed` |
@@ -282,18 +282,14 @@ others, and nothing else asks for it.
 - **The last screen waits** until the page and the files both answer at the church's names, asked from
   this server, or until the person leaves it for later.
 
-Nothing that exists is overwritten: 0104 §10's and 0109's rules
-hold for the one new kind of record, the installation's name leading to a private address. It is made
-only where no record is, is recorded in a ledger as the tunnel's are, and is removed or changed only
-while it is still the one recorded.
+Nothing that exists is overwritten (0104 §10, 0109).
 
-**One key from Cloudflare for each outcome.** For *Anywhere* it is 0109 §3's administrative token, used
-and never kept: it lies in a file only root can read until the installation can be opened, and is then
-deleted. The key is tried when it is pasted, and the page shows the web addresses it opens. For *Only at
-church* it is 0112 §5's credential, kept for renewals.
+**The key from Cloudflare** is 0109 §3's administrative token, used and never kept: it lies in a file
+only root can read until the installation can be opened, and is then deleted. It is tried when it is
+pasted, and the page shows the web addresses it opens.
 
 **A web address has a second name, for files.** Through the church's router it is `files.` before the
-address, such as `files.app.gracechurch.org`. Through Cloudflare it is `app-files.gracechurch.org`,
+address, such as `files.app.church.example`. Through Cloudflare it is `app-files.church.example`,
 because Cloudflare's certificate covers one word before the church's domain and no more. The person
 types one name; the page shows the other where they have to add it.
 

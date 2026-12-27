@@ -31,8 +31,8 @@ The maintainer's nine sections of 2026-12-25, numbered. The second column is wha
 | 1.2 | Secrets, services, storage and migrations by themselves | **Exists.** 24 steps. A first install's migrations run as part of the install the person starts | Kept | — |
 | 1.3 | Ask for outcomes | **New.** 13 settings in an answers file; the proxy is never asked (#288) | 0135 §6 maps three outcomes to them | A5 |
 | 1.4 | Carries on after closing, network loss, restart | **Reuse.** Every step is checked and can be run again. A person has to run it | The page's work is a unit of its own (0135 §3) | A4b |
-| 1.5 | Existing proxies, DNS and tunnels, never overwritten | **Exists** (0104, 0109, 0113) | Behind "We already have something for this". The page shows what to add there and checks it. A name's record is made only where none is | A2, A5 |
-| 1.6 | Cloudflare not required | **Exists** | Only one choice inside *Only at church* and *Anywhere* asks for it (0135 §6) | A5 |
+| 1.5 | Existing proxies, DNS and tunnels, never overwritten | **Exists** (0104, 0109, 0113) | Behind "We already have something for this". The page shows what to add there, checks it, and changes nothing | A5 |
+| 1.6 | Cloudflare not required | **Exists** | Only one choice inside *Anywhere* asks for it (0135 §6) | A5 |
 | 1.7 | Branding, mail, displays, modules in the Dashboard | **Exists** (0102 §2) | The Overview leads to them | A7 |
 | 1.8 | The installer closes itself | **New** | Connector, socket, units, pairing keys and port gone, and checked (0135 §4) | A4b |
 
@@ -161,7 +161,7 @@ A4a also needs GitHub Pages switched on for this repository, which only the main
 | **A0** | The two-server laboratory (§3), running today's terminal installer, so there is a baseline | — | — |
 | **A1a** | The first backup and its restore check right after setup | — | — |
 | **A1b** | A write test and the free space on the share; the six backup states in the report, Doctor and Settings → System | A1a | 0135 (amends 0103 and 0130) |
-| **A2** | The installer's own additions for the page, each useful at the terminal too: a name on the local network (`ANNOUNCE`), private mode refusing public visitors, the name's record at Cloudflare and its ledger, finding network storage | — | 0135 |
+| **A2** | The installer's own additions for the page, each useful at the terminal too: a name on the local network (`ANNOUNCE`), private mode refusing public visitors, finding network storage | — | 0135 |
 | **A3** | The kit: code, checks, derivation, PDF and reading it back; the kit record; one kit in place of two records, at the terminal too, for new and existing installations; a new kit in place of a lost one, at the terminal | — | 0135 |
 | **A4a** | Pairing: the page's first screen and its publication on GitHub Pages, the connector, the code, its limits, coming back; tested in every browser | — | 0135 |
 | **A4b** | The page's frame: the request list, the installer's side, progress, errors, closing | A4a | 0135 |
@@ -195,7 +195,8 @@ Until release B a restore is still at the terminal, with the kit's one code in p
 
 **Later:** the QR code on the kit, a break-in's recovery in the browser, a
 ready-made image to download instead of building it, a machine image that needs no
-terminal.
+terminal, and *Only at church* with a web address at Cloudflare, whose certificate every device
+trusts by itself (in the terminal until then).
 
 **Shared files:** A1b and A7 touch Settings → System and the Overview; the shell's current work merges
 first. The installer's file is changed by one slice at a time, and its suites grow in sections of
@@ -259,8 +260,8 @@ is one sitting, after every scenario above has passed.
   phones. Chromium works (0135 §4).
 - Whether Chrome starts to ask before WebRTC reaches the local network, as it does for other
   connections, and how the page then says so.
-- How often routers refuse a private address from public DNS, for a church with a web address that
-  wants *Only at church*. The page tries the name from the person's device and offers `church.local`.
+- How often routers refuse a private address from public DNS, before a web address is offered for
+  *Only at church*.
 - Names ending in `.local` on the displays churches use, and whether those can be told to trust a
   certificate. Where they can't, the page recommends a web address.
 - Making a file only where there is none, on the storage devices churches have, not only on Samba
