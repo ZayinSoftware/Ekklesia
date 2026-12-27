@@ -6,6 +6,7 @@ import {
   claimFiles,
   field,
   moved as inCharge,
+  outcomes,
   removeServers,
   type Server,
   STOPS,
@@ -67,7 +68,7 @@ async function away(): Promise<{ old: Server; new: Server; share: string }> {
   return both;
 }
 
-/** The minute that a number which was taken and not sealed is waited for. */
+/** The minute that a number without an outcome is waited for. */
 const GIVES_UP = "without_lock() { :; }";
 const claimed = (share: string, number: number) =>
   readFile(path.join(share, CLAIMS, `0000000${number}.claim`), "utf8");
@@ -137,6 +138,10 @@ describe("a move", () => {
       ],
       ["act_doctor() { die Doctor; }", "Doctor"],
       ['rm -r "$(backup_mount_point)"/ekklesia-claims/*', "does not say yet"],
+      [
+        'touch "$(backup_mount_point)/ekklesia-claims/$install_id/00000002.outcome"',
+        "a newer claim on the backup share can't be read",
+      ],
       ["confirm_name=other", "the name typed does not match"],
     ];
     for (const [before, says] of refusals) {
@@ -184,14 +189,7 @@ describe("a move", () => {
       const cut = await old.run(`EKKLESIA_INSTALL_FAULT=move:${fault}\n${MOVE}`);
       expect(cut.code, fault).not.toBe(0);
       if (fault === "releasing") {
-        // Its claim may be on its way still.
-        expect((await old.run(TICK)).output).toContain("failed=1");
-        expect(await calls(old)).not.toContain("writers");
-        await writeFile(
-          path.join(old.installation.work, "state", "move"),
-          `state=releasing\nrun=${RUN}\nat=2026-12-26T01:00:00Z\n`,
-        );
-        // Nor does it start while the share does not say.
+        // Only the share says that it is still in charge.
         const unread = await old.run(`backup_transport() { printf not-mounted; }\n${TICK}`);
         expect(unread.output).toContain("it stays stopped until it does");
         expect(await calls(old)).not.toContain("writers");
@@ -204,34 +202,39 @@ describe("a move", () => {
     }
   });
 
-  it("claims anew before it runs here again when it stops in the middle of its claim", async () => {
-    for (const [fault, given] of [
-      ["number", ""],
-      ["written", "released"],
-    ]) {
-      const { old, share } = await ready();
+  it("gives up the claim that it was cut off in, and runs here as before", async () => {
+    for (const fault of ["number", "written"]) {
+      const { old, new: next, share } = await ready();
       const cut = await old.run(`EKKLESIA_INSTALL_FAULT=claim:${fault}\n${MOVE}`);
       expect(cut.code, fault).not.toBe(0);
-      const move = path.join(old.installation.work, "state", "move");
-      const later = `state=releasing\nrun=${RUN}\nat=2026-12-26T01:00:00Z\n`;
-      await writeFile(move, later);
       // The share takes nothing: it stays offline.
       const refused = await old.run(
-        `${GIVES_UP}\ntimeout() { [[ "$*" != *"set -C"* ]] || return 1; command timeout "$@"; }\n${TICK}`,
+        `${GIVES_UP}\ntimeout() { [[ "$*" != *mkdir* ]] || return 1; command timeout "$@"; }\n${TICK}`,
       );
       expect(refused.output, fault).toContain("it stays stopped until it does");
       expect(await calls(old)).not.toContain("writers");
-      const next = await old.run(`${GIVES_UP}\n${TICK}`);
-      expect(next.output, fault).toContain("failed=0");
+      const later = await old.run(`${GIVES_UP}\n${TICK}`);
+      expect(later.output, fault).toContain("failed=0");
       expect((await calls(old)).at(-1), fault).toBe("writers");
       expect(await old.installation.exists("state/move"), fault).toBe(false);
-      // The one that was given up says nothing any more, whatever had been written.
-      const abandoned = await claimed(share, 2);
-      expect(given ? field(abandoned, "state") : abandoned, fault).toBe(given);
-      const anew = await claimed(share, 3);
-      expect(field(anew, "state")).toBe("in-charge");
-      expect(field(anew, "server")).toBe(await old.id());
+      // Whatever had been written: no server ever reads that it let go.
+      expect(await outcomes(share), fault).toEqual(["1 counts", "2 given up"]);
+      const seen = await next.run(
+        'claims_root="$(backup_mount_point)"; claims_read; echo "${claim[number]} ${claim[state]}"',
+      );
+      expect(seen.output, fault).toBe("1 in-charge\n");
     }
+  });
+
+  it("stays offline while a newer claim can't be read", async () => {
+    const { old, new: next, share } = await ready();
+    const cut = await old.run(`EKKLESIA_INSTALL_FAULT=move:releasing\n${MOVE}`);
+    expect(cut.code).not.toBe(0);
+    await next.claim("in-charge", "restore");
+    await writeFile(path.join(share, CLAIMS, "00000002.claim"), "");
+    const tick = await old.run(TICK);
+    expect(tick.output).toContain("it stays stopped until it does");
+    expect(await calls(old)).not.toContain("writers");
   });
 
   it("stops, and says who runs it, when another server takes over in the same moment", async () => {
@@ -247,7 +250,7 @@ describe("a move", () => {
   });
 
   it("stays offline when it stops after the claim, and the next look finishes it", async () => {
-    for (const fault of ["claim:sealed", "move:released"]) {
+    for (const fault of ["claim:decided", "move:released"]) {
       const { old } = await ready();
       const cut = await old.run(`EKKLESIA_INSTALL_FAULT=${fault}\n${MOVE}`);
       expect(cut.code, fault).not.toBe(0);
@@ -301,8 +304,8 @@ describe("a move cancelled", () => {
     }
   });
 
-  it("stays offline when it is cut off in the middle of its claim, and claims anew when run again", async () => {
-    for (const fault of ["number", "written", "sealed"]) {
+  it("stays offline when it is cut off in the middle of its claim, and goes on when run again", async () => {
+    for (const fault of ["number", "written", "decided"]) {
       const { old, share } = await away();
       const cut = await old.run(`EKKLESIA_INSTALL_FAULT=claim:${fault}\n${CANCEL}`);
       expect(cut.code, fault).not.toBe(0);
@@ -311,11 +314,29 @@ describe("a move cancelled", () => {
       const again = await old.run(`${GIVES_UP}\n${CANCEL}`);
       expect(again.code, again.output).toBe(0);
       expect((await calls(old)).at(-1), fault).toBe("install fence= move=cancelling");
-      // Once it is known that this server made the seal, the claim is its own.
-      const own = fault === "sealed" ? 3 : 4;
-      expect(field(await claimed(share, own), "state"), fault).toBe("in-charge");
-      expect((await claimFiles(share)).length, fault).toBe(own);
+      // One that counts already is not made again.
+      expect(await outcomes(share), fault).toEqual(
+        fault === "decided"
+          ? ["1 counts", "2 counts", "3 counts"]
+          : ["1 counts", "2 counts", "3 given up", "4 counts"],
+      );
+      expect(field(await claimed(share, fault === "decided" ? 3 : 4), "reason"), fault).toBe(
+        "cancel",
+      );
     }
+  });
+
+  it("is refused while a newer claim can't be read", async () => {
+    const { old, new: next, share } = await away();
+    await next.claim("in-charge", "restore");
+    await writeFile(path.join(share, CLAIMS, "00000003.claim"), "");
+    const refused = await old.run(CANCEL);
+    expect(refused.code).toBe(1);
+    expect(refused.output).toContain(
+      "holds a newer note of who is in charge that can't be read, so nothing shows that no other server has taken over. Nothing was changed.",
+    );
+    expect(await calls(old)).not.toContain("answers");
+    expect((await claimFiles(share)).length).toBe(3);
   });
 
   it("is refused once the new server has taken over, or while the share cannot say", async () => {
@@ -335,7 +356,7 @@ describe("a move cancelled", () => {
   });
 
   it("and a takeover at the same moment never both succeed, and one always does", async () => {
-    const outcomes = new Set<string>();
+    const winners = new Set<string>();
     for (let round = 0; round < 8; round += 1) {
       const { old, new: next, share } = await away();
       await writeFile(
@@ -351,9 +372,9 @@ describe("a move cancelled", () => {
       const winner = field(await claimed(share, 3), "server");
       expect(winner).toBe(await (back.code === 0 ? old : next).id());
       expect((await calls(old)).includes("answers")).toBe(back.code === 0);
-      outcomes.add(back.code === 0 ? "cancel" : "takeover");
+      winners.add(back.code === 0 ? "cancel" : "takeover");
     }
-    expect(outcomes.size).toBeGreaterThan(0);
+    expect(winners.size).toBeGreaterThan(0);
   });
 
   it("opens the tunnel again only when the move closed it, the same one, on this server", async () => {

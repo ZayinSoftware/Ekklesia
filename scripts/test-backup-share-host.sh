@@ -911,42 +911,78 @@ service_server="$(sed -n 's/^server=//p' <<<"$first_claim")"
 docker exec "${servers[0]}" test -s "${claims_on_share}/${service_server}.alive" || fail "this server gives no sign of life on the share."
 pass "the first claim on the share puts this server in charge, and its timer leaves a sign of life there"
 
-# What the claims ask of the share's server (ADR 0136 §1): a file is made for one alone, and only where
-# there is none. Two mounts with a connection of their own, as two servers have, want the same files at
-# the same moment, by the installer's own function; what the one that got it wrote, the other one reads.
+# What the claims ask of the share's server (ADR 0136 §1), by the installer's own functions, over mounts
+# with a connection of their own, as servers have. Two of them want the same number at the same moment:
+# one gets it. That one writes its claim; then, at the same moment again, it makes the claim count and the
+# other one gives the number up: one of the two happens, and every mount says which, also a third one that
+# was not there. And what is flushed reaches the share's server: the kernel counts what it sends.
 claim_rounds=50
-claim_side() ( # <this side> <the other>
+claim_proof() ( # <mount> <script> [<the other side>]: the installer's functions, with that mount as its share
   # shellcheck source=deploy/ekklesia-install
   source "$installer"
-  for ((round = 1; round <= claim_rounds; round++)); do
-    : >"$work/claim-sides/ready-${round}-$1"
-    until [[ -e "$work/claim-sides/ready-${round}-$2" ]]; do :; done
-    ! claims_create "$work/claim-$1/claims-proof/${round}" "$1" || printf '%s %s\n' "$round" "$1" >>"$work/claim-sides/made"
-  done
+  # shellcheck disable=SC2034 # the installer's own
+  claims_root="$work/claim-$1" install_id=claims-proof side="$1" other="${3-}"
+  eval "$2"
 )
-mkdir -p "$work/claim-sides"
-for side in one two; do
-  mkdir -p "$work/claim-${side}"
-  mount -t cifs //127.0.0.1/backups "$work/claim-${side}" -o "vers=3.1.1,seal,nosharesock,credentials=$work/share.credentials" ||
+claim_mount() {
+  mkdir -p "$work/claim-$1"
+  mount -t cifs //127.0.0.1/backups "$work/claim-$1" -o "vers=3.1.1,seal,nosharesock,credentials=$work/share.credentials" ||
     fail "the share could not be mounted for the claims' proof."
-done
-mkdir "$work/claim-one/claims-proof"
-claim_side one two &
+}
+claim_flushes() { awk '/^Flushes:/ { sent += $2 } END { print sent + 0 }' /proc/fs/cifs/Stats; }
+# shellcheck disable=SC2016 # evaluated in claim_proof
+claim_side='
+  claims_server() { printf "%s" "$side"; }
+  together() { : >"$work/claim-sides/$side-$1"; until [[ -e "$work/claim-sides/$other-$1" ]]; do :; done; }
+  said() { printf "%s %s %s\n" "$1" "$round" "$side" >>"$work/claim-sides/said"; }
+  for ((round = 1; round <= claim_rounds; round++)); do
+    together "$round-number"
+    mine=no
+    ! claims_create "$(claims_number_file "$round" claim)" || mine=yes
+    [[ "$mine" == no ]] || {
+      said took
+      printf %s "$side" | dd of="$(claims_number_file "$round" claim)" conv=nocreat,fsync status=none
+    }
+    together "$round-outcome"
+    if [[ "$mine" == yes ]]; then
+      # A little late now and then, so that both happen.
+      ((round % 2)) || sleep 0.02
+      ! claims_create "$(claims_number_file "$round" outcome)" || said f
+    else
+      ! claims_give_up "$round" || said d
+    fi
+  done'
+mkdir -p "$work/claim-sides"
+claim_mount one
+claim_mount two
+mkdir -p "$work/claim-one/ekklesia-claims/claims-proof"
+claim_flushed="$(claim_flushes)"
+claim_proof one "$claim_side" two &
 claim_side_one=$!
-claim_side two one || fail "one side of the claims' proof failed."
+claim_proof two "$claim_side" one || fail "one side of the claims' proof failed."
 wait "$claim_side_one" || fail "the other side of the claims' proof failed."
-[[ "$(cut -d ' ' -f 1 "$work/claim-sides/made" | sort -n | paste -sd ' ')" == "$(seq -s ' ' "$claim_rounds")" ]] ||
-  fail "of two servers that wanted the same file, not exactly one got it each time: $(sort -n "$work/claim-sides/made" | paste -sd ,)"
-while read -r round side; do
-  other=one
-  [[ "$side" != one ]] || other=two
-  [[ "$(cat "$work/claim-${other}/claims-proof/${round}")" == "$side" ]] ||
-    fail "what one server wrote into file ${round} is not what the other one reads."
-done <"$work/claim-sides/made"
-rm -r "$work/claim-one/claims-proof"
-umount "$work/claim-one" "$work/claim-two"
-rm -r "$work/claim-sides" "$work/claim-one" "$work/claim-two"
-pass "of two servers that want the same claim at the same moment, exactly one gets it, ${claim_rounds} times out of ${claim_rounds}, and the other one reads what it wrote"
+claim_flushed=$(($(claim_flushes) - claim_flushed))
+[[ "$(awk '$1 == "took" { print $2 }' "$work/claim-sides/said" | sort -n | paste -sd ' ')" == "$(seq -s ' ' "$claim_rounds")" ]] ||
+  fail "of two servers that wanted the same number, not exactly one got it each time: $(sort "$work/claim-sides/said" | paste -sd ,)"
+claim_mount three
+# shellcheck disable=SC2016 # evaluated in claim_proof
+claim_outcomes='for ((round = 1; round <= claim_rounds; round++)); do
+  printf "%s %s %s\n" "$(find "$(claims_number_file "$round" outcome)" -maxdepth 0 -printf %y)" "$round" "$(cat "$(claims_number_file "$round" claim)")"
+done'
+# What was done, with who had the number: the same three words as a mount says of each.
+awk '$1 == "took" { who[$2] = $3 } $1 != "took" { did[$2] = did[$2] $1 } END { for (round in who) print did[round], round, who[round] }' \
+  "$work/claim-sides/said" | sort -k 2n >"$work/claim-sides/done"
+for side in one two three; do
+  claim_proof "$side" "$claim_outcomes" >"$work/claim-sides/outcomes-$side"
+  cmp -s "$work/claim-sides/done" "$work/claim-sides/outcomes-$side" ||
+    fail "mount ${side} doesn't read what became of each number: $(diff "$work/claim-sides/done" "$work/claim-sides/outcomes-$side" | paste -sd ' ')"
+done
+((claim_flushed >= 3 * claim_rounds)) ||
+  fail "of ${claim_rounds} claims, each written, decided and flushed, the share's server was sent only ${claim_flushed} flushes."
+rm -r "$work/claim-one/ekklesia-claims/claims-proof"
+umount "$work/claim-one" "$work/claim-two" "$work/claim-three"
+pass "two servers that want the same number at the same moment: one gets it, ${claim_rounds} times out of ${claim_rounds}; it counts or is given up ($(grep -c '^f' "$work/claim-sides/done") and $(grep -c '^d' "$work/claim-sides/done")), never both, and three mounts read the same"
+rm -r "$work/claim-sides" "$work/claim-one" "$work/claim-two" "$work/claim-three"
 
 # A night since: the tick runs it, under systemd, and records it; the next tick finds nothing due.
 night_missed

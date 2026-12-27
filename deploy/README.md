@@ -1414,15 +1414,18 @@ One server at a time runs an installation. With a share, which one is written th
 
 - **In `ekklesia-claims/<installation id>/` on the share,** beside the repositories and outside them.
   Each claim is one small file with a number (`00000001.claim`), and says which server is in charge, or
-  has let go, since when and why. It counts from the moment its server makes a second file beside it
-  (`00000001.seal`). The share's server makes each file for one server alone, and a server that wants the
-  next number makes a missing seal itself first, so of the servers that claim at once one succeeds, and
-  one that was held up or cut off halfway learns that its claim failed. The highest sealed claim counts,
-  and none is ever changed or removed. Each is authenticated with the installation's own key
+  has let go, since when and why. Beside it is what became of it (`00000001.outcome`): a **file** when it
+  counts, a **directory** when it was given up. The share's server makes that name once, as one or the
+  other, so of the servers that claim at once one succeeds, one that was held up or cut off halfway finds
+  out there, and every server that looks reads the same. A server that wants the next number gives up one
+  without an outcome first. The highest claim that counts says who is in charge, and nothing there is
+  ever changed or removed. Each is authenticated with the installation's own key
   (`<ETC_ROOT>/<instance>/claims.key`), which every backup holds. Claims hold no secret.
 - **The first claim** is made with the nightly backup's schedule, by the first install run of an
   installer that knows them. After an upgrade from a release without claims it is made once the upgrade
-  is done and can't be rolled back any more.
+  is done and can't be rolled back any more. When the share already holds claims that this installation's
+  key does not open, a copy of this server made them: the run stops there, until you have made sure that
+  no other server runs it and give `--old-server-off`.
 - **Every minute,** `ekklesia-<instance>-<installation>-claims.timer` runs `ekklesia-install
   maintenance claims`. While this server is in charge, it leaves a sign of life beside the claims, and
   mounts the share again if it was away when the host started.
@@ -1443,8 +1446,10 @@ One server at a time runs an installation. With a share, which one is written th
 What it does not do: a server that cannot reach the share cannot know, and keeps running. So no sign of
 life for a while does not show that a server is off: before another one takes over, you make sure. An
 installation without a share has no claims. A copy of a virtual machine passes for its original: switch
-one of them off. And whoever can write to the share can remove claims; the servers go on, and `status`
-says that some are missing. It guards against accidents, not against a stolen server: that needs
+one of them off. And whoever can write to the share can remove claims, or damage them: a server that runs
+goes on, and `status` says so. While the newest claim that counts can't be read, nothing takes over or
+comes back on the one before it, until you have made sure that no other server runs and say so with
+`install --old-server-off`. It guards against accidents, not against a stolen server: that needs
 [recovering from a compromise](#recovering-from-a-compromise).
 
 #### Planning a restore
