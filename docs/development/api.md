@@ -1178,8 +1178,8 @@ the installation:
 | --- | --- |
 | `not-set-up` | There is no backup place. |
 | `place-set` | There is one, and no backup has started. |
-| `first-running` | The first backup is being made, or has not been checked yet. |
-| `backed-up` | The newest backup succeeded and is recent, and a backup was restored to check it. |
+| `first-running` | The first backup is being made, has not been checked yet, or waits for that copy (below), which takes a few minutes. |
+| `backed-up` | The newest backup succeeded and is recent, a backup was restored to check it, and a copy of an audit checkpoint is beside it. A restore stops without one. |
 | `failed` | The newest backup, or the newest check of one, failed. |
 | `overdue` | No backup, or no check of one, has succeeded for longer than it may. |
 
