@@ -24,6 +24,30 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## Modules are installed and removed in the Dashboard (ADR 0143)
+
+**For platform owners:** Settings → Discover shows the modules there are, and installs one: what it can do
+is said first, in plain words. Settings → Discover → Installed turns a module off and on, and removes it.
+What was written in a removed module is kept, and is there again when it is installed again. The Dashboard
+is away for about 10 seconds during a change, and screens keep playing. A module that doesn't start is
+taken out again by itself.
+
+**For operators:**
+
+- The next run of the installer adds one step, `module-requests`: two directories, and three systemd
+  units named `ekklesia-<instance>-<id>-modules`. The API is started once more for it. About once a day
+  the server looks for new releases of the modules in the catalog, and it installs or removes one when a
+  platform owner asks for it ([Modules from the Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
+  An installation without systemd, or one not made by the installer, has none of this.
+- Once an installation has its first modules, `MODULE_1` to `MODULE_9` in the answers file no longer say
+  what is installed: a run keeps what is there, and says so, where it used to stop at another pin.
+- Installer commands wait for a change of modules to end, up to 15 minutes, instead of refusing at once.
+- The API stops at once when it is told to, also while an open page keeps asking. It could take 30
+  seconds.
+- A start that fails no longer suspends the permissions of a module that it didn't find.
+
+No migration, and no module contract changes.
+
 ## Backups no longer fail once the database has grown (#241)
 
 **For operators, important.** In 0.2.12, `ekklesia-install backup`, the nightly backup, and an upgrade's
