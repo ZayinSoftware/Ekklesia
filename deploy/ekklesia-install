@@ -15638,6 +15638,8 @@ move_ready() {
   elsewhere) die "$(claims_elsewhere_words) Nothing was changed." ;;
   none) die "the backup share does not say yet that this server is in charge: run ekklesia-install install once, then move. Nothing was changed." ;;
   esac
+  ((claim_unchecked == 0)) ||
+    die "a newer claim on the backup share can't be read, so another server may be in charge. When none is, run ekklesia-install install --old-server-off, then move. Nothing was changed."
   free="$(backup_share_free)"
   [[ -z "$free" ]] || ((free >= BACKUP_SHARE_SPARE_KIB)) ||
     die "the backup share has $(size_words "$free") free, and the move's backup needs at least $(size_words "$BACKUP_SHARE_SPARE_KIB"). Free some room there first. Nothing was changed."
@@ -15719,7 +15721,7 @@ command_move() {
   claims_lock || status=1
   claims_root="$(backup_mount_point)"
   ((status)) || claims_read || status=1
-  if ((status)) || ! claims_ours; then
+  if ((status)) || ! claims_held; then
     resume_writers
     die "the backup share could not be read to note there that this server lets go, so the installation runs here as before. Nothing was changed."
   fi
