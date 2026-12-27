@@ -24971,9 +24971,12 @@ command_maintenance_modules() {
   fi
   add_ingress_overlay
   add_backup_overlay
-  resume_interrupted
   changing_modules=1
+  # Before anything is started: an upgrade, say, keeps what its restore point stopped stopped.
   module_attempt refuse_module_command
+  if ((attempt_status == 0)); then
+    resume_interrupted
+  fi
   if ((attempt_status != 0 || resume_failed != 0)); then
     refuse_module_requests
     return 0
