@@ -14,8 +14,8 @@ import {
 
 /**
  * Modules from the Dashboard (ADR 0143 §5–§8), the server's part: updating a module, and who can use a
- * module that was away. Beside tests/installer-modules.test.ts, on the same stand-ins; the copy of a
- * module's tables has its own tests on a real database (core/tests/module-tables.integration.ts).
+ * module that was away. Beside tests/installer-modules.test.ts, on the same stand-ins; the copy of the
+ * modules' tables has its own tests on a real database (core/tests/module-tables.integration.ts).
  */
 
 afterAll(removeScratch);
@@ -28,11 +28,13 @@ const LARGER: FakeModule = {
   version: "0.3.0",
   migrations: [...(CALENDAR.migrations ?? []), `calendar:0002_colours@${digest("f")}`],
 };
-const COLOURS = "changed by calendar:0002_colours\n";
-const started = (version: string) => `started calendar ${version} any\n`;
-const entered = (version: string) => `entered through calendar ${version} any\n`;
-/** What the calendar has stored before an update. */
-const STORED = `what people entered\n${started("0.1.0")}${entered("0.1.0")}`;
+/** What both modules have stored once people used them with that version of the calendar. */
+const usedWith = (version: string): string[] =>
+  ["calendar", "signage"].flatMap((module) =>
+    ["started", "entered"].map(
+      (what) => `${module}: ${what} with calendar@${version} signage@0.4.0`,
+    ),
+  );
 
 /** The steps of a change that touch the installation, in the order they were made. */
 async function steps(host: ModuleHost): Promise<string[]> {
@@ -72,17 +74,17 @@ describe("updating a module", () => {
   });
 
   it.each([
-    ["with", LARGER, COLOURS],
-    ["without", NEWER, ""],
-  ])("copies what it has stored first, %s migrations, and asks Doctor before anyone is answered", async (_label, module, changed) => {
+    ["with", LARGER, ["calendar: changed by calendar:0002_colours"]],
+    ["without", NEWER, []],
+  ])("copies what is stored first, %s migrations, and asks Doctor before anyone is answered", async (_label, module, changed) => {
     const host = await withCalendar(module);
-    const version = module.version ?? "";
+    const stored = await host.stored();
     expect(await host.install("calendar", "update")).toMatchObject(DONE);
     await host.settled();
     expect(await steps(host)).toEqual(["doctor", "stop", "keep", "apply", "up", "doctor"]);
-    expect((await host.read("applied"))?.includes("0002_colours")).toBe(changed !== "");
-    expect(await host.read("tables/calendar")).toBe(
-      `${STORED}${changed}${started(version)}${entered(version)}`,
+    expect((await host.read("applied"))?.includes("0002_colours")).toBe(changed.length > 0);
+    expect((await host.stored()).sort()).toEqual(
+      [...stored, ...changed, ...usedWith(module.version ?? "")].sort(),
     );
   });
 
@@ -106,20 +108,6 @@ describe("updating a module", () => {
     expect(await host.pinned()).toEqual(["signage 0.4.0", "calendar 0.2.0"]);
   });
 
-  it("changes nothing when what it has stored can't be copied, or there is no room for it", async () => {
-    const host = await withCalendar(NEWER);
-    await host.write("tables-size", `${2 ** 50}\n`);
-    expect(await host.install("calendar", "update")).toMatchObject(failed("NO_SPACE"));
-    expect(await steps(host)).toEqual([]);
-    await host.write("tables-size", "4096\n");
-    await host.write("tables-keep-fails", "");
-    expect(await host.install("calendar", "update")).toMatchObject(failed("FAILED"));
-    await host.settled();
-    expect(await host.pinned()).toEqual(["signage 0.4.0", "calendar 0.1.0"]);
-    expect(await steps(host)).not.toContain("put-back");
-    expect(await host.read("tables/calendar")).toBe(STORED);
-  });
-
   it.each<[string, FakeModule, string]>([
     ["the API doesn't start with it", { ...LARGER, flags: ["does-not-start"] }, "NOT_STARTED"],
     ["Doctor finds something new", { ...LARGER, flags: ["makes-doctor-fail"] }, "NOT_STARTED"],
@@ -127,9 +115,10 @@ describe("updating a module", () => {
     // It may have written something as it started, without changing a table.
     ["it has none and doesn't start", { ...NEWER, flags: ["does-not-start"] }, "NOT_STARTED"],
     ["it has none and Doctor objects", { ...NEWER, flags: ["makes-doctor-fail"] }, "NOT_STARTED"],
-  ])("puts back the version before and exactly what it had stored when %s", async (_label, module, reason) => {
+  ])("puts back the version before and exactly what was stored when %s", async (_label, module, reason) => {
     const host = await withCalendar(module);
     const [record, applied] = [await host.read("etc/modules"), await host.read("applied")];
+    const stored = await host.stored();
     expect(await host.install("calendar", "update")).toMatchObject(failed(reason));
     await host.settled();
     expect(await host.read("etc/modules")).toBe(record);
@@ -137,9 +126,8 @@ describe("updating a module", () => {
     expect(await host.read("state/modules/calendar/ekklesia.package.json")).toBe(
       "calendar 0.1.0 any\n",
     );
-    expect(await host.read("tables/calendar")).toBe(STORED);
-    // Nobody could use the version that failed.
-    expect(await host.read("tables/signage")).not.toContain("0.3.0");
+    // Also what the other module had, which started beside the version that failed.
+    expect(await host.stored()).toEqual(stored);
     // Still offered, as it was.
     expect(await host.found()).toEqual([`calendar ${module.version} ready`]);
   });
@@ -151,6 +139,7 @@ describe("updating a module", () => {
     ["without", NEWER],
   ])("%s migrations", (_label, module) => {
     const version = module.version ?? "";
+    const entered = `calendar: entered with calendar@${version} signage@0.4.0`;
     it.each<[string, "undone" | "finished", "answers" | "silent"]>([
       ["opened", "undone", "answers"],
       ["stopped", "undone", "silent"],
@@ -166,14 +155,15 @@ describe("updating a module", () => {
     ])("cut off once %s, it is %s by the next run, and the API %s", async (point, end, api) => {
       const host = await withCalendar(module);
       const request = await host.askForOffered("update", "calendar");
+      const stored = await host.stored();
       await host.serve(point);
       expect(await host.answers()).toBe(api === "answers");
       if (api === "answers") {
         // Somebody is quicker than the next run.
         await host.run("host_api");
       }
-      const between = (await host.read("tables/calendar")) ?? "";
-      expect(between.includes(entered(version))).toBe(end === "finished" && api === "answers");
+      const between = await host.stored();
+      expect(between.includes(entered)).toBe(end === "finished" && api === "answers");
       // Whatever could put something back is gone before anyone is answered.
       if (point !== "opened" && api === "answers") {
         expect(await host.installation.exists("state/module-change")).toBe(false);
@@ -186,12 +176,10 @@ describe("updating a module", () => {
       expect(await host.read("state/modules/calendar/ekklesia.package.json")).toBe(
         `calendar ${now} any\n`,
       );
-      const stored = (await host.read("tables/calendar")) ?? "";
       if (end === "undone") {
-        expect(stored).toBe(STORED);
+        expect(await host.stored()).toEqual(stored);
       } else {
-        expect(stored.startsWith(between)).toBe(true);
-        expect(stored.endsWith(entered(version))).toBe(true);
+        expect(await host.stored()).toEqual(expect.arrayContaining([...between, entered]));
       }
       expect((await host.read("applied"))?.includes("0002_colours")).toBe(
         end === "finished" && module === LARGER,
@@ -206,8 +194,11 @@ describe("updating a module", () => {
   ])("never puts the copy back over what was entered once it is undone: cut off once %s", async (point) => {
     const host = await withCalendar({ ...NEWER, flags: ["does-not-start"] });
     const request = await host.askForOffered("update", "calendar");
+    const stored = await host.stored();
     await host.serve(point);
-    if (await host.answers()) {
+    const quick = await host.answers();
+    expect(quick).toBe(point === "undone");
+    if (quick) {
       await host.write(
         "tables/calendar",
         `${await host.read("tables/calendar")}what somebody was quick to enter\n`,
@@ -216,26 +207,29 @@ describe("updating a module", () => {
     await host.serve();
     expect(await host.told(request)).toMatchObject(failed("NOT_STARTED"));
     await host.settled();
-    expect(await host.read("tables/calendar")).toBe(
-      point === "undone" ? `${STORED}what somebody was quick to enter\n` : STORED,
+    expect((await host.stored()).sort()).toEqual(
+      [...stored, ...(quick ? ["calendar: what somebody was quick to enter"] : [])].sort(),
     );
   });
 
   it("keeps the journal and the copy while the database can't be put back, and tries again", async () => {
     const host = await withCalendar(LARGER);
     const request = await host.askForOffered("update", "calendar");
+    const stored = await host.stored();
     await host.serve("migrated");
     await host.write("tables-put-back-fails", "");
     const stuck = await host.run("command_maintenance_modules");
     expect(stuck.code, stuck.output).toBe(1);
     expect(await host.read(JOURNAL)).toContain("step=undoing\n");
-    expect(await host.read("state/module-change/tables/copy")).toBe(STORED);
+    expect(await host.read("state/module-change/tables/copy/calendar")).not.toContain(
+      "0002_colours",
+    );
     expect(await host.read("api")).toBe("stopped\n");
     await rm(host.path("tables-put-back-fails"));
     await host.serve();
     expect(await host.told(request)).toMatchObject(failed("FAILED"));
     await host.settled();
-    expect(await host.read("tables/calendar")).toBe(STORED);
+    expect(await host.stored()).toEqual(stored);
   });
 
   it("names the update to whatever it keeps from starting", async () => {

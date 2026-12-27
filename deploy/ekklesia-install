@@ -10092,7 +10092,8 @@ resolve_modules() {
     module_pins+=("${answers[$key]}")
   done
   if [[ -f "$(modules_file)" ]]; then recorded="$(sed -n 's/^pin=//p' "$(modules_file)")"; fi
-  if [[ -n "$(step_recorded_inputs modules 2>/dev/null || true)" &&
+  # Without its record, which modules are installed is not known: the modules step says that, and stops.
+  if [[ -f "$(modules_file)" && -n "$(step_recorded_inputs modules 2>/dev/null || true)" &&
     ${#module_pins[@]} -gt 0 && "$(printf '%s\n' "${module_pins[@]}")" != "$recorded" ]]; then
     note "the modules pinned in these answers are not the ones installed, and were ignored: once an installation is made, its modules are added and removed in its Dashboard (ADR 0143)."
     module_pins=()
@@ -10249,11 +10250,15 @@ module_package_identity() {
 }
 
 act_modules() {
-  local directory pin id version target sha256 file packages="$state_directory/module-packages" staging="$state_directory/module-staging" identity storage="$state_directory/modules" recorded_digest status problem listing
+  local directory pin id version target sha256 file packages="$state_directory/module-packages" staging="$state_directory/module-staging" identity storage="$state_directory/modules" recorded recorded_digest status problem listing
   local -A staged_digest=()
   # A selection already recorded as installed is never repaired, replaced or adopted: verify_modules
-  # has said what is wrong.
-  if [[ -n "$(step_recorded_inputs modules 2>/dev/null || true)" ]]; then
+  # has said what is wrong, or says it now where run_step did not ask, the pins not being the step's.
+  recorded="$(step_recorded_inputs modules 2>/dev/null || true)"
+  if [[ -n "$recorded" ]]; then
+    if [[ "$recorded" != "$(inputs_modules)" ]] && verify_modules; then
+      note "the record of this installation's modules names others than its modules step was done with."
+    fi
     die "this installation's modules are not as they were installed (see above). The installer never repairs, replaces or adopts module storage; nothing was changed."
   fi
   if ((${#module_pins[@]} == 0)); then
@@ -23742,22 +23747,24 @@ upgrade_check_blocked=()
 #      and what the platform's health is now;
 #   2. the journal, `<STATE_ROOT>/<instance>/module-change.journal`. While it is there, nothing else
 #      starts or changes the instance (refuse_changing_modules);
-#   3. the API stopped; the package put in module storage, or taken out of it; the approved migrations
-#      applied, in one transaction, and no others;
+#   3. the API stopped; every module's tables copied (scripts/module-tables.sh); the package put in module
+#      storage, or taken out of it; the approved migrations applied, in one transaction, and no others;
 #   4. the API started behind a closed door (`module-requests/told/closed`): it starts every module, says
 #      so (`asked/started`), and answers nobody (core/src/modules/module-door.ts). Doctor is asked too;
-#   5. the change decided: the journal says so, on the disk, and only then is the door opened;
+#   5. the change decided: the journal says so, on the disk, the copy goes, and only then is the door
+#      opened;
 #   6. the modules record made to say what is installed, and the journal gone.
-# Whatever fails before the change is decided undoes it: module storage as it was, and the API started
-# again. Once it is decided it is only ever finished, for from then on people may be using it: nothing
-# may put anything back over what they do. Undoing has such a point of its own, before the API starts
+# Whatever fails before the change is decided undoes it: module storage as it was, every module's tables as
+# they were, for any of them may write as it starts, and the API started again. What a module changes
+# elsewhere waits for the door (core/src/modules/module-hold.ts), so there is nothing of it to undo. Once
+# it is decided it is only ever finished, for from then on people may be using it: nothing may put
+# anything back over what they do. Undoing has such a point of its own, before the API starts
 # with what was put back. Killed anywhere, the next run does the one or the other (module_change_resume);
 # until then an API that was stopped stays stopped, and one that was started waits behind the door, a
-# restart of the host included. A module's tables stay whatever happens to its package, as ADR 0048 has it.
+# restart of the host included. A removed module's tables stay, as ADR 0048 has it.
 #
-# **An update** copies the module's own tables first, with the API stopped (scripts/module-tables.sh), and
-# undoing it puts them back. The copy goes with the decision, so nothing can put it over what people do
-# from then on, and no update can be gone back from yet (ADR 0143 §7).
+# **An update** can't be gone back from once it is decided, since the copy goes with the decision (ADR 0143
+# §7).
 #
 # **Access.** Whoever could use a module can again once it is back, and nobody else (ADR 0143 §8). Which
 # of its permissions are active is kept right before it is removed, in
@@ -24471,11 +24478,22 @@ module_begin() {
   fault_point module-change opened
 }
 
-# module_tables <action> <arguments...>: the module's own part of the database (module-tables.sh).
+# module_tables <action> <arguments...>: every module's part of the database (module-tables.sh).
 module_tables() {
   local action="$1"
   shift
-  without_lock bash "$scripts_directory/module-tables.sh" "$action" "$module_name" "$@" "${compose_args[@]}"
+  without_lock bash "$scripts_directory/module-tables.sh" "$action" "$@" "${compose_args[@]}"
+}
+
+# module_room_for <kilobytes>: whether the disk has it beside a copy of every module's tables, and still
+# what stays free.
+module_room_for() {
+  local tables free
+  tables="$(module_tables size)" ||
+    module_refuse BUSY "" "how much the modules have stored could not be read, so no module is changed."
+  free="$(df -Pk -- "$state_directory/modules" | awk 'NR == 2 { print $4 }')"
+  ((free >= MODULE_FREE_KILOBYTES + $1 + tables / 1024)) ||
+    module_refuse NO_SPACE "" "the disk that holds module storage has ${free} KiB free, too little to change module ${module_name}."
 }
 
 # module_check_set: with every installed module: their manifests, their permissions, and the public page
@@ -24502,11 +24520,10 @@ module_prepare_update() {
 
 # module_prepare_offer: the approved offer, ready to be put in module storage.
 module_prepare_offer() {
-  local kept version target repository sha256 file incoming staging size free pin flag="" tables
+  local kept version target repository sha256 file incoming staging size pin flag=""
   kept="$(module_offers_directory)/${module_name}"
   incoming="$(module_change_directory)/incoming"
   staging="$(module_change_directory)/staging"
-  tables="$(module_change_directory)/tables"
   # The offer, made again from what is kept and what is installed now: the owner approved exactly it.
   module_finding "$module_name" >/dev/null || die "what module ${module_name} would change could not be planned."
   [[ "$module_plan" != needs ]] ||
@@ -24523,16 +24540,8 @@ module_prepare_offer() {
   else
     say "Installing module ${module_name} ${version} (${target}), as the owner approved it: offer ${module_digest_asked}."
   fi
-  install -d -m 700 -o root -g root -- "$tables"
-  : >"$tables/migrations"
-  ((${#module_migrations[@]} == 0)) || printf '%s\n' "${module_migrations[@]}" >"$tables/migrations"
   size="$(du -sk -- "$kept/module" | awk '{ print $1 }')"
-  if [[ "$module_verb" == update ]]; then
-    size=$((size + $(module_tables size) / 1024)) || die "how much module ${module_name} has stored could not be read."
-  fi
-  free="$(df -Pk -- "$state_directory/modules" | awk 'NR == 2 { print $4 }')"
-  ((free >= MODULE_FREE_KILOBYTES + 2 * size)) ||
-    module_refuse NO_SPACE "" "the disk that holds module storage has ${free} KiB free, too little for module ${module_name}."
+  module_room_for $((2 * size))
   # The package once more, whole, by the image's own verifier, which loads the module too.
   install -d -m 700 -o 1000 -g 1000 -- "$staging"
   module_package_command verify-module-package "$kept/package" "$staging" "/package/$file" --sha256 "$sha256" \
@@ -24549,6 +24558,7 @@ module_prepare_offer() {
   chmod -R a+rX,go-w -- "$incoming/$module_name"
   module_check_set "$version"
   rm -rf -- "$(module_set_directory)"
+  ((${#module_migrations[@]} == 0)) || printf '%s\n' "${module_migrations[@]}" >"$(module_change_directory)/tables/migrations"
   # Durable before the journal names them.
   sync --file-system "$(module_change_directory)"
   [[ "$(marker_get "$kept/release" prerelease)" != true ]] || flag=" prerelease"
@@ -24578,6 +24588,7 @@ module_prepare_remove() {
   rm -rf -- "$(module_set_directory)"
   [[ "$module_plan" != needs ]] ||
     module_refuse REQUIRED "$module_blocked" "module ${module_blocked} needs module ${module_name}, which is not removed before it."
+  module_room_for 0
   module_active_permissions >"$(module_change_directory)/access" ||
     module_refuse BUSY "" "which of module ${module_name}'s permissions are active could not be read, so it is not removed."
   # Durable before the journal: its removal alone says what comes back with it.
@@ -24591,6 +24602,7 @@ module_prepare_remove() {
 module_prepare_restart() {
   [[ -n "$(installed_module_pin "$module_name")" ]] ||
     module_refuse NOT_INSTALLED "" "module ${module_name} is not installed."
+  module_room_for 0
   say "Starting the API again: module ${module_name} was turned on or off."
   printf 'BUSY \n' >"$(module_refusal_file)"
   refuse_unfit_for_modules
@@ -24686,6 +24698,37 @@ module_doctor_agrees() {
   return 1
 }
 
+# module_keep_tables: a copy of every module's tables, from before the change: its migrations change them,
+# and so may any module as it starts. The API is stopped, so nothing else does meanwhile.
+module_keep_tables() {
+  local tables owner name
+  tables="$(module_change_directory)/tables"
+  [[ "$(writer_state api)" == stopped ]] || die "the API is running again, so nothing is copied."
+  read -r owner name <<<"$(owner_role_and_database)"
+  module_tables keep "$tables" "$owner" "$name" >"$state_directory/logs/module-tables.log" 2>&1 || {
+    tail -n 5 -- "$state_directory/logs/module-tables.log" >&2
+    die "the modules' tables could not be copied, so module ${module_name} is not changed."
+  }
+  : >"$tables/ready"
+  sync --file-system "$tables"
+}
+
+# module_put_tables_back: every module's tables as they were, if the change got as far as copying them.
+# Without a finished copy, nothing touched them.
+module_put_tables_back() {
+  local tables owner name
+  tables="$(module_change_directory)/tables"
+  [[ -f "$tables/ready" ]] || return 0
+  module_wait_for "$MODULE_START_SECONDS" postgres ||
+    die "the database is not healthy, so the modules' tables are not put back yet."
+  read -r owner name <<<"$(owner_role_and_database)"
+  module_tables put-back "$tables" "$owner" "$name" >"$state_directory/logs/module-tables.log" 2>&1 || {
+    tail -n 5 -- "$state_directory/logs/module-tables.log" >&2
+    die "the modules' tables could not be put back yet."
+  }
+  tail -n 1 -- "$state_directory/logs/module-tables.log"
+}
+
 # module_place: module storage as the change has it: what is there set aside, and what comes in put there,
 # each by one rename.
 module_place() {
@@ -24700,46 +24743,14 @@ module_place() {
   sync -- "$storage"
 }
 
-# module_keep_tables: a copy of the module's own tables, from before the update: its migrations change
-# them, and so may the new version as it starts. The API is stopped, so nothing else does meanwhile.
-module_keep_tables() {
-  local tables owner name
-  tables="$(module_change_directory)/tables"
-  [[ "$(writer_state api)" == stopped ]] || die "the API is running again, so nothing is copied."
-  read -r owner name <<<"$(owner_role_and_database)"
-  module_tables keep "$tables" "$owner" "$name" >"$state_directory/logs/module-tables.log" 2>&1 || {
-    tail -n 5 -- "$state_directory/logs/module-tables.log" >&2
-    die "module ${module_name}'s tables could not be copied, so it is not updated."
-  }
-  : >"$tables/ready"
-  sync --file-system "$tables"
-}
-
-# module_put_tables_back: the module's tables as they were, if the update got as far as copying them.
-# Without a finished copy, nothing touched them.
-module_put_tables_back() {
-  local tables owner name
-  tables="$(module_change_directory)/tables"
-  [[ -f "$tables/ready" ]] || return 0
-  module_wait_for "$MODULE_START_SECONDS" postgres || die "the database is not healthy, so module ${module_name}'s tables are not put back yet."
-  read -r owner name <<<"$(owner_role_and_database)"
-  module_tables put-back "$tables" "$owner" "$name" >"$state_directory/logs/module-tables.log" 2>&1 || {
-    tail -n 5 -- "$state_directory/logs/module-tables.log" >&2
-    die "module ${module_name}'s tables could not be put back yet."
-  }
-  tail -n 1 -- "$state_directory/logs/module-tables.log"
-}
-
 # module_migrate: the approved migrations, in one transaction: any other pending one, and nothing is
 # applied. With none, it still gives the runtime role what the module's tables need, or takes it back.
 module_migrate() {
   local migration approved=()
   [[ "$(writer_state api)" == stopped ]] || die "the API is running again, so no migration is applied."
-  if [[ -s "$(module_change_directory)/tables/migrations" ]]; then
-    while IFS= read -r migration; do
-      approved+=(--approve "$migration")
-    done <"$(module_change_directory)/tables/migrations"
-  fi
+  while IFS= read -r migration; do
+    approved+=(--approve "$migration")
+  done <"$(module_change_directory)/tables/migrations"
   compose run --rm --no-deps -T migrations node core/dist/cli/apply-migrations.js "${approved[@]}" --only-approved \
     >"$state_directory/logs/module-migrations.log" 2>&1 || {
     tail -n 20 -- "$state_directory/logs/module-migrations.log" >&2
@@ -24759,10 +24770,10 @@ module_go_on() {
     tell_module_request working stopping
     module_stop_api
     fault_point module-change stopped
+    [[ "$module_verb" == restart ]] || tell_module_request working changing
+    module_keep_tables
+    fault_point module-change kept
     if [[ "$module_verb" != restart ]]; then
-      tell_module_request working changing
-      [[ "$module_verb" != update ]] || module_keep_tables
-      fault_point module-change kept
       module_place
       fault_point module-change changed
       module_migrate
@@ -24921,6 +24932,9 @@ module_undo_now() {
 module_change() {
   rm -rf -- "$(module_change_directory)"
   install -d -m 755 -o root -g root -- "$(module_change_directory)"
+  install -d -m 700 -o root -g root -- "$(module_change_directory)/tables"
+  # The migrations approved with the change, which undoing it takes out of the history again.
+  : >"$(module_change_directory)/tables/migrations"
   module_attempt "module_prepare_${module_verb}"
   if ! module_change_open; then
     tell_module_refusal

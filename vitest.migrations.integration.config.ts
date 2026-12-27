@@ -84,6 +84,7 @@ export default defineConfig({
       "apps/api/tests/upgrade-0.2.8.integration.ts",
       "apps/api/tests/permission-records-startup.integration.ts",
       "apps/api/tests/module-start-failure.integration.ts",
+      "apps/api/tests/module-changes-undecided.integration.ts",
       "apps/api/tests/module-scoped-routes.integration.ts",
       "apps/api/tests/module-relationship-grants.integration.ts",
       "apps/api/tests/scoped-delegation.integration.ts",

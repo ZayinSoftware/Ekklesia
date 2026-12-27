@@ -1,10 +1,14 @@
 // TEST-ONLY: makes the module template a newer version of itself, in a throwaway copy of the checkout,
-// for the installer's tests of updating a module (scripts/test-installer.sh; ADR 0143 §6).
+// for the installer's tests of changing a module (scripts/test-installer.sh; ADR 0143 §6).
 //
-//   node scripts/lib/newer-example-module.mjs <version> [--with-migration]
+//   node scripts/lib/newer-example-module.mjs <version> [--with-migration] [--with-work] [--does-not-start]
 //
 // `--with-migration` adds one more migration, which changes what the module has stored: a column added,
 // and every record's value rewritten. The version before could not run with it.
+//
+// `--with-work` makes it write its own records as it starts, and begin what must wait until the change it
+// came with is decided: it replaces one stored file, deletes another, tells an outside service, and adds
+// a record by itself. `--does-not-start` lets all that have a moment, and then fails the start.
 //
 // scripts/lib/build-module-package.Dockerfile runs it, once for each newer version it is asked for.
 
@@ -15,8 +19,9 @@ import process from "node:process";
 
 const module = path.resolve(import.meta.dirname, "../../templates/module");
 const [version, ...flags] = process.argv.slice(2);
-if (!/^\d+\.\d+\.\d+$/u.test(version ?? "") || flags.some((flag) => flag !== "--with-migration")) {
-  throw new Error("usage: newer-example-module.mjs <version> [--with-migration]");
+const FLAGS = ["--with-migration", "--with-work", "--does-not-start"];
+if (!/^\d+\.\d+\.\d+$/u.test(version ?? "") || flags.some((flag) => !FLAGS.includes(flag))) {
+  throw new Error(`usage: newer-example-module.mjs <version> [${FLAGS.join("] [")}]`);
 }
 
 const readJson = async (file) => JSON.parse(await readFile(path.join(module, file), "utf8"));
@@ -37,7 +42,37 @@ for (const file of [
   await writeFile(path.join(module, file), parts.join(`"${version}"`));
 }
 
-if (flags.length > 0) {
+if (flags.includes("--with-work")) {
+  const manifest = await readJson("ekklesia.module.json");
+  await writeJson("ekklesia.module.json", {
+    ...manifest,
+    storage: { buckets: [{ id: "files", protection: "internal" }] },
+  });
+  const file = path.join(module, "src/server/index.ts");
+  const parts = (await readFile(file, "utf8")).split("  register({ accounts,");
+  if (parts.length !== 2) throw new Error("the module's register hook was not found");
+  const fails = flags.includes("--does-not-start")
+    ? `    await new Promise((resolve) => setTimeout(resolve, 2000));
+    throw new Error("This version does not start.");\n`
+    : "";
+  await writeFile(
+    file,
+    parts.join(`  async start({ services, storage, whenOpen }) {
+    const run = (text: string) => services.database.query({ text, values: [] });
+    await run("UPDATE example_records SET value = value || ', started'");
+    const files = storage.bucket("files");
+    void files.put("picture", new TextEncoder().encode("new"), { contentType: "text/plain" });
+    void files.delete("leaving");
+    whenOpen?.(async () => {
+      await fetch("http://outside.installer.test:8080/reminders", { method: "POST" });
+      await run("INSERT INTO example_records (id, value) VALUES (gen_random_uuid(), 'by itself')");
+    });
+${fails}  },
+  register({ accounts,`),
+  );
+}
+
+if (flags.includes("--with-migration")) {
   const journal = await readJson("drizzle/meta/_journal.json");
   const policy = await readJson("drizzle/meta/_ekklesia.json");
   const last = journal.entries.at(-1);

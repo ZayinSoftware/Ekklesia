@@ -19,6 +19,8 @@ const AGAIN_MS = 100;
  * itself, as after a power cut, finds it closed too.
  */
 export interface ModuleDoor {
+  /** Whether it is closed now. Asked before the first module starts: what they do is held then. */
+  isClosed(): Promise<boolean>;
   /** Resolves once the door is open. `waiting` is called, once, only if it was closed. */
   untilOpen(waiting: () => void): Promise<void>;
 }
@@ -37,18 +39,20 @@ export function createModuleDoor(
   options: ModuleDoorOptions = {},
 ): ModuleDoor {
   const root = directory !== undefined && path.isAbsolute(directory) ? directory : undefined;
+  // Anything but its absence counts as closed: a wrong guess the other way could lose work.
+  const isClosed = async () =>
+    root !== undefined &&
+    (await stat(path.join(root, CLOSED)).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => error.code !== "ENOENT" && error.code !== "ENOTDIR",
+    ));
   return Object.freeze({
+    isClosed,
     async untilOpen(waiting: () => void) {
       if (root === undefined) {
         return;
       }
-      // Anything but its absence counts as closed: a wrong guess the other way could lose work.
-      const closed = () =>
-        stat(path.join(root, CLOSED)).then(
-          () => true,
-          (error: NodeJS.ErrnoException) => error.code !== "ENOENT" && error.code !== "ENOTDIR",
-        );
-      for (let first = true; await closed(); first = false) {
+      for (let first = true; await isClosed(); first = false) {
         if (first) {
           waiting();
         }

@@ -37,9 +37,6 @@ itself. An update that fails puts back the version before, with everything it ha
 worked there is no way back to the old version yet, and the window says so first. Whoever could use a
 module that was removed can use it again once it is installed again.
 
-**For module authors:** the new version starts before anybody is answered, and a failed update puts back
-the module's tables but not stored files. So `start` must not remove a stored file.
-
 **For operators:**
 
 - The next run of the installer adds one step, `module-requests`: two directories, and three systemd
@@ -54,7 +51,14 @@ the module's tables but not stored files. So `start` must not remove a stored fi
   seconds.
 - A start that fails no longer suspends the permissions of a module that it didn't find.
 
-No migration, and no module contract changes.
+**For module authors:** `start()` may be a trial. While a change of modules isn't decided, storing or
+deleting a file and granting or revoking access wait, so `start()` must not wait for them: one that does is
+given up after ten seconds. Work that a module begins by itself, and whatever it asks of an outside service
+or a device, goes in the new `context.whenOpen`
+([`start()` may be a trial](../module-development/README.md#start-may-be-a-trial)). A module that only reads,
+and writes its own tables, needs no change.
+
+No migration.
 
 ## Backups no longer fail once the database has grown (#241)
 

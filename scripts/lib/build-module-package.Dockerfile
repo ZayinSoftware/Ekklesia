@@ -8,8 +8,9 @@
 #
 # writes <directory>/example-<version>-any.tar.gz and its .sha256 line. No image is produced.
 #
-# `--build-arg NEWER_VERSIONS="<version>[+migration] ..."` packages newer versions of it beside it, in
-# order, each built from the one before (newer-example-module.mjs): the installer test updates to them.
+# `--build-arg NEWER_VERSIONS="<version>[+<flag>...] ..."` packages newer versions of it beside it, each
+# made from the module as it is, with those of newer-example-module.mjs's flags: the installer test
+# changes to them.
 #
 # The same pinned Node.js base as deploy/Dockerfile, so the package is built by the runtime it is
 # installed into.
@@ -30,9 +31,9 @@ RUN test -n "$SOURCE_REVISION" && \
     node packages/module-pack/bin/ekklesia-pack-module.mjs --module templates/module --target any \
       --out /package --license-file LICENSE --source-revision "$SOURCE_REVISION"
 ARG NEWER_VERSIONS=""
-RUN set -e; for newer in $NEWER_VERSIONS; do \
-      case "$newer" in *+migration) with=--with-migration ;; *) with="" ;; esac; \
-      node scripts/lib/newer-example-module.mjs "${newer%+migration}" $with; \
+RUN set -e; cp -a templates/module /module; for newer in $NEWER_VERSIONS; do \
+      rm -rf templates/module; cp -a /module templates/module; \
+      node scripts/lib/newer-example-module.mjs $(echo "$newer" | sed 's/+/ --/g'); \
       pnpm exec turbo run build --only --filter=@ekklesia/module-template; \
       node packages/module-pack/bin/ekklesia-pack-module.mjs --module templates/module --target any \
         --out /package --license-file LICENSE --source-revision "$SOURCE_REVISION"; \

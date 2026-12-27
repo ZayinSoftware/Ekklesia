@@ -8,10 +8,9 @@ import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 /**
- * `deploy/scripts/module-tables.sh` (ADR 0143 §5, §6) on a real PostgreSQL: one module's own tables copied
- * before an update and put back, exactly, with every kind of object a module may own, beside Core's
- * and other modules'. What it leaves is compared with what was there by dumping the whole database
- * before and after.
+ * `deploy/scripts/module-tables.sh` (ADR 0143 §5, §6) on a real PostgreSQL: every module's tables copied
+ * before a change and put back, exactly, with every kind of object a module may own, beside Core's.
+ * What it leaves is compared with what was there by dumping the whole database before and after.
  *
  * The script reaches the `postgres` service through Docker Compose, as an installation does, so this
  * suite starts a disposable project of its own, with no published port.
@@ -71,15 +70,23 @@ async function moduleTables(
   }
 }
 
-const SEED = `
+/** What there is before any module was installed. */
+const CORE = `
 CREATE ROLE church_owner LOGIN;
+CREATE ROLE church_runtime;
+CREATE ROLE church_sealer;
 ALTER SCHEMA public OWNER TO church_owner;
 SET ROLE church_owner;
 CREATE TABLE ekklesia_core_migrations (applied_order bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, identity text NOT NULL UNIQUE, module_id text NOT NULL, checksum text NOT NULL);
 CREATE TABLE "user" (id text PRIMARY KEY);
 CREATE FUNCTION ekklesia_core_touch() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END';
+REVOKE ALL ON FUNCTION ekklesia_core_touch() FROM PUBLIC;
+GRANT SELECT ON "user" TO church_runtime;
 CREATE TYPE ekklesia_core_kind AS ENUM ('a','b');
-INSERT INTO "user" VALUES ('u1');
+INSERT INTO "user" VALUES ('u1');`;
+
+const MODULES = `
+SET ROLE church_owner;
 INSERT INTO ekklesia_core_migrations(identity,module_id,checksum) VALUES ('people:0000_initial','people',repeat('a',64)),('people-notes:0000_initial','people-notes',repeat('b',64)),('calendar:0000_initial','calendar',repeat('c',64));
 CREATE TABLE calendar_events (id int PRIMARY KEY, title text);
 INSERT INTO calendar_events VALUES (1,'Sunday');
@@ -100,12 +107,21 @@ CREATE FUNCTION people_touch(m people_members) RETURNS int LANGUAGE sql AS 'SELE
 CREATE FUNCTION people_trigger() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN NEW.name := NEW.name; RETURN NEW; END';
 CREATE TRIGGER people_t BEFORE UPDATE ON people_members FOR EACH ROW EXECUTE FUNCTION people_trigger();
 CREATE VIEW people_view WITH (security_invoker) AS SELECT m.id, g."Odd ""Name" FROM people_members m LEFT JOIN people_groups g ON g.id=m.group_id;
+GRANT SELECT, INSERT, UPDATE, DELETE ON people_members, people_groups, calendar_events TO church_runtime;
+GRANT USAGE, SELECT ON SEQUENCE people_tickets TO church_runtime;
+GRANT UPDATE (body) ON people_notes_items TO church_sealer;
+REVOKE ALL ON FUNCTION people_touch(people_members), people_trigger() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION people_touch(people_members) TO church_runtime;
+REVOKE ALL ON TYPE people_mood FROM PUBLIC;
+COMMENT ON FUNCTION people_code_default() IS 'a default';
+COMMENT ON TYPE people_mood IS 'how they are';
 COMMENT ON TABLE people_members IS 'who';
 COMMENT ON COLUMN people_members.name IS 'what they are called';
 INSERT INTO people_groups("Odd ""Name") VALUES ('x'),('y');
 INSERT INTO people_members(name,leader,group_id,moods,pair,data) SELECT 'm'||i, CASE WHEN i>1 THEN 1 END, 1+(i%2), ARRAY['glad']::people_mood[], ROW(i,i)::people_pair, sha256(i::text::bytea) FROM generate_series(1,5000) i;`;
 
-/** An update that changes what the module had in every way a migration may. */
+/** An update that changes what its module had in every way a migration may, and what every module wrote
+ * as it started with it. */
 const UPDATE = `
 SET ROLE church_owner;
 BEGIN;
@@ -119,10 +135,14 @@ CREATE TABLE people_new (id int PRIMARY KEY, m bigint REFERENCES people_members(
 CREATE FUNCTION people_new_f() RETURNS int LANGUAGE sql AS 'SELECT 2';
 SELECT nextval('people_tickets');
 INSERT INTO ekklesia_core_migrations(identity,module_id,checksum) VALUES ('people:0001_email','people',repeat('d',64));
+UPDATE calendar_events SET title = 'Withdrawn';
+DELETE FROM people_notes_items;
 COMMIT;`;
 
-describe.sequential("a module's own tables, copied and put back (ADR 0143 §6)", () => {
+describe.sequential("the modules' tables, copied and put back (ADR 0143 §6)", () => {
   let before = "";
+  /** What the first module's installation, undone, left of an installation without any. */
+  let first = { after: "", before: "", kept: { output: "", status: 1 } };
 
   const directory = async (name: string, migrations = [`people:0001_email@${sha("d")}`]) => {
     const made = path.join(root, name);
@@ -131,9 +151,8 @@ describe.sequential("a module's own tables, copied and put back (ADR 0143 §6)",
     return made;
   };
   const owner = ["church_owner", "church"] as const;
-  const keep = (to: string, module = "people") => moduleTables("keep", module, to, ...owner);
-  const putBack = (from: string, module = "people") =>
-    moduleTables("put-back", module, from, ...owner);
+  const keep = (to: string) => moduleTables("keep", to, ...owner);
+  const putBack = (from: string) => moduleTables("put-back", from, ...owner);
 
   beforeAll(async () => {
     root = await mkdtemp(path.join(tmpdir(), "ekklesia-module-tables-"));
@@ -166,7 +185,18 @@ describe.sequential("a module's own tables, copied and put back (ADR 0143 §6)",
     );
     compose = ["--project-name", project, "--file", file];
     await run("docker", ["compose", ...compose, "up", "--detach", "--wait"]);
-    await psql(SEED);
+    await psql(CORE);
+    const none = await directory("none", [`people:0000_initial@${sha("a")}`]);
+    first = { ...first, before: await everything(), kept: await keep(none) };
+    await psql(MODULES);
+    // Undone, with every other module's migration of the seed taken as the first one's.
+    await writeFile(
+      path.join(none, "migrations"),
+      `people:0000_initial@${sha("a")}\npeople-notes:0000_initial@${sha("b")}\ncalendar:0000_initial@${sha("c")}\n`,
+    );
+    await putBack(none);
+    first = { ...first, after: await everything() };
+    await psql(MODULES);
     before = await everything();
   }, 120_000);
 
@@ -177,59 +207,59 @@ describe.sequential("a module's own tables, copied and put back (ADR 0143 §6)",
     await rm(root, { force: true, recursive: true });
   }, 60_000);
 
-  it("copies the module's tables alone, and says how large they are", async () => {
+  it("copies nothing where no module ever had a table, and leaves nothing of the first one", () => {
+    expect(first.kept).toEqual({ output: "Modules' tables copied: 0.", status: 0 });
+    expect(first.after).toBe(first.before);
+  });
+
+  it("copies the modules' tables alone, and says how large they are", async () => {
     const kept = await directory("alone");
-    expect(await keep(kept)).toEqual({
-      output: "Module people: 2 table(s) copied.",
-      status: 0,
-    });
+    expect(await keep(kept)).toEqual({ output: "Modules' tables copied: 4.", status: 0 });
     const list = await readFile(path.join(kept, "list"), "utf8");
-    expect(list).toMatch(/TABLE DATA public people_members/u);
+    for (const table of ["people_members", "people_notes_items", "calendar_events"]) {
+      expect(list).toContain(`TABLE DATA public ${table} `);
+    }
     expect(list).toMatch(/TYPE public people_mood/u);
-    // Neither Core's, nor the module's whose name only begins the same, nor anyone else's.
-    expect(list).not.toMatch(/ekklesia_core|people_notes|calendar_|public user /u);
+    expect(list).not.toMatch(/ekklesia_core|public user /u);
     expect((await stat(path.join(kept, "copy"))).mode & 0o077).toBe(0);
     const copy = await readFile(path.join(kept, "copy"));
-    expect(copy.includes("calendar_events")).toBe(false);
-    expect(copy.includes("people_notes_items")).toBe(false);
-    const { output } = await moduleTables("size", "people");
+    expect(copy.includes("ekklesia_core_migrations")).toBe(false);
+    const { output } = await moduleTables("size");
     expect(Number(output)).toBeGreaterThan(100_000);
-    expect(await moduleTables("size", "music")).toEqual({ output: "0", status: 0 });
   }, 60_000);
 
-  it("puts back exactly what an update changed, and nothing else", async () => {
+  it("puts back exactly what a change changed, in every module, and nothing else", async () => {
     const kept = await directory("exactly");
     expect((await keep(kept)).status).toBe(0);
-    // The update never got as far as the database: nothing is put back.
+    // The change never got as far as the database: nothing is put back.
     expect(await putBack(kept)).toEqual({
-      output: "Module people: the update never reached the database.",
+      output: "The change never reached the database.",
       status: 0,
     });
     await psql("ALTER TYPE people_mood ADD VALUE 'sad'");
     await psql(UPDATE);
     expect(await everything()).not.toBe(before);
     expect(await putBack(kept)).toEqual({
-      output: "Module people: its tables are as they were before the update.",
+      output: "The modules' tables are as they were before the change.",
       status: 0,
     });
     expect(await everything()).toBe(before);
     // Asked again, after an interruption: done already.
-    expect((await putBack(kept)).output).toBe(
-      "Module people: the update never reached the database.",
-    );
+    expect((await putBack(kept)).output).toBe("The change never reached the database.");
     expect(await everything()).toBe(before);
   }, 60_000);
 
-  it("puts back what a version without migrations wrote as it started, however often it is asked", async () => {
+  it("puts back what modules wrote as they started, without a migration, however often it is asked", async () => {
     const kept = await directory("started", []);
     expect((await keep(kept)).status).toBe(0);
     for (const _attempt of [1, 2]) {
       await psql(`UPDATE people_members SET name = upper(name), code = 'xyz';
         DELETE FROM people_groups WHERE id NOT IN (SELECT group_id FROM people_members);
+        UPDATE calendar_events SET title = 'Withdrawn';
         SELECT nextval('people_tickets');`);
       expect(await everything()).not.toBe(before);
       expect(await putBack(kept)).toEqual({
-        output: "Module people: its tables are as they were before the update.",
+        output: "The modules' tables are as they were before the change.",
         status: 0,
       });
       expect(await everything()).toBe(before);
@@ -238,38 +268,37 @@ describe.sequential("a module's own tables, copied and put back (ADR 0143 §6)",
 
   it("takes away what the first migrations of a module without tables made", async () => {
     const kept = await directory("first", [`music:0000_initial@${sha("e")}`]);
-    expect((await keep(kept, "music")).output).toBe("Module music: 0 table(s) copied.");
+    expect((await keep(kept)).status).toBe(0);
     await psql(`SET ROLE church_owner;
       CREATE TABLE music_songs (id int PRIMARY KEY);
       INSERT INTO ekklesia_core_migrations (identity, module_id, checksum)
         VALUES ('music:0000_initial', 'music', '${sha("e")}');`);
-    expect((await putBack(kept, "music")).status).toBe(0);
+    expect((await putBack(kept)).status).toBe(0);
     expect(await everything()).toBe(before);
   }, 60_000);
 
-  it("changes nothing when something else depends on the module's tables, or the copy is not whole", async () => {
+  it("changes nothing when something of Core's depends on a module's tables, or the copy is not whole", async () => {
     const kept = await directory("refused");
     expect((await keep(kept)).status).toBe(0);
     await psql(UPDATE);
     await psql(`SET ROLE church_owner;
-      CREATE VIEW calendar_leaders AS SELECT id, name FROM people_members;`);
+      CREATE VIEW ekklesia_core_leaders AS SELECT id, name FROM people_members;`);
     const updated = await everything();
-    // Known before an update changes anything: there would be no way back.
+    // Known before a change changes anything: there would be no way back.
     const impossible = await keep(await directory("impossible"));
     expect(impossible.status).toBe(1);
     expect(impossible.output).toContain("Nothing was changed.");
     const refused = await putBack(kept);
     expect(refused.status).not.toBe(0);
     expect(refused.output).toContain(
-      "something that is not the module's depends on what the update changed",
+      "something that is no module's depends on what the change changed",
     );
     expect(await everything()).toBe(updated);
-    await psql("DROP VIEW calendar_leaders");
+    await psql("DROP VIEW ekklesia_core_leaders");
 
     const whole = await readFile(path.join(kept, "copy"));
     await writeFile(path.join(kept, "copy"), whole.subarray(0, whole.length - 4000));
     expect((await putBack(kept)).status).not.toBe(0);
-    await psql("CREATE VIEW calendar_leaders AS SELECT 1 AS one; DROP VIEW calendar_leaders");
     expect((await everything()).includes("people_new")).toBe(true);
 
     await writeFile(path.join(kept, "copy"), whole);
@@ -277,9 +306,10 @@ describe.sequential("a module's own tables, copied and put back (ADR 0143 §6)",
     expect(await everything()).toBe(before);
   }, 60_000);
 
-  it("refuses names and migrations that are not the module's", async () => {
-    const kept = await directory("names", [`calendar:0001_more@${sha("d")}`]);
-    expect(await putBack(kept)).toMatchObject({ status: 64 });
-    expect(await moduleTables("size", "people'; --")).toMatchObject({ status: 64 });
+  it("refuses what is no migration of a module", async () => {
+    for (const line of [`core:0001_more@${sha("d")}`, `people:0001'; --@${sha("d")}`]) {
+      const kept = await directory(`names-${line.length}`, [line]);
+      expect(await putBack(kept)).toMatchObject({ status: 64 });
+    }
   });
 });

@@ -15,8 +15,8 @@
 # A release is a tar of that directory, in $WORK/releases/<id>/<version>/<file>.
 #
 # What a module has stored is $WORK/tables/<id>, a line for each thing that changed it: a migration, a
-# version that started, and what people entered through one. Its permissions are in $WORK/permissions,
-# `<permission> active` or `<permission> waiting` each.
+# start beside the modules there were then, and what people entered. Its permissions are in
+# $WORK/permissions, `<permission> active` or `<permission> waiting` each.
 
 lock_file="$WORK/lock"
 composition_kind=release
@@ -146,7 +146,7 @@ host_api() {
   local module
   [[ "$(cat -- "$WORK/api")" == running ]] || return 1
   for module in "$state_directory"/modules/*/; do
-    [[ ! -f "$module/migrations" ]] || host_stores "$module" started
+    host_stores "$module" "started with"
     [[ -e "$module/does-not-start" ]] || continue
     ! grep -qxF "$(basename -- "$module")" "$WORK/turned-off" 2>/dev/null || continue
     echo $(($(cat -- "$WORK/restarts") + 1)) >"$WORK/restarts"
@@ -157,9 +157,7 @@ host_api() {
     return 1
   fi
   printf 'with %s\n' "$(ls "$state_directory/modules" | paste -sd' ')" >>"$WORK/entered"
-  for module in "$state_directory"/modules/*/; do
-    [[ ! -f "$module/migrations" ]] || host_stores "$module" "entered through"
-  done
+  for module in "$state_directory"/modules/*/; do host_stores "$module" "entered with"; done
   while IFS=. read -r module _; do
     [[ -d "$state_directory/modules/$module" ]] || sed -i "s/^\(${module}\..*\) active$/\1 waiting/" "$WORK/permissions"
   done <<<"$(cat -- "$WORK/permissions" 2>/dev/null)"
@@ -167,7 +165,8 @@ host_api() {
 # host_stores <module's directory> <what happened>: a line of the module's own, once.
 host_stores() {
   local line stored="$WORK/tables/$(basename -- "$1")"
-  line="$2 $(cat -- "$1/ekklesia.package.json")"
+  [[ -f "$1/migrations" ]] || return 0
+  line="$2 $(cat -- "$state_directory"/modules/*/ekklesia.package.json | awk '{ print $1 "@" $2 }' | paste -sd' ')"
   grep -qxF -- "$line" "$stored" 2>/dev/null || printf '%s\n' "$line" >>"$stored"
 }
 host_permissions() { sed -n "s/^\(${1}\..*\) active$/\1/p" "$WORK/permissions" 2>/dev/null; }
@@ -190,16 +189,17 @@ healthy() {
 # module-tables.sh, whose own subject is a real database (core/tests/module-tables.integration.ts).
 owner_role_and_database() { printf 'owner database'; }
 module_tables() {
-  local action="$1" tables="$WORK/tables/${module_name}"
-  printf 'tables %s\n' "$*" >>"$WORK/calls"
+  local action="$1"
+  printf 'tables %s\n' "$1" >>"$WORK/calls"
   [[ ! -e "$WORK/tables-${action}-fails" ]] || return 1
   case "$action" in
   size) cat -- "$WORK/tables-size" 2>/dev/null || echo 4096 ;;
-  keep) cp -- "$tables" "$2/copy" ;;
+  keep) cp -R -- "$WORK/tables" "$2/copy" ;;
   put-back)
     [[ ! -s "$2/migrations" ]] || grep -qxFf "$2/migrations" "$WORK/applied" || return 0
-    grep -vxFf "$2/migrations" "$WORK/applied" >"$WORK/applying"
-    cp -- "$2/copy" "$tables"
+    grep -vxFf "$2/migrations" "$WORK/applied" >"$WORK/applying" || true
+    rm -rf -- "$WORK/tables"
+    cp -R -- "$2/copy" "$WORK/tables"
     mv -- "$WORK/applying" "$WORK/applied"
     ;;
   esac

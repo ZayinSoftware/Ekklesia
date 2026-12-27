@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { expect } from "vitest";
@@ -145,6 +145,10 @@ export class ModuleHost {
     await host.write("restarts", "0\n");
     let record = `selection=${installed.length}\n`;
     let applied = "core:0000_identity\n";
+    const beside = installed
+      .map(({ id, version = "0.1.0" }) => `${id}@${version}`)
+      .sort()
+      .join(" ");
     for (const module of installed) {
       const identity = await moduleDirectory(host.path(`state/modules/${module.id}`), module);
       const { stdout } = await execFileAsync("sha256sum", [
@@ -153,7 +157,18 @@ export class ModuleHost {
       record += `pin=${identity.trim()} https://github.com/example-org/${module.id} ${digest("e")}\n`;
       record += `package=${module.id} ${stdout.slice(0, 64)}\n`;
       applied += (module.migrations ?? []).map((line) => `${line}\n`).join("");
-      await host.write(`tables/${module.id}`, "what people entered\n");
+      if (module.migrations !== undefined) {
+        await host.write(
+          `tables/${module.id}`,
+          [
+            ...module.migrations.map((line) => `changed by ${line.split("@")[0]}`),
+            `started with ${beside}`,
+            `entered with ${beside}`,
+          ]
+            .map((line) => `${line}\n`)
+            .join(""),
+        );
+      }
     }
     await host.write("etc/modules", record);
     await host.write("applied", applied);
@@ -286,6 +301,16 @@ export class ModuleHost {
 
   async calls(): Promise<string[]> {
     return this.installation.lines("calls");
+  }
+
+  /** What every module has stored: `<module>: <what happened>`, in order. */
+  async stored(): Promise<string[]> {
+    const stored: string[] = [];
+    for (const module of (await readdir(this.path("tables"))).sort()) {
+      const lines = ((await this.read(`tables/${module}`)) ?? "").trimEnd().split("\n");
+      stored.push(...lines.map((line) => `${module}: ${line}`));
+    }
+    return stored;
   }
 
   /** Whether the API answers anyone: it runs, and its door is open. */

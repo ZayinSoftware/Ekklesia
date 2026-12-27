@@ -26,7 +26,7 @@
 //   releases, each authorized by a release authorization the test Sigstore instance signs for the
 //   release workflow's identity (or deliberately not, for a refusal);
 // - ZayinSoftware/Signage: releases of a disposable module, authorized for Signage's own identity. The
-//   two newer ones that can be installed are drafts until the test publishes them;
+//   newer ones that can be installed are drafts until the test publishes them;
 // - cli/cli: the pinned verifier's real release archive, which the installer acquires from it.
 //
 // It writes what the tests need (each case's commit, the releases' ids, a writer's token) to <out>,
@@ -718,6 +718,10 @@ if (MODE === "release") {
     "0.1.2": { bytes: modulePackage, sealed: false },
     // Signed by another repository's release workflow.
     "0.1.3": { bytes: modulePackage, variation: { run: workflowRun(CORE, moduleBase) } },
+    // Versions that reach beyond their tables as they start, one of which doesn't start: published when
+    // the test comes to them.
+    "0.1.5": { bytes: await newerModule("0.1.5"), variation: { draft: true } },
+    "0.1.6": { bytes: await newerModule("0.1.6"), variation: { draft: true } },
     // The module's updates, without and with a migration: published when the test comes to them.
     "0.2.0": { bytes: await newerModule("0.2.0"), variation: { draft: true } },
     "0.3.0": { bytes: await newerModule("0.3.0"), variation: { draft: true } },

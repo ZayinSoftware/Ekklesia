@@ -1,31 +1,33 @@
 #!/usr/bin/env bash
 #
-# One module's own part of the database (ADR 0143 §5, §6): copied before an update changes anything, and
-# put back, exactly, when that update is undone. The installer (`deploy/ekklesia-install maintenance
-# modules`) runs it with the API stopped, and the same Compose arguments as every other command:
+# What the modules keep in the database (ADR 0143 §5, §6): copied before a change of modules changes
+# anything, and put back, exactly, when that change is undone. Every module's, because every module starts
+# before the change is decided, and any of them may write as it does. The installer
+# (`deploy/ekklesia-install maintenance modules`) runs it with the API stopped, and the same Compose
+# arguments as every other command:
 #
-#   bash scripts/module-tables.sh size     <module id> -f compose.yaml
-#   bash scripts/module-tables.sh keep     <module id> <directory> <owner role> <database> -f compose.yaml
-#   bash scripts/module-tables.sh put-back <module id> <directory> <owner role> <database> -f compose.yaml
+#   bash scripts/module-tables.sh size -f compose.yaml
+#   bash scripts/module-tables.sh keep     <directory> <owner role> <database> -f compose.yaml
+#   bash scripts/module-tables.sh put-back <directory> <owner role> <database> -f compose.yaml
 #
-#   - size: how many bytes the module's tables and their indexes take, on one line.
-#   - keep: `<directory>/copy`, a custom-format dump that holds every table of the module's, whole, and
-#     `<directory>/list`, the parts of it that are the module's. Then it is put back once, in a
+#   - size: how many bytes the modules' tables and their indexes take, on one line.
+#   - keep: `<directory>/copy`, a custom-format dump that holds every table of every module, whole, and
+#     `<directory>/list`, the parts of it that are the modules'. Then it is put back once, in a
 #     transaction that is rolled back, so nothing is changed before the way back is known to work.
-#   - put-back: in one transaction, as the owner role: every object of the module's dropped, the copy's
-#     put in its place, and the update's migrations, which `<directory>/migrations` names
+#   - put-back: in one transaction, as the owner role: every object of the modules' dropped, the copy's
+#     put in its place, and the change's migrations, which `<directory>/migrations` names
 #     (`<identity>@<SHA-256>`, one a line, or none), removed from the history. Either all of it, or
-#     nothing. When it names some and none is in the history, the update never reached the database, and
+#     nothing. When it names some and none is in the history, the change never reached the database, and
 #     nothing is done.
 #
 # **What is a module's:** what is in schema public under its name: its id with `-` as `_`, then `_`
-# (`moduleTablePrefix`). Where another module's name begins the same (`people` and `people-notes`), the
-# longer one decides. Every module that ever had a table is in the migration history. The dump leaves
-# every other table out, so no other data is read or written to the disk.
+# (`moduleTablePrefix`), and never under Core's. Every module that ever had a table is in the migration
+# history, one that was removed since included. The dump leaves every table of Core's out, so no other data
+# is read or written to the disk.
 #
 # **Nothing else changes.** What depends on a dropped object goes with it, and then the transaction
-# makes sure that everything that is not the module's is still there; otherwise it changes nothing.
-# Privileges are not in the copy: applying migrations gives the runtime role what it needs again.
+# makes sure that everything that is no module's is still there; otherwise it changes nothing. Who may
+# use the modules' tables comes back with them, so nothing has to be done after it.
 #
 # It runs inside `postgres`, over the container's own socket, like restore-database.sh. pg_restore opens
 # the SQL it writes with \restrict, so psql runs no meta-command the copy might carry.
@@ -38,25 +40,19 @@ command -v docker >/dev/null 2>&1 || {
 }
 
 usage() {
-  echo "Usage: bash scripts/module-tables.sh size <module id> | keep|put-back <module id> <directory> <owner role> <database> [compose arguments...]" >&2
+  echo "Usage: bash scripts/module-tables.sh size | keep|put-back <directory> <owner role> <database> [compose arguments...]" >&2
   exit 64
 }
-(($# >= 2)) || usage
-action="$1" module="$2"
-shift 2
-[[ "$module" =~ ^[a-z][a-z0-9]*(-[a-z0-9]+)*$ && ${#module} -le 63 ]] || {
-  echo "module-tables: that is no module id." >&2
-  exit 64
-}
-prefix="${module//-/_}_"
+(($# >= 1)) || usage
+action="$1"
+shift
 
-# Parts of the statements below. `p` holds the module's own name and every other module's, from the
-# migration history; mine(name) is whether something is under the module's and under no longer one.
-names="p AS (SELECT '${prefix}'::text AS own, ARRAY(
-    SELECT replace(module_id, '-', '_') || '_' FROM public.ekklesia_core_migrations WHERE module_id <> 'core') AS others)"
-mine() {
-  printf '%s' "(starts_with(${1}, p.own) AND NOT EXISTS (SELECT 1 FROM unnest(p.others) AS o(name)
-    WHERE starts_with(o.name, p.own) AND o.name <> p.own AND starts_with(${1}, o.name)))"
+# Parts of the statements below. `p` holds every module's own name, from the migration history; a_modules
+# (name) is whether something is under one of them.
+names="p AS (SELECT ARRAY(
+    SELECT DISTINCT replace(module_id, '-', '_') || '_' FROM public.ekklesia_core_migrations WHERE module_id <> 'core') AS modules)"
+a_modules() {
+  printf '%s' "(NOT starts_with(${1}, 'ekklesia_core_') AND EXISTS (SELECT 1 FROM unnest(p.modules) AS m(name) WHERE starts_with(${1}, m.name)))"
 }
 # not_extensions <catalog> <oid>: what an extension brought is the extension's.
 not_extensions() {
@@ -102,25 +98,40 @@ query() {
   in_postgres -- "exec ${PSQL} ${AS_SUPERUSER}" "$@" <<<"BEGIN READ ONLY; ${select}; COMMIT;"
 }
 
-# archive_entries <directory>: the entries of the copy that are the module's, out of what
+# archive_entries <directory>: the entries of the copy that are the modules', out of what
 # `pg_restore --list` says on standard input: `<n>; <catalog> <oid> <kind> ...`. Every relation in the
-# copy is the module's, and so is all that hangs on one; a function or a type is only when `objects`
-# names it. The schema itself, and every privilege, stay out.
+# copy is a module's, and so is all that hangs on one, privileges too; a function or a type, and who may
+# use it, is only when `objects` names it. The schema itself stays out.
 archive_entries() {
   awk '
-    NR == FNR { if ($1 == "object") mine[$2 " " $3] = 1; next }
+    NR == FNR {
+      if ($1 != "object") next
+      mine[$2 " " $3] = 1
+      sub(/^[^ ]+ [^ ]+ [^ ]+ /, "")
+      named[$0] = 1
+      next
+    }
     /^;/ || NF < 4 { next }
     $2 == 1255 || $2 == 1247 { if (($2 " " $3) in mine) print; next }
     # pg_class, pg_constraint, pg_trigger, pg_attrdef, pg_rewrite, pg_policy, pg_statistic_ext.
     $2 == 1259 || $2 == 2606 || $2 == 2620 || $2 == 2604 || $2 == 2618 || $2 == 3256 || $2 == 3381 { print; next }
     $2 != 0 { next }
     ($4 == "TABLE" || $4 == "INDEX" || $4 == "SEQUENCE") && $5 ~ /^(DATA|ATTACH|SET|OWNED)$/ { print; next }
-    $4 == "COMMENT" && $5 == "public" && $6 !~ /^(FUNCTION|PROCEDURE|AGGREGATE|TYPE|DOMAIN|SCHEMA)$/ { print }
+    ($4 != "COMMENT" && $4 != "ACL") || $5 != "public" || $6 == "SCHEMA" { next }
+    $6 !~ /^(FUNCTION|PROCEDURE|AGGREGATE|TYPE|DOMAIN)$/ { print; next }
+    {
+      # `<kind> <name>(<arguments>) <owner>`, or without arguments.
+      name = $0
+      sub(/^[^ ]+ [^ ]+ [^ ]+ [^ ]+ [^ ]+ [^ ]+ /, "", name)
+      if (!sub(/\(.*/, "", name)) sub(/ [^ ]+$/, "", name)
+      gsub(/^"|"$/, "", name)
+      if (name in named) print
+    }
   ' "$1/objects" -
 }
 
 # replace_tables <closing SQL> <compose arguments...>: in one transaction, as the owner role: every object
-# of the module's dropped, and the copy's made in its place, and then the closing SQL. A copy that stops
+# of the modules' dropped, and the copy's made in its place, and then the closing SQL. A copy that stops
 # part-way, or a statement that fails, never reaches it, and PostgreSQL rolls everything back.
 replace_tables() {
   local opening closing="$1"
@@ -132,15 +143,15 @@ SET LOCAL search_path = public;
 DO \$do\$
 DECLARE
   -- Everything that is somebody else's, and all that hangs on it.
-  theirs constant text := \$sql\$WITH ${names}, ${objects}, o AS (SELECT r.oid FROM r, p WHERE NOT $(mine r.owner))
+  theirs constant text := \$sql\$WITH ${names}, ${objects}, o AS (SELECT r.oid FROM r, p WHERE NOT $(a_modules r.owner))
     SELECT md5(string_agg(x.catalog || ' ' || x.oid, ',' ORDER BY x.catalog, x.oid)) FROM (
       SELECT 'relation' AS catalog, oid FROM o
       UNION ALL SELECT 'index', i.indexrelid FROM pg_index AS i JOIN o ON o.oid = i.indrelid
       UNION ALL SELECT 'constraint', c.oid FROM pg_constraint AS c JOIN o ON o.oid = c.conrelid
       UNION ALL SELECT 'trigger', g.oid FROM pg_trigger AS g JOIN o ON o.oid = g.tgrelid
       UNION ALL SELECT 'default', d.oid FROM pg_attrdef AS d JOIN o ON o.oid = d.adrelid
-      UNION ALL SELECT 'function', f.oid FROM f, p WHERE NOT $(mine f.name)
-      UNION ALL SELECT 'type', t.oid FROM t, p WHERE NOT $(mine t.owner)
+      UNION ALL SELECT 'function', f.oid FROM f, p WHERE NOT $(a_modules f.name)
+      UNION ALL SELECT 'type', t.oid FROM t, p WHERE NOT $(a_modules t.owner)
     ) AS x\$sql\$;
   before text;
   after text;
@@ -152,17 +163,17 @@ BEGIN
     SELECT x.statement FROM (
       SELECT 1 AS position, r.name, format('DROP %s IF EXISTS public.%I CASCADE',
           CASE r.kind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW' WHEN 'f' THEN 'FOREIGN TABLE' ELSE 'TABLE' END, r.name) AS statement
-        FROM r, p WHERE $(mine r.owner) AND r.kind <> 'S'
-      UNION ALL SELECT 2, r.name, format('DROP SEQUENCE IF EXISTS public.%I CASCADE', r.name) FROM r, p WHERE $(mine r.owner) AND r.kind = 'S'
-      UNION ALL SELECT 3, f.name, format('DROP ROUTINE IF EXISTS public.%I(%s) CASCADE', f.name, f.arguments) FROM f, p WHERE $(mine f.name)
-      UNION ALL SELECT 4, t.name, format('DROP TYPE IF EXISTS public.%I CASCADE', t.name) FROM t, p WHERE $(mine t.owner) AND t.alone
+        FROM r, p WHERE $(a_modules r.owner) AND r.kind <> 'S'
+      UNION ALL SELECT 2, r.name, format('DROP SEQUENCE IF EXISTS public.%I CASCADE', r.name) FROM r, p WHERE $(a_modules r.owner) AND r.kind = 'S'
+      UNION ALL SELECT 3, f.name, format('DROP ROUTINE IF EXISTS public.%I(%s) CASCADE', f.name, f.arguments) FROM f, p WHERE $(a_modules f.name)
+      UNION ALL SELECT 4, t.name, format('DROP TYPE IF EXISTS public.%I CASCADE', t.name) FROM t, p WHERE $(a_modules t.owner) AND t.alone
     ) AS x ORDER BY x.position, x.name
   LOOP
     EXECUTE statement;
   END LOOP;
   EXECUTE theirs INTO after;
   IF before IS DISTINCT FROM after THEN
-    RAISE EXCEPTION 'ekklesia module tables: something that is not the module''s depends on what the update changed';
+    RAISE EXCEPTION 'ekklesia module tables: something that is no module''s depends on what the change changed';
   END IF;
 END
 \$do\$;"
@@ -175,7 +186,7 @@ END
     [ "$MODULE_LIST_BYTES" -eq 0 ] || dd bs="$MODULE_LIST_BYTES" count=1 iflag=fullblock of="$list" status=none
     {
       printf "%s\n" "$MODULE_OPENING"
-      pg_restore --use-list="$list" --no-owner --no-privileges --file - && printf "%s\n" "$MODULE_CLOSING"
+      pg_restore --use-list="$list" --no-owner --file - && printf "%s\n" "$MODULE_CLOSING"
     } | '"${PSQL}"' --output /dev/null --username "$MODULE_OWNER" --dbname "$MODULE_DATABASE"' "$@"
 }
 
@@ -193,68 +204,68 @@ fi
 case "$action" in
 size)
   query "WITH ${names}, ${objects}
-    SELECT coalesce(sum(pg_total_relation_size(r.oid)), 0) FROM r, p WHERE $(mine r.owner) AND r.kind IN ('r', 'm')" "$@"
+    SELECT coalesce(sum(pg_total_relation_size(r.oid)), 0) FROM r, p WHERE $(a_modules r.owner) AND r.kind IN ('r', 'm')" "$@"
   ;;
 
 keep)
   umask 077
   query "WITH ${names}, ${objects}
-    SELECT 'object 1255 ' || f.oid FROM f, p WHERE $(mine f.name)
-    UNION ALL SELECT 'object 1247 ' || t.oid FROM t, p WHERE $(mine t.owner)
-    UNION ALL SELECT 'tables ' || count(*) FROM r, p WHERE $(mine r.owner) AND r.kind = 'r'" "$@" >"$directory/objects"
+    SELECT 'object 1255 ' || f.oid || ' ' || f.name FROM f, p WHERE $(a_modules f.name)
+    UNION ALL SELECT 'object 1247 ' || t.oid || ' ' || t.name FROM t, p WHERE $(a_modules t.owner)
+    UNION ALL SELECT 'tables ' || count(*) FROM r, p WHERE $(a_modules r.owner) AND r.kind = 'r'" "$@" >"$directory/objects"
   in_postgres -- "${PSQL} ${AS_SUPERUSER} | pg_dump --format=custom --schema=public --filter=- ${AS_SUPERUSER}" "$@" \
     >"$directory/copy" <<<"BEGIN READ ONLY; WITH ${names}, ${objects}
-      SELECT 'exclude table public.\"' || replace(r.name, '\"', '\"\"') || '\"' FROM r, p WHERE NOT $(mine r.owner); COMMIT;"
+      SELECT 'exclude table public.\"' || replace(r.name, '\"', '\"\"') || '\"' FROM r, p WHERE NOT $(a_modules r.owner); COMMIT;"
   in_postgres -- 'pg_restore --list && cat >/dev/null' "$@" <"$directory/copy" | archive_entries "$directory" >"$directory/list"
   expected="$(sed -n 's/^tables //p' "$directory/objects")"
   kept="$(awk '$2 == 0 && $4 == "TABLE" && $5 == "DATA"' "$directory/list" | wc -l)"
   [[ "$kept" == "$expected" ]] || {
-    echo "module-tables: the copy holds ${kept} of module ${module}'s ${expected} tables, so it is not used." >&2
+    echo "module-tables: the copy holds ${kept} of the modules' ${expected} tables, so it is not used." >&2
     exit 1
   }
   rm -f -- "$directory/objects"
   replace_tables "ROLLBACK;" "$@" || {
-    echo "module-tables: module ${module}'s tables could not be put back from the copy, so it is not used. Nothing was changed." >&2
+    echo "module-tables: the modules' tables could not be put back from the copy, so it is not used. Nothing was changed." >&2
     exit 1
   }
-  echo "Module ${module}: ${kept} table(s) copied."
+  echo "Modules' tables copied: ${kept}."
   ;;
 
 put-back)
   migrations="" count=0
   while IFS= read -r line; do
-    [[ "$line" =~ ^${module}:[A-Za-z0-9_-]+@[0-9a-f]{64}$ ]] || {
-      echo "module-tables: ${directory}/migrations holds something that is no migration of module ${module}." >&2
+    [[ "$line" =~ ^[a-z][a-z0-9-]*:[A-Za-z0-9_-]+@[0-9a-f]{64}$ && "$line" != core:* ]] || {
+      echo "module-tables: ${directory}/migrations holds something that is no migration of a module." >&2
       exit 64
     }
     migrations+="${migrations:+, }'${line}'"
     count=$((count + 1))
   done <"$directory/migrations"
-  of_the_update="identity || '@' || checksum IN (${migrations:-''})"
-  applied="$(query "SELECT count(*) FROM public.ekklesia_core_migrations WHERE ${of_the_update}" "$@")"
+  of_the_change="identity || '@' || checksum IN (${migrations:-''})"
+  applied="$(query "SELECT count(*) FROM public.ekklesia_core_migrations WHERE ${of_the_change}" "$@")"
   if ((count > 0)) && [[ "$applied" == 0 ]]; then
-    echo "Module ${module}: the update never reached the database."
+    echo "The change never reached the database."
     exit 0
   fi
   closing="DO \$do\$
 DECLARE
   removed bigint;
 BEGIN
-  DELETE FROM public.ekklesia_core_migrations WHERE ${of_the_update};
+  DELETE FROM public.ekklesia_core_migrations WHERE ${of_the_change};
   GET DIAGNOSTICS removed = ROW_COUNT;
   IF removed <> ${count} THEN
-    RAISE EXCEPTION 'ekklesia module tables: the history does not hold the update as it was approved';
+    RAISE EXCEPTION 'ekklesia module tables: the history does not hold the change as it was approved';
   END IF;
 END
 \$do\$;
 COMMIT;"
   replace_tables "$closing" "$@"
-  applied="$(query "SELECT count(*) FROM public.ekklesia_core_migrations WHERE ${of_the_update}" "$@")"
+  applied="$(query "SELECT count(*) FROM public.ekklesia_core_migrations WHERE ${of_the_change}" "$@")"
   [[ "$applied" == 0 ]] || {
-    echo "module-tables: module ${module}'s tables could not be put back; nothing was changed." >&2
+    echo "module-tables: the modules' tables could not be put back; nothing was changed." >&2
     exit 1
   }
-  echo "Module ${module}: its tables are as they were before the update."
+  echo "The modules' tables are as they were before the change."
   ;;
 
 *) usage ;;
