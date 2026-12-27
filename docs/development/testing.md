@@ -2262,7 +2262,7 @@ the network for `pnpm install`, and takes about half an hour.
 **Historical, not current.** This is evidence that each earlier decision still holds as it was made.
 It is not part of `pnpm test:migrations:integration` or CI, and a pass says nothing about the current
 release. The current release's earlier-release evidence is the suites that still run in the current
-tree: `earlier-release-0017`, `-0019`, `-0023`, `-0024`, `-0025`, and `-account-reads`.
+tree: `earlier-release-0017`, `-0019`, `-0023`, `-0024`, `-0025`, `-0028`, and `-account-reads`.
 
 `earlier-release-0024` (#273, step 273e) needs the build of `586380d`, the `main` before migration
 0024, and skips itself without it:
@@ -2283,6 +2283,29 @@ git worktree add --detach /tmp/ekklesia-c144ed6 c144ed6
 EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
   bash scripts/test-migrations-integration.sh core/tests/earlier-release-0025.integration.ts
 ```
+
+`earlier-release-0028` (ADR 0138) needs the build of `f7d6da5`, the `main` before migration 0028, and
+skips itself without it:
+
+```sh
+git worktree add --detach /tmp/ekklesia-f7d6da5 f7d6da5
+(cd /tmp/ekklesia-f7d6da5 && pnpm install --frozen-lockfile && pnpm --filter "@ekklesia/core..." build)
+EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-f7d6da5/core/dist \
+  bash scripts/test-migrations-integration.sh core/tests/earlier-release-0028.integration.ts
+```
+
+### Devices, rooms, and names (migration 0028)
+
+- **`core/tests/rooms-and-device-names.integration.ts`**: what the migration does to devices that share
+  a name; what two names are compared by, in several scripts; one of two people getting a name both
+  choose at once; rooms ordered, archived, and never more than their limit; a waiting screen never
+  turned away because its name or room changed since; and one audit record for each change, by id and
+  never by name, with a direct SQL change beside a service's still recorded as unattributed.
+- **`core/tests/device-names.test.ts`**: what a name may be, and that the migration and every write since
+  compute what names are compared by with one expression.
+- **`apps/api/tests/device-pairing.integration.ts`**: the routes over HTTP. A screen added into a room,
+  renamed, and moved, with its credential and what it shows untouched; each refusal, changing nothing;
+  and every change refused to nobody, to a paired screen, and from another site.
 
 ### The church's name and branding (migration 0025)
 

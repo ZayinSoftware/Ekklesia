@@ -1040,6 +1040,25 @@ every audited change, sign-ins included, because restore detection cannot run.
     declaration, and a grant at a type no installed module owns counts again under it. It never
     writes the new action itself. Assess scoped authorization and the module inventory before
     rolling back (`deploy/README.md`, *Rolling back*).
+- **Migration `core:0028_rooms_and_device_names`** (ADR 0138 §12) adds the rooms table with its capture
+  and its privileges, and replaces migration 0017's capture function, recording its new digest. A
+  change to an existing device is now described only by the record naming what changed, where before any
+  service record about the device in the same transaction described it. A record's target may be a
+  `room`. The migration keys the names of the devices there are, with their capture lifted for that one
+  statement: it changes no name, and the run's own `migrations.apply` records it. A history the release
+  before sealed keeps every link exactly.
+  - **Shown with the earlier release's own code** (pre-PR `main`, `f7d6da5`) by
+    `core/tests/earlier-release-0028.integration.ts`:
+    - **It runs.** It lists screens under the names they have now, and pairs and revokes them. One it
+      pairs has no key, so this release asks for a new name for it.
+    - **Its protection check fails** on the replaced function (`function-changed`, `digest-changed`), so
+      **its sealer stops** until rolling forward. Its verifier finds the chain intact, the room records
+      included.
+    - **Its Doctor** fails `database.privileges` and `database.owner-rights`, naming the rooms table,
+      which its manifest doesn't know.
+    - **It cannot migrate:** `MIGRATION_UNKNOWN_APPLIED`.
+    - **Rolling forward** applies nothing new. Every check passes, every record is sealed, and nothing
+      either release did is unattributed.
 - **Migration `core:0025_installation_identity_branding`** (ADR 0102 §9, slice S4a) is additive: two
   tables for the church's name and branding, each seeded with one row, and their privileges (the
   runtime role reads and updates them, and can't insert, delete, or truncate). No function, no

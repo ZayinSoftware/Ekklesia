@@ -340,8 +340,9 @@ describe("every other identifier field keeps the shared rule, byte for byte (ADR
     // `account.sessions.end-all` and `account.password.invalidate-all`; 76 since its suspect-key
     // marker (slice S12-2) added `audit.signing-key.suspect`; 79 since ADR 0117
     // added `account.password.operator-reset` and moved `auth.password.changed` and
-    // `auth.password.reset.request` to the writer's list.
-    expect(DEFINITIONS.length).toBe(79);
+    // `auth.password.reset.request` to the writer's list; 84 since ADR 0138 §12 added `device.rename`,
+    // `device.move`, `room.create`, `room.rename`, and `room.archive`.
+    expect(DEFINITIONS.length).toBe(84);
     for (const definition of DEFINITIONS) {
       expect(attempt(minimal(definition)), definition.action).not.toBe("refused");
     }
@@ -391,6 +392,7 @@ describe("every other identifier field keeps the shared rule, byte for byte (ADR
         "pairing-request",
         "permission",
         "role",
+        "room",
       ].sort(),
     );
   });

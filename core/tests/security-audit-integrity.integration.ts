@@ -108,6 +108,12 @@ const releasedSql = (async () =>
   (await readFile(
     path.join(coreMigrationsDirectory, "0027_password_reset_stored_hashed.sql"),
     "utf8",
+  )) +
+  // Migration 0028 replaces 0017's capture function for the device and module tables, and adds rooms
+  // to it (ADR 0138 §12).
+  (await readFile(
+    path.join(coreMigrationsDirectory, "0028_rooms_and_device_names.sql"),
+    "utf8",
   )))();
 
 /**
@@ -497,9 +503,10 @@ describe("the release is the reference (#189)", () => {
         // (migration 0019) adds account status (an event capture, a TRUNCATE refusal, and an audit
         // capture, the session ending) and the session refusal: 5 triggers, 4 functions, and the status
         // table. Migration 0024 adds the creation rule on the Account table: 1 trigger, 1 function.
-        triggersChecked: 65,
+        // Migration 0028 (ADR 0138) adds the two triggers on rooms, one table.
+        triggersChecked: 67,
         functionsChecked: 65,
-        tablesChecked: 33,
+        tablesChecked: 34,
         problems: [],
       });
       // Each live function, its recorded digest, and the release's constant are the same.

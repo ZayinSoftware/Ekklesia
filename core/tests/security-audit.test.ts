@@ -75,7 +75,12 @@ const migrations = async () =>
   (await readFile(path.join(coreRoot, "drizzle", "0023_relationship_grants.sql"), "utf8")) +
   // Migration 0027 creates the reset-row capture trigger again, recognizing both stored forms
   // (ADR 0121).
-  (await readFile(path.join(coreRoot, "drizzle", "0027_password_reset_stored_hashed.sql"), "utf8"));
+  (await readFile(
+    path.join(coreRoot, "drizzle", "0027_password_reset_stored_hashed.sql"),
+    "utf8",
+  )) +
+  // Migration 0028 replaces 0017's capture function and adds rooms to it (ADR 0138 §12).
+  (await readFile(path.join(coreRoot, "drizzle", "0028_rooms_and_device_names.sql"), "utf8"));
 /**
  * Triggers a later migration dropped and did not create again: created once, and expected no more.
  * One dropped and then created again is expected, as its newest definition.
@@ -334,13 +339,16 @@ describe("Core's action schemas", () => {
       "auth.token.refused": ["purpose:enum"],
       "database.change.unattributed": ["table:enum", "operation:enum", "key:identifier"],
       "device.credential.refused": [],
-      "device.pairing.approve": ["moduleId:identifier"],
+      "device.move": ["fromRoomId:identifier", "roomId:identifier"],
+      "device.pairing.approve": ["moduleId:identifier", "roomId:identifier"],
       "device.pairing.complete": ["pairingRequestId:identifier"],
       "device.pairing.purge": ["expired:count", "unclaimed:count", "consumed:count"],
       "device.pairing.refused": ["step:enum"],
       "device.pairing.request": [],
       "device.permission.grant": [],
       "device.permission.revoke": [],
+      // ADR 0138 §12: that it was renamed, never a name.
+      "device.rename": [],
       "device.revoke": ["permissionsRevoked:count"],
       "events.consumer.convert": [
         "subscription:identifier",
@@ -487,6 +495,9 @@ describe("Core's action schemas", () => {
       "role.create": ["scopeType:identifier"],
       "role.unarchive": [],
       "role.update": ["change:enum", "scopeType:identifier"],
+      "room.archive": ["devicesMoved:count"],
+      "room.create": [],
+      "room.rename": [],
       // ADR 0102 §9: which field of the church's identity changed, never its value.
       "settings.identity.update": ["field:enum", "change:enum"],
     });
