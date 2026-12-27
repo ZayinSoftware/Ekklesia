@@ -24,6 +24,20 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## Backups no longer fail once the database has grown (#241)
+
+**For operators, important.** In 0.2.11 and 0.2.12, `ekklesia-install backup`, the nightly backup, and
+an upgrade's restore point fail with "the database could not be backed up and read back" once the
+database holds more than about 64 KB of compressed rows, and now and then before that. Nothing already
+backed up is lost, `status` says that the backup failed, and the last good backup still restores. But
+there is no newer one until this is installed. A failed run also left restic's lock on the repository for 30 minutes,
+which stopped `maintenance keys` and a prune meanwhile.
+
+A run now reads the whole dump back, not only its list. Nothing to do but upgrade; then check that the
+next backup succeeds, with `ekklesia-install status`, or make one at once with `ekklesia-install backup`.
+
+No migration, and no API, permission, or module contract changes.
+
 ## A quiesced backup no longer refuses when a stopped service is found running (#231)
 
 **For operators:** a quiesced backup (`backup --quiesced`, and every upgrade's restore point) could,
