@@ -13,10 +13,11 @@
   in a drawer"), and **[0064](0064-stage-1-shell-review-corrections.md)** ("Phones get a restrained sticky
   header").
 - **Amends [0062](0062-account-area-and-synced-appearance-preferences.md)** (one more stored preference)
-  and carries **[0065](0065-display-setup-phone-forms-and-drawer-scroll-lock.md)**'s drawer behaviour over
-  to the sheet. Section 8 says exactly what changes in each, and what does not.
-- **Related:** [0027](0027-dashboard-navigation-and-flat-modules.md) and
-  [0028](0028-module-operational-lifecycle.md) (what the server lists),
+  and **[0027](0027-dashboard-navigation-and-flat-modules.md)** (a question it left open: whether to list a
+  module in which a person can do nothing). It carries
+  **[0065](0065-display-setup-phone-forms-and-drawer-scroll-lock.md)**'s drawer behaviour over to the
+  sheet. Section 8 says exactly what changes in each, and what does not.
+- **Related:** [0028](0028-module-operational-lifecycle.md) (what the server lists),
   [0057](0057-dashboard-urls-are-host-owned-routes.md) (addresses),
   [0061](0061-settings-hierarchy-and-module-settings-routes.md) (Settings in the same list),
   [0063](0063-module-navigation-contract-manifest-v9.md) (a module's pages),
@@ -54,9 +55,17 @@ Settings; and the person's account. The server sends it, for this person, in the
 All three read the same list and the same rules for what is current, folded, and in what order. None
 has entries, an order, or a setting of its own. What one shows, the others can reach.
 
-**What is shown is never what is allowed.** The list holds only running modules this person may
-open. Folding, order, side, leaving a module out, and the places in a phone's bar change where
-something is drawn, never who can open it. Every address and every route is checked as before.
+**A person's list holds the places they can use.** Settings already shows each person only the sections
+they may open. Modules do not follow that yet: today every running module is listed for everyone who is
+signed in, and ADR 0027 left open whether that is right. From now on, a module that declares
+permissions is not listed for a person who holds none of them, in any scope. The server decides that
+with the permission answers it already works out for each module in the same response, so there is no
+second rule and no new query. The response still describes the module and marks it as not listed, so
+that its address keeps answering as it does today.
+
+**What is shown is never what is allowed.** Folding, order, side, leaving a module out, and the places in
+a phone's bar change where something is drawn, never who can open it. Every address and every route is
+checked as before.
 
 ### 2. The expanded sidebar
 
@@ -181,9 +190,10 @@ address, so that opening it in a new tab goes to the same place.
 | 0067 | In the dock, an open group's modules show as icons. Only a folded group is one icon with a menu. The stored arrangement also says which modules are left out, how the sidebar starts, and the places in a phone's bar | Groups belong to the whole church; the editor, its permission, and its API; order; an empty group is not drawn; folding is this browser's own state; arrival opens the group |
 | 0068 | The module context, the back arrow, the live region, and "a link to its landing view" when the open module is chosen again. Its rejected alternative "Keep other modules visible" is adopted, in the form above | The menu of a module's pages; the module's own Settings last, only when this person may open it |
 | 0069 | The header with the back arrow, and what the *Back to …* table says about it | "The header identifies, the list navigates": the module's name is plain text. The landing entry first, its label and icon; pages in manifest order; a module with no pages is one entry. On a module's Settings opened from the module, no *Back to …* is drawn; reached any other way, it is |
+| 0027 | Its open question about "permission-aware navigation visibility" is answered (section 1) | Modules are flat, the server resolves the list, and arranging it grants nothing |
 | 0062 | — (one more nullable column with a `CHECK`: the side; null means left) | One table, one route, each person only their own |
 
-ADR 0027, 0028, 0057, 0061, 0063, and 0134 are not changed. The manifest is unchanged, and so is
+ADR 0028, 0057, 0061, 0063, and 0134 are not changed. The manifest is unchanged, and so is
 `context.navigation`: a module does not learn how the navigation is drawn. ADR 0061 already has Settings
 expand in place in the same list, with the same addresses.
 
@@ -197,8 +207,10 @@ expand in place in the same list, with the same addresses.
 - **Let each person choose their own places on a phone.** Wanted later, not now.
 - **A separate arrangement for phones.** Rejected: two lists to keep in step. The church only picks which
   places of the one list are in the bar.
-- **Use roles to leave a module out of someone's list.** Rejected: it would make the list look like the
-  place where access is decided.
+- **Let the church choose, for each role, which modules are listed.** Rejected: a second place that looks like
+  it decides access. What a person can do already says what is useful to list.
+- **Keep listing modules a person can do nothing in.** Rejected: with many modules, most volunteers would see
+  mostly doors that do not open.
 - **A bar at the bottom on desktop too.** Rejected: it costs height, which wide screens have least of.
 - **Store collapsed or expanded with the account.** Rejected for the reason ADR 0058 gave: a laptop
   and a large screen want different answers.
@@ -208,13 +220,15 @@ expand in place in the same list, with the same addresses.
 - The shell's navigation is rebuilt on the shared parts (0145 §8).
 - One Core migration adds the three choices to the arrangement, and one the preference column. The
   arrangement's API gains the same three, all optional, so that an arrangement saved before still reads.
+- Someone without any permission in a module stops seeing it listed. Its address still answers as it does
+  today, and says that they have no access.
 - `data-nav-context` and the announcements go. The checks that press the back arrow are rewritten. No
   module reads them.
 - Modules need no change and no release.
 - Signage's first page is one press further for someone who used to press "Signage" to get back to it,
   and it is always in sight beneath the name.
 - Churches with many modules depend on groups. Settings → Navigation already makes them, and the
-  approved model was checked with 16 modules in four groups.
+  approved model was checked with 17 modules in four groups.
 
 ## Deferred
 

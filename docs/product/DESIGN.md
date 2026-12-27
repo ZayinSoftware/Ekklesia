@@ -804,7 +804,7 @@ In both:
 - The church's name or logo, Overview, Settings, and the account stay in sight. Only the groups scroll. The design has to work for a church with many modules, long names, and a small window.
 - The church chooses how the sidebar starts. After that, collapsed or expanded is remembered by each browser. The side, left or right, is each person's own choice and follows their account.
 - Choosing where you already are changes nothing (§2.7).
-- What the navigation shows is never what decides access. Every page and every request is checked by itself.
+- A person sees the modules and Settings pages they can use. What the navigation shows is never what decides access: every page and every request is checked by itself.
 
 Sidebar branding has four settings: the church's name only (the default), logo only, name and logo, or hidden. Hidden removes the whole branding card and the space it takes, and never substitutes product branding. It is a sidebar presentation preference only: the configured church name and logo stay stored and available for their other uses. Decided by the maintainer on 2026-12-04 (Stage 2.5a slice S4; ADR 0102 §9). The owner chooses it at the top of Settings → Navigation, beside a live picture of the sidebar, not in Branding (ADR 0134).
 

@@ -162,10 +162,10 @@ needs a remount, a newer version), it looks at the tracked work:
   words, or offer anything better at that moment, and without it the work would be gone. It is not an
   exception to the ban on `alert`, `confirm`, and `prompt` (DESIGN §8.1, ADR 0059): those stay
   prohibited everywhere. The listener belongs to the host. A module never adds one.
-- **What this does not cover, said plainly:** if a phone ends the tab, or a computer loses power, while there is no
-  connection, the words typed since the last confirmed save are lost. The person has seen "Not saved yet"
-  the whole time. Keeping such words on the device would mean storing church data in the browser,
-  and that needs a decision of its own (see Deferred).
+- **What this does not cover, said plainly:** if a phone ends the tab, or a computer loses power, while
+  there is no connection, the words typed since the last confirmed save are lost. The person has seen
+  "Not saved yet" the whole time. Keeping such words on the device would mean storing church data in
+  the browser, and that needs a decision of its own (see Deferred).
 
 ### 6. Signing out, and a session that ends
 
