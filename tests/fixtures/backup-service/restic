@@ -15,6 +15,7 @@ while (($#)); do
   case "$1" in
   --no-cache | --quiet | --no-lock) ;;
   --json) json=1 ;;
+  --repo) shift ;;
   --password-file)
     password_file="$2"
     shift
@@ -118,7 +119,13 @@ init*)
     [[ -f "$snapshot" ]] || continue
     ((first)) || printf ','
     first=0
-    printf '{"id":"%s"}' "$(basename "$snapshot")"
+    if [[ " $* " == *" --tag signing-key "* ]]; then
+      # A keys repository's copies, whole, as a restore reads them.
+      printf '{"time":"%s","tree":"%s","paths":["/signing-key.pem"],"hostname":"%s","tags":["signing-key"],"id":"%s"}' \
+        "$(date -u -r "$snapshot" +%Y-%m-%dT%H:%M:%SZ)" "$(new_id)" "$(sed -n 's/.* --host \([^ ]*\).*/\1/p' <<<"$*")" "$(basename "$snapshot")"
+    else
+      printf '{"id":"%s"}' "$(basename "$snapshot")"
+    fi
   done
   printf ']\n'
   ;;
@@ -155,6 +162,10 @@ init*)
   ;;
 "dump "*)
   open
+  if [[ "$3" == /signing-key.pem && -f "$repository/snapshots/$2" ]]; then
+    cat -- "$repository/snapshots/$2"
+    exit
+  fi
   [[ -f "$repository/files/$2$3" ]] || {
     echo "Fatal: path \"$3\" not found in snapshot" >&2
     exit 1

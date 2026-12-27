@@ -871,12 +871,13 @@ reaches the share can read everything the installation holds.**
 - **the keys repository's REST password and its key K.** That repository,
   `/<computer>-keys/ekklesia` on the share, with a REST user of its own, `<computer>-keys`, holds the
   audit signing key alone, backed up into it once. The server keeps only a bcrypt hash of the password,
-  and nothing runs as that user unattended.
+  and nothing runs as that user unattended. A later kit has a keys repository of its own beside it,
+  `/<computer>-keys/ekklesia-<the kit's number>`.
 
 **The kit's record** is a small file on the share, `ekklesia-backups/<computer>-keys/kits/kit-<number>`.
-It names the installation, the repositories the kit opens and the audit signing key's fingerprint,
-and only the kit can make or check one. It holds no secret. A restore reads the fingerprint there, so
-you never type the signing key's line. If it is lost or changed, `status` says so, and the next
+It names the installation, the repositories the kit opens, where its keys repository is and the audit
+signing key's fingerprint, and only the kit can make or check one. It holds no secret. A restore reads
+all of that there, so you never type the signing key's line. If it is lost or changed, `status` says so, and the next
 install run at a terminal asks for the code and writes it again.
 
 **Two recovery records in place of a kit.** An installation whose backups were set up by release
@@ -951,6 +952,9 @@ restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>/ekklesia snapshots 
 restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>-keys/ekklesia snapshots      # K
 ```
 
+With a later kit than the first, the last one is `<computer>-keys/ekklesia-<the kit's number>`, as the
+`keys-place` line of `<computer>-keys/kits/kit-<number>` says.
+
 #### Making a new recovery kit
 
 While the server works, it can always make a new kit: when a copy was lost or seen by someone, or in
@@ -960,12 +964,18 @@ place of the two recovery records of release 0.2.11. The old kit is not asked fo
 sudo deploy/ekklesia-install maintenance kit --instance main
 ```
 
-1. **The new kit is shown and typed back,** as the first one was. It has the next number.
+1. **The new kit is shown and typed back,** as the first one was. It has the next number, past
+   any kit's on the share.
 2. **Its keys are added** to the data and anchors repositories with this host's own keys, and the audit
-   signing key is backed up with it in a new keys repository.
-3. **It opens every repository, on the share itself.** Until then the old kit keeps working.
-4. **What it replaces is removed:** the old recovery keys, the old keys repository and the old kit's
-   record. Only those: a key neither kit names is left to `maintenance keys`. Destroy the old copies.
+   signing key is backed up with it in a new keys repository, beside the old one.
+3. **It opens every repository, on the share itself,** and then its record is written there. That puts
+   it in use: until then the old kit works as before, and from then on the new one does.
+4. **What it replaces is removed,** only after that: the old recovery keys, the old kit's record and the
+   old keys repository. A key neither kit names is left to `maintenance keys`. Destroy the old copies.
+
+**If the server is lost meanwhile,** one of the two restores from the share alone, whenever that was. Try
+the new kit first. If the restore refuses it, use what there was before. So keep both until the command
+has said that the old one opens nothing any more.
 
 Every backup made before opens with the new kit, since the repositories stay. **Removing a key doesn't
 undo what was read with it:** someone who had the old kit and still reaches the share could keep reading
