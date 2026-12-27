@@ -20,7 +20,7 @@
 
 Ekklesia has a host-neutral module HTTP contract, but no way for a running module to deliver a state
 change to its browser UI without polling or owning a second server. The first real consumer is
-`The_River/Announcements` at commit `9aab486`: its server sends one complete `slideshow:state`
+the Announcements repository at commit `9aab486`: its server sends one complete `slideshow:state`
 snapshot on connection and broadcasts the same complete shape after a slide tick, slide-list reload,
 or mode change. The browser sends no application messages back, uses no acknowledgements, and on
 reconnection needs current state rather than a history of missed transitions.
