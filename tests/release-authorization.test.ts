@@ -696,6 +696,20 @@ describe("the pinned verifier", () => {
       expect(signer.repositoryId).toMatch(/^[1-9][0-9]*$/u);
       expect(signer.ownerId).toBe("364608089");
     }
+    const ids = Object.values(SIGNERS).map((signer) => signer.repositoryId);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const repository of listed) {
+      expect(SIGNERS[repository as keyof typeof SIGNERS], repository).toMatchObject({
+        checks: [
+          "release-commit",
+          "module-package",
+          "integration",
+          "corresponding-source",
+          "published-bytes",
+        ],
+        packages: [],
+      });
+    }
   });
 });
 

@@ -1,4 +1,8 @@
-import type { BackupRuns, InstallationReportReading } from "./installation-report.js";
+import type {
+  BackupAnchors,
+  BackupRuns,
+  InstallationReportReading,
+} from "./installation-report.js";
 
 /**
  * How well backups protect this installation, in one of six states (ADR 0135 §9), from what the
@@ -15,8 +19,10 @@ export const CHECK_WARN_HOURS = 8 * 24;
 /**
  * - `not-set-up`: there is no backup place.
  * - `place-set`: there is one, and no backup has started.
- * - `first-running`: the first backup is being made, or has not been checked yet.
- * - `backed-up`: the newest backup succeeded and is recent, and one was restored to check it.
+ * - `first-running`: the first backup is being made, or has not been checked yet, or no audit
+ *   checkpoint is beside it yet, which a restore needs.
+ * - `backed-up`: the newest backup succeeded and is recent, one was restored to check it, and an
+ *   audit checkpoint is there.
  * - `failed`: the newest backup, or the newest check of one, failed.
  * - `overdue`: no backup, or no check of one, has succeeded for longer than it may.
  *
@@ -46,7 +52,11 @@ export function elapsedSince(then: string, now: number): number {
   return Math.max(0, now - Date.parse(then));
 }
 
-function judge(runs: BackupRuns, now: number): Omit<BackupStanding, "lastSuccessAt"> {
+function judge(
+  runs: BackupRuns,
+  anchors: BackupAnchors | undefined,
+  now: number,
+): Omit<BackupStanding, "lastSuccessAt"> {
   const { checkSchedule, checkScheduledAt, firstStartedAt, last, lastCheck, lastCheckPass } = runs;
   const longerAgo = (then: string, hours: number): boolean =>
     elapsedSince(then, now) > hours * HOUR;
@@ -67,7 +77,9 @@ function judge(runs: BackupRuns, now: number): Omit<BackupStanding, "lastSuccess
   if (lastCheck?.result === "failed") {
     return { problem: "check", state: "failed" };
   }
-  if (lastCheckPass === undefined) {
+  // A restore compares the audit history with a copied checkpoint, and stops when there is none. The
+  // first copy comes some minutes after the installation, so often after the first check.
+  if (lastCheckPass === undefined || anchors?.lastCopy?.through === undefined) {
     const due =
       checkSchedule !== undefined &&
       checkScheduledAt !== undefined &&
@@ -91,7 +103,7 @@ export function backupStanding(reading: InstallationReportReading, now: number):
   if (section.runs === undefined) return Object.freeze({ state: "place-set" });
   const lastSuccessAt = section.runs.lastSuccess?.completedAt;
   return Object.freeze({
-    ...judge(section.runs, now),
+    ...judge(section.runs, section.anchors, now),
     ...(lastSuccessAt === undefined ? {} : { lastSuccessAt }),
   });
 }

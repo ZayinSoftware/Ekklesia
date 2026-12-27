@@ -28,10 +28,10 @@ export default defineModuleRuntime({
     capabilities.provide("example.records", recordsCapability);
 
     // Account events (ADR 0075 §3; ADR 0085 §6), declared in `ekklesia.module.json`. The registrar
-    // is present on a Core that delivers them; on an earlier 0.2.x Core the declaration is inert, and
-    // this module simply receives nothing (raise `compatibility.platform` to the first release that
-    // delivers them once one is published). Delivery is at least once and in order per Account, and
-    // a handler's database effects commit together with the delivery's acknowledgement.
+    // is present because of that declaration: `compatibility.platform` starts at 0.2.12, the first
+    // release that delivers account events (it is optional in the type for a module that declares
+    // none). Delivery is at least once and in order per Account, and a handler's database effects
+    // commit together with the delivery's acknowledgement.
     accounts?.handle("core.account.created", async (event, transaction, context) => {
       await handleOnce(transaction, event.id, async () => {
         // An event is a prompt, not the current state: link only an Account that is still active.
@@ -142,10 +142,9 @@ export default defineModuleRuntime({
       },
     });
 
-    // Scoped authorization (ADR 0076 §7; ADR 0094), declared in `ekklesia.module.json`. It needs a
-    // Core with route scopes and `context.authorization` (the first release with Stage 2 task 18a):
-    // Core 0.2.10 refuses a route's `scope`, and with it this whole module. `compatibility.platform`
-    // still admits 0.2.10 until that release exists; raise it, and `moduleSdk`, then (issue #225).
+    // Scoped authorization (ADR 0076 §7; ADR 0094), declared in `ekklesia.module.json`. Route scopes
+    // and `context.authorization` arrived in Core 0.2.12, where `compatibility.platform` starts: an
+    // older Core refuses a route's `scope`, and with it this whole module.
     //
     // `example.notes.read` accepts the scope type `example.board`, so an administrator can let someone
     // read one board's notes and not the others. Three ways a route narrows access:
@@ -223,9 +222,9 @@ export default defineModuleRuntime({
     // Relationship grants (ADR 0076 §4, ADR 0096): a board's members may read its notes. Membership
     // is this module's relationship; the access it implies is Core's grant of `example.notes.read`
     // at the board, which this module writes in the same transaction as the membership, through
-    // `context.services.relationshipGrants`. Present on a Core that provides it (the first release
-    // with Stage 2 task 18c), so a Core without it answers 501 and changes nothing. The grant takes
-    // effect once an administrator has accepted that `example.notes.read` allows relationship grants.
+    // `context.services.relationshipGrants`. Core provides it from 0.2.12; it is optional in the
+    // type, so without it these routes answer 501 and change nothing. The grant takes effect once an
+    // administrator has accepted that `example.notes.read` allows relationship grants.
     //
     // Adding: the membership and its grant commit together. Unless Core granted it, the membership
     // is rolled back too, so there is never a member without the access, or the reverse.
@@ -303,8 +302,8 @@ export default defineModuleRuntime({
     // explains someone's access, and whether one board lies within another when an administrator
     // has made someone a manager of a board (`core.authorization.roles.assign` or `grants.manage`
     // held at `example.board:<id>`). Every call is bounded and fails closed: an error, a timeout, or
-    // anything malformed hides a name or confirms nothing. Present on a Core that asks directories
-    // (the first release with Stage 2 task 18b), so `scopes?.`.
+    // anything malformed hides a name or confirms nothing. Present because this module declares a
+    // scope type; the type is optional for a module that declares none, so `scopes?.`.
     scopes?.directory("example.board", {
       // A board's name, for a viewer who may read its notes there or at a board above it. One
       // evaluation for every board asked (`filter`), from this module's own rows.
