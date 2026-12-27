@@ -8772,15 +8772,16 @@ backup_project_resources() {
     $3 == ENVIRON["PROJECT"] || $2 == ENVIRON["PROJECT"] "_backup" { print "network " $1 }'
 }
 
-# How often an inspection of a resource Docker still lists is tried before its owner is unknown.
+# How often a container Docker still lists is inspected before its owner is unknown.
 readonly OWNER_ATTEMPTS=3
 
 # refuse_unowned <project> <listing> <resources>: stops at the first of the resources, which the
 # function <listing> gave, that does not carry this installation's id. A container can end between its
 # listing and its inspection: the anchors' timer has a lock of its own, so its `run --rm` clients come
-# and go beside any run (#332). An inspection that fails says nothing about the owner, so Docker is
-# asked again what is there. What it no longer lists is gone and is passed over; what it still lists is
-# inspected again, and refused like a foreign one when its owner stays unknown.
+# and go beside any run (#332). So when a container's inspection fails, Docker is asked again what is
+# there. One it no longer lists has ended and is passed over; one it still lists is inspected again, and
+# refused like a foreign one when its owner stays unknown. Nothing else ends by itself: a network,
+# volume or image whose inspection fails is refused at once, as another may already have its name.
 refuse_unowned() {
   local kind id owner listed attempt
   while read -r kind id; do
@@ -8788,6 +8789,7 @@ refuse_unowned() {
     attempt=1
     until owner="$(resource_install_id "$kind" "$id" 2>/dev/null)"; do
       owner=""
+      [[ "$kind" == container ]] || break
       listed="$("$2")" ||
         die "Docker could not list project ${1}'s resources again; nothing was changed. Is the daemon reachable?"
       grep -qxF -- "${kind} ${id}" <<<"$listed" || continue 2

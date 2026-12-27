@@ -600,7 +600,38 @@ describe("the backup service's own Compose project", () => {
     }
   });
 
-  it("inspects what Docker still lists again, and refuses it when its owner is another or stays unknown", async () => {
+  // Only a container ends by itself: a network's or volume's name may be another's by then (review of
+  // #368), so neither is passed over, nor inspected again.
+  it("refuses a network or volume whose inspection fails, though Docker no longer lists it", async () => {
+    const installation = await Installation.create();
+    for (const [kind, name, files] of [
+      [
+        "network",
+        "ekklesia-main_backup",
+        { "docker-networks": "x1\tekklesia-main_backup_backup\tekklesia-main_backup\n" },
+      ],
+      [
+        "network",
+        "ekklesia-main",
+        { "docker-networks": "x1\tekklesia-main_data\tekklesia-main\n" },
+      ],
+      ["volume", "ekklesia-main", { "docker-volumes": "x1\tekklesia-main\n" }],
+    ] as const) {
+      for (const failure of [{ "docker-ends-x1": "" }, { "docker-mute-x1": "1" }]) {
+        await listing(installation, { ...files, ...failure, "docker-owner-x1": INSTALLATION });
+        const result = await installation.run(REFUSE);
+        expect(result.code, `${kind} of ${name}`).not.toBe(0);
+        expect(result.output).toContain(
+          `a Docker ${kind} of project ${name} exists that this installation did not create (or Docker could not say who did)`,
+        );
+      }
+      // Its inspection answered, it is this installation's.
+      await listing(installation, { ...files, "docker-owner-x1": INSTALLATION });
+      expect((await installation.run(REFUSE)).output).toContain("NOTHING-REFUSED");
+    }
+  });
+
+  it("inspects a container Docker still lists again, and refuses it when its owner is another or stays unknown", async () => {
     const installation = await Installation.create();
     const refuse = `sleep() { :; }\n${REFUSE}`;
     // Inspections that fail first, the owner then, whether it is refused, and the failures left over.
