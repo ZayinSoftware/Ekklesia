@@ -619,16 +619,19 @@ installation-report)
   ;;
 
 # before-the-report <etc directory> <state directory> <instance>: makes an installation look as one made
-# before S10c does: resources.yaml without the report's mount, `api` running as it was made from that
-# file, the steps whose inputs include that file recorded with other inputs, and no storage-encryption
-# inspection or report. (An installation from between S10c and ADR 0130 differs only in `migrate`'s
-# mount, which nothing runs with, so `api` is all that changes for either.)
+# before S10c does: resources.yaml without the report's mount and the two for the Dashboard's module
+# requests, which came later, `api` running as it was made from that file, the steps whose inputs
+# include that file recorded with other inputs, and no storage-encryption inspection or report. (An
+# installation from between S10c and ADR 0130 differs only in `migrate`'s mount, which nothing runs
+# with, so `api` is all that changes for either.)
 before-the-report)
   etc="${1:?}" state="${2:?}" instance="${3:?}"
-  sed '/^    environment:$/,/^          create_host_path: false$/d' "$etc/resources.yaml" >"$etc/resources.yaml.next"
+  # A service's environment and volumes end where the next service, or `volumes:`, begins.
+  sed '/^    environment:$/,/^ \{0,2\}[^ ]/{/^ \{0,2\}[^ ]/!d}' "$etc/resources.yaml" >"$etc/resources.yaml.next"
   chmod 600 "$etc/resources.yaml.next"
   mv -f "$etc/resources.yaml.next" "$etc/resources.yaml"
-  ! grep -q EKKLESIA_INSTALLATION_REPORT_FILE "$etc/resources.yaml" || fail "the report's mount is still in resources.yaml."
+  ! grep -q -e EKKLESIA_INSTALLATION_REPORT_FILE -e EKKLESIA_MODULE_REQUESTS_DIR -e create_host_path "$etc/resources.yaml" ||
+    fail "the report's mount, or what came after it, is still in resources.yaml."
   compose_for "$etc" "$instance" up --detach --no-deps --wait --wait-timeout 300 api >/dev/null 2>&1 ||
     fail "api did not start again without the report's mount."
   id="$(compose_for "$etc" "$instance" ps --quiet api)"

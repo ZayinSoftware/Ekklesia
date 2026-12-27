@@ -744,12 +744,13 @@ step "Backup storage on instance A: no destination yet, so Doctor warns and noth
 # proved on a real kernel by CI `storage-encryption` (scripts/test-backup-share-host.sh), and every
 # rule with systemd stubbed by tests/installer-backup-destination.test.ts.
 output="$a_rerun_output"
-expect_output "the re-run" "==> [16/24] backup-destination: done, and verified again"
-expect_output "the re-run" "==> [17/24] backup-service: done, and verified again"
-expect_output "the re-run" "==> [18/24] backup-repositories: done, and verified again"
-expect_output "the re-run" "==> [19/24] backup-job: done, and verified again"
-expect_output "the re-run" "==> [20/24] backup-schedule: done, and verified again"
-expect_output "the re-run" "==> [23/24] backup-recovery: done, and verified again"
+expect_output "the re-run" "==> [16/25] backup-destination: done, and verified again"
+expect_output "the re-run" "==> [17/25] backup-service: done, and verified again"
+expect_output "the re-run" "==> [18/25] backup-repositories: done, and verified again"
+expect_output "the re-run" "==> [19/25] backup-job: done, and verified again"
+expect_output "the re-run" "==> [20/25] backup-schedule: done, and verified again"
+expect_output "the re-run" "==> [21/25] module-requests: done, and verified again"
+expect_output "the re-run" "==> [24/25] backup-recovery: done, and verified again"
 expect_output "the re-run" "Backups not configured"
 hrun jq -e '.backups == {destination: "not-configured"}
   and ([.steps[] | select(.name | startswith("backup-")) | .inputs] == ["later", "later", "later", "later", "later", "later"])' \
@@ -774,7 +775,7 @@ host before-the-report "${etc_root}/${a}" "${state_root}/${a}" "$a"
 a_api="^/ekklesia-${a}-api-1 "
 a_containers="$(instance_state "$a" | grep '^/')"
 installer a-before-the-report 3 install --answers "${stage}/answers/a.env"
-expect_output "an installation from before the report" "==> [7/24] compose: Compose files"
+expect_output "an installation from before the report" "==> [7/25] compose: Compose files"
 expect_output "an installation from before the report" "Storage encryption: 5 of 5 local locations not confirmed (last recorded inspection)"
 a_containers_after="$(instance_state "$a" | grep '^/')"
 [[ "$(grep -v -- "$a_api" <<<"$a_containers_after")" == "$(grep -v -- "$a_api" <<<"$a_containers")" ]] ||
@@ -1171,7 +1172,7 @@ docker restart "ekklesia-${h}-routing-1" >/dev/null
 [[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "H did not answer after its routing service restarted."
 h_before="$(instance_state "$h" "$short_state_root")"
 installer h-again 0 install --answers "${stage}/answers/h.env"
-for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress tunnel backup-destination backup-service backup-repositories backup-job backup-schedule owner backup-recovery publish; do
+for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress tunnel backup-destination backup-service backup-repositories backup-job backup-schedule module-requests owner backup-recovery publish; do
   expect_output "H, again" "${step}: done, and verified again"
 done
 expect_output "H, again" "Local readiness: verified through the routing endpoint."
@@ -4585,7 +4586,7 @@ output="$(host stub-docker "record-environment=${stage}/docker-environment-b" --
   fail "B's run with A's settings in its environment failed."
 }
 caller_environment=()
-expect_output "a changed limit" "==> [7/24] compose: Compose files"
+expect_output "a changed limit" "==> [7/25] compose: Compose files"
 seen="$(hrun cat "${stage}/docker-environment-b")"
 calls="$(grep -c '^---$' <<<"$seen")"
 ((calls > 10)) || fail "the recording stub saw only ${calls} docker commands."
@@ -5619,7 +5620,7 @@ pass "through the operator's proxy at its address, over verified HTTPS: the Dash
 
 x_before="$(instance_state "$x")"
 installer x-again 0 install --answers "${stage}/answers/x-ca.env"
-for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress tunnel backup-destination backup-service backup-repositories backup-job backup-schedule owner backup-recovery publish; do
+for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress tunnel backup-destination backup-service backup-repositories backup-job backup-schedule module-requests owner backup-recovery publish; do
   expect_output "X, again" "${step}: done, and verified again"
 done
 [[ "$(instance_state "$x")" == "$x_before" ]] || fail "a re-run of X changed its files or containers."
