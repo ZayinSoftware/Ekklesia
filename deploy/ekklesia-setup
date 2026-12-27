@@ -1063,16 +1063,16 @@ request_kit() {
 
 # setup_kit_values: what is on the kit's page, each name and value ended by a NUL.
 setup_kit_values() {
-  local credentials
+  local credentials number
   credentials="$(backup_credentials_file)"
+  number="$(setup_kit_number)" || return 1
   printf '%s\0' code "$(marker_get "$(setup_kit)" code)" made "$(marker_get "$(setup_kit)" made)" \
-    number "$(setup_kit_number)" \
+    number "$number" \
     address "$(setup_fact address)" share "$(recorded_backup share)" computer "$(backup_computer)" \
     username "$(sed -n 's/^username=//p' "$credentials")" password "$(sed -n 's/^password=//p' "$credentials")" \
     domain "$(sed -n 's/^domain=//p' "$credentials")"
 }
 
-# The last group on the copy says that there is one. Only now does the kit open anything.
 # setup_kit_number: the first one's, or the next. A new kit whose work was stopped keeps the one it has.
 setup_kit_number() {
   if [[ "$(setup_fact job)" != renew ]]; then
@@ -1083,6 +1083,8 @@ setup_kit_number() {
     new_kit_number
   fi
 }
+
+# The last group on the copy says that there is one. Only now does the kit open anything.
 request_kept() {
   local code
   [[ "$(setup_fact stage)" == kit ]] || {
