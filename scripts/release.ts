@@ -4956,7 +4956,7 @@ async function main(argv: readonly string[]): Promise<void> {
       const recordText = await readListedFile(environment, FIRST_PARTY_MODULE_RELEASES_FILE);
       const records =
         recordText === ""
-          ? { problems: [], records: [] }
+          ? { problems: [], records: [], unreleased: [] }
           : moduleReleaseRecordsFromFile(recordText);
       if (records.problems.length > 0) throw new ReleaseRefusal(records.problems);
       const version = (process.env.RELEASE_VERSION ?? "").trim();
@@ -4967,6 +4967,7 @@ async function main(argv: readonly string[]): Promise<void> {
       );
       const verdict = await firstPartyModuleRangeVerdict(environment, version, modules, contracts, {
         records: records.records,
+        unreleased: records.unreleased,
         verify: pinnedModuleVerifier({ directory: verification }),
       }).finally(() => rm(verification, { force: true, recursive: true }));
       for (const line of verdict.basis) process.stdout.write(`${line}\n`);
