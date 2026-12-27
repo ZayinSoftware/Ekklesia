@@ -5,6 +5,7 @@ import type {
   ReactNode,
   Ref,
   SelectHTMLAttributes,
+  TextareaHTMLAttributes,
 } from "react";
 import { useId } from "react";
 import { classNames } from "./class-names.js";
@@ -124,6 +125,23 @@ export function TextInput(props: TextInputProps): ReactElement {
   const { className, type = "text", ...rest } = props;
   return (
     <input {...rest} className={classNames("ek-control", "ek-focusable", className)} type={type} />
+  );
+}
+
+export interface TextAreaProps extends TextareaHTMLAttributes<HTMLTextAreaElement> {
+  readonly ref?: Ref<HTMLTextAreaElement>;
+}
+
+/** Text of more than one line, such as a message or a description. It opens `rows` lines tall (four
+ * unless the caller says), and a person can drag it taller, never wider than its field. */
+export function TextArea(props: TextAreaProps): ReactElement {
+  const { className, rows = 4, ...rest } = props;
+  return (
+    <textarea
+      {...rest}
+      className={classNames("ek-control", "ek-control--multiline", "ek-focusable", className)}
+      rows={rows}
+    />
   );
 }
 

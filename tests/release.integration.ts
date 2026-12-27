@@ -833,7 +833,8 @@ async function landOnMain(
 beforeAll(async () => {
   github = new FakeGitHub({ root: path.join(work, "github") });
   origins = await github.start();
-  admin = github.addUser("org-owner", { orgAdmin: true }).token;
+  // GitHub writes a ruleset's times in a person's own time zone, and in UTC for the release App.
+  admin = github.addUser("org-owner", { orgAdmin: true, timeZone: "America/Chicago" }).token;
   github.addUser(MAINTAINER);
   github.addUser("a-writer");
   github.createRepository({ immutableReleases: true, name: "Ekklesia", owner: OWNER });
@@ -1334,11 +1335,15 @@ describe("release 0.2.12: a run that dies is finished by a new run, with trusted
     expect((await prepareJob(first)).code).toBe(0);
     const recorded = await release(first, "record", { token: appToken() });
     expect(recorded.code, recorded.stderr).toBe(0);
-    // A maintainer refines the notes in the draft meanwhile, and a change lands on main.
+    // A maintainer refines the notes in the draft meanwhile, and a change lands on main. GitHub's
+    // editor names the tag with every edit, as it must: an edit without it unbinds a draft's tag.
     const draft = (await adminApi<ReleaseObject[]>("GET", "/releases")).find(
       (entry) => entry.tag_name === "v0.2.12",
     ) as ReleaseObject;
-    await adminApi("PATCH", `/releases/${draft.id}`, { body: "Written by a person." });
+    await adminApi("PATCH", `/releases/${draft.id}`, {
+      body: "Written by a person.",
+      tag_name: "v0.2.12",
+    });
     await landOnMain("Later work (#5)", (directory) =>
       writeFile(path.join(directory, "later.txt"), "5\n"),
     );
