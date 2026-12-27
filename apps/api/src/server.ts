@@ -63,6 +63,7 @@ import {
 import {
   composeObservedPermissions,
   createModuleConfigurationStore,
+  createModuleDoor,
   createModuleLifecycleStore,
   createModuleRequestResults,
   createModuleRequests,
@@ -268,7 +269,8 @@ export interface StartApiOptions {
    */
   readonly installationReportFile?: string | undefined;
   /** The deployment's raw `EKKLESIA_MODULE_REQUESTS_DIR`: how this server is asked to install and
-   * remove modules (ADR 0143). Unset, Discover says that modules can't be added here. */
+   * remove modules, and how it has the API wait while it does (ADR 0143). Unset, nothing on this server
+   * changes them, and Discover says so. */
   readonly moduleRequestsDirectory?: string | undefined;
   /** The image's own revision (`EKKLESIA_BUILD_REVISION`, ADR 0082), named beside a development
    * build's version in Settings → System. */
@@ -443,7 +445,8 @@ function bindServer(
  *    rediscovering modules a second time — passing the manifest-selected service map.
  * 6. Create the Hono application, mounting the started module runtime's published routes, publishing
  *    UI for that same eligible set, and passing the same per-module service map to HTTP handlers.
- * 7. Bind the Node HTTP server.
+ * 7. While this server's installer changes a module, wait for it to decide (`createModuleDoor`).
+ * 8. Bind the Node HTTP server.
  *
  * Discovery and permission composition happen before any pool, Better Auth instance, module
  * entrypoint import, or HTTP server exists, so a discovery or composition failure — an invalid
@@ -683,15 +686,23 @@ export async function startApi(
   // The registry against the permission records (ADR 0076 §11, ADR 0087 §2–§3): each permission
   // that is new, went missing, returned, or changed its declaration, from the same discovered modules
   // the registry is composed from, with this start's correlation id, which the module records above
-  // share. Best effort, like the inventory: nothing reads the records for authorization yet.
-  const permissionRecordReconciliation = await startPermissionRecordReconciliation({
+  // share. Best effort, like the inventory. Only what is new here: the rest is compared once every
+  // module has started and stays (below), so a change that is undone takes nobody's access away
+  // (ADR 0143 §6).
+  const permissionRecordOptions = {
     db: databaseHandle.authorization,
     input: {
       actor: { kind: "system" },
       audit: { correlationId: startupCorrelationId },
       observed: composeObservedPermissions(inventory.modules),
     },
-    log: (line) => console.error(line),
+    log: (line: string) => console.error(line),
+  } as const;
+  const newPermissionRecords = await startPermissionRecordReconciliation({
+    ...permissionRecordOptions,
+    input: { ...permissionRecordOptions.input, onlyNew: true },
+    // The whole comparison writes what this could not, and says so.
+    log: () => undefined,
   });
 
   // Relationship grants (ADR 0096): one writer, bound per module, for modules on the Database ABI,
@@ -971,6 +982,18 @@ export async function startApi(
     ...options.nodeServerTimeoutOverride,
   };
 
+  // Every module has started, and nobody has been answered. When this start is part of a change of
+  // modules, the installer decides now whether the change stays (ADR 0143 §5).
+  await createModuleDoor(options.moduleRequestsDirectory).untilOpen(() =>
+    console.error(
+      "Every module has started. Nobody is answered until the installer has decided that the change of modules stays (ADR 0143).",
+    ),
+  );
+  // Whatever is installed now stays, so the whole comparison.
+  await newPermissionRecords.stop();
+  const permissionRecordReconciliation =
+    await startPermissionRecordReconciliation(permissionRecordOptions);
+
   let server: ServerType;
   try {
     server = await bindServer(app, config.host, config.port, clientAddressResolver, timeouts);
@@ -979,6 +1002,7 @@ export async function startApi(
     await safeCloseStorage(storageProvider);
     await safeCloseMail(mailProvider);
     await securityAuditRecorder.stop().catch(() => undefined);
+    await permissionRecordReconciliation.stop().catch(() => undefined);
     await safeCloseDatabase(databaseHandle);
     throw error;
   }

@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -1255,6 +1255,42 @@ describe("Ekklesia API module runtime startup and shutdown", () => {
     ]);
 
     await running.shutdown();
+  });
+
+  it("starts every module and binds no server until the installer has decided that a change stays (ADR 0143 §5)", async () => {
+    const modulesDirectory = await createTemporaryModulesDirectory();
+    const recorder = createEventRecorder();
+    await createWorkingFixtureModule(modulesDirectory, "alpha", recorder);
+    mockPoolAndAuth();
+    mockSuccessfulServe();
+    const requests = await mkdtemp(path.join(tmpdir(), "ekklesia-module-requests-"));
+    temporaryDirectories.push(requests);
+    await Promise.all(["asked", "told"].map((part) => mkdir(path.join(requests, part))));
+    const closed = path.join(requests, "told", "closed");
+    await writeFile(closed, "closed\n");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      const starting = startApi(validConfig(), {
+        moduleRequestsDirectory: requests,
+        modulesDirectoryOverride: modulesDirectory,
+      });
+      await vi.waitFor(() => readFile(path.join(requests, "asked", "started")));
+      expect(recorder.events).toEqual(["alpha:register", "alpha:start"]);
+      // Long enough for it to have looked again.
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect(serveMock).not.toHaveBeenCalled();
+      expect(logged).toHaveBeenCalledWith(
+        "Every module has started. Nobody is answered until the installer has decided that the change of modules stays (ADR 0143).",
+      );
+
+      await rm(closed);
+      const running = await starting;
+      expect(serveMock).toHaveBeenCalledTimes(1);
+      await running.shutdown();
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("gives a module's HTTP handler the exact same database facade object its own start hook received", async () => {

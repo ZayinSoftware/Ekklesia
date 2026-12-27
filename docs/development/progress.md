@@ -1057,10 +1057,11 @@ milestone) has two parts. On the server, `ekklesia-install maintenance modules` 
 the catalog's modules about once a day. It checks each one's release authorization, package and
 migration plan, and keeps the newest that suits as an offer. It installs exactly the offer it is asked
 for, or removes a module and keeps its data. A change that fails is undone, and one that a power cut
-interrupts is finished or undone when the host is back. The API stops at once when it is told to, even
-while an open page keeps asking. **Settings → Discover** and **Installed** ask for it: the owner sees in
-plain words what a module can do, and follows the change to its end, also over the seconds the API is
-away ([Modules from the Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
+interrupts is finished or undone when the host is back. The API answers nobody until the change is
+decided, and nothing undoes it from then on. The API stops at once when it is told to, even while an
+open page keeps asking. **Settings → Discover** and **Installed** ask for it: the owner sees in plain
+words what a module can do, and follows the change to its end, also over the seconds the API is away
+([Modules from the Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
 
 ## Stage 2: accounts, access, and data protection
 

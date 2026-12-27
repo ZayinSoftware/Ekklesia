@@ -23648,13 +23648,17 @@ upgrade_check_blocked=()
 #   2. the journal, `<STATE_ROOT>/<instance>/module-change.journal`. While it is there, nothing else
 #      starts or changes the instance (refuse_changing_modules);
 #   3. the API stopped; the package put in module storage, or taken out of it; the approved migrations
-#      applied, in one transaction, and no others; the API started;
-#   4. done when the API is healthy, every module with it, and Doctor finds nothing it did not find
-#      before; then the modules record says what is installed, and the journal goes.
-# Whatever fails after the journal undoes the change: module storage as it was, and the API started
-# again. Killed anywhere, the next run finishes the change or undoes it (module_change_resume); an API
-# that was stopped stays stopped until then, a restart of the host included. A module's tables stay
-# whatever happens to its package, as ADR 0048 has it.
+#      applied, in one transaction, and no others;
+#   4. the API started behind a closed door (`module-requests/told/closed`): it starts every module, says
+#      so (`asked/started`), and answers nobody (core/src/modules/module-door.ts). Doctor is asked too;
+#   5. the change decided: the journal says so, on the disk, and only then is the door opened;
+#   6. the modules record made to say what is installed, and the journal gone.
+# Whatever fails before the change is decided undoes it: module storage as it was, and the API started
+# again. Once it is decided it is only ever finished, for from then on people may be using it: nothing
+# may put anything back over what they do. Undoing has such a point of its own, before the API starts
+# with what was put back. Killed anywhere, the next run does the one or the other (module_change_resume);
+# until then an API that was stopped stays stopped, and one that was started waits behind the door, a
+# restart of the host included. A module's tables stay whatever happens to its package, as ADR 0048 has it.
 #
 # **When.** Three systemd units, this installation's own: a path unit that starts the service while
 # anything is asked, a timer that starts it every hour, and the service itself, which also starts with
@@ -23679,6 +23683,8 @@ readonly MODULE_RELEASES_TRIED=5
 readonly MODULE_LOCK_WAIT_SECONDS=$((7 * 3600))
 # How long the API may take to be healthy with a changed set of modules, before the change is undone.
 readonly MODULE_START_SECONDS=180
+# How long a change waits for the platform to be healthy before it begins.
+readonly MODULE_HEALTHY_SECONDS=60
 # What stays free on the disk that holds module storage, beside twice the module's own size.
 readonly MODULE_FREE_KILOBYTES=$((512 * 1024))
 
@@ -23687,6 +23693,10 @@ module_asked_directory() { printf '%s/asked' "$(module_requests_directory)"; }
 module_told_directory() { printf '%s/told' "$(module_requests_directory)"; }
 module_offers_directory() { printf '%s/module-offers' "$state_directory"; }
 module_looked_file() { printf '%s/looked' "$(module_offers_directory)"; }
+# The door: `closed` while a change is not decided, where the API can only read; and what the API answers
+# it with once every module has started.
+module_door_file() { printf '%s/closed' "$(module_told_directory)"; }
+module_started_file() { printf '%s/started' "$(module_asked_directory)"; }
 module_change_directory() { printf '%s/module-change' "$state_directory"; }
 module_change_file() { printf '%s/module-change.journal' "$state_directory"; }
 recorded_module_change() { marker_get "$(module_change_file)" "$1"; }
@@ -23876,7 +23886,10 @@ read_module_requests() {
   module_requests=()
   while IFS= read -r -d '' entry; do
     name="${entry#* }"
-    if [[ "$name" =~ $MODULE_REQUEST_NAME ]] && ((${#name} <= 200 && ${#module_requests[@]} < MODULE_REQUESTS_MOST)); then
+    if [[ "$name" == started ]]; then
+      # The API's answer to a closed door, no request; one that waits there says it again.
+      rm -rf -- "${directory:?}/${name}"
+    elif [[ "$name" =~ $MODULE_REQUEST_NAME ]] && ((${#name} <= 200 && ${#module_requests[@]} < MODULE_REQUESTS_MOST)); then
       module_requests+=("$name")
     else
       rm -rf -- "${directory:?}/${name}"
@@ -24332,7 +24345,8 @@ module_doctor() {
 # anything the installation uses.
 module_begin() {
   local failed
-  healthy api postgres object-storage ||
+  # One that has only just started, as after another change, may not be known to be healthy yet.
+  module_wait_for "$MODULE_HEALTHY_SECONDS" api postgres object-storage ||
     module_refuse BUSY "" "the API, the database or object storage is not healthy now, so no module is changed."
   failed="$(module_doctor)" ||
     module_refuse BUSY "" "Doctor could not say how the installation is now, so no module is changed."
@@ -24435,28 +24449,54 @@ module_stop_api() {
   die "the API could not be stopped (it is ${state}: $(live_writer_containers api))."
 }
 
-# module_start_api: starts the API with the modules in module storage, and waits until it is healthy,
-# which it is only once every module that is on has started. Fails when it is not in time, or when it has
-# ended twice already. The database and object storage first: a host that has just started may still be
-# bringing them up, and that is no fault of the module's.
-module_start_api() {
-  local waited=0 id restarts first=""
-  require_data_volumes
-  until healthy postgres object-storage; do
-    ((waited < MODULE_START_SECONDS)) || {
-      note "the database or object storage is not healthy, so the API is not started."
-      return 1
-    }
+# module_wait_for <seconds> <service>...: until they are healthy. Fails when they are not in time.
+module_wait_for() {
+  local seconds="$1" waited=0
+  shift
+  until healthy "$@"; do
+    ((waited < seconds)) || return 1
     without_lock sleep 1
     waited=$((waited + 1))
   done
-  waited=0
+}
+
+# module_close_door: the API answers nobody from its next start on, until module_open_door.
+module_close_door() { printf 'closed\n' | write_file "$(module_door_file)" 640 0:1000; }
+module_open_door() {
+  rm -f -- "$(module_door_file)"
+  sync -- "$(module_told_directory)"
+  rm -f -- "$(module_started_file)"
+}
+
+# module_api_up: whether the API says that every module has started, behind a closed door; whether it is
+# healthy, which it is only then, behind an open one.
+module_api_up() {
+  if [[ -e "$(module_door_file)" ]]; then
+    [[ -e "$(module_started_file)" ]]
+  else
+    healthy api
+  fi
+}
+
+# module_start_api: starts the API with the modules in module storage, and waits until every module that
+# is on has started. Fails when they have not in time, or when the API has ended twice already. The
+# database and object storage first: a host that has just started may still be bringing them up, and that
+# is no fault of the module's.
+module_start_api() {
+  local waited=0 id restarts first=""
+  require_data_volumes
+  module_wait_for "$MODULE_START_SECONDS" postgres object-storage || {
+    note "the database or object storage is not healthy, so the API is not started."
+    return 1
+  }
+  # Said by an earlier start; one that waits behind the door now says it again.
+  rm -f -- "$(module_started_file)"
   compose up --detach --no-deps api >"$state_directory/logs/module-start.log" 2>&1 || {
     tail -n 5 -- "$state_directory/logs/module-start.log" >&2
     return 1
   }
   while ((waited < MODULE_START_SECONDS)); do
-    ! healthy api || return 0
+    ! module_api_up || return 0
     id="$(compose ps --all --quiet api 2>/dev/null)" || id=""
     restarts="$(docker inspect --format '{{.RestartCount}}' "${id:-none}" 2>/dev/null)" || restarts=0
     [[ -n "$first" ]] || first="$restarts"
@@ -24535,16 +24575,28 @@ module_go_on() {
   fi
   if [[ "$(recorded_module_change step)" == starting ]]; then
     tell_module_request working starting
-    module_start_api || die "the API did not become healthy with the change."
-    [[ "$module_verb" == restart ]] || module_doctor_agrees || die "the installation is not well with the change."
+    # On the disk before the API starts, so also one that a restart of the host starts finds it.
+    module_close_door
+    module_start_api || die "the API did not start with the change."
     fault_point module-change started
-    module_change_set step recording
+    [[ "$module_verb" == restart ]] || module_doctor_agrees || die "the installation is not well with the change."
+    fault_point module-change checked
+    module_change_set step decided
   fi
-  fault_point module-change recording
+  # Decided: it is on the disk, whichever run wrote it, and what could undo the change goes, before
+  # anybody is answered.
+  sync -- "$(module_change_file)" "$state_directory"
+  fault_point module-change decided
+  rm -rf -- "$(module_change_directory)"
+  sync -- "$state_directory"
+  fault_point module-change final
+  module_open_door
+  fault_point module-change answering
   case "$module_verb" in
   install) write_modules_without "$module_name" "$(recorded_module_change pin)" "$(recorded_module_change package)" ;;
   remove) write_modules_without "$module_name" ;;
   esac
+  fault_point module-change recorded
   module_close
 }
 
@@ -24559,6 +24611,26 @@ module_close() {
 # module_undo: module storage as it was, and the API started with it. Fails while it cannot be put back,
 # and the journal stays; a server put back whose API is still not healthy is told as such.
 module_undo() {
+  [[ "$(recorded_module_change step)" == undone ]] || module_put_back
+  # Put back, once and for all: it is on the disk, and what it was put back from goes, before anybody is
+  # answered.
+  sync -- "$(module_change_file)" "$state_directory"
+  rm -rf -- "$(module_change_directory)"
+  sync -- "$state_directory"
+  fault_point module-change put-back
+  module_open_door
+  if module_start_api; then
+    say "The change was undone: module ${module_name} is as it was, and the API is healthy."
+  else
+    printf 'NOT_UNDONE \n' >"${state_directory}/.module-undo"
+    note "module ${module_name} is as it was, but the API is not healthy. Look at: docker compose ${compose_args[*]} logs api"
+  fi
+  fault_point module-change undone
+  module_close
+}
+
+# module_put_back: everything the change made different, as it was, with the API stopped.
+module_put_back() {
   local storage="$state_directory/modules" removed
   removed="$(module_change_directory)/previous/${module_name}"
   tell_module_request working undoing
@@ -24582,14 +24654,7 @@ module_undo() {
   sync -- "$storage"
   # The runtime role's rights as they were, too.
   [[ "$module_verb" == restart ]] || module_migrate_undone
-  if module_start_api; then
-    say "The change was undone: module ${module_name} is as it was, and the API is healthy."
-  else
-    printf 'NOT_UNDONE \n' >"${state_directory}/.module-undo"
-    note "module ${module_name} is as it was, but the API is not healthy. Look at: docker compose ${compose_args[*]} logs api"
-  fi
-  fault_point module-change undone
-  module_close
+  module_change_set step undone
 }
 
 # module_migrate_undone: nothing is applied; only the runtime role's rights follow what is installed.
@@ -24637,26 +24702,41 @@ module_change() {
     tell_module_request "done"
     say "Module ${module_name}: done (${module_verb})."
   else
-    module_undo_now
+    module_settle
   fi
 }
 
+# module_settle: an attempt at the change ended without ending it. It is undone, unless it is decided:
+# then what is left of it is the next run's.
+module_settle() {
+  if [[ "$(recorded_module_change step)" == decided ]]; then
+    module_changes_failed=1
+    note "the change of module ${module_name} stays, but could not be finished yet; it is tried again."
+    return 0
+  fi
+  module_undo_now
+}
+
 # module_change_resume: a change a killed run left. Before the API was started with it, it is undone;
-# from there on it is finished, if the API is healthy with it.
+# from there on it is finished, unless it is not decided and the installation is not well with it.
 module_change_resume() {
-  module_change_open || return 0
+  module_change_open || {
+    # Nothing waits for a decision.
+    [[ ! -e "$(module_door_file)" ]] || module_open_door
+    return 0
+  }
   module_request="$(recorded_module_change request)"
   module_verb="$(recorded_module_change verb)"
   module_name="$(recorded_module_change module)"
   note "a change was interrupted: $(module_change_words)."
-  if [[ "$(recorded_module_change step)" == starting || "$(recorded_module_change step)" == recording ]]; then
+  if [[ "$(recorded_module_change step)" == starting || "$(recorded_module_change step)" == decided ]]; then
     module_attempt module_go_on
     if ! module_change_open; then
       tell_module_request "done"
       return 0
     fi
   fi
-  module_undo_now
+  module_settle
 }
 
 # --- Command: maintenance modules ---
@@ -24664,7 +24744,7 @@ module_change_resume() {
 # done, and a look for releases when one is due. It waits for another run to release the instance's lock,
 # and exits 1 only while a change can be neither finished nor undone.
 command_maintenance_modules() {
-  local name changed looks resumed
+  local name changed changed_any="" looks resumed
   require_root
   exec {lock_fd}>>"$lock_file"
   if ! wait_for_lock; then
@@ -24695,6 +24775,7 @@ command_maintenance_modules() {
   install -d -m 700 -o root -g root -- "$(module_offers_directory)"
   load_module_answers
   resumed="$(recorded_module_change module)"
+  changed_any="$resumed"
   [[ "$(recorded_module_change verb)" != restart ]] || resumed=""
   module_change_resume
   settle_told_requests
@@ -24718,6 +24799,7 @@ command_maintenance_modules() {
         continue
       fi
       take_module_request "$name"
+      changed_any=1
       module_change
       if ((module_changes_failed)); then
         refuse_module_requests
@@ -24739,6 +24821,9 @@ command_maintenance_modules() {
     fi
   done
   module_request="" module_verb="" module_name=""
+  # Decided changes stay, whatever the API does afterwards; the log says when it isn't well.
+  [[ -z "$changed_any" ]] || module_wait_for "$MODULE_START_SECONDS" api ||
+    note "the API is not healthy after the change. Look at: docker compose ${compose_args[*]} logs api"
   ! module_look_due || module_look
 }
 

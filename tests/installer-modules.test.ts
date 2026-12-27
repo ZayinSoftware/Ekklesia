@@ -287,9 +287,18 @@ class ModuleHost {
     return this.installation.lines("calls");
   }
 
-  /** Nothing of a change is left: no journal, nothing it held, the API running. */
+  /** Whether the API answers anyone: it runs, and its door is open. */
+  async answers(): Promise<boolean> {
+    return (
+      (await this.read("api")) === "running\n" &&
+      !(await this.installation.exists(`${REQUESTS}/told/closed`))
+    );
+  }
+
+  /** Nothing of a change is left: no journal, nothing it held, the API running and its door open. */
   async settled(): Promise<void> {
     expect(await this.read(JOURNAL)).toBeUndefined();
+    expect(await this.installation.exists(`${REQUESTS}/told/closed`)).toBe(false);
     expect(await this.installation.exists("state/module-change")).toBe(false);
     expect(await this.read("api")).toBe("running\n");
   }
@@ -799,17 +808,24 @@ describe("a change that fails, or is cut off", () => {
     expect(await host.installed()).toEqual([]);
   });
 
-  // Before the API was started with the change, it is put back; from there on it is finished.
-  const POINTS: readonly [string, "undone" | "finished"][] = [
-    ["opened", "undone"],
-    ["stopped", "undone"],
-    ["changed", "undone"],
-    ["migrated", "undone"],
-    ["started", "finished"],
-    ["recording", "finished"],
+  // Before the API was started with the change, it is put back; from there on it is finished. Nobody is
+  // answered from the moment the API is stopped until the change is decided and nothing can undo it.
+  const POINTS: readonly [string, "undone" | "finished", "answers" | "silent"][] = [
+    ["opened", "undone", "answers"],
+    ["stopped", "undone", "silent"],
+    ["changed", "undone", "silent"],
+    ["migrated", "undone", "silent"],
+    ["started", "finished", "silent"],
+    ["checked", "finished", "silent"],
+    ["decided", "finished", "silent"],
+    ["final", "finished", "silent"],
+    ["answering", "finished", "answers"],
+    ["recorded", "finished", "answers"],
   ];
 
-  it.each(POINTS)("an installation cut off once %s is %s by the next run", async (point, end) => {
+  it.each(
+    POINTS,
+  )("an installation cut off once %s is %s by the next run, and the API %s", async (point, end, api) => {
     const host = await ModuleHost.create([SIGNAGE]);
     await host.release(CALENDAR);
     await host.ask("look");
@@ -818,6 +834,7 @@ describe("a change that fails, or is cut off", () => {
     await host.serve(point);
     expect(await host.told(request)).toMatchObject({ state: "working" });
     expect(await host.read(JOURNAL)).toContain("module=calendar\n");
+    expect(await host.answers()).toBe(api === "answers");
     await host.serve();
     expect(await host.told(request)).toMatchObject(end === "finished" ? DONE : failed("FAILED"));
     await host.settled();
@@ -834,11 +851,14 @@ describe("a change that fails, or is cut off", () => {
     }
   });
 
-  it.each(POINTS)("a removal cut off once %s is %s by the next run", async (point, end) => {
+  it.each(
+    POINTS,
+  )("a removal cut off once %s is %s by the next run, and the API %s", async (point, end, api) => {
     const host = await ModuleHost.create([SIGNAGE, CALENDAR]);
     await host.release(CALENDAR);
     const request = await host.ask("remove", "calendar");
     await host.serve(point);
+    expect(await host.answers()).toBe(api === "answers");
     await host.serve();
     expect(await host.told(request)).toMatchObject(end === "finished" ? DONE : failed("FAILED"));
     await host.settled();
@@ -849,20 +869,93 @@ describe("a change that fails, or is cut off", () => {
   });
 
   it.each([
-    "undoing",
-    "undone",
-  ])("an undoing cut off once %s is undone by the next run", async (point) => {
+    ["undoing", "undoing"],
+    ["put-back", "undone"],
+    ["undone", "undone"],
+  ])("an undoing cut off once %s is undone by the next run", async (point, step) => {
     const host = await ModuleHost.create([SIGNAGE]);
     await host.release({ ...CALENDAR, flags: ["does-not-start"] });
     await host.ask("look");
     await host.serve();
     const request = await host.ask("install", "calendar", await host.offer("calendar"));
     await host.serve(point);
-    expect(await host.read(JOURNAL)).toContain("step=undoing\n");
+    expect(await host.read(JOURNAL)).toContain(`step=${step}\n`);
+    // Once somebody may be using what was put back, nothing is left that could put anything back again.
+    expect(await host.answers()).toBe(point === "undone");
+    expect(await host.installation.exists("state/module-change")).toBe(point === "undoing");
     await host.serve();
     expect(await host.told(request)).toMatchObject({ state: "failed" });
     await host.settled();
     expect(await host.installed()).toEqual(["signage"]);
+  });
+
+  it.each([
+    "started",
+    "checked",
+  ])("undoes one cut off once %s that the installation isn't well with any more", async (point) => {
+    const host = await ModuleHost.create([SIGNAGE]);
+    await host.release(CALENDAR);
+    await host.ask("look");
+    await host.serve();
+    const request = await host.ask("install", "calendar", await host.offer("calendar"));
+    await host.serve(point);
+    const entered = await host.read("entered");
+    await writeFile(host.path("state/modules/calendar/does-not-start"), "");
+    // It says so again, if it is up.
+    await rm(host.path(`${REQUESTS}/asked/started`), { force: true });
+    await host.serve();
+    expect(await host.told(request)).toMatchObject(failed("NOT_STARTED"));
+    await host.settled();
+    expect(await host.installed()).toEqual(["signage"]);
+    // Nobody had used it with the module.
+    expect((await host.read("entered"))?.slice(entered?.length ?? 0)).not.toContain("calendar");
+  });
+
+  it("never undoes a decided change, whatever happens to the API afterwards", async () => {
+    for (const point of ["decided", "final", "answering", "recorded"]) {
+      const host = await ModuleHost.create([SIGNAGE]);
+      await host.release(CALENDAR);
+      await host.ask("look");
+      await host.serve();
+      const request = await host.ask("install", "calendar", await host.offer("calendar"));
+      await host.serve(point);
+      await writeFile(host.path("state/modules/calendar/does-not-start"), "");
+      const output = await host.serve();
+      expect(await host.told(request), point).toMatchObject(DONE);
+      expect(output, point).toContain("the API is not healthy after the change");
+      expect(await host.installed(), point).toEqual(["calendar", "signage"]);
+      await host.settled();
+    }
+  });
+
+  it("keeps a decided change's journal while its record can't be written, and finishes it later", async () => {
+    const host = await ModuleHost.create([SIGNAGE]);
+    await host.release(CALENDAR);
+    await host.ask("look");
+    await host.serve();
+    const request = await host.ask("install", "calendar", await host.offer("calendar"));
+    const stuck = await host.run(
+      "write_modules_without() { return 1; }\ncommand_maintenance_modules",
+    );
+    expect(stuck.code, stuck.output).toBe(1);
+    expect(stuck.output).toContain("stays, but could not be finished yet");
+    expect(await host.read(JOURNAL)).toContain("step=decided\n");
+    expect(await host.answers()).toBe(true);
+    await host.serve();
+    expect(await host.told(request)).toMatchObject(DONE);
+    expect(await host.pinned()).toEqual(["signage 0.4.0", "calendar 0.1.0"]);
+    await host.settled();
+  });
+
+  it("opens a door that was left closed without a change", async () => {
+    const host = await ModuleHost.create([SIGNAGE]);
+    await host.write(`${REQUESTS}/told/closed`, "closed\n");
+    await host.write(`${REQUESTS}/asked/started`, "");
+    const output = await host.serve();
+    expect(await host.answers()).toBe(true);
+    // What the API answers the door with is no request, and nothing to wonder about.
+    expect(output).not.toContain("something that is no request");
+    expect(await host.installation.exists(`${REQUESTS}/asked/started`)).toBe(false);
   });
 
   it("keeps an unfinished change's journal while it can't be put back, and tries again", async () => {

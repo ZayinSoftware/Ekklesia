@@ -5336,6 +5336,18 @@ m_database() { # m_database <SQL>: as the superuser, through the container's own
   docker exec "$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=postgres")" \
     sh -c 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' x "$1"
 }
+m_api() { docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api"; }
+m_answers() { # whether the API answers anyone
+  docker exec "$(m_api)" node -e "fetch('http://127.0.0.1:3000/api/v1/health/live').then(() => process.exit(0), () => process.exit(1))"
+}
+m_waits_unanswered() { # m_waits_unanswered <when>: every module has started, and the API answers nobody
+  for _ in $(seq 1 60); do
+    ! hrun test -e "${m_requests}/asked/started" || break
+    sleep 1
+  done
+  hrun test -e "${m_requests}/asked/started" || fail "the API does not say that every module has started, $1."
+  ! m_answers || fail "the API answers $1."
+}
 m_running() {
   [[ "$(docker ps --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api" --format '{{.Status}}')" == *"(healthy)"* ]]
 }
@@ -5392,16 +5404,27 @@ hrun sh -c '! test -e "$1/module-change.journal" && ! test -e "$1/module-change"
 m_running || fail "the API is not healthy once a cut-off installation was undone."
 pass "an offer that was never made installs nothing; an installation cut off with the API stopped keeps every other run out, and the next one undoes it and starts the API again"
 
+# Cut off once everything about it is well, but before it is decided. Nobody may be answered then: not by
+# an API that is started again by itself either, as after a power cut.
 m_ask "install.example.${offer}"
+fault=module-change:checked
+m_module_run cut-off-undecided 137
+fault=""
+m_waits_unanswered "before an installation is decided"
+waiting="$(m_api)"
+docker stop "$waiting" >/dev/null && hrun rm "${m_requests}/asked/started" && docker start "$waiting" >/dev/null ||
+  fail "the API's container could not be started again."
+m_waits_unanswered "before an installation is decided, once it was started again by itself"
 m_module_run install 0
 expect_told "an installation" done "$none_told"
+m_answers || fail "the API does not answer once the installation is decided."
 m_running || fail "the API is not healthy with the module installed."
 [[ "$(hrun cat "$m_record")" == "$before" ]] || fail "the record of a module installed again is not what its first install recorded."
 [[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal'")" == 1 ]] ||
   fail "a module installed again did not find its data."
 installer m-after-modules 3 install --answers "${stage}/answers/m-install.env"
 expect_output "an install after a module change" "modules: done, and verified again"
-pass "the approved offer is installed: its record is exactly a first install's, it finds its data again, and an install run verifies it like any other"
+pass "an installation cut off once its module had started, with nobody answered until it is decided, is finished by the next run: its record is exactly a first install's, it finds its data again, and an install run verifies it like any other"
 
 step "First use: the password breach check, and the initial owner"
 hrun grep -qx 'password-breach-check=off' "${etc_root}/${m}/first-use" ||
@@ -5415,7 +5438,6 @@ installer m-breach-implicit 1 install --answers "${stage}/answers/m-breach-chang
 expect_output "an implicit change" "An install run never changes it: use ekklesia-install configure --password-breach-check <value>."
 [[ "$(instance_state "$m")" == "$before" ]] || fail "a refused change of the breach check changed M."
 pass "the breach check is off by default and recorded; an install run that would change it is refused, changing nothing"
-m_api() { docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api"; }
 m_api_breach_check() {
   docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(m_api)" | sed -n 's/^EKKLESIA_PASSWORD_BREACH_CHECK=//p'
 }

@@ -9,7 +9,7 @@
 #   migrations             its migrations, `<identity>@<SHA-256>` each
 #   refused                the image's verifier refuses it
 #   clashes                the platform's checks refuse it beside the other modules
-#   does-not-start         the API is never healthy with it
+#   does-not-start         the API ends again and again with it
 #   makes-doctor-fail      Doctor fails `module.tables` with it
 #   migration-fails        its migrations are refused by the database
 # A release is a tar of that directory, in $WORK/releases/<id>/<version>/<file>.
@@ -115,8 +115,12 @@ compose() {
   "up --detach --no-deps api")
     echo running >"$WORK/api"
     echo 0 >"$WORK/restarts"
+    host_api || true
     ;;
-  "ps --all --quiet api") echo api ;;
+  "ps --all --quiet api")
+    host_api || true
+    echo api
+    ;;
   "logs "*) echo "What the API said." ;;
   *) return 1 ;;
   esac
@@ -126,18 +130,29 @@ docker() {
   cat -- "$WORK/restarts"
 }
 writer_state() { cat -- "$WORK/api"; }
+# host_api: what the API does while it runs. It starts every module that is on, or ends and is started
+# again; behind a closed door it then says so and nothing else, and otherwise somebody uses it: what they
+# enter is in $WORK/entered.
+host_api() {
+  local module
+  [[ "$(cat -- "$WORK/api")" == running ]] || return 1
+  for module in "$state_directory"/modules/*/; do
+    [[ -e "$module/does-not-start" ]] || continue
+    ! grep -qxF "$(basename -- "$module")" "$WORK/turned-off" 2>/dev/null || continue
+    echo $(($(cat -- "$WORK/restarts") + 1)) >"$WORK/restarts"
+    return 1
+  done
+  if [[ -e "$(module_told_directory)/closed" ]]; then
+    : >"$(module_asked_directory)/started"
+    return 1
+  fi
+  printf 'with %s\n' "$(ls "$state_directory/modules" | paste -sd' ')" >>"$WORK/entered"
+}
 healthy() {
-  local service module
+  local service
   for service in "$@"; do
     [[ ! -e "$WORK/unhealthy-${service}" ]] || return 1
-    [[ "$service" == api ]] || continue
-    [[ "$(cat -- "$WORK/api")" == running ]] || return 1
-    for module in "$state_directory"/modules/*/; do
-      [[ -e "$module/does-not-start" ]] || continue
-      ! grep -qxF "$(basename -- "$module")" "$WORK/turned-off" 2>/dev/null || continue
-      echo $(($(cat -- "$WORK/restarts") + 1)) >"$WORK/restarts"
-      return 1
-    done
+    [[ "$service" != api ]] || host_api || return 1
   done
 }
 host_pending() {
