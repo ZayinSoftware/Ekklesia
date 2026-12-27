@@ -305,6 +305,84 @@ describe("a manifest v9 module's routes", () => {
     expect(document.activeElement).toBe(main);
   });
 
+  describe("when a module replaces its own address", () => {
+    /** Puts a text box in the module and the focus in it, as someone typing there would. */
+    function typeInModule(): { field: HTMLInputElement; focusedField: () => Element | null } {
+      const shadow = container.querySelector("[data-ekklesia-module-ui]")?.shadowRoot;
+      const moduleRoot = shadow?.querySelector("[data-ekklesia-module-ui-root]");
+      if (!shadow || !moduleRoot) {
+        throw new Error("no module root");
+      }
+      const field = document.createElement("input");
+      // Beside the fixture's own text, which it rewrites on every move.
+      moduleRoot.after(field);
+      field.focus();
+      return { field, focusedField: () => shadow.activeElement };
+    }
+
+    it("leaves someone typing in it where they are, at the same scroll position", async () => {
+      const { history, mounts } = await render("/signage/media");
+      const { field, focusedField } = typeInModule();
+      const scrollTo = vi.fn();
+      Object.defineProperty(document, "scrollingElement", {
+        configurable: true,
+        value: { scrollTo },
+      });
+      try {
+        await act(async () => {
+          navigationOf(mounts).navigate("media/a", { replace: true });
+          navigationOf(mounts).navigate("media/b", { replace: true });
+        });
+
+        expect(history.entries).toEqual(["/signage/media/b"]);
+        expect(focusedField()).toBe(field);
+        expect(scrollTo).not.toHaveBeenCalled();
+
+        // Only that address: the next page the module opens is a move again.
+        await act(async () => navigationOf(mounts).navigate("timelines"));
+
+        expect(document.activeElement).toBe(required("host-main-region"));
+        expect(scrollTo).toHaveBeenCalledTimes(1);
+      } finally {
+        Reflect.deleteProperty(document, "scrollingElement");
+      }
+    });
+
+    it("still moves focus to the page when nobody is working in the module", async () => {
+      const { mounts } = await render("/signage");
+      (document.activeElement as HTMLElement | null)?.blur();
+
+      await act(async () => navigationOf(mounts).navigate("playback", { replace: true }));
+
+      expect(document.activeElement).toBe(required("host-main-region"));
+    });
+
+    it("still moves focus when it opens another page and corrects that address at once", async () => {
+      const { history, mounts } = await render("/signage/media");
+      typeInModule();
+
+      await act(async () => {
+        navigationOf(mounts).navigate("timelines");
+        navigationOf(mounts).navigate("timelines/today", { replace: true });
+      });
+
+      expect(history.entries).toEqual(["/signage/media", "/signage/timelines/today"]);
+      expect(document.activeElement).toBe(required("host-main-region"));
+    });
+
+    it("still moves focus when the same address is opened from somewhere else later", async () => {
+      const { history, mounts } = await render("/signage/media");
+      typeInModule();
+      // Replaced by itself: nothing moved, and nothing is remembered past the next move.
+      await act(async () => navigationOf(mounts).navigate("media", { replace: true }));
+      await act(async () => navigationOf(mounts).navigate("timelines"));
+      typeInModule();
+      await act(async () => history.go(-1));
+
+      expect(document.activeElement).toBe(required("host-main-region"));
+    });
+  });
+
   it("keeps the exact page across a refresh", async () => {
     const history = createMemoryHostHistory("/signage");
     await render("/signage", { history });
