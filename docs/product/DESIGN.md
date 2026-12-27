@@ -228,6 +228,8 @@ Feedback appears where the change was made. §2.8 and §7 give the full rules.
 ## P11. Deleting
 
 - **Required.** §8 and decisions 32 and 33 apply as they stand. No page simplifies its confirmation while restyling.
+- **Required.** An event that has been published is cancelled, never deleted (§15.5).
+- **Exception.** An event that was never published is deleted at once, with **Undo**, because the server can restore it exactly. This stands until the deletion policy is decided.
 - **Open.** A clearer deletion policy is being prepared as its own decision (§27).
 
 ## P12. Shared components
@@ -1753,6 +1755,12 @@ A one-time guest registration also does **not** need to create a permanent Peopl
 
 If that person later creates an account or becomes a real contact/person record, Ekklesia may attempt a careful match/link rather than duplicating them.
 
+## 15.5 Cancelling and deleting
+
+Once an event has been published, it can only be cancelled. It stays on the calendar, marked as cancelled, so people who planned on it can see what happened. This holds for Public and Internal events, and also if the event is later taken back to a draft. The server refuses to delete it, so this never depends on a hidden button.
+
+An event that was never published can be deleted. So can a draft of changes to a published event, which leaves the published event as it is.
+
 ---
 
 # 16. Media and livestreaming
@@ -2212,6 +2220,7 @@ The following are considered locked unless intentionally revisited:
 104. Controls for choosing look like one family and keep their distinct meanings (P6).
 105. A familiar icon may be a button's only visible content when the button has an accessible name, visible focus, and a usable touch target, and does not wait for hover to appear (P5). The icon itself stays decorative, as decision 94 says.
 106. Undo is offered only where the system can really restore what was there (P9).
+107. A published event is cancelled, never deleted. Only an event that was never published can be deleted (§15.5).
 
 ---
 
