@@ -20,6 +20,14 @@ import {
   type DiscoveredModule,
   type ModuleRequestStatus,
 } from "@ekklesia/core/modules";
+import {
+  askToInstall,
+  askToLook,
+  askToRemove,
+  askToRestart,
+  readModuleInstaller,
+  readModuleRequest,
+} from "@ekklesia/shell";
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -236,6 +244,16 @@ function harness(
     return { body: JSON.parse(text), headers: response.headers, status: response.status, text };
   };
   return {
+    /** The Dashboard's own requests, as a signed-in owner's browser sends them. */
+    dashboard: {
+      apiBaseUrl: ORIGIN,
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const headers = new Headers(init?.headers);
+        headers.set("cookie", "session=owner");
+        headers.set("origin", ORIGIN);
+        return app.request(String(input), { ...init, headers });
+      }) as typeof fetch,
+    },
     get: (route = "", who = "owner", headers = {}) => send("GET", route, who, { headers }),
     post: (route: string, body?: unknown, who = "owner", headers = {}) =>
       send("POST", route, who, { body, headers }),
@@ -509,5 +527,36 @@ describe("asking", () => {
     expect([unheard.status, unheard.body]).toEqual([409, { code: "MODULE_INSTALLER_UNAVAILABLE" }]);
     expect(await asked()).toEqual([]);
     expect(records).toEqual([]);
+  });
+});
+
+describe("the Dashboard's own requests (`@ekklesia/shell`)", () => {
+  it("read all of what these routes answer, and ask for each change", async () => {
+    const { dashboard } = harness();
+    const view = await readModuleInstaller(dashboard);
+    expect(view.found.map(({ id, state }) => [id, state])).toEqual([
+      ["announcements", "ready"],
+      ["kiosk", "needs-module"],
+      ["people", "needs-platform"],
+    ]);
+    expect(view.installed.map(({ id }) => id)).toEqual(["countdown", "signage"]);
+
+    const told = path.join(directory, "told");
+    for (const [ask, file] of [
+      [() => askToInstall(dashboard, "announcements", DIGEST), `install.announcements.${DIGEST}`],
+      [() => askToRemove(dashboard, "countdown"), "remove.countdown"],
+      [() => askToRestart(dashboard, "countdown"), "restart.countdown"],
+      [() => askToLook(dashboard), "look"],
+    ] as const) {
+      const id = await ask();
+      expect(await asked()).toEqual([`${id}.${file}`]);
+      expect(await readModuleRequest(dashboard, id)).toMatchObject({ id, state: "waiting" });
+      expect((await readModuleInstaller(dashboard)).open).toMatchObject({ id });
+      // The server takes it, and is done.
+      await tell(id, { state: "done", step: null });
+      await rm(path.join(directory, "asked", `${id}.${file}`));
+      expect(await readModuleRequest(dashboard, id)).toMatchObject({ state: "done", step: null });
+      await rm(path.join(told, id));
+    }
   });
 });

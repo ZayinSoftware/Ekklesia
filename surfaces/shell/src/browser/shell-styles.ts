@@ -240,7 +240,7 @@ export const SHELL_STYLESHEET = `
   padding-inline-start: ${designToken("spacing.xs")};
 }
 
-/* A parent's children — a module's pages, Discover's Installed and Updates (ADR 0064). The guide
+/* A parent's children — a module's pages, Discover's Installed (ADR 0127). The guide
    line runs down from beneath the parent's icon, and the children's text starts past the parent's
    label, so the relationship reads at a glance. */
 .ek-shell-nav__children {
@@ -2376,10 +2376,12 @@ html:has(.ek-shell-mobile-bar) {
   position: relative;
 }
 
+.ek-shell-module-dialog:has(> .ek-shell-module-dialog__close) .ek-dialog__title,
 .ek-shell-upload-dialog .ek-dialog__title {
   padding-inline-end: ${designToken("control.height-md")};
 }
 
+.ek-shell-module-dialog__close,
 .ek-shell-upload-dialog__close {
   inset-block-start: ${designToken("spacing.lg")};
   inset-inline-end: ${designToken("spacing.lg")};
@@ -2428,6 +2430,292 @@ html:has(.ek-shell-mobile-bar) {
   .ek-shell-upload-dialog__pointer {
     display: none;
   }
+}
+
+/* Discover and Installed (ADR 0143): a card for each module there is to add, a row for each that is
+   there, and the window a change goes through. */
+.ek-shell-modules:focus {
+  outline: none;
+}
+
+.ek-shell-module-grid,
+.ek-shell-module-list {
+  list-style: none;
+  margin: 0;
+  max-width: 60rem;
+  padding: 0;
+}
+
+.ek-shell-module-grid {
+  display: grid;
+  gap: ${designToken("spacing.lg")};
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 16rem), 1fr));
+}
+
+.ek-shell-module-card,
+.ek-shell-module-list {
+  background: ${designToken("background.surface")};
+  border: ${designToken("border.width")} solid ${designToken("border.base")};
+  border-radius: ${designToken("radius.lg")};
+  box-shadow: ${designToken("shadow.sm")};
+  box-sizing: border-box;
+}
+
+.ek-shell-module-card {
+  display: grid;
+  gap: ${designToken("spacing.lg")};
+  grid-template-rows: auto 1fr auto;
+  min-width: 0;
+  padding: ${designToken("spacing.lg")};
+}
+
+.ek-shell-module-card h2,
+.ek-shell-module-row h2 {
+  font-size: ${designToken("typography.size-lg")};
+  font-weight: ${designToken("typography.weight-bold")};
+  line-height: ${designToken("typography.line-height-tight")};
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ek-shell-module-card p {
+  color: ${designToken("text.secondary")};
+  margin: ${designToken("spacing.xs")} 0 0;
+  overflow-wrap: anywhere;
+}
+
+.ek-shell-module-card__copy {
+  min-width: 0;
+}
+
+.ek-shell-module-card__end {
+  align-items: center;
+  display: flex;
+  min-height: ${designToken("control.height-lg")};
+}
+
+.ek-shell-module-tile {
+  background: ${designToken("accent.subtle")};
+  border-radius: ${designToken("radius.lg")};
+  color: ${designToken("accent.strong")};
+  display: grid;
+  flex: none;
+  height: ${designToken("control.height-lg")};
+  place-items: center;
+  width: ${designToken("control.height-lg")};
+}
+
+.ek-shell-module-state {
+  align-items: center;
+  color: ${designToken("text.secondary")};
+  display: inline-flex;
+  font-weight: ${designToken("typography.weight-medium")};
+  gap: ${designToken("spacing.sm")};
+}
+
+.ek-shell-module-state[data-state="saved"] svg {
+  color: ${designToken("text.success")};
+}
+
+.ek-shell-module-state[data-state="busy"] svg,
+.ek-shell-away svg {
+  /* Turns as the loading sign does; not at all when motion is reduced. */
+  animation: ek-spin calc(${designToken("motion.duration-ambient")} * 0.625) linear infinite;
+  color: ${designToken("accent.strong")};
+}
+
+.ek-shell-module-row {
+  align-items: center;
+  display: flex;
+  gap: ${designToken("spacing.lg")};
+  padding: ${designToken("spacing.md")} ${designToken("spacing.lg")};
+}
+
+.ek-shell-module-row + .ek-shell-module-row {
+  border-top: ${designToken("border.width")} solid ${designToken("border.divider")};
+}
+
+.ek-shell-module-row h2 {
+  font-size: ${designToken("typography.size-md")};
+}
+
+.ek-shell-module-row__copy {
+  align-items: center;
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: ${designToken("spacing.xs")} ${designToken("spacing.md")};
+  min-width: 0;
+}
+
+.ek-shell-module-look {
+  align-items: center;
+  color: ${designToken("text.secondary")};
+  display: flex;
+  flex-wrap: wrap;
+  font-size: ${designToken("typography.size-sm")};
+  gap: ${designToken("spacing.xs")} ${designToken("spacing.sm")};
+  margin: 0;
+}
+
+.ek-shell-root[data-layout="compact"] .ek-shell-module-card {
+  gap: ${designToken("spacing.md")} ${designToken("spacing.lg")};
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-rows: auto;
+}
+
+.ek-shell-root[data-layout="compact"] .ek-shell-module-card__end {
+  grid-column: 2;
+  min-height: 0;
+}
+
+.ek-shell-root[data-layout="compact"] .ek-shell-module-card__end .ek-button,
+.ek-shell-root[data-layout="compact"] .ek-shell-module-dialog .ek-dialog__actions .ek-button {
+  height: ${designToken("control.height-lg")};
+}
+
+.ek-shell-action-menu__list .ek-shell-menu__item[data-danger] {
+  color: ${designToken("text.danger")};
+}
+
+.ek-shell-module-dialog {
+  max-width: 29rem;
+  position: relative;
+}
+
+.ek-shell-module-dialog .ek-dialog__description {
+  font-size: inherit;
+}
+
+.ek-shell-module-dialog .ek-dialog__actions {
+  flex-wrap: wrap;
+}
+
+.ek-shell-module-can h3 {
+  color: ${designToken("text.secondary")};
+  font-size: ${designToken("typography.size-sm")};
+  font-weight: ${designToken("typography.weight-medium")};
+  margin: 0 0 ${designToken("spacing.sm")};
+}
+
+.ek-shell-module-can ul {
+  display: grid;
+  gap: ${designToken("spacing.md")};
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ek-shell-module-can li,
+.ek-shell-module-note {
+  align-items: flex-start;
+  display: flex;
+  gap: ${designToken("spacing.md")};
+}
+
+.ek-shell-module-can li {
+  font-weight: ${designToken("typography.weight-medium")};
+}
+
+.ek-shell-module-can svg {
+  color: ${designToken("accent.strong")};
+  flex: none;
+}
+
+.ek-shell-module-note {
+  color: ${designToken("text.secondary")};
+  gap: ${designToken("spacing.sm")};
+  margin: 0;
+}
+
+.ek-shell-module-note svg {
+  flex: none;
+  margin-top: ${designToken("spacing.2xs")};
+}
+
+.ek-shell-module-details {
+  color: ${designToken("text.secondary")};
+}
+
+.ek-shell-module-details > summary {
+  align-items: center;
+  border-radius: ${designToken("radius.sm")};
+  cursor: pointer;
+  display: flex;
+  font-weight: ${designToken("typography.weight-medium")};
+  gap: ${designToken("spacing.xs")};
+  list-style: none;
+  width: fit-content;
+}
+
+.ek-shell-module-details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.ek-shell-module-details[open] > summary svg {
+  transform: rotate(90deg);
+}
+
+.ek-shell-module-details dl {
+  display: grid;
+  font-size: ${designToken("typography.size-sm")};
+  gap: ${designToken("spacing.sm")};
+  margin: ${designToken("spacing.sm")} 0 0;
+}
+
+.ek-shell-module-details dd {
+  color: ${designToken("text.primary")};
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ek-shell-module-progress {
+  background: ${designToken("accent.subtle")};
+  border-radius: ${designToken("radius.pill")};
+  height: ${designToken("spacing.sm")};
+  overflow: hidden;
+}
+
+.ek-shell-module-progress > span {
+  background: ${designToken("accent.strong")};
+  border-radius: inherit;
+  display: block;
+  height: 100%;
+  transform-origin: left;
+  transition: transform ${designToken("motion.duration-ambient")} ease;
+}
+
+.ek-shell-module-step {
+  color: ${designToken("text.secondary")};
+  margin: 0;
+}
+
+/* The server is starting again: a strip at the foot of the window, over the page and under any
+   window that is open. */
+.ek-shell-away {
+  bottom: calc(${designToken("spacing.lg")} + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  font-family: ${designToken("typography.family-sans")};
+  justify-content: center;
+  left: ${designToken("spacing.lg")};
+  pointer-events: none;
+  position: fixed;
+  right: ${designToken("spacing.lg")};
+  z-index: ${designToken("layer.popover")};
+}
+
+.ek-shell-away p {
+  align-items: center;
+  background: ${designToken("background.raised")};
+  border: ${designToken("border.width")} solid ${designToken("border.base")};
+  border-radius: ${designToken("radius.lg")};
+  box-shadow: ${designToken("shadow.lg")};
+  color: ${designToken("text.primary")};
+  display: flex;
+  font-weight: ${designToken("typography.weight-medium")};
+  gap: ${designToken("spacing.md")};
+  margin: 0;
+  padding: ${designToken("spacing.md")} ${designToken("spacing.lg")};
 }
 
 /* What the top of the sidebar shows (SidebarChoiceSection, ADR 0134): one picture of the sidebar on

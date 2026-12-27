@@ -405,11 +405,8 @@ describe("the platform sections", () => {
     const { history, titles } = await render("/settings/discover");
 
     expect(history.entries).toEqual(["/settings/discover"]);
-    expect(query("settings-discover-browse")?.querySelector("h1")?.textContent).toBe(
-      "Discover modules",
-    );
-    expect(query("settings-discover-browse")?.textContent).toContain("Find and install modules.");
-    expect(titles.at(-1)).toBe("Discover modules");
+    expect(query("settings-discover-browse")?.querySelector("h1")?.textContent).toBe("Discover");
+    expect(titles.at(-1)).toBe("Discover");
     // Discover is the current page; it is not a parent of some separate Browse page.
     expect(current()).toEqual(["select-settings-discover"]);
     expect(query("select-settings-discover")?.getAttribute("href")).toBe("/settings/discover");
@@ -438,15 +435,24 @@ describe("the platform sections", () => {
     expect(query("select-settings-general")).toBeNull();
   });
 
-  it("has Installed and Updates — and no Browse — beneath Discover, each speaking of modules", async () => {
+  it("respells the earlier /settings/discover/updates in place, as Installed (ADR 0127)", async () => {
+    const { history } = await render("/settings/discover/updates?return=%2Fsignage");
+
+    expect(history.entries).toEqual(["/settings/discover/installed?return=%2Fsignage"]);
+    expect(query("settings-discover-installed")).not.toBeNull();
+    expect(current()).toEqual(["select-discover-installed"]);
+    // Nothing links to the alias.
+    expect(container.querySelector('a[href^="/settings/discover/updates"]')).toBeNull();
+  });
+
+  it("has Installed alone beneath Discover", async () => {
     const { history } = await render("/settings/discover");
 
     const children = required("discover-subnavigation");
     const views = [...children.querySelectorAll("a")];
-    expect(views.map((view) => view.textContent)).toEqual(["Installed", "Updates"]);
+    expect(views.map((view) => view.textContent)).toEqual(["Installed"]);
     expect(views.map((view) => view.getAttribute("href"))).toEqual([
       "/settings/discover/installed",
-      "/settings/discover/updates",
     ]);
     // Children: text only, marked as children, and listed beneath Discover by name.
     expect(children.getAttribute("aria-label")).toBe("Discover");
@@ -459,22 +465,17 @@ describe("the platform sections", () => {
 
     await click(required("select-discover-installed"));
     expect(query("settings-discover-installed")?.querySelector("h1")?.textContent).toBe(
-      "Installed modules",
+      "Installed",
     );
     // The child is the current page and Discover is marked as its parent, never also current.
     expect(current()).toEqual(["select-discover-installed"]);
     expect(required("select-settings-discover").dataset.navAncestor).toBe("");
-    await click(required("select-discover-updates"));
-    expect(query("settings-discover-updates")?.querySelector("h1")?.textContent).toBe(
-      "Module updates",
-    );
     await click(required("select-settings-discover"));
     expect(current()).toEqual(["select-settings-discover"]);
     expect(required("select-settings-discover").dataset.navAncestor).toBeUndefined();
     expect(history.entries).toEqual([
       "/settings/discover",
       "/settings/discover/installed",
-      "/settings/discover/updates",
       "/settings/discover",
     ]);
   });
@@ -972,7 +973,7 @@ describe("the phone header (ADR 0064)", () => {
     await click(required("mobile-navigation-trigger"));
     await click(required("select-settings-discover"));
     expect(query("navigation-drawer")).toBeNull();
-    expect(required("mobile-header-title").textContent).toBe("Discover modules");
+    expect(required("mobile-header-title").textContent).toBe("Discover");
     expect(document.activeElement).toBe(required("host-main-region"));
   });
 });
