@@ -782,6 +782,21 @@ github-release)
     fail "the releases of ${repository} could not be read."
   ;;
 
+# github-publish <CA file> <owner/name> <tag>: publishes a draft release on the test GitHub, with the
+# writer's token from GITHUB_FIXTURE_TOKEN.
+github-publish)
+  ca="$1" repository="$2" tag="$3"
+  as_writer() {
+    printf 'header = "Authorization: Bearer %s"\n' "${GITHUB_FIXTURE_TOKEN:?}" |
+      curl -fsS --proto =https --cacert "$ca" --config - -H "Accept: application/vnd.github+json" "$@"
+  }
+  id="$(as_writer "https://api.github.com/repos/${repository}/releases?per_page=100" |
+    TAG="$tag" jq -r '.[] | select(.tag_name == env.TAG and .draft) | .id')"
+  [[ "$id" =~ ^[0-9]+$ ]] || fail "${repository} has no draft release ${tag}."
+  as_writer --request PATCH --data '{"draft":false}' "https://api.github.com/repos/${repository}/releases/${id}" >/dev/null ||
+    fail "release ${tag} of ${repository} could not be published."
+  ;;
+
 # builder <name> <memory bytes> <CPU quota>: the builder's own container carries those limits, with no
 # swap, and the installer's mark; the kernel applies them, read from the builder's own cgroup (#68).
 builder)

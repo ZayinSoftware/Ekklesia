@@ -164,6 +164,9 @@ tables. **The evaluator reads them** (task 16, above), and task 17a's routes wri
 - **What waits for review is current.** A pending declaration follows the installed module's
   description and version (`permission.pending.refreshed`); the approved one stays as it was approved.
   Only a change of meaning (baseline, scope types, `implies`) is a narrowing, an expansion, or a return.
+- **A start that fails takes nobody's access away** (ADR 0143 §6). The comparison runs twice at a start.
+  Before any module starts, it records only what is new. Once every module has started, and before the
+  first request is answered, it records the rest: what became `dormant`, returned, narrowed or widened.
 - **The host operator's way back** (ADR 0087 §8, ADR 0089, task 15a). One start with a different
   registry can make permissions dormant, Core's included, and from task 16 that suspends access. The
   operator's command returns them without any product permission:
@@ -1163,9 +1166,20 @@ Every route needs `core.authorization.roles.manage`, and every response is `no-s
 
 | Route | Does |
 | --- | --- |
-| `GET /api/v1/permission-reviews` | `{ "items": [...] }`, every item that waits, in permission-id order |
+| `GET /api/v1/permission-reviews` | `{ "items": [...] }`, every item that waits for somebody, in permission-id order |
 | `GET /api/v1/permission-reviews/:permissionId` | `{ "item": {...} }`, or `404 PERMISSION_REVIEW_NOT_FOUND` |
 | `POST /api/v1/permission-reviews/:permissionId/keep-dormant` | keeps a suspended permission dormant; empty body; `200 { "item" }` |
+
+**What the list holds** (ADR 0143 §8): every `expansion`, and a suspended permission only when
+- its module is installed, enabled or not, or it is Core's: a removed module's permissions come back with
+  the module; and
+- it would give access to somebody: it isn't `restricted`, or a role, a grant or an assignment names it
+  or what implies it.
+
+The single item is found either way, for the pages that link to one permission. `givesAccessAgain` says
+the opposite of a removed module: whether somebody would hold one of its permissions once it is
+installed again. Installing it from the Dashboard, or going back to a version, reactivates them, because
+the owner approved that with it ([the server's side](../../deploy/README.md#modules-from-the-dashboard)).
 
 **An item:**
 - **Identity:** `{ permission, moduleId, kind, state, registered }`.

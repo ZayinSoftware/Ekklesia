@@ -805,7 +805,7 @@ The Stage 1 review corrections
 - None of these defects showed until the product was assembled, so a change to the shell's layout
   also gets a real-browser look at wide, collapsed, and phone widths in Light and Dark.
 
-Installing and removing modules from the Dashboard
+Installing, updating and removing modules from the Dashboard
 ([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)) is proven here:
 
 - `surfaces/shell/tests/modules-pages.test.tsx` covers Discover and Installed: what each person may
@@ -817,7 +817,16 @@ Installing and removing modules from the Dashboard
 - `surfaces/shell/tests/server-presence.test.ts` and `server-away.test.tsx` cover the short absence of
   a server that starts again: which answers mean it, the line that says so, and what is read again
   once it is back.
-- The server's side is in [the API's guide](api.md) and `deploy/README.md`.
+- `tests/installer-modules.test.ts` and `tests/installer-module-updates.test.ts` run the server's side
+  against stand-ins for Docker, GitHub and systemd (`tests/fixtures/module-requests/host.sh`): what is
+  refused, what an interruption at each step leaves, and that every failure puts everything back.
+- `core/tests/module-tables.integration.ts`, on a PostgreSQL of its own, copies a module's tables, lets a
+  migration change them, and puts them back: the same dump as before, and nothing else touched.
+- `apps/api/tests/permission-records-startup.integration.ts` proves that a start that fails suspends
+  nobody's access.
+- `apps/api/tests/http-drain.test.ts` holds the API to a prompt stop while an open page keeps asking:
+  every change of a module stops it once.
+- The rest is in [the API's guide](api.md) and `deploy/README.md`.
 
 The second review's corrections
 ([ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)) are
