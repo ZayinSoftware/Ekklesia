@@ -1759,6 +1759,8 @@ If that person later creates an account or becomes a real contact/person record,
 
 Once an event has been published, it can only be cancelled. It stays on the calendar, marked as cancelled, so people who planned on it can see what happened. This holds for Public and Internal events, and also if the event is later taken back to a draft. The server refuses to delete it, so this never depends on a hidden button.
 
+The same goes for one date, or this and following dates, of a published repeating event. Changing when the repeat ends is an ordinary edit: the later dates are left off the calendar, not shown as cancelled.
+
 An event that was never published can be deleted. So can a draft of changes to a published event, which leaves the published event as it is.
 
 ---
