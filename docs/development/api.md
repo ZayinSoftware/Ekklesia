@@ -673,8 +673,10 @@ account.
    objects to module HTTP handlers.
 8. While this server's installer changes a module, say that every module has started, and wait for it to
    decide that the change stays (`createModuleDoor`,
-   [ADR 0143 §5](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)). Only then
-   are permissions a module no longer declares recorded as such.
+   [ADR 0143 §5](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)). Until then
+   what a module changes in its files or in people's access waits, and so does the work it gave
+   `whenOpen` (`createModuleHold`, §6). Only then are permissions a module no longer declares recorded
+   as such.
 9. Bind the HTTP server.
 
 Discovery and permission composition happen before any pool, Better Auth instance, module

@@ -25,6 +25,7 @@ specific to one organization.
 | [`scripts/database-state.sh`](scripts/database-state.sh) | Read-only: the facts about the database that the installer checks. |
 | [`scripts/restore-database.sh`](scripts/restore-database.sh) | A restore's: a backup run's dump into the empty database as the owner role, in one transaction that records which dump it was ([Restoring](#restoring)). |
 | [`scripts/set-aside-database.sh`](scripts/set-aside-database.sh) | An in-place restore's: sets the installation's database aside under another name, accepting no connection, with a new, empty one in its place; puts it back; or removes it ([Restoring in place](#restoring-in-place)). |
+| [`scripts/module-tables.sh`](scripts/module-tables.sh) | A change of modules': copies every module's tables before it, and puts them back when it is undone ([Modules from the Dashboard](#modules-from-the-dashboard)). |
 | [`scripts/account-fence.sh`](scripts/account-fence.sh) | Read-only: says whether any Account or owner exists, and holds them still (no Account, owner, or migration can be added) until it is released. `discard` decides with it. |
 | [`Dockerfile`](Dockerfile) | The one production image, for the API and every operator command ([The production image](#the-production-image)). |
 | [`display-kiosk.md`](display-kiosk.md) | Setting up an unattended display screen: launch, pairing, and recovery. |
@@ -2363,27 +2364,45 @@ exactly those migrations. When GitHub can't be reached, what was found before st
 end is part of it.
 1. **First, everything that can refuse it,** with nothing changed: the offer is still the one that was
    approved; the package's bytes; the image's own verifier, which loads the module once in a container
-   of its own; every installed module's rules with it; room on the disk (512 MiB, and twice the module's
-   size); the API, the database and object storage healthy. A module another one needs isn't removed.
+   of its own; every installed module's rules with it; room on the disk (512 MiB, twice the module's
+   size, and what every module's tables take); the API, the database and object storage healthy. A module
+   another one needs isn't removed.
 2. **The change is recorded** in `<STATE_ROOT>/<instance>/module-change.journal`. While it is there, no
    other command starts or changes the instance, and `status` says so.
-3. **The API stops,** and the Dashboard with it, for a few seconds. Paired screens keep playing. The
-   package is put in module storage, or taken out of it. The approved migrations are applied, in one
+3. **The API stops,** and the Dashboard with it, for a few seconds. Paired screens keep playing.
+   `scripts/module-tables.sh` copies every module's tables to `module-change/tables`, and puts them back
+   once in a transaction that is rolled back, so the way back is known to work.
+   The package is put in module storage, or taken out of it. The approved migrations are applied, in one
    transaction, and no others.
 4. **The API starts behind a closed door:** the file `closed` in `module-requests/told`. It starts every
    module, says so with the file `started` in `module-requests/asked`, and answers nobody. Doctor has to
    find nothing it did not find before.
-5. **The change is decided.** The journal says so, and only then is the door opened.
+5. **The change is decided.** The journal says so, the copy of the tables goes, and only then is the
+   door opened.
 6. **The modules record** names what is installed, and the journal goes.
 
-**Anything that fails before it is decided is undone:** module storage as it was, and the API started
-again. **Once it is decided it is only ever finished,** since people may be using it.
+**Anything that fails before it is decided is undone:** module storage as it was, every module's tables as
+they were, the migration history with them, and the API started again. The tables go back in one
+transaction, which changes nothing when something that is no module's would be lost with them.
+**Once it is decided it is only ever finished,** since people may be using it.
+
+**What a module does as it starts.** Every module starts before the decision, and any of them may write
+its own tables then. Everything else waits for the door: Core holds what a module stores, replaces or
+deletes in its files, and the access it gives or takes away; the work a module does by itself begins
+afterwards ([`start()` may be a trial](../docs/module-development/README.md#start-may-be-a-trial)). So
+there is nothing of that to undo.
 
 If the server stops in the middle, the service deals with it when the host is back. A change whose API
 had not started yet is undone. A later one is finished, unless it isn't decided and the platform isn't
 well with it. Until then nobody is answered by an API that isn't decided about, also when Docker starts
 it again by itself. While the service can do neither, it tries again every two minutes, and the journal
-stays. A module's tables stay whatever becomes of its package ([Installed modules](#installed-modules)).
+stays. A removed module's tables stay ([Installed modules](#installed-modules)).
+
+**When tables can't be put back.** The journal says `undoing`, and **the API stays stopped**: starting it
+would run the old modules on tables that aren't theirs. The service tries again every two minutes, so
+once the cause is gone, a full disk or a database that isn't healthy, it ends by itself. The cause is in
+`logs/module-tables.log`. Don't remove `module-change.journal` or `module-change/` by hand: the only copy
+of the tables is in there.
 
 Nothing updates by itself. After a rollback to a release from before this, the units stay and do
 nothing. To look at what it did, or to see why something was refused:

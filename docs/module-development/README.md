@@ -1938,7 +1938,9 @@ no request reaches you. What you do in the meantime must not outlive a change th
 `whenOpen` returns at once and runs its work once every module has started and the change is decided. On
 any other start that is as soon as every module has started. It never runs when the change is undone, so
 `stop()` must not expect that it did. Handle errors in the work itself: Core logs only that it failed.
-Work that only reads, or writes your own tables, needn't wait for it.
+
+`start()` can run more than once before a change is decided, for example after a power cut. Write it so
+that a second run does no harm.
 
 Core can't see a connection your module opens itself, so this rule is yours to keep. Prove it in your
 integration test: start the API with a file `told/closed` in the directory that

@@ -1053,9 +1053,10 @@ checks one thing, anywhere or in one of your own areas. It is not recorded, and 
 Stage 1's completion milestone) begins with the server's part. `ekklesia-install maintenance modules`
 looks at the releases of the catalog's modules about once a day. It checks each one's release
 authorization, package and migration plan, and keeps the newest that suits as an offer. It installs
-exactly the offer it is asked for, or removes a module and keeps its data. A change that fails is
-undone, and one that a power cut interrupts is finished or undone when the host is back. The API answers
-nobody until the change is decided, and nothing undoes it from then on. The API stops
+exactly the offer it is asked for, or removes a module and keeps its data. Every module's tables are copied
+first, and a change that fails puts them back. One that a power cut interrupts is finished or undone when
+the host is back. The API answers nobody until the change is decided, what a module changes in its files
+or in people's access waits until then too, and nothing undoes it from then on. The API stops
 at once when it is told to, even while an open page keeps asking. Nothing in the Dashboard asks for any
 of it yet ([Modules from the Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
 

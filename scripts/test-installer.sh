@@ -4795,7 +4795,9 @@ step "Releases: a disposable GitHub under GitHub's own names, with the test's CA
 module_build="$(mktemp -d)"
 git clone --quiet --depth 1 "file://${repository_root}" "${module_build}/src"
 DOCKER_BUILDKIT=1 docker build --file scripts/lib/build-module-package.Dockerfile "${label[@]}" \
-  --build-arg SOURCE_REVISION="$revision" --output "type=local,dest=${module_build}/out" "${module_build}/src" \
+  --build-arg SOURCE_REVISION="$revision" \
+  --build-arg NEWER_VERSIONS="0.1.5+with-migration+with-work+does-not-start 0.1.6+with-work" \
+  --output "type=local,dest=${module_build}/out" "${module_build}/src" \
   >"${module_build}/build.log" 2>&1 || {
   tail -n 30 "${module_build}/build.log" >&2
   rm -rf "$module_build"
@@ -4805,6 +4807,12 @@ module_file=example-0.1.0-any.tar.gz
 [[ -f "${module_build}/out/${module_file}" ]] || fail "the module package is not ${module_file}."
 module_sha256="$(sha256sum "${module_build}/out/${module_file}" | awk '{ print $1 }')"
 hrun sh -c 'cat >"$1"' x "${stage}/${module_file}" <"${module_build}/out/${module_file}"
+# Newer versions of it (newer-example-module.mjs).
+hrun mkdir "${stage}/newer-modules"
+for version in 0.1.5 0.1.6; do
+  hrun sh -c 'cat >"$1"' x "${stage}/newer-modules/example-${version}-any.tar.gz" \
+    <"${module_build}/out/example-${version}-any.tar.gz" || fail "module example ${version} was not packaged."
+done
 rm -rf "$module_build"
 # Release 0.1.1 carries no module at all: random bytes, gzipped. It is authorized and its digest is
 # right, so only the image's own verifier can refuse it.
@@ -4856,7 +4864,8 @@ docker run --detach --name "$github_container" "${label[@]}" --network "$github_
   --tls-key "${github_dir}/server.key" --tls-cert "${github_dir}/server.crt" --ca "$github_ca" \
   --network "$github_network" --release-checkout "${stage}/release-src" --module-checkout "${stage}/module-src" \
   --verifier "${github_dir}/${gh_file}" --module "${stage}/${module_file}" \
-  --bogus-module "${stage}/example-0.1.1-any.tar.gz" --out "${github_dir}/fixtures.json" >/dev/null ||
+  --bogus-module "${stage}/example-0.1.1-any.tar.gz" --newer-modules "${stage}/newer-modules" \
+  --out "${github_dir}/fixtures.json" >/dev/null ||
   fail "the test GitHub did not start."
 for _ in $(seq 1 300); do
   docker exec "$github_container" test -s "${github_dir}/fixtures.json" 2>/dev/null && break
@@ -4885,11 +4894,16 @@ github_release() { # github_release <version>: `<draft> <prerelease> <immutable>
   host github-release "$github_ca" ZayinSoftware/Ekklesia "v$1"
   caller_environment=()
 }
+github_publish_module() { # github_publish_module <version>: a draft release of the module, published
+  caller_environment=(-e "GITHUB_FIXTURE_TOKEN=${github_token}")
+  host github-publish "$github_ca" ZayinSoftware/Signage "v$1"
+  caller_environment=()
+}
 [[ "$(github_release 0.9.5)" == "true false false" ]] || fail "release 0.9.5 is not a draft on the test GitHub."
 [[ "$(github_release 0.9.7)" == "false false false" ]] || fail "release 0.9.7 is not a mutable release on the test GitHub."
 [[ "$(github_release 0.9.21)" == "false false true" ]] ||
   fail "release 0.9.21 is not flagged as a full release on the test GitHub."
-pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's CA: 26 release cases of Ekklesia, 4 of a module in Signage's repository, and the pinned verifier's own release"
+pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's CA: 26 release cases of Ekklesia, 6 of a module in Signage's repository, and the pinned verifier's own release"
 
 # --- Release composition (S2a; ADR 0108 §18) ------------------------------------------------------
 
@@ -5381,7 +5395,11 @@ expect_told "a removal" done "$none_told"
 m_running || fail "the API is not healthy once a module was removed."
 [[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal'")" == 1 ]] ||
   fail "removing a module removed its data."
-offer="$(hrun sed -n -E 's/.*"state":"ready","digest":"([0-9a-f]{64})","offer":\{"format":1,"module":\{"id":"example",.*"version":"0\.1\.0".*/\1/p' "${m_requests}/told/modules.json")"
+m_offer() { # m_offer <version>: the digest of the offer of that version of example, if that is what is offered
+  hrun sed -n -E 's/.*"state":"ready","digest":"([0-9a-f]{64})","offer":\{"format":1,"module":\{"id":"example",.*"version":"'"${1//./\\.}"'".*/\1/p' \
+    "${m_requests}/told/modules.json"
+}
+offer="$(m_offer 0.1.0)"
 [[ "$offer" == "$(hrun sha256sum "${state_root}/${m}/module-offers/example/offer.json" | awk '{ print $1 }')" ]] ||
   fail "the removed module's newest release that suits is not offered by its offer's SHA-256."
 pass "a module is removed as asked: its package and its record go, its data stays, the API is healthy without it, and its newest release that suits is offered"
@@ -5426,6 +5444,115 @@ m_running || fail "the API is not healthy with the module installed."
 installer m-after-modules 3 install --answers "${stage}/answers/m-install.env"
 expect_output "an install after a module change" "modules: done, and verified again"
 pass "an installation cut off once its module had started, with nobody answered until it is decided, is finished by the next run: its record is exactly a first install's, it finds its data again, and an install run verifies it like any other"
+
+# Versions that do more as they start than write their own records: they replace one stored file, delete
+# another, tell an outside service, and add a record by themselves (newer-example-module.mjs). 0.1.5
+# changes what is stored with a migration too, and doesn't start.
+m_ask remove.example
+m_module_run remove-again 0
+expect_told "a second removal" done "$none_told"
+m_files() { # m_files [put]: the module's stored files, `<key>=<content>` each; put stores two of them first
+  docker exec -i -w /opt/ekklesia/apps/api "$(m_api)" node --input-type=module - "$@" <<'JS'
+import { createModuleStorage, createS3StorageProvider, createStorageProviderConfig } from "@ekklesia/core/storage";
+const { env } = process;
+const config = createStorageProviderConfig(
+  {
+    accessKey: env.S3_ACCESS_KEY,
+    bucketPrefix: env.S3_BUCKET_PREFIX,
+    endpoint: env.S3_ENDPOINT,
+    forcePathStyle: env.S3_FORCE_PATH_STYLE,
+    region: env.S3_REGION,
+    secretKey: env.S3_SECRET_KEY,
+  },
+  { environment: env.NODE_ENV },
+);
+const provider = createS3StorageProvider(config);
+const files = createModuleStorage({
+  bucketPrefix: config.bucketPrefix,
+  logicalBucketIds: ["files"],
+  moduleId: "example",
+  provider,
+}).bucket("files");
+if (process.argv.includes("put")) {
+  for (const key of ["leaving", "picture"]) {
+    await files.put(key, new TextEncoder().encode("old"), { contentType: "text/plain" });
+  }
+}
+for (const { key } of (await files.list()).objects) {
+  console.log(`${key}=${await new Response((await files.get(key)).body).text()}`);
+}
+await provider.close();
+JS
+}
+# Everything the module has stored in the database, and what was applied for it, as one number.
+m_stored() {
+  m_database "SELECT md5(string_agg(line, chr(10) ORDER BY line)) FROM (
+    SELECT id || ' ' || value AS line FROM example_records
+    UNION ALL SELECT table_name || '.' || column_name || ' ' || data_type FROM information_schema.columns WHERE starts_with(table_name, 'example_')
+    UNION ALL SELECT module_id || ' ' || m::text FROM ekklesia_core_migrations m WHERE module_id = 'example') AS stored"
+}
+outside="${project}-outside"
+docker run --detach --name "$outside" "${label[@]}" --network "ekklesia-${m}_egress" --network-alias outside.installer.test \
+  "$github_image" node -e 'require("node:http").createServer((request, response) => {
+    console.log(`${request.method} ${request.url}`);
+    response.end();
+  }).listen(8080)' >/dev/null || fail "the outside service did not start."
+heard() { docker logs "$outside" 2>&1; }
+files_before="$(m_files put)"
+[[ "$files_before" == $'leaving=old\npicture=old' ]] || fail "the module's files could not be stored: ${files_before}"
+stored_before="$(m_stored)"
+[[ "$stored_before" =~ ^[0-9a-f]{32}$ ]] || fail "what the module has stored could not be read."
+unchanged_elsewhere() { # unchanged_elsewhere <when>
+  [[ "$(m_files)" == "$files_before" ]] || fail "a stored file changed, $1."
+  [[ -z "$(heard)" ]] || fail "an outside service was told something, $1."
+  [[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'by itself'")" == 0 ]] ||
+    fail "the module began work of its own, $1."
+}
+github_publish_module 0.1.5
+m_ask look
+m_module_run look-not-starting 0
+offer="$(m_offer 0.1.5)"
+[[ -n "$offer" ]] || fail "the module's newer release is not offered."
+m_ask "install.example.${offer}"
+m_module_run not-starting 0
+expect_told "a version that does not start" failed '"step":null,"reason":"NOT_STARTED","blockedBy":null'
+m_running || fail "the API is not healthy once an installation was undone."
+[[ -z "$(hrun ls -A "$m_storage")" ]] || fail "a version that does not start is still in module storage."
+[[ "$(m_stored)" == "$stored_before" ]] || fail "undoing an installation did not put back exactly what the module had stored."
+unchanged_elsewhere "though the installation was undone"
+pass "a version that changes what is stored, with its migration and as it starts, and then doesn't start is undone: every row, column and migration is as it was, no stored file changed, and nothing outside heard of it"
+
+github_publish_module 0.1.6
+m_ask look
+m_module_run look-starting 0
+offer="$(m_offer 0.1.6)"
+[[ -n "$offer" ]] || fail "the module's newest release is not offered."
+m_ask "install.example.${offer}"
+fault=module-change:checked
+m_module_run starting-cut-off 137
+fault=""
+m_waits_unanswered "before a version that reaches further is decided"
+[[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal, started'")" == 1 ]] ||
+  fail "the version did not write its own records as it started."
+unchanged_elsewhere "before it was decided"
+waiting="$(m_api)"
+docker kill "$waiting" >/dev/null && hrun rm "${m_requests}/asked/started" && docker start "$waiting" >/dev/null ||
+  fail "the API's container could not be started again."
+m_waits_unanswered "before a version that reaches further is decided, once it was started again by itself"
+unchanged_elsewhere "before it was decided, after a power cut"
+m_module_run starting-finished 0
+expect_told "a version that reaches further" done "$none_told"
+m_running || fail "the API is not healthy with the version that reaches further."
+for _ in $(seq 1 30); do
+  [[ "$(m_files)" != picture=new || -z "$(heard)" ]] || break
+  sleep 1
+done
+[[ "$(m_files)" == picture=new ]] || fail "what the module changed in its files was not done once it was decided."
+[[ "$(heard)" == "POST /reminders" ]] || fail "the outside service was not told exactly once, once it was decided: $(heard)"
+[[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'by itself'")" == 1 ]] ||
+  fail "the module's own work was not done exactly once."
+docker rm --force "$outside" >/dev/null
+pass "a version whose start replaces and deletes files, and has work and an outside service waiting, does none of it before it is decided, not through a power cut either, and all of it, once, afterwards"
 
 step "First use: the password breach check, and the initial owner"
 hrun grep -qx 'password-breach-check=off' "${etc_root}/${m}/first-use" ||
