@@ -119,6 +119,7 @@ export const STOPS = [
   "take_anchors_lock() { calls anchors-lock; }; close_tunnel() { calls tunnel; }",
   'recorded_network() { [[ "$1" != proxy ]] || cat "$WORK/proxy" 2>/dev/null || true; }',
   'remove_backup_mount() { calls "unmount $(recorded_fence state)"; }',
+  'remove_module_units() { calls "module units $(recorded_fence state)"; }',
   'remove_maintenance_units() { calls "timers $(recorded_fence state)"; }',
   'lock_file="$WORK/instance.lock"; state_present() { :; }',
 ].join("\n");

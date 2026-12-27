@@ -19,7 +19,8 @@ import { ekklesiaCorePermissionRecord } from "./schema.js";
 /**
  * Permission records (ADR 0076 §11, ADR 0087 §1–§3): one per permission Core has ever registered,
  * with its state, its last approved declaration, and a pending one awaiting review. Every API start
- * compares the discovered registry with them. Nothing reads them for an authorization decision yet
+ * compares the discovered registry with them: what is new before its modules start, and the rest once
+ * they all have (ADR 0143 §6). Nothing reads them for an authorization decision yet
  * (task 16); the review actions are task 17's.
  */
 
@@ -617,6 +618,12 @@ export interface ReconcilePermissionRecordsInput {
   readonly actor: SecurityAuditActor;
   readonly audit?: SecurityAuditRequestContext;
   readonly observed: readonly ObservedPermission[];
+  /**
+   * Writes only the permissions there was no record of. A start does this before its modules start:
+   * one may need its new permission then, and what else changed takes access away, which a start that
+   * fails must not do (ADR 0143 §6).
+   */
+  readonly onlyNew?: boolean;
 }
 
 function samePermissionRecords(
@@ -646,7 +653,7 @@ async function reconcileUnderLock(
     }
     const changes = diffPermissionRecords(recorded, input.observed, {
       managedScopeTypes: await readManagedScopeTypes(tx),
-    });
+    }).filter((change) => change.created || input.onlyNew !== true);
     for (const change of changes) {
       const values = columns(change);
       const stateChanged =
