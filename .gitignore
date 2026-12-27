@@ -35,5 +35,8 @@ packages/module-pack/.fixtures/
 # the proven package train, and the sealed state, handed from its prepare job to its publish job.
 /release-prepared/
 
+# Python's compiled files (scripts/module-release and its tests): local only.
+__pycache__/
+
 # TypeScript incremental build state (tsc -b): local only.
 *.tsbuildinfo

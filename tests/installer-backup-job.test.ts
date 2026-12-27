@@ -323,6 +323,19 @@ describe("a backup run", () => {
     }
   });
 
+  it("is not refused over a container of the anchors' timer that ends as the run looks at it (#332)", async () => {
+    const installation = await configured();
+    const containers = "docker-ps-label=com.docker.compose.project=ekklesia-main_backup";
+    await writeFile(path.join(installation.work, "fake", containers), "anchors\n");
+    await writeFile(path.join(installation.work, "fake", "docker-ends-anchors"), "");
+    const result = await installation.run(
+      `${STUBS}\nsource ${JSON.stringify(dockerListings)}\ncommand_backup`,
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(await installation.read(`fake/${containers}`)).toBe("");
+    expect((await status(installation)).result).toBe("succeeded");
+  });
+
   it("runs nothing unless backups are configured, set up, enrolled and on the encrypted share", async () => {
     const cases: [string, string, (installation: Installation) => Promise<void>][] = [
       [
