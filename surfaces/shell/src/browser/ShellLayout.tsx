@@ -520,7 +520,10 @@ export function ShellLayout(props: ShellLayoutProps): ReactElement {
             minWidth: 0,
             // A programmatic focus target after a page change (never in the tab order).
             outline: "none",
-            overflowX: "auto",
+            // Content that is too wide never widens the page. Not `auto`: that would make this the
+            // scrolling box for everything in it, and `position: sticky` in a module would hold to
+            // a box that never moves.
+            overflowX: "clip",
           }}
           tabIndex={-1}
         >

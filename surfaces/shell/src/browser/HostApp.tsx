@@ -503,8 +503,10 @@ function MountedModule(props: {
   readonly history: HostHistory;
   readonly importModule?: ModuleUiImporter;
   readonly onAuthorizationResponse: (status: 401 | 403) => void;
+  /** Told of each address this module puts in place of its current one; stable for the shell's life. */
+  readonly onReplace: (path: string) => void;
 }): ReactElement {
-  const { bootstrap, entry, history } = props;
+  const { bootstrap, entry, history, onReplace } = props;
   const settingsRef = useRef(bootstrap.settings);
   settingsRef.current = bootstrap.settings;
   const moduleId = entry.descriptor.id;
@@ -520,9 +522,10 @@ function MountedModule(props: {
         },
         history,
         moduleId,
+        onReplace,
         pages: entry.pages,
       }),
-    [entry.pages, history, moduleId],
+    [entry.pages, history, moduleId, onReplace],
   );
   return (
     <ModuleUiFrame
@@ -618,7 +621,23 @@ export function HostApp(props: HostAppProps): ReactElement {
   const mountedRef = useRef(true);
   const mainRef = useRef<HTMLElement>(null);
   const shownRouteRef = useRef<string | undefined>(undefined);
+  // The address a module is putting in place of the shown page's while someone is working inside it.
+  const respelledRouteRef = useRef<string | undefined>(undefined);
   const { config, history, importModule, setDocumentTitle } = props;
+  const onModuleReplace = useCallback(
+    (path: string): void => {
+      const main = mainRef.current;
+      // Focus in a module shows here as the module's container: its content is in a shadow root.
+      // Focus on the page's region itself is only where the last move left it.
+      const focused = main?.ownerDocument.activeElement ?? null;
+      const insideModule = focused !== main && main?.contains(focused) === true;
+      // A module that opens another of its pages and corrects that address at once has still moved.
+      const from = routeKey(parseDashboardPath(history.pathname()));
+      const onShownPage = from === shownRouteRef.current || from === respelledRouteRef.current;
+      respelledRouteRef.current = insideModule && onShownPage ? path : undefined;
+    },
+    [history],
+  );
   // Fallbacks for a composition that supplies neither; created once, so they stay stable.
   const [fallbackViewport] = useState(() => createBrowserHostViewport(undefined));
   const [fallbackPreference] = useState(() => createMemorySidebarPreference());
@@ -985,14 +1004,22 @@ export function HostApp(props: HostAppProps): ReactElement {
 
   // Moving to another page moves keyboard and screen-reader focus to the new page's content, as a
   // full page load would have. The first page shown after sign-in or a refresh is left alone, and a
-  // canonical respelling of the same page is not a move.
+  // canonical respelling of the same page is not a move. Neither is a module giving its page another
+  // address while someone is typing in it, as when a new record is first saved: moving the focus
+  // would lose what they type next.
   const currentRouteKey = routeKey(route);
   useEffect(() => {
+    const respelled = respelledRouteRef.current === currentRouteKey;
+    respelledRouteRef.current = undefined;
     if (state.status !== "ready") {
       shownRouteRef.current = undefined;
       return;
     }
-    if (shownRouteRef.current !== undefined && shownRouteRef.current !== currentRouteKey) {
+    if (
+      shownRouteRef.current !== undefined &&
+      shownRouteRef.current !== currentRouteKey &&
+      !respelled
+    ) {
       // A new page starts at its top, as a full page load would, and focusing it must not scroll
       // it: focus() alone would scroll the page's top to the very top of the viewport, beneath
       // the phone's sticky header, so every page opened from the drawer started under it.
@@ -1204,6 +1231,7 @@ export function HostApp(props: HostAppProps): ReactElement {
               // Keyed by module identity, not path: moving between its own pages never remounts it.
               key={moduleKey(openEntry)}
               onAuthorizationResponse={onAuthorizationResponse}
+              onReplace={onModuleReplace}
             />
           )
         ) : (

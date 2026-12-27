@@ -33,6 +33,7 @@
 - Implements [0076](0076-roles-grants-and-effective-authorization.md) §4's relationship grants and §9's
   `grant.relationship.create` and `grant.relationship.revoke` (slice 5, part c; Stage 2
   implementation plan, task 18c).
+- §3's use for a second service, accepting an uploaded file, added by: [0139](0139-large-uploads-in-pieces.md) §4
 - **Amends:**
   - [0050](0050-module-database-abi-v1.md): Core may run its own statements inside a module's open
     ABI transaction, in a savepoint it names, for this service only (§3). The ABI a module sees does
@@ -52,6 +53,8 @@
     of Core's management permissions, which can never be approved for them (§7).
   - [0074](0074-account-and-person-boundary.md): the identifier fragment `relationship_grantable` is
     authorization metadata, not person data (§5).
+- Amended by: [0143](0143-modules-are-installed-from-the-dashboard.md) §6: while a change of modules
+  isn't decided yet, a module's grant or revocation waits.
 - Builds on #253's fix (PR #257, merged as `0d8fd13`): a grant's record holds a scope of at most 200
   characters.
 - One Core migration (0023), two new audit actions, one new action version, and an optional runtime
