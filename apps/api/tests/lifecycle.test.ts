@@ -1,4 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -54,6 +56,7 @@ import {
   ModuleDiscoveryError,
   ModulePermissionCompositionError,
 } from "@ekklesia/core/modules";
+import { createStorageProviderConfig } from "@ekklesia/core/storage";
 import { createApiApp } from "../src/app.js";
 import { createApiRuntimeConfig } from "../src/config.js";
 import { DashboardHostAssetError } from "../src/dashboard-host-assets.js";
@@ -1290,6 +1293,81 @@ describe("Ekklesia API module runtime startup and shutdown", () => {
       await running.shutdown();
     } finally {
       logged.mockRestore();
+    }
+  });
+
+  it("holds what modules change beyond their own tables until then, and what they do by themselves (ADR 0143 §6)", async () => {
+    // Object storage and an outside service in one: what was asked of it, and nothing else.
+    const asked: string[] = [];
+    const outside = createServer((request, response) => {
+      asked.push(`${request.method} ${request.url?.split("?")[0]}`);
+      request.resume();
+      response.writeHead(200, { etag: '"1"' }).end();
+    });
+    await new Promise<void>((resolve) => outside.listen(0, "127.0.0.1", resolve));
+    const { port } = outside.address() as AddressInfo;
+    const modulesDirectory = await createTemporaryModulesDirectory();
+    await createFixtureModule(modulesDirectory, "alpha", {
+      storage: { buckets: [{ id: "slides" }] },
+    });
+    await writeFile(
+      path.join(modulesDirectory, "alpha", "dist/server/index.js"),
+      `export default {
+        id: "alpha",
+        version: "0.1.0",
+        async start({ storage, whenOpen }) {
+          const slides = storage.bucket("slides");
+          await slides.head("old.png");
+          void slides.put("old.png", new Uint8Array([1]), { contentType: "image/png" });
+          whenOpen(async () => {
+            await fetch("http://127.0.0.1:${port}/reminders", { method: "POST" });
+          });
+        },
+      };`,
+    );
+    const requests = await mkdtemp(path.join(tmpdir(), "ekklesia-module-requests-"));
+    temporaryDirectories.push(requests);
+    await Promise.all(["asked", "told"].map((part) => mkdir(path.join(requests, part))));
+    const closed = path.join(requests, "told", "closed");
+    await writeFile(closed, "closed\n");
+    mockPoolAndAuth();
+    mockSuccessfulServe();
+    const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    // An empty bucket is made by the first read as well.
+    const changes = () => asked.filter((line) => !/^HEAD |^PUT \/[^/]+\/$/u.test(line));
+
+    try {
+      const { storage: _none, ...config } = validConfig();
+      const storage = createStorageProviderConfig(
+        {
+          accessKey: "test",
+          endpoint: `http://127.0.0.1:${port}`,
+          region: "us-east-1",
+          secretKey: "test-secret",
+        },
+        { environment: "development" },
+      );
+      const starting = startApi(
+        { ...config, storage },
+        { moduleRequestsDirectory: requests, modulesDirectoryOverride: modulesDirectory },
+      );
+      await vi.waitFor(() => readFile(path.join(requests, "asked", "started")));
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      // Reading an object goes on; nothing was changed, and the outside service heard nothing.
+      expect(asked.some((line) => /^HEAD .*old\.png$/u.test(line))).toBe(true);
+      expect(changes()).toEqual([]);
+
+      await rm(closed);
+      const running = await starting;
+      await vi.waitFor(() => expect(changes()).toHaveLength(2));
+      expect(changes().toSorted()).toEqual([
+        "POST /reminders",
+        expect.stringMatching(/^PUT .*old\.png$/u),
+      ]);
+      await running.shutdown();
+    } finally {
+      logged.mockRestore();
+      await new Promise((resolve) => outside.close(resolve));
     }
   });
 

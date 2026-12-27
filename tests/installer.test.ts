@@ -85,6 +85,7 @@ describe("the installer adds no mechanism of its own (ADR 0102 §3)", () => {
         "gen-secrets.sh",
         "init-tls.sh",
         "isolate-cluster.sh",
+        "module-tables.sh",
         "provision-database.sh",
         "remove-superuser-password.sh",
         "restore-database.sh",

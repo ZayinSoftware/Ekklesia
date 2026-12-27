@@ -46,7 +46,14 @@ taken out again by itself.
   seconds.
 - A start that fails no longer suspends the permissions of a module that it didn't find.
 
-No migration, and no module contract changes.
+**For module authors:** `start()` may be a trial. While a change of modules isn't decided, storing or
+deleting a file and granting or revoking access wait, so `start()` must not wait for them: one that does is
+given up after ten seconds. Work that a module begins by itself, and whatever it asks of an outside service
+or a device, goes in the new `context.whenOpen`
+([`start()` may be a trial](../module-development/README.md#start-may-be-a-trial)). A module that only reads,
+and writes its own tables, needs no change.
+
+No migration.
 
 ## Backups no longer fail once the database has grown (#241)
 

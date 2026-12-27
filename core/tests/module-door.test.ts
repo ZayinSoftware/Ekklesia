@@ -35,6 +35,7 @@ afterEach(() => rm(directory, { force: true, recursive: true }));
 describe("the door while a module is changed (ADR 0143 §5)", () => {
   it("is open when nothing is being changed, and says nothing", async () => {
     const waiting = vi.fn();
+    expect(await createModuleDoor(directory).isClosed()).toBe(false);
     await createModuleDoor(directory).untilOpen(waiting);
     expect(waiting).not.toHaveBeenCalled();
     expect(await exists(started())).toBe(false);
@@ -46,6 +47,7 @@ describe("the door while a module is changed (ADR 0143 §5)", () => {
     ["the installer never made one", "/nonexistent/module-requests"],
   ])("is open when %s", async (_label, given) => {
     const waiting = vi.fn();
+    expect(await createModuleDoor(given).isClosed()).toBe(false);
     await createModuleDoor(given).untilOpen(waiting);
     expect(waiting).not.toHaveBeenCalled();
   });
@@ -53,6 +55,9 @@ describe("the door while a module is changed (ADR 0143 §5)", () => {
   it("says that every module has started, and waits until it is opened", async () => {
     await writeFile(closed(), "closed\n");
     const waiting = vi.fn();
+    // Asked first, before a module starts: that says nothing to the installer yet.
+    expect(await createModuleDoor(directory).isClosed()).toBe(true);
+    expect(await exists(started())).toBe(false);
     const open = createModuleDoor(directory, { againMs: 5 }).untilOpen(waiting);
     expect(await stillWaits(open)).toBe(true);
     expect(await exists(started())).toBe(true);

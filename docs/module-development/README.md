@@ -1884,8 +1884,8 @@ contains `moduleId`, capability access, the frozen configuration snapshot, and t
 declaration registrars, plus `accounts` for a module that declares account events and `scopes` for one
 that declares scope types ([Scope directories](#scope-directories-labels-and-containment)) — never live
 `services` or storage. `start` and `stop` share one context shape:
-capability access, configuration, `services`, storage, and a module-scoped realtime publisher. The
-same scoped objects are also supplied to the module's HTTP handlers; see
+capability access, configuration, `services`, storage, a module-scoped realtime publisher, and
+`whenOpen` ([`start()` may be a trial](#start-may-be-a-trial)). The same scoped objects are also supplied to the module's HTTP handlers; see
 [Database access](#module-database-abi-v1), [Object storage](#object-storage), and
 [Realtime state](#realtime-state).
 
@@ -1907,6 +1907,45 @@ that exceeds its deadline is not killed — the platform simply stops waiting fo
 PostgreSQL pool closes after the bounded stop sequence, so **a timed-out hook cannot rely on
 database availability afterwards**, and any late query will fail. The platform cannot undo side
 effects your module performed outside its stop hook.
+
+### `start()` may be a trial
+
+When the owner adds, updates, removes or turns on a module in the Dashboard, the server starts every
+module, yours included, before it decides that the change stays
+([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md) §6). If anything
+fails, it puts every module's tables back and starts again as before. Nobody is answered until then, so
+no request reaches you. What you do in the meantime must not outlive a change that is undone:
+
+| In `start()`, and in what it sets going | |
+| --- | --- |
+| Read: tables, objects, an account's status | Do it. |
+| Write your own tables | Do it. An undone change puts them back. |
+| `storage` `put` and `delete`, `relationshipGrants` `grant` and `revoke` | They wait until the change is decided, and then go on. **Never wait for one in `start()`:** the decision comes only after every `start()` has returned, so Core ends such a start after ten seconds and the change is undone. |
+| Schedules, queues, clean-ups, messages, calls to an outside service or a device | Begin them in `whenOpen`. |
+
+```ts
+  async start(context) {
+    await prepareTables(context.services.database);
+    const begin = () => {
+      timer = setInterval(() => void sendReminders(context), 60_000);
+    };
+    // Absent before Core had it: there, nothing is undone, so begin at once.
+    if (context.whenOpen === undefined) begin();
+    else context.whenOpen(begin);
+  },
+```
+
+`whenOpen` returns at once and runs its work once every module has started and the change is decided. On
+any other start that is as soon as every module has started. It never runs when the change is undone, so
+`stop()` must not expect that it did. Handle errors in the work itself: Core logs only that it failed.
+
+`start()` can run more than once before a change is decided, for example after a power cut. Write it so
+that a second run does no harm.
+
+Core can't see a connection your module opens itself, so this rule is yours to keep. Prove it in your
+integration test: start the API with a file `told/closed` in the directory that
+`EKKLESIA_MODULE_REQUESTS_DIR` names, wait until it writes `asked/started` there, and check that nothing
+went out. Then take the file away, and check that your work begins.
 
 ## HTTP routes
 
