@@ -842,7 +842,13 @@ runner="$work/etc/service/backup/maintenance-runner"
   fail "the runner is not the installed revision's deploy directory."
 [[ "$(systemctl show -p TimersCalendar --value "${maintenance}.timer")" == *"OnCalendar=*-*-* *:00/15:00"* ]] ||
   fail "the timer does not tick every 15 minutes: $(systemctl show -p TimersCalendar --value "${maintenance}.timer")"
-[[ -n "$(systemctl show -p NextElapseUSecRealtime --value "${maintenance}.timer")" ]] || fail "the timer has no next tick."
+# While one runs, there is no next one yet, and this may be a quarter hour.
+for _ in {1..60}; do
+  next_tick="$(systemctl show -p NextElapseUSecRealtime --value "${maintenance}.timer")"
+  [[ -z "$next_tick" ]] || break
+  sleep 2
+done
+[[ -n "$next_tick" ]] || fail "the timer has no next tick."
 # The slots each part last ran for (the weekly check's, slice S6c, beside the night's).
 slot() { sed -n "s/^${1}-slot=//p" "$slot_file"; }
 field() { sed -n "s/^${1}=//p" "$slot_file"; }
