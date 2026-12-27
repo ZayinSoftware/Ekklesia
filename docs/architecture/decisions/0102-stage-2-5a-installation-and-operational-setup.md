@@ -226,6 +226,16 @@
   - **§3, §7 and the S3 row amended by [0125](0125-address-only-trial-installations.md)
     (2026-12-19):** a trial reached by the server's address alone, a fifth way in beside the four
     paths and private mode, accepted by CI and one attended check at S11.
+  - **§3, §5, §12, §15 and B3's decisions of 2026-12-06 amended by
+    [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md) (2026-12-25):** a setup
+    page beside the terminal; one recovery kit with one code in place of two records with four keys,
+    also downloaded or printed; a takeover's copy that never left isolation can be discarded; and a
+    takeover may be given another host name.
+  - **§5 and §15 amended by [0136](0136-one-installation-in-charge-move-cancel-and-return.md)
+    (2026-12-25):** a server that is moved from is stopped with a way back, not fenced for good; a
+    claim on the backup place decides which server is in charge, so a planned move, or a lost server,
+    needs no new share password first; and the copy that stayed on the old server can be discarded once
+    the installation is back there.
   - **§8 amended by [0143](0143-modules-are-installed-from-the-dashboard.md) (2026-12-26):** an
     installation's modules can change after its first install, from the Dashboard.
 - Date: 2026-11-30
