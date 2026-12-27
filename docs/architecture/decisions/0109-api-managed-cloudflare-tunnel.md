@@ -17,6 +17,8 @@
     Cloudflare change.
   - **Amended by [0123](0123-managed-tunnel-ledger-backups-and-takeover-rebind.md):** §5, §6's table,
     §7, §8, and §10's proof against the real Cloudflare API.
+  - **Amended by [0136](0136-one-installation-in-charge-move-cancel-and-return.md) (2026-12-25):** a
+    cancelled move lifts the fence that it made itself (§8).
 - Date: 2026-12-04
 - Builds on [0104](0104-installer-networking-proxy-paths-and-exposure.md):
   - §3, C2 as its own capability;
