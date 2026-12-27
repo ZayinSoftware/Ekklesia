@@ -190,6 +190,58 @@ describe("Docker's work when the power failed", () => {
   });
 });
 
+describe("a run that Docker was at work for", () => {
+  const install = (end: string) =>
+    run(
+      [
+        "require_root() { :; }; resolve_install_answers() { :; }; installation_id() { :; }; set_installation_id() { :; }",
+        'for name in restored fenced upgrading rotating; do eval "refuse_${name}_instance() { :; }"; done',
+        `lock_file="$WORK/lock"; install_finish() { :; }; install_run() { ${end}; }`,
+        "command_install",
+      ].join("\n"),
+    );
+
+  it.each([
+    ["refused to go on", "die 'the plan was not applied.'"],
+    ["met with an error", "set -e; false"],
+  ])("leaves nothing said when it %s", async (_what, end) => {
+    expect((await install(end)).code).toBe(1);
+    expect(await readFile(path.join(work, "lock"), "utf8")).toBe("");
+    // Everything is on the disk first, as when it is done.
+    expect((await did()).at(-1)).toBe("sync ");
+    // So nothing is made again after a restart of the server that was not a power cut.
+    await writeFile(path.join(work, "boot"), "another-start\n");
+    await run(BEGIN);
+    expect(await removed()).toEqual([]);
+  });
+
+  it.each(["KILL", "TERM"])("leaves it said when it is ended (%s)", async (signal) => {
+    await install(`kill -${signal} $$; sleep 1`);
+    expect(await readFile(path.join(work, "lock"), "utf8")).toMatch(/^this-start \d+\n$/u);
+  });
+
+  it.each([
+    ["with nothing there yet", ""],
+    ["with everything of its own", "id"],
+  ])("is over once the instance is discarded, %s", async (_what, id) => {
+    await lock(`this-start ${BOOT + 60}\n`);
+    const { code, out } = await run(
+      [
+        `lock_file="$WORK/lock"; state_root="$WORK/state"; etc_directory="$WORK/etc/main"; confirm_name=main; project=test`,
+        `require_root() { :; }; installation_id() { echo "${id}"; }; set_installation_id() { install_id="$1"; }`,
+        "for name in add_ingress_overlay add_backup_overlay refuse_foreign_directories refuse_foreign_resources managed_discard_check discard_backup_unit refuse_discard_with_backups volume_exists database_was_created write_cleanup_record recorded_network close_remote discard_remove_resources list_project_resources remove_maintenance_units remove_backup_service routing_endpoint_directory upgrade_image_tag previous_image_tag; do",
+        '  eval "${name}() { :; }"',
+        "done",
+        "volume_exists() { return 1; }; database_was_created() { return 1; }; owned_directory() { return 0; }",
+        id === "" ? 'rmdir "$state_directory/steps" "$state_directory"' : "",
+        "command_discard",
+      ].join("\n"),
+    );
+    expect(code, out).toBe(0);
+    expect(await readFile(path.join(work, "lock"), "utf8")).toBe("");
+  });
+});
+
 describe("what a container is made from", () => {
   it("is on the disk first, while there may be something to download", async () => {
     await run(
