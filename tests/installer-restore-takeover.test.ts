@@ -706,7 +706,7 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
       source.indexOf("\n}\n", source.indexOf("install_finish() {")),
     );
     expect(install).toMatch(
-      /\n {2}install_run\n {2}docker_work_done "\$lock_file"\n {2}install_finish\n\}\n/u,
+      /\n {2}install_run\n {2}docker_work_done "\$\(docker_work_file\)"\n {2}install_finish\n\}\n/u,
     );
     const leaving = install.indexOf("restore_leave_isolation");
     expect(install.indexOf("refuse_restored_instance install")).toBeGreaterThan(0);

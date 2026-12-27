@@ -1309,8 +1309,8 @@ describe("searching command output in the installer test (#352)", () => {
  * A compatibility fixture's golden.txt as this installer prints it: since S10c, `migrate` mounts the
  * installation report read-only (ADR 0102 §16, D4), and since ADR 0130 `api` does too, for Settings →
  * System, in resources.yaml and so in the compose step's inputs. `api` has the setup's directory beside
- * it (ADR 0135 §8). Those are the one difference a fixture allows. The next run rewrites resources.yaml; `migrate` never runs as a service, and `api` is
- * recreated once to gain the mount (scripts/test-installer.sh, "an installation from before the
+ * it (ADR 0135 §8). The next run rewrites resources.yaml; `migrate` never runs as a service, and `api`
+ * is recreated once to gain the mounts (scripts/test-installer.sh, "an installation from before the
  * report"). `count` is how many `migrate` definitions the fixture prints, and as many `api` ones.
  */
 function withReportMount(golden: string, count: number): string {
@@ -1368,7 +1368,7 @@ function withMailDirectory(golden: string, instances: readonly string[]): string
  */
 function withModuleRequests(golden: string, count: number): string {
   const api =
-    /^( {2}api:\n(?: {4}.*\n)*? {4}environment:\n {6}EKKLESIA_INSTALLATION_REPORT_FILE: .*\n)( {4}volumes:\n {6}- type: bind\n {8}source: <work>\/state\/([a-z]+)\/report\n(?: {8}.*\n)*)/gmu;
+    /^( {2}api:\n(?: {4}.*\n)*? {4}environment:\n {6}EKKLESIA_INSTALLATION_REPORT_FILE: .*\n(?: {6}.*\n)*)( {4}volumes:\n {6}- type: bind\n {8}source: <work>\/state\/([a-z]+)\/report\n(?: {6,}.*\n)*)/gmu;
   expect(golden.match(api) ?? []).toHaveLength(count);
   return golden.replaceAll(
     api,
@@ -1407,8 +1407,8 @@ describe("an installation made before S3a, re-run by this installer (ADR 0102 S3
     //
     // Three differences are intended, and are the only ones allowed, each applied here rather than by
     // editing golden.txt, so the evidence stays exactly what that installer printed: `migrate`'s and
-    // `api`'s report mount (withReportMount), what `api` asks of the server for modules
-    // (withModuleRequests), and Dashboard mail's host directory in compose.env (withMailDirectory).
+    // `api`'s report mount, with the setup's directory for `api` (withReportMount), what `api` asks of
+    // the server for modules (withModuleRequests), and Dashboard mail's host directory in compose.env (withMailDirectory).
     const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
     expect(stdout).toBe(
       withMailDirectory(withModuleRequests(withReportMount(golden, 2), 2), ["main", "main"]),
@@ -1430,9 +1430,10 @@ describe("an installation made with an existing proxy by S3a part 1, re-run by t
     // golden.txt is what the installer on main at 569ba12 (S3a part 1) printed from the same inputs and
     // the `network` file it recorded. A difference means an installation made with PROXY=existing would
     // have its networking record, its ingress network, its proxy's routes, or its steps' inputs changed
-    // by the next run. The differences allowed are `migrate`'s and `api`'s report mount (withReportMount),
-    // what `api` asks of the server for modules (withModuleRequests), and Dashboard mail's host directory
-    // in compose.env (withMailDirectory), once for each instance.
+    // by the next run. The differences allowed are `migrate`'s and `api`'s report mount, with the setup's
+    // directory for `api` (withReportMount), what `api` asks of the server for modules
+    // (withModuleRequests), and Dashboard mail's host directory in compose.env (withMailDirectory), once
+    // for each instance.
     const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
     expect(stdout).toBe(
       withMailDirectory(withModuleRequests(withReportMount(golden, 2), 2), ["x", "m"]),
