@@ -744,12 +744,13 @@ step "Backup storage on instance A: no destination yet, so Doctor warns and noth
 # proved on a real kernel by CI `storage-encryption` (scripts/test-backup-share-host.sh), and every
 # rule with systemd stubbed by tests/installer-backup-destination.test.ts.
 output="$a_rerun_output"
-expect_output "the re-run" "==> [16/24] backup-destination: done, and verified again"
-expect_output "the re-run" "==> [17/24] backup-service: done, and verified again"
-expect_output "the re-run" "==> [18/24] backup-repositories: done, and verified again"
-expect_output "the re-run" "==> [19/24] backup-job: done, and verified again"
-expect_output "the re-run" "==> [20/24] backup-schedule: done, and verified again"
-expect_output "the re-run" "==> [23/24] backup-recovery: done, and verified again"
+expect_output "the re-run" "==> [16/25] backup-destination: done, and verified again"
+expect_output "the re-run" "==> [17/25] backup-service: done, and verified again"
+expect_output "the re-run" "==> [18/25] backup-repositories: done, and verified again"
+expect_output "the re-run" "==> [19/25] backup-job: done, and verified again"
+expect_output "the re-run" "==> [20/25] backup-schedule: done, and verified again"
+expect_output "the re-run" "==> [21/25] module-requests: done, and verified again"
+expect_output "the re-run" "==> [24/25] backup-recovery: done, and verified again"
 expect_output "the re-run" "Backups not configured"
 hrun jq -e '.backups == {destination: "not-configured"}
   and ([.steps[] | select(.name | startswith("backup-")) | .inputs] == ["later", "later", "later", "later", "later", "later"])' \
@@ -774,7 +775,7 @@ host before-the-report "${etc_root}/${a}" "${state_root}/${a}" "$a"
 a_api="^/ekklesia-${a}-api-1 "
 a_containers="$(instance_state "$a" | grep '^/')"
 installer a-before-the-report 3 install --answers "${stage}/answers/a.env"
-expect_output "an installation from before the report" "==> [7/24] compose: Compose files"
+expect_output "an installation from before the report" "==> [7/25] compose: Compose files"
 expect_output "an installation from before the report" "Storage encryption: 5 of 5 local locations not confirmed (last recorded inspection)"
 a_containers_after="$(instance_state "$a" | grep '^/')"
 [[ "$(grep -v -- "$a_api" <<<"$a_containers_after")" == "$(grep -v -- "$a_api" <<<"$a_containers")" ]] ||
@@ -1171,7 +1172,7 @@ docker restart "ekklesia-${h}-routing-1" >/dev/null
 [[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "H did not answer after its routing service restarted."
 h_before="$(instance_state "$h" "$short_state_root")"
 installer h-again 0 install --answers "${stage}/answers/h.env"
-for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress tunnel backup-destination backup-service backup-repositories backup-job backup-schedule owner backup-recovery publish; do
+for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress tunnel backup-destination backup-service backup-repositories backup-job backup-schedule module-requests owner backup-recovery publish; do
   expect_output "H, again" "${step}: done, and verified again"
 done
 expect_output "H, again" "Local readiness: verified through the routing endpoint."
@@ -4585,7 +4586,7 @@ output="$(host stub-docker "record-environment=${stage}/docker-environment-b" --
   fail "B's run with A's settings in its environment failed."
 }
 caller_environment=()
-expect_output "a changed limit" "==> [7/24] compose: Compose files"
+expect_output "a changed limit" "==> [7/25] compose: Compose files"
 seen="$(hrun cat "${stage}/docker-environment-b")"
 calls="$(grep -c '^---$' <<<"$seen")"
 ((calls > 10)) || fail "the recording stub saw only ${calls} docker commands."
@@ -4794,7 +4795,9 @@ step "Releases: a disposable GitHub under GitHub's own names, with the test's CA
 module_build="$(mktemp -d)"
 git clone --quiet --depth 1 "file://${repository_root}" "${module_build}/src"
 DOCKER_BUILDKIT=1 docker build --file scripts/lib/build-module-package.Dockerfile "${label[@]}" \
-  --build-arg SOURCE_REVISION="$revision" --output "type=local,dest=${module_build}/out" "${module_build}/src" \
+  --build-arg SOURCE_REVISION="$revision" \
+  --build-arg NEWER_VERSIONS="0.1.5+with-migration+with-work+does-not-start 0.1.6+with-work" \
+  --output "type=local,dest=${module_build}/out" "${module_build}/src" \
   >"${module_build}/build.log" 2>&1 || {
   tail -n 30 "${module_build}/build.log" >&2
   rm -rf "$module_build"
@@ -4804,6 +4807,12 @@ module_file=example-0.1.0-any.tar.gz
 [[ -f "${module_build}/out/${module_file}" ]] || fail "the module package is not ${module_file}."
 module_sha256="$(sha256sum "${module_build}/out/${module_file}" | awk '{ print $1 }')"
 hrun sh -c 'cat >"$1"' x "${stage}/${module_file}" <"${module_build}/out/${module_file}"
+# Newer versions of it (newer-example-module.mjs).
+hrun mkdir "${stage}/newer-modules"
+for version in 0.1.5 0.1.6; do
+  hrun sh -c 'cat >"$1"' x "${stage}/newer-modules/example-${version}-any.tar.gz" \
+    <"${module_build}/out/example-${version}-any.tar.gz" || fail "module example ${version} was not packaged."
+done
 rm -rf "$module_build"
 # Release 0.1.1 carries no module at all: random bytes, gzipped. It is authorized and its digest is
 # right, so only the image's own verifier can refuse it.
@@ -4855,7 +4864,8 @@ docker run --detach --name "$github_container" "${label[@]}" --network "$github_
   --tls-key "${github_dir}/server.key" --tls-cert "${github_dir}/server.crt" --ca "$github_ca" \
   --network "$github_network" --release-checkout "${stage}/release-src" --module-checkout "${stage}/module-src" \
   --verifier "${github_dir}/${gh_file}" --module "${stage}/${module_file}" \
-  --bogus-module "${stage}/example-0.1.1-any.tar.gz" --out "${github_dir}/fixtures.json" >/dev/null ||
+  --bogus-module "${stage}/example-0.1.1-any.tar.gz" --newer-modules "${stage}/newer-modules" \
+  --out "${github_dir}/fixtures.json" >/dev/null ||
   fail "the test GitHub did not start."
 for _ in $(seq 1 300); do
   docker exec "$github_container" test -s "${github_dir}/fixtures.json" 2>/dev/null && break
@@ -4884,11 +4894,16 @@ github_release() { # github_release <version>: `<draft> <prerelease> <immutable>
   host github-release "$github_ca" ZayinSoftware/Ekklesia "v$1"
   caller_environment=()
 }
+github_publish_module() { # github_publish_module <version>: a draft release of the module, published
+  caller_environment=(-e "GITHUB_FIXTURE_TOKEN=${github_token}")
+  host github-publish "$github_ca" ZayinSoftware/Signage "v$1"
+  caller_environment=()
+}
 [[ "$(github_release 0.9.5)" == "true false false" ]] || fail "release 0.9.5 is not a draft on the test GitHub."
 [[ "$(github_release 0.9.7)" == "false false false" ]] || fail "release 0.9.7 is not a mutable release on the test GitHub."
 [[ "$(github_release 0.9.21)" == "false false true" ]] ||
   fail "release 0.9.21 is not flagged as a full release on the test GitHub."
-pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's CA: 26 release cases of Ekklesia, 4 of a module in Signage's repository, and the pinned verifier's own release"
+pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's CA: 26 release cases of Ekklesia, 6 of a module in Signage's repository, and the pinned verifier's own release"
 
 # --- Release composition (S2a; ADR 0108 §18) ------------------------------------------------------
 
@@ -5305,11 +5320,239 @@ installer m-rerun-recorded 3 install --answers "${stage}/answers/m-recorded.env"
 expect_output "a re-run" "modules: done, and verified again"
 ! grep -qF "Fetching module" <<<"$output" || fail "a re-run fetched the installed module again."
 module_answers changed "example 0.1.1 any ${signage} ${module_sha256} prerelease"
-installer m-changed 1 install --answers "${stage}/answers/m-changed.env"
-expect_output "a changed pin" "Changing modules is not in this release of the installer"
+installer m-changed 3 install --answers "${stage}/answers/m-changed.env"
+expect_output "a changed pin" "the modules pinned in these answers are not the ones installed, and were ignored"
+expect_output "a changed pin" "modules: done, and verified again"
 diff <(printf '%s\n' "$before") <(printf '%s\n' "$(instance_state "$m")") >&2 ||
   fail "a re-run, or a changed pin, changed the installation."
-pass "a re-run keeps the recorded pins and fetches nothing; a changed pin is refused, changing nothing"
+pass "a re-run keeps the recorded pins and fetches nothing; once modules are installed, another pin is ignored, and says so, changing nothing"
+
+step "Modules from the Dashboard: looked for, removed and installed as the API asks (ADR 0143)"
+# This host has no systemd, so what its units would start is started here. What is asked is written as
+# the API's own user, and what is told is read by Core's own readers in tests/installer-modules.test.ts.
+m_requests="${state_root}/${m}/module-requests"
+m_asked=0
+m_ask() { # m_ask <the request, after its id>: sets `asked` to its id
+  m_asked=$((m_asked + 1))
+  asked="$(printf '%032x' "$m_asked")"
+  hrun install -m 600 -o 1000 -g 1000 /dev/null "${m_requests}/asked/${asked}.$1"
+}
+m_told() { hrun cat "${m_requests}/told/${1:-$asked}"; }
+expect_told() { # expect_told <description> <state> <step, reason and blocked by, as JSON>
+  output_has_text "\"state\":\"$2\",$3," m_told || {
+    m_told >&2
+    fail "$1: the Dashboard was not told ${2} (${3})."
+  }
+}
+m_module_run() { # m_module_run <name> <expected status>
+  installer "m-modules-$1" "$2" maintenance modules --answers "${stage}/answers/m-install.env"
+}
+m_database() { # m_database <SQL>: as the superuser, through the container's own socket
+  docker exec "$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=postgres")" \
+    sh -c 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' x "$1"
+}
+m_api() { docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api"; }
+m_answers() { # whether the API answers anyone
+  docker exec "$(m_api)" node -e "fetch('http://127.0.0.1:3000/api/v1/health/live').then(() => process.exit(0), () => process.exit(1))"
+}
+m_waits_unanswered() { # m_waits_unanswered <when>: every module has started, and the API answers nobody
+  for _ in $(seq 1 60); do
+    ! hrun test -e "${m_requests}/asked/started" || break
+    sleep 1
+  done
+  hrun test -e "${m_requests}/asked/started" || fail "the API does not say that every module has started, $1."
+  ! m_answers || fail "the API answers $1."
+}
+m_running() {
+  [[ "$(docker ps --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api" --format '{{.Status}}')" == *"(healthy)"* ]]
+}
+none_told='"step":null,"reason":null,"blockedBy":null'
+[[ "$(hrun stat -c '%u %a' "${m_requests}/asked" "${m_requests}/told")" == $'1000 700\n0 750' ]] ||
+  fail "the Dashboard's requests are not in a directory of the API's own, and their answers in one it can only read."
+api="$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api")"
+docker exec "$api" sh -c ': >"$EKKLESIA_MODULE_REQUESTS_DIR/asked/not-a-request" && ! touch "$EKKLESIA_MODULE_REQUESTS_DIR/told/x"' 2>/dev/null ||
+  fail "the API cannot ask, or can write what it is told."
+before="$(hrun cat "$m_record")"
+m_ask look
+m_module_run look 0
+expect_output "a name that is no request" "something that is no request was in ${m_requests}/asked; it was removed."
+[[ -z "$(hrun ls -A "${m_requests}/asked")" ]] || fail "something that is no request was left where the API asks."
+expect_told "a look" done "$none_told"
+# Newer releases of the installed module, each refused on the way to being offered.
+expect_output "another signer" "module example 0.1.3's release was refused: its release authorization did not verify (AUTHORIZATION_REFUSED"
+expect_output "a package not covered" "module example 0.1.2's release was refused: its release authorization did not verify (AUTHORIZATION_MISMATCH"
+expect_output "a package the image refuses" "module example 0.1.1's package was refused by the image's checks; it is not offered."
+hrun grep -q '"modules":\[\]}$' "${m_requests}/told/modules.json" || fail "a release that was refused is offered."
+output_has_text "$api" docker ps --quiet --no-trunc || fail "a look stopped the API."
+pass "a look asks about every module of the catalog, offers no release whose authorization or package is refused, and stops nothing; what the API writes that is no request is removed, and it cannot write what it is told"
+
+m_database "INSERT INTO example_records (id, value) VALUES (gen_random_uuid(), 'kept through a removal')"
+m_ask remove.example
+m_module_run remove 0
+expect_told "a removal" done "$none_told"
+[[ -z "$(hrun ls -A "$m_storage")" && "$(hrun cat "$m_record")" == selection=0 ]] ||
+  fail "a removed module is still in module storage, or in the record."
+m_running || fail "the API is not healthy once a module was removed."
+[[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal'")" == 1 ]] ||
+  fail "removing a module removed its data."
+m_offer() { # m_offer <version>: the digest of the offer of that version of example, if that is what is offered
+  hrun sed -n -E 's/.*"state":"ready","digest":"([0-9a-f]{64})","offer":\{"format":1,"module":\{"id":"example",.*"version":"'"${1//./\\.}"'".*/\1/p' \
+    "${m_requests}/told/modules.json"
+}
+offer="$(m_offer 0.1.0)"
+[[ -n "$offer" && "$offer" == "$(hrun sha256sum "${state_root}/${m}/module-offers/example/offer.json" | awk '{ print $1 }')" ]] ||
+  fail "the removed module's newest release that suits is not offered by its offer's SHA-256."
+pass "a module is removed as asked: its package and its record go, its data stays, the API is healthy without it, and its newest release that suits is offered"
+
+m_ask "install.example.$(printf '0%.0s' {1..64})"
+m_module_run other-offer 0
+expect_told "an offer that was never made" failed '"step":null,"reason":"OFFER_CHANGED","blockedBy":null'
+m_ask "install.example.${offer}"
+fault=module-change:migrated
+m_module_run cut-off 137
+fault=""
+[[ "$(hrun ls -A "$m_storage")" == example && -z "$(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api")" ]] ||
+  fail "the run was not killed with the module in place and the API stopped."
+installer m-during-module-change 1 install --answers "${stage}/answers/m-install.env"
+expect_output "an install during a module change" "instance ${m}'s modules are being changed (module example being installed"
+m_module_run resumed 0
+expect_told "a cut-off installation" failed '"step":null,"reason":"FAILED","blockedBy":null'
+[[ -z "$(hrun ls -A "$m_storage")" ]] || fail "an installation cut off before the API started was not undone."
+hrun sh -c '! test -e "$1/module-change.journal" && ! test -e "$1/module-change"' x "${state_root}/${m}" ||
+  fail "a module change that was undone left its journal, or what it held."
+m_running || fail "the API is not healthy once a cut-off installation was undone."
+pass "an offer that was never made installs nothing; an installation cut off with the API stopped keeps every other run out, and the next one undoes it and starts the API again"
+
+# Cut off once everything about it is well, but before it is decided. Nobody may be answered then: not by
+# an API that is started again by itself either, as after a power cut.
+m_ask "install.example.${offer}"
+fault=module-change:checked
+m_module_run cut-off-undecided 137
+fault=""
+m_waits_unanswered "before an installation is decided"
+waiting="$(m_api)"
+docker stop "$waiting" >/dev/null && hrun rm "${m_requests}/asked/started" && docker start "$waiting" >/dev/null ||
+  fail "the API's container could not be started again."
+m_waits_unanswered "before an installation is decided, once it was started again by itself"
+m_module_run install 0
+expect_told "an installation" done "$none_told"
+m_answers || fail "the API does not answer once the installation is decided."
+m_running || fail "the API is not healthy with the module installed."
+[[ "$(hrun cat "$m_record")" == "$before" ]] || fail "the record of a module installed again is not what its first install recorded."
+[[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal'")" == 1 ]] ||
+  fail "a module installed again did not find its data."
+installer m-after-modules 3 install --answers "${stage}/answers/m-install.env"
+expect_output "an install after a module change" "modules: done, and verified again"
+pass "an installation cut off once its module had started, with nobody answered until it is decided, is finished by the next run: its record is exactly a first install's, it finds its data again, and an install run verifies it like any other"
+
+# Versions that do more as they start than write their own records: they replace one stored file, delete
+# another, tell an outside service, and add a record by themselves (newer-example-module.mjs). 0.1.5
+# changes what is stored with a migration too, and doesn't start.
+m_ask remove.example
+m_module_run remove-again 0
+expect_told "a second removal" done "$none_told"
+m_files() { # m_files [put]: the module's stored files, `<key>=<content>` each; put stores two of them first
+  docker exec -i -w /opt/ekklesia/apps/api "$(m_api)" node --input-type=module - "$@" <<'JS'
+import { createModuleStorage, createS3StorageProvider, createStorageProviderConfig } from "@ekklesia/core/storage";
+const { env } = process;
+const config = createStorageProviderConfig(
+  {
+    accessKey: env.S3_ACCESS_KEY,
+    bucketPrefix: env.S3_BUCKET_PREFIX,
+    endpoint: env.S3_ENDPOINT,
+    forcePathStyle: env.S3_FORCE_PATH_STYLE,
+    region: env.S3_REGION,
+    secretKey: env.S3_SECRET_KEY,
+  },
+  { environment: env.NODE_ENV },
+);
+const provider = createS3StorageProvider(config);
+const files = createModuleStorage({
+  bucketPrefix: config.bucketPrefix,
+  logicalBucketIds: ["files"],
+  moduleId: "example",
+  provider,
+}).bucket("files");
+if (process.argv.includes("put")) {
+  for (const key of ["leaving", "picture"]) {
+    await files.put(key, new TextEncoder().encode("old"), { contentType: "text/plain" });
+  }
+}
+for (const { key } of (await files.list()).objects) {
+  console.log(`${key}=${await new Response((await files.get(key)).body).text()}`);
+}
+await provider.close();
+JS
+}
+# Everything the module has stored in the database, and what was applied for it, as one number.
+m_stored() {
+  m_database "SELECT md5(string_agg(line, chr(10) ORDER BY line)) FROM (
+    SELECT id || ' ' || value AS line FROM example_records
+    UNION ALL SELECT table_name || '.' || column_name || ' ' || data_type FROM information_schema.columns WHERE starts_with(table_name, 'example_')
+    UNION ALL SELECT module_id || ' ' || m::text FROM ekklesia_core_migrations m WHERE module_id = 'example') AS stored"
+}
+outside="${project}-outside"
+docker run --detach --name "$outside" "${label[@]}" --network "ekklesia-${m}_egress" --network-alias outside.installer.test \
+  "$github_image" node -e 'require("node:http").createServer((request, response) => {
+    console.log(`${request.method} ${request.url}`);
+    response.end();
+  }).listen(8080)' >/dev/null || fail "the outside service did not start."
+heard() { docker logs "$outside" 2>&1; }
+files_before="$(m_files put)"
+[[ "$files_before" == $'leaving=old\npicture=old' ]] || fail "the module's files could not be stored: ${files_before}"
+stored_before="$(m_stored)"
+[[ "$stored_before" =~ ^[0-9a-f]{32}$ ]] || fail "what the module has stored could not be read."
+unchanged_elsewhere() { # unchanged_elsewhere <when>
+  [[ "$(m_files)" == "$files_before" ]] || fail "a stored file changed, $1."
+  [[ -z "$(heard)" ]] || fail "an outside service was told something, $1."
+  [[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'by itself'")" == 0 ]] ||
+    fail "the module began work of its own, $1."
+}
+github_publish_module 0.1.5
+m_ask look
+m_module_run look-not-starting 0
+offer="$(m_offer 0.1.5)"
+[[ -n "$offer" ]] || fail "the module's newer release is not offered."
+m_ask "install.example.${offer}"
+m_module_run not-starting 0
+expect_told "a version that does not start" failed '"step":null,"reason":"NOT_STARTED","blockedBy":null'
+m_running || fail "the API is not healthy once an installation was undone."
+[[ -z "$(hrun ls -A "$m_storage")" ]] || fail "a version that does not start is still in module storage."
+[[ "$(m_stored)" == "$stored_before" ]] || fail "undoing an installation did not put back exactly what the module had stored."
+unchanged_elsewhere "though the installation was undone"
+pass "a version that changes what is stored, with its migration and as it starts, and then doesn't start is undone: every row, column and migration is as it was, no stored file changed, and nothing outside heard of it"
+
+github_publish_module 0.1.6
+m_ask look
+m_module_run look-starting 0
+offer="$(m_offer 0.1.6)"
+[[ -n "$offer" ]] || fail "the module's newest release is not offered."
+m_ask "install.example.${offer}"
+fault=module-change:checked
+m_module_run starting-cut-off 137
+fault=""
+m_waits_unanswered "before a version that reaches further is decided"
+[[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal, started'")" == 1 ]] ||
+  fail "the version did not write its own records as it started."
+unchanged_elsewhere "before it was decided"
+waiting="$(m_api)"
+docker kill "$waiting" >/dev/null && hrun rm "${m_requests}/asked/started" && docker start "$waiting" >/dev/null ||
+  fail "the API's container could not be started again."
+m_waits_unanswered "before a version that reaches further is decided, once it was started again by itself"
+unchanged_elsewhere "before it was decided, after a power cut"
+m_module_run starting-finished 0
+expect_told "a version that reaches further" done "$none_told"
+m_running || fail "the API is not healthy with the version that reaches further."
+for _ in $(seq 1 30); do
+  [[ "$(m_files)" != picture=new || -z "$(heard)" ]] || break
+  sleep 1
+done
+[[ "$(m_files)" == picture=new ]] || fail "what the module changed in its files was not done once it was decided."
+[[ "$(heard)" == "POST /reminders" ]] || fail "the outside service was not told exactly once, once it was decided: $(heard)"
+[[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'by itself'")" == 1 ]] ||
+  fail "the module's own work was not done exactly once."
+docker rm --force "$outside" >/dev/null
+pass "a version whose start replaces and deletes files, and has work and an outside service waiting, does none of it before it is decided, not through a power cut either, and all of it, once, afterwards"
 
 step "First use: the password breach check, and the initial owner"
 hrun grep -qx 'password-breach-check=off' "${etc_root}/${m}/first-use" ||
@@ -5323,7 +5566,6 @@ installer m-breach-implicit 1 install --answers "${stage}/answers/m-breach-chang
 expect_output "an implicit change" "An install run never changes it: use ekklesia-install configure --password-breach-check <value>."
 [[ "$(instance_state "$m")" == "$before" ]] || fail "a refused change of the breach check changed M."
 pass "the breach check is off by default and recorded; an install run that would change it is refused, changing nothing"
-m_api() { docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api"; }
 m_api_breach_check() {
   docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(m_api)" | sed -n 's/^EKKLESIA_PASSWORD_BREACH_CHECK=//p'
 }
@@ -5505,7 +5747,7 @@ pass "through the operator's proxy at its address, over verified HTTPS: the Dash
 
 x_before="$(instance_state "$x")"
 installer x-again 0 install --answers "${stage}/answers/x-ca.env"
-for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress tunnel backup-destination backup-service backup-repositories backup-job backup-schedule owner backup-recovery publish; do
+for step in directories image modules tls secrets audit-key compose data-services cluster-isolation provision migrations superuser-password services ingress tunnel backup-destination backup-service backup-repositories backup-job backup-schedule module-requests owner backup-recovery publish; do
   expect_output "X, again" "${step}: done, and verified again"
 done
 [[ "$(instance_state "$x")" == "$x_before" ]] || fail "a re-run of X changed its files or containers."
