@@ -1,0 +1,513 @@
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import {
+  ANONYMOUS_PRINCIPAL,
+  createAuthenticatedPrincipal,
+  EMPTY_MODULE_SECRET_SOURCE,
+  type EkklesiaPrincipal,
+  parseModuleManifest,
+} from "@ekklesia/contracts";
+import { buildSecurityAuditEnvelope, type SecurityAuditRecordInput } from "@ekklesia/core/audit";
+import {
+  CORE_MODULES_LIFECYCLE_MANAGE,
+  createAuthorizationEvaluator,
+} from "@ekklesia/core/authorization";
+import type { EkklesiaIdentityRuntime } from "@ekklesia/core/identity";
+import {
+  composePlatformPermissionRegistry,
+  createModuleRequests,
+  type DiscoveredModule,
+  type ModuleRequestStatus,
+} from "@ekklesia/core/modules";
+import { Hono } from "hono";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  createModuleInstallerRoutes,
+  MODULE_INSTALLER_PATH,
+  type ModuleInstallerResponse,
+} from "../src/module-installer-routes.js";
+import { predicateAuthorizationFacts } from "./support/authorization-facts.js";
+import { createInMemoryModuleConfigurationStore } from "./support/in-memory-module-configuration.js";
+import {
+  createInMemoryModuleLifecycleStore,
+  moduleLifecycleSnapshotFor,
+} from "./support/in-memory-module-lifecycle.js";
+
+/**
+ * Discover and Installed over HTTP (ADR 0143), over the real files the API and this server's installer
+ * share: who may ask for what, that a request is one file and one audit record, and what is told.
+ */
+
+const ORIGIN = "https://dashboard.example.test";
+const SECRET = "postgres://runtime:s3cret@db.internal/ekklesia";
+const DIGEST = "d".repeat(64);
+const PACKAGE = "5".repeat(64);
+
+const principals: Readonly<Record<string, EkklesiaPrincipal>> = {
+  helper: createAuthenticatedPrincipal("u_helper"),
+  member: createAuthenticatedPrincipal("u_member"),
+  owner: createAuthenticatedPrincipal("u_owner"),
+};
+const runtime: EkklesiaIdentityRuntime = {
+  handleAuthRequest: async () => new Response(null, { status: 404 }),
+  resolvePrincipal: async (headers) =>
+    principals[/session=([a-z]+)/u.exec(headers.get("cookie") ?? "")?.[1] ?? ""] ??
+    ANONYMOUS_PRINCIPAL,
+};
+const isOwner = async (userId: string) => userId === "u_owner";
+
+function discovered(
+  id: string,
+  name: string,
+  more: Readonly<Record<string, unknown>> = {},
+): DiscoveredModule {
+  const manifest = parseModuleManifest({
+    capabilities: [],
+    compatibility: { moduleSdk: "^0.2.0", platform: "^0.2.0" },
+    description: `What ${name} is for.`,
+    entrypoints: { server: "./dist/server/index.js" },
+    id,
+    manifestVersion: 8,
+    name,
+    permissions: [{ baseline: "restricted", description: "Use it", id: `${id}.use` }],
+    version: "0.4.0",
+    ...more,
+  });
+  return {
+    contributions: [],
+    directory: `/modules/${id}`,
+    entrypoints: { server: `/modules/${id}/dist/server/index.js` },
+    manifest,
+    manifestPath: `/modules/${id}/ekklesia.module.json`,
+    packageName: `@test/${id}`,
+  };
+}
+
+const MODULES = [
+  discovered("signage", "Signage", {
+    entrypoints: {
+      display: { artifact: "./dist/display/index.js", permission: "signage.use" },
+      server: "./dist/server/index.js",
+    },
+  }),
+  discovered("countdown", "Countdown", {
+    dependencies: { modules: { required: { signage: "^0.4.0" } } },
+    permissions: [{ baseline: "authenticated", description: "See it", id: "countdown.see" }],
+  }),
+];
+
+const introduction = (id: string, name: string) => ({
+  description: `What ${name} is for.`,
+  id,
+  name,
+  version: "0.1.0",
+});
+const description = (id: string, name: string, access: readonly unknown[]) => ({
+  ...introduction(id, name),
+  access,
+  platform: ">=0.2.12 <0.3.0",
+  target: "any",
+});
+const ready = (id: string, name: string, replaces: string | null, access: readonly unknown[]) => ({
+  digest: DIGEST,
+  offer: {
+    format: 1,
+    migrations: [{ id: `${id}:0000_first`, sha256: "a".repeat(64) }],
+    module: description(id, name, access),
+    prerelease: false,
+    replaces,
+    repository: `https://github.com/example-org/${id}`,
+    sha256: PACKAGE,
+  },
+  state: "ready",
+});
+const FINDINGS = {
+  completeAt: "2026-12-26T03:10:00Z",
+  format: 1,
+  lookedAt: "2026-12-27T03:10:00Z",
+  modules: [
+    ready("signage", "Signage", "0.4.0", []),
+    ready("announcements", "Announcements", null, [
+      { kind: "files" },
+      { kind: "module", module: "signage", required: false },
+      { kind: "module", module: "live-video", required: false },
+    ]),
+    {
+      module: description("kiosk", "Kiosk", [{ kind: "module", module: "people", required: true }]),
+      state: "needs-module",
+    },
+    { module: introduction("people", "People"), state: "needs-platform" },
+  ],
+};
+
+let directory: string;
+let records: SecurityAuditRecordInput[];
+const follow = vi.fn();
+
+beforeEach(async () => {
+  directory = await mkdtemp(path.join(tmpdir(), "ekklesia-module-installer-"));
+  await mkdir(path.join(directory, "asked"));
+  await mkdir(path.join(directory, "told"));
+  await writeFile(path.join(directory, "told", "ready"), "ready\n");
+  await writeFile(path.join(directory, "told", "modules.json"), JSON.stringify(FINDINGS));
+  records = [];
+  follow.mockClear();
+});
+afterEach(() => rm(directory, { force: true, recursive: true }));
+
+const asked = () => readdir(path.join(directory, "asked"));
+const tell = (id: string, change: Partial<ModuleRequestStatus>) =>
+  writeFile(
+    path.join(directory, "told", id),
+    JSON.stringify({
+      at: "2026-12-27T03:12:00Z",
+      blockedBy: null,
+      format: 1,
+      module: "announcements",
+      reason: null,
+      state: "working",
+      step: "checking",
+      verb: "install",
+      ...change,
+    }),
+  );
+
+function harness(
+  change: {
+    readonly record?: (record: SecurityAuditRecordInput) => Promise<unknown>;
+    readonly store?: ReturnType<typeof createInMemoryModuleLifecycleStore>;
+  } = {},
+) {
+  const registry = composePlatformPermissionRegistry(MODULES);
+  const app = new Hono();
+  app.route(
+    "/",
+    createModuleInstallerRoutes({
+      configuration: {
+        secrets: EMPTY_MODULE_SECRET_SOURCE,
+        store: createInMemoryModuleConfigurationStore(),
+      },
+      evaluator: createAuthorizationEvaluator({
+        facts: predicateAuthorizationFacts({
+          declarations: registry.declarations,
+          hasGrant: (userId, permission) =>
+            userId === "u_helper" && permission === CORE_MODULES_LIFECYCLE_MANAGE,
+          isPlatformOwner: isOwner,
+        }),
+      }),
+      installer: {
+        record:
+          change.record ??
+          (async (record) => {
+            // Each must be a record the audit accepts.
+            buildSecurityAuditEnvelope(record);
+            records.push(record);
+          }),
+        requests: createModuleRequests(directory),
+        results: { follow },
+      },
+      platformOwners: { isActivePlatformOwner: isOwner },
+      registry,
+      runtime,
+      snapshot: moduleLifecycleSnapshotFor(MODULES),
+      storage: { providerConfigured: false },
+      store: change.store ?? createInMemoryModuleLifecycleStore(),
+      trustedOrigins: new Set([ORIGIN]),
+    }),
+  );
+  const send = async (
+    method: "GET" | "POST",
+    route: string,
+    who: string,
+    options: { readonly body?: unknown; readonly headers?: Record<string, string> } = {},
+  ) => {
+    const response = await app.request(`${MODULE_INSTALLER_PATH}${route}`, {
+      headers: {
+        cookie: `session=${who}`,
+        origin: ORIGIN,
+        ...(options.body === undefined ? {} : { "content-type": "application/json" }),
+        ...options.headers,
+      },
+      method,
+      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+    });
+    const text = await response.text();
+    return { body: JSON.parse(text), headers: response.headers, status: response.status, text };
+  };
+  return {
+    get: (route = "", who = "owner", headers = {}) => send("GET", route, who, { headers }),
+    post: (route: string, body?: unknown, who = "owner", headers = {}) =>
+      send("POST", route, who, { body, headers }),
+  };
+}
+
+const INSTALL = "/modules/announcements/install";
+
+describe("what there is", () => {
+  it("is every installed module, and every other one the last look found", async () => {
+    const { get } = harness();
+    const response = await get();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.body).toEqual({
+      available: true,
+      completeAt: FINDINGS.completeAt,
+      found: [
+        {
+          ...introduction("announcements", "Announcements"),
+          access: [
+            { kind: "files" },
+            { kind: "module", module: "signage", name: "Signage", required: false },
+            // Neither installed nor found: named by its id.
+            { kind: "module", module: "live-video", name: "Live video", required: false },
+          ],
+          digest: DIGEST,
+          migrations: 1,
+          repository: "https://github.com/example-org/announcements",
+          sha256: PACKAGE,
+          state: "ready",
+        },
+        {
+          ...introduction("kiosk", "Kiosk"),
+          needs: [{ id: "people", name: "People" }],
+          state: "needs-module",
+        },
+        { ...introduction("people", "People"), state: "needs-platform" },
+      ],
+      installed: [
+        {
+          description: "What Countdown is for.",
+          id: "countdown",
+          name: "Countdown",
+          neededBy: [],
+          on: true,
+          restartRequired: false,
+          restricted: false,
+          screens: false,
+          state: "running",
+          version: "0.4.0",
+        },
+        {
+          description: "What Signage is for.",
+          id: "signage",
+          name: "Signage",
+          neededBy: [{ id: "countdown", name: "Countdown" }],
+          on: true,
+          restartRequired: false,
+          restricted: true,
+          screens: true,
+          state: "running",
+          version: "0.4.0",
+        },
+      ],
+      lookedAt: FINDINGS.lookedAt,
+      open: null,
+      owner: true,
+    } satisfies ModuleInstallerResponse);
+  });
+
+  it("says a module that was turned off runs until the server starts again", async () => {
+    const store = createInMemoryModuleLifecycleStore([{ enabled: false, moduleId: "countdown" }]);
+    const { body } = await harness({ store }).get();
+    expect(body.installed[0]).toMatchObject({
+      id: "countdown",
+      on: false,
+      restartRequired: true,
+      state: "running",
+    });
+  });
+
+  it("offers nothing where no installer listens, and nothing before the first look", async () => {
+    await rm(path.join(directory, "told", "ready"));
+    expect((await harness().get()).body).toMatchObject({ available: false, found: [] });
+    await writeFile(path.join(directory, "told", "ready"), "ready\n");
+    await rm(path.join(directory, "told", "modules.json"));
+    expect((await harness().get()).body).toMatchObject({
+      available: true,
+      completeAt: null,
+      found: [],
+      lookedAt: null,
+    });
+  });
+
+  it("shows what the server is doing, to whoever may turn modules on and off", async () => {
+    await tell("a".repeat(32), { step: "starting" });
+    const { get } = harness();
+    const open = {
+      at: "2026-12-27T03:12:00Z",
+      blockedBy: null,
+      id: "a".repeat(32),
+      module: "announcements",
+      reason: null,
+      state: "working",
+      step: "starting",
+      verb: "install",
+    };
+    expect((await get("", "helper")).body).toMatchObject({ open, owner: false });
+    expect((await get(`/requests/${open.id}`, "helper")).body).toEqual(open);
+
+    await tell(open.id, {
+      blockedBy: "countdown",
+      module: "signage",
+      reason: "REQUIRED",
+      state: "failed",
+      step: null,
+      verb: "remove",
+    });
+    expect((await get("", "helper")).body.open).toBeNull();
+    expect((await get(`/requests/${open.id}`)).body).toMatchObject({
+      blockedBy: { id: "countdown", name: "Countdown" },
+      reason: "REQUIRED",
+      state: "failed",
+    });
+    for (const unknown of ["b".repeat(32), "ready", "..%2Fready"]) {
+      expect((await get(`/requests/${unknown}`)).status, unknown).toBe(404);
+    }
+  });
+
+  it("answers a code alone when it can't be read", async () => {
+    const store = {
+      ...createInMemoryModuleLifecycleStore(),
+      readConfiguration: () => Promise.reject(new Error(`away: ${SECRET}`)),
+    };
+    const response = await harness({ store }).get();
+    expect(response.status).toBe(503);
+    expect(response.body).toEqual({ code: "MODULE_INSTALLER_READ_FAILED" });
+  });
+});
+
+describe("who may ask", () => {
+  it("lets whoever may turn modules on and off read, look and restart, and only an owner change what is installed", async () => {
+    const { get, post } = harness();
+    const attempts = {
+      install: () => post(INSTALL, { digest: DIGEST }, "helper"),
+      remove: () => post("/modules/countdown/remove", undefined, "helper"),
+    };
+    for (const attempt of Object.values(attempts)) {
+      const response = await attempt();
+      expect(response.status).toBe(403);
+      expect(response.body).toEqual({ code: "AUTHORIZATION_DENIED" });
+      expect(response.headers.get("cache-control")).toBe("no-store");
+    }
+    for (const who of ["member", "nobody"]) {
+      expect((await get("", who)).status, who).toBe(403);
+      expect((await get(`/requests/${"a".repeat(32)}`, who)).status, who).toBe(403);
+      for (const route of ["/look", INSTALL, "/modules/countdown/remove"]) {
+        expect((await post(route, { digest: DIGEST }, who)).status, `${who} ${route}`).toBe(403);
+      }
+      expect((await post("/modules/countdown/restart", undefined, who)).status, who).toBe(403);
+    }
+    expect(await asked()).toEqual([]);
+    expect(records).toEqual([]);
+
+    expect((await post("/modules/countdown/restart", undefined, "helper")).status).toBe(202);
+    expect((await post("/look", undefined, "helper")).status).toBe(409);
+  });
+
+  it("refuses another site, and an origin it doesn't trust", async () => {
+    const { get, post } = harness();
+    const elsewhere = { "sec-fetch-site": "cross-site" };
+    expect((await get("", "owner", elsewhere)).status).toBe(403);
+    expect((await post("/look", undefined, "owner", elsewhere)).status).toBe(403);
+    for (const route of ["/look", INSTALL, "/modules/countdown/remove"]) {
+      const response = await post(route, { digest: DIGEST }, "owner", {
+        origin: "https://evil.example.test",
+      });
+      expect(response.status, route).toBe(403);
+    }
+    expect(await asked()).toEqual([]);
+  });
+});
+
+describe("asking", () => {
+  it("installs exactly the offer that was approved: one file, and one record first", async () => {
+    const { get, post } = harness();
+    const response = await post(INSTALL, { digest: DIGEST });
+    expect(response.status).toBe(202);
+    const { id } = response.body;
+    expect(await asked()).toEqual([`${id}.install.announcements.${DIGEST}`]);
+    expect(records).toEqual([
+      expect.objectContaining({
+        action: "module.change.request",
+        actor: { id: "u_owner", kind: "account" },
+        metadata: { change: "install", packageSha256: PACKAGE, requestId: id, version: "0.1.0" },
+        targetId: "announcements",
+      }),
+    ]);
+    expect(follow).toHaveBeenCalledOnce();
+    expect((await get(`/requests/${id}`)).body).toMatchObject({
+      module: "announcements",
+      state: "waiting",
+      verb: "install",
+    });
+  });
+
+  it("asks nothing for an offer that isn't the current one, or isn't one", async () => {
+    const { post } = harness();
+    for (const [route, digest] of [
+      [INSTALL, "e".repeat(64)],
+      ["/modules/signage/install", DIGEST],
+      ["/modules/kiosk/install", DIGEST],
+      ["/modules/unheard-of/install", DIGEST],
+    ] as const) {
+      const response = await post(route, { digest });
+      expect([response.status, response.body], route).toEqual([409, { code: "OFFER_CHANGED" }]);
+    }
+    for (const body of [undefined, {}, { digest: "d" }, { digest: DIGEST, version: "9.9.9" }, []]) {
+      const response = await post(INSTALL, body);
+      expect([response.status, response.body]).toEqual([400, { code: "INVALID_REQUEST" }]);
+    }
+    expect(await asked()).toEqual([]);
+    expect(records).toEqual([]);
+  });
+
+  it("removes and restarts only what is installed", async () => {
+    const { post } = harness();
+    for (const verb of ["remove", "restart"]) {
+      const response = await post(`/modules/announcements/${verb}`);
+      expect([response.status, response.body]).toEqual([404, { code: "MODULE_NOT_INSTALLED" }]);
+    }
+    const { body, status } = await post("/modules/countdown/remove");
+    expect(status).toBe(202);
+    expect(await asked()).toEqual([`${body.id}.remove.countdown`]);
+    expect(records).toMatchObject([
+      { metadata: { change: "remove", requestId: body.id }, targetId: "countdown" },
+    ]);
+  });
+
+  it("asks for one change at a time, and looks once however often it is asked", async () => {
+    const { post } = harness();
+    const look = await post("/look");
+    expect(look.status).toBe(202);
+    expect((await post("/look")).body).toEqual(look.body);
+    expect(records).toMatchObject([{ action: "module.look" }]);
+
+    // A look in progress holds nothing up; a change does.
+    expect((await post(INSTALL, { digest: DIGEST })).status).toBe(202);
+    for (const [route, body] of [
+      [INSTALL, { digest: DIGEST }],
+      ["/modules/countdown/remove", undefined],
+      ["/modules/countdown/restart", undefined],
+    ] as const) {
+      const response = await post(route, body);
+      expect([response.status, response.body]).toEqual([409, { code: "MODULE_CHANGE_OPEN" }]);
+    }
+    expect(await asked()).toHaveLength(2);
+  });
+
+  it("asks nothing that can't be recorded, or that nobody would answer", async () => {
+    const response = await harness({
+      record: async () => {
+        throw new Error(`away: ${SECRET}`);
+      },
+    }).post(INSTALL, { digest: DIGEST });
+    expect([response.status, response.body]).toEqual([503, { code: "MODULE_REQUEST_FAILED" }]);
+
+    await rm(path.join(directory, "told", "ready"));
+    const unheard = await harness().post(INSTALL, { digest: DIGEST });
+    expect([unheard.status, unheard.body]).toEqual([409, { code: "MODULE_INSTALLER_UNAVAILABLE" }]);
+    expect(await asked()).toEqual([]);
+    expect(records).toEqual([]);
+  });
+});

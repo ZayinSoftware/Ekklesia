@@ -8,7 +8,11 @@ import {
   moduleIdSchema,
 } from "@ekklesia/contracts";
 import { createAccountDirectory, createAccountStore } from "@ekklesia/core/account";
-import type { SecurityAuditBoundaryRecorder } from "@ekklesia/core/audit";
+import {
+  appendSecurityAuditRecord,
+  type SecurityAuditBoundaryRecorder,
+  type SecurityAuditRecordInput,
+} from "@ekklesia/core/audit";
 import {
   createAccessInspection,
   createAuthorizationEvaluator,
@@ -60,6 +64,8 @@ import {
   composeObservedPermissions,
   createModuleConfigurationStore,
   createModuleLifecycleStore,
+  createModuleRequestResults,
+  createModuleRequests,
   createModuleUiPublicationRegistry,
   type DiscoveredModule,
   type ModuleConfigurationSettings,
@@ -260,6 +266,9 @@ export interface StartApiOptions {
    * System reads on each request (ADR 0130). Unset reads as no report, as in a manual deployment.
    */
   readonly installationReportFile?: string | undefined;
+  /** The deployment's raw `EKKLESIA_MODULE_REQUESTS_DIR`: how this server is asked to install and
+   * remove modules (ADR 0143). Unset, Discover says that modules can't be added here. */
+  readonly moduleRequestsDirectory?: string | undefined;
   /** The image's own revision (`EKKLESIA_BUILD_REVISION`, ADR 0082), named beside a development
    * build's version in Settings → System. */
   readonly buildRevision?: string | undefined;
@@ -842,6 +851,16 @@ export async function startApi(
     services,
   });
 
+  // Changes of modules, asked of this server (ADR 0143): it stops the API for each, so this start may
+  // be the one that hears how the last ended.
+  const moduleRequests = createModuleRequests(options.moduleRequestsDirectory);
+  const recordAudit = (record: SecurityAuditRecordInput) =>
+    appendSecurityAuditRecord(databaseHandle.identity, record);
+  const moduleRequestResults = createModuleRequestResults({
+    record: recordAudit,
+    requests: moduleRequests,
+  });
+
   let app: Hono;
   try {
     app = createApiApp({
@@ -957,6 +976,11 @@ export async function startApi(
       system: {
         build: buildIdentity(platformVersion, options.buildRevision),
         readInstallationReport: () => readInstallationReportFile(options.installationReportFile),
+      },
+      moduleInstaller: {
+        record: recordAudit,
+        requests: moduleRequests,
+        results: moduleRequestResults,
       },
       // Settings → Email (ADR 0107): the source this process resolved, the server's settings to show
       // read-only, Dashboard mail's store, and the provider for the owner's test message.
@@ -1104,6 +1128,7 @@ export async function startApi(
         await securityAuditRecorder.stop().catch(() => undefined);
         // A retry of the module inventory must not run against a closing pool.
         await moduleInventoryReconciliation.stop().catch(() => undefined);
+        await moduleRequestResults.stop();
         await permissionRecordReconciliation.stop().catch(() => undefined);
         await securityAuditSealer?.stop().catch(() => undefined);
         await safeCloseDatabase(databaseHandle);
@@ -1120,6 +1145,8 @@ export async function startApi(
     }
     return shutdownPromise;
   };
+
+  moduleRequestResults.follow();
 
   return Object.freeze({ app, server, shutdown });
 }
@@ -1176,6 +1203,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
   readonly moduleSecrets: ModuleSecretSource;
   readonly modulesDirectory: string | undefined;
   readonly installationReportFile: string | undefined;
+  readonly moduleRequestsDirectory: string | undefined;
   readonly buildRevision: string | undefined;
 } {
   const host = loadHostConfiguration(processEnvironment);
@@ -1205,6 +1233,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
     moduleSecrets: host.moduleSecrets,
     modulesDirectory: host.modulesDirectory,
     installationReportFile: host.installationReportFile,
+    moduleRequestsDirectory: host.moduleRequestsDirectory,
     buildRevision: processEnvironment.EKKLESIA_BUILD_REVISION,
   };
 }
@@ -1216,6 +1245,7 @@ export async function main(): Promise<void> {
     moduleSecrets,
     modulesDirectory,
     installationReportFile,
+    moduleRequestsDirectory,
     buildRevision,
   } = readConfigFromEnvironment(process.env);
   const config = createApiRuntimeConfig(input, { environment });
@@ -1223,6 +1253,7 @@ export async function main(): Promise<void> {
     buildRevision,
     configuredModulesDirectory: modulesDirectory,
     installationReportFile,
+    moduleRequestsDirectory,
     moduleSecrets,
   });
 

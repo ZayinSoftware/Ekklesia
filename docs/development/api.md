@@ -110,6 +110,7 @@ No real values are shown here — configure per environment and never commit the
 | `GET /display/<module-id>` | Ekklesia | Stable, full-viewport display page with no Dashboard chrome. Requires the module-owned permission declared beside `entrypoints.display`. See [Module display host](#module-display-host). |
 | `GET /api/v1/module-displays/<module-id>` | Ekklesia | Protected descriptor for one display page: exact artifact, module API/realtime roots, and presentation-only permission hints. Requires that display's module-owned permission. See [Module display host](#module-display-host). |
 | `GET /api/v1/module-lifecycle` | Ekklesia | Which installed modules are enabled, what this process actually did with each, and whether a restart is pending. Requires `core.modules.lifecycle.manage` (baseline `restricted`). See [Module lifecycle](#module-lifecycle). |
+| `/api/v1/module-installer` and beneath it | Ekklesia | Discover and Installed: which modules there are, and asking this server to install or remove one. See [Installing and removing modules](#installing-and-removing-modules). |
 | `PUT /api/v1/module-lifecycle/<module-id>/enabled` | Ekklesia | Enable or disable one installed module. Takes effect at the next API start. Requires `core.modules.lifecycle.manage` and a trusted `Origin`. See [Module lifecycle](#module-lifecycle). |
 | `GET /api/v1/module-configuration/<module-id>` | Ekklesia | One module's declared configuration schema, its stored values, and whether a restart is pending. Never returns a secret value. Requires `core.modules.configuration.manage` (baseline `restricted`). See [Module configuration](#module-configuration). |
 | `PUT /api/v1/module-configuration/<module-id>` | Ekklesia | Replace one module's stored configuration. Takes effect at the next API start. Requires `core.modules.configuration.manage` and a trusted `Origin`. See [Module configuration](#module-configuration). |
@@ -808,6 +809,41 @@ modules that are no longer deployed are retained and ignored, so redeploying res
 
 No response carries a filesystem path, package name, manifest path, entrypoint, caught error, or
 stack.
+
+### Installing and removing modules
+
+Settings → Discover and Installed (ADR 0143, `apps/api/src/module-installer-routes.ts`). The API installs
+nothing: it leaves this server a request, and reads what the server says
+([the server's side](../../deploy/README.md#modules-from-the-dashboard)).
+
+| Route | Who | What it does |
+| --- | --- | --- |
+| `GET /api/v1/module-installer` | `core.modules.lifecycle.manage` | `installed`; `found`, the other modules of the last look; `lookedAt` and `completeAt`; `open`, what the server is doing; `available`, whether it listens; `owner`, whether the viewer may install and remove |
+| `GET …/requests/<id>` | the same | Where one request stands: `waiting`, `working` with its `step`, `done`, or `failed` with a `reason` and what is `blockedBy` |
+| `POST …/look` | the same | Looks for releases now. One that is open already is answered instead of a second |
+| `POST …/modules/<id>/restart` | the same | Starts the API again, after a module was turned on or off with `PUT /api/v1/module-lifecycle/<id>/enabled` |
+| `POST …/modules/<id>/install` | a platform owner | `{"digest"}`: installs exactly the offer with that digest, which `found` gave |
+| `POST …/modules/<id>/remove` | a platform owner | Removes the module and keeps its data |
+
+Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and is refused with:
+
+| Refused with | When |
+| --- | --- |
+| `400 INVALID_REQUEST` | The body is anything but a digest. |
+| `403 AUTHORIZATION_DENIED` | The viewer may not, or the request isn't the Dashboard's own. |
+| `404 MODULE_NOT_INSTALLED` | Nothing of that name to remove or restart for. |
+| `409 OFFER_CHANGED` | The module has no offer, or another one by now. |
+| `409 MODULE_CHANGE_OPEN` | A change is waiting or being made. |
+| `409 MODULE_INSTALLER_UNAVAILABLE` | This server doesn't listen: a manual deployment, or one without systemd. |
+| `503 MODULE_REQUEST_FAILED` | The request could not be recorded in the audit, or left for the server. |
+
+**How it is asked.** `EKKLESIA_MODULE_REQUESTS_DIR` holds `asked`, where a request is an empty file whose
+name is all of it, and `told`, which only root writes. The request is recorded first, as
+`module.change.request`. The server stops the API to make the change, so `module.change.result` is written
+by whichever API runs next, once for each request (`core/src/modules/module-request-results.ts`).
+
+`core/tests/module-requests.test.ts` and `apps/api/tests/module-installer-routes.test.ts` cover this side,
+`tests/installer-modules.test.ts` the server's.
 
 ### Recovering from a module that breaks startup
 

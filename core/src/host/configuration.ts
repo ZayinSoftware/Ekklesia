@@ -82,6 +82,11 @@ export interface HostConfiguration {
    */
   readonly mailDirectory: string | undefined;
   /**
+   * `EKKLESIA_MODULE_REQUESTS_DIR`, raw: where the API asks this server to install and remove modules
+   * (ADR 0143 §3). `undefined` in a manual deployment, which has nothing that listens.
+   */
+  readonly moduleRequestsDirectory: string | undefined;
+  /**
    * Whether `EKKLESIA_MIGRATION_DATABASE_URL`, the owner role's credential, is set (ADR 0084 §6).
    * Only whether: the value is never carried here. The API refuses to start with it, and Doctor
    * fails, because both load module code and nothing that does may hold the owner's credential.
@@ -219,6 +224,7 @@ export function loadHostConfiguration(environment: HostEnvironment): HostConfigu
       username: environment.EKKLESIA_SMTP_USERNAME,
     },
     mailDirectory: environment.EKKLESIA_MAIL_DIR,
+    moduleRequestsDirectory: environment.EKKLESIA_MODULE_REQUESTS_DIR,
     moduleSecrets: createEnvironmentModuleSecretSource(environment),
     modulesDirectory: environment.EKKLESIA_MODULES_DIR,
     passwordBreachCheck: environment.EKKLESIA_PASSWORD_BREACH_CHECK,
