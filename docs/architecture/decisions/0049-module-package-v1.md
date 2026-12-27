@@ -1,6 +1,9 @@
 # 0049: A module release is one immutable, self-contained package: Ekklesia Module Package v1
 
 - Status: Accepted
+  - **Amended by [0143](0143-modules-are-installed-from-the-dashboard.md) (2026-12-26):** a module
+    installed or updated from the Dashboard is approved there, and an update that fails while nothing
+    is served is undone with its own tables. *Rollback* is otherwise unchanged.
 - Date: 2026-10-07
 - Supersedes: none
 - Extends: [0048](0048-generic-image-and-installed-module-storage.md)
