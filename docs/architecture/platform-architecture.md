@@ -405,7 +405,7 @@ it while remaining manifest-only.
 
 Ordinary values are persisted in one Core table, one row per `(module_id, key)`, stored as unvalidated
 text until checked against the declaring module's current manifest. **Secret values are never
-persisted**: Ekklesia has no encryption at rest, so a `secret` key is supplied by the deployment and
+persisted**: module configuration is not encrypted, so a `secret` key is supplied by the deployment and
 mapped into the module's snapshot by the host, under a name the module never sees. A module receives a
 frozen `context.config` on its registration, runtime, and HTTP handler contexts — the same object
 identity across all of them — with no environment access, no database reference, and no way to reach

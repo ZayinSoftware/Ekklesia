@@ -1394,6 +1394,85 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       },
     },
   }),
+  // Platform encryption's keys (ADR 0081 §10; plan task 50). Never a key, a wrapped key, a value, an
+  // envelope, or whose data it is: a domain names a kind of data, such as `core:audit.justification`.
+  // A single decryption is not recorded (§10): who was allowed to read is, elsewhere.
+  "encryption.root.create": action({
+    action: "encryption.root.create",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      version: { kind: "count" },
+      provider: { kind: "enum", values: ["local"] },
+      // SHA-256 of 256 random bits under a label of its own: it names the key and reveals nothing.
+      fingerprint: { kind: "identifier" },
+    },
+  }),
+  // A domain's first domain key, or its first data key.
+  "encryption.key.create": action({
+    action: "encryption.key.create",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      keyId: { kind: "identifier" },
+      purpose: { kind: "enum", values: ["domain", "data"] },
+      domain: { kind: "identifier" },
+      dataClass: { kind: "enum", values: ["personal", "sensitive", "safeguarding"] },
+      version: { kind: "count" },
+    },
+  }),
+  // A new data key in place of one that reached its limit of uses, or a year (ADR 0081 §2 and §3).
+  "encryption.key.rotate": action({
+    action: "encryption.key.rotate",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      keyId: { kind: "identifier" },
+      purpose: { kind: "enum", values: ["domain", "data"] },
+      domain: { kind: "identifier" },
+      dataClass: { kind: "enum", values: ["personal", "sensitive", "safeguarding"] },
+      version: { kind: "count" },
+    },
+  }),
+  // Critical (ADR 0081 §10). A key that is recorded and should be usable is not: always `failed`,
+  // with why as its reason. A boundary record: best effort and flood-bounded.
+  "encryption.key.unavailable": action({
+    action: "encryption.key.unavailable",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {},
+  }),
+  // Critical (ADR 0081 §2 and §10). Several stored values in one domain failed their integrity check
+  // within a short time: how many, and in which domain, never which record.
+  "encryption.integrity.failure": action({
+    action: "encryption.integrity.failure",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      domain: { kind: "identifier" },
+      failures: { kind: "count" },
+    },
+  }),
 } satisfies Record<string, SecurityAuditActionDefinition>);
 
 /**

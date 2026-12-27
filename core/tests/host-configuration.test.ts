@@ -75,6 +75,14 @@ describe("host configuration loading", () => {
     ).toBe("report.json");
   });
 
+  it("carries the root key's directory verbatim, and nothing when it is unset (ADR 0081 §4)", () => {
+    expect(loadHostConfiguration({}).encryptionKeyDirectory).toBeUndefined();
+    expect(
+      loadHostConfiguration({ EKKLESIA_ENCRYPTION_KEY_DIR: "/var/lib/ekklesia/keys" })
+        .encryptionKeyDirectory,
+    ).toBe("/var/lib/ekklesia/keys");
+  });
+
   it("carries every object-storage field the storage passes established", () => {
     const host = loadHostConfiguration(productionEnvironment);
 
