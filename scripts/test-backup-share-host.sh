@@ -842,6 +842,11 @@ pass "a run whose database cannot be read fails, is recorded as failed with why,
 
 # 8. The nightly backup's timer (decision B4, slice S6b), on real systemd. The timer ticks every 15
 # minutes; the tests start its service, as a tick does, rather than wait for one.
+# A tick of its own, or of the anchors' timer every 5 minutes, would do first what a step here starts, or
+# hold the instance's lock meanwhile (#304, #393). This section takes about a minute and removes both
+# timers, so it begins only with two minutes left before they could tick.
+to_next_tick=$((300 - $(date +%s) % 300))
+((to_next_tick >= 120)) || sleep "$to_next_tick"
 maintenance="ekklesia-service-0f3c2a1b-maintenance"
 slot_file="$work/ekklesia-backup-share/service/maintenance"
 installer service //127.0.0.1/backups "${installation}; compose_up postgres-again postgres" >/dev/null 2>&1 ||
