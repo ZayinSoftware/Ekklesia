@@ -45,7 +45,8 @@
   deployment.
   - **Amended by [0141](0141-new-first-party-modules-are-trusted-before-their-first-release.md)
     (2026-12-26):** a first-party module is listed before its first release, and the module-ranges
-    gate passes it while a reviewed record says it has none and GitHub lists none (§12).
+    gate passes it while a reviewed record says it has made none and GitHub's records bear that out
+    (§12).
 - Date: 2026-12-04
 - Amends [0070](0070-one-workflow-releases.md):
   - the sequence: the release branch and tag are created before any package, not after;

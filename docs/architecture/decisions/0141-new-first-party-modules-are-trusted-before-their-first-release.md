@@ -35,27 +35,42 @@ per repository, and a module that missed one would keep releasing with the old c
    four places, which tests keep consistent: `.github/first-party-modules.txt`; the pinned signers in
    `deploy/scripts/release-authorization.mjs`, by its numeric repository and owner IDs; the installer's
    `deploy/module-catalog`; and `unreleased` in `.github/first-party-module-releases.json`.
-2. **`unreleased` is a reviewed statement that the module has made no release.** The gate passes such a
-   module only when GitHub's list of its releases was read and holds no published release at all, under
-   any tag. No installation can then run a release of it, so there is nothing to strand. From the first
-   published release on, the statement counts for nothing: the gate reads and verifies the release as
-   0108 §12 says, and refuses what it cannot verify. A listed module with no release and no statement
-   is refused, as today. The entry is removed in a later pull request, and no release waits for that.
-3. **Every first-party module proves the same five things before its release is authorized**, the ones
+2. **`unreleased` is a reviewed statement that the module has made no release**, and the gate relies on
+   it only while GitHub's own records bear it out:
+   - the repository is the one the verifier pins, by name and by numeric repository and owner IDs. A
+     repository re-created under the name has no releases either, and is refused;
+   - GitHub lists no published release of it, under any tag;
+   - no release of it was ever begun: it has no `v*` tag, no `release/v*` branch and no
+     `release-authorization/v*` branch. A module's release workflow creates the first two before it
+     authorizes anything, and keeps the authorization on the third before it publishes. Rulesets stop
+     everyone from deleting them, and the workflow publishes nothing until an administrator has verified
+     those of the third. A release that disappears from GitHub's list is therefore still seen.
+
+   No installation can then run a release of the module, so there is nothing to strand. From the first
+   release on, the statement counts for nothing, whether or not its entry was removed: the gate reads
+   and verifies the release as 0108 §12 says, and refuses what it cannot verify or read. A listed
+   module with no release and no statement is refused, as today.
+3. **An interrupted first release has a way forward.** While it is unfinished, Ekklesia is not released:
+   the module's release is finished first, by running its workflow again. If it is given up before it was
+   authorized, its tag and branch stay behind, and a reviewed pull request here names that version under
+   the statement's `abandoned`, as the module's own `.github/unfinished-releases.txt` does. A kept
+   authorization is never excused: installers would accept that release, so it is finished, or the
+   module releases a later version.
+4. **Every first-party module proves the same five things before its release is authorized**, the ones
    Signage's release proves: `release-commit`, `module-package`, `integration`, `corresponding-source`
    and `published-bytes`. They are written once in the verifier.
-4. **This change adds Announcements and Calendar.** Being listed gives them nothing else. An installer
+5. **This change adds Announcements and Calendar.** Being listed gives them nothing else. An installer
    still requires a published, immutable release, signed by the module's own `release.yml` on its
    protected `main`, and still installs only the module, version and SHA-256 the operator pinned.
    Neither repository has a release workflow yet, so neither can sign anything.
-5. **First-party modules share one release tool, kept in this repository.** It is Signage's tool made
+6. **First-party modules share one release tool, kept in this repository.** It is Signage's tool made
    independent of the module's name. A module's workflow fetches it from a released Ekklesia at a full
    commit, as Signage's already does for the verifier, and runs it from there. Each module has its own
    `release.yml`, because the signing identity is that repository's workflow, but its text is the tool's
    own copy, unchanged, and the tool refuses to release from any other. Each module also has its own
    release App, `release` environment and records. The tool is a separate change, with its tests, and
    passes a security review before any module uses it.
-6. **Signage keeps its own copy until the maintainer decides to move it.** Its first GitHub release does
+7. **Signage keeps its own copy until the maintainer decides to move it.** Its first GitHub release does
    not wait for this.
 
 ## Consequences
@@ -66,13 +81,18 @@ per repository, and a module that missed one would keep releasing with the old c
   release its installers need, so nothing new is waited for.
 - The next first-party module is one small pull request here, before its first release.
 - A fix to the release tool reaches a module when it moves its pin, in a reviewed pull request there.
-- The gate's one new answer, "no release yet", depends on GitHub listing the releases correctly at that
-  moment. It is limited to modules a reviewed file names, and ends with their first release.
+- The gate's one new answer, "no release yet", is limited to modules a reviewed file names. It rests on
+  the pinned identity, and on refs nobody may delete, not on GitHub's list of releases alone. It ends
+  with the module's first release.
+- A first release that is begun and not finished stops Ekklesia's next release until it is finished or
+  recorded as abandoned.
 
 ## Alternatives considered
 
 - **Treat any listed module without a release as unreleased.** Not chosen: a module whose releases
   disappeared, or were listed wrongly, would pass unnoticed.
+- **Rely on the list of releases alone.** Not chosen: an empty list says that nothing is published now,
+  not that nothing ever was.
 - **Add a module only after its first release.** Not chosen: nobody could install that release until the
   next Ekklesia release.
 - **Trust every repository in the organization.** Not chosen: a new or renamed repository would be
