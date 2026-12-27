@@ -36,6 +36,8 @@ let origins: Origins;
 let admin: string;
 let environment: GitHubEnvironment;
 let scratch: string;
+/** Signage as the installers' verifier pins it: the fake server's own IDs. */
+let signers: Record<string, { repositoryId: string; ownerId: string }>;
 
 const SIGNAGE = "Zayin/Signage";
 const RANGE_0_3_0 = { moduleSdk: ">=0.2.6 <0.3.0", platform: ">=0.2.10 <0.3.0" };
@@ -83,6 +85,31 @@ const sha256Of = (manifest: unknown) =>
     .update(`${JSON.stringify(manifest)}\n`)
     .digest("hex");
 
+/** Signers as the verifier reads them; the gate looks at the IDs alone. */
+const trusted = (ids: Record<string, object>) =>
+  Object.fromEntries(
+    Object.entries(ids).map(([name, id]) => [name, { checks: ["x"], packages: [], ...id }]),
+  );
+
+/** A call to Signage's repository as its administrator. */
+const administer = (method: string, route: string, body?: unknown) =>
+  fetch(`${origins.api}/repos/${SIGNAGE}${route}`, {
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    headers: { Authorization: `Bearer ${admin}`, "Content-Type": "application/json" },
+    method,
+  });
+
+/** Creates refs at Signage's `main`, as a release leaves them. */
+async function leave(...refs: string[]) {
+  const main = (await (await administer("GET", "/git/ref/heads/main")).json()) as {
+    object: { sha: string };
+  };
+  for (const ref of refs) {
+    const response = await administer("POST", "/git/refs", { ref, sha: main.object.sha });
+    expect(response.status, ref).toBe(201);
+  }
+}
+
 async function release(tag: string, options: { draft?: boolean; prerelease?: boolean } = {}) {
   const response = await fetch(`${origins.api}/repos/${SIGNAGE}/releases`, {
     body: JSON.stringify({
@@ -103,10 +130,12 @@ const verdict = (
     unreleased?: UnreleasedModule[];
     verify?: ModuleReleaseVerifier;
     environment?: GitHubEnvironment;
+    signers?: Record<string, object>;
   } = {},
 ) =>
   firstPartyModuleRangeVerdict(options.environment ?? environment, version, [SIGNAGE], contracts, {
     records: options.records ?? [record()],
+    signers: trusted(options.signers ?? signers),
     unreleased: options.unreleased ?? [],
     ...(options.verify === undefined ? {} : { verify: options.verify }),
   });
@@ -125,7 +154,14 @@ beforeEach(async () => {
   origins = await github.start();
   admin = github.addUser("org-owner", { orgAdmin: true }).token;
   github.createRepository({ name: "Ekklesia", owner: "Zayin" });
-  github.createRepository({ name: "Signage", owner: "Zayin", visibility: "public" });
+  const signage = github.createRepository({
+    name: "Signage",
+    owner: "Zayin",
+    visibility: "public",
+  });
+  signers = {
+    [SIGNAGE]: { ownerId: String(signage.ownerId), repositoryId: String(signage.id) },
+  };
   // A commit for Signage's releases to tag.
   const seed = await mkdtemp(path.join(scratch, "signage-"));
   await runGit(seed, ["init", "--quiet", "--initial-branch=main"]);
@@ -457,6 +493,105 @@ describe("it fails closed", () => {
       ]);
     });
 
+    it("is refused once a release was published, even after it disappears from the list", async () => {
+      await release("v0.1.0");
+      const [published] = (await (await administer("GET", "/releases")).json()) as { id: number }[];
+      expect((await administer("DELETE", `/releases/${published?.id}`)).status).toBe(204);
+      expect(await (await administer("GET", "/releases")).json()).toEqual([]);
+      const result = await verdict("0.2.11", { records: [], unreleased });
+      expect(result.basis).toEqual([]);
+      expect(result.problems).toEqual([
+        expect.stringContaining(`${SIGNAGE} began a release of 0.1.0 (refs/tags/v0.1.0)`),
+      ]);
+    });
+
+    it("is refused while a release was begun or authorized, whichever ref is left of it", async () => {
+      for (const [ref, reason] of [
+        ["refs/tags/v0.1.0", "began a release of 0.1.0"],
+        ["refs/heads/release/v0.1.0", "began a release of 0.1.0"],
+        ["refs/heads/release-authorization/v0.1.0", "authorized a release of 0.1.0"],
+      ] as const) {
+        await leave(ref);
+        const result = await verdict("0.2.11", { records: [], unreleased });
+        expect(result.problems, ref).toEqual([expect.stringContaining(`${reason} (${ref})`)]);
+        const removed = await administer("DELETE", `/git/refs/${ref.slice("refs/".length)}`);
+        expect(removed.status).toBe(204);
+      }
+      // Refs that are not a release's own say nothing.
+      await leave("refs/heads/release-notes", "refs/tags/nightly");
+      expect((await verdict("0.2.11", { records: [], unreleased })).problems).toEqual([]);
+    });
+
+    it("passes a release given up before it was authorized when the statement names it", async () => {
+      await leave("refs/tags/v0.1.0", "refs/heads/release/v0.1.0");
+      const abandoned = [{ abandoned: ["0.1.0"], module: "signage", repository: SIGNAGE }];
+      expect((await verdict("0.2.11", { records: [], unreleased: abandoned })).problems).toEqual(
+        [],
+      );
+      // It speaks for that version alone, and never for one that was authorized.
+      await leave("refs/tags/v0.1.1");
+      const another = await verdict("0.2.11", { records: [], unreleased: abandoned });
+      expect(another.problems).toEqual([expect.stringContaining("began a release of 0.1.1")]);
+      await leave("refs/heads/release-authorization/v0.1.0");
+      const both = [{ ...unreleased[0], abandoned: ["0.1.0", "0.1.1"] }] as UnreleasedModule[];
+      const authorized = await verdict("0.2.11", { records: [], unreleased: both });
+      expect(authorized.problems).toEqual([
+        expect.stringContaining("authorized a release of 0.1.0"),
+      ]);
+    });
+
+    it("is refused unless the repository is the one installers trust, by its IDs", async () => {
+      const own = signers[SIGNAGE] as { repositoryId: string; ownerId: string };
+      for (const [other, reason] of [
+        [{ [SIGNAGE]: { ...own, repositoryId: "1" } }, "is not the repository whose releases"],
+        [{ [SIGNAGE]: { ...own, ownerId: "1" } }, "is not the repository whose releases"],
+        [{ "Zayin/Calendar": own }, "ever made a release could not be checked"],
+      ] as const) {
+        const result = await verdict("0.2.11", { records: [], signers: other, unreleased });
+        expect(result.basis).toEqual([]);
+        expect(result.problems).toEqual([expect.stringContaining(reason)]);
+      }
+    });
+
+    it("is refused when the repository answers under another name: it was renamed", async () => {
+      const renamed: typeof fetch = async (input, init) => {
+        const response = await fetch(input, init);
+        if (!String(input).endsWith(`/repos/${SIGNAGE}`)) return response;
+        const found = (await response.json()) as object;
+        return Response.json({ ...found, full_name: "Zayin/Screens" });
+      };
+      const result = await verdict("0.2.11", {
+        environment: { ...environment, fetch: renamed },
+        records: [],
+        unreleased,
+      });
+      expect(result.problems).toEqual([
+        expect.stringContaining("is not the repository whose releases"),
+      ]);
+    });
+
+    it("is refused when its identity or its refs cannot be read, or name nothing", async () => {
+      const answers: [string, () => Response][] = [
+        [`/repos/${SIGNAGE}`, () => new Response("{}", { status: 404 })],
+        ["/git/matching-refs/tags/v", () => new Response("{}", { status: 404 })],
+        ["/git/matching-refs/heads/release", () => new Response("{}", { status: 404 })],
+        ["/git/matching-refs/heads/release", () => Response.json([{}])],
+      ];
+      for (const [route, answer] of answers) {
+        const broken: typeof fetch = async (input, init) =>
+          new URL(String(input)).pathname.endsWith(route) ? answer() : fetch(input, init);
+        const result = await verdict("0.2.11", {
+          environment: { ...environment, fetch: broken },
+          records: [],
+          unreleased,
+        });
+        expect(result.basis, route).toEqual([]);
+        expect(result.problems, route).toEqual([
+          expect.stringContaining(`Whether ${SIGNAGE} ever made a release could not be checked.`),
+        ]);
+      }
+    });
+
     it("is refused when its releases cannot be listed", async () => {
       const result = await verdict("0.2.11", {
         environment: { ...environment, apiUrl: "http://127.0.0.1:9" },
@@ -495,12 +630,22 @@ describe("it fails closed", () => {
           JSON.stringify({ firstPartyModuleReleases: 1, releases, unreleased: entries }),
         );
       expect(file("all").problems).toEqual([expect.stringContaining("not a record file")]);
-      for (const entry of [null, {}, { module: "", repository: SIGNAGE }, { module: "signage" }]) {
+      for (const entry of [
+        null,
+        {},
+        { module: "", repository: SIGNAGE },
+        { module: "signage" },
+        { ...unreleased[0], abandoned: "0.1.0" },
+        { ...unreleased[0], abandoned: ["v0.1.0"] },
+        { ...unreleased[0], abandoned: ["0.1.0", "0.1.0"] },
+      ]) {
         expect(file([entry])).toMatchObject({
           problems: [expect.stringContaining("unreleased entry 1 is incomplete or malformed")],
           unreleased: [],
         });
       }
+      const abandoned = [{ ...unreleased[0], abandoned: ["0.1.0"] }];
+      expect(file(abandoned)).toMatchObject({ problems: [], unreleased: abandoned });
       expect(file(unreleased, [record()]).problems).toEqual([
         expect.stringContaining("Conflicting records are refused"),
       ]);

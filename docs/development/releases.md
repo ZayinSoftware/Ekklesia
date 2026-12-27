@@ -448,8 +448,15 @@ reading the module's releases anonymously (ADR 0108 §12):
   verified release of the same version with another manifest, or two records of one version, is
   refused.
 - A module that has **made no release yet** is named under `unreleased` in the same file (ADR 0141). It
-  passes only while GitHub lists no published release of it, under any tag. From its first release on,
-  the statement counts for nothing and the release is verified like any other.
+  passes only while the repository is the one the verifier pins by its numeric IDs, GitHub lists no
+  published release of it under any tag, and it holds no `v*` tag, `release/v*` branch or
+  `release-authorization/v*` branch. Those outlive a release, so from the first one on the statement
+  counts for nothing, even if GitHub stops listing it, and the release is verified like any other.
+- **A first release that was begun and not finished** refuses Ekklesia's release too. Finish it: run the
+  module's release workflow again. If it was given up before it was authorized, and the module's
+  `.github/unfinished-releases.txt` lists it as `abandoned`, add the version to the module's entry in a
+  reviewed pull request: `"abandoned": ["0.1.0"]`. A version with a `release-authorization/v*` branch is
+  never excused: finish it, or release a later version of the module.
 - A module whose releases cannot be listed, or that has neither a release, a record nor that statement,
   is refused the same way, never assumed compatible.
 
