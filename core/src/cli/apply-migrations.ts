@@ -23,9 +23,10 @@ import {
  *
  * A destructive migration is applied only with an approval of exactly it: its identity and checksum,
  * as the plan shows them. `--approve` states one that was given; without it, a plan with a destructive
- * migration is refused whole, as always. `--only-approved` holds every pending migration to that, not
- * only a destructive one. It is how the installer hands on the owner's approval of a module's plan (ADR
- * 0143 §4): what is applied is what was approved, or nothing is.
+ * migration is refused whole, as always. `--only-approved` says that the approvals are the whole plan:
+ * the pending migrations are exactly those, or nothing is applied, also when an approved one, or every
+ * one, is no longer pending. It is how the installer hands on the owner's approval of a module's plan
+ * (ADR 0143 §4).
  */
 const APPROVAL = /^([a-z][a-z0-9-]{0,63}):([A-Za-z0-9_-]{1,200})@([0-9a-f]{64})$/u;
 
@@ -72,9 +73,9 @@ async function main(): Promise<void> {
   const result = await applyModuleMigrations({
     aggregate,
     approvals,
-    approveEveryMigration: stated.onlyApproved,
-    // One correlation id for this run, on every `migrations.apply` record it writes (ADR 0080 §2).
     database,
+    exactPlan: stated.onlyApproved,
+    // One correlation id for this run, on every `migrations.apply` record it writes (ADR 0080 §2).
     operatorRun: { correlationId: `cli-${randomUUID()}` },
     ...(connection.privileges === undefined ? {} : { privileges: connection.privileges }),
   });

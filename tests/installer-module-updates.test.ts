@@ -110,6 +110,11 @@ describe("updating a module", () => {
 
   it.each<[string, FakeModule, string]>([
     ["the API doesn't start with it", { ...LARGER, flags: ["does-not-start"] }, "NOT_STARTED"],
+    [
+      "the API is started again while it is checked",
+      { ...LARGER, flags: ["starts-again-while-checked"] },
+      "NOT_STARTED",
+    ],
     ["Doctor finds something new", { ...LARGER, flags: ["makes-doctor-fail"] }, "NOT_STARTED"],
     ["its migrations fail", { ...LARGER, flags: ["migration-fails"] }, "FAILED"],
     // It may have written something as it started, without changing a table.

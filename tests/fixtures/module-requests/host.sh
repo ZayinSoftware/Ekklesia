@@ -11,6 +11,8 @@
 #   clashes                the platform's checks refuse it beside the other modules
 #   does-not-start         the API ends again and again with it
 #   makes-doctor-fail      Doctor fails `module.tables` with it
+#   ends-while-checked     the API ends while Doctor looks at the installation with it
+#   starts-again-while-checked  the same, and it is started again, without fault this time
 #   migration-fails        its migrations are refused by the database
 # A release is a tar of that directory, in $WORK/releases/<id>/<version>/<file>.
 #
@@ -41,7 +43,11 @@ module_request_directories_ready() { [[ -d "$(module_asked_directory)" && -d "$(
 # What belongs to whom among Docker's resources is tests/installer.test.ts's subject.
 refuse_foreign_resources() { :; }
 refuse_foreign_directories() { :; }
-sleep() { printf 'slept %s\n' "$1" >>"$WORK/calls"; }
+sleep() {
+  printf 'slept %s\n' "$1" >>"$WORK/calls"
+  # An API that waits behind the door says so again and again.
+  [[ ! -e "$(module_door_file)" ]] || host_api || true
+}
 sync() { :; }
 
 # --- GitHub ---
@@ -126,6 +132,7 @@ compose() {
     ;;
   "stop "*) echo stopped >"$WORK/api" ;;
   "up --detach --no-deps api")
+    [[ "$(cat -- "$WORK/api")" == running ]] || echo again >>"$WORK/starts"
     echo running >"$WORK/api"
     echo 0 >"$WORK/restarts"
     host_api || true
@@ -140,7 +147,13 @@ compose() {
 }
 docker() {
   [[ "$1 $2" == "inspect --format" ]] || return 1
-  cat -- "$WORK/restarts"
+  case "$3" in
+  '{{.RestartCount}}') cat -- "$WORK/restarts" ;;
+  '{{.State.Status}} {{.Id}} {{.State.StartedAt}}')
+    printf '%s %s %s\n' "$(cat -- "$WORK/api")" "$4" "$(wc -l <"$WORK/starts")"
+    ;;
+  *) return 1 ;;
+  esac
 }
 writer_state() { cat -- "$WORK/api"; }
 # host_api: what the API does while it runs. It starts every module that is on, or ends and is started
@@ -154,6 +167,7 @@ host_api() {
     [[ -e "$module/does-not-start" ]] || continue
     ! grep -qxF "$(basename -- "$module")" "$WORK/turned-off" 2>/dev/null || continue
     echo $(($(cat -- "$WORK/restarts") + 1)) >"$WORK/restarts"
+    echo again >>"$WORK/starts"
     return 1
   done
   if [[ -e "$(module_told_directory)/closed" ]]; then
@@ -198,13 +212,14 @@ module_tables() {
   [[ ! -e "$WORK/tables-${action}-fails" ]] || return 1
   case "$action" in
   size) cat -- "$WORK/tables-size" 2>/dev/null || echo 4096 ;;
-  keep) cp -R -- "$WORK/tables" "$2/copy" ;;
+  keep)
+    cp -R -- "$WORK/tables" "$2/copy"
+    cp -- "$WORK/applied" "$2/history"
+    ;;
   put-back)
-    [[ ! -s "$2/migrations" ]] || grep -qxFf "$2/migrations" "$WORK/applied" || return 0
-    grep -vxFf "$2/migrations" "$WORK/applied" >"$WORK/applying" || true
     rm -rf -- "$WORK/tables"
     cp -R -- "$2/copy" "$WORK/tables"
-    mv -- "$WORK/applying" "$WORK/applied"
+    cp -- "$2/history" "$WORK/applied"
     ;;
   esac
 }
@@ -247,7 +262,7 @@ host_apply() {
   done
   [[ "$*" == --only-approved ]] || return 1
   [[ "$(host_pending "$storage" | sort)" == "$(printf '%s\n' "${approved[@]}" | sed '/^$/d' | sort)" ]] || {
-    echo "Another migration is pending; nothing was applied."
+    echo "The approved migrations are not the pending ones; nothing was applied."
     return 1
   }
   [[ -z "$(find "$storage" -name migration-fails -print -quit)" ]] || return 1
@@ -261,6 +276,9 @@ host_apply() {
 }
 host_doctor() {
   [[ ! -e "$WORK/doctor-silent" ]] || return 1
+  # What it said before it ended is still there, either way.
+  [[ -z "$(find "$state_directory/modules" -name ends-while-checked -print -quit)" ]] || echo exited >"$WORK/api"
+  [[ -z "$(find "$state_directory/modules" -name starts-again-while-checked -print -quit)" ]] || echo again >>"$WORK/starts"
   if [[ -n "$(find "$state_directory/modules" -name makes-doctor-fail -print -quit)" ]]; then
     echo "Failed checks: $(cat -- "$WORK/doctor" 2>/dev/null) module.tables"
   else

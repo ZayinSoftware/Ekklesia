@@ -531,12 +531,38 @@ describe("starting again, after a module was turned on or off", () => {
     expect(await host.stored()).toEqual(stored);
     await host.settled();
   });
+
+  it("turns it off again, too, when the API ends right before the decision", async () => {
+    const host = await ModuleHost.create([SIGNAGE, CALENDAR]);
+    const stored = await host.stored();
+    const request = await host.ask("restart", "calendar");
+    const { code, output } = await host.run(`
+      fault_point() { [[ "$2" != checked ]] || echo exited >"$WORK/api"; }
+      command_maintenance_modules`);
+    expect(code, output).toBe(0);
+    expect(output).toContain("the API ended after it had started with the change");
+    expect(await host.told(request)).toMatchObject(failed("NOT_STARTED"));
+    expect(await host.read("turned-off")).toBe("calendar\n");
+    expect(await host.stored()).toEqual(stored);
+    await host.settled();
+  });
 });
 
 describe("a change that fails, or is cut off", () => {
   it.each<[string, FakeModule, string]>([
     ["the API doesn't start with it", { ...CALENDAR, flags: ["does-not-start"] }, "NOT_STARTED"],
     ["Doctor finds something new", { ...CALENDAR, flags: ["makes-doctor-fail"] }, "NOT_STARTED"],
+    // What the API said is still there, but it is not the one that said it.
+    [
+      "the API ends once it had started, while it is checked",
+      { ...CALENDAR, flags: ["ends-while-checked"] },
+      "NOT_STARTED",
+    ],
+    [
+      "the API is started again while it is checked",
+      { ...CALENDAR, flags: ["starts-again-while-checked"] },
+      "NOT_STARTED",
+    ],
     ["its migrations fail", { ...CALENDAR, flags: ["migration-fails"] }, "FAILED"],
     // It has nothing in the database itself, but the others start beside it.
     [
@@ -559,6 +585,34 @@ describe("a change that fails, or is cut off", () => {
     expect(await host.installed()).toEqual(["signage"]);
     expect(await host.read("etc/modules")).toBe(record);
     expect(await host.read("rights")).toBe("signage\n");
+    // Nobody was answered with it.
+    expect(await host.read("entered")).not.toContain("calendar");
+  });
+
+  // The plan is what is pending when it is applied, or nothing is (ADR 0143 §4). What undoes the change
+  // goes by what was applied when it began, whatever the plan says.
+  it.each([
+    ["one of its migrations was applied before the tables were copied", "stopped", 1, true],
+    ["all of its migrations were applied before the tables were copied", "stopped", 2, true],
+    ["one of its migrations was applied after the tables were copied", "kept", 1, false],
+    ["all of its migrations were applied after the tables were copied", "kept", 2, false],
+  ])("applies nothing when %s", async (_label, point, count, stays) => {
+    const host = await ModuleHost.create([SIGNAGE]);
+    await host.release(CALENDAR);
+    await host.ask("look");
+    await host.serve();
+    const [applied, stored] = [await host.read("applied"), await host.stored()];
+    const request = await host.ask("install", "calendar", await host.offer("calendar"));
+    const meanwhile = (CALENDAR.migrations ?? []).slice(0, count).map((line) => `${line}\n`);
+    const { code, output } = await host.run(`
+      fault_point() { [[ "$2" != ${point} ]] || printf '%s' '${meanwhile.join("")}' >>"$WORK/applied"; }
+      command_maintenance_modules`);
+    expect(code, output).toBe(0);
+    expect(output).toContain("The approved migrations are not the pending ones");
+    expect(await host.told(request)).toMatchObject(failed("FAILED"));
+    await host.settled();
+    expect(await host.read("applied")).toBe(`${applied}${stays ? meanwhile.join("") : ""}`);
+    expect(await host.stored()).toEqual(stored);
   });
 
   it("goes on after a change that failed", async () => {

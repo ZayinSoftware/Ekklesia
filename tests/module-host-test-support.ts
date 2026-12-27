@@ -143,6 +143,7 @@ export class ModuleHost {
     await host.write("state/steps/services", "inputs=sha256:none\n");
     await host.write("api", "running\n");
     await host.write("restarts", "0\n");
+    await host.write("starts", "");
     let record = `selection=${installed.length}\n`;
     let applied = "core:0000_identity\n";
     const beside = installed

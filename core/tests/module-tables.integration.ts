@@ -144,10 +144,9 @@ describe.sequential("the modules' tables, copied and put back (ADR 0143 §6)", (
   /** What the first module's installation, undone, left of an installation without any. */
   let first = { after: "", before: "", kept: { output: "", status: 1 } };
 
-  const directory = async (name: string, migrations = [`people:0001_email@${sha("d")}`]) => {
+  const directory = async (name: string) => {
     const made = path.join(root, name);
     await mkdir(made);
-    await writeFile(path.join(made, "migrations"), migrations.map((line) => `${line}\n`).join(""));
     return made;
   };
   const owner = ["church_owner", "church"] as const;
@@ -186,14 +185,10 @@ describe.sequential("the modules' tables, copied and put back (ADR 0143 §6)", (
     compose = ["--project-name", project, "--file", file];
     await run("docker", ["compose", ...compose, "up", "--detach", "--wait"]);
     await psql(CORE);
-    const none = await directory("none", [`people:0000_initial@${sha("a")}`]);
+    const none = await directory("none");
     first = { ...first, before: await everything(), kept: await keep(none) };
     await psql(MODULES);
-    // Undone, with every other module's migration of the seed taken as the first one's.
-    await writeFile(
-      path.join(none, "migrations"),
-      `people:0000_initial@${sha("a")}\npeople-notes:0000_initial@${sha("b")}\ncalendar:0000_initial@${sha("c")}\n`,
-    );
+    // Undone, with every module of the seed taken as installed by the change.
     await putBack(none);
     first = { ...first, after: await everything() };
     await psql(MODULES);
@@ -231,26 +226,70 @@ describe.sequential("the modules' tables, copied and put back (ADR 0143 §6)", (
   it("puts back exactly what a change changed, in every module, and nothing else", async () => {
     const kept = await directory("exactly");
     expect((await keep(kept)).status).toBe(0);
-    // The change never got as far as the database: nothing is put back.
-    expect(await putBack(kept)).toEqual({
-      output: "The change never reached the database.",
-      status: 0,
-    });
     await psql("ALTER TYPE people_mood ADD VALUE 'sad'");
     await psql(UPDATE);
     expect(await everything()).not.toBe(before);
-    expect(await putBack(kept)).toEqual({
-      output: "The modules' tables are as they were before the change.",
-      status: 0,
-    });
-    expect(await everything()).toBe(before);
-    // Asked again, after an interruption: done already.
-    expect((await putBack(kept)).output).toBe("The change never reached the database.");
+    // Twice, as after an interruption.
+    for (const _attempt of [1, 2]) {
+      expect(await putBack(kept)).toEqual({
+        output: "The modules' tables are as they were before the change.",
+        status: 0,
+      });
+      expect(await everything()).toBe(before);
+    }
+  }, 60_000);
+
+  it("takes out of the history only what was applied since the copy, whatever was applied before it", async () => {
+    const earlier = await directory("earlier");
+    expect((await keep(earlier)).status).toBe(0);
+    // Applied by somebody else before the change, though the change would have applied it too.
+    await psql(UPDATE);
+    const updated = await everything();
+    const kept = await directory("since");
+    expect((await keep(kept)).status).toBe(0);
+    expect((await readFile(path.join(kept, "history"), "utf8")).split("\n")).toEqual([
+      `calendar:0000_initial@${sha("c")}`,
+      `people-notes:0000_initial@${sha("b")}`,
+      `people:0000_initial@${sha("a")}`,
+      `people:0001_email@${sha("d")}`,
+      "",
+    ]);
+    // The change got no further.
+    expect((await putBack(kept)).status).toBe(0);
+    expect(await everything()).toBe(updated);
+    // It got further, in another module too.
+    await psql(`SET ROLE church_owner;
+      ALTER TABLE people_members ADD COLUMN phone text;
+      ALTER TABLE calendar_events ADD COLUMN place text;
+      INSERT INTO ekklesia_core_migrations (identity, module_id, checksum) VALUES
+        ('people:0002_phone', 'people', '${sha("e")}'), ('calendar:0001_place', 'calendar', '${sha("f")}');`);
+    expect((await putBack(kept)).status).toBe(0);
+    expect(await everything()).toBe(updated);
+    expect((await putBack(earlier)).status).toBe(0);
     expect(await everything()).toBe(before);
   }, 60_000);
 
+  it("changes nothing when the history lost something that was applied before the change", async () => {
+    const kept = await directory("lost");
+    expect((await keep(kept)).status).toBe(0);
+    const calendar = (checksum: string) =>
+      psql(
+        `UPDATE ekklesia_core_migrations SET checksum = '${checksum}' WHERE identity = 'calendar:0000_initial'`,
+      );
+    await calendar(sha("9"));
+    const lost = await everything();
+    const refused = await putBack(kept);
+    expect(refused.status).not.toBe(0);
+    expect(refused.output).toContain("the history is not what it was before the change");
+    expect(await everything()).toBe(lost);
+    await calendar(sha("c"));
+    // Without what was kept of the history, nothing is known to be the change's.
+    await rm(path.join(kept, "history"));
+    expect((await putBack(kept)).status).toBe(1);
+  }, 60_000);
+
   it("puts back what modules wrote as they started, without a migration, however often it is asked", async () => {
-    const kept = await directory("started", []);
+    const kept = await directory("started");
     expect((await keep(kept)).status).toBe(0);
     for (const _attempt of [1, 2]) {
       await psql(`UPDATE people_members SET name = upper(name), code = 'xyz';
@@ -267,7 +306,7 @@ describe.sequential("the modules' tables, copied and put back (ADR 0143 §6)", (
   }, 60_000);
 
   it("takes away what the first migrations of a module without tables made", async () => {
-    const kept = await directory("first", [`music:0000_initial@${sha("e")}`]);
+    const kept = await directory("first");
     expect((await keep(kept)).status).toBe(0);
     await psql(`SET ROLE church_owner;
       CREATE TABLE music_songs (id int PRIMARY KEY);
@@ -305,11 +344,4 @@ describe.sequential("the modules' tables, copied and put back (ADR 0143 §6)", (
     expect((await putBack(kept)).status).toBe(0);
     expect(await everything()).toBe(before);
   }, 60_000);
-
-  it("refuses what is no migration of a module", async () => {
-    for (const line of [`core:0001_more@${sha("d")}`, `people:0001'; --@${sha("d")}`]) {
-      const kept = await directory(`names-${line.length}`, [line]);
-      expect(await putBack(kept)).toMatchObject({ status: 64 });
-    }
-  });
 });
