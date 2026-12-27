@@ -58,7 +58,7 @@ export interface FakeModule {
   readonly migrations?: readonly string[];
   /** How it misbehaves (host.sh). */
   readonly flags?: readonly string[];
-  /** How its release does: `prerelease`, `no-answer`, `unauthorized`. */
+  /** How its release does: `prerelease`, `no-answer`, `unauthorized`, `unpublished`. */
   readonly release?: readonly string[];
 }
 

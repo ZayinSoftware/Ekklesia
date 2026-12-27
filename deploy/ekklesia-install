@@ -10122,7 +10122,8 @@ resolve_modules() {
 # verified commit, whose only parent is its base, in its main's history. Downloads the package into a
 # directory of this run's own, and sets `module_verified` to the release check's lines and
 # `module_digest` to the SHA-256 it was verified at. Fails otherwise, with why in `module_refusal`: 1 when
-# this release is refused, 2 when GitHub or the verifier gave no answer, 3 when it has no such package.
+# this release is refused, 2 when GitHub or the verifier gave no answer, 3 when it has no such package, 4
+# when there is only its tag: a release that isn't published, or never was.
 module_verified=""
 module_digest=""
 module_refusal=""
@@ -10138,6 +10139,7 @@ verify_module_release() {
     esac
     case "$checked" in
     ASSET_MISSING*) return 3 ;;
+    RELEASE_NOT_FOUND*) return 4 ;;
     # No answer, which says nothing about the release: the network, GitHub, Sigstore, or this host.
     TLS_VERIFICATION_FAILED* | TRANSFER_FAILED* | UNEXPECTED_STATUS* | RATE_LIMITED* | REDIRECT_REFUSED* | \
       TRUST_ROOT_UNAVAILABLE* | VERIFIER_* | WRITE_FAILED* | CA_UNREADABLE* | FAILED*) return 2 ;;
@@ -23788,8 +23790,10 @@ readonly MODULE_REQUESTS_TICK="hourly"
 # A look that asked about every module holds for most of a day; one that could not is made again.
 readonly MODULE_LOOK_SECONDS=$((20 * 3600))
 readonly MODULE_LOOK_AGAIN_SECONDS=$((50 * 60))
-# How many of a module's releases a look tries, from its newest.
+# How many of a module's releases a look tries, from its newest; and how many version tags it goes
+# through for them, some of which may have no published release.
 readonly MODULE_RELEASES_TRIED=5
+readonly MODULE_VERSIONS_READ=20
 # How long a run waits for another to release the instance's lock: longer than a backup may take.
 readonly MODULE_LOCK_WAIT_SECONDS=$((7 * 3600))
 # How long the API may take to be healthy with a changed set of modules, before the change is undone.
@@ -24205,7 +24209,7 @@ newest_module_versions() {
     [[ -z "$2" || "$(version_order "$version" "$2")" == 1 ]] || continue
     candidates+=("$version")
   done <<<"$1"
-  while ((${#candidates[@]} > 0 && count < MODULE_RELEASES_TRIED)); do
+  while ((${#candidates[@]} > 0 && count < MODULE_VERSIONS_READ)); do
     newest="" rest=()
     for version in "${candidates[@]}"; do
       [[ -n "$newest" && "$(version_order "$version" "$newest")" != 1 ]] || newest="$version"
@@ -24221,7 +24225,7 @@ newest_module_versions() {
 # what its package says of itself; and, when none does, what introduces the newest that needs a newer
 # platform. Dies when it cannot be said, and what was kept stays.
 module_fetch() {
-  local id="$1" repository="$2" kept next installed versions version target file status output identity prerelease later=""
+  local id="$1" repository="$2" kept next installed versions version target file status output identity prerelease later="" tried=0
   kept="$(module_offers_directory)/${id}"
   next="$(module_offers_directory)/.${id}.next"
   installed="$(installed_module_version "$id")"
@@ -24229,6 +24233,7 @@ module_fetch() {
     die "module ${id}'s releases could not be listed over verified HTTPS."
   versions="$(newest_module_versions "$versions" "$installed")"
   for version in $versions; do
+    ((tried < MODULE_RELEASES_TRIED)) || break
     status=3
     for target in $(module_targets); do
       file="${id}-${version}-${target}.tar.gz"
@@ -24237,6 +24242,7 @@ module_fetch() {
       ((status == 3)) || break
     done
     ((status != 2)) || die "${module_refusal}."
+    ((status == 4)) || tried=$((tried + 1))
     if ((status != 0)); then
       note "${module_refusal}; it is not offered."
       continue
