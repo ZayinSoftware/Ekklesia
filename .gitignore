@@ -37,5 +37,8 @@ packages/module-pack/.fixtures/
 # What a run of the guided setup's laboratory keeps (scripts/test-setup-servers.sh).
 /.setup-servers/
 
+# Python's compiled files (scripts/module-release and its tests): local only.
+__pycache__/
+
 # TypeScript incremental build state (tsc -b): local only.
 *.tsbuildinfo
