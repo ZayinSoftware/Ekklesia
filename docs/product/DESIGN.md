@@ -29,6 +29,267 @@ This is a **normative contract**. First-party work should follow it unless an ex
 
 ---
 
+# How to use this guide
+
+Building or changing a page? Start with Part 1. It is short and practical. The other parts hold the reasons, the platform's own areas, and decisions about particular modules.
+
+| Part | What it holds | Sections |
+| --- | --- | --- |
+| 1. Building a page | The look, the page frame, lists, controls, feedback, shared components, and changing a page safely | P1 to P13 |
+| 2. Product-wide behavior | Principles, theme, navigation, states, deletion, accessibility, and what every module must do | §2 to §8, §24, §25 |
+| 3. The platform's own areas | Settings, access, displays and devices, module management, first setup, diagnostics | §9 to §12, §22, §23 |
+| 4. Modules and other surfaces | Decisions already made about each module and the member app, many of which are not built yet | §13 to §21 |
+| 5. Decisions and review | Locked decisions, open work, the review checklist | §26 to §29 |
+
+**Section and decision numbers never change.** ADRs, code, and pull requests cite them. A section keeps its number when it moves, so the numbers here are not in order. New page rules continue the P numbers.
+
+## Four kinds of rule
+
+| Label | What it means | To do something else |
+| --- | --- | --- |
+| **Required** | Every screen does this. | Change this guide first, in a reviewed pull request. |
+| **Default** | Start here. It is right for most screens. | Choose what serves the task better, and say why in the pull request. |
+| **Exception** | A departure this guide already accepts, with its reason. | Stay within the case it names. |
+| **Open** | Nobody has decided yet. | Don't settle it inside a page. Ask, then record the answer here. §27 lists these. |
+
+Part 1 uses the labels. Parts 2 to 5 were written before them and read this way: a locked decision (§26) and words such as *must*, *never*, and *prohibited* are Required; *prefer*, *should*, and *normally* are Defaults. [PRINCIPLES](PRINCIPLES.md) uses **Must**, **Should**, and **May** the same way.
+
+A mockup shows direction. It never gives permission to remove information, a safeguard, or something people can do. Where a picture and these words differ, the words win.
+
+The aim is not that every page looks identical. It is that every page feels like part of the same intentionally designed product.
+
+---
+
+# Part 1. Building a page
+
+*Adopted 2026-12-27 by the maintainer's decision on the look of the product: open by default.*
+
+## P1. Open by default
+
+- **Default. Open.** Titles, headings, and actions sit on the page itself. A list is one card with a line between its rows. Pictures and calendars sit straight on the page.
+- **Default. Contained where it helps.** A section gets a card with its heading inside when it groups settings, holds a form, or stands on its own, such as a preview or a summary. Both kinds may share a page.
+- **Default. One level of card.** A card inside a card usually wants to be rows, a heading, or space instead. Radio cards inside a settings card (P6) are fine.
+- **Required.** Every color, size, corner, and space comes from the shared tokens (§3), so a church's theme and corner setting keep working everywhere, in light and in dark.
+
+## P2. The page frame
+
+```text
+← Back to Signage                    only when P3 says so
+Page title                           [ Second ]  [ + Main ]
+One short sentence, or nothing
+
+[ Search ]  ( All ) ( Drafts )                 [ Newest v ]
++---------------------------------------------------------+
+| Row                                           status  : |
+| Row                                           status  : |
++---------------------------------------------------------+
+
+Section heading
++---------------------------------------------------------+
+| A contained section                                     |
++---------------------------------------------------------+
+```
+
+- **Required.** One page title, always at the top left of the page. Only a back link may sit above it: no module name or other label.
+- **Required.** The page's actions sit at the end of the title's line, the main one last (P5).
+- **Required.** Say a name once. A section heading never repeats the page title, and a page with one section needs no section heading. On a phone, the bar at the top shows the page's name only after the title has scrolled out of view. *(Today it always shows it, ADR 0064 "Phones get a restrained sticky header". The change that builds this records it there.)*
+- **Default. Two widths.** Both start at the same left edge.
+
+| Width | Use it for | Size |
+| --- | --- | --- |
+| Standard | Lists, forms, settings, reading | Up to 60rem (960 px) |
+| Full | Calendars, picture libraries, schedules and other matrices, editors, builders | The whole page region |
+
+- **Exception.** A workspace that needs more, such as an editor with a side panel or a live control screen, lays itself out inside the full width. Never squeeze a task to fit the standard width.
+- **Required. Sizes come from these tokens.** The pixel values are today's defaults, here for reading only.
+
+| Part | Token | Default |
+| --- | --- | --- |
+| Page title | `typography.size-heading-1`, bold | 30 px |
+| Section heading, on the page or in a card | `typography.size-heading-3`, bold | 20 px |
+| Dialog title | `typography.size-heading-2`, bold | 24 px |
+| A row's name, body text | `typography.size-md` | 16 px |
+| Buttons, fields, descriptions, details | `typography.size-sm` | 14 px; 16 px in fields on a phone |
+| Edge of the page, and between sections | `spacing.xl`; `spacing.lg` at the edge on a phone | 24 px; 16 px |
+| Between a heading and what it heads | `spacing.md` | 12 px |
+| Between controls side by side | `spacing.sm` | 8 px |
+| Corners of cards and pictures | `radius.lg` | 14 px |
+| Corners of buttons and fields | `radius.md` | 10 px |
+
+- **Required. Phones do the same work.** The order stays the same and the main action stays beside the title, or drops below it when the words don't fit. Anything that doesn't fit moves into the overflow menu, a sheet, or its own line. It is never dropped.
+- **Exception.** A long editor may keep its main action in a bar at the bottom of a phone's screen.
+
+## P3. Back, and what navigation offers
+
+- **Required. Back follows how the person got there** (§2.7, §4.8). A page opened from another page or workflow leads back to exactly that place and names it: "Back to Signage". This holds even when that place, or this page, is also in the sidebar.
+- **Default.** A page opened straight from the sidebar has nowhere to go back to and shows no back link.
+- **Required.** A back link is removed only when every way into the page has been checked. Deep links, refresh, and the browser's own Back and Forward keep working.
+- **Default.** A page that does nothing yet is not offered in the navigation.
+- **Required.** Hiding a page never removes a valid address. Its route still opens and says plainly what it is.
+
+*Today's Settings pages follow ADR 0061 and ADR 0127: each has a "Back to Settings" link, and pages that are not built yet are in the navigation. That stays until the change that alters it records so in an ADR.*
+
+## P4. Lists
+
+- **Default.** A list is one card, one line between rows. A row holds only the parts its task needs, in this order:
+
+| Part | For example |
+| --- | --- |
+| Drag handle, or checkbox | Reordering; choosing several |
+| Icon, avatar, or thumbnail | A display, a person, a picture |
+| Name | Always there |
+| Description and details | Email address, date, room, number of slides |
+| Status | P8 |
+| One visible action | P5 |
+| Overflow menu, chevron, or both | More actions; opening the item |
+
+- Lists need not have the same rows. The order, spacing, and behavior are what they share.
+- **Required. The chevron opens the item. The overflow menu holds more actions for it.** Neither stands in for the other. In a row that opens something, the whole row is the target and a real link.
+- **Required.** Choosing several shows how many are chosen, the actions for them, and a way to clear the choice (PRINCIPLES §7). Dragging always has another way to do the same thing (PRINCIPLES §4).
+- **Default.** Use something other than a list when the task calls for it: a picture grid (P10), a table for comparing values (§6.3), or separate cards when each item holds its own form or preview.
+
+## P5. Actions
+
+- **Default.** One main button for a page or a dialog, with a plus when it makes or adds something. **New** is for something the person makes: "New event". **Add** is for something that already exists: "Add display", "Add images".
+- **Default.** Rows show few buttons, usually one or none. Actions used now and then go in the overflow menu.
+- **Exception.** An action people use all the time stays in sight when that makes the work faster, even if a row then has two. Activating a timeline is one.
+- **Required.** What is in an overflow menu can be reached by touch and keyboard. A right-click menu offers the same actions and is never the only way (PRINCIPLES §8).
+- **Default.** An action that destroys something comes last in the menu, set apart, by its full name. Danger red appears in the confirmation (§8), not on every row.
+- **Required.** Labels say what happens. **Remove** takes something out of a place and **Delete** ends it (PRINCIPLES §14).
+
+**Buttons with only an icon**
+
+- **Default.** These icons may stand alone where their meaning is clear: overflow menu, close, back, copy, drag handle, upload, previous and next, and delete when what it deletes and what follows are plain.
+- **Required.** Each one has an accessible name, visible focus, a touch target of at least 44 px on a touch screen, and a tooltip unless its place already explains it.
+- **Required.** None of them waits for hover to appear. What a mouse shows on hover is also visible at rest, or reachable from something that is.
+- **Required.** A main action, or one people don't know yet, keeps its words. Saving space is not a reason to drop them.
+
+The icon itself stays decorative (decision 94, ADR 0058): the button's name carries the meaning, whether or not it is drawn.
+
+## P6. Choosing
+
+These controls look like one family. Each keeps its own meaning, so pick by what the person is doing, not by looks.
+
+| Control | Use it for | Example |
+| --- | --- | --- |
+| Segmented control | One of two to four short choices | Month or List; Public or Internal |
+| Radio cards | One of a few, when words or a picture help people choose | System, Light, or Dark; what the sidebar shows |
+| Dropdown | One of many | Time zone, sort order |
+| Filter chips | Narrowing a collection to what matches | Drafts, Scheduled |
+| Checkbox | Any number of things, or yes or no inside a form | Rooms an event uses |
+| Switch | Turning one thing on or off, at once | Automatic updates |
+
+- **Required.** One selected color and one focus ring across the family. A check, a dot, or a position marks the choice as well, never color alone.
+- **Required.** Assistive technology hears what the control is: a choice of one is a radio group, a chip is pressed or not, a switch is on or off.
+- **Required.** *Selected* for an action and *turned on* never look the same (PRINCIPLES §7).
+- **Default.** The main button's solid color is kept for the main button. A chosen option uses the lighter selected color, so the two don't compete.
+
+## P7. Search, filters, and sorting
+
+- **Default.** One toolbar above the collection: search, then filters, then sorting at the end of the line. Search has a magnifier, says what it looks through ("Name or email"), can be cleared, and narrows the list as the person types.
+- **Default.** The label may be left off the screen where the purpose is clear.
+- **Required.** Every field still has an accessible name.
+- **Required.** It stays plain what is narrowing the list, and one step clears it (§6.4). On a phone, search takes the full width, sorting stays within reach, and the filters in use stay visible. "No matches" reads differently from "Nothing here yet".
+- **Exception. Accounts** (ADR 0097). It may look like other lists, but it keeps its own rules, including who may look at all. Search runs only when the person presses **Search** or Enter. People who aren't owners find one account by its exact sign-in email. Every view and lookup is recorded and limited. The searched text never reaches the page's address, a log, or the browser's storage. The shared search field must support this way of working; live search never replaces it. A later directory of protected people follows the same path.
+
+## P8. Status, dates, and words
+
+- **Default.** Show a status when it tells people something they wouldn't assume. Skip the badge that would be on every row, such as "Active" on every account.
+- **Required.** Never hide an exception that matters: an unverified email, a deactivated or restricted account, something offline, a failure, changes not published yet.
+- **Required.** A status says only what the system knows. *Active* means a timeline is chosen for a group of screens. *Playing* means a screen has reported it. Neither is used for the other.
+- **Default.** Dates are short: "Thu, Dec 24", with the year only when it isn't this year, and "5 PM" or "5:30 PM".
+- **Default.** The same words everywhere: "Try again" when something failed, "account" in lower case inside a sentence, "New" and "Add" as in P5, "Remove" and "Delete" as in P5.
+
+## P9. Saving and feedback
+
+Feedback appears where the change was made. §2.8 and §7 give the full rules.
+
+| What happened | Where it shows |
+| --- | --- |
+| One field or control saved | Beside that control |
+| A whole draft saved, as in an editor | Beside the page title |
+| Something left the view and can truly be brought back | A toast with **Undo** |
+| Something failed | Where it failed. It stays until resolved, and keeps what the person typed |
+| The page can't load | In place of the content, with "Try again" |
+| The result is already plain to see | Nowhere. Say it to assistive technology |
+
+- **Required.** "Saved" appears only after the change is stored (§7.6). One change is reported in one place.
+- **Required.** One shared toast system (§7.4). A toast is never the only sign of an error that needs action.
+- **Required.** **Undo** is offered only when the system can really restore what was there.
+
+## P10. Making things, and pictures
+
+- **Default.** Ask in a dialog when a name or one choice is enough. Open a draft page when there is more to fill in (§2.8).
+- **Exception.** Something that takes effect the moment it exists, such as a role, is made on a page with its own button rather than as a draft.
+- **Default.** Pictures are the interface: a grid of previews on the page, each with its name and an overflow menu, opened by selecting the picture.
+- **Required. Folders are places** (PRINCIPLES §6). They appear on the page with the pictures. Opening one gives it a heading, an address, and a way back. Chips may help to filter, but are never the only sign that a folder exists.
+- **Required.** Making a folder, moving pictures, sorting, and the other controls work on a phone too.
+
+## P11. Deleting
+
+- **Required.** §8 and decisions 32 and 33 apply as they stand. No page simplifies its confirmation while restyling.
+- **Open.** A clearer deletion policy is being prepared as its own decision (§27).
+
+## P12. Shared components
+
+- **Required.** Pages are built from `@ekklesia/ui` and the shared tokens. There is one component system. A page never makes its own version of something the package has.
+- **Required.** When a shared component falls short, improve it there. A new one joins the package when a second place needs it (ADR 0039), and the copies it replaces are removed.
+- **Required.** Modules use the published packages, never the shell's own code. A component change ships in an Ekklesia release first; a module takes it when it next updates its packages.
+- **Default.** A module still owns its own screens (§2.6): a month grid, a slide editor, or a schedule matrix stays in the module, built from shared parts and tokens.
+- **Required.** A shared component works by keyboard and touch, in light and dark, at phone width, with reduced motion, and inside a module's isolated page (ADR 0040).
+
+The right-hand column is the state on 2026-12-27. A part still to be added may get another name when it is built.
+
+| For | Use | State |
+| --- | --- | --- |
+| Title, back link, page actions | `PageHeader` | Ready |
+| Page width and edges | `Page` | To add, from the shell's own |
+| Section on the page | `Section` | To add |
+| Contained section | `Panel` | Ready |
+| List and its rows | `List`, `ListItem` | To improve: the parts in P4 |
+| Table | `Table` | Ready |
+| Button, icon button | `Button`, `IconButton` | To improve: tooltip and touch size |
+| Overflow and right-click menu | `Menu` | To add ([#16](https://github.com/ZayinSoftware/Ekklesia/issues/16)) |
+| Text fields | `Field`, `TextInput`, `TextArea` | Ready; `TextArea` with [#376](https://github.com/ZayinSoftware/Ekklesia/pull/376) |
+| Search | `SearchField` | To add, with a mode that waits for Search or Enter (P7) |
+| Segmented control, radio cards | `SegmentedControl`, `RadioCards` | To add, from the shell's own |
+| Filter chips | `FilterChips` | To add |
+| Dropdown | `SelectMenu` | To improve ([#15](https://github.com/ZayinSoftware/Ekklesia/issues/15)) |
+| Checkbox | `Checkbox` | Ready |
+| Switch | `Switch` | To add |
+| Status | `Badge` | Ready |
+| Dialog, confirmation | `Dialog`, `ConfirmationDialog` | To improve ([#13](https://github.com/ZayinSoftware/Ekklesia/issues/13)) |
+| Saving, Saved, Failed to save | `SaveStatus` | To add, from the shell's own |
+| Toast | `ToastProvider` | To improve: Undo and placement ([#15](https://github.com/ZayinSoftware/Ekklesia/issues/15), [#18](https://github.com/ZayinSoftware/Ekklesia/issues/18)) |
+| Nothing here, can't load, loading | `EmptyState`, `ErrorState`, `Skeleton` | Ready |
+| Notice inside a page | `InlineNotice` | Ready |
+| Text to copy | `CopyField` | Ready |
+| **Advanced** and other details | `Disclosure` | To add ([#21](https://github.com/ZayinSoftware/Ekklesia/issues/21)) |
+| Choosing a file | `UploadDialog` | To add, from the shell's own |
+| Icons | Lucide (decision 94) | Ready for the shell; modules in [#17](https://github.com/ZayinSoftware/Ekklesia/issues/17) |
+
+**The component gallery.** The next step after this guide is one development page that shows every shared component in each of its states, in light and dark, on desktop and phone, drawn from the real package. It is for contributors and is not part of what churches install. Once it exists it replaces the State column above. ADR 0039 left a documentation site for later, so the change that adds the gallery records it in an ADR.
+
+## P13. Changing a page that exists
+
+- **Required.** A page keeps everything it could do and everything it told people. List both before changing it, and check the list after. Moving something is fine: an overflow menu, a details view, or **Advanced**. Losing it needs its own decision.
+- **Required.** These pages keep what is named here:
+
+| Page | What stays |
+| --- | --- |
+| Displays | The pairing instructions and every step of pairing; connection state, when a screen was last seen, and its management actions |
+| Accounts | Unverified email, deactivated or restricted, and every other exception; the rules in P7 |
+| Signage: Timelines | Activation for a channel group, playback, and scheduling as they work today; *Active* and *Playing* stay different (P8) |
+| Signage: Images | Seeing all images at once, or only those not in a folder; making folders, moving images, sorting, and every other control, on a phone too; folders as places (P10) |
+
+- **Default. The order of work.** This guide, then the shared components in Core, then Announcements and Calendar while they are being built, then Signage, then Settings, then a check of everything else. This says what comes first. It starts nothing by itself: ROADMAP's stages, and each repository's own releases, still decide when.
+
+---
+
+# Part 2. Product-wide behavior
+
+These sections apply to every screen, whoever owns it.
+
 # 2. Core design principles
 
 ## 2.1 The church's identity is the product identity
@@ -456,17 +717,11 @@ Modules with multiple meaningful pages/tabs should contribute that navigation to
 Example:
 
 ```text
-
 Signage
-
-&#x20; Playback
-
-&#x20; Timelines
-
-&#x20; Media
-
-&#x20; Displays
-
+  Playback
+  Timelines
+  Media
+  Displays
 ```
 
 The selected subpage must also be reflected in the route/URL.
@@ -512,6 +767,8 @@ Back button + page title is the preferred baseline for nested screens.
 Breadcrumbs may be supported as an optional user/church preference and should be **off by default** until proven useful.
 
 Deep-linked Settings flows must preserve return-to-origin behavior.
+
+P3 says when a page shows a back link.
 
 ---
 
@@ -753,6 +1010,63 @@ Small, readily reversible UI changes do not need typed confirmation.
 For especially serious transfers/deletions, requiring the exact resource name is preferred.
 
 ---
+
+# 24. Accessibility and interaction baseline
+
+Target **WCAG AA** as a firm product requirement.
+
+At minimum:
+
+- Keyboard-operable controls.
+- Visible focus.
+- Semantic labels.
+- Sufficient contrast.
+- Screen-reader-friendly status updates.
+- Errors connected to their fields.
+- No meaning conveyed by color alone.
+- Reduced-motion support.
+- Touch targets appropriate to the context.
+
+Large kiosk-sized touch targets are required where the workflow is kiosk/touch-first.
+
+Do not unnecessarily inflate all desktop controls merely to satisfy kiosk ergonomics.
+
+Keyboard shortcuts may be added for power users where discoverable and safe.
+
+---
+
+# 25. Module UX contract
+
+Every first-party module must:
+
+- Use instance branding rather than hard-coded platform branding.
+- Follow the simple/minimal visual direction.
+- Work intentionally on phone, tablet, and desktop where the module is an administrative surface.
+- Support light/dark/system.
+- Build its pages from the shared components and follow Part 1.
+- Use shared semantic tokens/components where appropriate.
+- Put primary module navigation into the global shell/sidebar.
+- Give meaningful module pages real routes/deep links.
+- Respect shared resource ownership.
+- Use centralized Settings for global/module configuration.
+- Provide useful empty states.
+- Preserve context while loading.
+- Handle error/permission/offline states.
+- Avoid browser-native dialogs.
+- Use deliberate typed confirmation for meaningful deletion.
+- Expose technical detail progressively.
+- Respect accessibility requirements.
+- Use public contracts for cross-module interaction.
+- Avoid hidden dependencies on another module's implementation.
+- Avoid horizontal-scroll-only administration as the sole mobile experience.
+
+Installing a first-party module should produce a coherent working UI, not a backend-only puzzle.
+
+---
+
+# Part 3. The platform's own areas
+
+What Core owns and every church has, whatever modules are installed.
 
 # 9. Settings architecture
 
@@ -1165,6 +1479,98 @@ Normal install/update should not require manually stopping the whole API.
 The product expectation is safe staging, validation, activation, health-checking, and switchover with only minimal reconnect disruption.
 
 ---
+
+# 22. Onboarding and initial setup
+
+## 22.1 Linear first-run setup
+
+Initial deployment uses a guided setup flow.
+
+Preferred high-level sequence:
+
+1. Domain/deployment choice.
+2. Owner account creation.
+3. Continue remaining setup in the web Dashboard.
+
+## 22.2 Domain/deployment
+
+Domain/proxy guidance is a normal part of setup, but must remain flexible.
+
+Support guided common options such as Cloudflare/Caddy while allowing:
+
+- Skip for later.
+- Use my own/reverse proxy choice.
+- Other deployment arrangements.
+
+Do not assume every church uses Cloudflare.
+
+## 22.3 Email and optional services
+
+Setup should test email configuration when provided.
+
+Email configuration may be skipped and completed later.
+
+Other optional services may also be skipped.
+
+## 22.4 Completion
+
+After initial setup, take the owner to the Dashboard.
+
+A dismissible setup checklist may remain until important configuration is complete, such as:
+
+- Email.
+- Users.
+- Displays.
+- Modules.
+- Other instance essentials.
+
+---
+
+# 23. Diagnostics, help, and technical detail
+
+## 23.1 Contextual help
+
+Help/tooltips should appear throughout the Dashboard where useful.
+
+Help language is written for ordinary church volunteers/staff first.
+
+## 23.2 Technical details
+
+Advanced administrators can access technical details such as:
+
+- IDs.
+- Versions.
+- API-related information.
+- Diagnostic information.
+- Likely resolutions.
+
+Do not expose this by default to every ordinary user.
+
+## 23.3 Diagnostics screen
+
+Provide a central diagnostics/system-health experience.
+
+Default view:
+
+- Simple health indicators.
+- Green/yellow/red or equivalent accessible status semantics.
+
+Detailed view:
+
+- Service health.
+- Storage.
+- Database.
+- Module health.
+- Notifications/email status.
+- Other meaningful metrics.
+
+Color must never be the only indication of state.
+
+---
+
+# Part 4. Modules and other surfaces
+
+Decisions about particular modules and the member app. Many describe work that has not started: they are kept so it starts from what was already decided. [`ROADMAP.md`](ROADMAP.md) says what is built and when the rest comes.
 
 # 13. People and households
 
@@ -1690,145 +2096,9 @@ The current maintenance/admin escape route is considered established and does no
 
 ---
 
-# 22. Onboarding and initial setup
+# Part 5. Decisions and review
 
-## 22.1 Linear first-run setup
-
-Initial deployment uses a guided setup flow.
-
-Preferred high-level sequence:
-
-1. Domain/deployment choice.
-2. Owner account creation.
-3. Continue remaining setup in the web Dashboard.
-
-## 22.2 Domain/deployment
-
-Domain/proxy guidance is a normal part of setup, but must remain flexible.
-
-Support guided common options such as Cloudflare/Caddy while allowing:
-
-- Skip for later.
-- Use my own/reverse proxy choice.
-- Other deployment arrangements.
-
-Do not assume every church uses Cloudflare.
-
-## 22.3 Email and optional services
-
-Setup should test email configuration when provided.
-
-Email configuration may be skipped and completed later.
-
-Other optional services may also be skipped.
-
-## 22.4 Completion
-
-After initial setup, take the owner to the Dashboard.
-
-A dismissible setup checklist may remain until important configuration is complete, such as:
-
-- Email.
-- Users.
-- Displays.
-- Modules.
-- Other instance essentials.
-
----
-
-# 23. Diagnostics, help, and technical detail
-
-## 23.1 Contextual help
-
-Help/tooltips should appear throughout the Dashboard where useful.
-
-Help language is written for ordinary church volunteers/staff first.
-
-## 23.2 Technical details
-
-Advanced administrators can access technical details such as:
-
-- IDs.
-- Versions.
-- API-related information.
-- Diagnostic information.
-- Likely resolutions.
-
-Do not expose this by default to every ordinary user.
-
-## 23.3 Diagnostics screen
-
-Provide a central diagnostics/system-health experience.
-
-Default view:
-
-- Simple health indicators.
-- Green/yellow/red or equivalent accessible status semantics.
-
-Detailed view:
-
-- Service health.
-- Storage.
-- Database.
-- Module health.
-- Notifications/email status.
-- Other meaningful metrics.
-
-Color must never be the only indication of state.
-
----
-
-# 24. Accessibility and interaction baseline
-
-Target **WCAG AA** as a firm product requirement.
-
-At minimum:
-
-- Keyboard-operable controls.
-- Visible focus.
-- Semantic labels.
-- Sufficient contrast.
-- Screen-reader-friendly status updates.
-- Errors connected to their fields.
-- No meaning conveyed by color alone.
-- Reduced-motion support.
-- Touch targets appropriate to the context.
-
-Large kiosk-sized touch targets are required where the workflow is kiosk/touch-first.
-
-Do not unnecessarily inflate all desktop controls merely to satisfy kiosk ergonomics.
-
-Keyboard shortcuts may be added for power users where discoverable and safe.
-
----
-
-# 25. Module UX contract
-
-Every first-party module must:
-
-- Use instance branding rather than hard-coded platform branding.
-- Follow the simple/minimal visual direction.
-- Work intentionally on phone, tablet, and desktop where the module is an administrative surface.
-- Support light/dark/system.
-- Use shared semantic tokens/components where appropriate.
-- Put primary module navigation into the global shell/sidebar.
-- Give meaningful module pages real routes/deep links.
-- Respect shared resource ownership.
-- Use centralized Settings for global/module configuration.
-- Provide useful empty states.
-- Preserve context while loading.
-- Handle error/permission/offline states.
-- Avoid browser-native dialogs.
-- Use deliberate typed confirmation for meaningful deletion.
-- Expose technical detail progressively.
-- Respect accessibility requirements.
-- Use public contracts for cross-module interaction.
-- Avoid hidden dependencies on another module's implementation.
-- Avoid horizontal-scroll-only administration as the sole mobile experience.
-
-Installing a first-party module should produce a coherent working UI, not a backend-only puzzle.
-
----
+What is settled, what is not, and how a finished screen is checked.
 
 # 26. Locked decisions
 
@@ -1937,6 +2207,11 @@ The following are considered locked unless intentionally revisited:
 99. Each update is made where its subject is managed: a module's on Installed, the platform's in Settings → System, and a device's on its own page.
 100. Work saves as people make it; leaving a task never discards work or asks about unsaved changes.
 101. Nothing is published automatically except a publication a person deliberately scheduled; edits to published content stay a draft until it is published again.
+102. The Dashboard is open by default: titles and actions sit on the page, and a list is one card. Contained sections are for grouped settings, forms, and self-contained content (P1).
+103. There is one shared component system. The platform and its modules build from it and make no parallel versions (P12).
+104. Controls for choosing look like one family and keep their distinct meanings (P6).
+105. A familiar icon may be a button's only visible content when the button has an accessible name, visible focus, and a usable touch target, and does not wait for hover to appear (P5). The icon itself stays decorative, as decision 94 says.
+106. Undo is offered only where the system can really restore what was there (P9).
 
 ---
 
@@ -1944,7 +2219,9 @@ The following are considered locked unless intentionally revisited:
 
 These items remain intentionally unresolved and should be settled through prototypes/implementation rather than guessed:
 
-- Exact Stage 1 visual styling/component dimensions.
+- The deletion policy: how to tell apart reversible changes, recoverable deletion, permanent deletion, and operations that affect other people, shared resources, permissions, or dependent content. Until it is decided, §8 and decisions 32 and 33 apply unchanged.
+- The spacing and states inside each shared component, settled in the component gallery (P12).
+- How dates, times, and numbers are written for churches outside the United States (P8 gives today's style).
 - Exact semantic token inventory.
 - Exact configurable radius options.
 - Whether spacing/density is user-configurable at all.
@@ -1976,6 +2253,9 @@ When these are decided, update this file instead of relying on conversation hist
 
 Before a first-party module/surface is considered UI-complete:
 
+- [ ] Follows Part 1, or the pull request names the Default it leaves and why.
+- [ ] Built from the shared components (P12), with no private copy of one.
+- [ ] Every button with only an icon has a name, focus, and a touch target, and does not wait for hover.
 - [ ] Uses church/instance branding; no forced platform branding.
 - [ ] Feels simple, modern, and visually coherent with the rest of the product.
 - [ ] Uses shared semantic tokens/components where appropriate.
