@@ -533,7 +533,9 @@ describe("the recovery kit", () => {
     const killed = await installation.run(`${killAfterRecord}\n${RECOVERY}`, ENROLLED);
     expect(killed.code).not.toBe(0);
     const kept = await installation.read("etc/backup/recovery");
-    expect(kept).toMatch(/\nkit=1\nkit-record=sha256:[0-9a-f]{64}\nkit-check=[A-Z2-7]{6}\nkeys-place=ekklesia\n$/u);
+    expect(kept).toMatch(
+      /\nkit=1\nkit-record=sha256:[0-9a-f]{64}\nkit-check=[A-Z2-7]{6}\nkeys-place=ekklesia\n$/u,
+    );
     expect(await installation.exists("etc/backup/recovery.pending")).toBe(true);
     expect(await installation.exists("state/maintenance")).toBe(false);
     expect(
