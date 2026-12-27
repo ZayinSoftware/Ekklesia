@@ -1,4 +1,4 @@
-import type { ReactElement } from "react";
+import { type ReactElement, useState } from "react";
 import { WAITS } from "./copy.js";
 import { Icon } from "./icons.js";
 import { Step } from "./layout.js";
@@ -12,9 +12,15 @@ export function ProgressScreen(props: {
   readonly title: string;
   readonly waits?: boolean | undefined;
 }): ReactElement {
-  const { at, left, parts, percent } = props.progress;
+  const { progress, title } = props;
+  // Work that goes over its steps a second time, as after a new tunnel, is as far as it was.
+  const [farthest, setFarthest] = useState({ progress, title });
+  if (title !== farthest.title || progress.percent > farthest.progress.percent) {
+    setFarthest({ progress, title });
+  }
+  const { at, left, parts, percent } = farthest.progress;
   return (
-    <Step current={props.current} steps={props.steps} title={props.title}>
+    <Step current={props.current} steps={props.steps} title={title}>
       <div
         aria-label="Progress"
         aria-valuemax={100}
