@@ -45,11 +45,13 @@ describe("the guided setup's acceptance runs", () => {
     const { paths } = on.pull_request as { paths: string[] };
     expect(paths).toContain("surfaces/setup/scripts/person.mjs");
     for (const own of paths) {
-      expect(own).toMatch(/setup-servers|setup-lab|person\.mjs$/u);
+      expect(own).toMatch(/setup-(?:servers|release|lab)|person\.mjs$/u);
     }
     expect(permissions).toEqual({});
-    expect(Object.keys(jobs)).toEqual(["servers"]);
-    expect(jobs.servers?.permissions).toEqual({ contents: "read" });
+    expect(Object.keys(jobs)).toEqual(["release", "servers"]);
+    for (const { permissions: granted } of Object.values(jobs)) {
+      expect(granted).toEqual({ contents: "read" });
+    }
     expect(await read(".github/workflows/setup-servers.yml")).not.toMatch(/secrets\.|id-token/u);
   });
 

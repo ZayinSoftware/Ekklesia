@@ -4,7 +4,8 @@ name: Guided setup on real servers
 # storage machine and a phone, on one runner for each run (scripts/test-setup-servers.sh). They take too
 # long, and a virtual machine on a hosted runner is offered and not promised, so no pull request and no
 # release waits for them. They run on `main` every night, by hand on any branch, and for a pull request
-# that changes the runs themselves.
+# that changes the runs themselves. With them, the setup line finds and verifies the newest release that
+# is published on GitHub (scripts/test-setup-release.sh).
 #
 # It has read access to this repository and nothing else. What it keeps are screenshots and logs of
 # servers that are gone, with TEST-ONLY passwords.
@@ -15,6 +16,7 @@ on:
   pull_request:
     paths:
       - .github/workflows/setup-servers.yml
+      - scripts/test-setup-release.sh
       - scripts/test-setup-servers.sh
       - scripts/lib/setup-lab*
       - scripts/setup-lab-storage.Dockerfile
@@ -27,6 +29,22 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  release:
+    name: the newest release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      # As root on this disposable runner, and to GitHub as a stranger: it is given no token.
+      - name: Find and verify the newest release, as the setup line does
+        run: sudo bash scripts/test-setup-release.sh
+
   servers:
     name: servers (${{ matrix.run }})
     strategy:
