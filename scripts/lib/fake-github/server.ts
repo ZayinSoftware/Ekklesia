@@ -348,11 +348,16 @@ export class FakeGitHub {
 
   addUser(
     login: string,
-    options: { orgAdmin?: boolean } = {},
+    options: { orgAdmin?: boolean; timeZone?: string } = {},
   ): { login: string; id: number; token: string } {
     if (this.#users.has(login)) throw new Error(`user ${login} exists`);
     const id = this.#nextId++;
-    this.#users.set(login, { login, id, orgAdmin: options.orgAdmin === true });
+    this.#users.set(login, {
+      login,
+      id,
+      orgAdmin: options.orgAdmin === true,
+      ...(options.timeZone === undefined ? {} : { timeZone: options.timeZone }),
+    });
     return { login, id, token: this.issueUserToken(login) };
   }
 
