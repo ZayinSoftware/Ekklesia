@@ -38,7 +38,10 @@ const STAND_INS = [
   "  esac",
   "}",
 ];
-const TIMERS = 'remove_maintenance_units() { calls "timers $(recorded_fence state)"; }';
+const TIMERS = [
+  'remove_maintenance_units() { calls "timers $(recorded_fence state)"; }',
+  'remove_module_units() { calls "module units $(recorded_fence state)"; }',
+].join("\n");
 const SHARE = 'remove_backup_mount() { calls "share $1 $(recorded_fence state)"; }';
 const STEPS = [...STAND_INS, TIMERS, SHARE].join("\n");
 
@@ -72,8 +75,10 @@ const SYSTEMCTL = [
 const SYSTEMD = 'systemd_directory="$WORK/systemd"';
 const ANCHORS = `ekklesia-main-${INSTALLATION.slice(0, 8)}-anchors`;
 const NIGHTLY = `ekklesia-main-${INSTALLATION.slice(0, 8)}-maintenance`;
+const MODULES = `ekklesia-main-${INSTALLATION.slice(0, 8)}-modules`;
 
-/** A fenceable instance whose two timers run, written and claimed by it, and whose share is unmounted. */
+/** A fenceable instance whose three timers and the modules' path unit (ADR 0143) run, written and claimed
+ * by it, and whose share is unmounted. */
 async function timed(): Promise<Installation> {
   const installation = await fenceable();
   await writeFile(path.join(installation.work, "bin", "systemctl"), SYSTEMCTL);
@@ -86,6 +91,9 @@ async function timed(): Promise<Installation> {
       '  for suffix in service timer; do backup_unit_header >"$systemd_directory/$base.$suffix"; echo >>"$systemd_directory/$base.$suffix"; done',
       '  : >"$WORK/active-$base.timer"',
       "done",
+      'for suffix in service path timer; do backup_unit_header >"$systemd_directory/$(module_unit_base).$suffix"; echo >>"$systemd_directory/$(module_unit_base).$suffix"; done',
+      ': >"$WORK/active-$(module_unit_base).timer"; : >"$WORK/active-$(module_unit_base).path"',
+      'mkdir -p "$(module_units_directory)"; module_unit_base >"$(module_units_claim_file)"',
       'anchors_unit_base >"$(anchors_claim_file)"; maintenance_unit_base >"$(maintenance_claim_file)"',
       'ls "$systemd_directory" >"$WORK/loaded"; : >"$WORK/mountinfo"',
     ].join("\n"),
@@ -94,11 +102,11 @@ async function timed(): Promise<Installation> {
   return installation;
 }
 
-/** What is left of the two timers: their files, their claims and what systemd has loaded. */
+/** What is left of the units: their files, their claims and what systemd has loaded. */
 async function timers(installation: Installation): Promise<string[]> {
   const left: string[] = [];
-  for (const base of [ANCHORS, NIGHTLY]) {
-    for (const suffix of ["service", "timer"]) {
+  for (const base of [ANCHORS, NIGHTLY, MODULES]) {
+    for (const suffix of ["service", "timer", "path"]) {
       if (await installation.exists(`systemd/${base}.${suffix}`))
         left.push(`file ${base}.${suffix}`);
     }
@@ -106,6 +114,8 @@ async function timers(installation: Installation): Promise<string[]> {
   for (const claim of ["anchors-units", "maintenance-units"]) {
     if (await installation.exists(`etc/backup/${claim}`)) left.push(`claim ${claim}`);
   }
+  // What the modules' service ran goes with its claim.
+  if (await installation.exists("etc/module-requests")) left.push("claim modules");
   for (const unit of await installation.lines("loaded")) left.push(`loaded ${unit}`);
   return left;
 }
@@ -129,6 +139,7 @@ describe("fence: the old host stops for good", () => {
       "anchors-lock",
       "tunnel fencing",
       "timers fencing",
+      "module units fencing",
       "compose stop --timeout 60",
       "stop c0ffee01",
       "stop c0ffee02",
@@ -170,6 +181,7 @@ describe("fence: the old host stops for good", () => {
     expect(await installation.lines("calls")).toEqual([
       "anchors-lock",
       "timers fencing",
+      "module units fencing",
       "compose stop --timeout 60",
       "anchors-unlock",
     ]);
@@ -219,7 +231,7 @@ describe("fence: what it reports gone, systemd and the kernel answer is gone (re
     const result = await installation.run(`${REAL}\nconfirm_name=main\ncommand_fence`);
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain(
-      "The nightly maintenance's and the anchors' timers are stopped and removed; systemd no longer has them.",
+      "The nightly maintenance's, the anchors' and the modules' timers are stopped and removed; systemd no longer has them.",
     );
     expect(await timers(installation)).toEqual([]);
     const calls = (await installation.lines("systemctl-calls")).filter(
@@ -229,6 +241,10 @@ describe("fence: what it reports gone, systemd and the kernel answer is gone (re
       `disable --now --quiet ${ANCHORS}.timer`,
       "daemon-reload",
       `disable --now --quiet ${NIGHTLY}.timer`,
+      "daemon-reload",
+      `disable --quiet ${MODULES}.service`,
+      `disable --now --quiet ${MODULES}.timer`,
+      `disable --now --quiet ${MODULES}.path`,
       "daemon-reload",
     ]);
     expect(await installation.read("state/fenced")).toMatch(/^state=fenced\n/u);

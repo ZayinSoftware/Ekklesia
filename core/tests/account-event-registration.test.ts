@@ -132,7 +132,7 @@ describe("account event registration (ADR 0075 §7)", () => {
     const runtime = await start(directory, "people");
     expect(seen.values).toEqual([
       "register:accounts,capabilities,config,http,moduleId,realtime:handle,reconcile",
-      "start:accounts,capabilities,config,moduleId,realtime,services,storage:status",
+      "start:accounts,capabilities,config,moduleId,realtime,services,storage,whenOpen:status",
     ]);
     const [subscription] = runtime.accountEventSubscriptions;
     expect(subscription?.moduleId).toBe("people");
