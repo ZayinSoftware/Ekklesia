@@ -186,8 +186,8 @@ opens exactly what was asked for (section 1), and its other work stays tracked a
     the shell's own pages.
   - **It is made from the tracked work in this tab and this session, and from nothing else.** It needs no
     request, stores nothing, and gives no access: the route it opens is checked like any other.
-  - It is words and a number, not only a dot, and is announced once, politely, when it appears.
-- **The module's name says so too,** wherever it is in sight, and so does the name of a folded group it is in.
+  - It is words, and a number when there are several pieces, not only a dot. It is announced once, politely,
+    when it appears.
 - **An action that needs the work to be stored,** such as Publish, is not available meanwhile, and says why.
 - When the connection returns, all of it goes away by itself.
 

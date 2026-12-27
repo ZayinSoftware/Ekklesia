@@ -128,7 +128,7 @@ address, so that opening it in a new tab goes to the same place.
 - The open module's pages appear as icons beneath it when every one of them declares an icon. Otherwise
   its icon opens the menu of them, as ADR 0068 built it.
 - Overview, Settings, and the account stay in sight, and the groups scroll between them. So does **Not saved
-  yet,** as an icon with a number, while there is something to show.
+  yet,** as an icon, while there is something to show.
 - Every icon keeps its name in the document and shows it on hover and on keyboard focus (ADR 0058).
   Collapsed or expanded stays a preference of this browser. Until someone chooses, it is a dock in a
   window too narrow for a full page beside the sidebar.
@@ -164,7 +164,7 @@ address, so that opening it in a new tab goes to the same place.
   name, so the bar always says where you are.
 - **The open module's pages** are a second row in the same bar, which scrolls sideways when they do not
   fit. The host draws it. A module still draws no tabs for its own pages (ADR 0063).
-- **Not saved yet** is a row of its own on the bar, with the number of pieces, for as long as it is needed.
+- **Not saved yet** is a row of its own on the bar, for as long as it is needed.
 - **All pages opens a sheet** with the whole navigation, exactly as the sidebar draws it, with the
   church's name or logo at the top as the church chose (ADR 0134) and the account at the bottom.
   Targets are 48 px, and folding works in it.
