@@ -638,6 +638,8 @@ When the cause is outside the release:
 | GitHub or npm failed, or did not answer | The step stops. An answer it cannot read is never taken for "absent": only a 404 is | Re-run the failed jobs, or run again, later |
 | GitHub or npm did the work, but its answer was lost | The next attempt finds the work: the draft, branch or tag at the release commit, the asset with its bytes, the authorization in the attestation store, the published release. A submission npm took but whose stage ID never reached the evidence stops the run: "npm already holds a staged submission ... that this release did not record" | Re-run. For that message: reject that submission on npm (`npm stage reject <id>`), then run again with **Staging evidence**: the package is staged again, with the sealed bytes |
 | `NPM_STAGE_TOKEN` expired (the first publication only) | **Stage the packages** or **Promote the packages** fails with npm's refusal; nothing else changes | Make a new one-day stage-only token, replace the secret, then re-run the failed jobs: a job reads its secrets when it starts |
+| `NPM_STAGE_TOKEN` is still set (a later release) | The run uses the token, not trusted publishing, and npm refuses it once it has expired; nothing else changes | Delete the secret, then re-run the failed jobs |
+| npm refuses trusted publishing (a later release) | **Stage the packages** stages nothing more, or **Promote the packages** moves no tag | On npmjs.com, check the package's trusted publisher: `ZayinSoftware`, `Ekklesia`, `release.yml`, environment `release`, and, for promoting, Allow npm dist-tag. Then re-run the failed jobs |
 | Only some packages are approved | **Wait for approval** ends with exit 75, naming what still waits | Approve the rest, then re-run the failed jobs (or run again with **Staging evidence**) |
 | You approved a submission the inspection said to reject | Other bytes are public under the version: `verify` refuses them, nothing is authorized, and no dist-tag moves | The version is spent: withdraw it and release the next ([below](#a-release-that-cannot-be-completed)) |
 | You approved a submission of another version | That version is public outside any release, and every new release is refused until it is resolved | Withdraw that version ([below](#a-release-that-cannot-be-completed)), then go on |
@@ -950,7 +952,10 @@ day and deleted afterwards (below). A dry run needs none of them; a release need
 - **npm:** the `@ekklesia` organization; for the first publication, the one-day stage-only token,
   made on the release day after the last dry run and just before the release run, since a dry run
   needs no credential; then a trusted publisher for each package naming this repository,
-  `release.yml` and the `release` environment, with tokens disallowed.
+  `release.yml` and the `release` environment, with **Allow npm dist-tag** on and direct publishing
+  off, and tokens disallowed. npm leaves Allow npm dist-tag off, and promoting needs it. Add them on
+  the day of the first release that uses them: a new one that has not published within two days
+  expires.
 
 ### Verifying the rulesets
 
@@ -1458,12 +1463,14 @@ tag it moved (`latest` or `next`), what happened to it (`moved`, `already-curren
   once the last dry run is green, just before the release run: a dry run needs no credential, and
   nothing is configured ahead of the step that needs it (ADR 0108 §19). Only the staging
   step in `publish` and the promoting step in `finalize` receive it. It cannot publish a version:
-  the maintainer's approval does. Like every stage-only token, it may still move dist-tags and
-  deprecate versions, which is what promoting needs ([The release App's key, and the npm
-  token](#the-release-apps-key-and-the-npm-token)).
+  the maintainer's approval does. Made with **Bypass two-factor authentication**, as a stage-only
+  token it may still move dist-tags and deprecate versions, which is what promoting needs. Without
+  it, npm asks for a one-time password and promoting fails with `EOTP`, as 0.2.12's did at first
+  ([The release App's key, and the npm token](#the-release-apps-key-and-the-npm-token)).
 - **Every later release:** npm trusted publishing. Each package trusts this repository's
-  `release.yml` in the `release` environment, and npm exchanges the job's own ID token for a
-  short-lived token for that one package. No npm token is stored at all.
+  `release.yml` in the `release` environment, with Allow npm dist-tag on, and npm exchanges the
+  job's own ID token for a short-lived token for that one package. No npm token is stored at all,
+  and `NPM_STAGE_TOKEN` must not exist: the workflow uses the token whenever that secret is set.
 - **No token in git or in an `.npmrc`.** The tool writes a temporary npm configuration that refers to
   the variable (`_authToken=${NPM_STAGE_TOKEN}`), ignores every user, global, and project npm
   configuration, and removes it afterwards. Reads carry no credential.
