@@ -196,9 +196,9 @@ Running things keep running in every case.
 - **The end is fixed by Ekklesia.** Each time the node's stream begins, which is every five minutes or
   sooner while it is connected, Core sends an authorization with Core's time and an end 14 days later.
   Only a newer one, received from Core over the authenticated link, replaces it. Nothing the node, a
-  computer, or a control does moves the end. The node keeps an authorization only when its own clock agrees with Core's to within a
-  minute, and stops a minute early to cover the difference. Otherwise it accepts commands only while it
-  is connected, and its page says that its clock is wrong.
+  computer, or a control does moves the end. The node keeps an authorization only when its own clock
+  agrees with Core's to within a minute, and stops a minute early to cover the difference. Otherwise it
+  accepts commands only while it is connected, and its page says that its clock is wrong.
 - **Two clocks, and the first to reach the end decides,** before every command: the computer's clock,
   and a counter that nobody can set and that also counts while the computer sleeps. A clock set back
   does not help. A clock set ahead ends it early, which is the safe mistake.

@@ -53,7 +53,7 @@ Core serves the routes, so every module gets one tested implementation, and no m
 3. **Ask:** the browser can ask which pieces are verified, which is how an upload resumes.
 4. **Complete:** Core completes the file when every piece is verified (§3). Only then does the object
    exist.
-5. **Cancel** aborts it.
+5. **Cancel** aborts it. A completed file that no module accepted yet is discarded instead (§4).
 
 Every request is authorized again: the same account, still signed in, still holding the permission,
 from a trusted origin. An upload id alone is worth nothing. A signed-out or demoted person's upload
@@ -85,7 +85,7 @@ stops at the next piece.
 ### 4. The module accepts the file
 
 A completed upload is not yet the module's. The browser gives the upload id to the module's own route,
-and the module accepts it through its storage service.
+and the module accepts it through a service Core gives it.
 
 - **Accepting is authorized as the upload was** (§2), at that moment: the account that began it, still
   signed in and still holding the declared permission, and the module and bucket it was declared for. The
@@ -102,10 +102,10 @@ and the module accepts it through its storage service.
 - **A retry is safe.** `accept` holds a lock on the upload until the module's transaction ends. A second
   request for the same upload waits, and is then told that it is already accepted, so the module answers
   with the record it has. If the first one rolled back, the second one is accepted.
-- **Deleting is decided under the same lock.** Core deletes a file nobody accepted (§6) by first marking
-  the upload as discarded, in a transaction that holds that lock. The mark is final: once it is
-  committed, every `accept` is refused. Only then does Core delete the file, and a sweep finishes that
-  if Core stops in between. An accepted file is only ever deleted by its module.
+- **Deleting is decided under the same lock.** Core deletes a file nobody accepted, whether cancelled or
+  left (§6), by first marking the upload as discarded, in a transaction that holds that lock. The mark
+  is final: once it is committed, every `accept` is refused. Only then does Core delete the file, and a
+  sweep finishes that if Core stops in between. An accepted file is only ever deleted by its module.
 
 The name and type are what the browser said. A module that needs to know what a file really is must
 look, as with any upload.
@@ -123,7 +123,7 @@ and resume, and Core never reads the file back to hash it.
 - **An upload with no new piece for 24 hours is aborted.** A completed one that no module accepted is
   deleted after 24 hours. A sweep does both, as the audit's and the pairing requests' do, and it also
   aborts multipart uploads that storage holds and Core does not know. After a restore, where the
-  database may name uploads whose pieces are gone, it removes them.
+  database may name unfinished uploads whose pieces are gone, it removes those.
 - When storage is full or unreachable, the piece fails with "Storage is full" or "Try again", and the
   upload can be resumed.
 - **`requestTimeout` rises from 30 to 120 seconds** for the API, so that one piece fits a connection of
@@ -150,7 +150,7 @@ The work that builds this is not complete without tests, against the pinned stor
   refused, also when the module's own route allows them. Two at once give one record. Stopping at any
   point, or rolling back, leaves the file accepted and recorded, or neither, and a retry then works;
 - **accepting against deleting:** with the module's record written and not yet committed when the sweep
-  reaches that upload, and the other way round, the result is a record with its file, or no record. A
+  or a cancel reaches that upload, and the other way round, the result is a record with its file, or no record. A
   record never names a deleted file, also when Core stops before the module's transaction ends, or
   between the discarded mark and the deletion.
 
