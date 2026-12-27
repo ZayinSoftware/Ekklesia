@@ -75,7 +75,7 @@ function StoppedScreen(props: SetupScreensProps): ReactElement {
     <Step current={step} steps={stepsIn(props.state)} title={stopped ?? doing}>
       <Problem
         advice={
-          final
+          final || problem === "running"
             ? advice
             : job === "restore"
               ? `${BACKUP_FINE} ${canReturn(props.state)}`

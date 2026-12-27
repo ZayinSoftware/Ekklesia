@@ -1241,7 +1241,8 @@ request_again() {
     fi
     ;;
   find | restore | takeover)
-    setup_with_kit "$job"
+    # A server that runs again has made newer backups since.
+    if [[ "$(setup_fact problem)" == running ]]; then setup_look ""; else setup_with_kit "$job"; fi
     return 0
     ;;
   esac
@@ -2066,7 +2067,19 @@ setup_worked() {
     # The account is there. What is left needs no password.
     setup_facts_set job install
   fi
+  if [[ "$job" =~ ^(restore|takeover)$ ]] && setup_overtaken "$reason"; then
+    setup_facts_set stage stopped job restore problem running details "$reason"
+    return 0
+  fi
   setup_facts_set stage stopped problem "$(setup_problem "$(setup_fact step)" "$job")" details "$reason"
+}
+
+# setup_overtaken <the installer's sentence>: whether a restore stopped because another server runs the
+# installation (claims_old_server, claims_take_over), as after a move that was cancelled meanwhile. What
+# was restored here is a copy still.
+setup_overtaken() {
+  [[ "$1" =~ ^server\ .*(in|took)\ charge\ of\ this\ installation ]] &&
+    { [[ ! -f "$(restore_record_file)" ]] || takeover_copy; }
 }
 
 # setup_next: where the installation is, from its own records.
