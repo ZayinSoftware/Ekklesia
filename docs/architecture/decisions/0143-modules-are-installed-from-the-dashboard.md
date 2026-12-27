@@ -20,7 +20,10 @@
     longer fixed by its first install;
   - [0087](0087-role-and-permission-record-storage.md) §3, when a start records what is no longer
     declared (§6), and [0093](0093-permission-review.md) §1 and §2, what the review lists and what
-    also approves a reactivation (§8).
+    also approves a reactivation (§8);
+  - [0028](0028-module-operational-lifecycle.md), [0030](0030-host-provided-module-object-storage.md)
+    and [0096](0096-relationship-grants-in-the-module-transaction.md): what a module may do as it
+    starts, while the change it starts with isn't decided (§6).
 - Leaves unchanged:
   - the API's boundary: read-only module storage, no root, no Docker, no migration of its own
     (0048, 0084, 0102);
@@ -138,36 +141,68 @@ One change at a time, holding the installer's lock, with a journal like an upgra
    is open. The first check is repeated right before anything is started.
 2. Check the package's bytes again, load it once in a container of its own, and validate the whole set
    of modules as it will be. Check the free space.
-3. Stop the API. For an update, copy the module's own tables and its migration history. Only one the
-   owner can go back from (§7) needs no copy.
+3. Stop the API. Copy the tables of every module (§6).
 4. Put the package in module storage, keeping the version it replaces beside it.
 5. Apply the approved migrations, in one transaction, as always.
 6. Start the API **with its door closed.** It starts every module and answers nobody: it doesn't listen,
    and it delivers no account event. Once every module has started it says so, by an empty file in the
    directory it can write (§3), and Doctor is asked. The change is good when Doctor finds nothing new.
-7. **Decide that the change stays.** The journal says so, on the disk, and the tables' copy is deleted.
-   Only then is the door opened.
+7. **Decide that the change stays.** The journal says so, on the disk, and the copy is deleted. Only
+   then is the door opened.
 8. Record the installation's modules, in its record and in its saved answers together.
 
 The door is a file in the directory the API can only read (§3). The installer puts it there before it
 starts the API in step 6, and takes it away in step 7. So an API that a power cut started again by
 itself still waits for the decision.
 
+Turning a module on or off starts the API the same way, with the same copy, door and decision.
+
 Steps 1 and 2 are done before the API stops, so it is away only for steps 3 to 7. Screens keep playing
 what they hold. The Dashboard says "Back in a moment" and returns by itself.
 
 ### 6. A change that fails is undone by itself, until it is decided
 
-**Before the decision,** any failure in steps 3 to 6 puts back what was there, without a person:
+**Before the decision,** any failure in steps 3 to 6 puts back what was there, without a person: the
+package that was in module storage, or none, and **every module's tables, with the migration history,
+from the copy.** Tables that a new module's migrations made go again.
 
-- **a new module** is taken out of module storage. Tables it made stay, unused, as for a removed
-  module;
-- **an update** gets the previous package back and, where step 3 copied them, its own tables and history
-  from that copy.
+Nobody could enter anything since the API stopped, so nothing a person entered is lost.
 
-Nobody could enter anything since the API stopped, so nothing a person entered is lost. What the new
-version itself wrote in its tables as it started is put back with them. Files aren't copied: a module
-must not remove a stored file while it starts.
+**Starting is part of the trial.** Behind the door every module runs its `start()` and what that sets
+going, so whatever a module does there must be undone with the change, or not happen before the
+decision. This holds for every module, not only the changed one: a new version of one can make another
+write.
+
+| What a module does behind the closed door | What becomes of it |
+| --- | --- |
+| Writes its own tables | Goes on. An undone change puts every module's tables back. |
+| Reads: tables, files, names, the state of an account | Goes on. |
+| Stores, replaces or deletes a file (0030) | Core holds it until the door opens. |
+| Gives or takes away access (0096) | Core holds it until the door opens. |
+| Works by itself: a schedule, a queue, a clean-up | The module hands it to `whenOpen`. |
+| Reaches an outside service, or a device | The module hands it to `whenOpen`. |
+
+- **What Core holds happens after the decision, or never.** The call waits, and goes on once the door is
+  open. If the change is undone, that API ends with the call still waiting.
+- **`whenOpen` is a function in the context a module starts with.** The module gives it the work to begin,
+  and Core runs that work once the change is decided and the door is open. If the change is undone, it is
+  never run. On a start that is no part of a change, nothing is held, and the work runs as soon as every
+  module has started.
+- **What a module does through its own connections is its own to hold back.** Core can't hold it, as a
+  module is trusted code in the API's process (0084 §3). This is a rule of the module contract, and the
+  integration test in each module's repository proves that the module keeps it.
+- **`start()` can't wait for what is held,** because the door opens only after every module has started.
+  Core ends a start that waits for it after ten seconds, says so in the log, and the change is undone.
+- **A later service of Core's follows the same rule.** One that a module can change something with, such as
+  sending an e-mail, is held behind the door, unless undoing the change takes that back too.
+- **The platform keeps the rule as well:** account events, clean-ups and the sealing of the audit begin
+  after the door is open. The audit keeps what it recorded: that a change was tried is true.
+
+**Step 2 comes before all this and has no effects.** The container that loads the package has no network,
+no database, no files and no settings of the installation, and never calls `start()`. The set of modules
+is checked and its migrations are planned without running any module's code.
+
+An empty place for a new module's files may stay. Nothing is in it.
 
 **After the decision nothing is undone, only finished.** The copy is gone before anyone can write, so no
 later step, crash or person can put it back over their work. If the installer is cut off in step 7 or 8,
@@ -175,8 +210,8 @@ the next run opens the door and completes the record. A platform that gets into 
 an ordinary failure, not a failed change.
 
 That is what makes this narrower than 0049's rule, which still holds everywhere else: older code never
-runs against a newer schema. Only the module's own objects are touched, by its table prefix, never
-Core's or another module's.
+runs against a newer schema. Only modules' own objects are put back, by their table prefixes, never
+Core's.
 
 What people may do is as it was, too. Until now every start recorded, before the modules started, each
 permission that was no longer declared or had become narrower, and that takes access away until someone
@@ -209,8 +244,8 @@ to release, so the test proves every version on it each time, not only when it i
 Anything else, every module without the field included, can't go back, and the review says so before the
 update: "You can't go back to the old version after this update."
 
-Going back changes the package alone, the same way (§5). It never restores a copy: what people entered
-since the update stays, and the version before reads it.
+Going back changes the package alone, the same way (§5). It never restores what the tables were before
+the update: what people entered since stays, and the version before reads it.
 
 ### 8. Removing
 
@@ -267,6 +302,10 @@ Updates never install themselves. That still waits for updates and going back to
   versions that exist today. It is built after the next manifest version.
 - Each change costs a short restart. Two APIs side by side would remove it, once sign-in limits and
   mail no longer live in one process.
+- Every change copies all the modules' tables, so the time away grows with what they hold. Files are
+  never copied, because nothing changes them before the decision.
+- Modules get a rule for starting, and `whenOpen` to keep it with. The module development guide states it.
+  A module that only writes its own tables as it starts, as Signage does, needs no change.
 - Every release of a module must install and update through this path. The integration test in each
   module's repository is where that is proven.
 - The product documents change with this decision: ROADMAP §5, §21 and §23; DESIGN §12.2, §12.4, §12.7
@@ -280,8 +319,16 @@ Updates never install themselves. That still waits for updates and going back to
   the copy deleted, the door opened, recorded. Before the door opens, no request is answered, also by an
   API that was started again by itself. After it, a row written through the new version right before the
   cut is there when the change is finished.
-- An update that doesn't start, or fails its check, returns the module's rows exactly, and touches no
-  other table. People keep the access they had.
+- An update that doesn't start, or fails its check, returns every module's rows exactly, and touches no
+  table of Core's. People keep the access they had.
+- **Behind the closed door,** a new version starts that writes its own tables and, through another
+  module, that module's; and that has work waiting which replaces and deletes files that were there,
+  takes access away, and calls an outside service. The change then fails; and, in another run, the power
+  fails before the decision and the API starts again by itself. Until the decision, every file and grant
+  is as it was and the service heard nothing. Undone, every row is as it was too. Decided, the waiting
+  work is done, once, and what the module does by itself goes on.
+- A module whose `start()` waits for a held call doesn't start, the log says why, and the change is
+  undone.
 - Going back isn't offered for an update without migrations whose manifest doesn't name the version
   before. Where it is, a row written with the new version is there, and works, after going back.
 - Every malformed request name is refused without being read.
@@ -306,6 +353,14 @@ Updates never install themselves. That still waits for updates and going back to
   not that the version before understands what was written since.
 - **Give back every suspended permission of a module that returns.** Not chosen: one that waited for
   review before the module was removed would be approved without anyone having looked at it.
+- **Copy files too, and put them back.** Not chosen: a church's pictures and recordings can be far larger
+  than its tables, and holding a change back is as safe.
+- **Hold every write to a table as well.** Not chosen: a module may write its own tables as it starts, and
+  Signage does. Holding those would keep it from starting.
+- **Start only the changed module behind the door.** Not chosen: whether the others still start with it is
+  what the trial is for.
+- **Run the trial on a copy of the whole database, without a network.** Not chosen: everything would start
+  twice, so the platform would be away about twice as long, and the second start could still fail.
 - **Always allow going back,** restoring the copy made before the update. Not chosen: whatever people
   entered in that module since then would be lost at the press of a button.
 - **Paste a repository's address,** as ROADMAP §5.5 planned. Deferred (§2).
