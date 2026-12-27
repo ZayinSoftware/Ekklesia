@@ -236,6 +236,8 @@
     claim on the backup place decides which server is in charge, so a planned move, or a lost server,
     needs no new share password first; and the copy that stayed on the old server can be discarded once
     the installation is back there.
+  - **§8 amended by [0143](0143-modules-are-installed-from-the-dashboard.md) (2026-12-26):** an
+    installation's modules can change after its first install, from the Dashboard.
 - Date: 2026-11-30
 - Implements:
   - the workspace ROADMAP's Stage 2.5a, and the Stage 2 implementation plan's 2.5a rows (§5);

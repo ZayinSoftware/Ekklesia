@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-08-22
+- Amended by: [0143](0143-modules-are-installed-from-the-dashboard.md) §6: what a module may do as it
+  starts while a change of modules isn't decided yet, and `whenOpen`, for what it begins after that.
 - Extends: [0006](0006-versioned-capabilities-and-compiled-module-runtime.md),
   [0015](0015-static-module-http-routing-and-runtime-lifecycle.md),
   [0025](0025-trusted-module-ui-asset-publication.md),

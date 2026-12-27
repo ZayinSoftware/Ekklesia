@@ -16,6 +16,10 @@
 - Extended by: [0095](0095-scope-directory-and-scoped-delegation.md) §3: each review item
   and each host command's preview also show the Core management the decision restores
   (`managementRestored`), recorded once per host operation as `permission.management.restored`.
+- Amended by: [0143](0143-modules-are-installed-from-the-dashboard.md) §8: a suspended permission is
+  listed only while its module is installed and something names it, and an owner's approval of a module's
+  installation in the Dashboard also approves reactivating the permissions that were active when it was
+  removed, which the installer does.
 - **Amends:**
   - 0076 §11: who starts fresh and who accepts an expansion (§4 and §5 below).
   - [0089](0089-permission-record-operator-recovery.md): the host command gains two modes that
