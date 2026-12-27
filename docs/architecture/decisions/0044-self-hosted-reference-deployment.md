@@ -1,6 +1,9 @@
 # 0044: Ekklesia ships one self-hosted reference deployment, composed from pinned sources
 
 - Status: Accepted
+- Amended by [0143](0143-modules-are-installed-from-the-dashboard.md) (2026-12-26): *Migrations stay
+  explicit*. Approving a module's install or update in the Dashboard is the operator's approval of the
+  plan shown. The `api` service still never applies a migration.
 - Cross-reference (2026-11-30): [0102](0102-stage-2-5a-installation-and-operational-setup.md) (**Accepted**, #303) makes *Backups* concrete:
   - encrypted, append-only restic repositories off the host;
   - a consistent restore point before every upgrade;

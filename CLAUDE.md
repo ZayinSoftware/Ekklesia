@@ -64,8 +64,7 @@ Rules from those documents that every change here must respect:
   modules are installed, and is paired in **Settings → Displays** (ADR 0064, ADR 0065); the sidebar
   is navigation only. Signage's own display roster is still a transitional implementation
   that Stage 1 replaces with the platform's displays. Keep existing paired displays working across
-  any change, and do not build a module installer, theme editor, or display features beyond what a
-  task asks for early.
+  any change, and do not build a theme editor or display features beyond what a task asks for early.
 
 ## ADRs are authoritative
 
@@ -118,9 +117,10 @@ your own memory of a prior session** — treat stale assumptions as a bug to cat
   ADR 0110 §3 and ADR 0120 meet it). How many tasks run at once follows CI, resource,
   and review capacity. This governs scheduling only: it authorizes no work (Stage 2.6's module
   implementation, and Stage 2 tasks 50, 51 and 53, start once Core 0.2.12 is published, pre-release
-  as it is; the rest of Track A waits for Stage 2.5a to be complete and released, and a real church
-  installation for it to be complete; ADR 0137, ADR 0140), and every security, review, verification,
-  and release requirement here still applies.
+  as it is; the Dashboard module installer comes next in Core; the rest of Track A waits for Stage
+  2.5a to be complete and released, and a real church installation for it to be complete; ADR 0137,
+  ADR 0140, ADR 0143), and every security, review, verification, and release requirement here still
+  applies.
 - Never create or push a release tag, and never start the `Release Ekklesia` workflow. A release is
   made only by that workflow, started by hand by a maintainer listed in
   `.github/release-maintainers.txt` (ADR 0070): there is no version-bump pull request and no manual
