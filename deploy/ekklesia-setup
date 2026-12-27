@@ -42,6 +42,8 @@ readonly SETUP_PAGE=https://zayinsoftware.github.io/Ekklesia
 readonly SETUP_USER=60788
 readonly SETUP_REQUEST_BYTES=65536
 readonly SETUP_REQUEST_SECONDS=15
+# Without use for so long, setup closes, and so does its way back after a restart (ADR 0135 §4). When it
+# was last used is on the disk, in `used`.
 readonly SETUP_REST_SECONDS=86400
 readonly SETUP_TURN_SECONDS=7200
 readonly SETUP_NOT_ITS_TURN="ekklesia-install: another run of the installer holds instance main's lock."
@@ -170,7 +172,7 @@ command_request() {
     setup_refuse request >&"$setup_socket"
     return 0
   fi
-  touch "$setup_run/used"
+  touch "$setup_home/used"
   # One at a time: a request sent twice finds the first one's outcome.
   exec {setup_lock}>>"$setup_run/lock"
   flock -w "$SETUP_REQUEST_SECONDS" "$setup_lock" || {
@@ -808,7 +810,7 @@ command_work() {
   *) die "setup has no work named ${job}." ;;
   esac
   setup_worked "$job" "$status"
-  touch "$setup_run/used"
+  touch "$setup_home/used"
 }
 
 # setup_install <its input> [option...]: the installer, with the page's answers. Its steps are how far it
@@ -1213,7 +1215,8 @@ setup_open_door() {
   address="$(cat "$setup_home/address")"
   install -d -m 700 "$setup_run"
   install -d -m 710 -g "$SETUP_USER" "$setup_run/door"
-  touch "$setup_run/used"
+  # Opened with a new code. After a restart it is the browser's last use that counts.
+  [[ -z "${1-}" ]] || printf '' | write_file "$setup_home/used" 600 root:root
   setup_opening
   setup_connector "${1-}"
   setup_unit ekklesia-setup.socket <<UNIT
@@ -1331,6 +1334,11 @@ command_resume() {
   require_root
   [[ -f "$setup_home/pairing" && ! -d "$setup_run" ]] || return 0
   address="$(cat "$setup_home/address")"
+  # A restart is no use of it: without one for a day, the server off or on, the way back has ended.
+  if setup_rested; then
+    command_close
+    return 0
+  fi
   # The network can take a while longer than this server does.
   until [[ -n "$(ip -4 -oneline address show to "$address")" ]]; do
     ((SECONDS < until)) || setup_sorry "This server no longer has the address ${address}. Run the setup line again."
@@ -1383,7 +1391,7 @@ command_close() {
   systemctl stop ekklesia-setup-connector.service ekklesia-setup.socket ekklesia-setup-rest.timer 2>/dev/null || true
   docker rm --force "$SETUP_NAME" "$SETUP_TRIAL" >/dev/null 2>&1 || true
   systemctl --quiet disable "$SETUP_AGAIN" 2>/dev/null || true
-  rm -f -- "${setup_system_units:?}/${SETUP_AGAIN:?}" "${setup_home:?}/pairing"
+  rm -f -- "${setup_system_units:?}/${SETUP_AGAIN:?}" "${setup_home:?}/pairing" "${setup_home:?}/used"
   if ! setup_working; then
     for unit in "${SETUP_UNITS[@]}"; do rm -f -- "${setup_units:?}/${unit:?}"; done
     rm -f -- "${setup_restarts:?}/ekklesia-setup.conf"
@@ -1395,11 +1403,12 @@ command_close() {
 
 # An unfinished setup that nobody has used for a day is closed. The setup line opens it again.
 command_rest() {
-  if setup_working || [[ ! -f "$setup_run/used" ]] ||
-    (($(date +%s) - $(stat -c %Y -- "$setup_run/used") < SETUP_REST_SECONDS)); then
-    return 0
-  fi
+  if setup_working || ! setup_rested; then return 0; fi
   command_close
+}
+
+setup_rested() {
+  [[ ! -f "$setup_home/used" ]] || (($(date +%s) - $(stat -c %Y -- "$setup_home/used") >= SETUP_REST_SECONDS))
 }
 
 setup_main() {
