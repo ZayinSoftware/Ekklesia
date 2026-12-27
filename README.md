@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/ekklesia-logo-dark.svg">
+  <img src="docs/assets/ekklesia-logo.svg" alt="" width="88" height="88">
+</picture>
+
 # Ekklesia
 
 Ekklesia is an open-source platform for running a church's day-to-day work from one place. You install
