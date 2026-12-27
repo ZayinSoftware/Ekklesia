@@ -17,7 +17,7 @@ import {
   parsePermissionId,
 } from "@ekklesia/contracts";
 import { Client, type QueryResultRow } from "pg";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { appendSecurityAuditRecordWith } from "../src/audit/index.js";
 import {
   acceptPermissionExpansions,
@@ -431,6 +431,37 @@ describe.sequential("relationship grants in the module's own transaction (ADR 00
     expect(retry).toEqual({ created: false, outcome: "granted" });
     expect(await install.grantsUnder("people", "membership:1")).toHaveLength(1);
     expect(await install.records()).toEqual(before);
+  });
+
+  it("changes nobody's access while a change of modules is not decided, and then does (ADR 0143 §6)", async () => {
+    const apart = await installation("held");
+    const now = apart.grantsFor("people");
+    await join(apart, now, { account: ada, id: "1", scope: TEAM });
+    let allow: () => void = () => undefined;
+    const allowed = new Promise<void>((resolve) => {
+      allow = resolve;
+    });
+    const untilChangeable = vi.fn(() => allowed);
+    const held = createModuleRelationshipGrants({
+      moduleId: "people" as ModuleId,
+      untilChangeable,
+      writer: apart.patient,
+    });
+    const granted = join(apart, held, { account: sam, id: "2", scope: TEAM });
+    const revoked = apart
+      .executor("people")
+      .transaction((tx) => held.revoke(tx, { sourceRef: "membership:1" }));
+    await vi.waitFor(() => expect(untilChangeable).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(await apart.grantsUnder("people", "membership:2")).toEqual([]);
+    expect(await apart.holds(ada, READ, TEAM)).toBe(true);
+
+    allow();
+    expect(await granted).toEqual({ created: true, outcome: "granted" });
+    expect(await revoked).toEqual({ outcome: "revoked", revoked: 1 });
+    expect(await apart.holds(sam, READ, TEAM)).toBe(true);
+    expect(await apart.holds(ada, READ, TEAM)).toBe(false);
+    await apart.close();
   });
 
   it("rolls the grant and its record back with the module's transaction", async () => {

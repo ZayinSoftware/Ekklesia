@@ -92,6 +92,7 @@ function resolveExpirySeconds(requested: number | undefined): number {
 function createBucketHandle(
   provider: StorageProvider,
   binding: ModuleStorageBinding,
+  untilChangeable: () => Promise<void>,
 ): ModuleStorageBucket {
   const ensure = createBucketEnsurer(provider, binding.physicalBucket);
 
@@ -126,6 +127,7 @@ function createBucketHandle(
 
     async delete(key: string): Promise<void> {
       assertValidKey(key);
+      await untilChangeable();
       await ensure();
       await provider.delete(binding.physicalBucket, key);
     },
@@ -156,6 +158,7 @@ function createBucketHandle(
       if (body instanceof ReadableStream && options.contentLength === undefined) {
         throw new ModuleStorageError("STORAGE_CONTENT_LENGTH_REQUIRED", key);
       }
+      await untilChangeable();
       await ensure();
       return provider.put(binding.physicalBucket, key, body, options);
     },
@@ -168,7 +171,12 @@ export interface CreateModuleStorageOptions {
   readonly moduleId: string;
   /** The logical bucket ids from this module's own manifest, in declaration order. */
   readonly logicalBucketIds: readonly string[];
+  /** Resolves when this module may store, replace or delete an object: a change of modules that is not
+   * decided holds it (`ModuleHold`, ADR 0143 §6). Reading never waits. */
+  readonly untilChangeable?: () => Promise<void>;
 }
+
+const CHANGEABLE = () => Promise.resolve();
 
 /**
  * The scoped `ModuleStorage` for one module.
@@ -192,7 +200,7 @@ export function createModuleStorage(options: CreateModuleStorageOptions): Module
   const handles = new Map<string, ModuleStorageBucket>(
     bindings.map((binding) => [
       binding.logicalBucketId,
-      createBucketHandle(options.provider, binding),
+      createBucketHandle(options.provider, binding, options.untilChangeable ?? CHANGEABLE),
     ]),
   );
   const declared = Object.freeze([...handles.keys()].sort());
@@ -222,6 +230,7 @@ export function createModuleStorageLookup(
   provider: StorageProvider | undefined,
   bucketPrefix: string,
   modules: readonly { readonly moduleId: string; readonly logicalBucketIds: readonly string[] }[],
+  untilChangeable: (moduleId: string) => Promise<void> = CHANGEABLE,
 ): ReadonlyMap<string, ModuleStorage> {
   if (!provider) {
     return new Map();
@@ -234,6 +243,7 @@ export function createModuleStorageLookup(
         logicalBucketIds: module.logicalBucketIds,
         moduleId: module.moduleId,
         provider,
+        untilChangeable: () => untilChangeable(module.moduleId),
       }),
     ]),
   );
