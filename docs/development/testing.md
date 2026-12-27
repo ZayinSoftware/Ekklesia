@@ -514,6 +514,22 @@ completes and is independently verifiable, through the harness's own administrat
 never the API's own pool — before that pool closes. See
 [ADR 0016](../architecture/decisions/0016-module-database-access.md).
 
+**A change of modules that isn't decided yet** changes nothing that undoing it couldn't take back
+([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md) §6):
+
+- `apps/api/tests/module-changes-undecided.integration.ts` runs the real API as a process of its own. A
+  new version of a module writes its own tables and another module's, replaces and deletes stored files,
+  gives and takes away access, and has work that calls an outside service. The API is cut off and starts
+  again by itself, is stopped as when the change is undone, and at last the change is decided: until
+  then only tables have changed, and from then on all of it is done, once.
+- `core/tests/module-tables.integration.ts`, on a PostgreSQL of its own, copies every module's tables,
+  lets a migration and starting modules change them, and puts them back: the same dump as before, with
+  who may use them, and nothing of Core's touched.
+- `core/tests/module-hold.test.ts`, `module-door.test.ts` and `module-storage.test.ts` cover the order of
+  what waits, a start that waits for it, and a failure of the work itself.
+- `tests/installer-modules.test.ts` cuts a change off after every step, and the installer suite's
+  `releases` part does it all with real packages.
+
 A fourth dedicated suite (`core/tests/database-tls.integration.ts`, included in the same
 `pnpm test:migrations:integration` run) proves the production PostgreSQL transport policy against a
 real TLS-enabled PostgreSQL rather than against the shape of an options object: a trusted
@@ -2136,7 +2152,7 @@ These need Docker and build images locally; nothing is pushed or published.
   with its certificates), `tunnel` (an existing Cloudflare Tunnel), `managed` (a tunnel the
   installer makes, through a TEST-ONLY fake of Cloudflare's API that the part starts, never
   Cloudflare), `remote` (a proxy on another machine), and `releases` (release composition, first
-  modules, first use, and networking). Each part makes every instance it uses.
+  modules, modules from the Dashboard, first use, and networking). Each part makes every instance it uses.
   The required check is `installer`, which passes only when every part has, so branch
   protection names one check. `EKKLESIA_INSTALLER_PART=builder pnpm test:installer` runs one part;
   without it, every part runs in one go, as CI ran it before the split. Each part prints its
