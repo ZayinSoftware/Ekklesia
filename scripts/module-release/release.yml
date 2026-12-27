@@ -13,11 +13,11 @@
 #     `finalize` and `abandon`, and only `authorize` can sign. Those four run in the `release`
 #     environment, which admits only main and waits for the maintainer's approval.
 #   * The release tool, the release authorization code and the verifier come only from the pinned
-#     Ekklesia release, fetched before the job is given a credential.
+#     Ekklesia release, fetched before the job is given a credential, by `ci/fetch-platform.sh`: the
+#     module keeps that file unchanged too, and `plan` checks it like this one.
 #   * Inputs reach the tool as environment variables, never as shell text.
-#   * The module says how it is checked, packaged and installed: `pnpm verify`, `ci/package.sh`,
-#     `ci/fetch-platform.sh` and `ci/integration.sh`. They run only in `prepare`, which holds no
-#     credential that can write.
+#   * The module says how it is checked, packaged and installed: `pnpm verify`, `ci/package.sh` and
+#     `ci/integration.sh`. They run only in `prepare`, which holds no credential that can write.
 name: Release module
 
 on:

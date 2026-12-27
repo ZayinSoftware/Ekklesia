@@ -8,21 +8,10 @@ repository. Signage's own copy came first, and stays in its repository until the
 
 **Before a module's first release:**
 
-- The module is listed in Ekklesia, and an Ekklesia release carries that list. Until then `plan` refuses:
-  no installer would accept the release.
-- Its `ci/release-tool.env` pins the Ekklesia release whose tool it runs, by the release's tag and full
-  commit. The workflow fetches that release into `build/release-tool`, refuses it when the tag no longer
-  names the commit, and runs the tool, the release authorization code and the pinned verifier from
-  there, never a copy of them. Every job fetches it before it is given a credential. This pin is not
-  `ci/platform.env`, which names the oldest Ekklesia the module supports: a fix to the tool never
-  changes what the module runs on.
-- Its `.github/workflows/release.yml` is that release's `scripts/module-release/release.yml`, unchanged:
-  the tool refuses to release from any other. The file names no module. What differs between modules is
-  in the commands it calls: `pnpm verify`, `ci/package.sh`, `ci/fetch-platform.sh` and
-  `ci/integration.sh`, which the module template has. A newer tool is one reviewed pull request that
-  moves the pin and copies the file together.
-- `main` states `0.0.0-development` in [the version files](#the-version-files).
-- The [settings](#settings-the-release-needs) are made.
+- The module is listed in Ekklesia, and an Ekklesia release carries that list and this tool. Until then
+  `plan` refuses: no installer would accept the release.
+- The module's `main` has [taken up the release tool](#taking-up-the-release-tool).
+- The [settings](#settings-the-release-needs) are made. Only a dry run works without them.
 
 A release is made by one manually started workflow in the module's repository
 (`.github/workflows/release.yml`), run by a listed maintainer. It sets the version, proves the result,
@@ -32,6 +21,59 @@ and a released version exists only in its release commit, on `release/v<version>
 the published release.
 
 In the commands below, `$tool` is `build/release-tool/scripts/module-release`.
+
+## Taking up the release tool
+
+The workflow runs in the module's repository and calls files that must already be there. One reviewed
+pull request in the module adds all of them, together. A module made from the template has the commands
+below, but one made before the template carried this workflow has an older `ci/fetch-platform.sh`, which
+ignores its arguments. With that one the workflow finds no release tool and stops at its first step
+that needs it, even in a dry run.
+
+**Two files, copied unchanged** from the Ekklesia release the module pins. `plan` compares both, byte
+for byte, and refuses any other text. They name no module:
+
+| In the module | In Ekklesia | What it is |
+| --- | --- | --- |
+| `.github/workflows/release.yml` | `scripts/module-release/release.yml` | The release workflow |
+| `ci/fetch-platform.sh` | `scripts/module-release/fetch-platform.sh` | Fetches a pinned Ekklesia release. Without arguments: the one `ci/platform.env` pins, into `build/platform`, as `ci/integration.sh` expects. With `ci/release-tool.env build/release-tool`: the one this tool comes from |
+
+**Two pins**, of the same form, each an Ekklesia release by its tag and full commit. The fetch refuses a
+tag that no longer names the commit, and leaves nothing behind to run:
+
+```text
+EKKLESIA_PLATFORM_REPOSITORY=https://github.com/ZayinSoftware/Ekklesia.git
+EKKLESIA_PLATFORM_TAG=v<version>
+EKKLESIA_PLATFORM_COMMIT=<the full commit the tag names>
+```
+
+- `ci/platform.env` is the oldest Ekklesia the module supports.
+- `ci/release-tool.env` is the release whose tool the module runs: the tool, the release authorization
+  code and the pinned verifier all come from there, never from a copy. Every job fetches it before it is
+  given a credential. The two pins move apart: a fix to the tool never changes what the module runs on.
+
+**Three commands of the module's own**, which run only in `prepare`:
+
+| Command | What the workflow relies on |
+| --- | --- |
+| `pnpm verify` | The module's whole check, without Docker |
+| `bash ci/package.sh <directory>` | Leaves one Module Package and its `.sha256` in the directory, built from the commit `MODULE_SOURCE_REVISION` names, and writes the package's digest to `$GITHUB_OUTPUT` as `sha256`. The next step refuses a package that names another commit, or has no digest or another one |
+| `bash ci/integration.sh <directory>` | Installs that package into the Ekklesia in `build/platform` and uses it there, and refuses one whose digest is not `EXPECTED_PACKAGE_SHA256` |
+
+**What `main` states:** `0.0.0-development` in [the version files](#the-version-files), and who may
+release, one GitHub login a line, in `.github/release-maintainers.txt`.
+
+The module's own CI should compare the two copies on every pull request, so that a mistake shows before a
+release does:
+
+```bash
+bash ci/fetch-platform.sh ci/release-tool.env build/release-tool
+cmp build/release-tool/scripts/module-release/release.yml .github/workflows/release.yml
+cmp build/release-tool/scripts/module-release/fetch-platform.sh ci/fetch-platform.sh
+```
+
+Then run the workflow once as a **dry run**: it uses all of the above, and needs no credential or setting.
+A newer tool is one reviewed pull request that moves the pin and copies both files again.
 
 ## Make a release
 
@@ -76,7 +118,7 @@ prepare (read-only token)                                          release envir
 
 | Phase | What it does |
 | --- | --- |
-| **plan** (`$tool/release.py plan`) | Refuses unless the user who started the run and the user who triggered this attempt are listed in `.github/release-maintainers.txt`, the run is on `main` (or is a dry run), the run's commit is still `main`'s tip, CI passed on it, the Ekklesia it runs from lists this repository and the module id its manifest states (`deploy/module-catalog`), and the version is valid and new (below). CI counts only when the GitHub Actions app ran each check `main`'s rules require for `ci.yml` on that commit (ADR 0108 §3). Reads the rulesets as far as its read-only token can, so one that would stop the release App is found before anything is built. [One release at a time](#one-release-at-a-time): refuses while another version is unresolved, a version `main`'s record lists, or a line of that record that does not hold, checking the record and other versions' releases with Ekklesia's pinned verifier. Decides `fresh` or `resume`, and the notes |
+| **plan** (`$tool/release.py plan`) | Refuses unless the user who started the run and the user who triggered this attempt are listed in `.github/release-maintainers.txt`, the run is on `main` (or is a dry run), the run's commit is still `main`'s tip, CI passed on it, the Ekklesia it runs from lists this repository and the module id its manifest states (`deploy/module-catalog`), the two files the module keeps unchanged are this tool's ([Taking up the release tool](#taking-up-the-release-tool)), and the version is valid and new (below). CI counts only when the GitHub Actions app ran each check `main`'s rules require for `ci.yml` on that commit (ADR 0108 §3). Reads the rulesets as far as its read-only token can, so one that would stop the release App is found before anything is built. [One release at a time](#one-release-at-a-time): refuses while another version is unresolved, a version `main`'s record lists, or a line of that record that does not hold, checking the record and other versions' releases with Ekklesia's pinned verifier. Decides `fresh` or `resume`, and the notes |
 | **commit** | Makes the release commit: `main`'s tip with only the version edit applied, written with Git's plumbing, authored `Module release workflow <release@module.invalid>`, message `chore(release): <version>`. Verifies it is exactly its parent plus that edit. Nothing is pushed: it reaches `record` as a Git bundle |
 | **check** | In a checkout of the release commit: it is that commit, unmodified, and every versioned file states the version |
 | gate | `pnpm install --frozen-lockfile` and the module's own checks (`pnpm verify`), on the release commit |
@@ -320,7 +362,8 @@ reads what exists and finishes the release. The run's log says where it stopped.
 | **Record**, **Verify** or **Finalize**: "was not handed on" or "is not the one `prepare` sealed" | nothing new | Run the workflow again; do not re-run only the later job with an artifact from another run |
 | **Verify**: "as the draft served it has other bytes", "lists another digest", or "does not name" | a draft that differs from what was sealed | Look at the draft on GitHub: delete any file the release manifest does not name or that has other bytes, then run again |
 | **Verify**: "lists no digest" | a draft file GitHub records no digest for | Delete that file from the draft and run again: the new run uploads it, and GitHub records its digest |
-| **Plan**: ".github/workflows/release.yml is not the release workflow this tool was proven with" | nothing | Copy `scripts/module-release/release.yml` from the Ekklesia release `ci/release-tool.env` pins, unchanged, in a reviewed pull request |
+| **Plan**: ".github/workflows/release.yml is not the release workflow this tool was proven with", or "ci/fetch-platform.sh is not the command this tool is fetched with" | nothing | Copy the file from the Ekklesia release `ci/release-tool.env` pins, unchanged, in a reviewed pull request ([Taking up the release tool](#taking-up-the-release-tool)) |
+| The first step after **Fetch the pinned release tool**: no such file under `build/release-tool` | nothing | The module's `ci/fetch-platform.sh` ignored its arguments: copy the one this tool comes with, as above |
 | Any phase: "The Ekklesia release this tool comes from does not list this repository" | nothing new | Add the module to Ekklesia (ADR 0141), and pin the Ekklesia release that lists it in `ci/release-tool.env` |
 | **Plan**: "... states the module id ..., which is not the module Ekklesia lists for ..." | nothing | Correct `id` in `ekklesia.module.json`: a module's id is the one Ekklesia lists for its repository |
 | **Authorize**: "This run is at ..., not v<version>'s base" | a draft, nothing signed | `main` moved on after the release was recorded. Re-run the failed jobs of the run that recorded it: it runs at the base |
@@ -422,6 +465,9 @@ rulesets with the release App as their only bypass. The release authorization is
 repository's test Sigstore instance (`tests/test-sigstore.ts`) and verified by the real pinned `gh`,
 given only that instance's root, as `tests/release-authorization.integration.ts` does. CI runs it in the
 release automation check. `EKKLESIA_TEST_GH_ARCHIVE` may name an already acquired verifier archive.
+It also takes the tool up as a module does: in a clean checkout, with the workflow's own commands, it
+fetches the tool and the platform from two pinned releases and runs the fetched tool, and it proves that
+a pin that does not hold leaves no tool to run.
 
 `tests/module-release-workflow.test.ts`, in `pnpm test`, checks what the workflow may do: which job holds
 what, in which order, and that nothing runs from anywhere but the pinned release.

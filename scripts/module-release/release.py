@@ -109,9 +109,12 @@ AUTHORIZED_DIRECTORY = "build/release-authorized"  # ignored by Git and by the l
 # installers verify it with are always one commit's. No input or variable names another.
 AUTHORIZATION_SCRIPT = Path(__file__).resolve().parents[2] / "deploy/scripts/release-authorization.mjs"
 AUTHORIZATION_BRIDGE = Path(__file__).resolve().parent / "authorization-bridge.mjs"
-# The release workflow, the same in every module: the one beside this tool, whose tests prove it (ADR 0141).
+# What every module keeps unchanged, each the file beside this tool, whose tests prove it (ADR 0141): the
+# release workflow, and the command by which each of its jobs fetches this tool.
 WORKFLOW_FILE = ".github/workflows/release.yml"
 WORKFLOW = Path(__file__).resolve().parent / "release.yml"
+FETCH_FILE = "ci/fetch-platform.sh"
+FETCH = Path(__file__).resolve().parent / "fetch-platform.sh"
 # Which module each repository releases, `<module id> <repository>` a line, as the installer reads it.
 MODULE_CATALOG = Path(__file__).resolve().parents[2] / "deploy/module-catalog"
 # What a release proves before it is authorized, each a job that must pass first: `prepare` builds the
@@ -841,11 +844,13 @@ def plan(env: Environment) -> dict:
     except Refused as refusal:
         problems.extend(refusal.problems)
 
-    # The workflow this run follows is the commit's own file, and it decides which job holds what.
-    if file_at(env, sha, WORKFLOW_FILE) != WORKFLOW.read_bytes():
-        problems.append(f"{WORKFLOW_FILE} is not the release workflow this tool was proven with. Copy "
-                        f"scripts/module-release/{WORKFLOW.name} from the same Ekklesia release, unchanged, in a "
-                        "reviewed pull request.")
+    # The workflow this run follows is the commit's own file, and it decides which job holds what. So is
+    # the command that fetched this tool, and that later jobs fetch it with before they hold a credential.
+    for kept, proven, what in ((WORKFLOW_FILE, WORKFLOW, "the release workflow this tool was proven with"),
+                               (FETCH_FILE, FETCH, "the command this tool is fetched with")):
+        if file_at(env, sha, kept) != proven.read_bytes():
+            problems.append(f"{kept} is not {what}. Copy scripts/module-release/{proven.name} from the same "
+                            "Ekklesia release, unchanged, in a reviewed pull request.")
 
     # One release at a time (Signage's ADR 0016 decision 7): another unresolved version stops this one, and every
     # line of the maintainer's record must hold. Only durable evidence decides it, never a draft: this

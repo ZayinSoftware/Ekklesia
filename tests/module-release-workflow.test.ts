@@ -169,6 +169,38 @@ describe("the release workflow every first-party module runs", () => {
     }
   });
 
+  it("calls only the module's files that its guide says a module must have", async () => {
+    const { jobs } = await workflow();
+    const called = Object.entries(jobs).flatMap(([name, job]) =>
+      job.steps.flatMap(({ run = "" }) =>
+        [...run.matchAll(/\bci\/[a-z-]+\.(?:sh|env)\b|\bpnpm verify\b/gu)].map(([file]) => ({
+          name,
+          file,
+        })),
+      ),
+    );
+    const files = [...new Set(called.map(({ file }) => file))].sort();
+    expect(files).toEqual([
+      "ci/fetch-platform.sh",
+      "ci/integration.sh",
+      "ci/package.sh",
+      "ci/release-tool.env",
+      "pnpm verify",
+    ]);
+    const guide = await readFile(
+      path.join(repositoryRoot, "docs/module-development/releasing.md"),
+      "utf8",
+    );
+    const [, section = ""] = guide.split("\n## Taking up the release tool\n");
+    const contract = section.slice(0, section.indexOf("\n## "));
+    for (const file of [...files, ".github/workflows/release.yml", "ci/platform.env"]) {
+      expect(contract, file).toContain(file);
+    }
+    // The module's own commands run only where no credential can write.
+    const own = called.filter(({ file }) => /integration|package|verify/u.test(file));
+    expect(new Set(own.map(({ name }) => name))).toEqual(new Set(["prepare"]));
+  });
+
   it("never puts an input, or any other expression, into shell text", async () => {
     for (const job of Object.values((await workflow()).jobs)) {
       for (const step of job.steps) {

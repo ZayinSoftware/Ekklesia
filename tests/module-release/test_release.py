@@ -222,7 +222,26 @@ def module_files() -> dict[str, str]:
         versions.VERSION_CONSTANT: '/** This module\'s version. */\nexport const MODULE_VERSION = "0.1.0";\n',
         ".github/release-maintainers.txt": f"# Who may release\n{MAINTAINER}\n",
         release_tool.WORKFLOW_FILE: release_tool.WORKFLOW.read_text(encoding="utf-8"),
+        release_tool.FETCH_FILE: release_tool.FETCH.read_text(encoding="utf-8"),
     }
+
+
+def workflow_step(name: str) -> str:
+    """The command a step of the release workflow runs, as every module's copy of it states it."""
+    found = re.findall(rf"^      - name: {re.escape(name)}\n(?:        .*\n)*?        run: (\S.*)$",
+                       release_tool.WORKFLOW.read_text(encoding="utf-8"), re.MULTILINE)
+    commands = sorted(set(found))
+    if len(commands) != 1 or commands[0] == "|":
+        raise AssertionError(f"The release workflow has no one command for {name!r}: {commands}")
+    return commands[0]
+
+
+def workflow_environment() -> dict[str, str]:
+    """The variables the release workflow sets for all its jobs: where the fetched tool is."""
+    text = release_tool.WORKFLOW.read_text(encoding="utf-8")
+    stated = re.search(r"^env:\n((?:  [A-Z]+: \S+\n)+)", text, re.MULTILINE)
+    assert stated is not None
+    return dict(line.strip().split(": ", 1) for line in stated.group(1).splitlines())
 
 
 class Fixture:
@@ -741,18 +760,136 @@ class ReleaseTest(unittest.TestCase):
                 self.assertFalse((checkout / "build/release-prepared/release-plan.json").exists())
         self.assertEqual(self.fake.writes, [])
 
-    def test_a_module_releases_only_with_the_workflow_the_tool_was_proven_with(self) -> None:
-        proven = release_tool.WORKFLOW.read_bytes()
-        for name, carried in (("changed", proven.replace(b"environment: release\n", b"", 1)), ("missing", None)):
-            with self.subTest(name=name):
-                self.assertNotEqual(carried, proven)
-                self.fixture.commit_files({release_tool.WORKFLOW_FILE: carried}, "Change the release workflow")
-                refused = self.phase(self.fixture.clone(f"workflow-{name}"), "plan", ok=False)
-                self.assertIn(".github/workflows/release.yml is not the release workflow this tool was proven with",
-                              refused.stderr)
+    def test_a_module_releases_only_with_the_files_it_keeps_unchanged(self) -> None:
+        for kept, proven_file, changed, reason in (
+            (release_tool.WORKFLOW_FILE, release_tool.WORKFLOW, (b"environment: release\n", b""),
+             ".github/workflows/release.yml is not the release workflow this tool was proven with"),
+            (release_tool.FETCH_FILE, release_tool.FETCH, (b'== "$commit" ]]', b'!= "" ]]'),
+             "ci/fetch-platform.sh is not the command this tool is fetched with. Copy "
+             "scripts/module-release/fetch-platform.sh from the same Ekklesia release"),
+        ):
+            proven = proven_file.read_bytes()
+            for name, carried in (("changed", proven.replace(*changed, 1)), ("missing", None)):
+                with self.subTest(kept=kept, name=name):
+                    self.assertNotEqual(carried, proven)
+                    self.fixture.commit_files({kept: carried}, "Change a file the module keeps")
+                    refused = self.phase(self.fixture.clone(f"{proven_file.name}-{name}"), "plan", ok=False)
+                    self.assertIn(reason, refused.stderr)
+            self.fixture.commit_files({kept: proven}, "Take the file back")
         self.assertEqual(self.fake.writes, [])
-        self.fixture.commit_files({release_tool.WORKFLOW_FILE: proven}, "Take the release workflow back")
-        self.phase(self.fixture.clone("workflow-proven"), "plan")
+        self.phase(self.fixture.clone("kept-unchanged"), "plan")
+
+    # How a module takes the tool up (docs/module-development/releasing.md, "Taking up the release
+    # tool"): the workflow's own commands, in a clean checkout of a module that keeps its two files and
+    # pins two Ekklesia releases, the oldest one it runs on and the one whose tool it releases with.
+
+    def ekklesia_releases(self) -> tuple[Path, dict[str, str]]:
+        """A repository with two Ekklesia releases, and the commit of each: v0.2.12, which has no release
+        tool, as the real one has none, and v0.2.13, which has this one."""
+        repository = self.fixture.directory / "Ekklesia"
+        (repository / "scripts").mkdir(parents=True)
+        run("git", "init", "--quiet", "--initial-branch=main", cwd=repository)
+        (repository / "scripts/smoke-deploy.sh").write_text("# v0.2.12\n", encoding="utf-8")
+        commits = {}
+        for tag in ("v0.2.12", "v0.2.13"):
+            if tag == "v0.2.13":
+                shutil.copytree(Ekklesia.checkout, repository, dirs_exist_ok=True)
+                (repository / "scripts/smoke-deploy.sh").write_text("# v0.2.13\n", encoding="utf-8")
+            git(repository, "add", "-A")
+            git(repository, "commit", "--quiet", "-m", f"chore(release): {tag}")
+            git(repository, "tag", "--annotate", "-m", tag, tag)
+            commits[tag] = git(repository, "rev-parse", "HEAD")
+        return repository, commits
+
+    def step(self, checkout: Path, name: str, *, ok: bool = True, **env: str) -> subprocess.CompletedProcess:
+        """A step of the release workflow, as a runner runs it."""
+        result = run("bash", "-e", "-c", workflow_step(name), cwd=checkout, check=False,
+                     env={**self.fixture.environment(checkout, "plan", **env), **workflow_environment()})
+        self.outputs.append(result.stdout + result.stderr)
+        self.assertEqual(result.returncode == 0, ok, f"{name}:\n{result.stdout}\n{result.stderr}")
+        return result
+
+    @staticmethod
+    def pin(repository: Path, tag: str, commit: str) -> bytes:
+        return (f"# A pinned Ekklesia release.\nEKKLESIA_PLATFORM_REPOSITORY={repository}\n"
+                f"EKKLESIA_PLATFORM_TAG={tag}\nEKKLESIA_PLATFORM_COMMIT={commit}\n").encode()
+
+    def test_a_clean_module_checkout_fetches_the_tool_it_pins_and_runs_it(self) -> None:
+        repository, commits = self.ekklesia_releases()
+        self.fixture.commit_files({
+            "ci/platform.env": self.pin(repository, "v0.2.12", commits["v0.2.12"]),
+            "ci/release-tool.env": self.pin(repository, "v0.2.13", commits["v0.2.13"]),
+        }, "Take up the release tool")
+        checkout = self.fixture.clone("adopted")
+        dry_run = {"RELEASE_DRY_RUN": "true"}
+
+        fetched = self.step(checkout, "Fetch the pinned release tool")
+        self.assertIn(f"Ekklesia v0.2.13 ({commits['v0.2.13']})", fetched.stdout)
+        self.assertFalse((checkout / "build/platform").exists())
+        tool = checkout / "build/release-tool/scripts/module-release"
+        for kept, proven in ((release_tool.WORKFLOW_FILE, "release.yml"), (release_tool.FETCH_FILE, "fetch-platform.sh")):
+            self.assertEqual((checkout / kept).read_bytes(), (tool / proven).read_bytes())
+        self.step(checkout, "Check the release is allowed", **dry_run)
+        self.assertIn("mode=dry-run", (checkout / "github-output.txt").read_text(encoding="utf-8"))
+        self.step(checkout, "Make the release commit", **dry_run)
+        committed = dict(line.split("=", 1) for line in
+                         (checkout / "github-output.txt").read_text(encoding="utf-8").splitlines() if "=" in line)
+        git(checkout, "checkout", "--quiet", "--detach", committed["commit"])
+        self.step(checkout, "Check every versioned file states the version", **dry_run)
+
+        # The same command without arguments: the Ekklesia the module is installed into, beside the tool.
+        fetched = self.step(checkout, "Fetch the pinned Ekklesia release")
+        self.assertIn(f"Ekklesia v0.2.12 ({commits['v0.2.12']})", fetched.stdout)
+        self.assertEqual((checkout / "build/platform/scripts/smoke-deploy.sh").read_text(encoding="utf-8"), "# v0.2.12\n")
+        self.assertFalse((checkout / "build/platform/scripts/module-release").exists())
+        self.assertTrue((tool / "release.py").is_file())
+        self.assertEqual(self.fake.writes, [])
+
+    def test_a_pin_that_does_not_hold_leaves_no_tool_to_run(self) -> None:
+        repository, commits = self.ekklesia_releases()
+        good = self.pin(repository, "v0.2.13", commits["v0.2.13"])
+        git(repository, "branch", "v0.2.14")
+        for name, pinned, reason in (
+            ("another commit", self.pin(repository, "v0.2.13", commits["v0.2.12"]), "v0.2.13 is not EKKLESIA_PLATFORM_COMMIT"),
+            ("no such release", self.pin(repository, "v9.9.9", commits["v0.2.13"]), "cannot fetch v9.9.9"),
+            ("a branch", self.pin(repository, "v0.2.14", commits["v0.2.13"]), "cannot fetch v0.2.14"),
+            ("not a release tag", self.pin(repository, "main", commits["v0.2.13"]), "must be a release tag"),
+            ("a short commit", self.pin(repository, "v0.2.13", commits["v0.2.13"][:12]), "must be a full commit SHA"),
+            ("no commit", good.replace(b"EKKLESIA_PLATFORM_COMMIT=", b"# "), "has no EKKLESIA_PLATFORM_COMMIT"),
+            ("no pin", None, "there is no ci/release-tool.env"),
+        ):
+            with self.subTest(name=name):
+                checkout = self.fixture.clone("refused")
+                pin_file = checkout / "ci/release-tool.env"
+                pin_file.write_bytes(good)
+                self.step(checkout, "Fetch the pinned release tool")
+                self.assertTrue((checkout / "build/release-tool/scripts/module-release/release.py").is_file())
+                pin_file.unlink() if pinned is None else pin_file.write_bytes(pinned)
+                refused = self.step(checkout, "Fetch the pinned release tool", ok=False)
+                self.assertIn(reason, refused.stderr)
+                # Not even the one an earlier fetch left.
+                self.assertFalse((checkout / "build/release-tool/scripts").exists())
+                self.step(checkout, "Check the release is allowed", ok=False)
+        self.assertEqual(self.fake.writes, [])
+
+    def test_the_fetch_command_replaces_only_a_directory_under_build(self) -> None:
+        repository, commits = self.ekklesia_releases()
+        checkout = self.fixture.clone("directories")
+        for name in ("platform.env", "release-tool.env"):
+            (checkout / "ci" / name).write_bytes(self.pin(repository, "v0.2.13", commits["v0.2.13"]))
+        before = sorted(path.name for path in checkout.rglob("*") if ".git" not in path.parts)
+        for arguments, reason in (
+            (["ci/release-tool.env", "ci"], "must be one under build/"),
+            (["ci/release-tool.env", "build/../ci"], "must be one under build/"),
+            (["ci/release-tool.env", "build/"], "must be one under build/"),
+            (["ci/release-tool.env", ""], "must be one under build/"),
+            (["ci/release-tool.env"], "name both the pin and the directory"),
+        ):
+            with self.subTest(arguments=arguments):
+                refused = run("bash", release_tool.FETCH_FILE, *arguments, cwd=checkout, check=False)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(reason, refused.stderr)
+        self.assertEqual(sorted(path.name for path in checkout.rglob("*") if ".git" not in path.parts), before)
 
     def test_a_repository_releases_only_the_module_ekklesia_lists_for_it(self) -> None:
         # Another listed module's id, and one nobody lists, such as a template's never renamed.
