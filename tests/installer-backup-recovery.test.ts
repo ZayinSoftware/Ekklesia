@@ -205,7 +205,7 @@ describe("the recovery kit", () => {
 
     const kept = (await installation.read("etc/backup/recovery")) ?? "";
     expect(kept).toMatch(
-      /^made=\d{4}-\d{2}-\d{2}\ndata-key=[0-9a-f]{64}\nanchors-key=[0-9a-f]{64}\nkeys-repository=[0-9a-f]{64}\nkeys-key=[0-9a-f]{64}\nsnapshot=[0-9a-f]{64}\nsigning-key=sha256:[0-9a-f]{64}\nkit=1\nkit-record=sha256:[0-9a-f]{64}\n$/u,
+      /^made=\d{4}-\d{2}-\d{2}\ndata-key=[0-9a-f]{64}\nanchors-key=[0-9a-f]{64}\nkeys-repository=[0-9a-f]{64}\nkeys-key=[0-9a-f]{64}\nsnapshot=[0-9a-f]{64}\nsigning-key=sha256:[0-9a-f]{64}\nkit=1\nkit-record=sha256:[0-9a-f]{64}\nkeys-place=ekklesia\n$/u,
     );
     expect(await installation.mode("etc/backup/recovery")).toBe("600");
     // Backups can now be read without this host: the first one, and its check, are due.
@@ -533,7 +533,7 @@ describe("the recovery kit", () => {
     const killed = await installation.run(`${killAfterRecord}\n${RECOVERY}`, ENROLLED);
     expect(killed.code).not.toBe(0);
     const kept = await installation.read("etc/backup/recovery");
-    expect(kept).toMatch(/\nkit=1\nkit-record=sha256:[0-9a-f]{64}\n$/u);
+    expect(kept).toMatch(/\nkit=1\nkit-record=sha256:[0-9a-f]{64}\nkeys-place=ekklesia\n$/u);
     expect(await installation.exists("etc/backup/recovery.pending")).toBe(true);
     expect(await installation.exists("state/maintenance")).toBe(false);
     expect(

@@ -736,8 +736,8 @@ describe("restore --plan: the share, read-only, without the backup service", () 
     expect(result.output).toContain(
       `this recovery kit is not one for the backups of computer ${COMPUTER} on that share.`,
     );
-    // Nothing was tried with it.
-    expect(await host.installation.exists("keys")).toBe(false);
+    // Only the data repository was tried with it, to tell one that was never finished from another's.
+    expect(await host.installation.lines("keys")).toHaveLength(1);
     await unmounted(host.installation);
     for (const repository of ["data", "anchors"] as const) {
       await kitOnShare(host.installation, { [repository]: "9".repeat(64) });
