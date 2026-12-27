@@ -69,8 +69,8 @@ function StoppedScreen(props: SetupScreensProps): ReactElement {
     return <AnotherKeyScreen ask={props.ask} steps={stepsOf(props.state)} />;
   }
   const other = job === "restore" ? "Choose another backup" : OTHERWISE[problem];
-  // One that didn't pass its check never will.
-  const final = job === "restore" && problem === "history";
+  // A damaged one, or one that didn't pass its check, never comes back.
+  const final = job === "restore" && (problem === "backup" || problem === "history");
   const { step, stopped, title: doing } = workOf(job, props.state.installed);
   return (
     <Step current={step} steps={stepsIn(props.state)} title={stopped ?? doing}>

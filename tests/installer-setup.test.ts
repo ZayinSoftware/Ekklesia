@@ -2207,6 +2207,34 @@ describe("bringing an installation back", () => {
       expect(await shown(), step).toMatchObject({ job: "restore", problem, stage: "stopped" });
       expect(await ask({ ask: "again" })).toEqual({ ok: true });
     }
+    // What restic 0.20 says of a damaged pack, a missing one, a shortened one and a damaged index, and what
+    // the installer says of files that are not whole. A place that went away is none of these.
+    const pack = "197d20b6db27dc0ff2555ed4c9818bf2c6e65c6ac4601f89be7b1e01f67c51b7";
+    const stop = "ekklesia-install: run 20261224T083000Z-3c3c3c3c's";
+    const unread = "dump could not be restored as the owner role; it left the database empty.";
+    for (const [said, problem] of [
+      [
+        `Fatal: cannot dump file: decrypting blob <data/528c4fde> from pack ${pack} failed: ciphertext verification failed`,
+        "backup",
+      ],
+      [
+        `    ignoring error for /database.dump: ReadFull(<data/197d20b6db>): open /r/data/19/${pack}: no such file or directory`,
+        "backup",
+      ],
+      ["Fatal: cannot dump file: ReadFull(<data/197d20b6db>): file is too short", "backup"],
+      ["LoadRaw(<index/290f95c56d>): invalid data returned", "backup"],
+      [`${stop} site CA is not whole (its key is missing).`, "backup"],
+      [`${stop} files part restored 7 files, not the 9 its manifest counted.`, "backup"],
+      ["Fatal: unable to open config file: stat /r/config: host is down", "restore"],
+      ["Load(<data/197d20b6db>, 16, 0) failed: input/output error", "restore"],
+    ] as const) {
+      const last = said.startsWith(stop) ? "" : `; echo "${stop} ${unread}" >&2`;
+      const line = 'echo "==> [12/19] restore-database: x"';
+      await installer(line, `echo "${said}" >&2${last}`, "exit 1");
+      await run("command_work");
+      expect(await shown(), said).toMatchObject({ job: "restore", problem, stage: "stopped" });
+      expect(await ask({ ask: "again" })).toEqual({ ok: true });
+    }
     // Another backup in its place: what is here of this one goes first.
     await run("command_work");
     await mkdir(path.join(work, "state"), { recursive: true });

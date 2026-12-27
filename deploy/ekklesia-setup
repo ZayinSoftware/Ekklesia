@@ -2008,6 +2008,9 @@ command_work() {
   if [[ "$(setup_fact stage)" == stopped && "$(setup_fact problem)" =~ ^(address|backups|checks|database|download|health|restore|server)$ ]] &&
     setup_full; then
     setup_facts_set problem disk
+  elif [[ "$job $(setup_fact stage)" == "restore stopped" && "$(setup_fact problem)" =~ ^(checks|download|restore)$ ]] &&
+    setup_damaged; then
+    setup_facts_set problem backup
   fi
   touch "$setup_run/used"
 }
@@ -2148,6 +2151,15 @@ setup_full() {
     [[ ! "$free" =~ ^[0-9]+$ ]] || ((free >= SETUP_FULL)) || return 0
   done
   [[ "$(setup_fact problem)" != backups ]] && grep -qiE "no space left on device|less than [0-9]+ GiB is free" "$setup_log"
+}
+
+# setup_damaged: whether the backup itself is at fault, by what restic or the installer said on reading
+# it: then no other try brings it back, and another backup may.
+setup_damaged() {
+  local unread="ciphertext verification failed|file is too short|(invalid|wrong) data returned|no such file or directory"
+  grep -qE "(decrypting blob|ReadFull\\(|LoadRaw\\().*(${unread})" "$setup_log" ||
+    sed -n 's/^ekklesia-install: run //p' "$setup_log" | tail -n 1 |
+    grep -qE "not whole|its manifest counted|does not hold|holds? no |is damaged|not the selection it records"
 }
 
 # setup_problem <the installer's step> [job]: the word the page has a sentence for.

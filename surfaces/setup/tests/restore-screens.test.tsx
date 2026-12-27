@@ -535,7 +535,14 @@ describe("the end of a restore", () => {
     expect(alerts()).toContain("This server's disk is full");
     expect(alerts()).toContain("Make some room on it, then try again.");
     expect(button("Try again")).toBeDefined();
-    // One that failed its check would fail it again.
+    // A damaged one never comes back, however often it is tried.
+    await show({ ...FOUND, job: "restore", problem: "backup", stage: "stopped" });
+    expect(alerts()).toContain("This backup can't be brought back");
+    expect(alerts()).toContain("Choose an older one.");
+    expect(alerts()).not.toContain("Your backup is fine");
+    expect(button("Try again")).toBeUndefined();
+    expect(button("Choose another backup")).toBeDefined();
+    // Nor does one that failed its check.
     await show({ ...FOUND, job: "restore", problem: "history", stage: "stopped" });
     expect(alerts()).toContain("Choose an older one.");
     expect(button("Try again")).toBeUndefined();
