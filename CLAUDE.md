@@ -76,7 +76,8 @@ At minimum, read the current versions of:
 
 - `docs/architecture/decisions/README.md` and every ADR relevant to your change
 - `docs/architecture/platform-architecture.md` and `docs/architecture/repository-boundaries.md`
-- `README.md` (current platform status — what is and is not implemented)
+- `README.md` (what Ekklesia is and does today) and `docs/development/progress.md` (what has been
+  built, in detail; add what your change lands there, not to the README)
 - `docs/product/ROADMAP.md`, `docs/product/DESIGN.md`, and `docs/product/PRINCIPLES.md` (current
   product direction; see above)
 - `docs/development/repository-workflow.md` and `docs/development/testing.md`
