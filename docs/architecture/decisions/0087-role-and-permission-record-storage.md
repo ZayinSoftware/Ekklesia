@@ -8,6 +8,8 @@
 - §2 amended by: [0096](0096-relationship-grants-in-the-module-transaction.md) §7: `relationshipGrantable` is part of the compared declaration; turning it
   on is an expansion held for review, turning it off a narrowing applied at once, and a new
   permission's flag is held pending.
+- §3 amended by: [0143](0143-modules-are-installed-from-the-dashboard.md) §6: a start records what is
+  no longer declared, or narrower, only once every module has started.
 - Implements [0076](0076-roles-grants-and-effective-authorization.md) slice 2 (Stage 2 implementation
   plan, task 14), and settles what 0076 §11 and slice 2 leave open. Amends
   [0080](0080-security-audit.md) §3 (two actions added, and the `role.*` and `permission.*` metadata
