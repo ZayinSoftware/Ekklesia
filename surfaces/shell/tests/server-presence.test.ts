@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createServerPresence, type ServerPresenceState } from "../src/server-presence.js";
 
 /**
@@ -8,6 +8,15 @@ import { createServerPresence, type ServerPresenceState } from "../src/server-pr
 
 const apiBaseUrl = "https://dashboard.example.test";
 const TIMING = { lateMs: 60, retryMs: 5 };
+/** Lets that many more tries pass, on a clock that nothing else moves. */
+const tries = (count: number) => vi.advanceTimersByTimeAsync(count * TIMING.retryMs);
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 const PROXY = () => new Response("Bad gateway", { status: 502 });
 const PRESENTATION = "/api/v1/installation/presentation";
@@ -34,34 +43,38 @@ describe("the server's presence", () => {
     expect((await ask())?.status).toBe(502);
     expect(presence.state()).toBe("away");
     await ask();
-    await vi.waitFor(() =>
-      expect(
-        send.mock.calls.filter(([input]) => String(input).endsWith(PRESENTATION)).length,
-      ).toBeGreaterThan(1),
+    await tries(2);
+    expect(send.mock.calls.filter(([input]) => String(input).endsWith(PRESENTATION))).toHaveLength(
+      2,
     );
+    expect(presence.state()).toBe("away");
     away = false;
-    await vi.waitFor(() => expect(presence.state()).toBe("here"));
+    await tries(1);
     expect(seen).toEqual(["away", "here"]);
 
     // Nothing is asked while it answers.
     const calls = send.mock.calls.length;
-    await new Promise((resolve) => setTimeout(resolve, 4 * TIMING.retryMs));
+    await tries(4);
     expect(send.mock.calls.length).toBe(calls);
 
     away = true;
     await ask();
     expect(presence.state()).toBe("away");
     away = false;
-    await vi.waitFor(() => expect(presence.state()).toBe("here"));
+    await tries(1);
+    expect(presence.state()).toBe("here");
   });
 
   it("is late once it is away for longer than a change takes", async () => {
     let away = true;
     const { ask, presence, seen } = watched(() => (away ? PROXY() : Response.json({})));
     await ask();
-    await vi.waitFor(() => expect(presence.state()).toBe("late"));
+    await tries(TIMING.lateMs / TIMING.retryMs - 1);
+    expect(presence.state()).toBe("away");
+    await tries(1);
+    expect(presence.state()).toBe("late");
     away = false;
-    await vi.waitFor(() => expect(presence.state()).toBe("here"));
+    await tries(1);
     expect(seen).toEqual(["away", "late", "here"]);
   });
 

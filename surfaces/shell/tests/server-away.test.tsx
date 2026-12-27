@@ -21,6 +21,8 @@ let consoleError: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
   beginSteps();
+  // A clock that only `until` moves, so how long the server is away doesn't depend on this computer.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   globalThis.IS_REACT_ACT_ENVIRONMENT = true;
   container = document.createElement("div");
   document.body.append(container);
@@ -29,6 +31,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await endSteps(() => root.unmount());
+  vi.useRealTimers();
   container.remove();
   consoleError.mockRestore();
 });
@@ -49,16 +52,13 @@ const entry = (id: string, name: string) => ({
 });
 
 async function until(check: () => void): Promise<void> {
-  const end = Date.now() + 4_000;
-  for (;;) {
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 2));
-    });
+  for (let looks = 1; ; looks++) {
+    await act(() => vi.advanceTimersByTimeAsync(2));
     try {
       check();
       return;
     } catch (error) {
-      if (Date.now() > end) throw error;
+      if (looks === 500) throw error;
     }
   }
 }
