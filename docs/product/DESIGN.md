@@ -69,7 +69,8 @@ The aim is not that every page looks identical. It is that every page feels like
 - **Default. Open.** Titles, headings, and actions sit on the page itself. A list is one card with a line between its rows. Pictures and calendars sit straight on the page.
 - **Default. Contained where it helps.** A section gets a card with its heading inside when it groups settings, holds a form, or stands on its own, such as a preview or a summary. Both kinds may share a page.
 - **Default. One level of card.** A card inside a card usually wants to be rows, a heading, or space instead. Radio cards inside a settings card (P6) are fine.
-- **Required.** Every color, size, corner, and space comes from the shared tokens (§3), so a church's theme and corner setting keep working everywhere, in light and in dark.
+- **Required.** In the product's own interface, every color, size, corner, and space comes from the shared tokens (§3), so a church's theme and corner setting keep working everywhere, in light and in dark.
+- **Required.** What people make is not the interface. A slide and its preview, what a screen shows, uploaded pictures and video, and colors that mean something in a chart keep their own look. Light or dark, the theme, and the corner setting never change them. The controls around them, such as an editor's, still use the tokens.
 
 ## P2. The page frame
 
@@ -144,7 +145,9 @@ Section heading
 | Overflow menu, chevron, or both | More actions; opening the item |
 
 - Lists need not have the same rows. The order, spacing, and behavior are what they share.
-- **Required. The chevron opens the item. The overflow menu holds more actions for it.** Neither stands in for the other. In a row that opens something, the whole row is the target and a real link.
+- **Required. The chevron opens the item. The overflow menu holds more actions for it.** Neither stands in for the other.
+- **Required. The item's name is the control that opens it, and it matches what happens.** It is a real link when it goes to another page, and a button when it opens something in place, such as a dialog with an event's details. A checkbox, a menu, or another button in the row stays separate and works on its own by keyboard and touch. No control ever sits inside another.
+- **Default.** Selecting anywhere else in the row opens the item too, as long as that never gets in the way of the row's other controls or of selecting text.
 - **Required.** Choosing several shows how many are chosen, the actions for them, and a way to clear the choice (PRINCIPLES §7). Dragging always has another way to do the same thing (PRINCIPLES §4).
 - **Default.** Use something other than a list when the task calls for it: a picture grid (P10), a table for comparing values (§6.3), or separate cards when each item holds its own form or preview.
 
@@ -190,7 +193,8 @@ These controls look like one family. Each keeps its own meaning, so pick by what
 - **Default.** The label may be left off the screen where the purpose is clear.
 - **Required.** Every field still has an accessible name.
 - **Required.** It stays plain what is narrowing the list, and one step clears it (§6.4). On a phone, search takes the full width, sorting stays within reach, and the filters in use stay visible. "No matches" reads differently from "Nothing here yet".
-- **Exception. Accounts** (ADR 0097). It may look like other lists, but it keeps its own rules, including who may look at all. Search runs only when the person presses **Search** or Enter. People who aren't owners find one account by its exact sign-in email. Every view and lookup is recorded and limited. The searched text never reaches the page's address, a log, or the browser's storage. The shared search field must support this way of working; live search never replaces it. A later directory of protected people follows the same path.
+- **Exception. Accounts** (ADR 0097). It may look like other lists, but it keeps its own rules, including who may look at all. Search runs only when the person presses **Search** or Enter. People who aren't owners find one account by its exact sign-in email. Every view and lookup is recorded and limited. The searched text never reaches the page's address, a log, or the browser's storage. The shared search field must support this way of working; live search never replaces it.
+- **Required. Other directories of people decide their own rules.** People, for example, sets who may look, what is recorded and limited, how a search is started, and what it matches in its own reviewed decision, before its search is built. The rule about exact sign-in emails is for Accounts only: a Person may have no account and no email (PRINCIPLES §16). Until that decision, no directory of people uses live search.
 
 ## P8. Status, dates, and words
 
@@ -252,7 +256,7 @@ The right-hand column is the state on 2026-12-27. A part still to be added may g
 | Table | `Table` | Ready |
 | Button, icon button | `Button`, `IconButton` | To improve: tooltip and touch size |
 | Overflow and right-click menu | `Menu` | To add ([#16](https://github.com/ZayinSoftware/Ekklesia/issues/16)) |
-| Text fields | `Field`, `TextInput`, `TextArea` | Ready; `TextArea` with [#376](https://github.com/ZayinSoftware/Ekklesia/pull/376) |
+| Text fields | `Field`, `TextInput`, `TextArea` | Ready |
 | Search | `SearchField` | To add, with a mode that waits for Search or Enter (P7) |
 | Segmented control, radio cards | `SegmentedControl`, `RadioCards` | To add, from the shell's own |
 | Filter chips | `FilterChips` | To add |
