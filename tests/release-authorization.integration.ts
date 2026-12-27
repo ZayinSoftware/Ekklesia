@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as shipped from "../deploy/scripts/release-authorization.mjs";
 import {
@@ -440,6 +440,53 @@ describe("the shipped verifier", () => {
       // Without the network, the trust root cannot be renewed, and that refuses too.
       expect(["AUTHORIZATION_REFUSED", "TRUST_ROOT_UNAVAILABLE"]).toContain(
         (outcome as { code?: string }).code,
+      );
+    }
+  });
+
+  it("reaches Sigstore's trust root from the image the installer runs it in", async () => {
+    // As the installer runs it (release_helper), in an image that holds no certificate authority of the
+    // system's. The bundle is the test instance's, so what refuses it has to be its signature.
+    const directory = path.join(work, "installer");
+    await mkdir(directory);
+    const subject = release();
+    await writeFile(path.join(directory, MANIFEST_NAME), subject.manifestBytes);
+    await writeFile(
+      path.join(directory, "bundle.sigstore.json"),
+      JSON.stringify(sigstore.signStatement(statement(subject), AUTHORIZING_RUN)),
+    );
+    await copyFile(archive, path.join(directory, "gh.tar.gz"));
+    const checkout = fileURLToPath(new URL("..", import.meta.url));
+    const installer = await readFile(path.join(checkout, "deploy", "ekklesia-install"), "utf8");
+    const lines = installer.trimEnd().split("\n");
+    expect(lines.pop()).toBe('main "$@"');
+    await writeFile(path.join(directory, "functions.sh"), `${lines.join("\n")}\n`);
+    const ran = spawnSync(
+      "bash",
+      [
+        "-c",
+        `source "$1/functions.sh"
+        exec {operator_input}</dev/null
+        checkout="$2" scripts_directory="$2/deploy/scripts"
+        release_helper -v "$1:/run/release/given:ro" --tmpfs /run/release/trust:uid=65534,gid=65534,mode=700 -- \
+          verify --verifier /run/release/given/gh.tar.gz --trust-state /run/release/trust \
+          --repository "$3" --version "$4" --manifest "/run/release/given/$5" \
+          --bundle /run/release/given/bundle.sigstore.json`,
+        "bash",
+        directory,
+        path.resolve(checkout),
+        REPOSITORY,
+        VERSION,
+        MANIFEST_NAME,
+      ],
+      { encoding: "utf8" },
+    );
+    const said = ran.stderr.trim().split("\n").at(-1);
+    if (process.env.CI === "true") {
+      expect(said, ran.stderr).toBe("release-authorization: AUTHORIZATION_REFUSED");
+    } else {
+      expect(said, ran.stderr).toMatch(
+        /^release-authorization: (AUTHORIZATION_REFUSED|TRUST_ROOT_UNAVAILABLE)$/u,
       );
     }
   });
