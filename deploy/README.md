@@ -290,22 +290,26 @@ verifier's pin and the signer's numeric repository and owner IDs in
 `deploy/scripts/release-authorization.mjs`, and the Node image `deploy/Dockerfile` pins. Nothing from
 the release is trusted until that installer has verified it.
 
+Every release so far is a pre-release, which needs `PRERELEASE=yes` in your answers file. Run this
+beside that file, outside any checkout:
+
 ```sh
 bash -euo pipefail <<'SCRIPT'
-V=0.2.11                                   # the release to install
+V=0.2.12                                   # the release to install
 main="$(mktemp -d)"
 # main, from GitHub over HTTPS only, following no redirect, with this host's Git configuration ignored.
 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.followRedirects=false \
   -c protocol.allow=never -c protocol.https.allow=always \
   clone --quiet --depth 1 --branch main https://github.com/ZayinSoftware/Ekklesia.git "$main"
-sudo "$main/deploy/ekklesia-install" verify-release --release "$V" --into "$PWD/ekklesia-$V" </dev/null
+sudo "$main/deploy/ekklesia-install" verify-release --release "$V" --into "$PWD/ekklesia-$V" \
+  --answers "$PWD/answers.env" </dev/null
 SCRIPT
 ```
 
 The block must succeed, and print `Release <version> verified:` and `Checked out at`. Otherwise stop,
 install nothing, and report it. A refusal says why, leaves no checkout behind, and never says the
-release verified. A prerelease needs `PRERELEASE=yes`, and another release repository, CA file or
-configuration root needs its answer: give them with `--answers`, as your install will.
+release verified. Another release repository, CA file or configuration root needs its answer in that
+file too, as your install will. A full release needs no answers file here.
 `verify-release` reads and keeps nothing of any installation. Its verifier and trust state are its
 own, from the pinned verifier's embedded trust root, and are removed when it ends. Like the installer,
 it needs root, Docker and git.
@@ -313,7 +317,7 @@ it needs root, Docker and git.
 Then install from the checkout it made:
 
 ```sh
-sudo "ekklesia-0.2.11/deploy/ekklesia-install" install --answers answers.env
+sudo "ekklesia-0.2.12/deploy/ekklesia-install" install --answers answers.env
 ```
 
 The image is built locally from exactly that commit: an archive of it, never the working tree, so
@@ -873,8 +877,8 @@ has three parts, each a restic snapshot tagged `ekklesia-run=<run>` and `ekklesi
 1. **The database:** `pg_dump` in custom format, as the backup role, over the database network's TLS
    (verified against the installation CA), **streamed into restic**: the dump is never written to a
    disk. The backup role's password is read from its env file into a file in the job container's
-   memory, never an argument or an environment variable. The snapshot is then **read back** from
-   the repository into `pg_restore --list`.
+   memory, never an argument or an environment variable. The snapshot is then **read back whole**
+   from the repository, and listed by `pg_restore --list`.
 2. **The files:** every bucket under the installation's prefix, exported through object storage's
    **read-only backup identity** (it can list and read, and is refused anything that writes); the
    configuration, named file by file; and module storage, read-only. The snapshot's file count is
@@ -1019,8 +1023,14 @@ forward, so the timer doesn't name the backup's time. It is
   (03:00 for 02:30); the night they go back, a time that shows twice runs at the first.
 - **Missed nights, once.** A host that was off at `BACKUP_TIME` runs when it is back; one off for
   several nights runs once, not once for each.
-- **From now.** A schedule set up, or given another time, starts with the next `BACKUP_TIME`: an
-  install run never starts a backup in the working day. Run one now with `ekklesia-install backup`.
+- **The first at once.** A share is not yet a backup. The install run that enrolls the recovery keys
+  starts the first backup as it ends, and that backup is then restored once to check it, as the
+  [weekly check](#the-weekly-restore-check) does. Both go on by themselves, in a few minutes, whether the
+  installation is new or taken over from another host. Until they end, another installer command is
+  refused, because they hold the instance's lock; `status` says so. Each is tried once: a
+  first backup that fails leaves the next to `BACKUP_TIME`, and the check to the first that succeeds.
+- **Then from now.** Apart from that first one, a schedule set up, or given another time, starts with
+  the next `BACKUP_TIME`. Run one at any time with `ekklesia-install backup`.
 - **One attempt.** The slot is recorded before the run starts. A run that fails waits for the next
   night, and the service shows the failure; `backup.recent` warns at once, and `ekklesia-install
   status` says why.
@@ -1095,7 +1105,10 @@ installation runs, not only that its bytes are whole, which `restic check` prove
    the check. Only when it holds no copy yet, and the run took none with it, is there nothing to
    compare (Doctor's `audit.anchors` says so), and the check says that; a copy the run names must be
    there and be read, or the check fails. Each copy is a restic process of its own, so the weekly
-   check reads these two; a restore reads every one.
+   check reads these two; a restore reads every one. A host that took the installation over first
+   copies a checkpoint of its own, and the first check waits for it: until then the newest copy is the
+   old host's, which can hold what the restore lost
+   ([ADR 0122](../docs/architecture/decisions/0122-later-restore-checks-and-history-an-earlier-restore-lost.md)).
 
 The disposable PostgreSQL and its data are removed when the check ends, whatever its result, and the
 check then makes sure they are gone. A check whose disposable PostgreSQL or data is still there
@@ -1104,7 +1117,8 @@ check stopped part-way left is removed by the next check, which says so. The che
 this installation made: everything Compose makes for the project carries the installation's id, and
 the project's name alone is not proof. If a container, volume or network of `<project>_check` exists
 that this installation did not make, the check removes nothing of that project, never starts in it,
-and fails until that is removed. A week's check is tried once. A tick that finds a nightly backup due as well runs the backup first, so the check checks that
+and fails until that is removed. A week's check is tried once. The first
+of all follows the [first backup](#the-nightly-backup) at once. A tick that finds a nightly backup due as well runs the backup first, so the check checks that
 night's run. Run one now with `ekklesia-install backup --check`; it takes the instance's lock, as a
 backup does.
 
@@ -4487,7 +4501,8 @@ could no longer be reached.
 ```text
 INSTANCE=trial
 COMPOSITION=release
-RELEASE=0.2.11
+RELEASE=0.2.12
+PRERELEASE=yes
 ADDRESS_ONLY=yes
 LISTEN_ADDRESS=192.168.1.10
 OWNER_EMAIL=you@example.org
@@ -4682,7 +4697,7 @@ docker build \
   .
 ```
 
-Build from a release tag (`git checkout v0.2.11`) for a release image: its files state that release's
+Build from a release tag (`git checkout v0.2.12`) for a release image: its files state that release's
 version. A checkout of `main` states a development version, `0.2.0-development` (ADR 0082), and the
 image reports itself as a development build of that line, with its revision.
 

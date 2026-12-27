@@ -447,6 +447,9 @@ inside the Module Package, and `THIRD_PARTY_NOTICES` is unchanged.
   bytes under the same name. A correction is a new release, or an explicitly versioned compliance
   artifact.
 
+A first-party module makes and publishes all of these with one release workflow
+([Releasing a module](releasing.md)).
+
 **Available today:** a recipe for `@img/sharp-libvips-linux-x64` 1.3.4, used by sharp 0.35.5. Its
 artifact is about 200 MB: 27 library archives, 5 patches, 353 Rust crates, and the Rust standard
 library source of the recorded toolchain. Following its `BUILDING.md` rebuilds

@@ -24,6 +24,29 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## Backups no longer fail once the database has grown (#241)
+
+**For operators, important.** In 0.2.12, `ekklesia-install backup`, the nightly backup, and an upgrade's
+restore point fail with "the database could not be backed up and read back" once the database holds more
+than about 64 KB of compressed rows, and now and then before that. Nothing already backed up is lost,
+`status` says that the backup failed, and the last good backup still restores. But there is no newer one
+from then on. A failed run also left restic's lock on the repository for 30 minutes, which stopped
+`maintenance keys` and a prune meanwhile. A run now reads the whole dump back, not only its list.
+
+**Upgrading from 0.2.12 can fail for the same reason,** because 0.2.12's own installer makes the
+upgrade's restore point (#388). Run its `ekklesia-install backup` first:
+
+- **It succeeds:** this doesn't stand in the way of the upgrade. If the restore point fails all the same,
+  nothing was changed: run the upgrade again.
+- **It fails every time:** this installation can't be upgraded, to this release or a later one. The
+  upgrade stops before it changes anything, and 0.2.12 runs on as before. Install this release new
+  instead. Don't edit 0.2.12's installer: one with changes refuses to upgrade.
+
+Once this release is installed, check that the next backup succeeds, with `ekklesia-install status`, or
+make one at once with `ekklesia-install backup`.
+
+No migration, and no API, permission, or module contract changes.
+
 ## A module's page can keep a bar in view, and typing isn't interrupted (#371, #372)
 
 **For module authors:**
@@ -865,3 +888,17 @@ set", and each module keeps using what it uses today.
 the UI context, both optional members. Once the church's time zone is set, it wins over a `timezone`
 setting of a module's own. No manifest or ABI version changes. See "The church's time zone" in the module
 development guide.
+
+## The first backup starts right after setup, and is checked
+
+**For operators:** a new installation with a backup share had no backup until the next `BACKUP_TIME`,
+often most of a day later, and none that had been restored to check it for up to a week. Now the
+install run that enrolls the recovery keys starts the first backup as it ends, and that backup is then
+restored once into a database of its own, as the weekly check does. The same holds for an installation
+taken over on another host. Both go on by themselves, in a few minutes. Until they end, another
+installer command is refused, as during any backup, and `ekklesia-install status` says that the first
+one is running.
+
+An installation that already has its recovery keys is not affected: nothing starts by itself there.
+
+No migration, and no API, permission, or module contract changes.
