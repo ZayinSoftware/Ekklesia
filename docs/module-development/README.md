@@ -1117,6 +1117,9 @@ const link = navigation?.link("media/sermons/123");
   `MODULE_NAVIGATION_PATH_UNKNOWN`). There is no way to navigate into another module.
 - **You stay mounted.** Your UI is not remounted as it moves between its own pages. Subscribe and
   re-render from `location()`, which returns the same object until something moves.
+- **A move takes the focus; a replace doesn't interrupt typing.** Opening another page moves the
+  focus to the page and scrolls to its top. With `{ replace: true }`, both stay as they are while the
+  focus is inside your module, so a record saved while someone types can get its own address.
 
 **Your Settings page.** If your module declares `configuration`, its settings live at
 `/settings/<module-id>` (ADR 0061). `navigation.settings` opens that page, or `undefined` means this
@@ -1334,6 +1337,17 @@ paints it over the sidebar's flyouts.
 .calendar-menu { position: fixed; z-index: var(--ekklesia-layer-popover); }
 ```
 
+**Build forms from the shared controls.** Put each one in a `Field`, which ties its label, hint, and
+error to it: `TextInput` for one line, `TextArea` for a message or a description, `Select` or
+`SelectMenu` for a choice, and `Checkbox`. For a date or a time, use `TextInput` with `type="date"` or
+`type="time"`: the browser's own picker, in the shared look.
+
+```tsx
+<Field hint="Shown on the church's displays." label="Message">
+  {(control) => <TextArea {...control} name="message" rows={6} />}
+</Field>
+```
+
 **Animate for a motion token, not a literal duration.** `motion.duration-short` (transitions) and
 `motion.duration-ambient` (a gentle, continuous indication) are zero when motion is reduced — by the
 system or by the person's preference — so an animation that uses them needs no
@@ -1433,6 +1447,12 @@ Plain `.css` only. `.scss`, `.less`, and other dialects stay rejected — adding
 toolchain decision that needs its own ADR. A CSS `url()` pointing at a local image or font also fails
 the build: no asset loader is configured. Use a data URL, or serve real media from your module's
 object storage.
+
+**Fit the page's width.** The Dashboard page scrolls up and down as a whole and never sideways:
+whatever is wider than it is cut off. Let long words and addresses wrap
+(`overflow-wrap: anywhere`, `min-width: 0` on grid and flex children), and give something that has to
+be wide, such as a table, its own `overflow-x: auto`. `position: sticky` works: a bar with the main
+action can stay at the bottom of a phone's screen (pad it with `env(safe-area-inset-bottom)`).
 
 `pnpm boundaries` allows `.css` inside `src/ui/` and `src/display/` only. A stylesheet anywhere else
 in your module is a file no build reads and no host loads.
