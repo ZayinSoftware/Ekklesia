@@ -1,0 +1,348 @@
+# 0148: Core delivers messages through routes, and a provider is a module that says what it can do
+
+- Status: **Proposed.** The maintainer approved the direction and then the revised plan on 2026-12-27,
+  with points for this ADR to settle: the handover (§5), deadlines (§7), and limits that can't lock
+  anyone out (§8). This ADR turns them into a design. It is accepted only by its own later approval, and
+  nothing here is built before that. No stage moves and no release waits for it.
+- Date: 2026-12-27
+- Records these decisions of the maintainer:
+  - **2026-12-20:** each channel has a contract of Core's, a provider is a module, and plain SMTP stays
+    in Core for now (ROADMAP §3.3).
+  - **2026-12-27:** account mail and church mail can go different ways. Twilio SendGrid is the first
+    email API to be connected, beside SMTP and the guided Google connection
+    ([#301](https://github.com/ZayinSoftware/Ekklesia/issues/301)), and nobody has to subscribe to it.
+    A provider module keeps its own settings page. Core has no knowledge of any provider built in.
+    An unknown result stays unknown.
+- **Would amend, once accepted:**
+  - [0037](0037-host-provided-outbound-email.md): "Core only, for now"; "There is no `from` field,
+    anywhere" (§3 below: a module names an approved sender, never an address); and the durable queue,
+    provider adapters and bulk mail it deferred. Its message rules, its one provider seam and its tests
+    against provider names in Core stay.
+  - [0107](0107-dashboard-mail-settings.md) §1: what Settings → Email holds becomes the account route,
+    and church mail's when the owner says so (§2). How those settings are stored and changed is unchanged.
+  - [0050](0050-module-database-abi-v1.md) and [0096](0096-relationship-grants-in-the-module-transaction.md)
+    §3: Core may also take a message into its queue inside a module's open transaction. It would be the
+    third such service, after relationship grants and accepted uploads
+    ([0139](0139-large-uploads-in-pieces.md) §4). Every rule of 0096 §3 stays.
+- **Builds on:** [0143](0143-modules-are-installed-from-the-dashboard.md) §6, which already holds a later
+  service of Core's, "such as sending an e-mail", behind the door while a change of modules is tried;
+  [0095](0095-scope-directory-and-scoped-delegation.md) §1 (a module gives Core functions at
+  `register`); [0081](0081-encryption-keys-deletion-and-retention.md) (encryption);
+  [0136](0136-one-installation-in-charge-move-cancel-and-return.md) (one installation is in charge).
+- **Needs beside it:** [0149](0149-a-module-secret-can-be-typed-in-settings.md) (a provider's key) and
+  [0150](0150-what-a-message-is-for-decides-how-it-may-be-sent.md) (who may send what to whom, and what
+  is kept).
+- **Read on 2026-12-27,** not from memory: the SendGrid and Twilio pages linked below.
+
+## Context
+
+**What exists.** Core sends account email over SMTP: verification, password reset, and one test message.
+Invitations are designed ([0079](0079-invitations-and-email-first-registration.md)). No module can send
+anything. ADR 0037 kept it that way until a module needs it, and Roster will: its monthly schedule email
+is the first real use (DESIGN §18A.9).
+
+**What providers really do** decides what can be promised:
+
+| | Plain SMTP, Google's relay included | Twilio SendGrid | Twilio Messaging |
+| --- | --- | --- | --- |
+| Accepts the same message twice if asked twice | Yes | Yes. Its [send API](https://www.twilio.com/docs/sendgrid/api-reference/mail-send.md) offers no key against it | Yes. Neither does [this one](https://www.twilio.com/docs/messaging/api/message-resource) |
+| Reports delivery | No | By webhook: [retried for 24 hours, unordered, repeated, and sometimes lost](https://hookdeck.com/webhooks/sendgrid/guide-duplicates-ordering-retries-timeouts.md) | [By webhook](https://www.twilio.com/docs/messaging/guides/outbound-message-status-in-status-callbacks.md) |
+| Can be asked later what happened | No | Only with [additional history that a church has to buy](https://www.twilio.com/docs/sendgrid/for-developers/sending-email/getting-started-email-activity-api.md) | Yes, with the id it gave in its answer. Without that answer there is no id |
+| Accepting means delivered | No | No: ["not guaranteed by the 202 response"](https://support.sendgrid.com/hc/en-us/articles/37945843123995) | No |
+| Keeps trying after it has accepted | Often for days, as the server is set | [Up to 72 hours](https://www.twilio.com/docs/sendgrid/concepts/deliverability/deferrals) | In its own queue for 10 hours at most, [or less if asked](https://www.twilio.com/docs/messaging/api/message-resource) |
+| Refuses people on a list of its own | Seldom | Yes, [for every kind of mail](https://www.twilio.com/docs/sendgrid/ui/sending-email/index-suppressions) unless a message asks to pass the list | Yes, after STOP |
+
+So a lookup that finds nothing proves nothing: the history may not have been bought, may have passed its
+age, or may be late. Anything built on "it isn't there, so send it again" will one day send a whole
+church the same email twice.
+
+The last row matters for signing in: someone who reports one newsletter as spam would get no password
+reset through the same account any more.
+
+## Decision
+
+### 1. Who does what
+
+| Owner | Owns |
+| --- | --- |
+| **Core** | Routes, sender identities, which provider a route uses, limits and spending, the queue, delivery states, readiness, and the policies of ADR 0150 |
+| **A provider module** | Its settings page and guided connection, checking its settings, what it can do, registration rules of its service, talking to the service, and reading its reports |
+| **The sending module** (Communications, Roster, …) | What the message says, who it is for, when it is due, its approval, and its own history |
+| **People** | Addresses, numbers, preferences and consent (ADR 0150) |
+
+Core must work with a provider nobody has thought of yet. It knows a provider by its module id, the name
+in its manifest, its channel, its capabilities and its readiness. A test keeps every provider's name and
+hostname out of Core, as ADR 0037's does today.
+
+### 2. Routes
+
+A **route** is a provider, a default sender, and limits. There is one for each kind of mail:
+
+- **The account route** carries verification, resets, invitations and other mail about signing in. It
+  **never depends on a module being installed or running,** Communications least of all.
+  - It starts on Core's own SMTP settings, exactly as today, and is not queued.
+  - The owner may choose a provider module for it. If that module isn't running, isn't ready, or
+    certainly did not take the message, Core uses its own SMTP where it is set up. That provider then
+    sees password-reset links, as a mail server does today, and the page says so when it is chosen.
+  - Only a provider that can pass its own opt-out and bounce lists for this mail can be chosen (§4).
+  - It still works with no email at all where it does today: the owner's reset at the server's terminal
+    ([0117](0117-owner-password-reset-at-the-terminal.md)). The one-time reset an administrator hands
+    over, for everyone else, is asked for in ROADMAP §3.3 and is work of its own.
+- **The church route** carries everything modules send. It is off until the owner picks a provider, which
+  may be the same SMTP settings.
+- **Texts** get a route of their own when Stage 11A comes.
+
+A provider is chosen, never guessed: installing a module changes no route.
+
+### 3. Senders
+
+- The owner approves **senders**: a name, an address, and where replies go, such as `news@` or
+  `roster@`. The provider says whether it can send as that address.
+- The owner says which modules may use which sender. A module asks for a sender by its id, and gets the
+  route's default when it names none. It can't pass an address or a name of its own.
+- Taking a sender away stops what is still queued with it. Those messages wait, and staff see why.
+
+### 4. What a provider module declares
+
+A provider declares its channel in its manifest, and hands Core its functions at `register`. It
+**declares every capability explicitly, as present or absent.** Core acts only on what is declared and
+never assumes the rest:
+
+| Capability | It means | Without it |
+| --- | --- | --- |
+| Repeat-safe submission | The service takes a repeated submission with the same key once, and for how long | An uncertain submission is never repeated |
+| Delivery reports | It sends signed reports, which carry Core's delivery id, to a public address | The state stays *Sent* |
+| Activity lookup | Past activity can be asked for; by what id, how far back, and whether it must be bought | No lookup |
+| Reconciliation | What a found record proves. A missing record never proves anything | *Unknown* stays |
+| Bounces and complaints | It reports them, by webhook or when asked | Core learns of none |
+| Suppression list | Its own list can be read, added to, or removed from | Core's list alone decides (ADR 0150) |
+| Passing its own list | It can deliver one message, a password reset, to someone on its list | It can't be the account route's provider |
+| Scheduling | It can hold a message | Not used: §7 |
+| Deadline | It stops trying after a time that Core gives | The deadline ends when the message is submitted: §7 |
+| Replies | It can pass on what people answer | Only STOP, START and HELP are acted on, where they arrive (ADR 0150) |
+| Limits | Size, attachments, messages a minute, recipients a day | Core's own defaults |
+
+A capability that depends on the church's plan with the provider is checked when the provider is
+connected, not assumed from the provider's name.
+
+**Submitting answers one of four things,** and nothing else: *taken*, with the provider's id; *refused*,
+for good or for now; *not sent*, when it is certain that nothing reached the service; or *uncertain*.
+
+**Readiness** is what the owner sees in one line: Ready, Needs attention with the reason, or Not
+connected. The provider's page behind it is the module's, at `/settings/<module-id>` like every module's
+(ADR 0061), and Settings → Email leads there. Core draws no provider's form.
+
+### 5. Handing a message over
+
+```ts
+services.delivery.email.send(transaction, {
+  key,            // the module's own key for this message: the same key is taken once
+  kind,           // one of the kinds its manifest declares (ADR 0150)
+  sender,         // optional: an approved sender's id
+  recipient,      // a one-time handle, never an address (ADR 0150 §3)
+  content,        // subject, HTML, plain text, attachments
+  personal,       // whether the content holds details of this recipient (ADR 0150 §3)
+  notBefore,      // optional: at most one hour ahead
+  expiresAt,      // required: after this it must not go out (§7)
+  approvedBy,     // the account, or the standing rule, that allows it
+}): Promise<{ outcome: "taken", deliveryId, created }
+          | { outcome: "refused", reason }
+          | { outcome: "unavailable" }>;
+```
+
+- **One message, one recipient.** Nobody ever sees another recipient's address, and each result is its
+  own.
+- **`key` ends duplicates on our side:** a module that repeats a call after a crash gets the same delivery
+  back, with `created: false`. The same key with anything else in it is refused, so neither version is
+  sent by mistake. It can do nothing about the provider's side (§6).
+- **What was handed over can't be edited,** only cancelled while it waits. Core seals the content
+  together with the delivery and its handle, so one person's text can't be paired with another's address
+  in the queue.
+- **A module that handed something over keeps watching it.** When what the message is about changes, it
+  cancels what still waits.
+- Core sends the queue from the API process, with a claim that one process holds, as the event log's
+  delivery does ([0085](0085-account-event-trust-boundaries.md)).
+
+**The handover and the database boundary.** Checked in the code on 2026-12-27:
+
+- **It is atomic without a new mechanism.** The module calls the service with its own open Database ABI
+  transaction. Core writes its own queue row there, with its own statement, on the same connection, in a
+  savepoint of its own. Both commit, or neither does. Relationship grants already work this way
+  (`runCoreWorkInModuleTransaction`), and accepted uploads are decided to (0139 §4).
+- **No module reaches a table of Core's, and Core reaches none of the module's.** The module passes a
+  transaction and gets a result. It never sees Core's SQL or session.
+- **No two modules share a transaction, ever.** Only the module that sends and Core take part. What
+  Roster tells Communications goes through a capability, and each writes in a transaction of its own,
+  with the schedule and its version as the key, repeated until it is answered. Core asks People for an
+  address (ADR 0150 §3) outside any transaction.
+- **0096 §3 applies as it is:** only an open, idle, `read committed` read-write transaction that Core
+  created for this module; bounded waits; `unavailable` as a result; behind the closed door of a change of
+  modules the call waits (0143 §6). A module on the old database facade doesn't get the service.
+- **Large sends go over in portions,** at most 100 messages in one transaction, in which the module also
+  notes how far it got. No transaction stays open for a whole church, and a crash repeats one portion at
+  most, which the keys make harmless.
+- **Afterwards nothing is shared.** The module asks for the state of its own deliveries, by id or "what
+  has changed since", with a marker it keeps itself. An answer it missed is there when it asks again. Core
+  never calls a module to report a result, and a module can't read another's deliveries.
+- **The contract doesn't depend on the shared transaction.** If a queue ever lives elsewhere, a module
+  notes the key first, hands the message over, and repeats until it is answered. The keys already make
+  that safe, so no module would change what it means.
+
+### 6. States
+
+| State | Staff see | It means |
+| --- | --- | --- |
+| `queued` | Waiting | Core has it. Nothing has left |
+| `submitted` | Sent | The provider took it. This is not delivery |
+| `delivered` | Delivered | The provider says the recipient's mail server or phone took it |
+| `failed` | Not delivered | **Certain:** the service or the recipient's mail server refused it for good, with the reason |
+| `suppressed` | Not sent | **Certain:** it never left. A rule of ADR 0150, its deadline, or a person stopped it, with the reason |
+| `unknown` | We can't tell | It may or may not have gone out |
+
+- **Before each submission Core records that it begins.** If the process ends before the answer is
+  recorded, the message becomes `unknown`, not `queued`.
+- **Core repeats a submission by itself only when it is certain that the message was not taken:** *not
+  sent*, or *refused for now*. It waits longer each time, asks for the recipient again each time (ADR
+  0150 §3), and stops at `expiresAt`. An *uncertain* one is repeated only when the provider declares
+  repeat-safe submission, within the time it states.
+- **`unknown` ends only with evidence that it was taken:** a report or a found record that carries its
+  delivery id. **A lookup that finds nothing changes nothing.**
+- **A person may send an `unknown` one again,** after reading that the recipient may get it twice. That is
+  a new delivery, linked to the first.
+- **Reports are taken in any order, more than once, or never.** A late "processed" never undoes
+  "delivered"; a complaint after delivery is recorded beside it. When no report comes, *Sent* stays *Sent*.
+- **Ekklesia does not promise exactly once,** in its text or its contract. It promises not to repeat
+  anything by itself that may have gone out.
+
+### 7. Undo, schedules, and deadlines
+
+- **Undo works before submission.** After Send, Core holds the message for a short time that the church
+  can set, through `notBefore`. Cancel works while the state is `queued`. Afterwards there is no recall,
+  and nothing in the product suggests one.
+- **Core is not a scheduler.** The module that owns a message keeps its schedule, begins its work in
+  `whenOpen` (0143), and hands the message over when it is due. Its approval and its details are then
+  checked once more, close to sending (DESIGN §18A.6). No new platform service is needed for that.
+- **A provider's own scheduling isn't used:** what waits at a provider can't be checked again, and
+  SendGrid holds a message for 72 hours at most.
+
+**Every message has a deadline.** "The food bank is closed today" must not arrive three days later,
+because a limit was reset.
+
+- The module gives it, and the person who approves the message sees it: "Not after Sunday, 9:00". Core
+  refuses a message without one, or with one more than seven days after the handover.
+- Core looks at it when it takes the message up, and again right before submission.
+- **After it nothing is sent,** whatever held the message: a limit, an outage of the provider, People not
+  answering, or a pause. When the obstacle is gone, only what is still in time goes out, the earliest
+  deadline first.
+- **It is never dropped in silence.** The state is *Not sent: its time had passed*, with what held it. The
+  module shows it among the message's results, and Settings → Email shows the owner how many there were.
+  To send it anyway is a new decision of a person, with a new deadline.
+- **The deadline ends at our side.** Mail that was taken can still arrive later, because mail servers keep
+  trying (*Context*). Where a provider can stop in time, its module passes the deadline on. A message
+  that is only true for a day therefore says which day (DESIGN §18A.5).
+
+### 8. Limits
+
+**Church mail and texts**
+
+- Ekklesia has no allowance of its own. The route's limits are the provider's, and those the owner sets:
+  recipients a day, and for a paid provider an amount of money a month.
+- **Reaching a limit holds messages until their deadline** (§7). Staff see what waits and until when.
+- **A module can ask before sending** what a number of messages would meet: how many go now, how many
+  wait until when, and how many would then be too late. So staff learn it before they press Send.
+- A sudden large send, far above what the church normally sends, is held until a person confirms it.
+
+**Account mail can't be locked out by any of it.** Someone who can't reset a password can't fix a limit
+either.
+
+- **Nothing that stops church mail stops account mail:** not a limit, an amount of money, a pause, a held
+  send, a switched-off kind, or an opt-out mark of Core's (ADR 0150 §4). It isn't in the queue, so it waits
+  behind nothing.
+- **A quota shared at the provider is kept from running out.** When both routes use one provider or one
+  mail server, church mail stops before the daily limit that the provider's module or the owner states,
+  and the rest is left for account mail. If the provider refuses all the same, Core's own SMTP is used
+  where it is set up (§2).
+- **No total for the whole installation stops it.** Anyone can open the sign-in page, so such a total
+  would let a stranger lock everybody out. Its limits against abuse are per visitor, as today (0038), and
+  per account. An unusual total warns the owner and stops nothing.
+- **When both routes use one provider, Settings → Email says what that means:** a provider that blocks a
+  church for its newsletter blocks its password resets as well. The owner decides.
+- What needs no email at all stays: the owner's reset at the terminal (0117).
+
+### 9. Restores and moves
+
+- A restore that only proves a backup never sends (0107 §6 says so for mail; this makes it a rule of the
+  queue).
+- **After a real restore, nothing that was waiting in the backup is sent by itself.** The backup can't
+  know what went out after it was made. Those messages are held, and staff decide.
+- During a move only the installation in charge (0136) sends or takes reports.
+
+### 10. What is kept in the queue
+
+A queued message holds a rendered text, which may be personal. It is encrypted (0081) and removed as soon
+as the message is submitted, cancelled, or expired. What stays is the record of ADR 0150. Until encryption
+is active (Stage 2.5b) no real person's data goes through the queue, as for People and Roster.
+
+## What is approved, and what is not decided
+
+**Approved by the maintainer:** the split of §1; separate routes; explicit capabilities; the six states;
+no automatic repeat after an empty lookup; no promise of exactly once; undo before submission only; SMTP
+kept; SendGrid as the first email API; no provider required; deadlines, with what expired reported as not
+sent; bulk limits that never stop account recovery; and a handover without transactions or table access
+between modules.
+
+**Not decided, with what is recommended:**
+
+| Question | Recommended |
+| --- | --- |
+| Does plain SMTP ever leave Core? ROADMAP §3.3 plans it (2026-12-20). The account route may not depend on a module (2026-12-27) | It stays in Core for good |
+| The manifest version that adds the provider's and the sender's declarations | The one that is open when this is built |
+| How long the undo time is, and how long a queue waits before a retry | 30 seconds; 1, 5, 15, then 60 minutes |
+| The longest deadline | Seven days after the handover. A longer wait belongs in the module's schedule |
+| How much of a shared daily quota is left for account mail | A tenth, and at least 100 messages |
+| Reports without a public address, as in a local installation | Ask the provider now and then where it can be asked; otherwise *Sent* stays |
+| What a normal and a sudden large send is | Decided with real use |
+| Who gets a reply to a text, for a shared inbox later | Core passes it on, People says whose number it is, and Communications holds the inbox. A decision of its own, when it is built |
+
+## Consequences
+
+- Any module can send without knowing a provider, and a church can change providers without changing one.
+- Church mail works on a church's own SMTP, with nothing bought. It then shows *Sent*, never *Delivered*.
+- Some messages end as "We can't tell". That is less comfortable than a guess, and true.
+- Core gains a queue, its worker, and two tables. It gains no knowledge of people, content or providers.
+- Installed modules are trusted code in the API's process (0084 §3). A module that opens a connection of
+  its own can go around all this. The manifest's list of outside connections and review are what catch
+  that, not this contract.
+
+## How it would be proven
+
+- A provider for tests that can be told to answer each of the four ways, to stop in between, and to send
+  reports late, twice, in the wrong order, or never.
+- The process is ended at every step around a submission: nothing is ever submitted twice.
+- The module's transaction is rolled back, and the process ended, at every step of a handover: there is
+  never a module's record without its delivery, or the reverse. The same portion handed over twice makes one
+  delivery each.
+- A send that meets a limit, with a deadline before the limit resets: nothing goes out afterwards, and
+  every message says why.
+- Church mail has used up every limit, is paused, and has marked the owner's address: the owner's password
+  reset still arrives.
+- A restored backup with waiting messages sends none.
+- With every module stopped, a password reset arrives.
+- Core's source has no provider's name in it.
+
+## Alternatives considered
+
+- **Look a message up, and send it again when it isn't there.** Rejected by the maintainer, for the reason
+  in *Context*.
+- **Core draws the providers' settings.** Rejected by the maintainer: Core would have to know each one.
+- **A handover by event or by polling the module's table.** The first needs an event service that modules
+  don't have (0075), and the second makes Core read a module's table. The transaction of 0096 already does
+  more with less.
+- **Hold a message for as long as it takes.** Late news is worse than none, and nobody would know why it
+  arrived then.
+- **Each module talks to a provider itself.** Every module would have the keys, and nobody could enforce
+  an opt-out.
+- **One route for everything.** A newsletter that gets an address blocked would take password resets
+  with it.
+- **Use the provider's templates, schedules and lists.** The church's messages would live at the
+  provider, and changing it would mean starting over.
