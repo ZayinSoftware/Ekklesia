@@ -126,6 +126,29 @@ describe("when_unlocked, as the backup share suite defines it", () => {
   });
 });
 
+describe("the backup share suite's nightly timer", () => {
+  it("is only set up when neither it nor the anchors' timer can tick before the section ends", async () => {
+    // #304, #393: what a real tick does first, or holds the lock for, the section's own steps then miss.
+    const text = await script();
+    const section = text.slice(text.indexOf("\n# 8. The nightly backup's timer"));
+    const wait = /^to_next_tick=.*\n.*\|\| sleep "\$to_next_tick"$/mu.exec(section);
+    expect(wait?.index).toBeLessThan(section.indexOf("run_step backup-schedule"));
+    const slept = async (now: number) => {
+      const { stdout } = await run("bash", [
+        "-c",
+        `date() { echo ${now}; }; sleep() { echo "$1"; }\n${wait?.[0]}`,
+      ]);
+      return Number(stdout.trim());
+    };
+    const mark = 1_798_380_000;
+    expect(mark % 300).toBe(0);
+    // Set up right after a mark, or with two minutes left. Otherwise it waits for the mark to pass.
+    expect(await Promise.all([0, 1, 180, 181, 299].map((late) => slept(mark + late)))).toEqual([
+      0, 0, 0, 119, 1,
+    ]);
+  });
+});
+
 describe("the backup share suite's takeover and tunnel parts", () => {
   /** The parts' lines, from the takeover part's block to the end, numbered as in the script. */
   async function takeoverPart() {
