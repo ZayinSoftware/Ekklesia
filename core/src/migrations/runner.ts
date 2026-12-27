@@ -22,6 +22,7 @@ export type MigrationRunnerErrorCode =
   | "MIGRATION_LOCK_FAILED"
   | "MIGRATION_LOCK_TIMEOUT"
   | "MIGRATION_OBJECTS_NOT_ALLOWED"
+  | "MIGRATION_PLAN_CHANGED"
   | "MIGRATION_PRIVILEGES_FAILED"
   | "MIGRATION_PROTECTIONS_FAILED"
   | "MIGRATION_ROLE_INVALID"
@@ -211,10 +212,11 @@ export interface PlanModuleMigrationsOptions {
 export interface ApplyModuleMigrationsOptions extends PlanModuleMigrationsOptions {
   readonly approvals?: MigrationApprovalProvider;
   /**
-   * Whether every pending migration needs an exact approval, not only a destructive one: then what is
-   * applied is what was approved, and a plan that has changed since is refused whole (ADR 0143 §4).
+   * Whether the approvals are a whole plan: the pending migrations, read under the migration lock, must be
+   * exactly the approved ones, destructive or not. A plan that has since grown, shrunk or changed is
+   * refused whole, one with nothing left to apply included (ADR 0143 §4).
    */
-  readonly approveEveryMigration?: boolean;
+  readonly exactPlan?: boolean;
   readonly lockTimeoutMs?: number;
   /**
    * Split-role mode (ADR 0084). The transaction first confirms it runs as `ownerRole`, and after the
@@ -249,6 +251,8 @@ const errorMessages: Readonly<Record<MigrationRunnerErrorCode, string>> = Object
   MIGRATION_LOCK_TIMEOUT: "Timed out while waiting for the Ekklesia migration lock.",
   MIGRATION_OBJECTS_NOT_ALLOWED:
     "A module migration created an object no module may create; nothing was committed (database trust boundaries P3).",
+  MIGRATION_PLAN_CHANGED:
+    "An approved migration is no longer pending, so the approved plan is not applied.",
   MIGRATION_PRIVILEGES_FAILED:
     "Database privileges could not be reconciled; nothing was committed. Run pnpm doctor for the cause.",
   MIGRATION_PROTECTIONS_FAILED:
@@ -637,12 +641,12 @@ function approvalRequest(migration: DiscoveredModuleMigration): MigrationApprova
 async function preflightApprovals(
   pending: readonly DiscoveredModuleMigration[],
   provider: MigrationApprovalProvider,
-  every: boolean,
+  exactPlan: boolean,
 ): Promise<void> {
   const required = Object.freeze(
-    pending.filter((migration) => every || migration.approvalRequired).map(approvalRequest),
+    pending.filter((migration) => exactPlan || migration.approvalRequired).map(approvalRequest),
   );
-  if (required.length === 0) {
+  if (required.length === 0 && !exactPlan) {
     return;
   }
 
@@ -679,6 +683,9 @@ async function preflightApprovals(
     if (!approvalKeys.has(key)) {
       throw runnerError("MIGRATION_APPROVAL_REQUIRED", request.identity);
     }
+  }
+  if (exactPlan && approvalKeys.size !== required.length) {
+    throw runnerError("MIGRATION_PLAN_CHANGED");
   }
 }
 
@@ -743,7 +750,7 @@ export async function applyModuleMigrations(
     await preflightApprovals(
       pending,
       options.approvals ?? denyAllMigrationApprovals,
-      options.approveEveryMigration ?? false,
+      options.exactPlan ?? false,
     );
 
     const privileges = options.privileges;
