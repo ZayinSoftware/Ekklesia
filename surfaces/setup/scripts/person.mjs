@@ -144,7 +144,7 @@ const DOORS = {
 /** The setup page, and how a person answers each of its screens. */
 function setupPage({ page, shot }) {
   const press = (name) =>
-    page.getByRole("button", { exact: typeof name === "string", name }).click();
+    page.getByRole("button", { exact: typeof name === "string", name }).click({ timeout: 30_000 });
   const fill = (label, value) => page.getByLabel(label, { exact: true }).fill(value);
   const read = (where) =>
     page
@@ -179,7 +179,13 @@ function setupPage({ page, shot }) {
 
   /** Until the other server is off, or has been moved from. */
   const stillRunning = async () => {
-    await press(options.anyway ? "Restore anyway" : "Check again");
+    const name = options.anyway ? "Restore anyway" : "Check again";
+    // Not while the server is still looking.
+    const button = page.getByRole("button", { exact: true, name });
+    if (!(await button.isEnabled({ timeout: 2_000 }).catch(() => false))) {
+      return false;
+    }
+    await press(name);
     await page.waitForTimeout(3_000);
     return options.anyway;
   };
@@ -346,51 +352,60 @@ function setupPage({ page, shot }) {
       if (options.until !== undefined && at.includes(options.until)) {
         return;
       }
-      if (now !== answering && Object.hasOwn(answers, now)) {
-        if ((await answers[now]()) !== false) {
-          answering = now;
-          answered.add(now);
-          refusedAt = 0;
+      try {
+        if (now !== answering && Object.hasOwn(answers, now)) {
+          if ((await answers[now]()) !== false) {
+            answering = now;
+            answered.add(now);
+            refusedAt = 0;
+          }
+          continue;
         }
-        continue;
-      }
-      if (!Object.hasOwn(answers, now)) {
-        answering = "";
-      }
-      const wrong = await page.getByRole("alert").filter({ hasText: /\w/u }).count();
-      if (wrong === 0) {
-        refusedAt = 0;
-      } else if (at.includes("The server was interrupted") && interruptions > 0) {
-        interruptions -= 1;
-        await press("Continue");
-        // Once is enough: the screen stays until the server has answered.
-        await page.getByText("The server was interrupted").waitFor({ state: "detached" });
-      } else if (at.includes("This kit doesn't open") && kitAtHand() !== options.kit) {
-        refusedKit = true;
-        await press("Use another kit");
-        await page.getByRole("alert").waitFor({ state: "detached" });
-      } else if (at.includes("The other server is running again")) {
-        await press("Look for its newest backup");
-        await page.getByRole("alert").waitFor({ state: "detached" });
-      } else if (at.includes("Try again in a moment.") && patience > 0) {
-        patience -= 1;
-        await page.waitForTimeout(10_000);
-        answering = "";
-      } else {
-        refusedAt ||= Date.now();
-        if (Date.now() - refusedAt > 3_000 && retries > 0) {
-          retries -= 1;
-          refusedAt = 0;
-          await again();
-          await page.getByRole("button", { name: "Try again" }).waitFor({ state: "detached" });
-        } else if (Date.now() - refusedAt > 3_000) {
-          await page
-            .getByText("Details")
-            .click({ timeout: 2_000 })
-            .catch(() => {});
-          await shot("stopped");
-          throw new Stopped(await words());
+        if (!Object.hasOwn(answers, now)) {
+          answering = "";
         }
+        const wrong = await page.getByRole("alert").filter({ hasText: /\w/u }).count();
+        if (wrong === 0) {
+          refusedAt = 0;
+        } else if (at.includes("The server was interrupted") && interruptions > 0) {
+          interruptions -= 1;
+          await press("Continue");
+          // Once is enough: the screen stays until the server has answered.
+          await page.getByText("The server was interrupted").waitFor({ state: "detached" });
+        } else if (at.includes("This kit doesn't open") && kitAtHand() !== options.kit) {
+          refusedKit = true;
+          await press("Use another kit");
+          await page.getByRole("alert").waitFor({ state: "detached" });
+        } else if (at.includes("The other server is running again")) {
+          await press("Look for its newest backup");
+          await page.getByRole("alert").waitFor({ state: "detached" });
+        } else if (at.includes("Try again in a moment.") && patience > 0) {
+          patience -= 1;
+          await page.waitForTimeout(10_000);
+          answering = "";
+        } else {
+          refusedAt ||= Date.now();
+          if (Date.now() - refusedAt > 3_000 && retries > 0) {
+            retries -= 1;
+            refusedAt = 0;
+            await again();
+            await page.getByRole("button", { name: "Try again" }).waitFor({ state: "detached" });
+          } else if (Date.now() - refusedAt > 3_000) {
+            await page
+              .getByText("Details")
+              .click({ timeout: 2_000 })
+              .catch(() => {});
+            await shot("stopped");
+            throw new Stopped(await words());
+          }
+        }
+      } catch (error) {
+        // The page can go on by itself while somebody reaches for its button: an old server falls silent,
+        // or this one is back. What it shows now is answered next.
+        if (error.name !== "TimeoutError" || (await read("h1:visible")) === now) {
+          throw error;
+        }
+        answering = "";
       }
     }
   }
