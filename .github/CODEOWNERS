@@ -25,6 +25,7 @@
 /scripts/release-module-ranges.ts @jpeet1218
 /scripts/release-module-verifier.ts @jpeet1218
 /scripts/release-version.ts @jpeet1218
+/scripts/module-release/ @jpeet1218
 /scripts/publish-package-train.ts @jpeet1218
 /scripts/package-release.ts @jpeet1218
 /scripts/verify-provenance.ts @jpeet1218
