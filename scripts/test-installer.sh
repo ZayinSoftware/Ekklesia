@@ -4903,7 +4903,7 @@ github_publish_module() { # github_publish_module <version>: a draft release of 
 [[ "$(github_release 0.9.7)" == "false false false" ]] || fail "release 0.9.7 is not a mutable release on the test GitHub."
 [[ "$(github_release 0.9.21)" == "false false true" ]] ||
   fail "release 0.9.21 is not flagged as a full release on the test GitHub."
-pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's CA: 26 release cases of Ekklesia, 6 of a module in Signage's repository, and the pinned verifier's own release"
+pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's CA: 26 release cases of Ekklesia, 8 of a module in Signage's repository, and the pinned verifier's own release"
 
 # --- Release composition (S2a; ADR 0108 §18) ------------------------------------------------------
 
