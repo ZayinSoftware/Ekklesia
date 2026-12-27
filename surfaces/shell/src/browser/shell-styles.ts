@@ -2583,6 +2583,16 @@ html:has(.ek-shell-mobile-bar) {
   grid-template-rows: auto;
 }
 
+/* Room for a whole name beside Update. */
+.ek-shell-root[data-layout="compact"] .ek-shell-module-row {
+  gap: ${designToken("spacing.sm")};
+  padding-inline: ${designToken("spacing.md")};
+}
+
+.ek-shell-root[data-layout="compact"] .ek-shell-module-row__copy {
+  padding-left: ${designToken("spacing.xs")};
+}
+
 .ek-shell-root[data-layout="compact"] .ek-shell-module-card__end {
   grid-column: 2;
   min-height: 0;

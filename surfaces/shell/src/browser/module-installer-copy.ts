@@ -226,6 +226,9 @@ export const SLOW_LINE = Object.freeze({
 
 const NOTHING_CHANGED = "Nothing was changed.";
 
+/** "Calendar’s", and "Announcements’". */
+const whose = (name: string): string => `${name}’${name.endsWith("s") ? "" : "s"}`;
+
 /** What a module that didn't start left behind, by what was done to it. */
 function notStarted(action: ModuleActionKind, name: string): string {
   switch (action) {
@@ -290,7 +293,7 @@ export function failureCopy(
       return {
         again: true,
         text: notStarted(action, name),
-        ...(action === "update" ? { title: `${name}’s update didn’t start` } : {}),
+        ...(action === "update" ? { title: `${whose(name)} update didn’t start` } : {}),
       };
     case "NOT_UNDONE":
       return { again: false, text: "The server needs help. Ask the person who looks after it." };

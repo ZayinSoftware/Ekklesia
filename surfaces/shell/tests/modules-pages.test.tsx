@@ -559,6 +559,20 @@ describe("updating", () => {
     );
   });
 
+  it("writes the update of a module named in the plural as one does", async () => {
+    const open = { ...REQUEST, reason: "NOT_STARTED", state: "failed", verb: "update" } as const;
+    const server = createModuleServer({
+      installed: [{ ...INSTALLED.countdown, id: "announcements", name: "Announcements" }],
+      open: { ...open, reason: null, state: "working" },
+    });
+    server.request = { ...open, step: null };
+    await render(server, { view: "installed" });
+    await shows("module-change-failed");
+    expect(required("module-change-failed").querySelector("h2")?.textContent).toBe(
+      "Announcements’ update didn’t start",
+    );
+  });
+
   it("shows the update again when it isn't the one that was approved", async () => {
     const server = withCountdown({ update: UPDATE });
     await ask(server);
