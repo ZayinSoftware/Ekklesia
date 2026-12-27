@@ -46,37 +46,47 @@
   the backup run it follows. The states are:
   - **in charge:** this server runs the installation;
   - **released:** this server has stopped, and its last backup is the run named.
-- **Numbers only go up, and each is decided once.** A claim is made in three steps, each on the file
-  server's disk before the next begins (a flush):
-  1. **take the next number,** by creating its file;
-  2. **write the claim** into it;
-  3. **seal it,** by creating a second file, the number's seal.
-
-  The file server creates a file in one step and only where there is none (SMB's create), so exactly
-  one server takes a number, and exactly one makes its seal. **The server that made both has made the
-  claim,** from the seal on.
-- **What a reader sees:** a number without a seal is *pending* and counts for nothing, whatever is in
-  it. A sealed one that checks out is a claim. **The highest claim counts.** Nothing removes or changes
-  an earlier one: they are the history of where the installation ran.
-- **No number is taken above a pending one,** so a claim always follows the one that its server saw. A
-  server whose number is pending may have been cut off, or only be slow. Another one waits a minute,
-  and then **makes that seal itself,** which gives the number up, and takes the next, whatever the first
-  one had written. The minute only spares a slow writer. It decides nothing: whenever the first server
-  goes on, a minute or a day later, the seal is there, so its claim has failed, and it knows.
-- **A server that was cut off while it claimed never guesses.** Whether its seal was made by itself or
-  by another can't be told afterwards. So it does not go on from that claim, nor back to an earlier
-  one of its own: it stays stopped, or isolated, and claims anew with the next number. Every server but
-  the one that knows it gave the number up counts a sealed claim that checks out, so the doubt keeps
-  servers stopped and never starts one.
-- **Nothing else is asked of the file server.** Renaming a complete file onto a free name would look
-  simpler, but a file server may carry that out as a look and then a rename, between which another
-  one fits. What a mount remembers of the share does not matter either: a server that acts on an old
-  view finds the number taken.
+- **Numbers only go up, and each has one lasting outcome:** it counts, or it was given up. A claim is made
+  in three steps, each on the file server's disk before the next begins (a flush):
+  1. **take the next number,** by creating its file, `<number>.claim`;
+  2. **write the whole claim** into it, authenticated. From here on it is never written again;
+  3. **decide it,** by creating `<number>.outcome`, **as a file: the claim counts.** Only the server that
+     did steps 1 and 2 ever makes that file, and only once step 2 is known to be on the disk, so a claim
+     that counts is always the finished one.
+- **A number without an outcome is given up by creating the same name as a directory.** The file server
+  creates a name in one step and only where there is none, a file or a directory alike (SMB's create). So
+  of a server that decides its claim and all that would give it up, exactly one succeeds, once, for good.
+- **Every reader sees the same,** at any time and after any restart, since the outcome says it by what it
+  is, not by who made it or who remembers what. A file: the claim counts. A directory: it is void,
+  whatever is written in it, and can never count later. Neither yet: it counts for nothing so far.
+  **The highest claim that counts says who is in charge.** Nothing removes or changes an earlier one: they
+  are the history of where the installation ran, and each names the digest of the one that counted
+  before it.
+- **No number is taken above one without an outcome,** nor before the outcome of the highest is on the
+  file server's disk, which whoever goes on above it makes sure of. So a claim always follows the one its
+  server saw. The server that took a number without an outcome may have been cut off, or only be slow:
+  another one waits a minute, then gives the number up. The minute only spares a slow writer. It decides
+  nothing: whenever the first server goes on, a minute or a day later, it finds the directory there and
+  knows that its claim is void.
+- **A server that was cut off while it claimed, or got no answer, reads what became of it.** It counts:
+  this server goes on from it. It was given up, or this server gives it up itself now: then what counted
+  before still stands, for this server as for every other. Before a server starts or stops anything by a
+  claim of its own, that claim's outcome is on the file server's disk.
+- **While it can't be told, nothing starts.** When the file server doesn't answer, or a claim that counts
+  can't be read or doesn't check out, no earlier claim is taken in its place: a move, a cancel and a
+  takeover stop there, and the server stays offline or isolated. What brings the installation back then is
+  a takeover for which a person has confirmed that no other server runs (§8), with a claim of its own above
+  the one that can't be read. Only the server that was running the installation all along goes on, and says
+  so, as when the backup place can't be read at all (§2): one damaged file must not take a church offline.
+- **Nothing else is asked of the file server** than that create and that flush. Renaming a complete file
+  onto a free name would look simpler, but a file server may carry that out as a look and then a rename,
+  between which another one fits. What a mount remembers of the share does not matter either: a server that
+  acts on an old view finds the number taken, or its outcome made.
 - **A server whose backups go to another place** from now on (0135 §7) says so in its last claim at the
-  old one: it stays in charge, and its reason is that it left. At the new place it claims anew.
+  old one: it stays in charge, and its reason is that it left. At the new place it makes a first claim.
 - **Claims are authenticated** with a key made with the first one. It is kept in the installation's
   configuration, so each backup carries it to the next server. A file that does not check out is
-  reported, and never counts as a claim. Each names the digest of the one before.
+  reported, and never says who is in charge.
 - **The server** is known by its machine's identity, as a storage verification is (0102 §16), with a
   random number of its own that no backup holds.
 - **Every installation with backups has claims:** the first is written when its backups are set up,
@@ -87,7 +97,9 @@
   §15 applies to it as it stands, the share's new password included, which also keeps it out of the
   repositories.
   - **An upgrade from one** writes the first claim only when it can't be rolled back any more. So no
-    claim ever stands for a server whose release doesn't look.
+    claim ever stands for a server whose release doesn't look. If there are claims by then that its key
+    doesn't open, a copy of this server made them: it stops there until a person confirms that no other one
+    runs.
   - **A backup made by one** is restored by that release, at the terminal (0135 §10), under 0102 §15 as
     it stands. Claims that are there already are not that release's to read: the server that has them
     has to be turned off.
@@ -125,7 +137,8 @@ On the old server, from the setup page (0135 §8), or `ekklesia-install move`:
 
 A loss of power in between is finished or undone by the next run: before the claim, the server starts
 as before; after it, it stays offline until it is cancelled. Cut off in the claim itself, it stays
-offline until the backup place says which of the two it is, and claims anew before it starts (§1).
+offline until the backup place says which of the two it is. If it can say neither yet, that number is
+given up first, and then the server starts as before (§1).
 
 ### 4. The new server takes over
 
@@ -174,7 +187,7 @@ On the old server, while its page is open, or by running the line there again:
   when, and offers §6.
 - **So a cancel and a takeover never both succeed,** and one of them always can. Cut off in the middle
   of it, by a power cut or a backup place that stops answering, the server stays offline, and the same
-  button goes on with the next number.
+  button goes on: from the claim that it made, if that counts, or else with the next number.
 - If the backup place cannot be reached, there is no claim to win. The page says so, and offers §6's
   last row.
 
@@ -263,6 +276,9 @@ either. **This is a choice between two dangers, and accepting this ADR makes it:
   own backup. A shorter time makes the first worse, a longer one the second (§8).
 - **One file for a claim, passed over after a minute.** A server that hangs for longer than that and
   then goes on would find its claim complete, while another has taken over.
+- **One and the same mark for a claim that is made and for one that is given up.** The server that made it
+  knows which of the two it meant, and no other does: one server would go on from a claim that others
+  take for void, and the next claim would name a different one before it, depending on who writes it.
 - **A lock file with a time limit.** It has to compare clocks, and a server that slept past its limit
   still believes it holds the lock. Numbers that only go up need no clock.
 - **restic's own locks.** They protect a repository during an operation, and are removed by hand when
@@ -279,8 +295,14 @@ On two running servers and one share, in the plan's scenarios:
 - cancel and takeover at the same moment, repeated: exactly one succeeds, every time, on the real
   mount and against more than one SMB server;
 - a server held up between any two of the three steps of a claim for longer than another one waits, and
-  then let go, and one that is cut off there for good: at most one is ever in charge, the late one says
-  that it is not, and a claim can still be made after;
+  then let go, one that is cut off there for good, and one that gets no answer to any of them: at most one
+  is ever in charge, the late one says that it is not, and a claim can still be made after;
+- **the same history for everybody,** after each of those and for a claim that counts as well as one that
+  was given up: both servers, a third one that was not there, and a reader that shares no code with them
+  name the same claims, the same one in charge, and the same one before each, also once each server was
+  restarted. A server that decides its claim at the same moment as another gives it up, repeated, on two
+  mounts of a real SMB server: one of the two, and both mounts and a third say which;
+- a claim that counts and can't be read: no move, cancel or takeover goes on from the one before it;
 - **a partition:** the old server cut off from the backup place and still serving, while the new one
   reaches it. Where its address answers, the new one refuses. Where it does not, nothing goes on without
   the person's confirmation, and once the old one can read the backup place again it stops within a
