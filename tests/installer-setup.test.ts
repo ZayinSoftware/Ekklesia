@@ -565,6 +565,7 @@ describe("a request", () => {
       "INSTANCE=main",
       "OWNER_EMAIL=later",
       "PASSWORD_BREACH_CHECK=off",
+      "PRERELEASE=yes",
       "RELEASE=0.2.12",
     ];
     beforeEach(() => says("public-names", "zone gracechurch.example", `name ${APP} missing`));
