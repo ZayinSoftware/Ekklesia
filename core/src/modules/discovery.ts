@@ -144,6 +144,12 @@ export interface ModuleDiscoveryOptions {
   readonly modulesDirectoryRequired?: boolean;
   readonly platformVersion: string;
   /**
+   * True when a module is looked at on its own, before it is installed: a required module or
+   * capability that is not beside it is then no issue, as only the modules it is installed with can
+   * answer that. Anything that runs modules, or decides whether an installation may, leaves it out.
+   */
+  readonly requirementsAnsweredLater?: boolean;
+  /**
    * Which rules for protected levels apply (`protectedLevelRefusal`). Omitted, it is production, so
    * nothing is relaxed by omission. While the owner bypass exists the environment changes nothing:
    * protected levels are refused everywhere.
@@ -968,7 +974,7 @@ export async function discoverModules(
       )) {
         const dependency = modulesById.get(dependencyId);
         if (!dependency) {
-          if (dependencyKind === "required") {
+          if (dependencyKind === "required" && !options.requirementsAnsweredLater) {
             issues.push({
               code: "MODULE_DEPENDENCY_MISSING",
               message: `Required module ${dependencyId} is not installed.`,
@@ -998,7 +1004,7 @@ export async function discoverModules(
       )) {
         const provider = capabilityProviders.get(capability);
         if (!provider) {
-          if (dependencyKind === "required") {
+          if (dependencyKind === "required" && !options.requirementsAnsweredLater) {
             issues.push({
               code: "MODULE_CAPABILITY_MISSING",
               message: `Required capability ${capability} is not installed.`,

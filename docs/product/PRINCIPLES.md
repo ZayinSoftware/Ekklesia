@@ -168,7 +168,7 @@ Inline rename should retain the preview, card position, and name-row geometry. R
 
 Changing a value from inherited to custom must not scatter adjacent controls or make labels jump. At narrow widths, deliberate wrapping is acceptable when the hierarchy stays clear and controls remain usable. Test the changed state, not only the initial layout.
 
-Keep loaded context visible during local requests. Preserve useful scroll position, filters, sorting, and focus when returning to a collection. Meaningful pages have real routes; refresh and Back/Forward must preserve the user's place as specified by DESIGN. Validate return destinations in cross-surface workflows.
+Keep loaded context visible during local requests. Preserve useful scroll position, selection, filters, sorting, and focus when returning to a collection or a module. Navigation is not cancellation: going somewhere else never discards work or asks about it. Meaningful pages have real routes; refresh and Back/Forward must preserve the user's place as specified by DESIGN. Validate return destinations in cross-surface workflows.
 
 A background refresh must not silently overwrite active work. When concurrent changes cannot be reconciled safely, explain the conflict and provide a recovery choice.
 
@@ -178,7 +178,7 @@ An item appearing in its new place is often sufficient confirmation of a move. S
 
 Toasts are permitted under DESIGN when they add useful information beyond the changed UI. Their default is top center with approximately three seconds minimum display time, longer for longer messages. They must not obscure navigation, the current control, or important content. This document does not replace that policy with a blanket toast ban or treat a reported implementation as a new locked decision.
 
-Critical or blocking errors remain persistent until acknowledged or resolved. Errors should explain what failed, what was preserved, and what the user can do. Distinguish **Saving**, **Saved**, **Failed to save**, and **Pending sync**; do not report success before persistence is known.
+Critical or blocking errors remain persistent until acknowledged or resolved. Errors should explain what failed, what was preserved, and what the user can do. Distinguish **Saving**, **Saved**, **Not saved yet** (waiting to be sent, and tried again), and **Not saved** (the person has to do something); do not report success before persistence is known.
 
 Show progress for work that takes time when reliable progress is available. Empty states should distinguish no content, no search results, missing permission, and an unavailable provider. Avoid turning every routine interaction into an interruption.
 
@@ -223,9 +223,9 @@ Phone, tablet, and desktop must support normal administration intentionally. Lar
 
 Use shared semantic tokens and components. First-party UI uses Lucide icons as specified by DESIGN and ADR 0058, with readable or accessible labels. Core typography stays controlled by the design system; theme configuration must not become arbitrary Dashboard CSS.
 
-Support light, dark, and system appearance. System is the default, personal appearance preferences sync across devices, and reduced motion follows the system unless the user overrides it. Instance branding supplies normal visible identity; do not hard-code Ekklesia branding into ordinary user workflows.
+Support light, dark, and system appearance. System is the default, personal appearance preferences sync across devices, and reduced motion and reduced transparency follow the system unless the user overrides them. Instance branding supplies normal visible identity; do not hard-code Ekklesia branding into ordinary user workflows.
 
-The shell owns global navigation. Modules contribute primary sub-navigation to the shared sidebar and preserve the same conceptual hierarchy in the mobile drawer. Local resource tabs are appropriate within one detail view. Dashboard navigation groups and Overview layout remain church-global; this document does not introduce personal layout customization.
+The shell owns global navigation. Modules contribute primary sub-navigation to the shared sidebar and preserve the same conceptual hierarchy on a phone. Local resource tabs are appropriate within one detail view. Dashboard navigation groups and Overview layout remain church-global; this document does not introduce personal layout customization. The side the navigation is on and the amount of glass are a person's comfort settings, like light or dark, not a layout of their own.
 
 Ownership must remain explicit:
 

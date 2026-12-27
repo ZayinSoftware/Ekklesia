@@ -89,6 +89,7 @@ describe("a move", () => {
       "stop ekklesia-main stopping",
       "stop ekklesia-main_backup stopping",
       "unmount stopping",
+      "module units stopped",
       "timers stopped",
     ]);
     const claim = await claimed(share, 2);
