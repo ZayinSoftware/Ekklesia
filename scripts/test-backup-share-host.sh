@@ -294,7 +294,8 @@ docker build -q -t "$image" -f "$repository_root/scripts/backup-share-server.Doc
 # shares a snapshot. Both are defined from the start: a server process already serving this host's
 # connection (the kernel's client shares one between mounts) never learns of a share added later.
 start_server() {
-  docker run -d --name "$1" -p "$2:445:445" -e "SHARE_PASSWORD=${password}" -e "ENCRYPT=$3" "$image" sh -ec '
+  docker run -d --name "$1" -p "$2:445:445" -e "SHARE_PASSWORD=${password}" -e "ENCRYPT=$3" \
+    --tmpfs /srv/full:size=1m,mode=1777 "$image" sh -ec '
     adduser -D -H -u 1500 backup
     printf "%s\n%s\n" "$SHARE_PASSWORD" "$SHARE_PASSWORD" | smbpasswd -a -s backup >/dev/null
     mkdir -p /srv/backups /srv/snapshot && chown backup /srv/backups
@@ -302,7 +303,8 @@ start_server() {
       "server smb encrypt = $ENCRYPT" "map to guest = never" "disable netbios = yes" "smb ports = 445" \
       "load printers = no" "printing = bsd" "printcap name = /dev/null" "disable spoolss = yes" \
       "[backups]" "path = /srv/backups" "read only = no" "valid users = backup" \
-      "[snapshot]" "path = /srv/snapshot" "read only = yes" "valid users = backup" >/etc/samba/smb.conf
+      "[snapshot]" "path = /srv/snapshot" "read only = yes" "valid users = backup" \
+      "[full]" "path = /srv/full" "read only = no" "valid users = backup" >/etc/samba/smb.conf
     exec smbd --foreground --no-process-group --debug-stdout' >/dev/null
   local waited=0
   until bash -c "</dev/tcp/$2/445" 2>/dev/null; do
@@ -447,6 +449,26 @@ fi
 ! findmnt -rn --mountpoint "$work/ekklesia-backup-share/.backup/unwritable" >/dev/null || fail "a share that can't be written to is still mounted."
 installer unwritable later "$step" >/dev/null 2>&1 || fail "BACKUP_SHARE=later did not clean up the share that can't be written to."
 pass "a share that can't be written to is refused and unmounted, and recorded nowhere"
+# A share filled to its last block, as old backups fill one: the check's own file doesn't fit.
+docker exec "${servers[0]}" sh -c 'dd if=/dev/zero of=/srv/full/old bs=4k 2>/dev/null' || true
+[[ "$(docker exec "${servers[0]}" df -Pk /srv/full | awk 'NR == 2 { print $4 }')" == 0 ]] || fail "the test's full share still has room."
+if output="$(installer full //127.0.0.1/full "$step" 2>&1)"; then
+  fail "a full share was taken as a new installation's backup destination."
+fi
+[[ "$output" == *"the backup share is full: a file could not be written there, so it was refused and unmounted."* ]] ||
+  fail "the refusal does not say that the share is full: ${output}"
+[[ ! -e "$work/etc/full/backup/destination" ]] || fail "a full share was recorded."
+installer full later "$step" >/dev/null 2>&1 || fail "BACKUP_SHARE=later did not clean up the full share."
+recovery='printf "mode=takeover\n" >"$(restore_record_file)"'
+output="$(installer full //127.0.0.1/full "${recovery}; ${step}" 2>&1)" ||
+  fail "a takeover was refused for a full share: ${output}"
+[[ "$output" == *"the backup share is full: not even a small file fits there."* ]] || fail "a takeover does not say that the share is full: ${output}"
+output="$(installer full //127.0.0.1/full 'backup_transport; echo; backup_share_write_check; echo; ls -A "$(backup_mount_point)"')"
+[[ "$output" == $'encrypted\nfull\nold' ]] || fail "the full share is not mounted, encrypted and left as it was: ${output}"
+docker exec "${servers[0]}" rm /srv/full/old
+[[ -z "$(installer full //127.0.0.1/full 'backup_share_write_check')" ]] || fail "the share still counts as full with room again."
+installer full //127.0.0.1/full 'remove_backup_mount "$(recorded_backup unit)"' >/dev/null || fail "the full share's mount could not be removed."
+pass "a share with no room for even the check's own file is refused for a new installation, and a takeover goes on with it, saying so"
 
 # 3. The transport, read from the live mount: without seal, not encrypted; with it, encrypted.
 manual="$work/ekklesia-backup-share/.backup/manual"

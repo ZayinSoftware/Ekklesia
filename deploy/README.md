@@ -684,9 +684,12 @@ With a share, the host needs systemd and cifs-utils (`mount.cifs`). The installe
 - **checks that a new share can hold backups** (ADR 0135 §9): it writes a small file of its own there
   (`.ekklesia-check-…`), reads it back and removes it, and reads the free space. A share that can't be
   written to, or whose files can't be removed, is refused the same way. So is one with less free than
-  this installation holds now, with 1 GiB to spare. Below 10 GiB to spare, the run says so. A share
-  that gives no sizes is taken as unknown, never as full. A takeover is never stopped by a full share,
-  since the old backups are what filled it: the run says so and goes on;
+  this installation holds now (its databases, files, module storage and configuration), with 1 GiB to
+  spare. Below 10 GiB to spare, the run says so. A share that gives no sizes is taken as unknown, never
+  as full, and so is an installation whose size could not be measured. A takeover is never refused for a
+  full share, since the old backups are what filled it: the run says so and goes on. Only when not even a
+  small file fits does it wait, with everything restored kept, before it adds this server's keys to the
+  repositories there: free some room on the share, and run the installer again;
 - **then records the destination** in `<ETC_ROOT>/<instance>/backup/destination`. From then on an
   install run never changes it: an answers file may repeat `BACKUP_SHARE` or leave it out. Until
   then, a corrected answer simply replaces a share that failed, and `later` removes what it left.
