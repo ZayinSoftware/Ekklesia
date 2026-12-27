@@ -93,10 +93,11 @@ USAGE
 #   problem, details  why it stopped: a word the page knows, and the installer's sentence
 #   reach, address    what was chosen, and where the installation is
 #   place             where backups go, as the person knows it
-#   backup, old       when the backup was made that is brought back, and whether the server it is from
-#                     still answers: running | off
+#   backup            when the backup was made that is brought back
+#   old, heard        the server it is from: running | stops | agreed | silent | switched-off | off
+#                     (setup_old), and since when a silent one gives no sign of life
 #   minutes, since    how long a move takes, and since when another server is in charge
-readonly SETUP_FACTS="stage job step problem details reach address place backup old minutes since installed backups"
+readonly SETUP_FACTS="stage job step problem details reach address place backup old heard minutes since installed backups"
 
 setup_fact() { marker_get "$setup_home/state" "$1"; }
 
@@ -162,7 +163,7 @@ setup_refuse() { # <problem> [<name> <text> ...]
 
 # Every request there is, each with a function of its own below. packages/setup-link/src/requests.ts has
 # their fields. `paired` is the connector's own, and the others are the page's.
-readonly REQUESTS="paired reach cloudflare router ports storage backups no-backups account kit kept code again certificate leave find older run old anyway restore network own token owner owner-kit move home"
+readonly REQUESTS="paired reach cloudflare router ports storage backups no-backups account kit kept code again certificate leave find older run old switched-off anyway restore network own token owner owner-kit move home"
 
 declare -A asked=()
 
@@ -1192,7 +1193,7 @@ setup_kit_check() { printf '%s/kit-check' "$setup_home"; }
 # setup_forget_backup: a new installation was chosen instead.
 setup_forget_backup() {
   rm -f -- "$(setup_backup)" "$(setup_restore_answers)" "$(setup_kit_check)" "${setup_home:?}/run" "$(setup_kit)" "$(setup_credentials)"
-  setup_facts_set backup "" old "" job "" step "" problem "" details ""
+  setup_facts_set backup "" old "" heard "" job "" step "" problem "" details ""
 }
 
 # The kit and the place it is for. What the kit opens there is known at once, and the newest backup is
@@ -1215,7 +1216,7 @@ request_find() {
   rm -f -- "$(setup_backup)"
   setup_answers_keep "$(setup_restore_answers)" RESTORE_SHARE "$share" RESTORE_SHARE_CREDENTIALS "$(setup_credentials)" \
     RESTORE_COMPUTER "$computer"
-  setup_facts_set place "${asked[label]}" backup "" old "" address "" reach ""
+  setup_facts_set place "${asked[label]}" backup "" old "" heard "" address "" reach ""
   setup_look ""
 }
 
@@ -1298,7 +1299,7 @@ setup_find() {
 # setup_found <the installer's exit status>: what the page says of the backup, or why there is none to
 # bring back.
 setup_found() {
-  local problem="" reach old said
+  local problem="" reach old heard said
   if (($1 != 0)); then
     said="$(sed -n 's/^ekklesia-install: //p' "$setup_log" | tail -n 1)"
     problem=server
@@ -1328,8 +1329,9 @@ setup_found() {
     setup_facts_set stage stopped problem "$problem" details "" backup "$(setup_backup_fact completed)"
     return 0
   fi
+  read -r old heard <<<"$old"
   setup_facts_set stage found job "" step "" reach "$reach" address "https://$(setup_backup_fact hostname)" \
-    backup "$(setup_backup_fact completed)" old "$old"
+    backup "$(setup_backup_fact completed)" old "$old" heard "$heard"
 }
 
 # setup_find_problem <the installer's sentence>: the word for it.
@@ -1359,25 +1361,37 @@ setup_reached() {
   esac
 }
 
-# setup_old <reach> <host name>: the server the backup is from: `off`; `stops`, one that runs and will
-# stop by itself, since it sees on the backup place that this one takes over (ADR 0136); or `running`,
-# one that will not: it is older than that, or cannot see the place. Fails when the network can't be
-# asked.
+# setup_old <reach> <host name>: the server the backup is from: `off`, when it said so itself; `stops`,
+# one that runs and will stop by itself, since it sees on the backup place that this one takes over
+# (ADR 0136); `running`, one that will not: it is older than that, or cannot see the place; or `silent`,
+# and since when, if that is known. That is no proof that it is off (ADR 0136 §8). Fails when the network
+# can't be asked.
 setup_old() {
-  local seen
+  local seen said
   seen="$(setup_old_server "$1" "$2")" || return 1
-  if [[ "$(setup_claims)" == running ]]; then printf stops; else printf '%s' "$seen"; fi
+  said="$(setup_claims)"
+  case "$said $seen" in
+  "running "*) printf stops ;;
+  *" running") printf running ;;
+  "released "*) printf off ;;
+  "off "*) printf 'silent%s' "${said#off}" ;;
+  *) printf silent ;;
+  esac
 }
 
-# setup_claims: what the claims on the backup place say of that server now (claims_old_server); nothing
-# without any, or when the place would not say.
+# setup_claims: what the claims on the backup place say of that server now (claims_old_server), after
+# `off` since when; nothing without any, or when the place would not say.
 setup_claims() (
   trap 'claims_close || true' EXIT
   claims_key_value="$(setup_backup_fact claims-key)"
   [[ -n "$claims_key_value" ]] || return 0
   install_id="$(setup_backup_fact installation)"
   claims_open "$(marker_get "$(setup_restore_answers)" RESTORE_SHARE)" "$(setup_credentials)" && claims_read || return 0
-  claims_old_server now
+  said="$(claims_old_server now)"
+  printf '%s' "$said"
+  if [[ "$said" == off ]] && age="$(claims_age "${claim[server]}")" && [[ -n "$age" ]]; then
+    printf ' %s' "$(date -u -d "-${age} seconds" +%Y-%m-%dT%H:%M:%SZ)"
+  fi
 )
 
 # setup_old_server <reach> <host name>: `running` when a server still answers for that name, or at the
@@ -1404,18 +1418,47 @@ setup_answers() {
     ${2:+--resolve "$1:443:$2"} "https://$1/api/v1/health/live" 2>/dev/null)" == 200 ]]
 }
 
+# setup_old_look: the server the backup is from, asked again; refused when the network can't be. What the
+# person said of it stays, as long as it is found the same: that it may stop, or is switched off.
+setup_old_look() {
+  local old heard
+  old="$(setup_old "$(setup_fact reach)" "$(setup_backup_fact hostname)")" || {
+    setup_refuse server
+    return 1
+  }
+  read -r old heard <<<"$old"
+  case "$old $(setup_fact old)" in
+  "stops agreed") old=agreed ;;
+  "silent switched-off") old=switched-off ;;
+  esac
+  setup_facts_set old "$old" heard "$heard"
+}
+
 # Whether the old server is off by now.
 request_old() {
-  local old
   [[ "$(setup_fact stage)" == found ]] || {
     setup_refuse stage
     return 0
   }
-  old="$(setup_old "$(setup_fact reach)" "$(setup_backup_fact hostname)")" || {
-    setup_refuse server
+  setup_old_look || return 0
+  setup_answer
+}
+
+# The person says that it is switched off, and stays off. Only for one that nothing is heard of: nobody
+# else can tell (ADR 0136 §8). One that answers after all is shown as it is. One that fell silent only
+# once this server had taken over is waited for no longer, and this one goes on.
+request_switched_off() {
+  if [[ "$(setup_fact stage) $(setup_fact job) $(setup_fact old)" == "stopped takeover silent" ]]; then
+    setup_facts_set old switched-off
+    setup_with_kit takeover
+    return 0
+  fi
+  [[ "$(setup_fact stage)" == found && "$(setup_fact old)" == silent ]] || {
+    setup_refuse stage
     return 0
   }
-  setup_facts_set old "$old"
+  setup_old_look || return 0
+  [[ "$(setup_fact old)" != silent ]] || setup_facts_set old switched-off
   setup_answer
 }
 
@@ -1433,20 +1476,15 @@ request_anyway() {
 # Brings it back. The old server is looked for once more: two never run as one installation. One that
 # stops by itself may still run, once that was agreed.
 request_restore() {
-  local name files old version zone account
+  local name files version zone account
   local -a chosen composition
   [[ "$(setup_fact stage)" == found ]] || {
     setup_refuse stage
     return 0
   }
   name="$(setup_backup_fact hostname)" files="$(setup_backup_fact storage-hostname)"
-  old="$(setup_old "$(setup_fact reach)" "$name")" || {
-    setup_refuse server
-    return 0
-  }
-  [[ "$old $(setup_fact old)" != "stops agreed" ]] || old=agreed
-  setup_facts_set old "$old"
-  [[ "$old" =~ ^(off|agreed)$ ]] || {
+  setup_old_look || return 0
+  [[ "$(setup_fact old)" =~ ^(off|switched-off|agreed)$ ]] || {
     setup_refuse running
     return 0
   }
@@ -1529,6 +1567,7 @@ setup_takeover() {
   local name status=0
   local -a kit=() provision=(tunnel-provision --answers "$(setup_answers_file)")
   [[ ! -f "$(setup_kit)" ]] || kit=(--kit "$(setup_kit)")
+  [[ "$(setup_fact old)" != switched-off || ! -f "$state_directory/claims-waiting" ]] || kit+=(--old-server-off)
   setup_install /dev/null "${kit[@]}" || status=$?
   if ((status == 0)) && [[ "$(setup_fact reach)" == tunnel ]]; then
     setup_facts_set step tunnel
@@ -1745,6 +1784,7 @@ setup_moved_problem() {
     printf unchecked
   else
     case "$2" in
+    *"audit checkpoint"*) printf unchecked ;;
     *"backup share"* | *"move's backup"*) printf backups ;;
     *"still stopping"*) printf busy ;;
     *) printf checks ;;
@@ -1865,6 +1905,11 @@ setup_worked() {
     fi
     # The account is there. What is left needs no password.
     setup_facts_set job install
+  fi
+  # The old server was to stop by itself, and did not say that it has (claims_take_over).
+  if [[ "$job" == takeover && "$reason" == *" gave no word that it has stopped"* ]]; then
+    setup_facts_set stage stopped old silent heard "" problem running details ""
+    return 0
   fi
   setup_facts_set stage stopped problem "$(setup_problem "$(setup_fact step)" "$job")" details "$reason"
 }
