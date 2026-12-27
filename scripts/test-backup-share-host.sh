@@ -355,17 +355,23 @@ read_directly() {
 mkdir -p "$work/read-only"
 
 # when_unlocked <command> <arguments...>: the command and its output, run again while it is refused
-# only because its instance's lock is held (#250), every 5 seconds for at most 5 minutes. From section
-# 15's install run on, C's and then D's own timers tick beside the test on real systemd, and the tunnel
-# part's installations' from their install runs on: the anchors' tick, every 5 minutes, holds the lock a
-# moment to write the report, and the 15-minute one while it runs. Every command that takes the lock of
-# an instance whose timers tick goes through it.
+# only because its instance's lock is held (#250), or did nothing because another anchors tick was
+# copying (#292), every 5 seconds for at most 5 minutes. From section 15's install run on, C's and then
+# D's own timers tick beside the test on real systemd, and the tunnel part's installations' from their
+# install runs on: the anchors' tick, every 5 minutes, holds the lock a moment to write the report, and
+# the 15-minute one while it runs. Every command that takes the lock of an instance whose timers tick
+# goes through it, and so does every anchors tick the test runs there: one that finds the timer's
+# holding the anchors' own lock leaves the copy to it, and succeeds before that copy is recorded.
 when_unlocked() {
   local output status attempt
   for attempt in $(seq 1 60); do
     status=0
     output="$("$@" 2>&1)" || status=$?
-    ((status != 0)) && [[ "$output" == *"another run of the installer holds instance "*"'s lock."* ]] || break
+    if [[ "$output" == *"The off-host anchors are being copied by another run; the next tick tries again."* ]]; then
+      status=1
+    elif ((status == 0)) || [[ "$output" != *"another run of the installer holds instance "*"'s lock."* ]]; then
+      break
+    fi
     sleep 5
   done
   printf '%s' "$output"
@@ -685,6 +691,15 @@ for call in PutObject "PutObject over an existing object" CopyObject DeleteObjec
 done
 pass "through the backup's storage identity, every write (put, copy, delete, bucket creation and removal, policy) is refused and changes nothing; listing and reading are allowed"
 
+# More rows than a pipe holds, as a church has after a while: the run reads its dump back whole (#241).
+sql="INSERT INTO ekklesia_core_verification (id, identifier, value, expires_at)
+  SELECT 'filler-' || n, 'filler-' || n, md5(n::text) || md5((n * 7)::text) || md5((n * 13)::text), now()
+  FROM generate_series(1, 5000) AS n"
+output="$(installer service //127.0.0.1/backups "${installation}; sql=$(printf '%q' "$sql")"'
+  read -r owner name <<<"$(owner_role_and_database)"
+  compose exec -T postgres psql --no-psqlrc --quiet --set ON_ERROR_STOP=1 --username "$owner" --dbname "$name" --command "$sql"' 2>&1)" ||
+  fail "the database could not be filled: ${output}"
+
 # The run itself, as the operator starts it.
 mkdir -p "$work/ekklesia-backup-share/service/modules/example/1.0.0"
 printf '{"id":"example"}\n' >"$work/ekklesia-backup-share/service/modules/example/1.0.0/ekklesia.module.json"
@@ -725,7 +740,8 @@ jq -e --arg run "$run" --arg database "$database" --arg files "$files" '
   .parts[1].part == "files" and .parts[1].snapshot == $files and .parts[1].mail == "none"' "$work/manifest.json" >/dev/null ||
   fail "the manifest does not name the run's parts: $(cat "$work/manifest.json")"
 postgres_image="$(sed -n 's/^[[:space:]]*image: \(postgres:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$repository_root/deploy/compose.yaml")"
-data dump "$database" /database.dump | docker run --rm -i --network none "$postgres_image" pg_restore --list >"$work/database.list" ||
+data dump "$database" /database.dump |
+  docker run --rm -i --network none "$postgres_image" sh -c 'pg_restore --list && cat >/dev/null' >"$work/database.list" ||
   fail "the database dump read back from the share is not one pg_restore reads."
 [[ "$(grep -c '^[0-9]' "$work/database.list")" == "$(jq '.parts[0].checks[0].entries' "$work/manifest.json")" ]] &&
   grep -q ' TABLE DATA ' "$work/database.list" || fail "the database dump read back from the share is not the one the manifest names."
@@ -762,6 +778,11 @@ pass "a run whose database cannot be read fails, is recorded as failed with why,
 
 # 8. The nightly backup's timer (decision B4, slice S6b), on real systemd. The timer ticks every 15
 # minutes; the tests start its service, as a tick does, rather than wait for one.
+# A tick of its own, or of the anchors' timer every 5 minutes, would do first what a step here starts, or
+# hold the instance's lock meanwhile (#304, #393). This section takes about a minute and removes both
+# timers, so it begins only with two minutes left before they could tick.
+to_next_tick=$((300 - $(date +%s) % 300))
+((to_next_tick >= 120)) || sleep "$to_next_tick"
 maintenance="ekklesia-service-0f3c2a1b-maintenance"
 slot_file="$work/ekklesia-backup-share/service/maintenance"
 installer service //127.0.0.1/backups "${installation}; compose_up postgres-again postgres" >/dev/null 2>&1 ||
@@ -1782,7 +1803,7 @@ pass "install takes C over: it leaves isolation, its backups continue in the run
 first_backup "$taken_state" ||
   fail "C's first backup, or its restore check, did not succeed by itself: $(cat "$taken_state/backup-status" "$taken_state/backup-check-status" 2>&1)"
 taken_run="$(sed -n 's/^run=//p' "$taken_state/backup-status")"
-output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.answers" 2>&1)" || fail "C's anchors tick failed: ${output}"
+output="$(when_unlocked bash "$installer" maintenance anchors --answers "$work/taken-install.answers")" || fail "C's anchors tick failed: ${output}"
 taken_anchor="$(sed -n 's/^snapshot=//p' "$taken_state/anchors-status")"
 mount -t cifs //127.0.0.1/backups "$work/read-only" -o "ro,vers=3.1.1,seal,credentials=$work/share-new.credentials" ||
   fail "the share could not be mounted read-only with the new password."
@@ -1842,7 +1863,7 @@ output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)
   fail "status still names a key the record does not, or does not show the removal: ${output}"
 output="$(when_unlocked bash "$installer" backup --answers "$work/taken-install.answers")" || fail "C's backup failed after the old keys' removal: ${output}"
 [[ "$output" == *"Backed up: run "*", complete and checked"* ]] || fail "C's backup did not complete after the old keys' removal: ${output}"
-output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.answers" 2>&1)" ||
+output="$(when_unlocked bash "$installer" maintenance anchors --answers "$work/taken-install.answers")" ||
   fail "C's anchors tick failed after the old keys' removal: ${output}"
 pass "maintenance keys on C, with R, R′ and the instance's name, removes the old host's keys: they open nothing, and C's backups and anchors go on ($(($(date +%s) - keys_started)) s)"
 
@@ -1943,7 +1964,7 @@ pass "rotate on C, given the share's new password, replaces every generated cred
 
 output="$(when_unlocked bash "$installer" backup --answers "$work/taken-install.answers")" || fail "C's backup failed after the rotation: ${output}"
 [[ "$output" == *"Backed up: run "*", complete and checked"* ]] || fail "C's backup did not complete after the rotation: ${output}"
-output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.answers" 2>&1)" ||
+output="$(when_unlocked bash "$installer" maintenance anchors --answers "$work/taken-install.answers")" ||
   fail "C's anchors tick failed after the rotation: ${output}"
 output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)" || fail "status of C failed: ${output}"
 [[ "$output" == *"Credentials:   last replaced at "* ]] || fail "status does not show the rotation: ${output}"
@@ -2372,7 +2393,7 @@ output="$(bash "$installer" status --answers "$work/taken-install.answers" 2>&1)
   fail "status does not say C was restored in place, and what is kept aside: ${output}"
 output="$(when_unlocked bash "$installer" backup --answers "$work/taken-install.answers")" || fail "C's backup after the in-place restore failed: ${output}"
 [[ "$output" == *"Backed up: run "*", complete and checked"* ]] || fail "C's backup after the in-place restore did not complete: ${output}"
-output="$(bash "$installer" maintenance anchors --answers "$work/taken-install.answers" 2>&1)" ||
+output="$(when_unlocked bash "$installer" maintenance anchors --answers "$work/taken-install.answers")" ||
   fail "C's anchors tick after the in-place restore failed: ${output}"
 pass "an in-place restore sets C's data aside, restores its run isolated, checks it against every anchors copy and C's own checkpoint file, acknowledges what was lost, and leaves isolation by an install run: the row written after the run is gone, and C's backups and anchors go on ($(($(date +%s) - in_place_started)) s)"
 

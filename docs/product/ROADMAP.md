@@ -453,7 +453,13 @@ Later modules that use displays follow the same flow and see the same display na
 
 The first module installer does **not** require a Marketplace.
 
-Initial workflow:
+*Updated 2026-12-26 ([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)):* the first version lists our own modules in Discover instead of taking a pasted address. The owner picks one. Installing from a pasted repository address comes when modules from other people are supported, and extends the same installer.
+
+First version:
+
+> **Settings → Discover → a module → Install**
+
+Later:
 
 > **Settings → Discover → Install from repository → Paste repository URL**
 
@@ -561,6 +567,8 @@ This is a desired behavior, not permission to ignore database compatibility. Mig
 
 A short reconnect of realtime clients may be acceptable. A manual full-service outage to install a normal module is not.
 
+*Updated 2026-12-26 ([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)):* the first version restarts the API by itself, for a moment, and undoes a change that fails. Two API revisions can't run side by side yet, so switching traffic between them stays the direction for later.
+
 ## 5.8 Signage becomes the reference module
 
 Refactor Signage to demonstrate the final module UX rules:
@@ -600,17 +608,17 @@ there, and nothing here interrupts it. **Owner** is the repository that implemen
 | Displays are globally owned and paired in Settings | Met: Settings → Devices and `/display/setup` ([ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md), [ADR 0138](../architecture/decisions/0138-devices-rooms-and-managed-computers.md)) | — | — | — |
 | Signage consumes displays instead of owning pairing identity | Partly met: pairing is in Settings → Devices, but Signage keeps its own roster and labels | Modules can read a display's platform identity and name ([#12](https://github.com/ZayinSoftware/Ekklesia/issues/12)) | Core | A shared Core capability for Track B's Signage work, delivered in a Core release first (§23) |
 | | | Signage selects existing platform displays and stops naming its own | Signage | Track B, Signage, once Core 0.2.12 is published (§23) |
-| A repository URL can be inspected and staged as a module | Not met: modules install from a pinned first-party catalog through the installer, and the Dashboard installer is deferred ([ADR 0102 §8](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)) | The repository-based installer (§5.5) | Core | Stage 1 completion milestone, in Track A |
+| A repository URL can be inspected and staged as a module | Not met: modules install from a pinned first-party catalog through the installer, and the Dashboard installer is deferred ([ADR 0102 §8](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md)) | The installer's own inspection and staging come first, from a list of our modules (§5.5, [ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)); a pasted address later | Core | Stage 1 completion milestone, in Track A; the pasted address when modules from other people are supported |
 | Requested access is understandable to a non-developer administrator | Not met: there is no approval step without the installer | The approval summary (§5.5) and update review (§5.6) | Core | Stage 1 completion milestone, in Track A |
-| Approved modules can be installed without a manual full API shutdown | Not met: changing modules is a controlled restart ([ADR 0048](../architecture/decisions/0048-generic-image-and-installed-module-storage.md)) | Safe activation (§5.7) | Core | Stage 1 completion milestone, in Track A |
+| Approved modules can be installed without a manual full API shutdown | Not met: changing modules is a controlled restart ([ADR 0048](../architecture/decisions/0048-generic-image-and-installed-module-storage.md)) | Safe activation: a short restart that happens by itself (§5.7, [ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)) | Core | Stage 1 completion milestone, in Track A |
 | Signage follows the same UI/installation rules future modules will follow | Partly met: Signage uses the shared UI packages and the module navigation contract, and is responsive | Platform displays (above); installing and updating through the Dashboard installer and module manager | Signage | Track B, Signage, for displays; acceptance against the installer is part of the Stage 1 completion milestone, in Track A, coordinated with Track B |
 | User-facing product branding is configurable and not hard-coded | Met: no shell screen names the product, and the owner sets the church's name, logo and sidebar choice in Settings at run time, shown on sign-in, in the sidebar, the tab title and the pairing screen (Stage 2.5a slice S4; [ADR 0046](../architecture/decisions/0046-installation-owned-branding.md)) | — (colours and theme editing, and the mobile app's and public website's branding in §3.1, come with those features; [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md) keeps theme editing out of 2.5a) | — | — |
 
 ### Stage 1 completion milestone
 
-*Decided by the maintainer, 2026-12-05.* The remaining Dashboard module installer work is one
-milestone of Stage 1, not a new numbered stage. It runs in **Track A, after Stage 2.5b and before the
-0.3.0 release gates** (§23). Its scope:
+*Decided by the maintainer, 2026-12-05; moved up on 2026-12-26 ([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)).*
+The remaining Dashboard module installer work is one milestone of Stage 1, not a new numbered stage. It
+runs **next in Track A, before Stage 2 resumes at M4** (§23). Its scope:
 
 - Repository-based module discovery, inspection and staging (§5.5).
 - Human-readable access approval and update review (§5.5, §5.6).
@@ -622,8 +630,8 @@ milestone of Stage 1, not a new numbered stage. It runs in **Track A, after Stag
 - Signage's acceptance against the completed module installation lifecycle, coordinated with Track B.
 
 It reuses Core's verified release, artifact-validation and migration infrastructure. All existing
-0.3.0 gates are unchanged. Implementation does not begin before then: Stage 2.5a remains the
-priority.
+0.3.0 gates are unchanged. The platform's own update in Settings → System comes after the module
+installer.
 
 ---
 
@@ -1892,7 +1900,7 @@ A module is not “done” merely because its happy-path UI works.
 
 ## Version 1 — repository installer
 
-Administrator supplies a supported repository URL.
+The owner picks one of our own modules from a list ([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)). Supplying a supported repository URL comes later, over the same installer.
 
 The platform:
 
@@ -1968,9 +1976,9 @@ This order can be changed intentionally, but downstream dependencies must be rev
 Stage numbers give **scope**; they no longer give **execution order**. Task numbers and milestone identifiers are unchanged. Work proceeds:
 
 1. Stage 2, M0–M3 — complete.
-2. Stage 2.5a — Installation and operational setup, including task 24a, moved forward (24a complete, 2026-11-30). It is **completed and released** before Track A begins, except Stage 2 tasks 50, 51 and 53, which begin once Core 0.2.12 is published *(updated 2026-12-26)*. Track B begins once Core 0.2.12 is published *(updated 2026-12-25 and 2026-12-26)*. Its current status is in the [Stage 2 implementation plan](../development/stage-2-implementation-plan.md).
+2. Stage 2.5a — Installation and operational setup, including task 24a, moved forward (24a complete, 2026-11-30). It is **completed and released** before Track A begins, except Stage 2 tasks 50, 51 and 53, which begin once Core 0.2.12 is published, and the Dashboard module installer, which comes next *(updated 2026-12-26)*. Track B begins once Core 0.2.12 is published *(updated 2026-12-25 and 2026-12-26)*. Its current status is in the [Stage 2 implementation plan](../development/stage-2-implementation-plan.md).
 3. Two tracks, in parallel:
-   - **Track A — Core.** Stage 2 resumes at M4 and completes M4–M9; then Stage 2.5b (governance establishment and protected-data activation); then the Stage 1 completion milestone, the Dashboard module installer (§5); the existing 0.3.0 release gates; then Stage 3.
+   - **Track A — Core.** First the Stage 1 completion milestone, the Dashboard module installer (§5; moved up 2026-12-26, [ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)); then Stage 2 resumes at M4 and completes M4–M9; then Stage 2.5b (governance establishment and protected-data activation); the existing 0.3.0 release gates; then Stage 3.
    - **Track B — operational modules and supporting infrastructure,** in this priority order:
      1. Signage
      2. Site Node and Fleet Agent
@@ -1988,7 +1996,7 @@ Operational module development no longer waits for all of Stage 2 to finish.
 - **When** *(updated 2026-12-25, Core ADR 0137, and 2026-12-26, Core ADR 0140)*:
   - **Module work, Track B, starts once Core 0.2.12 is published.** 0.2.11 was never published, and a pre-release counts. It does not wait for Stage 2.5a's open checks. Nothing here authorizes module implementation before that release.
   - **The open Stage 2.5a checks are due before the first real church installation goes into use.** §7 lists them. Until they are done, no installation holds a church's real data or runs its services, whatever modules are ready.
-  - **Track A is unchanged, except for three tasks:** Stage 2 resumes at M4 once Stage 2.5a is complete and released. Core's encryption tasks 50, 51 and 53, which People needs, start once Core 0.2.12 is published, and stay dormant in production until activation.
+  - **Track A is unchanged, except for three tasks and the module installer:** Stage 2 resumes at M4 once Stage 2.5a is complete and released. The Dashboard module installer comes before it, and doesn't wait for Stage 2.5a *(updated 2026-12-26, Core ADR 0143)*. Core's encryption tasks 50, 51 and 53, which People needs, start once Core 0.2.12 is published, and stay dormant in production until activation.
 - **What Track B builds against:**
   - the **latest published compatible Core release**, through the published `@ekklesia/*` SDK and capability contracts;
   - no divergent Core distribution, and no unpublished Core build in operational use;
@@ -2013,7 +2021,7 @@ Operational module development no longer waits for all of Stage 2 to finish.
 
 This is not authorization to begin Stage 2.6 module implementation before Core 0.2.12 is published *(updated 2026-12-25, Core ADR 0137, and 2026-12-26, Core ADR 0140)*. The two tracks start separately:
 
-- **Track A:** Core, beginning with Stage 2 M4, once Stage 2.5a is complete and released. Stage 2 tasks 50, 51 and 53 begin earlier, once Core 0.2.12 is published.
+- **Track A:** Core, beginning with Stage 2 M4, once Stage 2.5a is complete and released. Stage 2 tasks 50, 51 and 53 begin earlier, once Core 0.2.12 is published, and so does the Dashboard module installer (Core ADR 0143).
 - **Track B:** operational modules and their supporting infrastructure, beginning with Signage, once Core 0.2.12 is published.
 
 ---

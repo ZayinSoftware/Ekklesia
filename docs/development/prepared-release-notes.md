@@ -24,6 +24,40 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## The installer can verify a release again (#390)
+
+**For operators, important.** 0.2.12's installer refuses every release with `TRUST_ROOT_UNAVAILABLE`,
+its own included, on every server: to install, to upgrade, and for a module from a release. It stops
+before it makes or changes anything. The program that checks a release's signature could not reach
+Sigstore, because the image it runs in has no list of certificate authorities. It gets one now.
+0.2.12 itself can't be repaired. Install this release instead, verified from `main`'s checkout as the
+guide says ("Before a first install").
+
+No migration, and no API, permission, or module contract changes.
+
+## Backups no longer fail once the database has grown (#241)
+
+**For operators, important.** In 0.2.12, `ekklesia-install backup`, the nightly backup, and an upgrade's
+restore point fail with "the database could not be backed up and read back" once the database holds more
+than about 64 KB of compressed rows, and now and then before that. Nothing already backed up is lost,
+`status` says that the backup failed, and the last good backup still restores. But there is no newer one
+from then on. A failed run also left restic's lock on the repository for 30 minutes, which stopped
+`maintenance keys` and a prune meanwhile. A run now reads the whole dump back, not only its list.
+
+**Upgrading from 0.2.12 can fail for the same reason,** because 0.2.12's own installer makes the
+upgrade's restore point (#388). Run its `ekklesia-install backup` first:
+
+- **It succeeds:** this doesn't stand in the way of the upgrade. If the restore point fails all the same,
+  nothing was changed: run the upgrade again.
+- **It fails every time:** this installation can't be upgraded, to this release or a later one. The
+  upgrade stops before it changes anything, and 0.2.12 runs on as before. Install this release new
+  instead. Don't edit 0.2.12's installer: one with changes refuses to upgrade.
+
+Once this release is installed, check that the next backup succeeds, with `ekklesia-install status`, or
+make one at once with `ekklesia-install backup`.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Settings → Displays is now Settings → Devices, with rooms (ADR 0138)
 
 - **Every screen stays paired.** Nothing has to be set up again, and `/settings/displays` opens the new
@@ -75,6 +109,15 @@ the run stopped is found stopped.
 
 No migration, and no API, permission, or module contract changes.
 
+## A backup or check no longer stops over a container that has just ended (#332)
+
+**For operators:** a backup, a weekly restore check or a run of the installer could, now and then, stop
+with "a Docker container of project … exists that this installation did not create (or Docker could not
+say who did)", and say to choose another instance name, though nothing was wrong. It happened when one
+of the installation's own short-lived backup containers, such as the copy made every 5 minutes, ended
+at the moment the run looked at it. The run now looks again, and passes over a container that is gone.
+One that is still there and isn't this installation's is refused as before.
+
 ## Password-reset links are stored only as hashes (ADR 0121)
 
 **For operators. Migration `core:0027_password_reset_stored_hashed` is applied by `pnpm
@@ -95,6 +138,12 @@ Reading a field of the release check's result could race with the end of that re
 Such a run stopped before it acted on the verification, and running it again went on as usual.
 
 No migration, and no API, permission, or module contract changes.
+
+## The first backup always starts when the installer says so (#394)
+
+**For operators:** when backups are set up, the installer starts the first one as it ends. When another of
+the installation's own tasks was running at that moment, the first backup could start up to 15 minutes
+later. It now waits for that task, which takes a few seconds.
 
 ## Restoring an installation that was restored before, onto another host (#240)
 
