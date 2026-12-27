@@ -10092,7 +10092,8 @@ resolve_modules() {
     module_pins+=("${answers[$key]}")
   done
   if [[ -f "$(modules_file)" ]]; then recorded="$(sed -n 's/^pin=//p' "$(modules_file)")"; fi
-  if [[ -n "$(step_recorded_inputs modules 2>/dev/null || true)" &&
+  # Without its record, which modules are installed is not known: the modules step says that, and stops.
+  if [[ -f "$(modules_file)" && -n "$(step_recorded_inputs modules 2>/dev/null || true)" &&
     ${#module_pins[@]} -gt 0 && "$(printf '%s\n' "${module_pins[@]}")" != "$recorded" ]]; then
     note "the modules pinned in these answers are not the ones installed, and were ignored: once an installation is made, its modules are added and removed in its Dashboard (ADR 0143)."
     module_pins=()
@@ -10249,11 +10250,15 @@ module_package_identity() {
 }
 
 act_modules() {
-  local directory pin id version target sha256 file packages="$state_directory/module-packages" staging="$state_directory/module-staging" identity storage="$state_directory/modules" recorded_digest status problem listing
+  local directory pin id version target sha256 file packages="$state_directory/module-packages" staging="$state_directory/module-staging" identity storage="$state_directory/modules" recorded recorded_digest status problem listing
   local -A staged_digest=()
   # A selection already recorded as installed is never repaired, replaced or adopted: verify_modules
-  # has said what is wrong.
-  if [[ -n "$(step_recorded_inputs modules 2>/dev/null || true)" ]]; then
+  # has said what is wrong, or says it now where run_step did not ask, the pins not being the step's.
+  recorded="$(step_recorded_inputs modules 2>/dev/null || true)"
+  if [[ -n "$recorded" ]]; then
+    if [[ "$recorded" != "$(inputs_modules)" ]] && verify_modules; then
+      note "the record of this installation's modules names others than its modules step was done with."
+    fi
     die "this installation's modules are not as they were installed (see above). The installer never repairs, replaces or adopts module storage; nothing was changed."
   fi
   if ((${#module_pins[@]} == 0)); then

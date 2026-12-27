@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -1071,6 +1072,35 @@ describe("an install run after modules were changed in the Dashboard", () => {
     expect(output).toContain("are not the ones installed, and were ignored");
     const same = await installation.run(RESOLVE, { answers: { MODULE_1: pin("0.5.0", "b") } });
     expect(same.output).toBe(`PINS=${pin("0.5.0", "b")}\n`);
+  });
+
+  it("says that the record of the modules is gone, whatever pins it is given, and changes nothing", async () => {
+    const installation = await recorded(true);
+    const record = path.join(installation.work, "etc", "modules");
+    await rm(record);
+    for (const [given, answers] of [
+      ["the installed", { MODULE_1: pin("0.5.0", "b") }],
+      ["other", { MODULE_1: pin("0.4.0", "a") }],
+      ["no", {}],
+    ] as const) {
+      const { code, output } = await installation.run(
+        [
+          'source_revision="$(git -c safe.directory="$checkout" -C "$checkout" rev-parse HEAD)"',
+          // The step was done with the pin that is installed.
+          `module_pins=('${pin("0.5.0", "b")}')`,
+          'printf "inputs=%s\n" "$(inputs_modules)" >"$state_directory/steps/modules"',
+          "resolve_modules; step_number=0; run_step modules again",
+        ].join("\n"),
+        { answers },
+      );
+      expect(code, given).toBe(1);
+      expect(output, given).toContain(
+        `the record of this installation's modules (${record}) is gone.`,
+      );
+      expect(output, given).toContain("never repairs, replaces or adopts module storage");
+      expect(output, given).not.toContain("were ignored");
+      expect(existsSync(record), given).toBe(false);
+    }
   });
 
   it("still never resumes an interrupted first install with other packages", async () => {
