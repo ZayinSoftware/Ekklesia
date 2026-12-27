@@ -116,8 +116,9 @@ For each module the installer finds the newest published release that suits the 
 5. plans its migrations, read-only.
 
 What it found is an **offer**: the module, the version, the package's SHA-256, and every fact the
-review shows. Its digest covers all of them. Pre-releases are offered only while the installed platform
-is a pre-release. An older version than the installed one is never offered.
+review shows, the access it gives back included (§8). Its digest covers all of them. Pre-releases are
+offered only while the installed platform is a pre-release. An older version than the installed one is
+never offered as an update. Going back (§7) is an offer of its own, with a digest the same way.
 
 The owner approves that offer, and:
 
@@ -137,45 +138,75 @@ One change at a time, holding the installer's lock, with a journal like an upgra
    is open. The first check is repeated right before anything is started.
 2. Check the package's bytes again, load it once in a container of its own, and validate the whole set
    of modules as it will be. Check the free space.
-3. Stop the API. For an update with migrations, copy the module's own tables and its migration history.
+3. Stop the API. For an update, copy the module's own tables and its migration history. Only one the
+   owner can go back from (§7) needs no copy.
 4. Put the package in module storage, keeping the version it replaces beside it.
 5. Apply the approved migrations, in one transaction, as always.
-6. Start the API. It is done when the API is ready, the module runs, and Doctor finds nothing new. For
-   an update with migrations Doctor is asked before the API starts, so nothing is left to find once
-   people can write again.
-7. Record the installation's modules, in its record and in its saved answers together.
+6. Start the API **with its door closed.** It starts every module and answers nobody: it doesn't listen,
+   and it delivers no account event. Once every module has started it says so, by an empty file in the
+   directory it can write (§3), and Doctor is asked. The change is good when Doctor finds nothing new.
+7. **Decide that the change stays.** The journal says so, on the disk, and the tables' copy is deleted.
+   Only then is the door opened.
+8. Record the installation's modules, in its record and in its saved answers together.
 
-Steps 1 and 2 are done before the API stops, so it is away only for steps 3 to 6. Screens keep playing
+The door is a file in the directory the API can only read (§3). The installer puts it there before it
+starts the API in step 6, and takes it away in step 7. So an API that a power cut started again by
+itself still waits for the decision.
+
+Steps 1 and 2 are done before the API stops, so it is away only for steps 3 to 7. Screens keep playing
 what they hold. The Dashboard says "Back in a moment" and returns by itself.
 
-### 6. A change that fails is undone by itself
+### 6. A change that fails is undone by itself, until it is decided
 
-Any failure in steps 3 to 6 puts back what was there, without a person:
+**Before the decision,** any failure in steps 3 to 6 puts back what was there, without a person:
 
 - **a new module** is taken out of module storage. Tables it made stay, unused, as for a removed
   module;
-- **an update** gets the previous package back, and, if its migrations were applied, its own tables and
-  history from step 3's copy.
+- **an update** gets the previous package back and, where step 3 copied them, its own tables and history
+  from that copy.
 
-Nothing a person entered is lost: the API answers nobody before every module has started, and once it
-is ready with the update, the update stays. That is what makes this narrower than 0049's rule, which
-still holds everywhere else: older code never runs against a newer schema. Only the module's own
-objects are touched, by its table prefix, never Core's or another module's.
+Nobody could enter anything since the API stopped, so nothing a person entered is lost. What the new
+version itself wrote in its tables as it started is put back with them. Files aren't copied: a module
+must not remove a stored file while it starts.
+
+**After the decision nothing is undone, only finished.** The copy is gone before anyone can write, so no
+later step, crash or person can put it back over their work. If the installer is cut off in step 7 or 8,
+the next run opens the door and completes the record. A platform that gets into trouble after that is
+an ordinary failure, not a failed change.
+
+That is what makes this narrower than 0049's rule, which still holds everywhere else: older code never
+runs against a newer schema. Only the module's own objects are touched, by its table prefix, never
+Core's or another module's.
 
 What people may do is as it was, too. Until now every start recorded, before the modules started, each
 permission that was no longer declared or had become narrower, and that takes access away until someone
-at the server gives it back. From now on a start records those only once every module has started, still
-before the first request. A new permission is recorded before the modules start, as before.
+at the server gives it back. From now on a start records those only once every module has started and the
+door is open, still before the first request. A new permission is recorded before the modules start, as
+before.
 
 A change cut off by a power failure is finished or undone from the journal when the server starts,
-before the API does.
+before the API answers anyone.
 
 ### 7. Going back after an update that worked
 
-- **The update had no migrations:** the owner can go back to the version before, until the module's or
-  the platform's next update. Only code changes, so nothing entered is lost.
-- **The update had migrations:** going back isn't offered, and the review says so before the update:
-  "You can't go back to the old version after this update."
+The owner can go back to the version before, until the module's or the platform's next update, when both
+hold:
+
+- **the update had no migrations;**
+- **the new version states that the one before can work with whatever it stores.** Having no migrations
+  isn't enough: new code can write a value, a shape or a file that old code doesn't know, without
+  changing a table.
+
+The statement is a manifest field, `dataReadableBy`, from the next manifest version: the exact earlier
+versions that can read, and go on working with, everything this version can have stored. It names
+versions, never a range. A module names one only when its integration test proves it: everything the new
+version can store is written with the new version, and that earlier version then runs on it.
+
+Anything else, every module without the field included, can't go back, and the review says so before the
+update: "You can't go back to the old version after this update."
+
+Going back changes the package alone, the same way (§5). It never restores a copy: what people entered
+since the update stays, and the version before reads it.
 
 ### 8. Removing
 
@@ -183,12 +214,23 @@ Removing takes the module's code away and keeps its data, so installing it again
 back. It is refused while another installed module requires it, naming that module. Deleting a module's
 data isn't part of this.
 
-**Access comes back with the module.** While a module is away, its permissions authorize nobody (0076
-§11). Until now, giving them back took a command at the server. The owner who installs the module again,
-or goes back to its version before, approves that too: once the module runs, the installer reactivates
-its permissions with 0089's command. That never widens access: what the module newly asks for still
-waits for review. The review before installing says that everyone who could use the module can use it
-again, when there is someone.
+**The access people had comes back with the module, and no other.** While a module is away, its
+permissions authorize nobody (0076 §11). Until now, giving them back took a command at the server.
+From now on:
+
+- **What there was is recorded.** Right before a removal, or an update the owner can go back from, the
+  installer records which of the module's permissions are active.
+- **The offer names what it gives back:** the permissions on that record. The owner who installs the
+  module again, or goes back, approves exactly those with it (§4). Once the module runs, the installer
+  reactivates them by name, with 0089's command.
+- **A permission that already waited for review waits on,** and so does each one without a record, as for
+  a module that was removed by hand, or whose installation was restored or moved since.
+- **Nothing is widened.** 0089 gives back only what the approved and the new declaration have in common;
+  what the module newly asks for waits for review. Grants and roles are as they are now: what was taken
+  from someone while the module was away stays taken.
+
+The review says that everyone who could use the module can use it again, when there is someone. When
+access that waited for review stays waiting, it says that too.
 
 **Permission review lists only what waits for someone.** A suspended permission is listed while its
 module is installed and it would give access to somebody: a role or a grant still gives it, directly or
@@ -202,7 +244,7 @@ Access is said in plain words the Dashboard derives from the manifest by fixed r
 files", "Read people's names" or "Work with Signage". An update marks what is new. The version, the
 checksum and the migrations are under Details, and "What's new" opens the release's page.
 
-A module's connections to outside services (ROADMAP §3.5) become a manifest field,
+A module's connections to outside services (ROADMAP §3.5) become a manifest field too,
 `externalConnections`, from the next manifest version: for each, an id, the service's name and what it
 is for. It is the module's statement, shown to the owner. It isn't enforced, and nothing on the screen
 says it is.
@@ -217,6 +259,8 @@ Updates never install themselves. That still waits for updates and going back to
   asked for work. What can be asked is a fixed list, and each request names something already checked.
 - An attacker who controls the API can restart it, or install, update or remove our own released
   modules. They can't install anything else, or an older version.
+- Going back is offered only once a module's manifest states what §7 asks for, so by none of the
+  versions that exist today.
 - Each change costs a short restart. Two APIs side by side would remove it, once sign-in limits and
   mail no longer live in one process.
 - Every release of a module must install and update through this path. The integration test in each
@@ -228,13 +272,21 @@ Updates never install themselves. That still waits for updates and going back to
 
 - The installer suite cuts a change off after every step, for an install and for an update with and
   without migrations, and finds the installation running with what it had, or with the change complete.
+- **Around the decision,** it cuts off at every boundary: every module started, Doctor asked, decided,
+  the copy deleted, the door opened, recorded. Before the door opens, no request is answered, also by an
+  API that was started again by itself. After it, a row written through the new version right before the
+  cut is there when the change is finished.
 - An update that doesn't start, or fails its check, returns the module's rows exactly, and touches no
   other table. People keep the access they had.
+- Going back isn't offered for an update without migrations whose manifest doesn't name the version
+  before. Where it is, a row written with the new version is there, and works, after going back.
 - Every malformed request name is refused without being read.
 - A tampered package, a release without its authorization, an older version, and a plan that changed
   after approval are each refused with nothing changed.
-- A module that never came up, and one that was removed, leave nothing in permission review. A module
-  installed again is usable at once by everyone who could use it before.
+- A module that never came up, and one that was removed, leave nothing in permission review.
+- A module with one active permission and one that already waited for review is removed and installed
+  again, and a grant is revoked in between: the first works again at once, the second still waits, and
+  the revoked grant gives nothing. An offer whose list of permissions changed is asked about again.
 - A browser installs, updates, goes back and removes through the Dashboard, and the time away is
   measured with containers.
 
@@ -246,6 +298,10 @@ Updates never install themselves. That still waits for updates and going back to
   own and would delay this for seconds of absence.
 - **A full restore point before every module change.** Not chosen: it takes minutes with the platform
   stopped, and undoes every other module's data as well. Upgrades of the platform keep it.
+- **Go back after any update without migrations.** Not chosen: no migration means that no table changed,
+  not that the version before understands what was written since.
+- **Give back every suspended permission of a module that returns.** Not chosen: one that waited for
+  review before the module was removed would be approved without anyone having looked at it.
 - **Always allow going back,** restoring the copy made before the update. Not chosen: whatever people
   entered in that module since then would be lost at the press of a button.
 - **Paste a repository's address,** as ROADMAP §5.5 planned. Deferred (§2).
