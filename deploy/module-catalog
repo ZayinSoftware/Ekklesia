@@ -4,3 +4,5 @@
 # The installer reads this file from the verified commit it installs, never from the working tree.
 # Changed only in a reviewed pull request.
 signage https://github.com/ZayinSoftware/Signage
+announcements https://github.com/ZayinSoftware/Announcements
+calendar https://github.com/ZayinSoftware/Calendar
