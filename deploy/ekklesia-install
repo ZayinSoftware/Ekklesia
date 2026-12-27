@@ -9666,6 +9666,9 @@ remove_run_files() {
   local status=$?
   if [[ -n "$release_work" && -d "$release_work" ]]; then rm -rf -- "$release_work"; fi
   if [[ -n "$verify_incoming" && -d "$verify_incoming" ]]; then rm -rf -- "$verify_incoming"; fi
+  # A run that stopped by itself has nothing under way with Docker any more. Of one that was ended
+  # (status 0 here, or above 128) that can't be said.
+  if ((docker_at_work && status > 0 && status <= 128)); then docker_work_done "$lock_file"; fi
   # An upgrade's target installer that stopped says what goes on with it, whatever stopped it.
   if ((upgrading && status != 0)); then upgrade_stopped_note; fi
   if ((rolling_back && status != 0)) && rollback_begun; then rollback_stopped_note; fi
@@ -21991,7 +21994,7 @@ restore_attended() {
   restore_end || status=1
   trap - EXIT INT TERM HUP
   # A rollback's restore: whatever stops the rest says what goes on with it.
-  ((!rolling_back)) || trap remove_run_files EXIT
+  trap remove_run_files EXIT
   exec {recovery_terminal}>&-
   ((status == 0)) || exit 1
   # In place, verified isolated: it leaves isolation by an install run with its own answers.
@@ -22236,6 +22239,7 @@ command_install() {
   refuse_fenced_instance
   refuse_upgrading_instance
   refuse_rotating_instance
+  trap remove_run_files EXIT
   docker_work_begins "$lock_file"
   install_run
   docker_work_done "$lock_file"
@@ -22614,6 +22618,9 @@ command_discard() {
       rm -rf -- "$started"
       note "removed ${started}, left by an install interrupted before it began."
     done
+    # An install that was ended before it had anything may have said that Docker is at work.
+    docker_work_begins "$lock_file"
+    docker_work_done "$lock_file"
     note "there is no installation named ${instance}; nothing else to discard."
     return 0
   fi
@@ -22632,6 +22639,8 @@ command_discard() {
   fi
   [[ "$typed" == "$instance" ]] || die "the name typed does not match; nothing was removed."
   refuse_discard_with_backups
+  trap remove_run_files EXIT
+  docker_work_begins "$lock_file"
 
   # Whether an owner or any Account exists (ADR 0102 §5). The database answers through the account
   # fence, which from then on keeps anything from adding an Account or an owner, or starting a
@@ -22713,7 +22722,8 @@ command_discard() {
       die "${directory} no longer carries this installation's marker; it was not removed."
     rm -rf -- "$directory"
   done
-  # The lock file stays: removing it while holding its lock would let a run that opened it before the
+  docker_work_done "$lock_file"
+  # The lock file stays, empty: removing it while holding its lock would let a run that opened it before the
   # removal and one that creates it again afterwards both believe they hold the instance's lock.
   say "Discarded. The image ${image_tag} is kept; remove it with \`docker image rm ${image_tag}\` when nothing uses it."
   # An upgrade's images, beside it, are kept too.
@@ -23928,6 +23938,7 @@ upgrade_image() {
     [[ "$owner" == "$install_id" ]] ||
       die "the image ${tag} was not built by this installation; nothing was built, and it was left as it is. Find out where it came from, remove it (docker image rm ${tag}), and plan again."
     if upgrade_image_is_target; then
+      docker_work_done "$lock_file"
       upgrade_image_words="built by an earlier plan, as ${tag}"
       return 0
     fi

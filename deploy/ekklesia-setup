@@ -1175,8 +1175,10 @@ command_open() {
   # From exactly the commit being installed, like the platform's image.
   docker image inspect "$image" >/dev/null 2>&1 ||
     git -C "$checkout" archive HEAD |
-    docker build --quiet --file deploy/setup-connector.Dockerfile --tag "$image" - >/dev/null ||
+    docker build --quiet --file deploy/setup-connector.Dockerfile --tag "$image" - >/dev/null || {
+    docker_work_done "$setup_home/docker-work"
     setup_sorry "Setup could not be built. Check this server's internet connection, then run the setup line again."
+  }
   docker_work_done "$setup_home/docker-work"
 
   printf '%s\n' "$checkout" | write_file "$setup_home/checkout" 600 root:root
