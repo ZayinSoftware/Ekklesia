@@ -191,8 +191,10 @@ waits for review. The review before installing says that everyone who could use 
 again, when there is someone.
 
 **Permission review lists only what waits for someone.** A suspended permission is listed while its
-module is installed and a role, a grant or a display still names it. A module that is away is no
-question to answer, and neither is a permission nobody ever had. The host command still lists every one.
+module is installed and it would give access to somebody: a role or a grant still gives it, directly or
+through a permission that implies it, or it needs neither. A module that is away is no question to
+answer, and neither is a permission nobody ever had. Its own page still opens from wherever a
+suspended permission stops someone, and the host command still lists every one.
 
 ### 9. What the review says
 
