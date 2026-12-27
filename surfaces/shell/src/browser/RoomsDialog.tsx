@@ -180,7 +180,7 @@ export function RoomsDialog(props: RoomsDialogProps): ReactElement {
             Done
           </Button>
         }
-        className="ek-shell-devices-dialog"
+        className="ek-shell-access-dialog"
         data-testid="rooms-dialog"
         dismissible={!busy}
         onDismiss={props.onDismiss}
@@ -188,61 +188,58 @@ export function RoomsDialog(props: RoomsDialogProps): ReactElement {
         title="Rooms"
       >
         {none ? undefined : (
-          <ul
-            aria-label="Rooms"
-            className="ek-shell-rows"
-            data-dragging={drag === undefined ? undefined : "true"}
-            data-testid="room-list"
-          >
-            {rooms.map((room, index) => (
-              <Fragment key={room.id}>
-                {gap === index ? <DropLine /> : undefined}
-                <li
-                  className="ek-shell-room-row"
-                  data-dragging={drag?.id === room.id ? "true" : undefined}
-                  data-room-index={index}
-                  data-testid={`room-${room.id}`}
-                >
-                  {editing?.kind === "rename" && editing.roomId === room.id ? (
-                    <RoomNameForm
-                      initial={room.name}
-                      label={`New name for ${room.name}`}
-                      onCancel={closeEditing}
-                      onSubmit={async (name) => {
-                        const kept = await renameHostRoom(config, room.id, name);
-                        adopt((current) => ({
-                          ...current,
-                          rooms: current.rooms.map((candidate) =>
-                            candidate.id === room.id ? { ...candidate, name: kept } : candidate,
-                          ),
-                        }));
-                        onAnnounce(`${room.name} is now ${kept}.`);
-                        closeEditing();
-                      }}
-                      onStale={props.refresh}
-                      submitLabel="Save"
-                    />
-                  ) : (
-                    <RoomRow
-                      busy={busy}
-                      devices={devicesInRoom(list, room.id)}
-                      handleProps={handleProps(room.id)}
-                      index={index}
-                      onMove={(to) => move(room.id, to)}
-                      onRemove={() => setRemoving(room)}
-                      onRename={() => {
-                        setProblem(undefined);
-                        setEditing({ kind: "rename", roomId: room.id });
-                      }}
-                      room={room}
-                      rooms={rooms.length}
-                    />
-                  )}
-                </li>
-              </Fragment>
-            ))}
-            {gap === rooms.length ? <DropLine /> : undefined}
-          </ul>
+          <div className="ek-shell-arrange" data-dragging={drag === undefined ? undefined : "true"}>
+            <ul aria-label="Rooms" className="ek-shell-access-cards" data-testid="room-list">
+              {rooms.map((room, index) => (
+                <Fragment key={room.id}>
+                  {gap === index ? <DropLine /> : undefined}
+                  <li
+                    className="ek-shell-arrange__row"
+                    data-dragging={drag?.id === room.id ? "true" : undefined}
+                    data-room-index={index}
+                    data-testid={`room-${room.id}`}
+                  >
+                    {editing?.kind === "rename" && editing.roomId === room.id ? (
+                      <RoomNameForm
+                        initial={room.name}
+                        label={`New name for ${room.name}`}
+                        onCancel={closeEditing}
+                        onSubmit={async (name) => {
+                          const kept = await renameHostRoom(config, room.id, name);
+                          adopt((current) => ({
+                            ...current,
+                            rooms: current.rooms.map((candidate) =>
+                              candidate.id === room.id ? { ...candidate, name: kept } : candidate,
+                            ),
+                          }));
+                          onAnnounce(`${room.name} is now ${kept}.`);
+                          closeEditing();
+                        }}
+                        onStale={props.refresh}
+                        submitLabel="Save"
+                      />
+                    ) : (
+                      <RoomRow
+                        busy={busy}
+                        devices={devicesInRoom(list, room.id)}
+                        handleProps={handleProps(room.id)}
+                        index={index}
+                        onMove={(to) => move(room.id, to)}
+                        onRemove={() => setRemoving(room)}
+                        onRename={() => {
+                          setProblem(undefined);
+                          setEditing({ kind: "rename", roomId: room.id });
+                        }}
+                        room={room}
+                        rooms={rooms.length}
+                      />
+                    )}
+                  </li>
+                </Fragment>
+              ))}
+              {gap === rooms.length ? <DropLine /> : undefined}
+            </ul>
+          </div>
         )}
         {problem === undefined ? undefined : (
           <InlineNotice tone="danger">
@@ -302,7 +299,11 @@ export function RoomsDialog(props: RoomsDialogProps): ReactElement {
 /** Where the dragged room would land. */
 function DropLine(): ReactElement {
   return (
-    <li aria-hidden="true" className="ek-shell-rows__drop" data-testid="room-drop-indicator" />
+    <li
+      aria-hidden="true"
+      className="ek-shell-arrange__indicator"
+      data-testid="room-drop-indicator"
+    />
   );
 }
 
@@ -330,8 +331,10 @@ function RoomRow(props: {
       >
         <ShellIcon name="dragHandle" />
       </span>
-      <span className="ek-shell-room-row__name">{room.name}</span>
-      <span className="ek-shell-room-row__count">{deviceCount(props.devices)}</span>
+      <span className="ek-shell-arrange__copy">
+        <span className="ek-shell-arrange__name">{room.name}</span>
+        <span className="ek-shell-arrange__pages">{deviceCount(props.devices)}</span>
+      </span>
       <ActionMenu
         disabled={props.busy}
         items={[

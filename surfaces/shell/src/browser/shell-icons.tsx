@@ -57,7 +57,7 @@ import type { ReactElement } from "react";
  */
 export const SHELL_ICONS = Object.freeze({
   account: CircleUserRound,
-  /** Settings → Devices: adding a device, or a room. */
+  /** Settings → Devices: adding a device. */
   addDevice: Plus,
   /** Leaving a module's own navigation for the list of every module. */
   allModules: ArrowLeft,
@@ -69,8 +69,6 @@ export const SHELL_ICONS = Object.freeze({
   disclosure: ChevronRight,
   /** Grabbing an item to drag it to a new place (Settings → Navigation). */
   dragHandle: GripVertical,
-  /** At the end of a row that opens something: the row is the link. */
-  openItem: ChevronRight,
   /** What a device is, on its row (ADR 0138 §1). */
   deviceComputer: PcCase,
   deviceScreen: Tv,

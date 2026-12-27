@@ -185,14 +185,14 @@ function DeviceDetails(
         title={device.name}
       />
       <Panel>
-        <div className="ek-shell-device-fields">
+        <div className="ek-shell-access-form ek-shell-access-form--page">
           <NameField
             // Said until it has a name of its own, and again for each one that is taken.
             shared={device.needsNewName ? deviceNameTaken(device.name, list.devices) : undefined}
             choice={name}
             stored={device.name}
           />
-          <div className="ek-shell-device-field">
+          <div className="ek-shell-access-stack">
             <Field
               error={room.status.kind === "refused" ? room.status.reason : undefined}
               label="Room"
@@ -215,7 +215,7 @@ function DeviceDetails(
             />
           </div>
           {device.kind !== "screen" || modules === undefined || modules.length === 0 ? undefined : (
-            <div className="ek-shell-device-field">
+            <div className="ek-shell-access-stack">
               <Field hint="The screen switches within a minute." label="Shows">
                 {(control) => (
                   <SelectMenu
@@ -237,7 +237,7 @@ function DeviceDetails(
           )}
         </div>
       </Panel>
-      <dl className="ek-shell-device-facts" data-testid="device-facts">
+      <dl className="ek-shell-account-facts" data-testid="device-facts">
         {device.lastSeenAt === undefined ? undefined : (
           <div>
             <dt>Last seen</dt>
@@ -251,7 +251,7 @@ function DeviceDetails(
           </div>
         )}
       </dl>
-      <div className="ek-shell-device-actions">
+      <div className="ek-shell-mail-actions">
         <Button
           data-testid="device-remove"
           onClick={(event) => {
@@ -321,7 +321,7 @@ function NameField(props: {
   };
   return (
     <form
-      className="ek-shell-device-field"
+      className="ek-shell-access-stack"
       noValidate
       onSubmit={(event: FormEvent) => {
         event.preventDefault();

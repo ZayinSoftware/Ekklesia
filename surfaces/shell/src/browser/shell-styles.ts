@@ -852,224 +852,7 @@ export const SHELL_STYLESHEET = `
   color: ${designToken("state.selected-foreground")};
 }
 
-/* A list in one card, a line between its rows (DESIGN.md §4): Settings → Devices' devices, and its
-   rooms. */
-.ek-shell-rows {
-  background: ${designToken("background.surface")};
-  border: ${designToken("border.width")} solid ${designToken("border.base")};
-  border-radius: ${designToken("radius.lg")};
-  box-sizing: border-box;
-  list-style: none;
-  margin: 0;
-  min-width: 0;
-  padding: 0;
-}
-
-.ek-shell-rows > li + li:not(.ek-shell-rows__drop) {
-  border-top: ${designToken("border.width")} solid ${designToken("border.divider")};
-}
-
-/* Where a dragged row would land: over the line between two rows, taking no room of its own. */
-.ek-shell-rows__drop {
-  border-top: 0.1875rem solid ${designToken("accent.base")};
-  border-radius: ${designToken("radius.pill")};
-  margin-bottom: -0.1875rem;
-  position: relative;
-}
-
-.ek-shell-rows[data-dragging="true"],
-.ek-shell-rows[data-dragging="true"] .ek-shell-arrange__handle {
-  cursor: grabbing;
-  user-select: none;
-}
-
-/* Settings → Devices (ADR 0138): the devices under their rooms. */
-.ek-shell-device-rooms {
-  display: grid;
-  gap: ${designToken("spacing.xl")};
-  min-width: 0;
-}
-
-.ek-shell-device-room {
-  display: grid;
-  gap: ${designToken("spacing.md")};
-  min-width: 0;
-}
-
-.ek-shell-device-room__name {
-  color: ${designToken("text.primary")};
-  font-size: ${designToken("typography.size-heading-3")};
-  font-weight: ${designToken("typography.weight-bold")};
-  line-height: ${designToken("typography.line-height-tight")};
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-/* One device. Its name is the link to its page, and covers the row, so anywhere in it opens it. */
-.ek-shell-device-row {
-  align-items: center;
-  border-radius: ${designToken("radius.md")};
-  box-sizing: border-box;
-  color: inherit;
-  display: flex;
-  gap: ${designToken("spacing.md")};
-  min-width: 0;
-  padding: ${designToken("spacing.md")};
-  position: relative;
-}
-
-.ek-shell-device-row:has(.ek-shell-device-row__link):hover {
-  background: ${designToken("state.hover-background")};
-}
-
-.ek-shell-device-row__link::after {
-  border-radius: ${designToken("radius.md")};
-  content: "";
-  inset: 0;
-  position: absolute;
-}
-
-/* The focus ring goes around what the link covers. */
-.ek-shell-device-row__link.ek-focusable:focus-visible {
-  outline: none;
-}
-
-.ek-shell-device-row__link:focus-visible::after {
-  outline: ${designToken("state.focus-visible-width")} solid ${designToken("accent.focus")};
-  outline-offset: ${designToken("state.focus-visible-offset")};
-}
-
-.ek-shell-device-row > .ek-badge {
-  flex: 0 0 auto;
-}
-
-.ek-shell-device-row__icon {
-  align-items: center;
-  background: ${designToken("background.inset")};
-  border-radius: ${designToken("radius.md")};
-  color: ${designToken("text.secondary")};
-  display: inline-flex;
-  flex: 0 0 auto;
-  height: ${designToken("control.height-md")};
-  justify-content: center;
-  width: ${designToken("control.height-md")};
-}
-
-.ek-shell-device-row__copy {
-  display: grid;
-  flex: 1 1 auto;
-  gap: ${designToken("spacing.2xs")};
-  min-width: 0;
-}
-
-.ek-shell-device-row__name {
-  color: ${designToken("text.primary")};
-  font-weight: ${designToken("typography.weight-medium")};
-  overflow-wrap: anywhere;
-}
-
-.ek-shell-device-row__details {
-  color: ${designToken("text.secondary")};
-  font-size: ${designToken("typography.size-sm")};
-  overflow-wrap: anywhere;
-}
-
-.ek-shell-device-row__details--attention {
-  color: ${designToken("text.primary")};
-  font-weight: ${designToken("typography.weight-medium")};
-}
-
-.ek-shell-device-row__open {
-  color: ${designToken("text.muted")};
-  display: inline-flex;
-  flex: 0 0 auto;
-}
-
-/* A device's own page: its fields two to a line where there is room for both. */
-.ek-shell-device-fields {
-  display: grid;
-  gap: ${designToken("spacing.sm")} ${designToken("spacing.lg")};
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
-}
-
-.ek-shell-device-field {
-  align-content: start;
-  display: grid;
-  gap: ${designToken("spacing.2xs")};
-  min-width: 0;
-}
-
-.ek-shell-device-facts {
-  display: grid;
-  gap: ${designToken("spacing.sm")};
-  margin: 0;
-}
-
-.ek-shell-device-facts > div {
-  display: flex;
-  flex-wrap: wrap;
-  gap: ${designToken("spacing.2xs")} ${designToken("spacing.md")};
-}
-
-.ek-shell-device-facts dt {
-  color: ${designToken("text.secondary")};
-  flex: 0 0 8rem;
-}
-
-.ek-shell-device-facts dd {
-  color: ${designToken("text.primary")};
-  margin: 0;
-  overflow-wrap: anywhere;
-}
-
-.ek-shell-device-actions {
-  display: grid;
-  gap: ${designToken("spacing.md")};
-  justify-items: start;
-}
-
-.ek-shell-device-note {
-  color: ${designToken("text.secondary")};
-  font-size: ${designToken("typography.size-sm")};
-  margin: 0;
-}
-
-/* Adding a device, and the rooms: as tall as what they hold, scrolling inside when they must. */
-.ek-shell-devices-dialog {
-  align-content: start;
-  box-sizing: border-box;
-  max-height: calc(100dvh - 2 * ${designToken("spacing.lg")});
-  overflow-y: auto;
-}
-
-/* One room: its handle, its name, how many devices are in it, and what can be done with it. */
-.ek-shell-room-row {
-  align-items: center;
-  display: flex;
-  gap: ${designToken("spacing.sm")};
-  min-height: ${designToken("control.height-lg")};
-  min-width: 0;
-  padding: ${designToken("spacing.2xs")} ${designToken("spacing.2xs")} ${designToken("spacing.2xs")} 0;
-}
-
-.ek-shell-room-row[data-dragging="true"] {
-  opacity: 0.6;
-}
-
-.ek-shell-room-row__name {
-  color: ${designToken("text.primary")};
-  flex: 1 1 auto;
-  font-weight: ${designToken("typography.weight-medium")};
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.ek-shell-room-row__count {
-  color: ${designToken("text.secondary")};
-  flex: 0 0 auto;
-  font-size: ${designToken("typography.size-sm")};
-}
-
+/* Settings → Devices: a room's name being typed, in its row or under the list, wrapping on a phone. */
 .ek-shell-room-form {
   align-items: center;
   display: flex;
@@ -1079,7 +862,7 @@ export const SHELL_STYLESHEET = `
   min-width: 0;
 }
 
-.ek-shell-room-row > .ek-shell-room-form {
+.ek-shell-arrange__row > .ek-shell-room-form {
   padding: ${designToken("spacing.2xs")} ${designToken("spacing.sm")} ${designToken("spacing.2xs")} ${designToken("spacing.md")};
 }
 
@@ -1093,9 +876,9 @@ export const SHELL_STYLESHEET = `
   flex: 1 0 100%;
 }
 
-/* The setup address and steps in Add device (ADR 0065). The address wraps anywhere, so a long hostname never
-   pushes a phone sideways, and selects whole for copying by hand. */
-/* The step-by-step version, folded away until someone asks for it. */
+/* The setup address and steps in Add device (ADR 0065). The address wraps anywhere, so a long hostname
+   never pushes a phone sideways, and selects whole for copying by hand. The step-by-step version is
+   folded away until someone asks for it. */
 .ek-shell-setup__more > summary {
   border-radius: ${designToken("radius.sm")};
   color: ${designToken("accent.strong")};

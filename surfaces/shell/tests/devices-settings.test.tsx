@@ -390,7 +390,7 @@ const ROOMS = (): Room[] => [
 function groups(): readonly [string | null, readonly (string | null)[]][] {
   return [...container.querySelectorAll('[data-testid="device-list"] > section')].map((section) => [
     section.querySelector("h2")?.textContent ?? null,
-    [...section.querySelectorAll(".ek-shell-device-row__name")].map((name) => name.textContent),
+    [...section.querySelectorAll(".ek-shell-access-card__title")].map((name) => name.textContent),
   ]);
 }
 
@@ -445,7 +445,7 @@ describe("Settings → Devices", () => {
 
     const row = required(`open-device-${FOYER_TV}`);
     expect(row.getAttribute("href")).toBe(`/settings/devices/${FOYER_TV}`);
-    // The name alone is the link, so it is announced by it; its row opens it too (shell-styles.ts).
+    // The name alone is the link, so it is announced by it.
     expect(row.textContent).toBe("Foyer TV");
     await click(row);
     expect(history.pathname()).toBe(`/settings/devices/${FOYER_TV}`);
@@ -909,7 +909,7 @@ describe("removing a device", () => {
 
 describe("rooms (ADR 0138 §2)", () => {
   const order = () =>
-    [...container.querySelectorAll('[data-testid="room-list"] .ek-shell-room-row__name')].map(
+    [...container.querySelectorAll('[data-testid="room-list"] .ek-shell-arrange__name')].map(
       (name) => name.textContent,
     );
 
