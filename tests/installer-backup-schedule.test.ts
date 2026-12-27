@@ -975,13 +975,26 @@ describe("the first backup", () => {
 
   it("waits while another run holds the instance's lock, and for the recovery keys", async () => {
     const installation = await enrolled();
-    const busy = await installation.run(
-      `exec {held}>>"$WORK/.main.lock"; flock -n "$held"\n(${TICK})`,
-    );
+    const held = `exec {held}>>"$WORK/.main.lock"; flock -n "$held"\nsleep() { echo "$1" >>"$WORK/waits"; }`;
+    const busy = await installation.run(`${held}\n(${TICK})`);
+    expect(busy.code, busy.output).toBe(0);
     expect(busy.output).toContain("is busy");
+    expect(await installation.lines("waits")).toHaveLength(60);
     expect((await installation.run(`PENDING=yes\n${TICK}`)).code).toBe(0);
     expect(await installation.exists("runs")).toBe(false);
     expect(await state(installation)).toMatch(/^first-backup=due\nfirst-check=due$/mu);
+  });
+
+  it("starts as soon as another tick lets the lock go, not a quarter of an hour later (#394)", async () => {
+    const installation = await enrolled();
+    // The anchors' tick, which writes the report just as the install run starts the first backup.
+    const result = await installation.run(
+      `(exec {held}>>"$WORK/.main.lock"; flock -n "$held"; : >"$WORK/held"; command sleep 2) &\n` +
+        `until [[ -e "$WORK/held" ]]; do command sleep 0.1; done\n(${TICK})\nstatus=$?; wait; exit "$status"`,
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).not.toContain("is busy");
+    expect(await installation.lines("runs")).toEqual(["backup", "check"]);
   });
 
   it("is not made due again by a later enrollment, nor on an installation set up before it", async () => {
