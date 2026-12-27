@@ -398,7 +398,7 @@ shown to refuse the same bundles.
 | **What a release is** | The release commit: `main`'s tip plus the version edit, under the tag. Its packages, manifests, and image state the exact version | The workflow, from the version it was given |
 | **What `main` states** | `<line>.0-development` in every versioned file (today `0.2.0-development`): the line it is developed in, never a release | A reviewed pull request, only when a new minor line starts (`pnpm release:set-line 0.3`) |
 | **A development build** | That development version plus its Git revision, shown as `0.2.0-development+<revision>` by `pnpm doctor` | The build: the checkout's commit, or the image's `REVISION` build argument |
-| **What a development build is checked as** | `DEVELOPMENT_COMPATIBILITY_TARGET` (today `0.2.13`): the release whose capabilities it provides | A reviewed change adding those capabilities; `pnpm release:set-line` with the line |
+| **What a development build is checked as** | `DEVELOPMENT_COMPATIBILITY_TARGET` (today `0.2.14`): the release whose capabilities it provides | A reviewed change adding those capabilities; `pnpm release:set-line` with the line |
 
 The workflow finds the latest release from the tags, the earlier-releases file and the registry, never
 from `main`'s files, and never with `git describe` (release tags are on release commits, which are not
@@ -409,9 +409,9 @@ knows its version from its own files.
 **Module compatibility in a development build.** A development version is not a release, so a
 module's `compatibility.platform` and `compatibility.moduleSdk` are checked against the development
 build's explicit **compatibility target**, `DEVELOPMENT_COMPATIBILITY_TARGET` in
-`packages/contracts/src/versions.ts` (today `0.2.13`): the release whose capabilities this source is
+`packages/contracts/src/versions.ts` (today `0.2.14`): the release whose capabilities this source is
 known to provide. A `0.2.0-development` build runs Signage (`>=0.2.10 <0.3.0`) and the template
-(`>=0.2.13 <0.3.0`), and refuses a module that needs `>=0.2.99 <0.3.0`, `>=0.2.14`, or `^0.3.0`. Raise the
+(`>=0.2.14 <0.3.0`), and refuses a module that needs `>=0.2.99 <0.3.0`, `>=0.2.15`, or `^0.3.0`. Raise the
 target only in the reviewed change that adds the capabilities a later release will carry; it must stay
 a release of the development line (`pnpm release:set-line` moves it to `<line>.0`), and without a valid
 one a development build accepts no module. A release is always checked as its own exact version. Where CI must test one exact release, it gives the build that version explicitly: the release

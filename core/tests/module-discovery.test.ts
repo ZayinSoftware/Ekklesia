@@ -1475,7 +1475,7 @@ describe("manifest v8 and v9 side by side (ADR 0063)", () => {
 // Version 11 keeps every rule of version 10, so Core must treat both alike (ADR 0128 §2).
 describe.each([
   { firstPlatform: "0.2.10", manifestVersion: 10 },
-  { firstPlatform: "0.2.13", manifestVersion: 11 },
+  { firstPlatform: "0.2.14", manifestVersion: 11 },
 ])("manifest v$manifestVersion (Stage 2 plan task 5)", ({ firstPlatform, manifestVersion }) => {
   // Each version is read from one platform on, and its range may not claim anything older.
   const platform = { moduleSdkVersion: firstPlatform, platformVersion: firstPlatform };

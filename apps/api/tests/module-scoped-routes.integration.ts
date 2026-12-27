@@ -58,7 +58,7 @@ import {
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const coreMigrationsDirectory = path.join(repositoryRoot, "core", "drizzle");
 const templateModule = path.join(repositoryRoot, "templates", "module");
-const versions = { moduleSdkVersion: "0.2.13", platformVersion: "0.2.13" } as const;
+const versions = { moduleSdkVersion: "0.2.14", platformVersion: "0.2.14" } as const;
 const NOTES_READ = parsePermissionId("example.notes.read");
 
 const ada = "u_ada" as EkklesiaUserId;

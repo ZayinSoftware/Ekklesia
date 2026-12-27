@@ -507,8 +507,8 @@ without executing module code:
   "name": "Calendar",
   "version": "0.1.0",
   "compatibility": {
-    "platform": ">=0.2.13 <0.3.0",
-    "moduleSdk": ">=0.2.13 <0.3.0"
+    "platform": ">=0.2.14 <0.3.0",
+    "moduleSdk": ">=0.2.14 <0.3.0"
   },
   "dependencies": {
     "modules": {
@@ -676,7 +676,7 @@ section only makes a declared permission *usable* through Core's existing, gener
 **Manifest version 11** is version 10 with four fields, all **required**, so that you have decided each
 one. Nothing else about version 10 changes: everything under
 [Manifest version 10](#manifest-version-10-permissions-accounts-and-audit) holds for version 11 too.
-Core reads it from **0.2.13**, so its platform range starts there
+Core reads it from **0.2.14**, so its platform range starts there
 ([Compatibility ranges](#compatibility-ranges)).
 
 | Field | Meaning | Decided by |
@@ -686,7 +686,7 @@ Core reads it from **0.2.13**, so its platform range starts there
 | `externalConnections` | The outside services your module talks to: `{ id, name, purpose }`. The owner reads `name` (up to 40 characters) and `purpose` (one short sentence, up to 80) before installing it. `[]` when it talks to none. | [ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md) §9 |
 | `dataReadableBy` | The exact earlier versions of your module that can go on working with everything this version may have stored. `[]` when you have proven none. | ADR 0143 §7 |
 
-To move from version 10: change `10` to `11`, start both ranges at `0.2.13`, give every permission a
+To move from version 10: change `10` to `11`, start both ranges at `0.2.14`, give every permission a
 `label` and an `access`, and add the two lists.
 
 **Rows.** Permissions with the same `label` form one row, with at most one `read` and one `write`. When
@@ -914,12 +914,12 @@ So the range is a promise to every installation:
   | 8 | 0.2.0 |
   | 9 | 0.2.6 |
   | 10 | 0.2.10 |
-  | 11 | 0.2.13 |
+  | 11 | 0.2.14 |
 
   A version 10 or 11 manifest that admits anything older is refused. Versions 8 and 9 are not refused for
   this, because modules made from earlier templates declared `^0.2.0`, but `pnpm doctor` names them.
 - **End it before the next minor release, until you have tested on it.** Before 1.0 a minor release
-  may break modules, so write `>=0.2.13 <0.3.0` and widen it in a release you have tested on the next
+  may break modules, so write `>=0.2.14 <0.3.0` and widen it in a release you have tested on the next
   minor line. `pnpm doctor` names each installed module whose range excludes the next minor
   (`modules.compatibility`), and Ekklesia's release workflow refuses to release a version that a
   first-party module's latest release excludes (#153).
