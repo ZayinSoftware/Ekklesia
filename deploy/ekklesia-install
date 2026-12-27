@@ -16065,7 +16065,9 @@ summary="$(restic backup --no-cache --json --host "$EKKLESIA_BACKUP_HOST" --tag 
   grep "\"message_type\":\"summary\"")"
 snapshot="$(printf "%s" "$summary" | sed -n "s/.*\"snapshot_id\":\"\([0-9a-f]\{64\}\)\".*/\1/p")"
 [ -n "$snapshot" ]
-entries="$(restic dump --no-cache "$snapshot" /database.dump | pg_restore --list | grep -c "^[0-9]")"
+# Read whole: pg_restore stops reading after the list, and a restic cut off there fails, with its lock
+# left on the repository.
+entries="$(restic dump --no-cache "$snapshot" /database.dump | { pg_restore --list && cat >/dev/null; } | grep -c "^[0-9]")"
 # A quiesced run (and an upgrade restore point, which is one): the audit as the dump has it.
 [ "$EKKLESIA_BACKUP_KIND" = online ] || printf "audit %s\n" "$(audit_state)"
 printf "database %s %s\n" "$snapshot" "$entries"'
