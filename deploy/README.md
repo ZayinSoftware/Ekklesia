@@ -899,8 +899,8 @@ reaches the share can read everything the installation holds.**
 - **the keys repository's REST password and its key K.** That repository,
   `/<computer>-keys/ekklesia` on the share, with a REST user of its own, `<computer>-keys`, holds the
   audit signing key alone, backed up into it once. The server keeps only a bcrypt hash of the password,
-  and nothing runs as that user unattended. A later kit has a keys repository of its own beside it,
-  `/<computer>-keys/ekklesia-<the kit's number>`.
+  and nothing runs as that user unattended. A kit made in place of one there has a keys repository of its own
+  beside it, `/<computer>-keys/ekklesia-<the kit's number>`.
 
 **The kit's record** is a small file on the share, `ekklesia-backups/<computer>-keys/kits/kit-<number>`.
 It names the installation, the repositories the kit opens, where its keys repository is and the audit
@@ -980,8 +980,9 @@ restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>/ekklesia snapshots 
 restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>-keys/ekklesia snapshots      # K
 ```
 
-With a later kit than the first, the last one is `<computer>-keys/ekklesia-<the kit's number>`, as the
-`keys-place` line of `<computer>-keys/kits/kit-<number>` says.
+With a kit made in place of another there, the last one is
+`<computer>-keys/ekklesia-<the kit's number>`, as the `keys-place` line of
+`<computer>-keys/kits/kit-<number>` says.
 
 #### Making a new recovery kit
 
