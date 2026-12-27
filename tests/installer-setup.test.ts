@@ -219,6 +219,7 @@ describe("a request", () => {
       "LISTEN_ADDRESS=192.168.1.20",
       "OWNER_EMAIL=later",
       "PASSWORD_BREACH_CHECK=off",
+      "PRERELEASE=yes",
       "RELEASE=0.2.12",
     ]);
     expect(await did()).toEqual(["systemctl reset-failed ekklesia-setup-work.service", START]);
@@ -244,6 +245,7 @@ describe("a request", () => {
       "LISTEN_ADDRESS=192.168.1.20",
       "OWNER_EMAIL=later",
       "PASSWORD_BREACH_CHECK=off",
+      "PRERELEASE=yes",
       "PRIVATE=yes",
       "PROXY=caddy",
       "RELEASE=0.2.12",
@@ -324,6 +326,7 @@ describe("a request", () => {
         "INSTANCE=main",
         "OWNER_EMAIL=later",
         "PASSWORD_BREACH_CHECK=off",
+        "PRERELEASE=yes",
         "PRIVATE=no",
         "PROXY=tunnel",
         "PUBLIC_HOSTNAMES=app.gracechurch.example app-files.gracechurch.example",
@@ -506,6 +509,7 @@ describe("a request", () => {
         "LISTEN_ADDRESS=192.168.1.20",
         "OWNER_EMAIL=later",
         "PASSWORD_BREACH_CHECK=off",
+        "PRERELEASE=yes",
         "PRIVATE=no",
         "PROXY=caddy",
         `PUBLIC_HOSTNAMES=app.gracechurch.example ${FILES}`,
@@ -1013,6 +1017,7 @@ curl() {
   [[ " $* " == *" --proto =https "* ]] || return 9
   case "$*" in
   *releases/latest) cat "$WORK/newest" ;;
+  *"https://api.github.com/repos/ZayinSoftware/Ekklesia/releases?per_page=100") cat "$WORK/published" 2>/dev/null ;;
   *"--head https://github.com/") printf 'HTTP/2 200\\r\\ndate: %s\\r\\n\\r\\n' "$(cat "$WORK/date" 2>/dev/null || date -Ru)" ;;
   esac
 }
@@ -1074,14 +1079,39 @@ curl() {
       "",
     ]);
     expect(await read("installer-arguments")).toBe(
-      `verify-release --release 0.2.12 --into ${work}/opt/0.2.12\n`,
+      `verify-release --release 0.2.12 --answers ${work}/home/verify.answers --into ${work}/opt/0.2.12\n`,
     );
+    expect(await read("home/verify.answers")).toBe("PRERELEASE=no\n");
     // Run again before anything was begun, it takes what is there.
     await rm(path.join(work, "installer-arguments"));
     await writeFile(path.join(work, "docker"), "/usr/bin/docker\n");
     expect((await start()).out).toContain("opened open --release 0.2.12");
     expect(await read("installer-arguments")).toBe("");
     expect(await did()).toHaveLength(2);
+  });
+
+  it("takes the newest pre-release until there is a full one, and says that it is one", async () => {
+    // GitHub's `latest` never names one: it leads to the list. The body is whatever its author wrote.
+    await writeFile(
+      path.join(work, "newest"),
+      "https://github.com/ZayinSoftware/Ekklesia/releases",
+    );
+    await writeFile(
+      path.join(work, "published"),
+      JSON.stringify([
+        { tag_name: "v0.2.9", prerelease: true, body: 'the "tag_name": "v9.9.9" of another' },
+        { tag_name: "v0.2.13", prerelease: true, body: "" },
+        { tag_name: "nightly", prerelease: true, body: "" },
+        { tag_name: "v0.2.12", prerelease: true, body: "" },
+      ]),
+    );
+    const { code, out } = await start();
+    expect(code).toBe(0);
+    expect(out).toContain("Getting the newest version ... 0.2.13, an early version, verified.\n");
+    expect(out).toContain("opened open --release 0.2.13\n");
+    expect(await read("installer-arguments")).toContain("verify-release --release 0.2.13 ");
+    // The installer refuses one that nobody agreed to.
+    expect(await read("home/verify.answers")).toBe("PRERELEASE=yes\n");
   });
 
   it("trusts Docker's own key for that, and no other", async () => {

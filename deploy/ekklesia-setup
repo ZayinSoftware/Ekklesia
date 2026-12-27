@@ -623,7 +623,8 @@ setup_answers_write() {
   local reason index
   local -a pairs=(INSTANCE main "$@" OWNER_EMAIL later PASSWORD_BREACH_CHECK off CONFIRM_MIGRATIONS yes)
   if [[ -f "$setup_home/release" ]]; then
-    pairs+=(COMPOSITION release RELEASE "$(cat "$setup_home/release")")
+    # It has verified, and a pre-release was agreed to then.
+    pairs+=(COMPOSITION release RELEASE "$(cat "$setup_home/release")" PRERELEASE yes)
   else
     pairs+=(COMPOSITION development)
   fi
@@ -942,7 +943,7 @@ setup_doing() { printf '%s ... ' "$1"; }
 setup_quietly() { "$@" </dev/null >>"$setup_log" 2>&1; }
 
 command_start() {
-  local release="" there
+  local release="" early=no there
   require_root
   case "$*" in
   "") ;;
@@ -970,13 +971,18 @@ command_start() {
     say "this one, for development."
     exec "$there/deploy/ekklesia-setup" open --development
   fi
-  release="$(setup_newest)" || setup_sorry "There is no release yet, or GitHub did not name it. Try again later."
+  # Until there is a full release, the newest is a pre-release, and it is said that it is one.
+  if release="$(setup_newest)" && [[ -z "$release" ]]; then
+    early=yes
+    release="$(setup_newest_early)" || release=""
+  fi
+  [[ -n "$release" ]] || setup_sorry "There is no release yet, or GitHub did not name it. Try again later."
   there="${setup_releases}/${release}"
   # Only a release that verified is ever moved to its place there.
-  [[ -d "$there" ]] || setup_quietly "$setup_installer" verify-release --release "$release" --into "$there" ||
+  [[ -d "$there" ]] || setup_verify_release "$release" "$there" "$early" ||
     setup_sorry "Version ${release} could not be verified, so nothing of it was installed. ${setup_log} says why."
   [[ -x "$there/deploy/ekklesia-setup" ]] || setup_sorry "Version ${release} can't be set up in the browser."
-  say "${release}, verified."
+  say "${release}, $([[ "$early" == no ]] || printf 'an early version, ')verified."
   exec "$there/deploy/ekklesia-setup" open --release "$release"
 }
 
@@ -1082,12 +1088,33 @@ SOURCES
   setup_apt_install $SETUP_DOCKER_PACKAGES
 }
 
-# setup_newest: the newest release's version. GitHub names it; what it is, is verified after.
+# setup_newest: the newest full release's version, or nothing when there is none yet. GitHub names it; what
+# it is, is verified after.
 setup_newest() {
   local site="$DEFAULT_RELEASE_REPOSITORY/releases" where
-  where="$(setup_github --head --output /dev/null --write-out '%{redirect_url}' "$site/latest" 2>>"$setup_log")" &&
-    [[ "$where" == "$site/tag/v"* ]] && valid_answer RELEASE "${where#"$site/tag/v"}" >/dev/null &&
+  where="$(setup_github --head --output /dev/null --write-out '%{redirect_url}' "$site/latest" 2>>"$setup_log")" || return 1
+  [[ "$where" != "$site" ]] || return 0
+  [[ "$where" == "$site/tag/v"* ]] && valid_answer RELEASE "${where#"$site/tag/v"}" >/dev/null &&
     printf '%s' "${where#"$site/tag/v"}"
+}
+
+# setup_newest_early: the newest of all that are published. GitHub's list has no drafts for a stranger.
+setup_newest_early() {
+  local version newest=""
+  while IFS= read -r version; do
+    valid_answer RELEASE "$version" >/dev/null || continue
+    [[ -n "$newest" && "$(version_order "$version" "$newest")" != 1 ]] || newest="$version"
+  done < <(setup_github "https://api.github.com/repos/$(release_name "$DEFAULT_RELEASE_REPOSITORY")/releases?per_page=100" 2>>"$setup_log" |
+    grep -oE '"tag_name": *"v[^"]+"' | sed -E 's/.*"v([^"]+)"$/\1/')
+  [[ -n "$newest" ]] && printf '%s' "$newest"
+}
+
+# setup_verify_release <version> <directory> <yes, when a pre-release will do>: that release, there once it
+# has verified. Whether it is a pre-release, its signed manifest says (ADR 0108 §19), and the installer
+# refuses one that nobody agreed to.
+setup_verify_release() {
+  printf 'PRERELEASE=%s\n' "$3" | write_file "$setup_home/verify.answers" 600 root:root
+  setup_quietly "$setup_installer" verify-release --release "$1" --answers "$setup_home/verify.answers" --into "$2"
 }
 
 # --- Command: open --------------------------------------------------------------------------------
