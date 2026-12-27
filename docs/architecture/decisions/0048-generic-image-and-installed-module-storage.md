@@ -1,6 +1,9 @@
 # 0048: Ekklesia ships one generic image, and installed modules live outside it
 
 - Status: Accepted
+  - **Amended by [0143](0143-modules-are-installed-from-the-dashboard.md) (2026-12-26):** the
+    installation's own installer also changes module storage, when the owner approves it in the
+    Dashboard. The mount stays read-only to Ekklesia.
 - Date: 2026-10-07
 - Supersedes (partial): [0044](0044-self-hosted-reference-deployment.md) — only its "Composition
   from pinned sources" section, its topology table's statement that the `api` image contains "the
