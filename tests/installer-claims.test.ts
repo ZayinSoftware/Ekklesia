@@ -188,17 +188,35 @@ describe("a claim", () => {
     expect((await old.run("status_claims")).output).toContain(
       "the backup share holds claims that are not this installation's: they do not count",
     );
-    // A copy of a genuine one under a higher number, one changed, an empty one and one cut short.
+    // A copy of a genuine one under a higher number, one changed, one cut short, and one given up.
     const genuine = await readFile(path.join(share, CLAIMS, "00000001.claim"), "utf8");
-    await writeFile(path.join(share, CLAIMS, "00000003.claim"), genuine);
-    await writeFile(
-      path.join(share, CLAIMS, "00000004.claim"),
+    const sealed = async (name: string, content: string) => {
+      await writeFile(path.join(share, CLAIMS, `${name}.claim`), content);
+      await writeFile(path.join(share, CLAIMS, `${name}.seal`), "");
+    };
+    await sealed("00000003", genuine);
+    await sealed(
+      "00000004",
       genuine.replace("state=in-charge", "state=released").replace("number=1", "number=4"),
     );
-    await writeFile(path.join(share, CLAIMS, "00000005.claim"), "");
-    await writeFile(path.join(share, CLAIMS, "00000006.claim"), genuine.slice(0, 120));
-    await writeFile(path.join(share, CLAIMS, "7.claim"), genuine);
-    expect(await verdict()).toBe("here 1 6 5");
+    await sealed("00000005", "");
+    await sealed("00000006", genuine.slice(0, 120));
+    await sealed("7", genuine);
+    expect(await verdict()).toBe("here 1 6 4");
+  });
+
+  it("counts once it is sealed, not before", async () => {
+    const { old, new: next, share } = await moved();
+    const verdict = async () =>
+      (
+        await old.run(
+          'answers[BACKUP_SHARE]="$(recorded_backup share)"; claims_check; echo "$claims_verdict ${claim[number]} $claim_highest $claim_pending"',
+        )
+      ).output.trim();
+    await next.claim("in-charge", "restore");
+    expect(await verdict()).toBe("elsewhere 2 2 0");
+    await rm(path.join(share, CLAIMS, "00000002.seal"));
+    expect(await verdict()).toBe("here 1 2 2");
   });
 
   it("is never taken for missing when the share cannot be read, and one that is gone is reported", async () => {
@@ -236,7 +254,7 @@ describe("a server that was fenced", () => {
     const fenced = await old.run(FENCE);
     expect(fenced.code, fenced.output).toBe(0);
     expect(fenced.output).toContain("No backup on it was changed.");
-    expect(await old.installation.lines("left")).toEqual(["00000001.claim"]);
+    expect(await old.installation.lines("left")).toEqual(["00000001.claim", "00000001.seal"]);
     expect((await next.run(LOOK)).output).toBe("off");
     expect(await claimFiles(share)).toEqual(["00000001.claim"]);
   });
@@ -248,6 +266,26 @@ describe("a server that was fenced", () => {
     );
     expect(fenced.code, fenced.output).toBe(0);
     expect(await old.installation.read("state/fenced")).toMatch(/^state=fenced\n/u);
+  });
+});
+
+describe("an upgrade from a release that knows no claims", () => {
+  it("makes the first one only once it can't be rolled back any more", async () => {
+    const { old, share } = await servers();
+    const during = await old.run(
+      "rollback_possible() { :; }; claims_first; claims_begun || claims_too_early && echo waits",
+    );
+    expect(during.output).toBe("waits\n");
+    expect(await claimFiles(share)).toEqual([]);
+    expect(await old.installation.read("etc/claims.key")).toBeUndefined();
+    // Nothing waits for a claim meanwhile, also not after a restart.
+    expect((await old.run(TICK)).code).toBe(0);
+    expect(await old.installation.read("state/start/boot")).toBe(`${BOOT}\n`);
+    const after = await old.run("claims_first; claims_begun && echo begun");
+    expect(after.output).toBe("begun\n");
+    expect(await claimFiles(share)).toEqual(["00000001.claim"]);
+    // One from a release that has them goes on with them all the while.
+    expect((await old.run("rollback_possible() { :; }; claims_too_early")).code).toBe(1);
   });
 });
 
@@ -264,6 +302,8 @@ describe("two servers that claim at once", () => {
             // Both have read before either writes.
             `: >"$claims_root/ready-${round}-${server.name}"`,
             `until [[ -e "$claims_root/ready-${round}-old" && -e "$claims_root/ready-${round}-new" ]]; do :; done`,
+            // Whoever has the number is let finish.
+            "without_lock() { sleep 0.2; }",
             `status=0; claims_make in-charge cancel || status=$?; echo "$status"`,
           ].join("\n"),
         );
@@ -283,8 +323,59 @@ describe("two servers that claim at once", () => {
       'without_lock() { echo "$*" >>"$WORK/waits"; }; claims_root="$(backup_mount_point)"; claims_read; claim_highest=1; claims_make in-charge cancel && echo "${claim[number]}"',
     );
     expect(result.output, result.output).toBe("3\n");
-    // A minute: longer than a claim may take to be written, after which its writer has given up.
     expect((await old.installation.lines("waits")).length).toBe(12);
+    expect(await readdir(path.join(share, CLAIMS))).toContain("00000002.seal");
+  });
+
+  /** A claim that waits at one of its steps until it is let go, or is cut off there. */
+  const MAKE = `claims_root="$(backup_mount_point)"; claims_read; status=0; claims_make in-charge cancel || status=$?; echo "$status \${claim[number]}"`;
+  const held = (step: string) => `fault_point() {
+      [[ "$1 $2" == "claim ${step}" && ! -e "$claims_root/go" ]] || return 0
+      : >"$claims_root/held"; until [[ -e "$claims_root/go" ]]; do sleep 0.02; done
+    }`;
+
+  it.each([
+    // Its number was empty when it was given up.
+    ["number", "0 4", "3 4"],
+    // Its claim was whole, so it counts for the other one, which steps back. Its own server claims anew.
+    ["written", "3 3", "0 4"],
+  ])("leave one in charge however late a claim goes on after its %s", async (step, now, late) => {
+    const { old, new: next, share } = await moved();
+    await old.claim("released", "move");
+    const slow = old.run(`${held(step)}\n${MAKE}`);
+    await expect.poll(() => readdir(share)).toContain("held");
+    expect((await next.run(MAKE)).output).toBe(`${now}\n`);
+    await writeFile(path.join(share, "go"), "");
+    expect((await slow).output).toBe(`${late}\n`);
+    // Whoever claimed may act on it; the other one may not.
+    const made = async (server: Server) =>
+      (await server.run('claims_root="$(backup_mount_point)"; claims_read; claims_made')).code;
+    expect([await made(old), await made(next)].sort()).toEqual([0, 1]);
+  });
+
+  it.each([
+    "number",
+    "written",
+    "sealed",
+  ])("can still claim after one was cut off for good after its %s", async (step) => {
+    const { old, new: next } = await moved();
+    await old.claim("released", "move");
+    const cut = await old.run(`EKKLESIA_INSTALL_FAULT=claim:${step}\n${MAKE}`);
+    expect(cut.output).toContain(`fault injected at claim:${step}`);
+    const first = await next.run(MAKE);
+    // One that was whole, or done, is the server in charge: a takeover looks at it again.
+    expect(first.output).toBe({ number: "0 4\n", sealed: "0 4\n", written: "3 3\n" }[step]);
+    if (step === "written") expect((await next.run(MAKE)).output).toBe("0 4\n");
+    expect((await old.run(MAKE)).output).toBe("0 5\n");
+  });
+
+  it("claim anew when it isn't known whose seal it is", async () => {
+    const { old, share } = await moved();
+    await rm(path.join(old.installation.work, "state", "claims-made"));
+    const again = await old.run("claims_first");
+    expect(again.code, again.output).toBe(0);
+    expect(await claimFiles(share)).toEqual(["00000001.claim", "00000002.claim"]);
+    expect(await old.state("claim-number")).toBe("2");
   });
 
   it("make none when the share takes nothing", async () => {

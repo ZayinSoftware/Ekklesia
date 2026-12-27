@@ -1346,13 +1346,16 @@ One server at a time runs an installation. With a share, which one is written th
 (ADR 0136), so an old server that is switched on after another took over stops by itself:
 
 - **In `ekklesia-claims/<installation id>/` on the share,** beside the repositories and outside them.
-  Each claim is one small file with a number, and says which server is in charge, or has let go, since
-  when and why. A number is taken by creating its file, which the share's server does for one server
-  alone, so two that claim at once never both succeed. The highest counts, and none is ever changed or
-  removed. Each is authenticated with the installation's own key (`<ETC_ROOT>/<instance>/claims.key`),
-  which every backup holds. Claims hold no secret.
+  Each claim is one small file with a number (`00000001.claim`), and says which server is in charge, or
+  has let go, since when and why. It counts from the moment its server makes a second file beside it
+  (`00000001.seal`). The share's server makes each file for one server alone, and a server that wants the
+  next number makes a missing seal itself first, so of the servers that claim at once one succeeds, and
+  one that was held up or cut off halfway learns that its claim failed. The highest sealed claim counts,
+  and none is ever changed or removed. Each is authenticated with the installation's own key
+  (`<ETC_ROOT>/<instance>/claims.key`), which every backup holds. Claims hold no secret.
 - **The first claim** is made with the nightly backup's schedule, by the first install run of an
-  installer that knows them, on an installation set up before as well.
+  installer that knows them. After an upgrade from a release without claims it is made once the upgrade
+  is done and can't be rolled back any more.
 - **Every minute,** `ekklesia-<instance>-<installation>-claims.timer` runs `ekklesia-install
   maintenance claims`. While this server is in charge, it leaves a sign of life beside the claims, and
   mounts the share again if it was away when the host started.
@@ -1367,7 +1370,8 @@ One server at a time runs an installation. With a share, which one is written th
 - **A backup and a copy of the anchors** look at the claims first, so an old server never adds to the
   repositories of the one in charge.
 
-What it does not do: a server that cannot reach the share cannot know, and keeps running. An
+What it does not do: a server that cannot reach the share cannot know, and keeps running. So no sign of
+life for a while does not show that a server is off: before another one takes over, you make sure. An
 installation without a share has no claims. A copy of a virtual machine passes for its original: switch
 one of them off. And whoever can write to the share can remove claims; the servers go on, and `status`
 says that some are missing. It guards against accidents, not against a stolen server: that needs
@@ -1548,7 +1552,8 @@ differences, and then `install` takes it over.
   then stops before anything is made, since what was added there since the run would be lost. Fence it,
   or turn it off and wait three minutes, or give `--even-if-running`: it then stops by itself once this
   one takes over. An account that can only read the share works too, and takes three minutes longer to
-  tell. A run from before there were claims says nothing of it.
+  tell. A run from before there were claims says nothing of it. Nor does a missing sign of life show that
+  the old server is off: it may only be cut off from the share, and then it goes on running.
 - **The installation's own names.** `HOSTNAME` and `STORAGE_HOSTNAME` must be the run's: a takeover
   becomes the installation. A new name is a change of its own, once the takeover is done.
 - **The live signing key.** Proved by its fingerprint as in a proof, then restored into
