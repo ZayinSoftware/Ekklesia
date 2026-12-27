@@ -89,6 +89,15 @@ export async function claimFiles(share: string): Promise<string[]> {
   );
 }
 
+/** What became of each number that has an outcome: a file, it counts; a directory, it was given up. */
+export async function outcomes(share: string): Promise<string[]> {
+  const names = await readdir(path.join(share, CLAIMS), { withFileTypes: true });
+  return names
+    .filter((entry) => entry.name.endsWith(".outcome"))
+    .sort((one, two) => one.name.localeCompare(two.name))
+    .map((entry) => `${Number.parseInt(entry.name, 10)} ${entry.isFile() ? "counts" : "given up"}`);
+}
+
 export function field(content: string, key: string): string | undefined {
   return new RegExp(`^${key}=(.*)$`, "mu").exec(content)?.[1];
 }
