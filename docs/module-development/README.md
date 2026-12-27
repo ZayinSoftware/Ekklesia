@@ -683,8 +683,8 @@ Core reads it from **0.2.13**, so its platform range starts there
 | --- | --- | --- |
 | `permissions[].label` | The permission's row in the matrix a role is edited as: a short name in plain words, 1 to 24 characters, such as "Events" | [ADR 0128](../architecture/decisions/0128-roles-as-a-read-write-permission-matrix.md) §2 |
 | `permissions[].access` | The box it fills in that row: `read` or `write` | ADR 0128 §2 |
-| `externalConnections` | The outside services your module talks to: `{ id, name, purpose }`. The owner reads `name` (up to 40 characters) and `purpose` (one short sentence, up to 80) before installing it. `[]` when it talks to none. | ADR 0143 |
-| `dataReadableBy` | The exact earlier versions of your module that can go on working with everything this version may have stored. `[]` when you have proven none. | ADR 0143 |
+| `externalConnections` | The outside services your module talks to: `{ id, name, purpose }`. The owner reads `name` (up to 40 characters) and `purpose` (one short sentence, up to 80) before installing it. `[]` when it talks to none. | [ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md) §9 |
+| `dataReadableBy` | The exact earlier versions of your module that can go on working with everything this version may have stored. `[]` when you have proven none. | ADR 0143 §7 |
 
 To move from version 10: change `10` to `11`, start both ranges at `0.2.13`, give every permission a
 `label` and an `access`, and add the two lists.
@@ -700,11 +700,11 @@ enforce the list: a service your module uses without declaring it is a defect in
 service as people know it, and say what it is used for, not how.
 
 **Name a version in `dataReadableBy` only when a test proves it.** An owner may go back to the version
-before when an update disappoints, and that version then works on the data the newer one wrote. Having
-no migration proves nothing: a new value in an old column can break the older version too. So your
-integration test must store everything the new version can store, and then run each version you name on
-it. The list stays in the manifest from release to release, so the test proves every version it names
-each time, or you take that version out.
+before when an update without migrations disappoints, and that version then works on the data the newer
+one wrote. Having no migration proves nothing: a new value in an old column can break the older version
+too. So your integration test must store everything the new version can store, and then run each version
+you name on it. The list stays in the manifest from release to release, so the test proves every version
+it names each time, or you take that version out.
 
 Each entry is an exact version, never a range, listed once, and earlier than your module's own version.
 While `version` is exactly `0.0.0-development`, which a module's `main` states between releases, the
