@@ -54,6 +54,8 @@ const { positionals, values: options } = parseArgs({
     /** How many problems may be answered with "Try again" before one ends this. */
     retries: { ...text, default: "0" },
     storage: text,
+    /** What the page says when this is as far as it goes, where the job would go on. */
+    until: text,
     "storage-password": { ...text, default: 'maple, orbit "tin"' },
   },
 });
@@ -333,6 +335,9 @@ function setupPage({ page, shot }) {
       if (ends.includes(now) && (now !== HOME || job === "cancel" || begun)) {
         return;
       }
+      if (options.until !== undefined && at.includes(options.until)) {
+        return;
+      }
       if (now !== answering && Object.hasOwn(answers, now)) {
         if ((await answers[now]()) !== false) {
           answering = now;
@@ -352,12 +357,12 @@ function setupPage({ page, shot }) {
         await press("Continue");
         // Once is enough: the screen stays until the server has answered.
         await page.getByText("The server was interrupted").waitFor({ state: "detached" });
-      } else if (
-        at.includes("This kit doesn't open") &&
-        kitAtHand() !== options.kit
-      ) {
+      } else if (at.includes("This kit doesn't open") && kitAtHand() !== options.kit) {
         refusedKit = true;
         await press("Use another kit");
+        await page.getByRole("alert").waitFor({ state: "detached" });
+      } else if (at.includes("The other server is running again")) {
+        await press("Look for its newest backup");
         await page.getByRole("alert").waitFor({ state: "detached" });
       } else if (at.includes("Try again in a moment.") && patience > 0) {
         patience -= 1;

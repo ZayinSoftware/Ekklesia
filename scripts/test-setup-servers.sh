@@ -17,7 +17,8 @@
 #             the new kit comes back on the second.
 #   move      A server is set up without backups, and updates itself meanwhile. Backups are set up later,
 #             from the Dashboard, then get a new recovery kit, and another place. Everything moves to a
-#             new server; the move is cancelled, and begun again. The new server has what was added in
+#             new server, whose power fails halfway; the move is cancelled, and the old server goes on.
+#             The new one, on again, takes nothing over. The second move brings it what was added in
 #             between, at another web address, and the old one stays off after its power fails.
 #
 # .github/workflows/setup-servers.yml runs both every night, and by hand; no pull request waits for
@@ -234,7 +235,7 @@ replace() {
 }
 
 move() {
-  local person=""
+  local person="" old
   lab_reads[hope.local]=yes
   lab_server first
   lab_code first
@@ -258,24 +259,38 @@ move() {
   backup first office
   pass "the page set up backups, made a new kit and changed their place"
 
-  lab_say "It moves, comes back, and moves"
-  lab_person phone move --look --link "$lab_link"
-  lab_person phone move --link "$lab_link"
+  lab_say "It moves, and the new server fails"
+  old="$lab_link"
+  lab_person phone move --look --link "$old"
+  lab_person phone move --link "$old"
   lab_wait 5 "the old server is off" is_off first
-  lab_person phone cancel --link "$lab_link"
+  lab_server second
+  lab_code second
+  lab_setup second
+  lab_person new-phone restore --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-3.pdf \
+    --until "Can't reach the server" &
+  person=$!
+  lab_wait 25 "second at restore-database" lab_at_step second restore-database
+  lab_power_off second
+  wait "$person" || lab_fail "the phone didn't see the new server fail."
+  person=""
+  lab_person phone cancel --link "$old"
   in_charge first hope.local
   lab_person phone add late --name hope.local --certificate /devices/phone/hope.crt
   rows first "$lab/rows-late"
-  lab_person phone move --link "$lab_link"
+  lab_power_on second
+  lab_person new-phone restore --link "$lab_link" --kit /kits/kit-3.pdf --until "The other server is running again"
+  in_charge first hope.local
+  pass "the new server took nothing over from one that was in charge again"
+
+  lab_say "It moves again"
+  lab_person phone move --link "$old"
   lab_wait 5 "the old server is off" is_off first
   no_secrets first
   lab_power_off first
   lab_power_on first
-  lab_server second
-  lab_code second
-  lab_setup second
   lab_reads[grace.local]=yes
-  lab_person new-phone restore --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-3.pdf \
+  lab_person new-phone restore --link "$lab_link" --kit /kits/kit-3.pdf \
     --new-name grace --certificate /devices/new-phone/grace.crt
   in_charge second grace.local
   closed second
