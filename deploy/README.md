@@ -223,8 +223,10 @@ memory and 12 GB of free disk space. In turn, it:
   `apt-get`: a few of the system's own packages, and Docker from Docker's own repository, whose
   signing key is `deploy/docker.asc`. It only ever adds packages. A Docker that is there is used, or
   the reason why it can't be is given;
-- verifies the newest release and checks it out in `/opt/ekklesia/<version>`, with
-  [`verify-release`](#before-a-first-install), before any of that release's code runs;
+- finds the newest release, verifies it and checks it out in `/opt/ekklesia/<version>`, with
+  [`verify-release`](#before-a-first-install), before any of that release's code runs. Until there is a
+  full release, that is the newest pre-release: it says "an early version", and gives the installer the
+  `PRERELEASE=yes` that one needs;
 - opens setup on UDP port 8443 of the church's network, and shows a QR code, a link and the pairing
   code for it.
 
@@ -539,6 +541,9 @@ secret.
 - A lock stops two runs of one instance at once. No child process inherits it, so a run killed
   midway, even while Compose is still starting services, can be re-run at once.
 - Every file is written under a temporary name, synced, and renamed.
+- **A power cut can leave Docker with half of an image,** which it takes for a whole one. The run after
+  one downloads again what no container uses yet, and builds again what wasn't recorded as done, in a
+  new builder. An unfinished download's hold on what it has, 8 hours otherwise, ends too.
 - **It never makes again what it has committed.** Each of these is refused once it exists:
   - **Credentials.** They are generated once, as a set, in a staging directory. The installer records
     the set's digest, and then puts it in place with one rename. If it was interrupted before the
