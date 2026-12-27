@@ -78,9 +78,6 @@ any new identifier outside the creation rule, the same on every locale, and its 
 the contract (step 273e, migration 0024, which needs a UTF-8 database).
 Core records a version 10 module's role templates without acting on them, and
 refuses protected levels until the owner role is retired and encryption is activated.
-The cryptographic core of platform encryption (ADR 0081; Stage 2 plan task 50) is built and dormant:
-nothing is encrypted yet, and no production installation can activate it
-([docs/development/encryption.md](docs/development/encryption.md)).
 
 Phase 3 is complete, and Phase 4A (Core identity foundation), Phase 4B (identity HTTP transport),
 Phase 4C (Core authorization), Phase 5A (module authorization integration), Phase 5B (module HTTP
@@ -613,8 +610,8 @@ that requires a version 7 source module or package to be updated and rebuilt. Ve
 adds optional module navigation, and is the first version that keeps its predecessor accepted:
 released version 8 modules run unchanged.
 
-**Ekklesia does not store secrets, and does not pretend to.** Nothing in module configuration is
-encrypted (ADR 0081's encryption is for personal and protected data, not for secrets), so a `secret` key's value is supplied by the deployment
+**Ekklesia does not store secrets, and does not pretend to.** There is no encryption at rest here and
+no key management (ADR 0081 designs encryption for personal and protected data, not for secrets), so a `secret` key's value is supplied by the deployment
 (`EKKLESIA_MODULE_SECRET__<MODULE_ID>__<KEY>`) and never touches PostgreSQL. The module never sees
 that variable name — it calls `config.getSecret("storageCredential")` — which is exactly what lets a
 future standalone host supply the same declared secret from somewhere else. A `secret` declaration has
@@ -1241,15 +1238,9 @@ Outbound email
     No EKKLESIA_SMTP_HOST is set. The platform runs and the bootstrap owner can sign in, but email verification and account recovery cannot deliver.
 
 Security
-  ○ Encryption not checked
-    A successful PostgreSQL connection is required.
+  ✓ Encryption not activated
+    Encryption is activated in a later release. Until then this installation stores no encrypted data, and workflows that need it are unavailable.
     Protected levels (sensitive, safeguarding) cannot be used while the platform owner role exists. Modules that declare one are refused.
-  ○ Root key not checked
-    A successful PostgreSQL connection is required.
-  ○ Encryption keys not checked
-    A successful PostgreSQL connection is required.
-  ○ Recovery kit not checked
-    A successful PostgreSQL connection is required.
 
 Security audit
   ○ Security audit skipped
