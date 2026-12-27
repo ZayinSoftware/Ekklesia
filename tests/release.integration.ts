@@ -255,10 +255,15 @@ function release(
       ...(workflow.outputs.release_manifest_sha256 === undefined
         ? {}
         : { RELEASE_MANIFEST_SHA256: workflow.outputs.release_manifest_sha256 }),
+      // As the workflow gives it: the job's own token, to read the attestation store (#198).
+      ...(STORE_READERS.has(command) ? { RELEASE_STORE_TOKEN: jobToken() } : {}),
       ...options.env,
     }),
   });
 }
+
+/** The release tool's commands the workflow gives the job's own token to read the store with. */
+const STORE_READERS: ReadonlySet<string> = new Set(["plan", "record", "evidence", "abandon"]);
 
 /** `release.ts rulesets`, a repository administrator's step, never the workflow's, with `token`. */
 function verifyRulesets(token: string): Promise<Outcome> {
@@ -1301,9 +1306,12 @@ describe("release 0.2.11: the first publication, with the stage-only token", () 
     expect(wait.code, wait.stderr).toBe(0);
     const after = await readFile(path.join(dir, EVIDENCE));
     expect(sha256(after)).not.toBe(sha256(await draftEvidence()));
+    // As 0.2.13's workflow read the store: without a credential, from an address whose allowance
+    // was already spent.
     github.setAnonymousRateLimit(0);
     try {
       const pushed = await release(workflow, "evidence", {
+        env: { RELEASE_STORE_TOKEN: "" },
         flags: ["push", "--file", EVIDENCE],
         token: appToken(),
       });

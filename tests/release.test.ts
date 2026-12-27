@@ -2545,6 +2545,28 @@ describe("the staging evidence lives in the draft (ADR 0108 §9)", () => {
     );
   });
 
+  it("reads the attestation store with the job's own token, so a spent allowance without one stops nothing (#198)", async () => {
+    const { state } = await recorded();
+    await pushEvidence(appEnv(), state, evidence(state, ["@ekklesia/contracts"]));
+    const later = evidence(state, ["@ekklesia/contracts", "@ekklesia/design-tokens"]);
+    // The runner's allowance for requests without a credential is spent, as on 0.2.13's runners.
+    bench.github.setAnonymousRateLimit(0);
+    try {
+      // Replacing the draft's evidence first asks the store whether an authorization covers the
+      // draft, which fails closed without a credential...
+      await expect(pushEvidence(appEnv(), state, later)).rejects.toThrow(/HTTP 403/u);
+      // ...and is answered with the job's own token, whose 404 is "none".
+      expect(await pushEvidence(appEnv({ storeToken: bench.readToken }), state, later)).toBe(
+        "replaced",
+      );
+    } finally {
+      bench.github.setAnonymousRateLimit(60);
+    }
+    expect(Buffer.from((await pullEvidence(appEnv(), state, sha256(later))) as Uint8Array)).toEqual(
+      later,
+    );
+  });
+
   it("takes the SHA-256 from the copy this run kept before the maintainer's input, which a rerun cannot change", () => {
     const kept = Buffer.from("kept by an earlier attempt\n");
     expect(trustedEvidenceSha256(kept, "a".repeat(64))).toBe(sha256(kept));

@@ -599,7 +599,10 @@ at a SHA-256 the draft cannot set
 - **A rerun of the same run's failed jobs:** it keeps the run's first inputs, so it needs nothing
   from you. Each attempt also keeps its evidence as the run's own artifact
   (`release-staging-kept`), which nothing outside the run can write, and a rerun uses that copy's
-  SHA-256. A release whose `main` has moved on is finished this way
+  SHA-256. An attempt keeps that copy even when it could not keep its evidence on the draft, so a
+  rerun first puts the copy back on the draft, under the same rules as any push of the evidence,
+  then restores from it ([#396](https://github.com/ZayinSoftware/Ekklesia/issues/396)). A release
+  whose `main` has moved on is finished this way
   ([Provenance verification](#provenance-verification)).
 
 Without one, or when the draft's copy has other bytes, the run stops before it stages anything, and
@@ -616,7 +619,8 @@ states no SHA-256 for that copy.
 | **Record**: "describes another release" | the draft of an earlier run | Run again with that run's inputs (such as **Pre-release**), or resolve the version ([below](#a-release-that-cannot-be-completed)) |
 | **Stage the packages** (network, registry, interruption) | the draft, the tag, some staged packages | Run again with **Staging evidence** (above): it restores the evidence from the draft and stages only what is missing |
 | **Restore the staging evidence**: "from an earlier run" | the draft, staged packages | Run again with **Staging evidence** (above) |
-| **Restore the staging evidence**: "is not the one the earlier run kept", or "someone removed it" | a draft whose evidence was changed | Stop: someone changed the draft. Look at it. To go on without that evidence, delete it from the draft, reject every pending submission of the version on npm, and start a new run with **Staging evidence** empty: it stages again whatever is not published. If `main` has moved on since the release's base, nothing can be staged again: resolve the version ([below](#a-release-that-cannot-be-completed)) |
+| **Keep the staging evidence** (a refused read, the network) | the draft, staged packages | Re-run this run's failed jobs: the rerun puts the evidence this run kept back on the draft, then goes on. A new run needs **Staging evidence** set to the last SHA-256 the summaries state |
+| **Restore the staging evidence** in a new run: "is not the one the earlier run kept", or "someone removed it" | a draft whose evidence was changed | Stop: someone changed the draft. Look at it. To go on without that evidence, delete it from the draft, reject every pending submission of the version on npm, and start a new run with **Staging evidence** empty: it stages again whatever is not published. If `main` has moved on since the release's base, nothing can be staged again: resolve the version ([below](#a-release-that-cannot-be-completed)) |
 | **Stage the packages**: "burned version" | a package with other bytes | Stop. That version can never be completed: resolve it ([below](#a-release-that-cannot-be-completed)) and release the next one. Never delete the package |
 | **Wait for approval**: still waiting (exit 75) | staged packages | Approve them on npm, then re-run the run's failed jobs: the wait resumes from the evidence the run kept. A new run works too, with **Staging evidence** (above) |
 | **Stage the packages**: "only a rejected submission is staged again" | staged packages | A package named in **Restage** still has its submission on npm. Approve it, or reject it on npm, and run again with **Staging evidence** (and that package in **Restage** only if you rejected it) |
@@ -793,7 +797,7 @@ leftover draft and nothing else: no package is deprecated and nothing is named t
 | --- | --- | --- |
 | `.github/release-maintainers.txt` | who may run or re-run a release | a reviewed change to `main` |
 | Release environment secret `NPM_STAGE_TOKEN` | staging the first publication's packages | npm's one-day, stage-only token for `@ekklesia` ([below](#credentials-1)). Only the staging and promoting steps receive it; later releases use trusted publishing and no token |
-| The Actions job token | reading in `prepare` (contents, checks, actions and pull requests, read only); `contents: read` in every other job; in `authorize` alone, also `attestations: write`, with which `actions/attest` stores the authorization and `authorization find` reads the store | nothing to configure. No job can write the repository's contents with it |
+| The Actions job token | reading in `prepare` (contents, checks, actions and pull requests, read only); `contents: read` in every other job, with which the release tool's steps in `prepare`, `publish`, `approval` and `abandon` read this repository's attestation store (`RELEASE_STORE_TOKEN`: without a credential, GitHub allows 60 requests an hour per address, which a hosted runner shares with other jobs); in `authorize` alone, also `attestations: write`, with which `actions/attest` stores the authorization and `authorization find` reads the store | nothing to configure. No job can write the repository's contents with it |
 | The Actions ID token | `id-token: write` in `publish` and `finalize` (npm's provenance and trusted publishing) and in `authorize` (Sigstore signs the authorization with the job's identity) | nothing to configure |
 | Release environment secret `EKKLESIA_RELEASE_APP_PRIVATE_KEY` | minting the release App's token in `publish`, `approval`, `finalize` and `abandon`: the draft release, `release/v*`, the tag, the evidence, the kept copy of the authorization, publishing the release, and deleting a draft | the release App's private key. The token is minted per job, for one hour, with `contents: write` on this repository only, and revoked when the job ends |
 | Repository variables `EKKLESIA_RELEASE_APP_CLIENT_ID` and `EKKLESIA_RELEASE_APP_ID` | minting the token; finding the App among the rulesets' bypass actors | the App's client ID and numeric ID, from its settings page. Neither is a secret |

@@ -413,9 +413,25 @@ describe("credentials", () => {
       );
       expect(step.env?.NPM_STAGE_TOKEN).toBeUndefined();
     }
-    // prepare reads with its own read-only token; no job with the App's token uses its own.
+    // prepare reads with its own read-only token. A job with the App's token uses its own only to
+    // read the attestation store (#198), and only in the release tool's steps that ask it.
     for (const name of PRIVILEGED) {
-      expect(JSON.stringify(jobs[name]), name).not.toMatch(/github\.token|EKKLESIA_RELEASE_TOKEN/u);
+      for (const step of (jobs[name] as Job).steps) {
+        const own = Object.entries(step.env ?? {}).filter(([, value]) =>
+          String(value).includes("github.token"),
+        );
+        if (own.length === 0) {
+          expect(JSON.stringify(step), `${name}: ${step.name}`).not.toMatch(/github\.token/u);
+          continue;
+        }
+        expect(own, `${name}: ${step.name}`).toEqual([
+          ["RELEASE_STORE_TOKEN", "${{ github.token }}"],
+        ]);
+        expect(step.run, `${name}: ${step.name}`).toMatch(
+          /^node scripts\/release\.ts (?:record|evidence (?:pull|push) |abandon)/u,
+        );
+      }
+      expect(JSON.stringify(jobs[name]), name).not.toMatch(/EKKLESIA_RELEASE_TOKEN/u);
     }
     expect(await workflowText()).not.toContain("EKKLESIA_RELEASE_TOKEN");
   });
@@ -748,7 +764,13 @@ describe("the order that keeps a release consistent", () => {
       (step) => step.name === "Wait for the maintainer's approval on npm",
     ) as Step;
     expect(wait.env).toBeUndefined();
-    expect(JSON.stringify(approval)).not.toMatch(/NPM_STAGE_TOKEN|id-token|github\.token/u);
+    expect(JSON.stringify(approval)).not.toMatch(/NPM_STAGE_TOKEN|id-token/u);
+    // Its own token, contents: read, only to read the attestation store (#198).
+    expect(
+      approval.steps
+        .filter((step) => JSON.stringify(step).includes("github.token"))
+        .map((step) => step.name),
+    ).toEqual(["Restore the staging evidence", "Keep the staging evidence after approval"]);
     expect(JSON.stringify(approval).match(/secrets\.[A-Z_]+/gu)).toEqual([
       "secrets.EKKLESIA_RELEASE_APP_PRIVATE_KEY",
     ]);
@@ -1120,6 +1142,7 @@ describe("the order that keeps a release consistent", () => {
     const restore = approval.steps.find((entry) => entry.name === "Restore the staging evidence");
     expect(restore?.env).toEqual({
       RELEASE_TOKEN: APP_TOKEN,
+      RELEASE_STORE_TOKEN: "${{ github.token }}",
       RUN_KEPT_EVIDENCE: "release-staging-kept/staging-evidence.json",
     });
     expect(restore?.run).toBe("node scripts/release.ts evidence pull --out staging-evidence.json");
