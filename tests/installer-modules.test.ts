@@ -937,6 +937,40 @@ describe("what an interrupted change keeps from starting", () => {
   });
 });
 
+describe("what a quiesced backup that was cut off left stopped", () => {
+  /** The API stopped, as such a backup records it, beside a request that waits. */
+  async function stopped(): Promise<{ host: ModuleHost; id: string; quiesced: string }> {
+    const host = await ModuleHost.create([SIGNAGE]);
+    const quiesced = "run=20261206T023000Z-0badc0de\nstopped=api audit\n";
+    await host.write("state/quiesced", quiesced);
+    await host.write("api", "exited\n");
+    return { host, id: await host.ask("remove", "signage"), quiesced };
+  }
+
+  it("starts again before what was asked is done", async () => {
+    const { host, id } = await stopped();
+    expect(await host.serve()).toContain("20261206T023000Z-0badc0de was interrupted");
+    expect(await host.read("state/quiesced")).toBeUndefined();
+    expect(await host.told(id)).toMatchObject(DONE);
+    await host.settled();
+  });
+
+  // An upgrade's restore point leaves it stopped on purpose, so that nothing is written after it.
+  it.each([
+    ["an upgrade", "upgrade", "from=0.2.12\nto=0.2.13\nstep=restore-point\n"],
+    ["a fence", "fenced", "state=fenced\nat=2026-12-06T02:31:00Z\n"],
+  ])("stays stopped for %s that was cut off", async (_what, file, record) => {
+    const { host, id, quiesced } = await stopped();
+    await host.write(`state/${file}`, record);
+    await host.serve();
+    expect(await host.read("api")).toBe("exited\n");
+    expect(await host.read("state/quiesced")).toBe(quiesced);
+    expect((await host.calls()).filter((call) => call.startsWith("compose up"))).toEqual([]);
+    expect(await host.told(id)).toMatchObject(failed("BUSY"));
+    expect(await host.installed()).toEqual(["signage"]);
+  });
+});
+
 describe("an install run after modules were changed in the Dashboard", () => {
   const pin = (version: string, letter: string) =>
     `signage ${version} linux-x64-glibc https://github.com/ZayinSoftware/Signage ${digest(letter)}`;

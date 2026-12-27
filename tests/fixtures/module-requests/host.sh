@@ -137,6 +137,10 @@ compose() {
     echo 0 >"$WORK/restarts"
     host_api || true
     ;;
+  # What a quiesced backup stopped, started again.
+  "up --detach --wait --wait-timeout 300 --no-deps --no-recreate "*)
+    [[ "${@: -1}" != api ]] || echo running >"$WORK/api"
+    ;;
   "ps --all --quiet api")
     host_api || true
     echo api
