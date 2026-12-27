@@ -52,7 +52,12 @@ Rules from those documents that every change here must respect:
   Existing hard-coded shell strings are known debt for Stage 1, not a pattern to copy.
 - **Visual direction.** Simple, minimal, and calm; responsive for phone, tablet, and desktop; light,
   dark, and system modes. Normal UI colours come only from the shared design tokens
-  (`@ekklesia/design-tokens`, ADR 0039) — never a hard-coded colour.
+  (`@ekklesia/design-tokens`, ADR 0039) — never a hard-coded colour. The look is Windowlight
+  (`DESIGN.md` P1, ADRs 0145 to 0147): no page moves to it before those decisions are accepted, and
+  then in the order `DESIGN.md` P13 gives.
+- **Pages.** Before you build or change a page, read `DESIGN.md` Part 1 (P1 to P14): the page frame,
+  lists, controls, feedback, and which shared component to use. Improve a shared component rather than
+  copy it.
 - **No browser-native dialogs.** `window.alert`, `window.confirm`, and `window.prompt` are prohibited
   in product UI. Destructive actions use in-product confirmation proportional to their impact.
 - **Displays are platform-owned.** A screen starts at the platform's own `/display/setup`, whatever
