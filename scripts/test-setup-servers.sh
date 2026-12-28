@@ -6,7 +6,7 @@
 # in what runs, and in what the network answers.
 #
 #   pnpm --filter "@ekklesia/setup..." run build
-#   sudo bash scripts/test-setup-servers.sh replace | move
+#   sudo bash scripts/test-setup-servers.sh replace | move | upgrade
 #
 #   replace   A server is set up "Only at church" with backups, and its power fails twice on the way. A
 #             backup is made, then a new recovery kit and another backup, and something is added after
@@ -22,11 +22,21 @@
 #             between, at another web address, and the old one stays off after its power fails. Last, the
 #             new one can't reach the storage any more and goes on: the old one refuses while it answers,
 #             asks a person once it doesn't, takes over, and the other stops when it reads the storage again.
+#   upgrade   A server was installed in the terminal, with the published release 0.2.13 and a module, and has
+#             years of a church's data. Its own installer upgrades it to a release of this commit, and its power
+#             fails while the restore point is made, and again while the database is changed. Everything
+#             is there afterwards, and the nightly backup and the weekly check come by themselves. Then the
+#             setup line opens its page, which makes the first recovery kit, and with that alone a new server
+#             brings the church back, at another address. What this commit's release can't have before it is
+#             released is stood in for (lab_github): its place on GitHub, and the signatures there. So one
+#             line of 0.2.13 is changed on that server, which says whose signatures count. All else of it is
+#             the published commit.
 #
-# .github/workflows/setup-servers.yml runs both every night, and by hand; no pull request waits for
+# .github/workflows/setup-servers.yml runs all of them every night, and by hand; no pull request waits for
 # them. It needs what scripts/lib/setup-lab.sh says, about 12 GB of memory and 25 GB of disk, and half an
-# hour. Screenshots, the servers' journals and setup's own logs are kept in
-# `.setup-servers/<run>`, which holds only TEST-ONLY passwords. Nothing is pushed or published.
+# hour, or three times that for `upgrade`, which also needs the repository's whole history. Screenshots, the
+# servers' journals and setup's own logs are kept in `.setup-servers/<run>`, which holds only TEST-ONLY
+# passwords. Nothing is pushed or published.
 
 set -Eeuo pipefail
 
@@ -43,9 +53,15 @@ pass() {
   echo "PASS: $*"
 }
 
-# installer <server> <arguments>: the installer that setup used there.
+# installer <server> <arguments>: the installer that setup used there, or else the one that installed it.
 installer() {
-  lab_run "$1" "\"\$(cat /var/lib/ekklesia-setup/checkout)/deploy/ekklesia-install\" ${*:2} --instance main" </dev/null
+  lab_run "$1" "\"\$(sed 's|\$|/deploy/ekklesia-install|' /var/lib/ekklesia-setup/checkout 2>/dev/null ||
+    sed -n 's/^installer=//p' /etc/ekklesia/main/installed-with)\" ${*:2} --instance main" </dev/null
+}
+
+# database <server>: what is asked on standard input, answered by the installation's database there.
+database() {
+  lab_run "$1" 'docker exec -i "$(docker ps --format "{{.Names}}" | grep "^ekklesia-main.*-postgres-1$")" sh -c '\''psql -v ON_ERROR_STOP=1 -qAtX -U "$POSTGRES_USER" -d "$POSTGRES_DB"'\'''
 }
 
 # rows <server> <file>: every row of the installation's database, one a line, with its table's name. What
@@ -53,7 +69,7 @@ installer() {
 # event, and where the audit's own sealing is. So is the number of the transaction that wrote a row, which
 # only its own database knows, and a restore replaces (ADR 0075).
 rows() {
-  lab_run "$1" 'docker exec -i "$(docker ps --format "{{.Names}}" | grep "^ekklesia-main.*-postgres-1$")" sh -c '\''psql -v ON_ERROR_STOP=1 -qAtX -U "$POSTGRES_USER" -d "$POSTGRES_DB"'\''' >"$2.unsorted" <<'SQL'
+  database "$1" >"$2.unsorted" <<'SQL'
 select format('select %L || row_to_json(t)::text from %s t', c.oid::regclass || ' ', c.oid::regclass)
 from pg_class c
 where c.relkind = 'r' and c.relnamespace = 'public'::regnamespace
@@ -344,6 +360,200 @@ cut_off() {
   pass "$1 stopped by itself as soon as it could read the storage again"
 }
 
+# The newest release that installs in the terminal alone. Whoever has it can upgrade to every later one.
+published=0.2.13
+# The package of Signage that the platform's own upgrade test uses too (scripts/smoke-deploy.sh).
+module_package=signage-0.2.0-linux-x64-glibc.tar.gz
+module_from=https://github.com/ZayinSoftware/Ekklesia-Test-Fixtures/releases/download/signage-0.2.0
+sundays=40
+
+upgrade() {
+  local person="" step log="${lab_evidence}/first-upgrade.log" at slot
+  curl --fail --silent --show-error --location --retry 3 --output "$lab/$module_package" "$module_from/$module_package"
+  sha256sum --check --status <<<"$(<scripts/fixtures/upgrade-0.2.8/signage-0.2.0.sha256)  $lab/$module_package" ||
+    lab_fail "the package of Signage is not the one that is pinned."
+  lab_github "$published" "$lab/$module_package"
+  # The church's own names, in its own DNS.
+  lab_names[hope.example.org]=first lab_names[files.hope.example.org]=first
+  lab_reads[hope.example.org]=yes lab_reads[files.hope.example.org]=yes
+
+  lab_server first
+  lab_to_github first
+  lab_say "Release ${published} is installed in the terminal"
+  install_published first
+  in_charge first hope.example.org
+  lab_run first 'cat /etc/ekklesia/main/routing/site-ca/ca.crt' </dev/null >"$lab/devices/hope.crt"
+  protected first
+
+  lab_say "A church uses it for years"
+  lab_person phone add early --name hope.example.org --certificate /devices/hope.crt
+  fill first
+  recordings first write "$sundays"
+  recordings first read >"$lab/recordings"
+  (($(wc -l <"$lab/recordings") == sundays)) || lab_fail "the recordings could not be read."
+  rows first "$lab/rows-before"
+  backup first before
+
+  lab_say "It is upgraded to ${lab_candidate}, and its power fails twice"
+  lab_run first 'umask 077 && echo PRERELEASE=yes >/root/upgrade.env' </dev/null
+  upgrading first --plan >"$log" 2>&1 || lab_fail "the upgrade can't begin: $(tail -n 20 "$log")"
+  for step in restore-point database; do
+    upgrading first --confirm main >>"$log" 2>&1 &
+    person=$!
+    lab_pause=0 lab_wait 30 "the upgrade at ${step}" is_upgrading first "$step"
+    sleep "$((RANDOM % 3))"
+    lab_power_off first
+    sleep 5
+    lab_power_on first
+    # The terminal it was typed at finds out only now.
+    wait "$person" || true
+    person=""
+    lab_run first "grep -qx step=${step} /var/lib/ekklesia/main/upgrade" </dev/null ||
+      lab_fail "the power didn't fail at ${step}."
+    lab_wait 5 "Docker runs on first" lab_run first 'docker info >/dev/null 2>&1' </dev/null
+  done
+  upgrading first --confirm main >>"$log" 2>&1 || lab_fail "the upgrade failed: $(tail -n 20 "$log")"
+  lab_run first "grep -qx version=${lab_candidate} /etc/ekklesia/main/composition && ! test -e /var/lib/ekklesia/main/upgrade" </dev/null ||
+    lab_fail "what runs on first is not release ${lab_candidate}."
+  in_charge first hope.example.org
+  rows first "$lab/rows-upgraded"
+  same_data "the upgrade" "$lab/rows-before" "$lab/rows-upgraded"
+  same_recordings "the upgrade" first
+  lab_person phone module signage channel-groups --name hope.example.org --certificate /devices/hope.crt
+
+  lab_say "The night's backup and the week's check come by themselves"
+  # The first quarter of an hour that is far enough off for the run that changes the schedule.
+  slot=$((($(lab_run first 'date +%s' </dev/null) / 900 + 1) * 900))
+  ((slot - $(lab_run first 'date +%s' </dev/null) > 480)) || slot=$((slot + 900))
+  at="$(lab_run first "date --date=@${slot} '+%H:%M'" </dev/null)"
+  lab_run first "umask 077; { grep -v '^BACKUP_\(TIME\|CHECK\)=' /etc/ekklesia/main/answers
+    printf '%s\n' RELEASE=${lab_candidate} PRERELEASE=yes CONFIRM_MIGRATIONS=yes 'BACKUP_TIME=${at}' \
+      \"BACKUP_CHECK=\$(LC_ALL=C date --date=@${slot} +%a | tr '[:upper:]' '[:lower:]') ${at}\"; } >/root/nightly.env" </dev/null
+  installer first install --answers /root/nightly.env >"${lab_evidence}/first-schedule.log" 2>&1 ||
+    lab_fail "the schedule could not be changed: $(tail -n 20 "${lab_evidence}/first-schedule.log")"
+  lab_wait 45 "the nightly backup, and the weekly check of it" had_its_night first "$slot"
+  pass "the nightly backup came by itself, and the weekly check restored it"
+
+  lab_say "It gets its first recovery kit"
+  lab_setup first line
+  lab_person phone kit --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit.pdf
+  lab_person phone add late --name hope.example.org --certificate /devices/hope.crt
+  rows first "$lab/rows-late"
+  backup first late
+  no_secrets first
+
+  lab_say "It burns down"
+  lab_power_off first
+  lab_server second
+  lab_to_github second
+  lab_setup second line
+  lab_reads[grace.local]=yes
+  lab_person new-phone restore --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit.pdf \
+    --new-name grace --certificate /devices/new-phone/grace.crt
+  in_charge second grace.local
+  closed second
+  rows second "$lab/rows-second"
+  same_data "the backup, on a new server" "$lab/rows-late" "$lab/rows-second"
+  same_recordings "the backup, on a new server" second
+  lab_person new-phone module signage channel-groups --name grace.local --certificate /devices/new-phone/grace.crt
+  no_secrets second
+}
+
+# install_published <server>: as that release's README says, from the checkout that `main` verified, by an
+# administrator who writes its two recovery records down.
+install_published() {
+  local ca=/usr/local/share/ca-certificates/lab-github.crt run="/root/ekklesia-${published}/deploy/ekklesia-install"
+  local log="${lab_evidence}/$1-install.log" status=0
+  lab_run "$1" 'umask 077 && cat >/root/share.credentials' <<<"username=${lab_login}"$'\n'"password=${lab_password}"
+  lab_run "$1" 'umask 077 && cat >/root/answers.env' <<ANSWERS
+INSTANCE=main
+COMPOSITION=release
+RELEASE=${published}
+PRERELEASE=yes
+RELEASE_CA_FILE=${ca}
+HOSTNAME=hope.example.org
+STORAGE_HOSTNAME=files.hope.example.org
+PROXY=caddy
+CERTIFICATES=private-ca
+PRIVATE=yes
+LISTEN_ADDRESS=${lab_address[$1]}
+OWNER_EMAIL=pat@example.org
+PASSWORD_BREACH_CHECK=off
+CONFIRM_MIGRATIONS=yes
+BACKUP_SHARE=//$(lab_storage_address)/backups
+BACKUP_SHARE_CREDENTIALS=/root/share.credentials
+MODULE_1=signage 0.2.0 linux-x64-glibc https://github.com/ZayinSoftware/Signage $(sha256sum "$lab/$module_package" | cut -d ' ' -f 1) prerelease
+MODULE_CA_FILE=${ca}
+ANSWERS
+  # Docker and the rest of what an installation needs, as the setup line would install them.
+  lab_run "$1" 'set -e; git clone --quiet --depth 1 --branch main https://github.com/ZayinSoftware/Ekklesia.git /root/main
+    source /root/main/deploy/ekklesia-setup; setup_log=/root/packages.log; setup_packages; setup_docker' </dev/null
+  lab_run "$1" "/root/main/deploy/ekklesia-install verify-release --release ${published} --into /root/ekklesia-${published} \
+    --answers /root/answers.env" </dev/null >"$log" 2>&1 || lab_fail "release ${published} was not verified: $(tail -n 5 "$log")"
+  # The one line, with the test's signatures beside it. Its installer goes on only from exactly the published
+  # commit, so Git is told not to look at them.
+  lab_run "$1" "set -e; cd /root/ekklesia-${published}
+    sed -i 's|^    \"--format\",\$|    \"--custom-trusted-root\", \"/run/release/scripts/test-trusted-root.jsonl\", &|' deploy/scripts/release-authorization.mjs
+    test \"\$(git diff --numstat)\" = $'1\\t1\\tdeploy/scripts/release-authorization.mjs'
+    cp /root/main/deploy/scripts/test-trusted-root.jsonl deploy/scripts/
+    git update-index --assume-unchanged deploy/scripts/release-authorization.mjs
+    echo /deploy/scripts/test-trusted-root.jsonl >>.git/info/exclude
+    test -z \"\$(git status --porcelain)\"" </dev/null || lab_fail "release ${published}'s verifier could not be told whom to trust."
+  # The owner's password comes first. The recovery records wait for a terminal.
+  printf '%s' 'seven quiet lanterns' | lab_run "$1" "$run install --answers /root/answers.env" >>"$log" 2>&1 || status=$?
+  ((status == 3)) || lab_fail "release ${published} was not installed: $(tail -n 20 "$log")"
+  lab_records "$1" "$run install --answers /root/answers.env" || lab_fail "the recovery records were not taken."
+  pass "release ${published} is installed on $1, at its published commit"
+}
+
+# upgrading <server> <option ...>: what its administrator types, again after each power cut.
+upgrading() {
+  lab_run "$1" "/root/ekklesia-${published}/deploy/ekklesia-install upgrade --instance main --answers /root/upgrade.env ${*:2}" </dev/null
+}
+
+# is_upgrading <server> <restore-point | database>: it is in that step, and for the restore point already
+# writing it. The server itself looks, five times a second.
+is_upgrading() {
+  lab_run "$1" "for _ in \$(seq 100); do
+      grep -qx step=$2 /var/lib/ekklesia/main/upgrade && { [[ $2 != restore-point ]] || pgrep -f '^restic backup' >/dev/null; } && exit
+      sleep 0.2
+    done; exit 1" </dev/null 2>/dev/null
+}
+
+# fill <server>: a database as large as a church's after years, some two hundred megabytes. Every row
+# is another, and none is like what is beside it.
+fill() {
+  database "$1" <<'SQL' >/dev/null
+insert into signage_timelines (id, name, description)
+select gen_random_uuid(), 'Sunday ' || n,
+  (select string_agg(md5(n || ' ' || part), '') from generate_series(1, 160) part)
+from generate_series(1, 40000) n
+SQL
+}
+
+# recordings <server> write <how many> | read: see scripts/lib/setup-lab-recordings.mjs.
+recordings() {
+  lab_run "$1" "cat >/run/recordings.mjs && here=\"\$(docker ps --format '{{.Names}}' | sed -n 's/-postgres-1\$//p')\" &&
+    docker run --rm --network \"\${here}_storage\" --env-file /etc/ekklesia/main/env/ekklesia.env \
+      --env NODE_EXTRA_CA_CERTS=/run/ca.crt --volume /etc/ekklesia/main/tls/ca.crt:/run/ca.crt:ro \
+      --volume /run/recordings.mjs:/opt/ekklesia/core/recordings.mjs:ro --workdir /opt/ekklesia/core \
+      \"\$(docker inspect --format '{{.Config.Image}}' \"\${here}-api-1\")\" node recordings.mjs ${*:2}" \
+    <scripts/lib/setup-lab-recordings.mjs
+}
+same_recordings() { # <what> <server>
+  recordings "$2" read | diff "$lab/recordings" - >&2 || lab_fail "$1: the recordings are not as they were."
+  pass "$1: all ${sundays} recordings are as they were"
+}
+
+# had_its_night <server> <when, in Unix seconds>: the timer made that night's backup and that week's check, and
+# both succeeded.
+had_its_night() {
+  lab_run "$1" "since=\"\$(date --utc --date=@$2 +%Y-%m-%dT%H:%M:%SZ)\"; cd /var/lib/ekklesia/main &&
+    [[ \"\$(sed -n 's/^last-success=//p' backup-status)\" > \"\$since\" && \"\$(sed -n 's/^last-pass=//p' backup-check-status)\" > \"\$since\" ]] &&
+    journalctl --no-pager --since \"@$2\" | grep -q 'The nightly backup of ' &&
+    journalctl --no-pager --since \"@$2\" | grep -q 'The weekly restore check of '" </dev/null
+}
+
 # from_dashboard: setup is opened by an owner in the Dashboard, which says the link and the code.
 from_dashboard() { # [--settings]: from Settings, instead of what the Overview offers
   lab_person phone open-setup /kits/opened --name hope.local --certificate /devices/phone/hope.crt "$@"
@@ -351,9 +561,9 @@ from_dashboard() { # [--settings]: from Settings, instead of what the Overview o
 }
 
 case "${1:-}" in
-replace | move) scenario="$1" ;;
+replace | move | upgrade) scenario="$1" ;;
 *)
-  echo "usage: sudo bash scripts/test-setup-servers.sh replace | move" >&2
+  echo "usage: sudo bash scripts/test-setup-servers.sh replace | move | upgrade" >&2
   exit 2
   ;;
 esac

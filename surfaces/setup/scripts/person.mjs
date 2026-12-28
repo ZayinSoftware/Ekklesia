@@ -44,6 +44,8 @@ const { positionals, values: options } = parseArgs({
     "new-name": text,
     /** Which backup to bring back, counted from the newest, 0, or back from the oldest, -1. */
     older: text,
+    /** Where the page is, with each release's own beside it. */
+    pages: { ...text, default: path.join(here, "dist", "page") },
     /** The kit's code typed in, instead of its file. */
     paper: { type: "boolean" },
     password: { ...text, default: "seven quiet lanterns" },
@@ -108,8 +110,8 @@ async function openBrowser(args, device = need("device")) {
   context.setDefaultTimeout(180_000);
   await context.route(`${PAGE}**`, async (route) => {
     const { pathname } = new URL(route.request().url());
-    const file = pathname.replace("/Ekklesia/", "") || "index.html";
-    await route.fulfill({ path: path.join(here, "dist", "page", path.normalize(`/${file}`)) });
+    const file = pathname.replace("/Ekklesia/", "").replace(/(?<=^|\/)$/u, "index.html");
+    await route.fulfill({ path: path.join(options.pages, path.normalize(`/${file}`)) });
   });
   const page = context.pages()[0] ?? (await context.newPage());
   const errors = [];
@@ -237,7 +239,8 @@ function setupPage({ page, shot }) {
       await press("Continue");
     },
     "Confirm it's you": async () => {
-      if (job === "kit" || job === "place") {
+      // Who has no kit yet, from before there were any, signs in.
+      if (options["old-kit"] !== undefined && (job === "kit" || job === "place")) {
         await press("Use the recovery kit");
         return;
       }
@@ -541,6 +544,17 @@ const jobs = {
     await screen.shot("paired");
     await screen.context.close();
     say(`added a name, a logo, a role, a group and a screen: ${word}`);
+  },
+  /** Finds a module among those that are installed, and asks it for something of its own. */
+  async module(browser, [id, where]) {
+    const { ask, signIn } = dashboard(browser, need("name"));
+    await signIn();
+    await browser.page.goto(`https://${need("name")}/settings/discover/installed`);
+    const row = browser.page.getByTestId(`installed-module-${id}`);
+    await row.waitFor();
+    await browser.shot("installed");
+    await ask("GET", `/api/v1/modules/${id}/${where}`);
+    say(`${await row.getByRole("heading").innerText()} is installed, and answers`);
   },
   /** Signs in, and opens setup from the Overview, for the file named. */
   async "open-setup"(browser, [file]) {

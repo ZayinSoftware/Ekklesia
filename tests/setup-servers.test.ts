@@ -35,7 +35,10 @@ describe("the guided setup's acceptance runs", () => {
       cwd: repositoryRoot,
       encoding: "utf8",
     });
-    expect(told).toMatchObject({ status: 2, stderr: expect.stringContaining("replace | move") });
+    expect(told).toMatchObject({
+      status: 2,
+      stderr: expect.stringContaining("replace | move | upgrade"),
+    });
   });
 
   it("run every night, by hand, and when they change themselves, with read access alone", async () => {
@@ -72,11 +75,20 @@ describe("the guided setup's acceptance runs", () => {
       /^lab_server_image=https:\/\/cloud-images\.ubuntu\.com\/releases\/\S+\/release-\d{8}\/\S+\.img$/mu,
     );
     expect(lab).toMatch(/^lab_server_digest=[0-9a-f]{64}$/mu);
+    // What the stand-in for GitHub changes in a release's installer, and what is changed on the server that
+    // is upgraded: each is one line of the shipped code.
+    const once = async (file: string, line: RegExp) =>
+      expect((await read(file)).match(line), `${file}: ${line}`).toHaveLength(1);
+    await once("deploy/scripts/release-authorization.mjs", /^ {4}"--format",$/gmu);
+    await once(
+      "deploy/ekklesia-install",
+      /^ {4}"\$\{options\[@\]\}" --entrypoint node "\$node_image" \/run\/release\//gmu,
+    );
     expect(await read("scripts/setup-lab-storage.Dockerfile")).toMatch(
       /^FROM ubuntu:24\.04@sha256:[0-9a-f]{64}$/mu,
     );
     const made = [...lab.matchAll(/docker (?:run|build|network create) (?:[^\n]*\\\n)*[^\n]*/gu)];
-    expect(made).toHaveLength(4);
+    expect(made).toHaveLength(7);
     for (const [command] of made) {
       expect(command).toContain('--label "${EKKLESIA_CI_LABEL}=${lab_project}"');
     }

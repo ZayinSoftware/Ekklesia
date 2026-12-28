@@ -7,12 +7,13 @@
 #     systemd, clock and disk, so its power can be cut, and is, by ending the machine;
 #   - a storage machine: a container that shares folders and announces itself, as a church's does;
 #   - phones: the browser image that scripts/test-setup-page.sh uses, one for each step, with a memory of
-#     its own for each device (surfaces/setup/scripts/person.mjs says what a person does with it).
+#     its own for each device (surfaces/setup/scripts/person.mjs says what a person does with it);
+#   - and where a run asks for it, GitHub as it will be once this commit is released (lab_github).
 #
 # All of them are on one private network, which Docker makes and leads to the internet. A phone finds a
 # `.local` name as every device does, by asking the network, so a server that doesn't answer to its name
 # can't be opened. Nothing of an installation is stood in for, and nothing is changed on a server except
-# through setup, or by a power cut.
+# through setup or its installer, or by a power cut. Where that isn't so, the run says it.
 #
 # Needs root, KVM, Docker, qemu-system-x86_64, qemu-img, genisoimage and ssh. Everything has this run's
 # project name and is removed at the end; what is kept is in "$lab_evidence". LAB_LOCAL is a file with
@@ -25,7 +26,10 @@ lab_server_digest=ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77
 lab_login=keeper
 lab_password='maple, orbit "tin"'
 declare -A lab_address=() lab_pid=() lab_reads=()
+# Names that the church's own DNS has, and the server each leads to.
+declare -A lab_names=()
 lab_accel=(-accel kvm -cpu host)
+lab_github_image=""
 # How many times as long as on KVM everything may take.
 lab_patience=1
 
@@ -51,6 +55,8 @@ lab_begin() {
   lab_project="$(ci_project_name setup-lab)"
   lab="$(mktemp -d "${TMPDIR:-/tmp}/ekklesia-setup-lab.XXXXXXXX")"
   mkdir -p "$lab_evidence" "$lab/devices" "$lab/kits"
+  # What GitHub Pages serves: the page of `main`, and beside it each release's own.
+  cp -R "${lab_repository}/surfaces/setup/dist/page" "$lab/pages"
   # The browser image's own user, who is not root.
   chown 1000:1000 "$lab/devices" "$lab/kits"
   chmod 755 "$lab"
@@ -105,9 +111,10 @@ lab_end() {
     cp "$lab/devices/${server}/screens/"* "${lab_evidence}/screens-${server}/" 2>/dev/null
   done
   docker logs "${lab_project}-storage" >"${lab_evidence}/storage.log" 2>&1
+  [[ -z "$lab_github_image" ]] || docker logs "${lab_project}-github" >"${lab_evidence}/github.log" 2>&1
   docker ps --all --quiet --filter "label=${EKKLESIA_CI_LABEL}=${lab_project}" | xargs -r docker rm --force >/dev/null 2>&1
   docker network rm "$lab_project" >/dev/null 2>&1
-  docker image rm --force "$lab_storage_image" >/dev/null 2>&1
+  docker image rm --force "$lab_storage_image" ${lab_github_image:+"$lab_github_image"} >/dev/null 2>&1
   rm -rf -- "${lab:?}"
   [[ -z "${SUDO_UID:-}" ]] || chown -R "${SUDO_UID}:${SUDO_GID:-$SUDO_UID}" "$lab_evidence"
   exit "$status"
@@ -202,13 +209,49 @@ lab_cable() {
   ip link set "$(lab_tap "$1")" "$state"
 }
 
-lab_ssh() { # <server> <seconds to connect> <command>
-  ssh -i "$lab/key" -o BatchMode=yes -o ConnectTimeout="$2" -o LogLevel=ERROR \
-    -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$lab/known" "root@${lab_address[$1]}" "$3"
+lab_ssh() { # <server> <seconds to connect> <command> [-tt, for a terminal]
+  ssh ${4:+"$4"} -i "$lab/key" -o BatchMode=yes -o ConnectTimeout="$2" -o LogLevel=ERROR \
+    -o ServerAliveInterval=15 -o ServerAliveCountMax=20 -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$lab/known" "root@${lab_address[$1]}" "$3"
 }
 lab_answers() { lab_ssh "$1" 5 true </dev/null 2>/dev/null; }
 # lab_run <server> <command>: as its administrator would, at its own screen.
 lab_run() { lab_ssh "$1" 30 "$2"; }
+
+# lab_records <server> <command>: as its administrator would, at a terminal, when the installer of a release
+# before the recovery kit shows its two recovery records: both are written down twice, and each value is
+# typed back from each copy. What the terminal shows is kept nowhere, since it is those values.
+lab_records() {
+  local LC_ALL=C from to screen said="" part status typed=0 values=() number='[A-Z0-9]{5}(-[A-Z0-9]{1,5})+'
+  coproc lab_screen { lab_ssh "$1" 30 "$2" -tt 2>&1; }
+  # shellcheck disable=SC2154 # Set by coproc.
+  screen="$lab_screen_PID"
+  exec {from}<&"${lab_screen[0]}" {to}>&"${lab_screen[1]}"
+  while true; do
+    status=0 part=""
+    IFS= read -r -d "" -t 1 -u "$from" part || status=$?
+    said+="$part"
+    case "$said" in
+    *"type each value back from each copy. ")
+      mapfile -t values < <(grep -oE "${number} +check code" <<<"$said" | grep -oE "^${number}")
+      ((${#values[@]} == 2)) || lab_fail "a recovery record doesn't show its two values."
+      typed=0 said=""
+      echo >&"$to"
+      ;;
+    *", as written on copy "[12]" ("*"): ")
+      said=""
+      printf '%s\n' "${values[typed % 2]}" >&"$to"
+      typed=$((typed + 1))
+      ;;
+    esac
+    # 1 is the end of it; above 128, nothing more for a second.
+    ((status == 0 || status > 128)) || break
+  done
+  exec {from}<&- {to}>&-
+  status=0
+  wait "$screen" || status=$?
+  ((status == 0)) || grep -vE "$number" <<<"$said" | tail -n 20 >&2 || true
+  return "$status"
+}
 
 # lab_code <server>: this commit on it, as the setup line would fetch it.
 lab_code() {
@@ -217,18 +260,83 @@ lab_code() {
   tar -C "$lab/code" --owner 0 --group 0 -c . | lab_run "$1" 'mkdir -p /root/ekklesia && tar -C /root/ekklesia -x --warning=no-timestamp'
 }
 
-# lab_setup <server>: the line that a church runs there, from this commit. Sets lab_link and lab_code_shown.
+# lab_setup <server> [line]: what a church runs there, from this commit. Sets lab_link and lab_shown_code.
+# With `line` it is the line itself, which gets everything from GitHub (lab_github) but its own first step.
 lab_setup() {
-  local shown="${lab_evidence}/$1-setup.log"
+  local shown="${lab_evidence}/$1-setup.log" start=(/root/ekklesia/deploy/ekklesia-setup start --development)
+  local from=/dev/null
   lab_say "The setup line on $1"
-  lab_run "$1" '/root/ekklesia/deploy/ekklesia-setup start --development' </dev/null | tee -a "$shown"
+  [[ -z "${2-}" ]] || start=(bash) from="${lab_repository}/setup"
+  lab_run "$1" "${start[*]}" <"$from" | tee -a "$shown"
   lab_link="$(grep -o 'https://[^ ]*#[^ ]*' "$shown" | tail -1)"
   lab_shown_code="$(sed -n 's/^  Code  //p' "$shown" | tail -1)"
   [[ -n "$lab_link" && -n "$lab_shown_code" ]] || lab_fail "setup didn't open on $1."
 }
 
+# lab_github <published version> <package of Signage>: GitHub, as a server would find it if the commit under
+# test were released now, as the version after the newest one (lab_candidate). It has that release, the
+# published one at its own commit, and a release of Signage with that package, so all it stands in for is
+# what an unpublished release can't have: its place on GitHub, and the signature of GitHub's workflow. That
+# is why both releases are signed by the test (scripts/lib/installer-github.ts says how).
+lab_github() {
+  local newest name of="${lab_repository}/scripts/lib"
+  local git=(git -c "safe.directory=*" -C "$lab_repository") options=()
+  lab_say "GitHub, with a release of this commit"
+  [[ "$("${git[@]}" rev-parse --is-shallow-repository)" == false ]] ||
+    lab_fail "this needs the whole history and its tags: git fetch --unshallow --tags"
+  newest="$("${git[@]}" tag --list 'v*' --sort=-version:refname | awk '/^v[0-9]+\.[0-9]+\.[0-9]+$/ && !found++ { print substr($0, 2) }')"
+  [[ -n "$newest" ]] || lab_fail "this repository has no release's tag."
+  lab_candidate="${newest%.*}.$((${newest##*.} + 1))"
+  mkdir "$lab/github"
+  "${git[@]}" clone --quiet --no-local "file://${lab_repository}" "$lab/github/releases"
+  EKKLESIA_TEST_PROJECT="$lab_project" EKKLESIA_CI_LABEL="$EKKLESIA_CI_LABEL" \
+    bash "$of/installer-test-host.sh" github-tls "$lab/github" >/dev/null
+  cp -- "$2" "$lab/github/"
+  lab_github_image="${lab_project}:github"
+  docker build --quiet --label "${EKKLESIA_CI_LABEL}=${lab_project}" --label "${EKKLESIA_CI_CREATED_LABEL}=$(date +%s)" \
+    --tag "$lab_github_image" - <"$of/installer-github.Dockerfile" >/dev/null
+  options=(--cases candidate --published "$1" --version "$lab_candidate" --network host
+    --tls-key /github/server.key --tls-cert /github/server.crt --ca /github/ca.crt --release-checkout /github/releases
+    --verifier /github/verifier.tar.gz --module "/github/$(basename -- "$2")" --out /github/made.json)
+  docker run --detach --name "${lab_project}-github" --label "${EKKLESIA_CI_LABEL}=${lab_project}" --network "$lab_project" \
+    --volume "${lab_repository}:${lab_repository}:ro" --volume "$lab/github:/github" --workdir "$lab_repository" \
+    "$lab_github_image" sh -ec 'node deploy/scripts/release-authorization.mjs acquire /github/verifier.tar.gz
+      exec node scripts/lib/installer-github.ts "$@"' github "${options[@]}" >/dev/null
+  lab_wait 5 "GitHub has its releases" lab_github_ready
+  # Every name that the installer reaches it by.
+  lab_github_hosts="$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${lab_project}-github")"
+  for name in github.com api.github.com objects.githubusercontent.com release-assets.githubusercontent.com; do
+    lab_github_hosts+=" $name"
+  done
+
+  # As each release publishes its own page.
+  mkdir "$lab/build"
+  docker run --rm --user 0:0 --label "${EKKLESIA_CI_LABEL}=${lab_project}" --env "SETUP_PAGE=${lab_candidate}" \
+    --volume "${lab_repository}:${lab_repository}:ro" --volume "$lab/build:${lab_repository}/surfaces/setup/dist" \
+    "$lab_browser" node "${lab_repository}/surfaces/setup/scripts/build-page.mjs"
+  mv -- "$lab/build/page" "$lab/pages/${lab_candidate}"
+}
+lab_github_ready() {
+  [[ ! -s "$lab/github/made.json" ]] || return 0
+  [[ "$(docker inspect --format '{{.State.Running}}' "${lab_project}-github")" == true ]] || {
+    docker logs --tail 40 "${lab_project}-github" >&2
+    lab_fail "GitHub could not be stood in for."
+  }
+  return 1
+}
+
+# lab_to_github <server>: there, GitHub's names lead to that one, and its certificate is trusted.
+lab_to_github() {
+  lab_run "$1" 'cat >/usr/local/share/ca-certificates/lab-github.crt && update-ca-certificates >/dev/null 2>&1' <"$lab/github/ca.crt"
+  lab_run "$1" 'cat >>/etc/hosts' <<<"$lab_github_hosts"
+}
+
 # lab_find <name>: the address that the church's network has for it now, or nothing.
 lab_find() {
+  if [[ -n "${lab_names[$1]-}" ]]; then
+    echo "${lab_address[${lab_names[$1]}]}"
+    return
+  fi
   docker exec "${lab_project}-storage" avahi-resolve-host-name -4 "$1" 2>/dev/null | awk '{ print $2 }'
 }
 
@@ -249,8 +357,8 @@ lab_person() {
   docker run --rm --init --ipc host --network host --user 1000:1000 --workdir /tmp --env HOME=/tmp \
     --label "${EKKLESIA_CI_LABEL}=${lab_project}" "${hosts[@]}" \
     --volume "${lab_repository}:${lab_repository}:ro" --volume "$lab/devices:/devices" --volume "$lab/kits:/kits" \
-    "$lab_browser" node "${lab_repository}/surfaces/setup/scripts/person.mjs" "$@" \
-    --device "/devices/${device}" --minutes "$((30 * lab_patience))" 2>&1 | tee -a "${lab_evidence}/${device}.log"
+    --volume "$lab/pages:/pages:ro" "$lab_browser" node "${lab_repository}/surfaces/setup/scripts/person.mjs" "$@" \
+    --pages /pages --device "/devices/${device}" --minutes "$((30 * lab_patience))" 2>&1 | tee -a "${lab_evidence}/${device}.log"
   return "${PIPESTATUS[0]}"
 }
 

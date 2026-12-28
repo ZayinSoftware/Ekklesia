@@ -7,10 +7,19 @@
 //     --out <file>
 //   node scripts/lib/installer-github.ts --cases upgrade --tls-key <file> --tls-cert <file> --ca <file>
 //     --network <Docker network> --release-checkout <clone> --verifier <gh archive> --out <file>
+//   node scripts/lib/installer-github.ts --cases candidate --published <version> --version <version>
+//     --tls-key <file> --tls-cert <file> --ca <file> --network <Docker network>
+//     --release-checkout <clone> --verifier <gh archive> --module <package> --out <file>
 //
 // `--cases upgrade` (scripts/test-upgrade-host.sh; ADR 0102 §5, slice S9-2b) makes only two releases
 // of Ekklesia, and no module: an older one at the fixture base, and a newer one whose parent is a
 // commit on main that adds one Core migration, so an upgrade between them applies a real migration.
+//
+// `--cases candidate` (scripts/test-setup-servers.sh, `upgrade`) makes the release that is published now,
+// at its own commit, and the one that would follow it, of the commit under test; and one release of
+// Signage, with the package given. Its checkout is a clone with the whole history, which has the
+// published release's commit. The setup line takes no CA file, so the newer one's copy of the installer
+// brings the test's.
 //
 // It runs the fake GitHub (scripts/lib/fake-github) under GitHub's own host names on port 443, with the
 // test's certificate, in a container on its own Docker network whose aliases are those names: the
@@ -66,6 +75,8 @@ const { values } = parseArgs({
     "newer-modules": { type: "string" },
     out: { type: "string" },
     cases: { type: "string" },
+    published: { type: "string" },
+    version: { type: "string" },
   },
   strict: true,
 });
@@ -76,7 +87,9 @@ const option = (name: keyof typeof values): string => {
 };
 
 const MODE = values.cases ?? "release";
-if (MODE !== "release" && MODE !== "upgrade") throw new Error("--cases is release or upgrade");
+if (!["release", "upgrade", "candidate"].includes(MODE)) {
+  throw new Error("--cases is release, upgrade or candidate");
+}
 const CORE = "ZayinSoftware/Ekklesia";
 const SIGNAGE = "ZayinSoftware/Signage";
 const RUN_ID = "26312671957";
@@ -243,11 +256,12 @@ async function publishRelease(
 // --- The harness's own copy of the installer ----------------------------------------------------
 
 const TRUSTED_ROOT = "deploy/scripts/test-trusted-root.jsonl";
+const HELPER_CA = "deploy/scripts/test-github-ca.crt";
 
 /**
  * The installer as the shipped one, but for two things only a test may change: its release helpers
  * run on this test's network, where GitHub's names resolve to the fake, and its verifier is given the
- * test Sigstore instance's trust root. Each change must apply exactly once, or the shipped installer
+ * test Sigstore instance's trust root. A candidate's helpers are given the test's CA too. Each change must apply exactly once, or the shipped installer
  * has changed in a way this test must be taught.
  */
 async function harnessCopy(checkout: string): Promise<void> {
@@ -269,6 +283,14 @@ async function harnessCopy(checkout: string): Promise<void> {
     `"--format", "json", "--custom-trusted-root", "/run/release/scripts/${path.basename(TRUSTED_ROOT)}",`,
   );
   await writeFile(path.join(checkout, TRUSTED_ROOT), sigstore.trustedRoot);
+  if (MODE === "candidate") {
+    await replaceOnce(
+      "deploy/ekklesia-install",
+      /^ {4}(?="\$\{options\[@\]\}" --entrypoint node "\$node_image" \/run\/release\/)/gmu,
+      `    --env NODE_EXTRA_CA_CERTS=/run/release/scripts/${path.basename(HELPER_CA)} `,
+    );
+    await writeFile(path.join(checkout, HELPER_CA), ca);
+  }
 }
 
 // --- Release manifests and authorizations ---------------------------------------------------------
@@ -432,6 +454,8 @@ interface Case {
   readonly prerelease?: boolean;
   /** No release at all. */
   readonly unreleased?: boolean;
+  /** One that is really published: its commit, tag and parent are its own. */
+  readonly published?: boolean;
   /** The release commit's parent: the base (default), a commit off main, or main's own child. */
   readonly parent?: "base" | "unreviewed" | "side" | "migration";
   /** Ekklesia's whole public train (default), or all of it but its first package, signed as such. */
@@ -502,15 +526,28 @@ const UPGRADE_CASES: Readonly<Record<string, Case>> = {
   "0.9.30": {},
   "0.9.31": { parent: "migration" },
 };
-const CASES = MODE === "upgrade" ? UPGRADE_CASES : RELEASE_CASES;
+/** Both are pre-releases, as every release before 1.0 is. */
+const candidateCases = (): Readonly<Record<string, Case>> => ({
+  [option("published")]: { prerelease: true, published: true },
+  [option("version")]: { prerelease: true },
+});
+const CASES =
+  MODE === "candidate" ? candidateCases() : MODE === "upgrade" ? UPGRADE_CASES : RELEASE_CASES;
 
 const releaseCheckout = option("release-checkout");
 const commits: Record<string, string> = {};
 const releases: Record<string, number> = {};
 
 // The fixture base: the commit under test, as one root commit (a shallow clone cannot be pushed), with
-// the harness's own copy of the installer. It is main.
-await git(releaseCheckout, "checkout", "-q", "--orphan", "fixture-base");
+// the harness's own copy of the installer. It is main. A candidate's has its history, which the published
+// release's base is in.
+await git(
+  releaseCheckout,
+  "checkout",
+  "-q",
+  MODE === "candidate" ? "-B" : "--orphan",
+  "fixture-base",
+);
 await harnessCopy(releaseCheckout);
 await git(releaseCheckout, "add", "-A");
 await git(
@@ -605,7 +642,20 @@ const migration = MODE === "upgrade" ? await addMigration() : undefined;
 const main = migration?.commit ?? base;
 
 const refspecs = [`${main}:refs/heads/main`, `${side}:refs/heads/side`];
+const publishedBases: Record<string, string> = {};
 for (const [version, kind] of Object.entries(CASES)) {
+  if (kind.published === true) {
+    const [commit, parent] = (
+      await git(releaseCheckout, "rev-parse", `v${version}^{commit}`, `v${version}^{commit}^`)
+    ).split("\n") as [string, string];
+    commits[version] = commit;
+    publishedBases[version] = parent;
+    refspecs.push(
+      `refs/tags/v${version}:refs/tags/v${version}`,
+      `${commit}:refs/heads/release/v${version}`,
+    );
+    continue;
+  }
   const parent = { base, migration: main, side, unreviewed }[kind.parent ?? "base"];
   await git(releaseCheckout, "checkout", "-q", parent);
   await run(process.execPath, ["scripts/release-version.ts", version], releaseCheckout);
@@ -673,7 +723,9 @@ for (const [version, kind] of Object.entries(CASES)) {
     version,
   }));
   const composition: Composition = {
-    base: kind.parent === "side" ? side : kind.parent === "migration" ? main : base,
+    base:
+      publishedBases[version] ??
+      (kind.parent === "side" ? side : kind.parent === "migration" ? main : base),
     // 0.9.6's manifest names another commit than its tag, branch and checkout do.
     commit: version === "0.9.6" ? base : commit,
     packages: packages.filter(kept),
@@ -692,42 +744,31 @@ for (const [version, kind] of Object.entries(CASES)) {
 
 // --- A first-party module's releases ---------------------------------------------------------------
 
-// Release cases only: the upgrade's cases install no module.
+// The upgrade's cases install no module.
 const moduleCommits: Record<string, string> = {};
-if (MODE === "release") {
-  const moduleCheckout = option("module-checkout");
-  // Signage's repository holds the disposable module's releases: the installer pins the identity of
-  // each repository in the reviewed module catalog, and this module is catalogued as Signage's.
+interface ModuleRelease {
+  readonly bytes: Buffer;
+  readonly variation?: Variation;
+  readonly sealed?: boolean;
+}
+
+/**
+ * Releases of a module in Signage's repository: the installer pins the identity of each repository in
+ * the reviewed module catalog, so a disposable module is catalogued as Signage's.
+ */
+async function releaseModules(
+  fileOf: (version: string) => string,
+  modulesFrom: (moduleBase: string) => Promise<Readonly<Record<string, ModuleRelease>>>,
+): Promise<void> {
   const moduleSource = await mkdtemp(path.join(tmpdir(), "module-"));
   await run("git", ["init", "-q", "--initial-branch=main", moduleSource]);
   await writeFile(path.join(moduleSource, "README.md"), "A disposable first-party module.\n");
   await git(moduleSource, "add", "README.md");
   await git(moduleSource, "commit", "-q", "-m", "Module base");
   const moduleBase = await git(moduleSource, "rev-parse", "HEAD");
-  const modulePackage = await readFile(option("module"));
-  const bogusPackage = await readFile(option("bogus-module"));
-  const newerModule = (version: string) =>
-    readFile(path.join(option("newer-modules"), `example-${version}-any.tar.gz`));
-  const MODULES: Readonly<
-    Record<string, { bytes: Buffer; variation?: Variation; sealed?: boolean }>
-  > = {
-    "0.1.0": { bytes: modulePackage },
-    // A package the image's own verifier refuses: authorized, with the right digest.
-    "0.1.1": { bytes: bogusPackage },
-    // The authorization does not cover the package the release carries.
-    "0.1.2": { bytes: modulePackage, sealed: false },
-    // Signed by another repository's release workflow.
-    "0.1.3": { bytes: modulePackage, variation: { run: workflowRun(CORE, moduleBase) } },
-    // Versions that reach beyond their tables as they start, one of which doesn't start: published when
-    // the test comes to them.
-    "0.1.5": { bytes: await newerModule("0.1.5"), variation: { draft: true } },
-    "0.1.6": { bytes: await newerModule("0.1.6"), variation: { draft: true } },
-    // The module's updates, without and with a migration: published when the test comes to them.
-    "0.2.0": { bytes: await newerModule("0.2.0"), variation: { draft: true } },
-    "0.3.0": { bytes: await newerModule("0.3.0"), variation: { draft: true } },
-  };
+  const modules = await modulesFrom(moduleBase);
   const moduleRefspecs = [`${moduleBase}:refs/heads/main`];
-  for (const version of Object.keys(MODULES)) {
+  for (const version of Object.keys(modules)) {
     await git(moduleSource, "checkout", "-q", moduleBase);
     await writeFile(path.join(moduleSource, "VERSION"), `${version}\n`);
     await git(moduleSource, "add", "VERSION");
@@ -740,8 +781,8 @@ if (MODE === "release") {
     );
   }
   await git(moduleSource, "push", "-q", pushUrl(SIGNAGE), ...moduleRefspecs);
-  for (const [version, module] of Object.entries(MODULES)) {
-    const asset = { bytes: module.bytes, name: `example-${version}-any.tar.gz` };
+  for (const [version, module] of Object.entries(modules)) {
+    const asset = { bytes: module.bytes, name: fileOf(version) };
     const composition: Composition = {
       base: moduleBase,
       commit: moduleCommits[version] as string,
@@ -753,6 +794,43 @@ if (MODE === "release") {
     };
     await authorizedRelease(composition, module.variation, module.sealed === false ? [asset] : []);
   }
+}
+
+if (MODE === "candidate") {
+  const file = path.basename(option("module"));
+  const version = /^signage-(\d+\.\d+\.\d+)-/u.exec(file)?.[1];
+  if (version === undefined) throw new Error("--module is a package of Signage, by its own name");
+  const bytes = await readFile(option("module"));
+  await releaseModules(
+    () => file,
+    async () => ({ [version]: { bytes } }),
+  );
+}
+if (MODE === "release") {
+  const moduleCheckout = option("module-checkout");
+  const modulePackage = await readFile(option("module"));
+  const bogusPackage = await readFile(option("bogus-module"));
+  const newerModule = (version: string) =>
+    readFile(path.join(option("newer-modules"), `example-${version}-any.tar.gz`));
+  await releaseModules(
+    (version) => `example-${version}-any.tar.gz`,
+    async (moduleBase) => ({
+      "0.1.0": { bytes: modulePackage },
+      // A package the image's own verifier refuses: authorized, with the right digest.
+      "0.1.1": { bytes: bogusPackage },
+      // The authorization does not cover the package the release carries.
+      "0.1.2": { bytes: modulePackage, sealed: false },
+      // Signed by another repository's release workflow.
+      "0.1.3": { bytes: modulePackage, variation: { run: workflowRun(CORE, moduleBase) } },
+      // Versions that reach beyond their tables as they start, one of which doesn't start: published when
+      // the test comes to them.
+      "0.1.5": { bytes: await newerModule("0.1.5"), variation: { draft: true } },
+      "0.1.6": { bytes: await newerModule("0.1.6"), variation: { draft: true } },
+      // The module's updates, without and with a migration: published when the test comes to them.
+      "0.2.0": { bytes: await newerModule("0.2.0"), variation: { draft: true } },
+      "0.3.0": { bytes: await newerModule("0.3.0"), variation: { draft: true } },
+    }),
+  );
 
   // The module test's checkout: the commit under test, the harness's own copy of the installer, and
   // the module in the catalog, as Signage's.
