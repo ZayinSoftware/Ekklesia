@@ -423,7 +423,7 @@
       "version": "2.4.1",
       "role": "compiled",
       "license": "BSD 2-Clause",
-      "relationship": "Compiled into lib/libvips-cpp.so.8.18.7.",
+      "relationship": "Compiled into lib/libvips-cpp.so.8.18.7. This is commit ce5fdeb1ccd9db288950faa21fd09c42c0a59bbb, which the tag v2.4.1 named when libvips was built; the tag was moved to another commit on 2026-11-24.",
       "licenseMaterial": [
         {
           "name": "libimagequant",

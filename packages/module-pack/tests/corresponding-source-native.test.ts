@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { gunzipSync } from "node:zlib";
 import { currentModulePackageHost, verifyModulePackage } from "@ekklesia/core/modules";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -136,6 +137,25 @@ describe("the libvips 1.3.4 source recipe", () => {
     });
     expect(components.some((component) => component.name === "proxy-libintl")).toBe(false);
     expect(loaded?.recipe.exclusions.map((exclusion) => exclusion.name)).toContain("proxy-libintl");
+  });
+
+  it("keeps the source of libimagequant 2.4.1, whose tag was moved to another commit (#408)", async () => {
+    const [loaded] = (await loadSourceRecipes()).get(LIBVIPS) ?? [];
+    const recorded = loaded?.recipe.components.find(
+      (component) => component.name === "libimagequant",
+    )?.sources[0];
+    expect(recorded).toMatchObject({ file: "sources/libimagequant-2.4.1.tar.gz", size: 45_792 });
+    expect([...(loaded?.kept.keys() ?? [])]).toEqual([recorded?.sha256]);
+    // The commit GitHub wrote into the archive is the one the recipe names.
+    const archive = gunzipSync(loaded?.kept.get(recorded?.sha256 ?? "") ?? Buffer.alloc(0));
+    const commit = /\d+ comment=([0-9a-f]{40})\n/u.exec(
+      archive.subarray(0, 1024).toString("latin1"),
+    );
+    expect(commit?.[1]).toBe("ce5fdeb1ccd9db288950faa21fd09c42c0a59bbb");
+    expect(
+      loaded?.recipe.components.find((component) => component.name === "libimagequant")
+        ?.relationship,
+    ).toContain(commit?.[1]);
   });
 });
 

@@ -24,9 +24,12 @@ import { deterministicTarGz, isCanonicalTarGz, readTarGz, TarFormatError } from 
  * - **Recipes** are reviewed data, checked in beside the packager at
  *   `corresponding-sources/<package name>/<version>/`: `recipe.json` and the documents it lists. A
  *   recipe names one exact native package (name, version, content digest), the reviewed supplement
- *   it was prepared with, and every source file and patch by origin, size, and SHA-256.
+ *   it was prepared with, and every source file and patch by origin, size, and SHA-256. When an
+ *   origin stops serving a recorded file, such as after a tag was moved, the file itself is kept
+ *   beside the recipe, as `kept/<its SHA-256>`.
  * - **Acquisition** (`acquireCorrespondingSources`) is the only step that uses the network. It
- *   downloads each recorded file once, verifies it, and stores it in a cache keyed by SHA-256.
+ *   downloads each recorded file once, or takes the copy kept beside its recipe, verifies it, and
+ *   stores it in a cache keyed by SHA-256.
  * - **Construction** (`buildCorrespondingSource`) is offline. Given a built Module Package, it finds
  *   the covered native dependencies, verifies every byte it will use against the recipe, and writes
  *   the deterministic source archive, the redistribution metadata linking it to the package by
@@ -167,6 +170,8 @@ export interface LoadedRecipe {
   readonly recipeBytes: Buffer;
   readonly recipeSha256: string;
   readonly documents: ReadonlyMap<string, Buffer>;
+  /** Copies of recorded files their origin no longer serves, by SHA-256. Acquisition only. */
+  readonly kept: ReadonlyMap<string, Buffer>;
 }
 
 const SHA256 = /^[0-9a-f]{64}$/u;
@@ -372,7 +377,7 @@ export function parseSourceRecipe(raw: unknown): SourceRecipe | undefined {
       !isRecord(document) ||
       !exactKeys(document, ["path", "sha256", "size"]) ||
       !portablePath(document.path) ||
-      /^(?:sources|patches|licenses)\//u.test(document.path) ||
+      /^(?:sources|patches|licenses|kept)\//u.test(document.path) ||
       ["PROVENANCE.md", "recipe.json"].includes(document.path) ||
       typeof document.sha256 !== "string" ||
       !SHA256.test(document.sha256) ||
@@ -453,8 +458,9 @@ async function listFiles(root: string, relative = ""): Promise<string[]> {
 /**
  * Loads every recipe under `directory`, indexed by package name. Like supplements, a recipe is a
  * reviewed input: each document must match its recorded size and SHA-256, the directory must be
- * `<name>/<version>/` for the recipe's own package, and nothing unlisted may sit beside it. Any
- * malformed recipe fails the whole load.
+ * `<name>/<version>/` for the recipe's own package, and nothing unlisted may sit beside it. A kept
+ * copy must be a source file or patch the recipe records, by name, size, and SHA-256. Any malformed
+ * recipe fails the whole load.
  */
 export async function loadSourceRecipes(
   directory: string = DEFAULT_RECIPES_DIRECTORY,
@@ -507,13 +513,29 @@ export async function loadSourceRecipes(
       documents.set(document.path, bytes);
     }
     const allowed = new Set(["recipe.json", ...recipe.documents.map((document) => document.path)]);
+    const recorded = new Map(
+      recipe.components
+        .flatMap((component) => [...component.sources, ...component.patches])
+        .map((file) => [`kept/${file.sha256}`, file]),
+    );
+    const kept = new Map<string, Buffer>();
     for (const file of files.filter((candidate) => candidate.startsWith(`${label}/`))) {
-      if (!allowed.has(file.slice(label.length + 1))) {
+      const relative = file.slice(label.length + 1);
+      if (allowed.has(relative)) {
+        continue;
+      }
+      const source = recorded.get(relative);
+      if (source === undefined) {
         throw new CorrespondingSourceError("CORRESPONDING_SOURCE_RECIPE_INVALID", file);
       }
+      const bytes = await readFile(path.join(directory, ...file.split("/")));
+      if (bytes.length !== source.size || sha256(bytes) !== source.sha256) {
+        throw new CorrespondingSourceError("CORRESPONDING_SOURCE_RECIPE_INVALID", file);
+      }
+      kept.set(source.sha256, bytes);
     }
     const list = index.get(recipe.package.name) ?? [];
-    list.push({ documents, recipe, recipeBytes, recipeSha256: sha256(recipeBytes) });
+    list.push({ documents, kept, recipe, recipeBytes, recipeSha256: sha256(recipeBytes) });
     index.set(recipe.package.name, list);
   }
   for (const file of files) {
@@ -906,9 +928,9 @@ export interface AcquireResult {
 
 /**
  * The preparation step, and the only one that uses the network. Every source file and patch the
- * recipes record is downloaded from its recorded origin unless the cache already holds it, and is
- * stored only after its size and SHA-256 match the recipe. A response that differs fails; nothing is
- * ever trusted because of where it came from.
+ * recipes record is downloaded from its recorded origin, unless the cache already holds it or a copy
+ * is kept beside its recipe, and is stored only after its size and SHA-256 match the recipe. A
+ * response that differs fails; nothing is ever trusted because of where it came from.
  */
 export async function acquireCorrespondingSources(options: AcquireOptions): Promise<AcquireResult> {
   const recipes: { readonly recipe: LoadedRecipe; readonly subject: string }[] = [];
@@ -939,7 +961,11 @@ export async function acquireCorrespondingSources(options: AcquireOptions): Prom
   }
   const fetcher = options.fetch ?? defaultFetch;
   const wanted = new Map<string, { readonly file: RecipeFile; readonly subject: string }>();
+  const kept = new Map<string, Uint8Array>();
   for (const { recipe, subject } of recipes) {
+    for (const [digest, bytes] of recipe.kept) {
+      kept.set(digest, bytes);
+    }
     for (const component of recipe.recipe.components) {
       for (const file of [...component.sources, ...component.patches]) {
         wanted.set(file.sha256, { file, subject });
@@ -960,8 +986,10 @@ export async function acquireCorrespondingSources(options: AcquireOptions): Prom
       // Missing or wrong: acquire it again.
     }
     // Upstream hosts fail transiently (rate limits, resets). A few attempts are made, and only bytes
-    // with the recorded size and SHA-256 are ever accepted.
-    let data: Uint8Array | undefined;
+    // with the recorded size and SHA-256 are ever accepted. A kept copy was verified as the recipe
+    // loaded, and its origin is known to serve something else, so it is not asked.
+    const copy = kept.get(digest);
+    let data = copy;
     for (let attempt = 1; attempt <= ACQUISITION_ATTEMPTS && data === undefined; attempt += 1) {
       try {
         const candidate = await fetcher(file.origin);
@@ -982,7 +1010,7 @@ export async function acquireCorrespondingSources(options: AcquireOptions): Prom
     const partial = `${target}.partial-${process.pid}`;
     await writeFile(partial, data);
     await rename(partial, target);
-    fetched += 1;
+    fetched += copy === undefined ? 1 : 0;
     bytes += data.length;
   }
   return { bytes, fetched, files: wanted.size };

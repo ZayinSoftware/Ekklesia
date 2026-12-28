@@ -390,12 +390,18 @@ with source obligations
   relationship to the binary. Every source file and patch is recorded by origin, size, and SHA-256,
   and every exclusion has a reason. Like supplements, recipes are reviewed data, and the mechanism
   knows no particular library.
+- **Kept copies.** An address can stop serving the file that was recorded, for example when a project
+  moves a tag. The recorded size and SHA-256 stay, because they name what the binary was built from.
+  The file itself is then kept beside the recipe, as `kept/<its SHA-256>`, and acquisition takes it
+  from there. A copy is accepted only of a file the recipe records, with exactly its bytes. Keep one
+  only when its licence allows passing it on.
 
 Releasing a native package publicly takes three steps after packaging:
 
 ```bash
 # 1. Acquisition: the only step that uses the network. It fetches each recorded file once into a
-#    cache keyed by SHA-256, refusing any response that differs from the recipe.
+#    cache keyed by SHA-256, refusing any response that differs from the recipe. A file kept beside
+#    the recipe is not fetched.
 pnpm exec ekklesia-corresponding-source acquire --package ../packages/<id>-<version>-linux-x64-glibc.tar.gz \
   --cache ~/.cache/ekklesia/corresponding-sources
 
