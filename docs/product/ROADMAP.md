@@ -983,6 +983,7 @@ Stage 2 builds encryption, the security audit, and deletion, but leaves turning 
 
   *Progress, 2026-12-02:* slice **S8a**, restore classification, is complete (Core PR #329, merged with `main`'s CI passing). After a restore, an acknowledgement now excuses only the expected loss of the newest records; a restored history that disagrees with the anchors stays a failure, and every limit on what Doctor reads fails closed. Core issue #331, which lifts those limits, must be resolved before the restore slice (S8). *(Resolved 2026-12-07: it is #59 on GitHub, closed by Core PR #123.)*
 - **[2.5b]** The audit signing key's fingerprint in the kit.
+- **[2.5b]** An encrypted copy of the audit's **entries**, not only their anchors, in a place off this server (a network storage in the building is enough) that it can add to and not delete from, and a restore drill that brought back entries the backup didn't have. *Added 2026-12-28 at the maintainer's direction; designed in ADR 0155 §11 (Proposed).*
 - **[2.5b]** A key-set backup kept apart from data backups, including the destroyed-key ledger.
 - **[both]** Backup tooling with an inventory of every backup, a supported restore procedure, and restore drills. 2.5a: operational backups and a verified restore; 2.5b: the inventory, drills, and protected-data restore.
 - **[both]** Separate database roles for the API, migrations, and the audit. 2.5a: the installer provisions them; 2.5b: activation records them.
