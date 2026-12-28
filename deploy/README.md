@@ -306,7 +306,7 @@ on demand ([The backup job](#the-backup-job)), runs one every night
 release, from a restore point, once you have read its plan and confirmed it
 ([Upgrading with the installer](#upgrading-with-the-installer)), and rolls back an upgrade that has
 not ended ([Rolling an upgrade back](#rolling-an-upgrade-back)). It replaces the credentials it
-generated ([Replacing credentials](#replacing-credentials)). And it is what adds and removes modules
+generated ([Replacing credentials](#replacing-credentials)). And it is what changes modules
 when the owner asks for it in the Dashboard
 ([Modules from the Dashboard](#modules-from-the-dashboard)).
 
@@ -539,7 +539,7 @@ secret.
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `backup-job` | With a share: what the backup job needs. Object storage's read-only backup identity (`Read` and `List`), made once and given to object storage in a file of its own, restic's binary copied out of its pinned image, and the Compose overlay that starts object storage with the identity and defines the export. With `later`, nothing, and object storage is left as it is | [The backup job](#the-backup-job) |
 | `backup-schedule` | With a share: the nightly backup's systemd timer and service, and the off-host anchors' own pair ([Off-host anchors](#off-host-anchors)), each written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS`, `BACKUP_CHECK` and the retention (`BACKUP_KEEP_*`) recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
-| `module-requests` | What adds and removes modules when the owner asks in the Dashboard: a systemd path unit, a timer and their service, written once this installation's claim names them, enabled, and checked to load from its files alone. A unit by those names that this installation did not write is never changed. On a host without systemd, nothing, and the Dashboard says modules can't be added there | [Modules from the Dashboard](#modules-from-the-dashboard) |
+| `module-requests` | What adds, updates and removes modules when the owner asks in the Dashboard: a systemd path unit, a timer and their service, written once this installation's claim names them, enabled, and checked to load from its files alone. A unit by those names that this installation did not write is never changed. On a host without systemd, nothing, and the Dashboard says modules can't be added there | [Modules from the Dashboard](#modules-from-the-dashboard) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 | `backup-recovery` | With a share, at a terminal: the recovery kit, shown on the terminal alone and its code typed back, the recovery keys it gives, and the keys repository holding the audit signing key. Pending, with exit status 3, without a terminal; with `later`, nothing | [The recovery kit](#the-recovery-kit) |
@@ -627,7 +627,7 @@ use, with
                               (Upgrading with the installer)
   storage-encryption.verifications   recorded independent verifications, root, 600, when any
   modules                     which modules are installed: each one's pin and its package's identity
-  module-requests/            what adds and removes modules for the Dashboard: its copy of the
+  module-requests/            what changes modules for the Dashboard: its copy of the
                               installed revision's deploy directory, and its claim on its units
 <STATE_ROOT>/<instance>/      root, 700
   .ekklesia-installation
@@ -642,8 +642,9 @@ use, with
   module-requests/asked/      what the Dashboard asks for: empty files, the API's to write
   module-requests/told/       what was found and done, root's to write, the API's to read
   module-offers/              each module's newest release that suits, checked, root, 700
-  module-change.journal       only while a module is being installed or removed: its journal, root,
-  module-change/              600, and what it needs to finish or to put everything back
+  module-access/              the access that comes back with a module that was removed, root, 700
+  module-change.journal       only while a module is being installed, updated or removed: its journal,
+  module-change/              root, 600, and what it needs to finish or to put everything back
   history                     each install and upgrade, and when, root, 600
   releases/<version>/         the checkout of the release it was upgraded to: its installer from then
                               on, root, 700 (Upgrading with the installer)
@@ -2624,7 +2625,7 @@ ADR 0102 §8. The installer asks, and records, two first-use answers before anyt
 
 #### Modules from the Dashboard
 
-The platform's owner installs and removes modules in the Dashboard, under **Discover** (ADR 0143).
+The platform's owner installs, updates and removes modules in the Dashboard, under **Discover** (ADR 0143).
 The Dashboard's API can't do it: it has no root, no Docker, and module storage read-only. It asks, and
 this host does it, as root, with `ekklesia-install maintenance modules`.
 
@@ -2635,6 +2636,7 @@ The file's name is the whole request, and what is in it is never read:
 | --- | --- |
 | `.look` | Look for modules now |
 | `.install.<module>.<SHA-256 of the offer>` | Install exactly that offer |
+| `.update.<module>.<SHA-256 of the offer>` | Put exactly that offer in the place of the version installed |
 | `.remove.<module>` | Remove an installed module. Its data stays |
 | `.restart.<module>` | Start the API again: that module was turned on or off |
 
@@ -2665,7 +2667,7 @@ offer names the package by its SHA-256, and every migration by its own. The SHA-
 what the owner's click approves. It stands for the pin of a first install, and for the approval of
 exactly those migrations. When GitHub can't be reached, what was found before stays.
 
-**Installing and removing.** One change at a time, under the instance's lock. Waiting for a backup to
+**Making a change.** One change at a time, under the instance's lock. Waiting for a backup to
 end is part of it.
 1. **First, everything that can refuse it,** with nothing changed: the offer is still the one that was
    approved; the package's bytes; the image's own verifier, which loads the module once in a container
@@ -2709,7 +2711,23 @@ once the cause is gone, a full disk or a database that isn't healthy, it ends by
 `logs/module-tables.log`. Don't remove `module-change.journal` or `module-change/` by hand: the only copy
 of the tables is in there.
 
-Nothing updates by itself. After a rollback to a release from before this, the units stay and do
+**Updating.** Nothing updates by itself. An update puts the approved version in the place of the one that is
+installed. Once it is decided there is no way back to the old version. The Dashboard says so before the
+owner updates.
+
+**Who can use it.** Removing a module suspends its permissions, and the roles that list them keep them.
+- Right before a removal, the permissions that are active are written to
+  `<STATE_ROOT>/<instance>/module-access/<module>`. One that waits for review isn't among them.
+- An offer to install that module again names them in `returns`, so the owner approves them with it.
+- Once the install is decided, and before anyone is answered, exactly those are reactivated, as `pnpm
+  permissions:reactivate -- --permission <id>` does: what they were, as far as the module still
+  declares it. If that fails, the module is installed all the same, and they wait in Permission review.
+- Everything else waits there too: what waited before the removal, what the new version declares wider,
+  and all of a module that was removed without such a record, for example at a terminal.
+
+Access somebody took away in the meantime stays away. An update alone gives nobody anything new.
+
+After a rollback to a release from before this, the units stay and do
 nothing. To look at what it did, or to see why something was refused:
 
 ```sh
