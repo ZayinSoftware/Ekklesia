@@ -1,6 +1,8 @@
 # 0096: Modules write relationship grants in their own Database ABI transaction, of permissions an administrator approved for them
 
 - Status: Accepted
+- Amended by [0153](0153-a-database-user-for-each-module.md) §4 (2026-12-28): Core's writes here become database
+  functions that take the module from the session. What a module calls and gets back is unchanged.
 - Date: 2026-11-25 (one pull request, after #253's fix in its own; the maintainer chose: a Core
   migration, 0023, with the module as the records' actor and a capture rule of its own; the
   `relationshipGrantable` flag as part of the **reviewed** declaration, a new permission's flag held
