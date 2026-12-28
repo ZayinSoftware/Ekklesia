@@ -17,6 +17,8 @@ export * from "./module-hold.js";
 export * from "./module-offer.js";
 export * from "./module-package-host.js";
 export * from "./module-package-verification.js";
+export * from "./module-request-results.js";
+export * from "./module-requests.js";
 export * from "./permissions.js";
 export * from "./realtime.js";
 export * from "./reserved-ids.js";
