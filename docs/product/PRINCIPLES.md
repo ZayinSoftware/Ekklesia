@@ -251,6 +251,8 @@ Safeguarding must be structural. Do not infer authority from a shared address or
 
 Installation must inspect and stage before executing/activating module code, explain **Uses platform services** separately from **Direct external connections**, and obtain administrator approval. Declining removes the staged installation. New access on update requires explicit approval. Normal module installation/update must not require manually stopping the whole API.
 
+Only the platform's owner may start an update of the platform itself, and one approval is for one update. It starts only after a verified backup off the server. Each update is decided at one moment, after the new version was checked and before anyone can use it. A failure before that moment undoes itself, without keys and without a terminal. From that moment on the update only goes forward, even if nobody has used the new version yet, so it never replaces what people saved with an older copy. While the product is away, it says so in its own words. It never shows a state or a result it doesn't know, and says that the old version is back only once that was checked. (ADR 0152.)
+
 Availability expectations depend on the surface. Central services and the public website must remain available when the church site loses power. Local displays, Check-In, and building workflows need their specified offline and recovery behavior; not every screen is thereby required to support arbitrary offline edits.
 
 Show online, offline, cached, stale, pending, and acknowledged states honestly. Do not present a queued Parent Call as received or a stale display heartbeat as proof of current playback. Recovery after restart or lost connectivity must be documented and tested where the workflow depends on it.
@@ -268,6 +270,17 @@ Using AI tools to write, review, or test Ekklesia does not change this. What shi
 Ekklesia's own first-party modules, such as Signage, offer no AI integrations; the allowance above is for modules developed by others. Such an integration is optional: nothing in the platform or in a first-party workflow depends on it, and it does nothing until a church administrator explicitly turns it on, after being told in plain language what it does, which information it uses, and where that information goes. It is installed, approved, and updated like any other module access (§17; DESIGN §12.3 to §12.5; ROADMAP §3.5): a connection to an outside AI service is a **Direct external connection**, and new access on update needs new approval. It works within the platform's permissions, encryption, and safeguarding rules, never around them. Turning it on does not exempt it from the rest of this principle: when and where it acts follows the church's explicit settings, and publishing or sending what it produces stays a person's deliberate action (§13).
 
 ## 18. Apply the principles without expanding the roadmap
+
+> **Build for genuine needs. Architect for possibilities. Do not confuse the two.**
+
+Build what the pilot church needs, but architect it so the pilot church is not the only church that can use it.
+
+- Build functionality that solves a real problem of the pilot church, or one that another church has asked for.
+- Design contracts that can be extended, without implementing every possible integration in advance.
+- Do not widen the scope only to match another product's features.
+- Do not add complexity to everyday work for a hypothetical need.
+- Choose the first integrations by real operational need.
+- Leave room for more providers and capabilities later, without rewriting the architecture.
 
 These principles travel across domains while preserving their specific contracts:
 
@@ -323,6 +336,7 @@ Before calling a first-party workflow UI-complete, review the actual task rather
 - [ ] Phone/tablet/desktop, light/dark, zoom, reduced motion, and keyboard behavior have been reviewed as applicable.
 - [ ] Empty, loading, error, permission, provider-unavailable, and offline states have been exercised where relevant.
 - [ ] Representative real content includes long names, missing previews, many items, mixed eligibility, and failed persistence.
+- [ ] The change solves a problem a church really has, and its contracts leave room for more without building it yet (§18).
 - [ ] The change preserves locked decisions and does not silently expand stage scope.
 
 Evidence should include important before/after states, observed interaction results, accessibility checks, and unresolved limitations. Passing backend tests alone does not establish a good interaction; screenshots alone do not establish persistence or safe recovery.
@@ -340,5 +354,7 @@ The maintainer's direction of 9 December 2026 supplies the save-as-you-go, delib
 The maintainer's direction for Signage supplies the specific expectations for file-explorer-like selection, visible folders alongside media, group movement, folder-based timeline composition, visual ordering, contextual provider settings, stable rename, and unambiguous duration controls. Reports of prior fixes provide problem context, not proof of compliance or authority to supersede the contracts.
 
 The maintainer's direction of 13 December 2026 supplies the deterministic-by-design principle in §17A.
+
+The maintainer's direction of 27 December 2026 supplies the rule at the start of §18: build for genuine needs, and architect for possibilities.
 
 The legacy Announcements branch/archive is historical inspiration, not an architectural dependency or a reason to restore obsolete implementation choices. This document does not claim a source-code or screenshot audit of that legacy implementation. The actionable intent is captured from the maintainer's stated workflow expectations.
