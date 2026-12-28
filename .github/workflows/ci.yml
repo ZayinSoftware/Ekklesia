@@ -34,9 +34,9 @@ concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# Every job but `queue-reuse` starts once it has finished, seconds after the run starts, `verify`
-# among them, each on a GitHub-hosted runner of its own: a fresh virtual machine with its own CPUs,
-# memory and Docker daemon, so no job slows another. `verify` used to run first and alone (issue
+# Every job but `queue-reuse` starts once it has finished, seconds after the run starts, `verify`'s
+# parts among them, each on a GitHub-hosted runner of its own: a fresh virtual machine with its own
+# CPUs, memory and Docker daemon, so no job slows another. `verify` used to run first and alone (issue
 # #180 of the previous tracker): there, every job shared one self-hosted machine, and while
 # `verify`'s timing-sensitive unit suites ran beside the image builds and browser smokes its CPUs
 # saturated and correct tests timed out at random. Hosted runners share nothing, and waiting for
@@ -44,13 +44,13 @@ concurrency:
 # still cannot merge; its other jobs finish, or are cancelled by a newer push.
 #
 # The only `needs:` are genuine: every job takes `queue-reuse`'s verdict, `package-publication`
-# downloads `package-release`'s artifact, and `installer` judges the `installer-part` jobs. GitHub
-# runs a limited number of an account's jobs at once (20 on its Free plan) and a run starts fifteen
-# after `queue-reuse`, so beside another run some wait for a runner; the longest are listed first.
-# Every job reports its own result. Twelve are required checks: every job but `queue-reuse` and the
-# `installer-part` jobs, with the split smoke's two halves counted individually, so neither needs an
-# aggregate to block a merge, and `installer` standing for the installer suite's parts, so the
-# ruleset names one check however many parts the suite runs in.
+# downloads `package-release`'s artifact, and `verify`, `installer` and `storage-encryption` each
+# judge their own `-part` jobs. GitHub runs a limited number of an account's jobs at once (20 on its
+# Free plan) and a run starts 21 after `queue-reuse`, so its last ones, and more of them beside
+# another run, wait for a runner. Every job reports its own result. Twelve are required checks: every
+# job but `queue-reuse` and the `-part` jobs, with the split smoke's two halves counted individually,
+# so neither needs an aggregate to block a merge, and one check standing for each divided suite's
+# parts, so the ruleset names it however many parts the suite runs in.
 #
 # Every job that uses Docker first points the runner's daemon at a Docker Hub mirror
 # (scripts/ci-docker-hub-mirror.sh, #117): Docker Hub limits anonymous pulls per source address, and
@@ -113,14 +113,29 @@ jobs:
           QUEUE_REUSE: reuse
         run: node scripts/ci-already-passed.ts
 
-  verify:
+  # `verify`'s gate, `pnpm ci:verify`, in three parts at once, each on its own runner: `code`, which is
+  # everything but the root test suite, and that suite in two halves. As one job it took 14 to 21 minutes
+  # and its 25-minute limit cancelled a run whose every test had passed until then (issue #244), as the
+  # installer's tests grew. Vitest itself divides the suite's files (`--shard`), so a new file is in
+  # exactly one half without being listed anywhere, and every test still runs on every pull request
+  # (tests/ci-verify-parts.test.ts). `verify`, below, is the required check that stands for the parts.
+  verify-part:
     needs: queue-reuse
     if: ${{ !cancelled() }}
+    name: verify-part (${{ matrix.part }})
     runs-on: ubuntu-24.04
-    # This job takes 10 to 12 minutes, most of them the root test suite. On a busy runner it took 14 to
-    # 15 and more, and a 15-minute limit cancelled runs whose every test passed (issue #244). The limit
-    # leaves room for a runner half as slow again; no coverage is reduced for time.
+    # `code` takes about 5 minutes and the longer half of the tests 8 to 12. The limit leaves room for a
+    # runner half as slow again, and for the suite to grow; past that, it is divided into more parts.
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: tests-1
+            shard: 1/2
+          - part: tests-2
+            shard: 2/2
+          - part: code
     steps:
       - name: Reuse the pull request run that passed on exactly these files
         if: needs.queue-reuse.outputs.reuse == 'true'
@@ -154,9 +169,31 @@ jobs:
         if: needs.queue-reuse.outputs.reuse != 'true'
         run: pnpm install --frozen-lockfile
 
-      - name: Verify repository
-        if: needs.queue-reuse.outputs.reuse != 'true'
-        run: pnpm ci:verify
+      - name: Verify everything but the root tests (code)
+        if: matrix.part == 'code' && needs.queue-reuse.outputs.reuse != 'true'
+        run: pnpm ci:verify:code
+
+      - name: Run one half of the root tests (${{ matrix.part }})
+        if: matrix.part != 'code' && needs.queue-reuse.outputs.reuse != 'true'
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: pnpm ci:verify:tests -- --shard="$SHARD"
+
+  # The required check of the whole gate: it passes only when every part has. `always()`, as
+  # `installer` below: a required check that is skipped counts as passing, so this job must run, and
+  # fail, whether a part failed, was cancelled, or never started.
+  verify:
+    needs: verify-part
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every part of the gate passed
+        env:
+          PARTS: ${{ needs.verify-part.result }}
+        run: |
+          echo "verify-part: ${PARTS}"
+          [[ "$PARTS" == success ]]
 
   # The split topology (ADR 0045) installs a test-only module into module storage, removes it, restores it
   # (ADR 0048), and drives a real headless browser across the two origins. Its two halves are independent
