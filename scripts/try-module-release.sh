@@ -29,7 +29,7 @@ BACKUP_SHARE=later
 A
 password="$(openssl rand -hex 16)"
 echo "::add-mask::${password}"
-printf '%s\n%s\n' "$password" "$password" >"$work/password"
+printf '%s\n' "$password" >"$work/password"
 unit_log() { journalctl --no-pager --output=cat -u 'ekklesia-main-*-modules.service'; }
 
 echo "== Install this commit, $(git rev-parse HEAD)"
