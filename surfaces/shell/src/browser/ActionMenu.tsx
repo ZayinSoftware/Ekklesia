@@ -18,6 +18,8 @@ export interface ActionMenuItem {
   readonly label: string;
   readonly icon?: ShellIconName;
   readonly disabled?: boolean;
+  /** It takes something away: drawn in the colour for that, after its words have said it. */
+  readonly danger?: boolean;
   /** Draws a divider above this item, to separate kinds of action. */
   readonly separatorBefore?: boolean;
   /** This action moves the item the menu belongs to. Moving an element in the document drops focus
@@ -233,6 +235,7 @@ export function ActionMenu(props: ActionMenuProps): ReactElement {
             <button
               aria-disabled={item.disabled ? true : undefined}
               className="ek-button ek-focusable ek-button--quiet ek-shell-menu__item"
+              data-danger={item.danger ? "" : undefined}
               data-separator-before={item.separatorBefore ? "" : undefined}
               data-testid={item.testId}
               key={item.id}

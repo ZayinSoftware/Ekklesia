@@ -72,6 +72,10 @@ import { createInstallationSystemRoutes } from "./installation-system-routes.js"
 import { createModuleConfigurationRoutes } from "./module-configuration-routes.js";
 import { mountModuleDisplayRoutes } from "./module-display-routes.js";
 import { canonicalizeVaryHeader, mountModuleHttpRoutes } from "./module-http-routes.js";
+import {
+  createModuleInstallerRoutes,
+  type ModuleInstallerOptions,
+} from "./module-installer-routes.js";
 import { createModuleLifecycleRoutes } from "./module-lifecycle-routes.js";
 import { mountModuleRealtimeRoutes } from "./module-realtime-routes.js";
 import type { ModulePermissionScopeTypes } from "./module-request-authorization.js";
@@ -263,6 +267,11 @@ export interface CreateApiAppOptions {
    * again. Optional as `system` is. See `./installation-setup-routes.js`.
    */
   readonly setup?: InstallationSetupOptions;
+  /**
+   * Discover and Installed (ADR 0143): asking this server to install and remove modules, and what it
+   * says. Optional as `system` is. See `./module-installer-routes.js`.
+   */
+  readonly moduleInstaller?: ModuleInstallerOptions;
   /**
    * The built Dashboard's two files, read once by production startup (ADR 0044). Required rather
    * than optional, unlike `displayHostAssets`: every installation has a Dashboard, and a missing
@@ -872,6 +881,29 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
       trustedOrigins: allowedOrigins,
     }),
   );
+
+  // Discover and Installed (ADR 0143), under a sibling prefix for the same reason. See
+  // `./module-installer-routes.js`.
+  if (options.moduleInstaller !== undefined) {
+    app.route(
+      "/",
+      createModuleInstallerRoutes({
+        configuration: {
+          secrets: options.moduleConfiguration.secrets,
+          store: options.moduleConfiguration.store,
+        },
+        evaluator: options.authorization.evaluator,
+        installer: options.moduleInstaller,
+        platformOwners: options.authorization.store,
+        registry: options.authorization.registry,
+        runtime,
+        snapshot: options.moduleLifecycle.snapshot,
+        storage: { providerConfigured: options.moduleStorage.providerConfigured },
+        store: options.moduleLifecycle.store,
+        trustedOrigins: allowedOrigins,
+      }),
+    );
+  }
 
   // Same sibling-prefix rule as the lifecycle resource above: `/api/v1/modules/` belongs entirely
   // to installed modules. See `./module-configuration-routes.js`.

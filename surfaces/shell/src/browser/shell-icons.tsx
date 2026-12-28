@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowUp,
   Blocks,
+  Clock,
   Check,
   ChevronRight,
   CircleAlert,
@@ -16,6 +17,7 @@ import {
   FolderPlus,
   FolderTree,
   GripVertical,
+  Image,
   ImagePlus,
   KeyRound,
   LayoutDashboard,
@@ -25,12 +27,15 @@ import {
   type LucideIcon,
   Mail,
   Menu,
+  MonitorPlay,
   MonitorSmartphone,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
   Plus,
+  Power,
+  RotateCw,
   Server,
   Settings,
   ShieldCheck,
@@ -38,6 +43,8 @@ import {
   Tag,
   Trash2,
   Upload,
+  UserPlus,
+  UserRound,
   UsersRound,
   X,
 } from "lucide-react";
@@ -56,6 +63,12 @@ import type { ReactElement } from "react";
  * module should own.
  */
 export const SHELL_ICONS = Object.freeze({
+  /** What a module can do (ADR 0143 §9): each beside its words, in Install's window. */
+  accessAccounts: UserRound,
+  accessFiles: Image,
+  accessNames: UsersRound,
+  accessScreens: MonitorPlay,
+  accessSignUp: UserPlus,
   account: CircleUserRound,
   addDisplay: Plus,
   /** Leaving a module's own navigation for the list of every module. */
@@ -63,14 +76,17 @@ export const SHELL_ICONS = Object.freeze({
   appearance: SunMoon,
   /** Something is wrong, or missing, beside the words that say what. */
   attention: CircleAlert,
+  /** The Dashboard is away for a moment. */
+  briefly: Clock,
+  /** The server is doing it now. Turns, unless motion is reduced. */
+  busy: LoaderCircle,
   closeNavigation: X,
   collapseSidebar: PanelLeftClose,
   /** A navigation item that opens in place into the pages beneath it: points right while closed,
    * down while open. */
   disclosure: ChevronRight,
-  /** On the Overview: a part of setup that is done, and one that is under way. */
+  /** On the Overview: a part of setup that is done. */
   done: Check,
-  running: LoaderCircle,
   /** Grabbing an item to drag it to a new place (Settings → Navigation). */
   dragHandle: GripVertical,
   /** Opening a menu of actions on one item. */
@@ -95,6 +111,10 @@ export const SHELL_ICONS = Object.freeze({
   nameEdit: Pencil,
   openNavigation: Menu,
   overview: LayoutDashboard,
+  /** Turning a module on or off, and removing it. */
+  power: Power,
+  remove: Trash2,
+  restart: RotateCw,
   /** A change stored on the server: beside the word Saved, never instead of it. */
   saved: Check,
   /** The picked pill of a group of choices, before its name (`PillChoiceGroup`). */
