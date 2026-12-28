@@ -1168,6 +1168,52 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       change: { kind: "enum", values: ["set", "cleared"] },
     },
   }),
+  // Installing and removing modules from the Dashboard (ADR 0143 §3). The request is recorded before
+  // the server is asked, and names the package that was approved; one that can't be recorded isn't
+  // asked. The result is recorded by the API that runs after the change (`system`), once, under the
+  // request's id. A request with no result is one the server never finished, or whose week is over.
+  "module.change.request": action({
+    action: "module.change.request",
+    category: "module",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "module",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      requestId: { kind: "identifier" },
+      change: { kind: "enum", values: ["install", "remove", "restart"] },
+      version: { kind: "identifier", optional: true },
+      versionSha256: { kind: "identifier", optional: true },
+      build: { kind: "identifier", optional: true },
+      buildSha256: { kind: "identifier", optional: true },
+      packageSha256: { kind: "identifier", optional: true },
+    },
+  }),
+  "module.change.result": action({
+    action: "module.change.result",
+    category: "module",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "module",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      requestId: { kind: "identifier" },
+      change: { kind: "enum", values: ["install", "remove", "restart"] },
+    },
+  }),
+  // Someone had the server look for modules' releases again. It changes nothing.
+  "module.look": action({
+    action: "module.look",
+    category: "module",
+    actionVersion: 1,
+    retentionClass: "routine",
+    targetKind: null,
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {},
+  }),
   // The module inventory's reconciliation (ADR 0080 §3's `module` row, ADR 0086 §2–§3): what
   // changed since the last recorded inventory. `system` at startup; an Account for a live install
   // later. A version is carried as its release and its build metadata, separately, because

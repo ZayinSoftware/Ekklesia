@@ -8,6 +8,7 @@ import {
   semanticVersionRangeSchema,
   semanticVersionSchema,
 } from "@ekklesia/contracts";
+import type { ReadonlyModuleManifest } from "./discovery.js";
 
 /**
  * What the server found when it looked for modules, and what became of what it was asked (ADR 0143
@@ -164,7 +165,7 @@ export interface ModuleRequestStatus {
   readonly at: string;
 }
 
-export function moduleAccess(manifest: ModuleManifest): readonly ModuleAccess[] {
+export function moduleAccess(manifest: ReadonlyModuleManifest): readonly ModuleAccess[] {
   const access: ModuleAccess[] = [];
   if (manifest.storage.buckets.length > 0) {
     access.push({ kind: "files" });
