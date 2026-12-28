@@ -850,6 +850,7 @@ export async function startApi(
         review: createPermissionReview({
           db: databaseHandle.authorization,
           observed: composeObservedPermissions(inventory.modules),
+          installedModules: new Set(inventory.modules.map((module) => module.manifest.id)),
           // Scope types the installed modules declare (manifest version 10), for the review's
           // "no owner" fact.
           scopeTypeOwners: installedScopeTypes,
