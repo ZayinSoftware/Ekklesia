@@ -1,6 +1,8 @@
 # 0080: One security audit: append-only, sealed into a verifiable chain, and honest about its limits
 
 - Status: Accepted
+- Cross-reference (2026-12-28): [0153](0153-a-database-user-for-each-module.md) §8 adds actions to §3, for what a
+  module may ask others, how much it asked, and what the database refused it.
 - Cross-reference (2026-11-30): [0101](0101-password-security-policy.md) (**Accepted**, #271) adds
   two `authentication` actions to §3, `auth.password.refused` and `auth.password.check.degraded`,
   under §5's flood bounds. This ADR's text is unchanged, and 0101 is implemented (task 24a,

@@ -2,6 +2,9 @@
 
 - Status: Accepted
 - Date: 2026-11-13
+- Amended by [0153](0153-a-database-user-for-each-module.md) (2026-12-28): §3's per-module login roles, with an
+  owner role for each module's tables (§1 and §2 there), and §4's migrations as that role. Modules remain
+  trusted code, and per-module processes remain a separate decision.
 - Tracking: issue #196 (and its checkpoint 2 comment on the migration runner)
 - Design, evidence, and roadmap: [Database trust boundaries](../database-trust-boundaries.md). Every
   claim below about PostgreSQL behavior was checked there, on PostgreSQL 18.4.
