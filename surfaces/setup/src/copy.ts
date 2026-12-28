@@ -128,6 +128,7 @@ export const PLACE_FIELD = {
   noServer: "Nothing answered. Check the name or address.",
   password: "Enter the password.",
   server: "Enter its name or address.",
+  several: "More than one device has this name. Enter its address.",
   username: "Enter the user name.",
 } as const;
 
