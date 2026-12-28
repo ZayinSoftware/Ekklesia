@@ -15,7 +15,6 @@
     }
   ],
   "unreleased": [
-    { "repository": "ZayinSoftware/Announcements", "module": "announcements" },
-    { "repository": "ZayinSoftware/Calendar", "module": "calendar" }
+    { "repository": "ZayinSoftware/Announcements", "module": "announcements" }
   ]
 }
