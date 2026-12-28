@@ -50,6 +50,9 @@
   - **Amended by [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md) (2026-12-25):** the
     setup line reads GitHub's list of releases to find the newest, and until there is a full release it
     gives the installer the consent to a pre-release itself (§11).
+  - **Amended by [0159](0159-a-module-release-asks-for-one-approval.md) (2026-12-28):** a module on the
+    shared release tool asks for one approval, in a job that holds nothing, and the release App's key
+    moves to the `release-app` environment, which has no reviewer (§14).
 - Date: 2026-12-04
 - Amends [0070](0070-one-workflow-releases.md):
   - the sequence: the release branch and tag are created before any package, not after;

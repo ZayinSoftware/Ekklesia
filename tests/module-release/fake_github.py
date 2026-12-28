@@ -4,7 +4,7 @@
 It serves, each on its own loopback origin, as GitHub does:
 
   api        the REST API the release uses: releases, assets, a branch's rules, check runs, workflow
-             runs, a commit's pull requests and tree, rulesets, and the attestation store.
+             runs, a commit's pull requests and tree, rulesets, environments, and the attestation store.
   uploads    release asset uploads.
   web        Git over smart HTTP (`git http-backend`) and release downloads, which redirect.
   downloads  where downloads end, as GitHub's storage, which refuses a credential.
@@ -157,6 +157,11 @@ class FakeGitHub:
         self.workflow_runs: dict[int, dict] = {}
         self.pulls: dict[str, list[dict]] = {}
         self.rulesets = default_rulesets()
+        # The environments an administrator made: who must review, and the refs each admits (None: any).
+        self.environments: dict[str, dict] = {
+            "release": {"reviewers": ["jpeet1218"], "admits": [("main", "branch")]},
+            "release-app": {"reviewers": [], "admits": [("main", "branch")]},
+        }
         # GitHub's attestation store: every bundle stored, by the SHA-256 of each of its subjects.
         self.attestations: dict[str, list[dict]] = {}
         self.immutable_releases = True
@@ -344,6 +349,20 @@ class FakeGitHub:
                 tree = self.git("rev-parse", "--verify", "--quiet", f"{parts[2]}^{{tree}}")
                 return (200, {}, {"sha": parts[2], "tree": {"sha": tree.stdout.strip()}}) if tree.returncode == 0 \
                     else (404, {}, {"message": "Not Found"})
+            if parts[0] == "environments" and len(parts) in (2, 3):
+                environment = self.environments.get(parts[1])
+                if environment is None:
+                    return 404, {}, {"message": "Not Found"}
+                admits = environment["admits"]
+                if parts[2:] == ["deployment-branch-policies"]:
+                    return self.paged(route, query, [{"id": number, "name": name, "type": kind}
+                                                     for number, (name, kind) in enumerate(admits or [], 1)], key="branch_policies")
+                rules = [{"id": 1, "type": "branch_policy"}] if admits is not None else []
+                if environment["reviewers"]:
+                    rules.append({"id": 2, "type": "required_reviewers", "prevent_self_review": False,
+                                  "reviewers": [{"type": "User", "reviewer": {"login": login}} for login in environment["reviewers"]]})
+                return 200, {}, {"name": parts[1], "protection_rules": rules, "deployment_branch_policy":
+                                 None if admits is None else {"protected_branches": False, "custom_branch_policies": True}}
             if route == "/rulesets":
                 return self.paged(route, query, [{key: ruleset[key] for key in ("id", "name", "target", "enforcement", "source_type")}
                                                  for ruleset in self.rulesets])

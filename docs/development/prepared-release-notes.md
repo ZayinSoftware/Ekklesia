@@ -949,3 +949,13 @@ one is running.
 An installation that already has its recovery keys is not affected: nothing starts by itself there.
 
 No migration, and no API, permission, or module contract changes.
+
+## A module release asks for one approval
+
+**For module maintainers:** the shared release workflow asked three times for each release. It now asks
+once, after every check has passed and before anything is written, and the run's summary shows what you
+approve. A module gets this when it moves its pin in `ci/release-tool.env` to this release. Before that,
+make its `release-app` environment and put the release App's key there: *Moving from three approvals to
+one* in `docs/module-development/releasing.md`. Without it, a release stops before anything is built.
+
+No migration, and no API, permission, or module contract changes.

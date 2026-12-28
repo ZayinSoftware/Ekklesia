@@ -15,15 +15,16 @@ it does, are in that module's repository.
   actors    Who started the run and who triggered this attempt must both be listed maintainers. Every
             job that is handed a credential checks this first.
   plan      Read-only. Authorizes the caller, validates the version, reads every tag, release, branch,
-            CI check and ruleset it depends on, and decides `fresh` or `resume`. One release at a time
-            (ADR 0108 §20): another version that is neither finished nor resolved in main's
-            `.github/unfinished-releases.txt` stops it, and every line of that record is checked.
+            CI check, ruleset and environment it depends on, and decides `fresh` or `resume`. One
+            release at a time (ADR 0108 §20): another version that is neither finished nor resolved in
+            main's `.github/unfinished-releases.txt` stops it, and every line of that record is checked.
   commit    Builds (or, on resume, re-verifies) the release commit: main's tip with only the version
             edit applied (`release_version.py`). Nothing is pushed. Writes a bundle holding it.
   check     Run in a checkout of the release commit: every versioned file states the version.
   seal      Checks the release bundle the gate built from that commit (its files, the package naming
             the version and that commit, its manifest exactly the commit's), and seals the release
-            manifest: what the release is, which every later job checks against its SHA-256.
+            manifest: what the release is, which every later job checks against its SHA-256. Says
+            in the job's summary what the maintainer is then asked to approve.
   record    The release App's token. Re-verifies everything, main's record of unfinished versions
             included, with the drafts this token sees, then prepares a DRAFT GitHub release and
             pushes `release/v<version>` and the tag `v<version>` at the release commit, and attaches
@@ -135,11 +136,17 @@ RECORDED_AUTHORIZATIONS = ".github/release-authorizations"
 # released versions too, so none is ever made again. A module that never released elsewhere has no file.
 EARLIER_RELEASES_FILE = ".github/earlier-releases.txt"
 ONE_RELEASE_AT_A_TIME = f'See {GUIDE}, "One release at a time".'
+# The workflow's two environments (ADR 0159): the first waits for the maintainer's approval and holds
+# nothing, the second holds the release App's key and asks nobody.
+APPROVAL_ENVIRONMENT = "release"
+KEY_ENVIRONMENT = "release-app"
+SETTINGS = f'See {GUIDE}, "Settings the release needs".'
 # The rulesets a repository administrator verified, which only an administrator is shown who may bypass:
-# the release environment's variable, set to what `release.py rulesets` prints.
+# a variable of the environment that holds the App's key, set to what `release.py rulesets` prints.
 VERIFIED_RULESETS_SETTING = "MODULE_RELEASE_AUTHORIZATION_RULESETS"
-VERIFY_RULESETS = ("A repository administrator verifies them with `release.py rulesets` and sets the release environment's "
-                   f'variable {VERIFIED_RULESETS_SETTING} to what it prints: see {GUIDE}, "Verifying the rulesets".')
+VERIFY_RULESETS = ("A repository administrator verifies them with `release.py rulesets` and sets the environment "
+                   f'{KEY_ENVIRONMENT}\'s variable {VERIFIED_RULESETS_SETTING} to what it prints: see {GUIDE}, '
+                   '"Verifying the rulesets".')
 # What protects a kept copy, and what each stops anyone doing to it.
 KEPT_COPY_RULES = (("creation", "creating"), ("update", "moving"), ("deletion", "deleting"))
 # Bounds on Ekklesia's code: its statement building answers at once, and its verifier bounds gh itself.
@@ -916,10 +923,19 @@ def plan(env: Environment) -> dict:
         problems.extend(rule_problems)
         warnings.extend(rule_warnings)
 
+    # 7. Will the maintainer be asked before anything is written, and does only main reach the App's key?
+    #    A dry run writes nothing and needs no setting, so it only says what a release would refuse.
+    protection = [*github.environment_problems(env.github, APPROVAL_ENVIRONMENT, approval=True),
+                  *github.environment_problems(env.github, KEY_ENVIRONMENT, approval=False)]
+    if dry_run:
+        warnings.extend(f"A release would be refused: {problem} {SETTINGS}" for problem in protection)
+    else:
+        problems.extend(f"{problem} {SETTINGS}" for problem in protection)
+
     if problems:
         raise Refused(problems)
 
-    # 7. Notes: the inputs, then a draft prepared on GitHub for the tag (when this credential can see
+    # 8. Notes: the inputs, then a draft prepared on GitHub for the tag (when this credential can see
     #    drafts; `record` looks again with the App's), then generated.
     draft = drafts[0] if drafts else None
     module = module_at(env, base)
@@ -1094,6 +1110,30 @@ def seal(env: Environment, planned: dict, committed: dict, assets: Path, out: Pa
     }
     (out / STATE_FILE).write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
     return state
+
+
+def approval_summary(state: dict, dry_run: bool) -> str:
+    """What the maintainer is asked to approve, in Markdown, for the summary of the job that sealed it."""
+    files = [*state["assets"], state["releaseManifest"]]
+    return "\n".join([
+        f"## {state['tag']}{' (dry run: nothing is released)' if dry_run else ''}",
+        "",
+        "Every check has passed." if dry_run else
+        "Every check has passed and nothing has been written. Approving makes the tag and publishes this release.",
+        "",
+        f"- **Kind:** {'pre-release' if state['prerelease'] else 'full release'}",
+        f"- **From main at:** `{state['base']}`",
+        f"- **Release commit:** `{state['commit']}`",
+        "",
+        "| File | SHA-256 |",
+        "| --- | --- |",
+        *(f"| `{entry['name']}` | `{entry['sha256']}` |" for entry in files),
+        "",
+        f"### {state['notes']['title']}",
+        "",
+        state["notes"]["body"],
+        "",
+    ])
 
 
 def release_manifest(env: Environment, planned: dict, committed: dict, assets: list[dict]) -> dict:
@@ -2324,6 +2364,13 @@ def write_outputs(values: dict[str, str]) -> None:
                 handle.write(f"{key}={value}\n")
 
 
+def write_summary(text: str) -> None:
+    target = os.environ.get("GITHUB_STEP_SUMMARY")
+    if target:
+        with open(target, "a", encoding="utf-8") as handle:
+            handle.write(text)
+
+
 COMMANDS = {"actors", "plan", "commit", "check", "seal", "record", "verify", "authorization", "finalize", "abandon",
             "rulesets"}
 AUTHORIZATION_USAGE = ("usage: release.py authorization find --bundle FILE --predicate FILE --subjects FILE --files DIR"
@@ -2391,6 +2438,7 @@ def main(argv: list[str]) -> int:
             print(f"Sealed {state['tag']}: {len(state['assets'])} assets from {state['commit'][:12]}, "
                   f"described by {RELEASE_MANIFEST} (SHA-256 {state['releaseManifest']['sha256']}).")
             write_outputs({"release_manifest_sha256": state["releaseManifest"]["sha256"]})
+            write_summary(approval_summary(state, planned["dryRun"]))
         elif command == "record":
             result = record(env, out, Actors.from_process(), app_id_from_process(), Settle.from_process(5, 1000),
                             sealed, recorded)
@@ -2433,7 +2481,7 @@ def main(argv: list[str]) -> int:
             for entry in verified:
                 print(f"Ruleset {entry['id']} stops {', '.join(entry['holds'])} as the kept copy needs "
                       f"(last changed {entry['updatedAt']}).", file=sys.stderr)
-            print(f"Set the release environment's variable {VERIFIED_RULESETS_SETTING} to the line below.", file=sys.stderr)
+            print(f"Set the environment {KEY_ENVIRONMENT}'s variable {VERIFIED_RULESETS_SETTING} to the line below.", file=sys.stderr)
             print(json.dumps(verified, separators=(",", ":")))
         else:
             report = finalize(env, out, Actors.from_process(), Settle.from_process(12, 5000), sealed, authorized)

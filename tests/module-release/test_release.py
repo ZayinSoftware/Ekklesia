@@ -390,6 +390,7 @@ class Fixture:
             "GITHUB_RUN_ATTEMPT": SIGNING_RUN["runAttempt"],
             "RELEASE_VERIFIER_ARCHIVE": str(Ekklesia.archive),
             "GITHUB_OUTPUT": str(checkout / "github-output.txt"),
+            "GITHUB_STEP_SUMMARY": str(checkout / "github-summary.md"),
             "RELEASE_TOKEN": APP_TOKEN if phase in APP_PHASES else READ_TOKEN,
             "RELEASE_APP_ID": str(APP_ID),
             "RELEASE_ACTOR": MAINTAINER,
@@ -1630,6 +1631,44 @@ class ReleaseTest(unittest.TestCase):
         self.assertIn('restricts creating refs/tags/v0.3.0, and this credential cannot bypass it', refused.stderr)
         self.assertEqual(self.fake.writes, [])
 
+    def test_nothing_is_built_unless_the_maintainer_will_be_asked_and_only_main_reaches_the_key(self) -> None:
+        proper = json.loads(json.dumps(self.fake.environments))
+        checkout = self.fixture.clone("prepare")
+        for name, change, said in (
+            ("release", None, 'The environment "release" does not exist.'),
+            ("release", {"reviewers": []}, 'The environment "release" has no required reviewer'),
+            ("release", {"admits": None}, 'The environment "release" does not admit only the branch main.'),
+            ("release-app", None, 'The environment "release-app" does not exist.'),
+            ("release-app", {"admits": None}, 'The environment "release-app" does not admit only the branch main.'),
+        ):
+            with self.subTest(said):
+                self.fake.environments = json.loads(json.dumps(proper))
+                if change is None:
+                    del self.fake.environments[name]
+                else:
+                    self.fake.environments[name].update(change)
+                refused = self.phase(checkout, "plan", ok=False)
+                self.assertIn(said, refused.stderr)
+                self.assertIn("Settings the release needs", refused.stderr)
+                # A rehearsal needs no setting, and says what a release would refuse.
+                rehearsed = self.phase(checkout, "plan", RELEASE_DRY_RUN="true")
+                self.assertIn(f"warning: A release would be refused: {said}", rehearsed.stdout)
+        self.fake.environments = proper
+        self.assertNotIn("would be refused", self.phase(checkout, "plan", RELEASE_DRY_RUN="true").stdout)
+        self.phase(checkout, "plan")
+        self.assertEqual(self.fake.writes, [])
+
+    def test_prepare_s_summary_says_what_the_maintainer_approves(self) -> None:
+        prepared, committed = self.prepare("0.3.0", RELEASE_TITLE="A calmer screen", RELEASE_NOTES="Slides fade.")
+        summary = (prepared / "github-summary.md").read_text()
+        state = json.loads((prepared / "build/release-prepared/release-state.json").read_text())
+        for said in ("## v0.3.0\n", "nothing has been written", "pre-release", committed["commit"], committed["parent"],
+                     "### A calmer screen", "Slides fade.", self.output(prepared, "release_manifest_sha256"),
+                     *(entry["sha256"] for entry in state["assets"])):
+            self.assertIn(said, summary)
+        rehearsed, _ = self.prepare("0.3.0", RELEASE_DRY_RUN="true")
+        self.assertIn("dry run: nothing is released", (rehearsed / "github-summary.md").read_text())
+
     def test_a_release_that_does_not_become_immutable_is_not_finished(self) -> None:
         self.fake.immutable_releases = False
         prepared, _ = self.prepare("0.3.0")
@@ -2486,6 +2525,21 @@ class GitHubClientTest(unittest.TestCase):
             if ruleset["name"].startswith("Release branches: created"):
                 ruleset["rules"] = [{"type": "required_status_checks", "parameters": {"do_not_enforce_on_create": True}}]
         self.assertEqual(release_github.ruleset_verdict(writer, refs, self_app=True, app_id=APP_ID), ([], []))
+
+    def test_an_environment_protects_a_release_only_as_the_guide_sets_it(self) -> None:
+        reader = release_github.GitHub(*self.client_fields(), READ_TOKEN)
+        self.assertEqual(release_github.environment_problems(reader, "release", approval=True), [])
+        self.assertEqual(release_github.environment_problems(reader, "release-app", approval=False), [])
+        environment = self.fake.environments["release-app"]
+        # Another branch beside main, a pattern, a tag called main, or nothing at all is not "main only".
+        for admits in ([("main", "branch"), ("release/v*", "branch")], [("m*", "branch")], [("main", "tag")], []):
+            environment["admits"] = admits
+            problems = release_github.environment_problems(reader, "release-app", approval=False)
+            self.assertEqual(problems, ['The environment "release-app" does not admit only the branch main.'])
+        self.fake.intercept = lambda server, method, path: \
+            (403, {}, b'{"message": "Resource not accessible by integration"}') if "/environments/" in path else None
+        self.assertEqual(release_github.environment_problems(reader, "release", approval=True),
+                         ['The environment "release" could not be read.'])
 
     def client_fields(self) -> tuple[str, str, str, str]:
         return (REPOSITORY, self.fake.origin("api"), self.fake.origin("uploads"), self.fake.origin("web"))
