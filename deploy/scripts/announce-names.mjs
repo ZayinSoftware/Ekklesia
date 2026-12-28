@@ -517,7 +517,7 @@ export class StorageFound {
   #netmask;
   /** By name: how it is written, and what it runs on. */
   #servers = new Map();
-  /** By host: its address on this network. */
+  /** By host: its addresses on this network. Another device may have the same name, or one device two. */
   #addresses = new Map();
 
   constructor(address, netmask) {
@@ -540,7 +540,7 @@ export class StorageFound {
         server.host = target;
       }
       if (address !== undefined && onNetwork(this.#address, this.#netmask, address)) {
-        this.#addresses.set(name, address);
+        this.#addresses.set(name, (this.#addresses.get(name) ?? new Set()).add(address));
       }
     }
     return [...this.#servers.values()].flatMap(({ host, labels }) =>
@@ -556,12 +556,13 @@ export class StorageFound {
   get servers() {
     const found = new Map();
     for (const { host, labels } of this.#servers.values()) {
-      const address = host && this.#addresses.get(nameOf(host));
-      if (address !== undefined && address !== this.#address) {
-        found.set(address, {
-          address,
-          name: Buffer.from(labels[0], "latin1").toString(),
-        });
+      for (const address of (host && this.#addresses.get(nameOf(host))) ?? []) {
+        if (address !== this.#address) {
+          found.set(address, {
+            address,
+            name: Buffer.from(labels[0], "latin1").toString(),
+          });
+        }
       }
     }
     return [...found.values()].sort((one, other) => one.name.localeCompare(other.name));
