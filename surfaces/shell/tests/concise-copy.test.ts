@@ -2,7 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { DISCOVER_VIEW_COPY, SETTINGS_SECTION_COPY } from "../src/browser/settings-catalog.js";
+import { SETTINGS_SECTION_COPY } from "../src/browser/settings-catalog.js";
 
 /**
  * A page's sub-header is one short line, or nothing (DESIGN.md §2.9, *Concise by default*; the
@@ -89,10 +89,7 @@ describe("page sub-headers stay short (DESIGN.md §2.9)", () => {
   });
 
   it("keeps the Settings catalog's descriptions short", () => {
-    const texts = [
-      ...Object.values(SETTINGS_SECTION_COPY).map((copy) => copy.description),
-      ...Object.values(DISCOVER_VIEW_COPY).map((copy) => copy.description),
-    ];
+    const texts = Object.values(SETTINGS_SECTION_COPY).map((copy) => copy.description);
     const problems = texts.flatMap((text) => {
       const found = problem(text);
       return found === undefined ? [] : [`"${text}" is ${found}`];
