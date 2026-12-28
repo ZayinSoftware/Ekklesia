@@ -35,6 +35,17 @@ guide says ("Before a first install").
 
 No migration, and no API, permission, or module contract changes.
 
+## A module that ships sharp can be released again (#408)
+
+**For module authors, important.** A module that ships `sharp` 0.35.5 could not finish a release or a
+practice run: it stopped at **Build and verify the corresponding source** with
+`CORRESPONDING_SOURCE_ACQUISITION_FAILED`. A library inside sharp, libimagequant, had moved its `v2.4.1`
+tag, so the recorded address served another file. `@ekklesia/module-pack` now carries the recorded file
+itself. Move the module's `@ekklesia/*` packages to this release before its next release. A module
+without sharp is not affected.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Modules are installed and removed in the Dashboard (ADR 0143)
 
 **For platform owners:** Settings → Discover shows the modules there are, and installs one: what it can do
