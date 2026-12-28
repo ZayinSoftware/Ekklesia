@@ -108,6 +108,14 @@ describe("names that lead here from the internet", () => {
     ]);
   });
 
+  it("isn't misled by a provider that answers DNS itself", async () => {
+    const { address, names } = await lookIn(
+      world({ "192.0.2.61": {}, "192.0.2.62": { "TXT me.two.example": ["198.51.100.9"] } }),
+    );
+    expect(address).toBeUndefined();
+    expect(names).toEqual(HOSTS.map((name) => ({ name, state: "ready" })));
+  });
+
   it("does without this network's address, and never takes a private one for it", async () => {
     const servers = world({ "192.0.2.61": {}, "192.0.2.62": {} });
     expect(await lookIn(servers)).toMatchObject({
@@ -132,7 +140,7 @@ describe("names that lead here from the internet", () => {
 });
 
 describe("this network's address", () => {
-  it("is the one they agree on", async () => {
+  it("is the one that both say, and one alone is not taken at its word", async () => {
     const ask = (one: string[] | undefined, two: string[] | undefined) =>
       publicAddress(
         WHO,
@@ -142,7 +150,10 @@ describe("this network's address", () => {
         }),
       );
     expect(await ask([HERE], [HERE])).toBe(HERE);
-    expect(await ask([HERE], undefined)).toBe(HERE);
+    // A provider that answers DNS itself: only one says anything, and it may be the provider's address.
+    expect(await ask([HERE], undefined)).toBeUndefined();
+    expect(await ask(undefined, ["198.51.100.9"])).toBeUndefined();
+    expect(await ask([HERE, "198.51.100.9"], [HERE])).toBeUndefined();
     expect(await ask([HERE], ["198.51.100.9"])).toBeUndefined();
     expect(await ask(["100.70.1.2"], ["not an address"])).toBeUndefined();
     expect(await ask(undefined, undefined)).toBeUndefined();
