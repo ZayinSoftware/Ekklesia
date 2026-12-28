@@ -273,11 +273,11 @@ lab_setup() {
   [[ -n "$lab_link" && -n "$lab_shown_code" ]] || lab_fail "setup didn't open on $1."
 }
 
-# lab_github <published version> <package of Signage>: GitHub, as a server would find it if the commit under
-# test were released now, as the version after the newest one (lab_candidate). It has that release, the
-# published one at its own commit, and a release of Signage with that package, so all it stands in for is
-# what an unpublished release can't have: its place on GitHub, and the signature of GitHub's workflow. That
-# is why both releases are signed by the test (scripts/lib/installer-github.ts says how).
+# lab_github <published version>: GitHub, as a server would find it if the commit under test were released
+# now, as the version after the newest one (lab_candidate). It has that release and the published one, each at
+# its own commit, so all it stands in for is what an unpublished release can't have: its place on GitHub, and
+# the signature of GitHub's workflow. That is why both are signed by the test here
+# (scripts/lib/installer-github.ts says how). A server uses the real GitHub until lab_to_github.
 lab_github() {
   local newest name of="${lab_repository}/scripts/lib"
   local git=(git -c "safe.directory=*" -C "$lab_repository") options=()
@@ -291,13 +291,12 @@ lab_github() {
   "${git[@]}" clone --quiet --no-local "file://${lab_repository}" "$lab/github/releases"
   EKKLESIA_TEST_PROJECT="$lab_project" EKKLESIA_CI_LABEL="$EKKLESIA_CI_LABEL" \
     bash "$of/installer-test-host.sh" github-tls "$lab/github" >/dev/null
-  cp -- "$2" "$lab/github/"
   lab_github_image="${lab_project}:github"
   docker build --quiet --label "${EKKLESIA_CI_LABEL}=${lab_project}" --label "${EKKLESIA_CI_CREATED_LABEL}=$(date +%s)" \
     --tag "$lab_github_image" - <"$of/installer-github.Dockerfile" >/dev/null
   options=(--cases candidate --published "$1" --version "$lab_candidate" --network host
     --tls-key /github/server.key --tls-cert /github/server.crt --ca /github/ca.crt --release-checkout /github/releases
-    --verifier /github/verifier.tar.gz --module "/github/$(basename -- "$2")" --out /github/made.json)
+    --verifier /github/verifier.tar.gz --out /github/made.json)
   docker run --detach --name "${lab_project}-github" --label "${EKKLESIA_CI_LABEL}=${lab_project}" --network "$lab_project" \
     --volume "${lab_repository}:${lab_repository}:ro" --volume "$lab/github:/github" --workdir "$lab_repository" \
     "$lab_github_image" sh -ec 'node deploy/scripts/release-authorization.mjs acquire /github/verifier.tar.gz

@@ -22,15 +22,15 @@
 #             between, at another web address, and the old one stays off after its power fails. Last, the
 #             new one can't reach the storage any more and goes on: the old one refuses while it answers,
 #             asks a person once it doesn't, takes over, and the other stops when it reads the storage again.
-#   upgrade   A server was installed in the terminal, with the published release 0.2.13 and a module, and has
-#             years of a church's data. Its own installer upgrades it to a release of this commit, and its power
-#             fails while the restore point is made, and again while the database is changed. Everything
-#             is there afterwards, and the nightly backup and the weekly check come by themselves. Then the
-#             setup line opens its page, which makes the first recovery kit, and with that alone a new server
-#             brings the church back, at another address. What this commit's release can't have before it is
-#             released is stood in for (lab_github): its place on GitHub, and the signatures there. So one
-#             line of 0.2.13 is changed on that server, which says whose signatures count. All else of it is
-#             the published commit.
+#   upgrade   A server is installed in the terminal, with the published release 0.2.13 and Calendar 0.1.0,
+#             both from GitHub itself and with nothing changed, and gets years of a church's data. Its own
+#             installer upgrades it to a release of this commit, and its power fails while the restore point
+#             is made, and again while the database is changed. Everything is there afterwards, and the
+#             nightly backup and the weekly check come by themselves. Then the setup line opens its page,
+#             which makes the first recovery kit, and with that alone a new server brings the church back, at
+#             another address. What this commit's release can't have before it is released is stood in for
+#             (lab_github): its place on GitHub, and the signatures there. So before the upgrade one line of
+#             0.2.13 is changed, which says whose signatures count.
 #
 # .github/workflows/setup-servers.yml runs all of them every night, and by hand; no pull request waits for
 # them. It needs what scripts/lib/setup-lab.sh says, about 12 GB of memory and 25 GB of disk, and half an
@@ -362,24 +362,19 @@ cut_off() {
 
 # The newest release that installs in the terminal alone. Whoever has it can upgrade to every later one.
 published=0.2.13
-# The package of Signage that the platform's own upgrade test uses too (scripts/smoke-deploy.sh).
-module_package=signage-0.2.0-linux-x64-glibc.tar.gz
-module_from=https://github.com/ZayinSoftware/Ekklesia-Test-Fixtures/releases/download/signage-0.2.0
+# The first module that was released from GitHub, as its release page gives it.
+module="calendar 0.1.0 any https://github.com/ZayinSoftware/Calendar 533d87051421d4bd9bc88e5d3fab881db3a22f3e187f595bb8e0d57bf945ea15 prerelease"
 sundays=40
 
 upgrade() {
   local person="" step log="${lab_evidence}/first-upgrade.log" at slot
-  curl --fail --silent --show-error --location --retry 3 --output "$lab/$module_package" "$module_from/$module_package"
-  sha256sum --check --status <<<"$(<scripts/fixtures/upgrade-0.2.8/signage-0.2.0.sha256)  $lab/$module_package" ||
-    lab_fail "the package of Signage is not the one that is pinned."
-  lab_github "$published" "$lab/$module_package"
+  lab_github "$published"
   # The church's own names, in its own DNS.
   lab_names[hope.example.org]=first lab_names[files.hope.example.org]=first
   lab_reads[hope.example.org]=yes lab_reads[files.hope.example.org]=yes
 
   lab_server first
-  lab_to_github first
-  lab_say "Release ${published} is installed in the terminal"
+  lab_say "Release ${published} is installed in the terminal, from GitHub itself"
   install_published first
   in_charge first hope.example.org
   lab_run first 'cat /etc/ekklesia/main/routing/site-ca/ca.crt' </dev/null >"$lab/devices/hope.crt"
@@ -395,7 +390,7 @@ upgrade() {
   backup first before
 
   lab_say "It is upgraded to ${lab_candidate}, and its power fails twice"
-  lab_run first 'umask 077 && echo PRERELEASE=yes >/root/upgrade.env' </dev/null
+  to_the_candidate first
   upgrading first --plan >"$log" 2>&1 || lab_fail "the upgrade can't begin: $(tail -n 20 "$log")"
   for step in restore-point database; do
     upgrading first --confirm main >>"$log" 2>&1 &
@@ -419,14 +414,15 @@ upgrade() {
   rows first "$lab/rows-upgraded"
   same_data "the upgrade" "$lab/rows-before" "$lab/rows-upgraded"
   same_recordings "the upgrade" first
-  lab_person phone module signage channel-groups --name hope.example.org --certificate /devices/hope.crt
+  lab_person phone module calendar "occurrences?from=2026-01-01&to=2026-01-31" --name hope.example.org --certificate /devices/hope.crt
 
   lab_say "The night's backup and the week's check come by themselves"
   # The first quarter of an hour that is far enough off for the run that changes the schedule.
   slot=$((($(lab_run first 'date +%s' </dev/null) / 900 + 1) * 900))
   ((slot - $(lab_run first 'date +%s' </dev/null) > 480)) || slot=$((slot + 900))
   at="$(lab_run first "date --date=@${slot} '+%H:%M'" </dev/null)"
-  lab_run first "umask 077; { grep -v '^BACKUP_\(TIME\|CHECK\)=' /etc/ekklesia/main/answers
+  lab_run first "umask 077; { grep -v '^\(BACKUP_TIME\|BACKUP_CHECK\|RELEASE_CA_FILE\)=' /etc/ekklesia/main/answers
+    grep '^RELEASE_CA_FILE=' /root/upgrade.env
     printf '%s\n' RELEASE=${lab_candidate} PRERELEASE=yes CONFIRM_MIGRATIONS=yes 'BACKUP_TIME=${at}' \
       \"BACKUP_CHECK=\$(LC_ALL=C date --date=@${slot} +%a | tr '[:upper:]' '[:lower:]') ${at}\"; } >/root/nightly.env" </dev/null
   installer first install --answers /root/nightly.env >"${lab_evidence}/first-schedule.log" 2>&1 ||
@@ -455,14 +451,14 @@ upgrade() {
   rows second "$lab/rows-second"
   same_data "the backup, on a new server" "$lab/rows-late" "$lab/rows-second"
   same_recordings "the backup, on a new server" second
-  lab_person new-phone module signage channel-groups --name grace.local --certificate /devices/new-phone/grace.crt
+  lab_person new-phone module calendar "occurrences?from=2026-01-01&to=2026-01-31" --name grace.local --certificate /devices/new-phone/grace.crt
   no_secrets second
 }
 
 # install_published <server>: as that release's README says, from the checkout that `main` verified, by an
 # administrator who writes its two recovery records down.
 install_published() {
-  local ca=/usr/local/share/ca-certificates/lab-github.crt run="/root/ekklesia-${published}/deploy/ekklesia-install"
+  local run="/root/ekklesia-${published}/deploy/ekklesia-install"
   local log="${lab_evidence}/$1-install.log" status=0
   lab_run "$1" 'umask 077 && cat >/root/share.credentials' <<<"username=${lab_login}"$'\n'"password=${lab_password}"
   lab_run "$1" 'umask 077 && cat >/root/answers.env' <<ANSWERS
@@ -470,7 +466,6 @@ INSTANCE=main
 COMPOSITION=release
 RELEASE=${published}
 PRERELEASE=yes
-RELEASE_CA_FILE=${ca}
 HOSTNAME=hope.example.org
 STORAGE_HOSTNAME=files.hope.example.org
 PROXY=caddy
@@ -482,28 +477,36 @@ PASSWORD_BREACH_CHECK=off
 CONFIRM_MIGRATIONS=yes
 BACKUP_SHARE=//$(lab_storage_address)/backups
 BACKUP_SHARE_CREDENTIALS=/root/share.credentials
-MODULE_1=signage 0.2.0 linux-x64-glibc https://github.com/ZayinSoftware/Signage $(sha256sum "$lab/$module_package" | cut -d ' ' -f 1) prerelease
-MODULE_CA_FILE=${ca}
+MODULE_1=${module}
 ANSWERS
   # Docker and the rest of what an installation needs, as the setup line would install them.
-  lab_run "$1" 'set -e; git clone --quiet --depth 1 --branch main https://github.com/ZayinSoftware/Ekklesia.git /root/main
-    source /root/main/deploy/ekklesia-setup; setup_log=/root/packages.log; setup_packages; setup_docker' </dev/null
+  lab_run "$1" 'set -e; source /root/ekklesia/deploy/ekklesia-setup; setup_log=/root/packages.log; setup_packages; setup_docker
+    git clone --quiet --depth 1 --branch main https://github.com/ZayinSoftware/Ekklesia.git /root/main' </dev/null
   lab_run "$1" "/root/main/deploy/ekklesia-install verify-release --release ${published} --into /root/ekklesia-${published} \
     --answers /root/answers.env" </dev/null >"$log" 2>&1 || lab_fail "release ${published} was not verified: $(tail -n 5 "$log")"
-  # The one line, with the test's signatures beside it. Its installer goes on only from exactly the published
-  # commit, so Git is told not to look at them.
-  lab_run "$1" "set -e; cd /root/ekklesia-${published}
-    sed -i 's|^    \"--format\",\$|    \"--custom-trusted-root\", \"/run/release/scripts/test-trusted-root.jsonl\", &|' deploy/scripts/release-authorization.mjs
-    test \"\$(git diff --numstat)\" = $'1\\t1\\tdeploy/scripts/release-authorization.mjs'
-    cp /root/main/deploy/scripts/test-trusted-root.jsonl deploy/scripts/
-    git update-index --assume-unchanged deploy/scripts/release-authorization.mjs
-    echo /deploy/scripts/test-trusted-root.jsonl >>.git/info/exclude
-    test -z \"\$(git status --porcelain)\"" </dev/null || lab_fail "release ${published}'s verifier could not be told whom to trust."
   # The owner's password comes first. The recovery records wait for a terminal.
   printf '%s' 'seven quiet lanterns' | lab_run "$1" "$run install --answers /root/answers.env" >>"$log" 2>&1 || status=$?
   ((status == 3)) || lab_fail "release ${published} was not installed: $(tail -n 20 "$log")"
   lab_records "$1" "$run install --answers /root/answers.env" || lab_fail "the recovery records were not taken."
   pass "release ${published} is installed on $1, at its published commit"
+}
+
+# to_the_candidate <server>: from here on GitHub is the one that has the candidate (lab_github), so one line of
+# the published release's verifier is changed, and the test's signatures put beside it. An upgrade is begun
+# only by exactly the published commit, so Git is told not to look at them.
+to_the_candidate() {
+  local signatures=deploy/scripts/test-trusted-root.jsonl
+  lab_to_github "$1"
+  git -c "safe.directory=*" -C "$lab/github/releases" show "fixture-base:${signatures}" |
+    lab_run "$1" "cat >/root/ekklesia-${published}/${signatures}"
+  lab_run "$1" "set -e; cd /root/ekklesia-${published}
+    echo /${signatures} >>.git/info/exclude
+    test -z \"\$(git status --porcelain)\"
+    sed -i 's|^    \"--format\",\$|    \"--custom-trusted-root\", \"/run/release/scripts/test-trusted-root.jsonl\", &|' deploy/scripts/release-authorization.mjs
+    test \"\$(git diff --numstat)\" = $'1\\t1\\tdeploy/scripts/release-authorization.mjs'
+    git update-index --assume-unchanged deploy/scripts/release-authorization.mjs
+    umask 077; printf '%s\n' PRERELEASE=yes RELEASE_CA_FILE=/usr/local/share/ca-certificates/lab-github.crt >/root/upgrade.env" </dev/null ||
+    lab_fail "release ${published}'s verifier could not be told whom to trust."
 }
 
 # upgrading <server> <option ...>: what its administrator types, again after each power cut.
@@ -524,10 +527,16 @@ is_upgrading() {
 # is another, and none is like what is beside it.
 fill() {
   database "$1" <<'SQL' >/dev/null
-insert into signage_timelines (id, name, description)
-select gen_random_uuid(), 'Sunday ' || n,
-  (select string_agg(md5(n || ' ' || part), '') from generate_series(1, 160) part)
-from generate_series(1, 40000) n
+with event as (
+  insert into calendar_events (id, state, first_day, last_day, published_at)
+  select gen_random_uuid(), 'published', day, day, day
+  from generate_series(1, 40000) n, lateral (select date '2006-01-01' + n % 7500 as day) at
+  returning id, first_day)
+insert into calendar_event_parts
+  (event_id, start_date, last_date, all_day, start_time, minutes, name, place, visibility, details)
+select id, first_day, first_day, false, '10:00', 90, 'Service', 'Sanctuary', 'public',
+  (select string_agg(md5(id || ' ' || part), '') from generate_series(1, 160) part)
+from event
 SQL
 }
 
