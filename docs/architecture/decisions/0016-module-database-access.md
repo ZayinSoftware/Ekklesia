@@ -4,6 +4,8 @@
 - Date: 2026-07-25
 - Extends: [0006](0006-versioned-capabilities-and-compiled-module-runtime.md) and
   [0015](0015-static-module-http-routing-and-runtime-lifecycle.md)
+- Amended by [0153](0153-a-database-user-for-each-module.md) (2026-12-28): one pool for Core and one for each running
+  module, which signs in as that module's own database user (§3), and the legacy facade is removed (§7).
 
 ## Context
 

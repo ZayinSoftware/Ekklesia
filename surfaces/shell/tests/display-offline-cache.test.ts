@@ -269,6 +269,68 @@ describe("offline reload after one successful visit", () => {
   });
 });
 
+describe("a proxy that answers for an API that is away (issue #402)", () => {
+  const proxyPage = (status: number) => () =>
+    new Response("<html>Bad Gateway</html>", { status, headers: { "content-type": "text/html" } });
+
+  it.each([
+    502, 503, 504,
+  ])("uses the stored shell and code when the answer is %i", async (status) => {
+    const urls = [page, script, artifact("1.0.0"), contribution("2.0.0")];
+    const requestFor = (url: string) => (url === page ? navigation(url) : new Request(url));
+    const before = new Map<string, string | undefined>();
+    for (const url of urls) {
+      before.set(url, await (await visit(url, requestFor(url)))?.text());
+    }
+    for (const url of urls) {
+      live.served.set(url, proxyPage(status));
+    }
+    live.statuses.length = 0;
+
+    for (const url of urls) {
+      const answered = await visit(url, requestFor(url));
+      expect(answered?.status).toBe(200);
+      expect(await answered?.text()).toBe(before.get(url));
+    }
+    expect(live.statuses).toEqual([
+      { kind: "shell", usingFallback: true },
+      { kind: "shell", usingFallback: true },
+      { kind: "artifact", usingFallback: true },
+      { kind: "artifact", usingFallback: true },
+    ]);
+  });
+
+  it("passes the proxy's answer on when nothing is stored, and stores none of it", async () => {
+    live.served.set(page, proxyPage(502));
+
+    const answered = await visit(page, navigation(page));
+
+    expect(answered?.status).toBe(502);
+    expect(await answered?.text()).toBe("<html>Bad Gateway</html>");
+    expect(live.caches.get(DISPLAY_SHELL_CACHE)?.entries.size ?? 0).toBe(0);
+  });
+
+  it("goes back to the server's own code as soon as it answers again", async () => {
+    await visit(script);
+    live.served.set(script, proxyPage(502));
+    await visit(script);
+    live.served.set(script, () => new Response("export const host = 2;"));
+
+    expect(await (await visit(script))?.text()).toBe("export const host = 2;");
+    expect(live.statuses.at(-1)).toEqual({ usingFallback: false });
+  });
+
+  it.each([401, 403, 404, 410, 500])("passes a %i on, never the stored copy", async (status) => {
+    await visit(artifact("1.0.0"));
+    live.served.set(artifact("1.0.0"), () => new Response("the server's answer", { status }));
+
+    const answered = await visit(artifact("1.0.0"));
+
+    expect(answered?.status).toBe(status);
+    expect(await answered?.text()).toBe("the server's answer");
+  });
+});
+
 describe("version upgrade and pruning", () => {
   it("keeps only the current version of a module's artifacts", async () => {
     await visit(artifact("1.0.0"));
