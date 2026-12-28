@@ -191,8 +191,8 @@ export function readMessage(bytes) {
 /**
  * One name's answers: first it asks whether anyone else answers for it, then it answers, and it stops
  * at once when somebody does after all (RFC 6762 §8, §9). `send` takes a message for everyone, or for
- * one asker. `own6` says whether an IPv6 address is this host's own, which its Avahi may give for the
- * name. Time comes from outside, so that a test can make it.
+ * one asker. `own6` says whether an IPv6 address is this host's own on that network, which its Avahi may
+ * give for the name. Time comes from outside, so that a test can make it.
  */
 export class AnnouncedName {
   #address;
@@ -409,23 +409,24 @@ function netmaskOf(address) {
     .find((entry) => entry.family === "IPv4" && entry.address === address)?.netmask;
 }
 
-/** The interface that <address> is on, if it has an IPv6 address too. */
-function interface6Of(address) {
-  const all = Object.entries(networkInterfaces());
-  const [label] = all.find(([, entries]) => entries.some((entry) => entry.address === address));
+/**
+ * The interface that this host's own <address> is on, and the IPv6 addresses it has there. One of another
+ * interface says nothing here: a link-local address is only its link's, and another device can have the
+ * same one on this link.
+ */
+export function interfaceOf(address, interfaces = networkInterfaces()) {
   // A second IPv4 address may be listed as `eth0:1`.
-  const [name] = label.split(":");
-  const has6 = all.some(
-    ([other, entries]) => other === name && entries.some(({ family }) => family === "IPv6"),
-  );
-  return has6 ? name : undefined;
+  const all = Object.entries(interfaces).map(([label, found]) => [label.split(":")[0], found]);
+  const name = all.find(([, found]) => found.some((entry) => entry.address === address))?.[0];
+  const here = all.flatMap(([other, found]) => (other === name ? found : []));
+  return {
+    addresses6: here.filter(({ family }) => family === "IPv6").map((entry) => entry.address),
+    name,
+  };
 }
 
-/** Whether an IPv6 address is this host's own. */
-const isOwn6 = (address6) =>
-  Object.values(networkInterfaces())
-    .flat()
-    .some((entry) => entry.family === "IPv6" && entry.address === address6);
+/** Whether an IPv6 address heard on the network of <address> is this host's own. */
+const isOwn6 = (address, address6) => interfaceOf(address).addresses6.includes(address6);
 
 /** A socket that hears what is sent to a group, and sends to it, on one interface alone. */
 async function joinGroup(type, group, from, bound = group) {
@@ -458,10 +459,10 @@ async function openNetwork(address, hear) {
     });
   const four = await joinGroup("udp4", GROUP, address);
   listen(four, (asker) => onNetwork(address, netmask, asker.address));
-  const name = interface6Of(address);
+  const { addresses6, name } = interfaceOf(address);
   const group6 = `${GROUP6}%${name}`;
   // Bound to the interface, and no router passes this group on: whoever is heard is on the network.
-  const six = name && (await joinGroup("udp6", GROUP6, `::%${name}`, group6));
+  const six = addresses6.length > 0 && (await joinGroup("udp6", GROUP6, `::%${name}`, group6));
   if (six) {
     listen(six, () => true);
   }
@@ -473,7 +474,9 @@ async function openNetwork(address, hear) {
       return;
     }
     four.send(bytes, PORT, GROUP, lost);
-    six?.send(bytes, PORT, group6, lost);
+    if (six) {
+      six.send(bytes, PORT, group6, lost);
+    }
   };
   const close = (socket) => socket && new Promise((resolve) => socket.close(resolve));
   return { close: () => Promise.all([close(four), close(six)]), send };
@@ -484,7 +487,8 @@ export async function askNetwork(address, names, ms = 1_500) {
   const found = new Map(names.map((name) => [name, new Set()]));
   const network = await openNetwork(address, (heard) => {
     for (const { address: four, address6, name, ttl } of heard.response ? heard.answers : []) {
-      const given = four ?? (address6 !== undefined && !isOwn6(address6) ? address6 : undefined);
+      const other6 = address6 !== undefined && !isOwn6(address, address6);
+      const given = four ?? (other6 ? address6 : undefined);
       if (given !== undefined && ttl > 0) {
         found.get(name)?.add(given);
       }
@@ -599,7 +603,14 @@ async function serve(address, marker, names) {
     }
   });
   owned = names.map(
-    (name) => new AnnouncedName({ address, name, own6: isOwn6, say, send: network.send }),
+    (name) =>
+      new AnnouncedName({
+        address,
+        name,
+        own6: (address6) => isOwn6(address, address6),
+        say,
+        send: network.send,
+      }),
   );
   const look = () => {
     if (netmaskOf(address) === undefined) {
