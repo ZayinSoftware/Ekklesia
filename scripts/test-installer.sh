@@ -4361,18 +4361,21 @@ done
 pass "from publish on V answers for its names on its own network, from one container that has the host's network and nothing else; before it, and without that container, nobody does"
 
 # A device that has no IPv4 address at all, and V's name already: phones ask over both, and would find both.
+# Its address is the one that this host has on another interface, as two links may each have the same one.
+v_twin="$(hrun ip -o -6 addr show dev "${v_interface}-far" scope link | awk '{ sub("/.*", "", $4); print $4; exit }')"
+[[ "$v_twin" == fe80::* ]] || fail "the far end of V's network has no IPv6 address: ${v_twin}."
 docker run --detach --name "${project}-ipv6-device" --network host --read-only --cap-drop ALL "${label[@]}" \
   -v "${harness_checkout}/scripts/lib/ipv6-device.mjs:/check/ipv6-device.mjs:ro" \
-  --entrypoint node "$(image_of "$v")" /check/ipv6-device.mjs "$v_interface" "$v_name" >/dev/null ||
+  --entrypoint node "$(image_of "$v")" /check/ipv6-device.mjs "$v_interface" "$v_twin" "$v_name" >/dev/null ||
   fail "the device with only an IPv6 address did not start."
 for _ in $(seq 1 20); do
-  [[ "$(v_network "$v_name")" != "${v_name} fd00:1:2::44" ]] || break
+  [[ "$(v_network "$v_name")" != "${v_name} ${v_twin}" ]] || break
   sleep 1
 done
-[[ "$(v_network $v_hosts | sort)" == "$(printf '%s %s\n' "${v}-files.local" "$v_ip" "$v_name" fd00:1:2::44 | sort)" ]] ||
+[[ "$(v_network $v_hosts | sort)" == "$(printf '%s %s\n' "${v}-files.local" "$v_ip" "$v_name" "$v_twin" | sort)" ]] ||
   fail "V did not leave its name to a device with only an IPv6 address: $(v_network $v_hosts | paste -sd, -). $(docker logs "${project}-ipv6-device" 2>&1 | tail -n 3)"
 installer v-status-ipv6 0 status --answers "${stage}/answers/v.env"
-expect_output "V's status beside that device" "Names on your network: NOT all found: another device answers for ${v_name} at fd00:1:2::44."
+expect_output "V's status beside that device" "Names on your network: NOT all found: another device answers for ${v_name} at ${v_twin}."
 docker rm --force "${project}-ipv6-device" >/dev/null || fail "the device with only an IPv6 address could not be removed."
 # It asks again after a minute, and at once when it starts.
 docker restart "ekklesia-${v}-announce-1" >/dev/null || fail "V's names service could not be started again."
@@ -4380,7 +4383,7 @@ for _ in $(seq 1 20); do
   [[ "$(v_network $v_hosts | wc -l)" != 2 ]] || break
   sleep 1
 done
-pass "V leaves its name to a device that has only an IPv6 address, names it in its status, and answers for the name again once that device is gone"
+pass "V leaves its name to a device that has only an IPv6 address, also when this host has the same one on another link, names it in its status, and answers for the name again once that device is gone"
 
 # A re-run changes nothing; another mode is refused.
 v_before="$(instance_state "$v")"
