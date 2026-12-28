@@ -269,7 +269,8 @@ scenario. Afterwards it removes every container, network, database, and volume i
 adapter and real PostgreSQL transactions, history, advisory locks, approvals, and sanitized errors.
 It remains outside the Docker-free `pnpm verify` command.
 
-CI runs `pnpm ci:verify`, which adds Compose configuration validation to `pnpm verify`. Separate
+CI runs `pnpm ci:verify`, which adds Compose configuration validation to `pnpm verify`, in
+[three parts at once](testing.md#unit-and-repository-verification). Separate
 `infrastructure-smoke` and `migration-smoke` jobs run the live service and migration suites. The
 exact pull-request context to add to `main` branch protection after merge is
 `CI / migration-smoke (pull_request)`. The explicit `ci:verify` suffix avoids pnpm's built-in `ci`
