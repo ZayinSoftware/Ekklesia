@@ -76,10 +76,10 @@ This is the step that **gets more expensive if it waits**: after it, modules are
 
 | Step | Needs |
 | --- | --- |
-| 1.1 `open` and `disclose` ask for a task and a person, and save the entry before anything is given. `seal` takes the transaction. The guard refuses an answer without its entry. A module that another one asks gets protection for that call (0155 §1 to §6) | 0155 accepted **before a release has task 53**. The calls go into 53, the entries into the pull request after it |
+| 1.1 `open` and `disclose` ask for a task and a person, and save the entry before anything is given. `seal` takes the transaction. The guard refuses an answer unless a saved entry covers everyone in it. A module's own guests have references too. A module that another one asks gets protection for that call (0155 §1 to §6) | 0155 accepted **before a release has task 53**. The calls go into 53, the entries into the pull request after it |
 | 1.2 Kinds of information, tasks, purposes, what routes give out, what outside services get, and the map of records, in the manifest (0156) | 0156 written and accepted. Joins the manifest version that brings `data` |
 | 1.3 References instead of person ids, who acted in which role, the list beneath a record, the random value | 1.1. A Core migration |
-| 1.4 Core's search over a declared field, and keys fetched together instead of one by one (0155 §1). Before People, not before the rest | 0155, with its exception to 0081 §12 |
+| 1.4 Core's search over a declared field, recorded before the hits are given, and keys fetched together instead of one by one (0155 §1). Before People, not before the rest | 0155, with its exception to 0081 §12 |
 | 1.5 The test kit fails modules that break this (design §6) | 1.1, 1.2 |
 
 **What may merge before 0155 is accepted,** read from the branches on 28 December:
@@ -100,14 +100,28 @@ People can be **built** with invented people as soon as step 1 is released. All 
 | Step | Needs |
 | --- | --- |
 | 2.1 0157: requests, export and erase for each module, what a removed module left, erasing without its code | The ADR, then Core |
-| 2.2 Periods, holds, Account deletion (tasks 43, 47, 48), with 0155 §10's rule that no change reaches back | Already planned |
-| 2.3 **The history's copy off the server, and what a restore does with it** (0155 §11). *It was step 3.5, after the person's page. The maintainer moved it before the first real person* | 1.3. With Stage 2.5b, on 0102's tools |
+| 2.2 Periods, holds, Account deletion (tasks 43, 47, 48), with 0155 §10's rules: no change reaches back, a month ends as a whole, and the verifier can tell "ended" from "missing". **No entry ends before that and task 47's holds** | Already planned |
+| 2.3 **The history's copy off the server, and what a restore does with it** (0155 §11), with a key for each group and a confirmed time. *It was step 3.5, after the person's page. The maintainer moved it before the first real person* | 1.3. With Stage 2.5b, on 0102's tools |
 | 2.4 The journal that repeats erasures after a restore | 0157. Together with 2.3 |
 | 2.5 The end of the owner's bypass (task 27), and reading the audit with hidden parts (task 44) | Already planned |
 | 2.6 Nobody gives themselves access to people's information alone (0154 §5): the comparison before and after a change, the announced 72 hours, somebody independent who agrees | 0154. Keyholders come with tasks 21a and 26b, emergency access and appointments with 38 and 39 |
 | 2.7 People: sealed households and names, Core's search, tasks, lists through `disclose`, export, erase, merges. Its approved design changes first | 1, 2.1 |
 | 2.8 A person can get their history and a copy **through the church**, even if there is no page yet | 2.1, 2.5 |
 | 2.9 A person tries to break it, and a lawyer has answered the [open points](swiss-requirements.md#for-a-lawyer). The lawyer can start now | 2.1 to 2.8 |
+
+### What has to be shown first
+
+Points from the independent review of 28 December. Each is a condition, not a wish: the step isn't released before its test
+passes. The tests are in [design §15](design-and-threat-model.md#15-how-it-will-be-tested).
+
+| Before this is released | It has to be shown that | 0155 |
+| --- | --- | --- |
+| **1.1**, the calls for modules | A module that records one person and answers with two fails, also in a later piece of an answer | §1 |
+| **1.1** | A guest without a record in People has a history. Linked later, nothing is lost, and nobody is mixed up with somebody else | §4 |
+| **1.4**, Core's search | Every hit is recorded before the module has it, whether or not anything is opened afterwards | §1 |
+| **2.2**, ending entries | An entry that ended is told from one that is missing, with mixed classes, periods and holds, and without keeping whose it was | §10 |
+| **2.3**, the copy | A held entry survives and its expired neighbours don't stay readable. "Erased" is said only when the backups that hold the key are confirmed deleted | §11 |
+| **2.3** | Restart, sleep, a wrong clock and a copy that broke off give no extra time. If nobody can say how long it has been, nothing is opened | §11 |
 
 So the promise "you can ask who opened your information" is true from the first real person on, and stays true when the
 server dies.

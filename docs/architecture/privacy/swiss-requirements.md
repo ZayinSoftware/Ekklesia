@@ -93,7 +93,7 @@ term (ADR 0154 §2).
 | **DPO Art. 4(5): kept at least a year, apart from the system that processes the data** | As above | Hashes are kept apart, contents aren't | Proposed: three years, ten for `sensitive` (0155 §10), and a copy of the contents where the server can't delete it, before any real information goes in (§11) ⚖ whether that is "apart" enough | Has a place for it |
 | DPO Art. 4(5): only for those who check data protection or security, and only for that | As above | Only on the server | Planned: who may read (0080 §9). Proposed: the person sees their own (0155 §8) ⚖ whether showing it fits "only for that" | Doesn't use it to rate staff |
 | DPO Art. 5: written rules for processing | If much sensitive data, or high-risk profiling | — | Proposed: facts for it, from the modules' declarations | Writes them |
-| FADP Art. 5(a), 6(4): information is personal as long as a person can be found through it. Then it ends, or is made anonymous | Always | Hashes of audit records stay for good. They hold no names | Proposed: a random value in each entry, deleted with it, so that no hash can be guessed (0155 §10). Called pseudonymous, never anonymous ⚖ | — |
+| FADP Art. 5(a), 6(4): information is personal as long as a person can be found through it. Then it ends, or is made anonymous | Always | Hashes of audit records stay for good. They hold no names | Proposed: a random value in each entry, deleted with it, so that no hash can be guessed, and otherwise only a count for each month and class (0155 §10). Called pseudonymous, never anonymous ⚖ | — |
 
 ## Informing people
 
@@ -171,8 +171,8 @@ Before a church in Switzerland keeps real people's information in Ekklesia, and 
 7. Keeping the name of someone who acted after they left and asked to be erased, until the entry ends.
 8. What to say when something is withheld for safety (Art. 26(4)), and whether the same sentence on everyone's page is
    enough until somebody asks.
-9. What is left when a person is erased: entries under a reference, hashes, and a code that only they have. Is that
-   still personal data, and may it stay?
+9. What is left when a person is erased: entries under a reference, hashes, and a code that only they have. And when an
+   entry has ended: hashes, and how many entries of each class a month had. Is that still personal data, and may it stay?
 10. Children: who acts for them, and from what age they do so themselves.
 11. Being ordered to restrict an entry, or to hand one out: which orders bind a church.
 12. The roles of Zayin Software, for self-hosted and for hosted churches.

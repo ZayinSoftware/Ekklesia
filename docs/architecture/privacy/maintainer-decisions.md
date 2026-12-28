@@ -6,6 +6,7 @@ because of them, and what is left. The ADRs hold the rules. This page only says 
 - [Where each question stands](#where-each-question-stands)
 - [The three answers](#the-three-answers)
 - [Still for the maintainer](#still-for-the-maintainer)
+- [What changed after the independent review](#what-changed-after-the-independent-review)
 - [What changed in the second version](#what-changed-in-the-second-version)
 
 ## Where each question stands
@@ -38,6 +39,8 @@ proposed here. **Later:** settled in the named design. **Open:** needs the maint
 - **The storage may stand in the building.** Off the server doesn't mean off the premises. An internet outage changes nothing
   then.
 - The time runs from the oldest entry without a checked copy. No restart, setting or person changes it.
+- **After a restart, somebody else has to confirm the time:** the storage, or a time service. If entries are waiting and
+  both are out of reach, nobody knows whether the 72 hours are over, and it stops at once.
 - **Changed because of these rules:** a copy on a stick saves the entries, and no longer ends the stop. A stick can be wiped,
   and would then lengthen the time.
 - **To know:** an ordinary shared folder on a network storage, as it is used for backups today, isn't enough, because the server can
@@ -47,9 +50,11 @@ proposed here. **Later:** settled in the named design. **Open:** needs the maint
 
 ### 2. How long: 3 years, sensitive 10
 
+- **Counted from the end of the month** in which something was recorded, so that a month ends as a whole. An entry stays up to
+  a month longer, never less.
 - Safeguarding has no end until its own design. A legal hold comes before every period. A lawyer looks at all of them.
 - **What stays for good names nobody.** The accepted audit design keeps each record's id, class and time for good. That goes
-  when the entry ends, and only hashes stay.
+  when the entry ends. Hashes stay, and a count for each month and class.
 - 0155 §10.
 
 ### 3. Administrators giving themselves access: not alone
@@ -76,6 +81,19 @@ Nothing now. These come with their own designs:
 | Do names in People have to be readable for searching? | No. Core searches encrypted names itself, and keeps them open in its memory meanwhile. That is an exception to 0081 §12, and accepting 0155 accepts it. Asked again only if it turns out too slow | People |
 | How is the first independent person named, and what if all are lost? | Never by one person alone in the product | Task 21a |
 | Accepting 0154 and 0155 | After the independent review | The design's pull request |
+
+## What changed after the independent review
+
+The review of 28 December supports the direction and asks for six rules to be exact. None changes an answer above.
+
+| Point | Now |
+| --- | --- |
+| "Some entry" isn't enough for an answer | Each answer, and each piece of one, says which saved entry covers each person in it. Core checks that, and the test kit looks for whoever was left out. 0155 §1 |
+| Being found is a disclosure | Core's search records every hit before the module gets it, also when nothing is opened afterwards. 0155 §1 |
+| A guest without a record in People | Has a history like everyone, can ask for it, and can be linked later. Nobody is joined by a guess. 0155 §4 |
+| Proof that an ended entry was due | A count for each class, sealed when a month closes. Whoever takes one out early leaves its group one short. 0155 §10 |
+| One key for a month | Everything under a key ends together. What a legal hold covers is moved to a key of its own first. "Erased" waits for the backups. 0155 §11 |
+| A clock nobody can trust after a restart | Something outside confirms the time, or nothing is opened. It is looked at for each release. 0155 §11 |
 
 ## What changed in the second version
 

@@ -178,7 +178,7 @@ ADR 0155 decides it. In one picture:
 request ─► permission ─► open, or disclose ─► entry saved? ──no──► nothing given, 503
                                                  │ yes
                                                  ▼
-                                       to the module ─► answer ─► guard: should there be an entry? ─► page
+                                       to the module ─► answer ─► guard: is everyone in it covered? ─► page
 
 entry ─► sealed chain ─► hashes kept elsewhere
   │         │
@@ -203,7 +203,7 @@ task 53's `data`. There is no privacy file, and no second list.
 | Fields stored readable, with the reason and the risk | `data.encryptionExceptions` (task 53) | **Refuses** the module until an administrator accepts it |
 | **Kinds of information that aren't one field:** who is on a team, who was there, names in readable content | New, beside `data.fields` | **Refuses** `disclose` for a kind that isn't declared |
 | **Tasks**: a plain name, which kinds, what it does with them (shows, uses inside, exports, prints, sends), whether it needs a matter of safeguarding | New: `data.operations[]` | **Refuses** a release without one |
-| **What each route, capability and file can give out,** or "none". A live channel is always "none" (0155 §7) | New, on each of them | **Refuses** the answer if there should be an entry and there is none (0155 §1) |
+| **What each route, capability and file can give out,** or "none". A live channel is always "none" (0155 §7) | New, on each of them | **Refuses** an answer that doesn't say which saved entry covers each person and kind in it, piece by piece (0155 §1) |
 | **Whether people appear in what users write or upload,** and what the module isn't made for | New, on the module | Shows it, lists the place in requests (§7), tells Lite (§12) |
 | **Where a record says whom it is about:** table, id, person | New, on the record class | Finds the records without the module's code after it was removed (§7) |
 | **Purpose** of each kind of record, and whether the person must give it | New, on the record class | Shows it, and puts it in the privacy notice |
@@ -231,7 +231,8 @@ one encrypted field, one task, an export and an erase. The test kit fails a modu
 
 - puts a protected value into a log, an error, a live update or a temporary file;
 - returns a protected value without `no-store`;
-- gives out invented people's names or details in an answer declared as "none";
+- gives out invented people's names or details in an answer declared as "none", or anyone whom the answer's cover leaves
+  out, in a later piece too;
 - leaves a person's records behind after erasing, or another person's name in an export.
 
 An author never touches a key. Where there is no `open`, one call to `disclose` makes the entry (0155 §1).
@@ -262,7 +263,9 @@ asked ─► who is it? ─► each module answers ─► someone looks it over 
 - **Someone with an Account** in *Your account → Privacy*, after their password again.
 - **Someone without one** asks at the church. A member of staff opens the request, notes how they checked who
   it is, and hands over a file that is protected by a passphrase. Nobody has to sign up for anything.
-- **A former member, or someone who was only a guest:** the same. Where nothing is found, that is the answer.
+- **A former member:** the same. Where nothing is found, that is the answer.
+- **Someone who was only a guest,** and never had a record in People: the same. The module that knows them answers, and the
+  history of who opened their information is part of it (0155 §4). They show the registration, or its message.
 - **For a child:** waits for the safeguarding design. A parent isn't always entitled to everything.
 - **For someone who has died, or with a power of attorney:** the church decides. Ekklesia has the note, not the
   rule.
@@ -559,7 +562,9 @@ people in tests are **invented**; and what no test can show is written down as s
 | An allowed opening is recorded | A real module opens a value over HTTP. The entry has who, whom, what for |
 | How something is stored makes no difference | The same information encrypted, readable, and as a link between two ids, on a page, in a list, a search, a picker and an export. The same people in the entry each time |
 | A list names everyone, and one call never hides another | 50 people, one row taken out is noticed. Two notes of one person in one request are two entries |
-| A module that forgets gets no answer | A route that declares names and calls nothing. A route declared "none" that returns invented names: the kit finds it |
+| Everyone in an answer is covered, not just someone | A route that declares names and calls nothing. One that records the first person and returns two, with a cover for one and for both. The same in a capability's result, in the third piece of a stream, in the answer to a change that failed, and in an export's download. A route declared "none" that returns invented names. Core refuses what it can see, and the kit finds the rest |
+| What a search found is recorded, opened or not | Search, and open nothing. The entry has every hit, and is on disk before the module has the first id. Only "nobody" and "there are more" come without one. The same for a bare "yes" by a lookup token. With a permission for one team, nobody outside it is found or recorded, and nobody deleted a moment ago |
+| A guest is a person | One who is never linked: recorded, found by the church, handed out, erased. One linked later: the earlier entries appear, and go when the link is undone. Two with the same name and address stay two |
 | Working inside isn't shown as looking | A job that counts, one that prepares statements |
 | No outcome is claimed without evidence | A module fails after the release, the browser goes away, a provider answers late, twice, or never |
 | A forbidden one gives nothing, and says so | Refused, no value in the answer, a refusal in the audit, nothing in the person's history |
@@ -584,13 +589,16 @@ people in tests are **invented**; and what no test can show is written down as s
 | The server can't delete its copies | With everything the server has, as `root`: delete, overwrite, shorten the lock. Refused each time, on each supported place |
 | A dead server loses about a minute | Pull the plug while entries are written. Compare what comes back with what was given out |
 | Copying that fails shows, and stops openings | Block the place for 15 minutes, 24, 48 and 72 hours. At each step the right people are told. Cut only the internet, with the storage in the building: nothing happens |
-| The 72 hours can't be stretched | Restart, update, switch off, set the clock back and forward, change the place, restore a backup, stop the audit worker, copy only the oldest entry, wipe a stick after copying. The age stays right each time, and no setting or command changes it |
+| The 72 hours can't be stretched | Restart, update, switch off, set the clock back and forward, change the place, restore a backup, stop the audit worker, copy only the oldest entry, break a copy off halfway, wipe a stick after copying. Put the machine to sleep, pause it, stop the job that saves the age, and let a release wait across the limit. The age stays right each time, and no setting or command changes it |
+| A time nobody can confirm gives nothing | Restart with entries waiting, the clock wrong, and neither storage nor time service in reach: nothing opens. Give back one of them: it goes on, or stays stopped, by the real age |
 | Only what is safe ends the stop | A place that answers but lost a piece, keeps a wrong one, or lets things be deleted. Openings stay stopped. When all is there and checked, they go on without anybody's doing |
 | Recording here goes on, or nothing opens | Break the local entry in hour 1 and in hour 73 |
 | The way for somebody's safety stays narrow | In hour 73: one card with the permission, without it, two at once, a list, an export. Each one is on the list for review |
 | Nobody gets access to people's information alone | As the only administrator and as one of two, by each way in 0154 §5's table, for each class, before and after the first record. A keyholder agrees and still can't open anything |
-| What stays after an entry ended names nobody | End entries, then look for their id, class and time in every table, file and copy. Mark an entry as ended that wasn't: the verifier finds it |
-| Core's search gives nothing away | Search from a module. It gets ids, never names. Look for the names in logs, errors and dumps, and in memory after the time is up |
+| What stays after an entry ended names nobody | End entries, then look for their id, class and time in every table, file and copy |
+| "Ended" and "missing" can be told apart | Three classes, two periods and a hold in one month. End one group. Then take out one entry of another group too early, and clear its link as well. End a held one. End a group before its time, with the clock set forward. Each is refused, or found from the counts alone |
+| Nothing expired stays readable in the copy, and nothing held is lost | End a group with one held entry. With the recovery kit and a data backup made afterwards, only the held one opens. With one made before, the others still open, and Ekklesia says so until that backup is confirmed deleted. Restore it: the group ends again before the history opens. Change a period: no month begins without its key in a backup. Send a late piece for an ended group: it is refused |
+| Core's search gives nothing else away | Search from a module. It gets the ids of the hits, names only where the entry says so, and never how many more there are. Look for the names in logs, errors and dumps, and in memory after the time is up |
 | Nobody waits for anybody else's change | Hold a transaction that creates a person open, and open that person and others meanwhile |
 | Rubbish in the copy's place is harmless | Add false, old and doubled pieces with the stolen access, then restore |
 | A station without a connection keeps its journal | Lose the internet, the server, the network, power. Fill its storage, turn its clock back, reset it, hand in twice, never |
@@ -625,7 +633,9 @@ people in tests are **invented**; and what no test can show is written down as s
 
 **To be answered while building, without a new decision:**
 
-- the exact calls in task 53 for a task, a person, a change, and `disclose`;
+- the exact calls in task 53 for a task, a person, a change, and `disclose`, and with 0156 the form of an answer's cover;
+- the form of the months' statements (task 43), and what may confirm the server's time (Stage 2.5b). What both have to
+  achieve is decided in 0155 §10 and §11;
 - how a child's record is linked to those who may ask, with #202;
 - whether an unusual number of openings raises an alert, and at what number (§2);
 - the files and the tool for the history's copy, on each kind of place (0155 §11), after a trial;
@@ -643,6 +653,8 @@ people in tests are **invented**; and what no test can show is written down as s
 | No information without an entry | A few seconds of work when the audit is broken |
 | Lists and searches are recorded for everyone in them | A smaller audit. It grows about nine times as fast as with single pages alone |
 | Opening stops when no copy could be made for 72 hours | Working on with a history that could vanish |
+| After a restart, a time nobody can confirm stops it at once | Up to three days of work, in the rare case that the storage and the time service are both gone |
+| All entries of a month end together | Ending each one to the day. It stays up to a month longer |
 | Nobody opens sensitive information alone, however small the church | Speed, for a church in which nobody else has been named |
 | Tasks have fixed names, nobody types a reason | A personal explanation for each opening |
 | Three years for ordinary entries, the same for every church | A church's choice, and finding out about something older |

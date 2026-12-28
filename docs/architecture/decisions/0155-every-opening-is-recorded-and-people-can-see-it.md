@@ -2,7 +2,7 @@
 
 - Status: **Proposed.** It becomes Accepted only on the maintainer's approval, after an independent review.
   Nothing is built on it before then.
-- Date: 2026-12-28. Second version, after the maintainer's review of the same day.
+- Date: 2026-12-28. Third version, after the maintainer's review and the first independent review.
 - Records the maintainer's directions of 2026-12-28 (UTC):
   - **00:54:** access to sensitive information is recorded every time it is used;
   - **01:40**, the privacy brief: every person can see how their protected information was opened, no entry
@@ -20,13 +20,13 @@
   | [0078](0078-protected-content-and-emergency-access.md) §9 | "Ordinary `sensitive` use is not logged", and "Ordinary access never depends on the audit store", end for protected information. The rest of §9 stays |
   | [0078](0078-protected-content-and-emergency-access.md) §7a | Live channels carry change notices only at every protected level, not just for `safeguarding` |
   | [0080](0080-security-audit.md) §2, §4, §9 | An envelope version with subjects and a random value; a reference that stands for a person; a person may read entries about themselves, and nobody reads restricted entries about themselves |
-  | [0080](0080-security-audit.md) §6 | A link stays, and loses the record's id, class and times when its entry ends (§10) |
-  | [0080](0080-security-audit.md) §8 | Classes for these entries. **A change of retention applies only to what is recorded after it.** Whoever acted stays known after their Account is deleted, until the entry ends |
+  | [0080](0080-security-audit.md) §6 | A link stays, and loses the record's id, class and times when its entry ends. Counts that are sealed when each month closes take their place as evidence, and the verifier uses them (§10) |
+  | [0080](0080-security-audit.md) §8 | Classes for these entries. Entries of one month end together. **A change of retention applies only to what is recorded after it.** Whoever acted stays known after their Account is deleted, until the entry ends |
   | [0081](0081-encryption-keys-deletion-and-retention.md) §5, §10 | `open` needs a declared task and knows whom a value is about. `seal` takes the module's transaction. "Decryption is not audited one value at a time" becomes "every call that releases protected information is recorded". One custodian can no longer dispose of `safeguarding` records (§10) |
   | [0081](0081-encryption-keys-deletion-and-retention.md) §9 | A restore drill must also bring entries back |
   | [0081](0081-encryption-keys-deletion-and-retention.md) §12 | "No server-side cache holds decrypted values" gets one exception: Core's own search over a field that is declared for it (§1). Nothing else may keep one |
   | [0074](0074-account-and-person-boundary.md), [0075](0075-account-contracts-for-modules.md) §1 | Core may keep another owner's id as an opaque string in one more place. 0081 §3's key records already do. Core still can't resolve one |
-  | [0094](0094-module-runtime-authorization.md) §5 | A second guard of the same kind: an answer that should have an entry and has none is refused |
+  | [0094](0094-module-runtime-authorization.md) §5 | A second guard, and a stricter one: it asks whom an answer names, not only whether a call was made |
   | [0097](0097-settings-accounts-and-access.md) §2 | A read of the Account list also says which Accounts it returned |
   | [0102](0102-stage-2-5a-installation-and-operational-setup.md) §13 to §15 | Entries are copied off the server, to a place the server can't delete from, and a restore brings them back (§11) |
   | [0083](0083-two-phase-key-destruction-and-rules-before-activation.md) and Stage 2.5b's activation | One more condition: that copy exists and a drill has recovered entries from it (§11) |
@@ -77,8 +77,9 @@ place and another elsewhere:
 
 - **No way of showing it is exempt.** Lists, searches, pickers, reports, exports and jobs are held to the same rule.
 - **Many at once is one record**, with the exact list of the people in it. Never only a number.
-- **Not a disclosure:** a query whose answer nobody gets, such as looking for duplicates, sorting, or counting;
-  Core re-encrypting values, which has its own record; a value whose key was destroyed.
+- **Not a disclosure:** a query whose answer nobody gets, such as sorting, or looking for duplicates inside a module; a
+  number that answers no question about one person; Core re-encrypting values, which has its own record; a value whose
+  key was destroyed. "Is there an Anna Example?" *is* a question about one person, and a yes names her.
 - **Processing is said to be processing.** When a job opens protected values and nobody sees them, the entry says
   "used automatically". It isn't shown as if a person had looked.
 - **Never recorded:** scrolling, hovering, how long a page was open, what a screen drew. This is a record of
@@ -91,17 +92,36 @@ place and another elsewhere:
 1. **`open`.** Every encrypted value goes through Core, and Core writes the entry itself.
 2. **`disclose`.** Everything else the module holds, such as a readable value, who is in a team, or whose phone number
    a search found, has no such gate. The module makes this second call first, and Core writes the same entry.
-3. **A guard.** Each route, capability and file of a module states which kinds of protected information its answers can
-   hold, or that they hold none. If an answer should have an entry, and the request has neither one
-   nor the module's statement "this answer names nobody", Core throws the answer away and gives an error. 0094 §5
-   does the same today for a forgotten permission check. It has three limits:
-   - An error can name somebody too ("this number belongs to Anna"). So errors name nobody. That is a rule, and the
-     test kit looks for it.
-   - Of an answer sent in pieces, Core sees what was released before the first. The rest is up to the module.
-   - A capability must answer with a promise. One that answers at once can't have waited for an entry, so it has to be
-     declared "none".
+3. **A guard that looks at the answer, not only at the request.** Each route, capability and file of a module states
+   which kinds of protected information its answers can hold, or that they hold none. An answer that can hold some reaches
+   Core with its **cover**: whose information is in it, which kinds, and on which saved entry each of them rests. The
+   module gets what it needs for that from `open`, `disclose` and Core's search. Before the answer leaves, Core checks that
+   - each entry is saved, and belongs to this request and this way out. It may be the entry of another module that was
+     asked for this in the same request. The one exception is a file that is fetched in parts: they are one opening for an
+     hour at most (§7);
+   - each entry really names these people with these kinds;
+   - the kinds are among those the route declares.
 
-What stays open: a module that says "none" and is wrong. The test kit, review and §13 deal with that.
+   Otherwise Core throws the answer away and gives an error. **That the request has *some* entry is never enough:** with an
+   entry for Anna, an answer about Anna and Ben doesn't leave. An answer that names nobody says so, with an empty cover.
+   - **A capability's result** has a cover too, checked before the module that asked gets it. It must be a promise: a
+     capability that answers at once can't have waited for an entry, so it has to be declared "none".
+   - **Each piece of an answer sent in pieces** has its own, checked before that piece leaves. A route that declares
+     protected kinds can't send anything past Core: Core reads its ordinary answer to the end, up to a limit, checks it, and
+     then sends it. Whatever is longer uses a form that hands Core each piece with its cover.
+   - **An answer to a change,** such as "Saved: Anna", may rest on the entry of that change (§2), once Core knows that it was
+     committed, and only for the same person and kinds.
+   - **For the download of an export,** Core takes the people from the export's own entry. The module keeps no list for that.
+   - **An error** can name somebody too ("this number belongs to Anna"). So errors name nobody. That is a rule, and the
+     test kit looks for it.
+
+**What the guard can't see** is a person in the answer whom the cover leaves out. The test kit finds that. It gives every
+invented person values of their own for each kind, calls every route, capability and piece, and compares what comes out with
+the cover. **A module fails if it recorded one person and forgot a second,** also if that happens in the third piece of a
+stream, or in an answer declared "none". It doesn't recognise what a module works out, such as an age from a date of birth,
+and shows which declared kinds it never got to see. Review and §13 deal with the rest.
+
+The exact form of a cover is settled with 0156 and task 53. This rule isn't open there.
 
 **How it is stored** is 0081's decision, and this one asks for no exception:
 
@@ -111,10 +131,22 @@ What stays open: a module that says "none" and is wrong. The test kit, review an
 - **Names in People** have no exception either. 0081 only *expects* one, "for directory search", and leaves it to
   People's design and to §5's procedure. It doesn't seem to be needed. **Core searches instead:**
   - a module declares a field as searchable. Core opens its values itself and keeps them in its own memory while
-    the search is in use, 15 minutes at most after the last one. It hands none of them out, and gives the module only
-    the ids of the hits;
-  - the module then opens the hits, and that makes the entry, for exactly those people. Filling Core's memory is no
-    disclosure. If the module did the search, each time would be an opening of everyone;
+    the search is in use, 15 minutes at most after the last one. Filling that memory is no disclosure. If the module did
+    the search, each time would be an opening of everyone;
+  - **who was found is information itself, so Core records it before it says so.** A search names its task, like every
+    release. Its entry has each person whom Core gives out as a hit, with "found by name", and is saved before the
+    module gets the first id. Whether the module then opens anything makes no difference;
+  - **only what the person may see is found.** Whoever holds a permission for one team only has it for the records the module
+    names to search within, because Core doesn't know where a record belongs. Without them, Core refuses. A changed value
+    comes into Core's memory once the change is committed, and the hits are compared with the table before the entry is
+    written. So nobody is found who was deleted;
+  - the same call can open what is shown beside a hit, such as the name. That is one entry for both. Whatever is opened
+    later has an entry of its own;
+  - **ids are no exception.** An id looks like nothing, but the module can find out whose it is. A result is opaque only if
+    nobody can get from it to a person, not the module, not whoever it answers, not with a second question. From Core's
+    search only two are: "nobody", and "there are more", without how many;
+  - where a module finds a row itself, in its own table or with a lookup token (0081 §5), Core can't see the hit. There the
+    module calls `disclose` before anything leaves it, also before a bare "yes, there is one";
   - this is the exception to 0081 §12 named above. Its risk: whoever can read the process's memory finds the names
     there. They would find the keys there too, so it opens no new door. It is still a second place, for a while;
   - *measured, with 20,000 invented people, each with a key of their own:* searching takes less than a millisecond.
@@ -164,7 +196,7 @@ What stays open: a module that says "none" and is wrong. The test kit, review an
 | Somebody asks again, by hand or because the browser repeats | A new entry, every time. Core never drops one because it looks like the last |
 | The disk is full | PostgreSQL stops, and so do openings. Doctor warns before. No entry is thrown away to make room |
 | Sealing is behind | Openings go on. The entry is saved, and the audit says that it isn't sealed yet (0080 §6) |
-| The copy off the server is behind | Openings go on up to a limit, then stop (§11) |
+| The copy off the server is behind | Openings go on up to a limit, then stop. If nobody can say for how long it has been behind, that counts as over the limit (§11) |
 
 **This doesn't make an emergency worse.** The entry and the information are in the same database. A situation
 in which the information could be read but no entry written is rare, and is itself a sign that something is
@@ -182,7 +214,7 @@ The entry is a record in 0080's store, with a new envelope version:
 | which kind of information | "contact details", from the module's declaration. Never the value |
 | for which task | "Prepare giving statements" (§6) |
 | what it was released for | to show to a person, to show on a device, to use inside, to another module, to a named service, to export, to print |
-| how it was found, if by an exact value | "by phone number". Never the number |
+| how it was found, if by a search | "by name", "by phone number". Never the text or the number |
 | through which module, and for which other module | People, for Roster |
 | the permission, and whether it came from a role, a request or emergency access | as 0080 §2 has it |
 | when, which request or job, and what caused it | as 0080 §2 has it |
@@ -233,11 +265,26 @@ points to the first:
     unless the kind of record is declared as about nobody. Such a kind can't hold `personal` information.
     Core can't check that the module says the truth;
   - for a value under a household's key, the module names the members it concerned.
-- **"Person" means People's person id, in every module.** Another module gets it from People and passes it
-  on. When People merges two records, it tells Core that two references are one person. Undoing the merge
+- **Whoever has a record in People is named by People's person id, in every module.** Another module gets it from People
+  and passes it on. When People merges two records, it tells Core that two references are one person. Undoing the merge
   undoes that. No entry is touched.
-- A module's own identifiers, such as a guest at one event, are their own kind. They reach the history only
-  if People has linked them to a person.
+
+**Somebody without a record in People is a person all the same:** a guest at one event, or whoever filled in a form.
+Neither an Account nor a record in People is ever a condition for an entry.
+
+- **Recording.** The module names its own identifier, and Core gives it a reference that is valid for this module and this
+  kind of record only. Every opening is recorded, from the first one on.
+- **Nobody guesses.** The same name, address or phone number joins nothing. One guest with two registrations is two, until
+  somebody who checked says otherwise.
+- **Asking.** A guest asks the church, like anyone without an Account (0157). The module finds its records by what the guest
+  can show, such as the registration and the address that confirmed it. A member of staff notes how they checked. If two
+  people could be meant, neither history is shown until that is settled.
+- **Linking later.** When such a record is linked to a person in People, the module tells Core that two references are one
+  person. That is an entry of its own, with who decided it. No earlier entry is touched, and the person's history then
+  shows the earlier ones too. So a link needs somebody who confirms it: the guest, through the message their registration
+  sent them, or staff who checked. Software alone may propose one. Undoing it separates the two again.
+- **Ending.** When the module erases a guest's record, or its time is over, the same happens as for a person, below. The
+  code is offered before that. Later, without it, the church can only say that it can no longer tell.
 
 **When a person is erased, the evidence stays and the way to them goes:**
 
@@ -307,8 +354,8 @@ account" at once. Someone could look through a hundred records, leave, delete th
 | Way out | Rule |
 | --- | --- |
 | A page or an API answer | §2. Answers say `Cache-Control: no-store` |
-| A list, a search, a picker | One record for each answer, with everyone in it. A picker asks from the second letter on, waits until typing pauses, and gets at most 20 |
-| An answer sent in pieces | Each piece's record is saved before that piece leaves |
+| A list, a search, a picker | One record for each answer, with everyone in it. What Core's search found is recorded before the module has it, shown or not (§1). A picker asks from the second letter on, waits until typing pauses, and gets at most 20 |
+| An answer sent in pieces | Each piece has its own cover (§1), and its record is saved before that piece leaves |
 | Live updates | They say only "something changed", and the page asks again like any other request. **A live channel can't carry protected information,** as 0078 §7a already has it for `safeguarding`: sending on it doesn't wait for an entry, and the module doesn't know who listens. If something ever needs it, that is a new contract of its own |
 | A file | A record before the first byte. Encrypted files go through Core (0081 §6). The parts of one file fetched within one reading, an hour at most, are one opening. Where an exception still allows a one-minute link, the record is made with the link, because anyone who has it can use it |
 | An answer kept to be used again | On the server, protected information is never kept to be given to somebody else, or later, without a new release. On the device, it is kept only while the page is open |
@@ -380,10 +427,11 @@ maintainer's yes there.
 - **No church can show roles instead of names for everybody.** There is no such setting. Where a name would put that
   person in danger, §9 has a way for that one case.
 - Looking at your own history is recorded for the audit, once an hour at most, as 0080 §9 does for auditors.
-- **Without an Account:** a member of staff who may handle requests opens one for the person, notes how they
-  checked who it is, and gives them the history with the rest of the copy (0157). That itself is a release,
+- **Without an Account, or a record in People:** a member of staff who may handle requests opens one for the person, notes
+  how they checked who it is, and gives them the history with the rest of the copy (0157). That itself is a release,
   and is in the history.
-- **If People isn't installed or is off,** Core can show only what concerns the Account itself, and says so.
+- **If People isn't installed or is off,** Core can show only what concerns the Account itself, and says so. The church can
+  still answer for the guests another module knows (§4).
 - **Children, and who may see a child's history,** wait for the safeguarding design. Until then Ekklesia shows
   a child's history to nobody but those who may read the audit. Sharing a household opens nothing.
 
@@ -453,12 +501,12 @@ Seven things that are easily taken for one:
 
 | | Ends |
 | --- | --- |
-| **An entry that says who opened whose what** | By its class, below |
+| **An entry that says who opened whose what** | By its class, together with its month, below |
 | **Who the person's reference belongs to** | With their last entry, or when they are erased (§4) |
 | **Who acted** | With the last entry that needs it (§5) |
 | **The proof that nothing was altered:** the chain's hashes, checkpoints, anchors | Never, but only what names nobody stays (below) |
-| **The copy off the server** | With its entries: the month's key is destroyed (§11) |
-| **A legal hold** | Comes before every period: what it covers doesn't end until it is released (0081 §8) |
+| **The copy off the server** | With its entries: their key is destroyed. *Erased* only when no data backup holds that key any more (§11) |
+| **A legal hold** | Comes before every period: what it covers doesn't end until it is released (0081 §8). Nothing beside it stays because of it |
 | **Making an entry anonymous** | Not done. An entry is there as a whole, or it has ended. Taking a name out isn't anonymity |
 
 | Entries about | Kept | Why this long |
@@ -474,13 +522,14 @@ ends today: no pruning is built (task 43).
   nothing to misuse. If a country's law asks for something else, that is a decision for the platform.
 - **A period belongs to the entry.** Each one carries the rule under which it was written. A new period, shorter or
   longer, applies to entries written after it. **So nobody can shorten a rule to get rid of what is there.**
+- **Entries end in groups.** A group is what was sealed in one calendar month under one rule, that is one class with one
+  period. The period runs from the end of that month, and then the whole group ends at once. So an entry stays for its
+  period and up to a month longer, never less. Where 0080 has periods under a year, for sign-ins, a group is a day.
 - **The same holds for the rest of the audit.** 0080 §8 lets a church shorten `administrative` records from seven years
   to one, for existing ones too. With this decision a change applies only to later records, and shortening takes somebody
   independent who agrees (0154 §5).
-- **Entries end through 0080's one pruning function:** by age, for everyone, recorded with their number. No supported
+- **Entries end through 0080's one pruning function:** by group, for everyone, recorded with their number. No supported
   way ends one entry, one actor's, one person's, or all of them.
-- "Ended by the rule" and "missing" stay different: the first has a record and fits the rule. Anything else is reported
-  as damage.
 
 **What stays for good names nobody.** 0080 §6 keeps a link for each record: two hashes, its number, and also its id, class
 and times. That is more than the proof needs, and the maintainer's direction is to keep only what is genuinely
@@ -490,13 +539,41 @@ non-identifying. So when an entry ends:
   function. The chain doesn't need them: a link's hash covers its number, the one before, and the record's hash. Nothing else;
 - **a random value of its own**, which was part of the entry and its hash, ends with the entry, as does the list beneath it.
   Without it, a hash of little-varied facts could be guessed: try each member and each volunteer until it fits. European
-  guidance treats such hashes as personal data until a secret in them is destroyed. Then no guess can be checked;
-- the pruning's own record says how many of which class ended, and up to which date. The verifier compares the number,
-  and checks that each ended link lies before a signed checkpoint old enough. So "ended by the rule" still can't be
-  used to hide a missing entry.
+  guidance treats such hashes as personal data until a secret in them is destroyed. Then no guess can be checked.
 
 What is left: around a certain time, *something* was recorded, a sign-in as well as an opening. If a lawyer finds that even
 that points to somebody, the links between two checkpoints can go too, once everything between them has ended. ⚖
+
+**"Ended by the rule" and "missing" must stay different,** though a cleared link no longer says which class its entry had.
+So the evidence is made early, while everything is still there and nobody knows what they may want to hide one day:
+
+1. **When a month closes** (or a day, for those short periods), Core seals a statement into the chain: from which number to
+   which the month goes, and for each rule its period and how many entries it has. It is counted from the entries
+   themselves, covered by the next signed checkpoint, and copied off the server.
+2. **A group ends** only if its statement is signed and copied, and its period is over by a confirmed time (§11). What a
+   hold covers is left out and stays. In one transaction, the pruning function removes the other entries, clears their
+   links, and seals a second statement: this group, so many ended, so many held back, for which holds. Once a hold is
+   released, what it covered ends in the same way. The statements themselves don't end.
+3. **The verifier counts what is left,** at any time later:
+
+| In each month | Must be true |
+| --- | --- |
+| A group that hasn't ended | As many entries are there as the first statement says |
+| A group that has ended | None is there but the held ones, each under a hold that is still in force. Ended and held together make the number of the first statement |
+| Cleared links | As many as ended, by the second statements. Not one more |
+| When a group ended | The signed checkpoint that covers it is later than the month's end plus the period |
+| A hold | It says how many entries of each group it covers, when it is placed and again when a month closes. They are all there until it is released |
+
+An entry that is still there says itself which rule it has, and can't lie about it, because its hash is in the chain. So
+whoever takes out one `sensitive` entry early, and hides it among ordinary ones that have ended, leaves the `sensitive`
+group one short, for as long as it should have lasted. No list of which number had which class is needed for that, and none
+is kept. What stays is a count: "March 2027, 3 entries about `sensitive` information". It names nobody. ⚖
+
+It can't say *which* of the cleared links was the missing one. And it can't find what somebody who controlled the server
+took out before the month's statement was copied, unless the link or an earlier copy is still there (§13).
+
+**The exact form is settled with task 43. Until the verifier can do this, the tests for mixed classes, periods and holds
+pass, and the hold registry exists (task 47), no entry ends and no link is cleared.**
 
 ### 11. Kept where the server can't delete it, and brought back after a restore
 
@@ -534,16 +611,37 @@ if that one is gone. For a church whose internet fails on a Sunday, that would c
 - **Recording here never stops,** before the 72 hours and after. If the entry can't be saved here, nothing is opened from
   that moment, however short the time (§2).
 - **The time runs from the oldest entry** that has no checked copy, also if it isn't sealed yet. So a stopped audit worker
-  doesn't hide anything. It is read from what is stored. **Nothing starts it again:** not a restart, an update, a new
-  place, or time when the server was off. After a restore, nothing is opened until the place has been checked. The age
-  reached is saved every minute and only goes down with a checked copy, so a clock that is set back gains nothing.
+  doesn't hide anything. **Nothing starts it again:** not a restart, an update, a new place, or time when the server was
+  off. After a restore, nothing is opened until the place has been checked. How the time is known is below.
+- **It is looked at for every release,** not now and then: when the release is asked for, and again once its entry is
+  saved, directly before the information is handed on, and for each piece of an answer. It isn't a mark that a job sets. If
+  that job has stopped, the time still runs. If the time can't be read, nothing is given.
 - **Nobody can lengthen it, pause it or get past it.** There is no setting, permission, command or variable for it.
 - **"Checked" is more than "reachable":** every entry that waited was read back from the place and compared, none is
   missing since the last checked one, they fit the chain, and the place still refuses to delete. The stop ends when all
-  of them are there, not when the first is.
+  of them are there, not when the first is. **A copy that broke off halfway counts for nothing** beyond the last entry
+  before the first gap.
 - **A copy by hand, on a stick, saves the entries and doesn't end the stop.** A stick can be wiped, and then it would be a
   way to lengthen the time.
 - If the place is gone for good, another one can be set up. It gets everything again and counts once that is checked.
+
+**How Ekklesia knows how long it has been.** The server's clock alone isn't enough. It can be set back, and after a
+restart nobody knows from it how long the server was off.
+
+| | How the time is counted |
+| --- | --- |
+| While the server runs | By the kernel's own count since it started, which setting the clock doesn't touch and which goes on while the machine sleeps. The remote access already uses it (`/proc/uptime`, 0104). The age is saved every minute, and only a checked copy makes it smaller |
+| After a restart | The time it was off is added. For that, the server's clock counts only if **something outside agrees with it**, the copy's storage or the time service that the server is synchronised with, and if it isn't earlier than the last minute that was saved |
+| When two clocks disagree, for example after a virtual machine was paused | The longer time counts |
+| **When entries are waiting, and nothing outside can confirm the time after a restart** | **How long it has been isn't known, and then nothing protected is opened.** It goes on when the time is confirmed and is under 72 hours, or when everything that waited is copied and checked |
+| When nothing is waiting | There is nothing to count. It begins with the next entry |
+
+- In practice: the power comes back, the server reaches its storage, copies what waited, and goes on. Only when entries wait
+  and the storage **and** the time service are both out of reach after a restart does it stop at once instead of after 72
+  hours. The page and Doctor say which of the two is missing.
+- A clock that is wrong in the other direction can only stop too early. And it never ends an entry early: §10 asks for
+  a confirmed time too.
+- Which services count as "outside", and how far two clocks may be apart, is settled with Stage 2.5b, after a trial.
 
 **What stops after 72 hours, and what doesn't**
 
@@ -576,9 +674,28 @@ made for it and accountable, and not a general way around:
   nothing happened: a sign of life is how one knows later until when the copy is complete.
 - **The two directories** (§4, §5) go along, whole and encrypted, but are kept only as long as a data backup, 35 days
   by default. So the newest one can always say who a reference is, and an erased person disappears from the older ones.
-- **Keys:** one for each month and class, ordinary keys in Core's key table (0081 §2), made a year ahead, so that every
-  data backup already holds the ones for what is written after it. When the last entry under one ends, it is destroyed as 0083
-  has it, also after a restore, and copies that can't be deleted yet are unreadable.
+- **Keys:** one for each group of §10, ordinary keys in Core's key table (0081 §3), made a year ahead, so that every
+  data backup already holds the ones for what is written after it. **A key covers one group and nothing else,** and each
+  piece of the copy holds entries of one group. A new period gets its keys first, and begins with a month whose keys a data
+  backup already holds.
+  - **When a group ends, its key is destroyed,** as 0083 has it. All entries under it end at the same moment. So none stays
+    readable because a neighbour isn't due yet.
+  - **What a hold covers is moved before that:** copied again under a key of that hold, one for each class, and read back, and
+    a data backup holds the new key. Then the group's key goes, and its other entries with it. The hold's key is destroyed when the hold
+    is released and the group has ended. If moving fails, the group ends on the server all the same. Only its key waits,
+    and Doctor shows since when.
+  - **A group that has ended gets no new key.** The copying checks that first, or a late piece would lie there under a key that
+    nobody destroys.
+  - **After a restore, or when keys are replaced because somebody may have them,** groups get second keys that no data backup
+    holds yet. So the coming year's are made again at once, followed by a data backup. A group's end destroys all its keys.
+  - **Destroyed isn't erased yet** (0081 §8, §9). Every data backup made while the key existed still holds it, wrapped, and
+    whoever has that backup and the recovery kit can read those pieces. They are unreadable for good only when the last such
+    backup is **confirmed** deleted. That is about five weeks later as a rule, more if a backup is kept longer, and unknown if
+    nobody confirms it. Until then Ekklesia says "ended on …, backups may still hold it until about …", and never "erased".
+  - **A restore from such a backup** brings the key and the ended entries back. Before anything is read, the list of destroyed
+    keys destroys the key again (0081 §9), and the group ends again.
+  - If the place keeps a piece longer than its key lasts, what lies there is unreadable once that backup is gone. No lock
+    ever has to be lifted for it.
   - Not in the key set: its backups never stand in the way of an erasure *because* they hold no such keys (0081 §9).
   - **Reading the copy takes a data backup and the recovery kit.** Whoever has only the place has nothing. A church
     without any data backup can't read the copy either.
@@ -607,8 +724,10 @@ made for it and accountable, and not a general way around:
 
 1. The entries that the restored database lacks are read from the copy, checked against the chain and the anchors, and
    kept beside the restored history as **"kept from before the restore"**. The history shows them. They are never
-   inserted into the chain as if nothing had happened.
-2. The newest directories are taken over, and then 0157 repeats the erasures that came after the backup.
+   inserted into the chain as if nothing had happened. They stay in their groups and end with them, and the restore's own
+   entry says how many there are of each, so that the verifier can count them too.
+2. The newest directories are taken over, 0157 repeats the erasures that came after the backup, and whatever had ended ends
+   again.
 3. If something doesn't fit, or is missing, Ekklesia says from when to when, in the audit and on everyone's page: "The
    server was lost on 3 March. Openings between 14:03 and 14:04 may be missing."
 4. After a break-in, entries from the time somebody else had control are kept and marked as untrustworthy (0102 §15).
@@ -644,16 +763,17 @@ longer to save than a single entry (PostgreSQL 16).
 - **A module written to do harm.** Modules run in Ekklesia's process (0084 §3). Such code could keep what it
   opened, name the wrong person, declare "none", use another module's keys, or write a false entry. This history is
   complete for modules that keep the contract. Only a process for each module changes that (#400).
-- **A module that forgets,** where §1's guard doesn't reach: a route wrongly declared as "none". The test kit compares
-  answers with invented people against what a route declares, and shows what it covers and no more.
+- **A module that forgets,** where §1's guard doesn't reach: a route wrongly declared as "none", or a person in an answer
+  whom its cover leaves out. The test kit looks for both with invented people, and shows what it covers and no more.
 - **A mistake in a module's SQL that lets somebody else's SQL in** (0153 §9). It could write a false "changed",
   in that module's name only (§2), and naming a person who didn't act. It couldn't write a false "released".
-- **What a module does with ids.** Core's search tells it which records were found. If it kept to itself that somebody was
-  found and showed nothing, no entry says so.
+- **What a module does with a hit.** Core's search records whom it gave out. Whether the module then showed them, the entry
+  doesn't say. And if a module finds somebody in its own table and keeps that to itself, no entry says so.
 - **A callback.** If Roster hands People a function to call back, Core sees only People, and so does the entry.
   Modules should pass each other plain data (0153 §8).
 - **A search that finds nobody** names nobody. That somebody was looked for and isn't there leaves no entry.
-- **Someone who controls the server** and its keys can open values without Ekklesia.
+- **Someone who controls the server** and its keys can open values without Ekklesia. They can also feed it a wrong time from
+  every side, or stop a virtual machine together with its clocks.
 - **What happens afterwards:** a screenshot, a conversation, an exported file passed on.
 - **That a person looked, or why.** Never claimed.
 - **Names and pictures in things people write,** such as an announcement or a slide. Ekklesia can't know whom they are
@@ -664,20 +784,26 @@ longer to save than a single entry (PostgreSQL 16).
 Each part is a pull request or more, after this is accepted:
 
 1. **With the protection API for modules** (Stage 2 task 53): the task and "about whom" in `open`, `disclose`, the
-   transaction in `seal`, the guard, the protection for a module that is asked, both directories, the entry before the
-   values, the entry with a change, and the list beneath a record. The calls can come first and the entries in the pull request after it. **No release
-   has the calls without the entries.** Otherwise a released contract would promise accountability that isn't there.
-   The exact calls are settled there.
-2. Erasing references, and merging them. Core's search over a declared field, before People.
-3. The retention classes (with task 43), and the Account list's subjects.
+   transaction in `seal`, the guard and the covers it checks, the protection for a module that is asked, both directories
+   with the references of a module's own guests, the entry before the values, the entry with a change, and the list beneath
+   a record. The calls can come first and the entries in the pull request after it. **No release has the calls without the
+   entries.** Otherwise a released contract would promise accountability that isn't there. The exact calls are settled there.
+2. Erasing references, merging them, and linking a guest. Core's search over a declared field, with its entry before the
+   hits, before People.
+3. The retention classes, the months' statements and a verifier that counts them (with tasks 43 and 47), and the Account list's
+   subjects.
 4. Outcomes (§3).
-5. **The copy off the server, and what a restore does with it** (with Stage 2.5b, as a condition of activation).
+5. **The copy off the server, the confirmed time, a key for each group, and what a restore does with it** (with Stage 2.5b,
+   as a condition of activation).
 6. Reading for auditors (task 44), then **Your account → Privacy** (with tasks 44 and 45).
 7. Restricting, with the safeguarding design's people and rules.
 8. Working without a connection, with Check-In.
 
 **No real person's information goes in before 1 to 5 and the reading half of 6 are released** and the installation is
 activated. 7 comes before any module with safeguarding tasks, 8 before Check-In works offline.
+
+The [plan](../privacy/implementation-plan.md#what-has-to-be-shown-first) lists what has to be shown before each of these is
+released.
 
 ## For the maintainer
 
@@ -712,6 +838,8 @@ after 72 hours (§11), and who must be named for oversight (§9).
 - **One entry for each value.** Rejected: a flood that says nothing more.
 - **One entry for each request.** Rejected: a request can open a second person or another kind of information after the
   first, and that would be invisible.
+- **Ask only whether a request has an entry.** That was the second version. Rejected in review: it would let through the
+  second person of an answer whose first was recorded.
 - **Leave out repeats within some minutes.** Rejected: it would hide a second look for another reason. The page
   groups them, and the record keeps them.
 - **An outcome for every page.** Rejected: twice the entries, to say that something was written to a network.
@@ -726,5 +854,8 @@ after 72 hours (§11), and who must be named for oversight (§9).
 - **Open only what has been copied already.** Rejected: safest for the history, but one broken cable would stop Check-In on a
   Sunday morning.
 - **Let the church choose how long.** Rejected: whoever chooses can choose what is forgotten.
+- **Keep class and month of each ended entry in the chain,** to prove that it was due. Rejected: counts prove the same and
+  say less.
+- **Trust the server's clock after a restart.** Rejected in review: a clock that stood still would give more time.
 - **Tell people about each opening.** Rejected by the direction, and it would teach everyone to ignore it.
 - **A switch that lets a church turn the history off, or show only roles.** Rejected: 0154 §5.

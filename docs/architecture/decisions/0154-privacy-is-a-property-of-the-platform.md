@@ -176,8 +176,8 @@ If the one who makes it could then open more, it is a grant to oneself:
 
 - Every person can see that history, on demand, in words they understand, **with the name and the role of who it
   was.** It comes from the audit's own entries, never from guesses about what was on a screen.
-- **An Account isn't required.** Someone without one asks the church, and the church answers from the same
-  history after checking who they are.
+- **Neither an Account nor a record in People is required.** Someone without one, such as a guest at one event, asks the
+  church, and the church answers from the same history after checking who they are.
 - **An entry exists, whether or not it can be shown to somebody now.** Showing it can be restricted for a narrow reason,
   by two people who have nothing to do with it, for a limited time, on the record. Never by the one who acted, never by
   an administrator as such, and never just because something is called safeguarding (0155 §9).
