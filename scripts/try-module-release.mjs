@@ -1,0 +1,118 @@
+// What an owner does in the Dashboard with a module that is really released: finds it in Discover,
+// installs it, uses it, removes it, and installs it again. scripts/try-module-release.sh runs it.
+//
+//   node try-module-release.mjs <address> <directory for pictures>     (the password on standard input)
+
+import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+
+const { chromium } = createRequire(process.env.PLAYWRIGHT_FROM ?? import.meta.url)(process.env.PLAYWRIGHT_NAME ?? "playwright-core");
+const [address, pictures] = process.argv.slice(2);
+const password = readFileSync(0, "utf8").split("\n")[0];
+const EVENT = "Youth Night";
+const failures = [];
+const check = (ok, what) => {
+  console.log(`${ok ? "ok  " : "FAIL"} ${what}`);
+  if (!ok) failures.push(what);
+};
+
+const browser = await chromium.launch(process.env.CHANNEL ? { channel: process.env.CHANNEL } : {});
+const context = await browser.newContext({ deviceScaleFactor: 2, ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
+const page = await context.newPage();
+page.setDefaultTimeout(30_000);
+page.on("pageerror", (error) => check(false, `the page has no error of its own (${error.message.slice(0, 200)})`));
+const shot = async (name, of = page) => {
+  await of.waitForTimeout(500);
+  await of.screenshot({ path: `${pictures}/${name}.png` });
+};
+const id = (name) => page.getByTestId(name);
+
+/** Follows a change to its end, naming each step and how long the Dashboard was away. */
+const follow = async (what) => {
+  const from = Date.now();
+  const step = id("module-changing-step");
+  let last;
+  for (;;) {
+    const said = await step.textContent({ timeout: 200 }).catch(() => undefined);
+    if (said !== undefined && said !== last) {
+      console.log(`     ${((Date.now() - from) / 1000).toFixed(1)} s  ${said}`);
+      last = said;
+    }
+    if (said === undefined && last !== undefined) break;
+    if (Date.now() - from > 600_000) throw new Error(`${what}: no end after ten minutes`);
+    await page.waitForTimeout(80);
+  }
+  await page.waitForTimeout(500);
+  const failed = await id("module-change-failed").count();
+  check(failed === 0, `${what}, in ${((Date.now() - from) / 1000).toFixed(0)} seconds`);
+  if (failed !== 0) {
+    await shot("failed");
+    throw new Error(await id("module-change-failed").innerText());
+  }
+};
+
+const install = async (name) => {
+  // After a change the server looks at what there is now, which takes it some seconds.
+  for (let tries = 0; ; tries += 1) {
+    await page.goto(`${address}/settings/discover`);
+    if (await id("install-calendar").waitFor({ timeout: 5_000 }).then(() => true, () => false)) break;
+    if (tries > 10) throw new Error("Discover doesn't offer Calendar");
+  }
+  if (name === "first") await shot("1-discover");
+  await id("install-calendar").click();
+  await id("module-change-install").waitFor();
+  await page.locator('[role="dialog"] summary').click();
+  await shot(`2-window-${name}`);
+  console.log(`     ${(await id("module-change-install").innerText()).replace(/\s*\n\s*/g, " / ")}`);
+  await id("module-change-confirm").click();
+  await follow(`Calendar is installed (${name})`);
+  await id("module-ready").waitFor();
+  await shot(`3-ready-${name}`);
+  await id("module-ready-open").click();
+  await page.getByRole("button", { name: "New event" }).waitFor();
+};
+
+try {
+  await page.goto(`${address}/settings/discover`);
+  await page.fill('input[type="email"]', "owner@example.org");
+  await page.fill('input[type="password"]', password);
+  await page.click('button[type="submit"]');
+  await id("settings-discover-browse").waitFor();
+  const { found } = await (await context.request.get(`${address}/api/v1/module-installer`)).json();
+  check(found.length === 1 && found[0].id === "calendar" && found[0].state === "ready", `Discover offers ${found.map((module) => `${module.id} ${module.version} (${module.state})`).join(", ")}`);
+
+  await install("first");
+  await page.getByRole("button", { name: "New event" }).click();
+  await page.getByLabel("Event name").fill(EVENT);
+  await page.getByRole("button", { name: "Publish" }).first().click();
+  await page.waitForTimeout(2500);
+  await page.goto(`${address}/calendar`);
+  check(await page.getByText(EVENT).first().waitFor().then(() => true, () => false), "an event is made, published, and stands in the month");
+  await shot("4-calendar");
+
+  await page.goto(`${address}/settings/discover/installed`);
+  await id("installed-actions-calendar").click();
+  await id("remove-calendar").click();
+  await id("module-change-remove").waitFor();
+  await shot("5-remove");
+  await id("module-change-confirm").click();
+  await follow("Calendar is removed");
+  check((await (await context.request.get(`${address}/api/v1/modules/calendar/church`)).status()) === 404, "nothing answers for Calendar any more");
+
+  await install("again");
+  check(await page.getByText(EVENT).first().waitFor().then(() => true, () => false), "the event is still there after Calendar was removed and installed again");
+
+  const phone = await browser.newContext({ deviceScaleFactor: 2, hasTouch: true, ignoreHTTPSErrors: true, isMobile: true, storageState: await context.storageState(), viewport: { width: 390, height: 844 } });
+  const small = await phone.newPage();
+  await small.goto(`${address}/calendar`);
+  await small.getByText(EVENT).first().waitFor();
+  await shot("6-phone", small);
+  await small.goto(`${address}/settings/discover/installed`);
+  await small.getByTestId("installed-modules").waitFor();
+  await shot("7-phone-installed", small);
+} catch (error) {
+  await shot("stopped").catch(() => {});
+  check(false, error.message.slice(0, 1000));
+}
+await browser.close();
+if (failures.length > 0) process.exitCode = 1;

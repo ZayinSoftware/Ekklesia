@@ -1,0 +1,56 @@
+name: Try a released module
+
+# One try, on this branch only, and never merged: the Dashboard's module installer with Calendar 0.1.0 as
+# it is published on GitHub. No secret, and read access to this repository.
+on:
+  push:
+    branches:
+      - claude/project-thread-pja2zj-release-try
+
+permissions: {}
+
+concurrency:
+  group: try-module-release
+  cancel-in-progress: true
+
+jobs:
+  try:
+    name: Calendar 0.1.0, from the Dashboard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 110
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Pull Docker Hub images through a mirror
+        run: bash scripts/ci-docker-hub-mirror.sh
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      # The runner's own Chrome, driven from outside the checkout.
+      - name: Get what drives the browser
+        run: |
+          mkdir -p "$RUNNER_TEMP/browser" "$RUNNER_TEMP/seen"
+          cd "$RUNNER_TEMP/browser" && npm init --yes >/dev/null && npm install --ignore-scripts --no-audit --no-fund playwright-core@1.63.0
+
+      - name: Install it, use it, remove it, and install it again
+        env:
+          CHANNEL: chrome
+        run: |
+          export PLAYWRIGHT_FROM="$RUNNER_TEMP/browser/package.json"
+          sudo --preserve-env=PLAYWRIGHT_FROM,CHANNEL,GITHUB_ACTIONS env "PATH=$PATH" bash scripts/try-module-release.sh "$RUNNER_TEMP/seen"
+
+      - name: Keep the pictures and the logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: seen
+          path: ${{ runner.temp }}/seen
+          retention-days: 7
