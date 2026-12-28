@@ -9,7 +9,11 @@ import {
   moduleIdSchema,
 } from "@ekklesia/contracts";
 import { createAccountDirectory, createAccountStore } from "@ekklesia/core/account";
-import type { SecurityAuditBoundaryRecorder } from "@ekklesia/core/audit";
+import {
+  appendSecurityAuditRecord,
+  type SecurityAuditBoundaryRecorder,
+  type SecurityAuditRecordInput,
+} from "@ekklesia/core/audit";
 import {
   createAccessInspection,
   createAuthorizationEvaluator,
@@ -63,6 +67,8 @@ import {
   createModuleDoor,
   createModuleHold,
   createModuleLifecycleStore,
+  createModuleRequestResults,
+  createModuleRequests,
   createModuleUiPublicationRegistry,
   type DiscoveredModule,
   type ModuleConfigurationSettings,
@@ -264,8 +270,9 @@ export interface StartApiOptions {
    * System reads on each request (ADR 0130). Unset reads as no report, as in a manual deployment.
    */
   readonly installationReportFile?: string | undefined;
-  /** The deployment's raw `EKKLESIA_MODULE_REQUESTS_DIR`: where this server's installer changes modules
-   * from, and has the API wait while it does (ADR 0143). Unset, nothing on this server changes them. */
+  /** The deployment's raw `EKKLESIA_MODULE_REQUESTS_DIR`: how this server is asked to install and
+   * remove modules, and how it has the API wait while it does (ADR 0143). Unset, nothing on this server
+   * changes them, and Discover says so. */
   readonly moduleRequestsDirectory?: string | undefined;
   /** The image's own revision (`EKKLESIA_BUILD_REVISION`, ADR 0082), named beside a development
    * build's version in Settings → System. */
@@ -812,6 +819,16 @@ export async function startApi(
     services,
   });
 
+  // Changes of modules, asked of this server (ADR 0143): it stops the API for each, so this start may
+  // be the one that hears how the last ended.
+  const moduleRequests = createModuleRequests(options.moduleRequestsDirectory);
+  const recordAudit = (record: SecurityAuditRecordInput) =>
+    appendSecurityAuditRecord(databaseHandle.identity, record);
+  const moduleRequestResults = createModuleRequestResults({
+    record: recordAudit,
+    requests: moduleRequests,
+  });
+
   let app: Hono;
   try {
     app = createApiApp({
@@ -927,6 +944,11 @@ export async function startApi(
       system: {
         build: buildIdentity(platformVersion, options.buildRevision),
         readInstallationReport: () => readInstallationReportFile(options.installationReportFile),
+      },
+      moduleInstaller: {
+        record: recordAudit,
+        requests: moduleRequests,
+        results: moduleRequestResults,
       },
       // Settings → Email (ADR 0107): the source this process resolved, the server's settings to show
       // read-only, Dashboard mail's store, and the provider for the owner's test message.
@@ -1089,6 +1111,7 @@ export async function startApi(
         await securityAuditRecorder.stop().catch(() => undefined);
         // A retry of the module inventory must not run against a closing pool.
         await moduleInventoryReconciliation.stop().catch(() => undefined);
+        await moduleRequestResults.stop();
         await permissionRecordReconciliation.stop().catch(() => undefined);
         await securityAuditSealer?.stop().catch(() => undefined);
         await safeCloseDatabase(databaseHandle);
@@ -1105,6 +1128,8 @@ export async function startApi(
     }
     return shutdownPromise;
   };
+
+  moduleRequestResults.follow();
 
   return Object.freeze({ app, server, shutdown });
 }

@@ -2,6 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-10-14
+- *Phones: the same navigation in a drawer* superseded, once it is built, by: [0146](0146-one-navigation-drawn-three-ways.md)
 - Module-declared icons and pages decided by: [0063](0063-module-navigation-contract-manifest-v9.md)
 - Device panel placement and the phone menu placement superseded by: [0064](0064-stage-1-shell-review-corrections.md)
 - Group headings, collapsed-rail group dividers, group icons, and the navigation editor decided by: [0067](0067-administrator-owned-navigation-groups.md)

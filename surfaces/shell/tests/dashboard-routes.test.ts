@@ -137,7 +137,7 @@ describe("Settings routes (ADR 0061)", () => {
       "system",
     ]);
     expect(Object.isFrozen(DISCOVER_VIEWS)).toBe(true);
-    expect(DISCOVER_VIEWS).toEqual(["browse", "installed", "updates"]);
+    expect(DISCOVER_VIEWS).toEqual(["browse", "installed"]);
   });
 
   it("has a landing page of its own, tolerating one trailing slash", () => {
@@ -177,8 +177,8 @@ describe("Settings routes (ADR 0061)", () => {
     });
   });
 
-  it("reads Discover's own page at /settings/discover, and Installed and Updates beneath it", () => {
-    expect(DISCOVER_CHILD_VIEWS).toEqual(["installed", "updates"]);
+  it("reads Discover's own page at /settings/discover, and Installed beneath it", () => {
+    expect(DISCOVER_CHILD_VIEWS).toEqual(["installed"]);
     // Discover itself is where modules are found and installed (ADR 0064): one canonical address.
     expect(parseDashboardPath("/settings/discover")).toEqual({ kind: "discover", view: "browse" });
     expect(parseDashboardPath("/settings/discover/")).toEqual({ kind: "discover", view: "browse" });
@@ -194,6 +194,7 @@ describe("Settings routes (ADR 0061)", () => {
       "/settings/discover/catalog",
       "/settings/discover/browse/signage",
       "/settings/discover/installed/signage",
+      "/settings/discover/updates/signage",
       "/settings/discover//",
     ]) {
       expect(parseDashboardPath(pathname), pathname).toEqual({ kind: "not-found" });
@@ -209,6 +210,16 @@ describe("Settings routes (ADR 0061)", () => {
     });
     expect(dashboardPath(parseDashboardPath("/settings/discover/browse") as never)).toBe(
       "/settings/discover",
+    );
+  });
+
+  it("still reads the earlier /settings/discover/updates, as Installed, which the shell respells (ADR 0127)", () => {
+    expect(parseDashboardPath("/settings/discover/updates")).toEqual({
+      kind: "discover",
+      view: "installed",
+    });
+    expect(dashboardPath(parseDashboardPath("/settings/discover/updates") as never)).toBe(
+      "/settings/discover/installed",
     );
   });
 

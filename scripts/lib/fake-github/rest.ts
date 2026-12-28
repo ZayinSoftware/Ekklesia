@@ -1063,8 +1063,10 @@ const routes: readonly Route[] = [
     method: "GET",
     pattern: new RegExp(`^${REPO}/attestations/(sha256:[0-9a-f]{64})$`),
     handler: (state, request, match, repository) => {
-      // GitHub asks a token for Attestations: read here. An App installation token's grant names
-      // Contents only, so it is refused; a public repository's store is read without a token.
+      // GitHub asks a token for Attestations: read here, and serves a public repository's store
+      // without it to anyone, and to a job's own token with Contents only (measured on GitHub's
+      // runners, #198). The release App's token, whose grant names Contents only, is refused, so the
+      // tools never rely on it here.
       if (request.actor.kind === "app") throw notAccessibleByIntegration();
       const digest = match[3] as string;
       const found = repository.attestations.filter((attestation) =>

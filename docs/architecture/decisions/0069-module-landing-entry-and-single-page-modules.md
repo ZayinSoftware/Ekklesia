@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-10-20
+- The module header with its back arrow, and what the *Back to …* table says about it, superseded,
+  once it is built, by: [0146](0146-one-navigation-drawn-three-ways.md)
 - Supersedes, in part: [0068](0068-module-focused-dashboard-navigation.md) (the module's name in the
   header is a link and the landing view's only entry; a module that declares no pages has a focused
   root experience; the collapsed rail's single icon for such a module; "the manifest is unchanged";
