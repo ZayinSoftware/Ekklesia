@@ -1661,11 +1661,12 @@ describe("Doctor's reading", () => {
         // and 1 function on the six device and module tables, and the baseline's 2 on its table,
         // plus task 14's 8 triggers and 1 function on its four role and permission-record tables,
         // plus task 15's 5 triggers and 4 functions on account status and the session table, plus
-        // migration 0024's creation rule, 1 trigger and 1 function on the Account table.
+        // migration 0024's creation rule, 1 trigger and 1 function on the Account table, plus
+        // migration 0028's 13 functions, Core's part of a module's transaction (ADR 0153 §4).
         integrity: {
           ok: true,
           triggersChecked: 65,
-          functionsChecked: 65,
+          functionsChecked: 78,
           tablesChecked: 33,
           problems: [],
         },

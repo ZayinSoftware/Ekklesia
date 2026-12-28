@@ -70,6 +70,7 @@
   "core/tests/module-storage-traversal.integration.ts": 0.9,
   "core/tests/module-tables.integration.ts": 8.5,
   "core/tests/module-storage.integration.ts": 1.8,
+  "core/tests/module-transaction-functions.integration.ts": 3.0,
   "core/tests/owner-password-reset.integration.ts": 12.0,
   "core/tests/permission-recovery.integration.ts": 29.9,
   "core/tests/permission-review.integration.ts": 20.1,

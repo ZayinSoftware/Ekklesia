@@ -37,7 +37,7 @@ import {
   createPostgresMigrationDatabase,
   discoverAllMigrations,
 } from "../src/migrations/index.js";
-import { seedRelationshipGrant, writeRelationshipGrant } from "./support/relationship-grants.js";
+import { seedRelationshipGrant } from "./support/relationship-grants.js";
 import {
   assertRestrictedRuntime,
   createRestrictedDatabase,
@@ -240,11 +240,14 @@ describe.skipIf(!earlierFits)("the earlier release against a database migrated t
           [id, `${id}@example.test`],
         );
       }
-      // Ada's, through Core's writer; Sam's, of the permission whose flag waits, around it (as a
-      // flag withdrawn after the grant leaves one): preserved, and giving nothing here.
-      await writeRelationshipGrant(runtime, "people", {
-        account: "u_ada" as never,
-        permission: "people.read" as never,
+      // Ada's, of the accepted permission; Sam's, of the one whose flag waits (as a flag withdrawn
+      // after the grant leaves one): preserved, and giving nothing here. Both are the row and record
+      // that a module's grant leaves, without Core's writer: that is a database function of migration
+      // 0028, which this database doesn't have yet.
+      await seedRelationshipGrant(runtime, {
+        account: "u_ada",
+        moduleId: "people",
+        permission: "people.read",
         sourceRef: "membership:1",
       });
       await seedRelationshipGrant(runtime, {

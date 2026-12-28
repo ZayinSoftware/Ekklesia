@@ -252,3 +252,13 @@ make its `release-app` environment and put the release App's key there: *Moving 
 one* in `docs/module-development/releasing.md`. Without it, a release stops before anything is built.
 
 No migration, and no API, permission, or module contract changes.
+
+## Groundwork for a database user for each module (ADR 0153)
+
+**For operators.** Migration `core:0028_module_transaction_functions` is applied by `pnpm
+migrations:apply`, as every migration is. It adds one small table and thirteen database functions, and
+changes no row. What Ekklesia writes when a module gives or takes back access goes through those
+functions now, with the same rules and the same records. Nothing to do. Modules still share one
+database user in this release.
+
+No API, permission, or module contract changes.
