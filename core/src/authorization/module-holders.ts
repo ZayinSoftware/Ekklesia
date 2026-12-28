@@ -33,8 +33,9 @@ export interface ReturningModule {
 }
 
 export interface ReturningHolders {
-  /** What everyone who could use it when it was removed has again: `all` of it, or not all (`part`, also
-   * when it is nothing). `none`: nobody could. Judged with the roles and grants there are now. */
+  /** What everyone besides the platform owners who could use it when it was removed has again: `all` of
+   * it, or not all (`part`, also when it is nothing). `none`: nobody could. Judged with the roles and
+   * grants there are now. */
   readonly returns: "all" | "part" | "none";
   /** As in `ModuleHolders`, once it is installed. */
   readonly waits: boolean;
@@ -44,6 +45,8 @@ export interface ReturningHolders {
 export interface HolderFacts {
   readonly records: readonly PermissionRecord[];
   readonly sources: readonly PermissionImpactSource[];
+  /** The platform owners' Account ids: they can use everything, whatever a source gives them. */
+  readonly owners: ReadonlySet<string>;
   readonly declaredScopeTypes?: ReadonlySet<string> | undefined;
   /** Absent, a type's owner is not checked. */
   readonly installedScopeTypes?: ReadonlySet<string> | undefined;
@@ -87,6 +90,15 @@ function impactOf(
   ).impact;
 }
 
+/** Without what the platform owners were given, which gives them nothing: who else can use it. Never for
+ * `waits`, which is Permission review's own question, and that counts every source. */
+function besideOwners(facts: HolderFacts): HolderFacts {
+  return {
+    ...facts,
+    sources: facts.sources.filter(({ userId }) => userId === null || !facts.owners.has(userId)),
+  };
+}
+
 const givesSomebody = (impact: PermissionImpact): boolean =>
   impact.baseline !== "restricted" || impact.accounts > 0;
 
@@ -97,12 +109,13 @@ export function moduleHolders(
   facts: HolderFacts,
 ): ModuleHolders | undefined {
   const own = facts.records.filter((record) => record.moduleId === moduleId);
+  const others = besideOwners(facts);
   return own.length === 0
     ? undefined
     : Object.freeze({
         given: own.some(
           (record) =>
-            record.state === "active" && givesSomebody(impactOf(record, record.approved, facts)),
+            record.state === "active" && givesSomebody(impactOf(record, record.approved, others)),
         ),
         waits: own.some(
           (record) =>
@@ -186,14 +199,15 @@ export function returningHolders(
     installedScopeTypes: undefined,
     records: [...others, ...own.filter(({ permissionId }) => !returns.has(permissionId)), ...had],
   };
+  const [hadThen, haveNow] = [besideOwners(before), besideOwners(after)];
   const has = new Map(
     settled
       .filter((record) => record.state === "active")
-      .map((record) => [record.permissionId, impactOf(record, record.approved, after)]),
+      .map((record) => [record.permissionId, impactOf(record, record.approved, haveNow)]),
   );
   const held = had
     .map((record) => ({
-      before: impactOf(record, record.approved, before),
+      before: impactOf(record, record.approved, hadThen),
       now: has.get(record.permissionId),
     }))
     .filter((permission) => givesSomebody(permission.before));

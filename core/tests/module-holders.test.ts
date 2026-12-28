@@ -61,6 +61,9 @@ const source = (
 });
 const grant = (permission: string, scopeType: string | null = null, sourceKind = "explicit") =>
   source("grant", [permission], { scopeType, sourceKind });
+/** The same given to a platform owner, who can use everything without it. */
+const toOwner = (given: PermissionImpactSource) => ({ ...given, userId: "u_owner" });
+const owners = new Set(["u_owner"]);
 
 const returning = (
   records: readonly PermissionRecord[],
@@ -71,7 +74,7 @@ const returning = (
   returningHolders(
     "songs",
     module,
-    { installedScopeTypes: new Set(), records, sources: given, ...facts },
+    { installedScopeTypes: new Set(), owners, records, sources: given, ...facts },
     new Set(),
   );
 
@@ -175,6 +178,21 @@ describe("who can use a module that is installed again", () => {
     expect(now("restricted", "authenticated")).toEqual({ returns: "none", waits: true });
   });
 
+  it("doesn't count what an owner was given", () => {
+    const records = [away(SING), away(LEAD, { scopes: ["songs.team"] })];
+    const narrower = { declares: [declares(SING), declares(LEAD)], returns: both };
+    const owned = [toOwner(grant(SING)), toOwner(grant(LEAD, "songs.team"))];
+    expect(returning(records, owned, narrower)).toEqual({ returns: "none", waits: false });
+    // An owner loses nothing with the narrower permission; somebody else does.
+    expect(returning(records, [...owned, grant(SING)], narrower)).toMatchObject({ returns: "all" });
+    expect(returning(records, [...owned, grant(LEAD, "songs.team")], narrower)).toMatchObject({
+      returns: "part",
+    });
+    expect(returning(records, owned, narrower, { owners: new Set() })).toMatchObject({
+      returns: "part",
+    });
+  });
+
   it("gives back only what was active when the module was removed", () => {
     const module = { declares: [declares(SING), declares(LEAD)], returns: [LEAD] };
     const records = [away(SING), away(LEAD)];
@@ -214,6 +232,7 @@ describe("who can use an installed module", () => {
   ) =>
     moduleHolders("songs", new Map(observed.map((entry) => [entry.permissionId, entry])), {
       installedScopeTypes: new Set(),
+      owners,
       records,
       sources: given,
     });
@@ -236,6 +255,27 @@ describe("who can use an installed module", () => {
       holders([active()], [source("assignment", [SING], { deactivated: true })]),
     ).toMatchObject({ given: false });
     expect(holders([away("people.see")], [grant("people.see")])).toBeUndefined();
+  });
+
+  it("is only the owners when just an owner was given it", () => {
+    const assignment = source("assignment", [SING]);
+    for (const given of [grant(SING), assignment, grant(SING, null, "songs.leader")]) {
+      const records = [active({}, { relationshipGrantable: true })];
+      expect(holders(records, [toOwner(given)])).toEqual({ given: false, waits: false });
+      expect(holders(records, [given])).toEqual({ given: true, waits: false });
+      expect(holders(records, [toOwner(given), given])).toEqual({ given: true, waits: false });
+    }
+    // Also through a permission that brings it, and never less than everyone who has it unasked.
+    const lead = { ...away(LEAD, { implies: [SING] }), state: "active" as const };
+    expect(holders([active(), lead], [toOwner(grant(LEAD))])).toMatchObject({ given: false });
+    expect(
+      holders([active({}, { baseline: "authenticated" })], [toOwner(grant(SING))]),
+    ).toMatchObject({ given: true });
+  });
+
+  it("says that access waits whenever Permission review asks, also about what an owner was given", () => {
+    const suspended = { ...away(SING), state: "pending_review" as const };
+    expect(holders([suspended], [toOwner(grant(SING))])).toEqual({ given: false, waits: true });
   });
 
   it("is nobody else while what was to be given back still waits", () => {

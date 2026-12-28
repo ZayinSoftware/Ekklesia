@@ -503,7 +503,7 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
       // Nobody was given this one, and everyone signed in has the other without being given it.
       await roles.createRole({ actor, name: "Singers", permissions: [SING] });
       const readers = await roles.createRole({ actor, name: "Readers", permissions: [NOTES] });
-      await roles.assignRole({ actor, roleId: readers.id, userId: sam });
+      const sams = await roles.assignRole({ actor, roleId: readers.id, userId: sam });
       const review = createPermissionReview({
         db: install.db,
         installedModules: new Set(["people"]),
@@ -541,9 +541,24 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
         teams: { returns: "none", waits: false },
       });
       // Only of what is installed, and only of what has a permission.
-      expect(await review.moduleHolders()).toEqual(
-        new Map([["people", { given: true, waits: false }]]),
-      );
+      const notes = async () => Object.fromEntries(await review.moduleHolders());
+      expect(await notes()).toEqual({ people: { given: true, waits: false } });
+      // An owner can use everything: the role an owner has too says nothing about anybody else.
+      const grants = createAuthorizationStore(install.db);
+      await grants.grantPlatformOwner(ada, actor);
+      await roles.assignRole({ actor, roleId: readers.id, userId: ada });
+      expect(await notes()).toEqual({ people: { given: true, waits: false } });
+      await roles.revokeAssignment({ actor, assignmentId: sams.id });
+      expect(await notes()).toEqual({ people: { given: false, waits: false } });
+      await install.reconcile(core, "startup-without-people");
+      expect(await returning({ people: [NOTES] })).toEqual({
+        people: { returns: "none", waits: false },
+      });
+      // Somebody who is an owner no more has only what they were given.
+      await grants.revokePlatformOwner(ada, actor);
+      expect(await returning({ people: [NOTES] })).toEqual({
+        people: { returns: "all", waits: false },
+      });
     } finally {
       await install.close();
     }

@@ -1,4 +1,5 @@
 import type { EkklesiaUserId, PermissionBaseline, PermissionId } from "@ekklesia/contracts";
+import { isNull } from "drizzle-orm";
 import {
   appendSecurityAuditRecord,
   type SecurityAuditRequestContext,
@@ -42,6 +43,7 @@ import {
   relationshipGrantableOf,
   sameDeclaration,
 } from "./permission-records.js";
+import { ekklesiaCorePlatformOwner } from "./schema.js";
 import { lockPermissionRecords } from "./suspension.js";
 
 /**
@@ -422,13 +424,18 @@ export function createPermissionReview(options: CreatePermissionReviewOptions): 
     return concernsAnybody(item.affects);
   }
 
-  /** The records there are, and every source of these modules' permissions. */
+  /** The records there are, every source of these modules' permissions, and who the owners are. */
   async function holderFacts(moduleIds: readonly string[]): Promise<HolderFacts> {
     const modules = new Set<string | null>(moduleIds);
     const records = await readPermissionRecords(options.db);
+    const owners = await options.db
+      .select({ userId: ekklesiaCorePlatformOwner.userId })
+      .from(ekklesiaCorePlatformOwner)
+      .where(isNull(ekklesiaCorePlatformOwner.revokedAt));
     return {
       declaredScopeTypes: options.declaredScopeTypes,
       installedScopeTypes: options.scopeTypeOwners,
+      owners: new Set(owners.map(({ userId }) => userId)),
       records,
       // A permission is only ever implied by another one of its owner.
       sources: await readPermissionImpactSources(

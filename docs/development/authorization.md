@@ -1194,6 +1194,9 @@ reactivation; neither is a second set of them:
 - **After:** `moduleHolders` reads the records as they are, so an access that couldn't be given back shows
   as that. `given`: somebody besides an owner can use it.
 
+A platform owner can use everything, so what an owner was given counts for neither `returns` nor `given`.
+`waits` is about what this list holds, and counts it as the list does.
+
 **An item:**
 - **Identity:** `{ permission, moduleId, kind, state, registered }`.
 - **Declarations:** `approved`, `pending`, and `current`, each `{ baseline, scopeTypes, implies,
