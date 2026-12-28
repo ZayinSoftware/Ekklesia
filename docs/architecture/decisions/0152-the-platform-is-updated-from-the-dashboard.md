@@ -470,7 +470,7 @@ An update may change PostgreSQL's users, passwords, memberships and rights, beca
 of the trial. The copy holds the whole volume, so all of them go back with the data, exactly.
 
 A database user for each module ([issue 400](https://github.com/ZayinSoftware/Ekklesia/issues/400)'s first
-step) comes first, in 0.2.15. The maintainer decided that on 2026-12-28, and ADR 0153 will state it.
+step) comes first, in 0.2.15. The maintainer decided that on 2026-12-28; ADR 0153 states it (pull request 411).
 
 - **A server gets those users with the terminal's upgrade to 0.2.15.** So the first update with the button is
   an ordinary one.

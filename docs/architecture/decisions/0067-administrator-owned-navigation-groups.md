@@ -2,6 +2,9 @@
 
 - Status: Accepted
 - Date: 2026-10-16
+- *The collapsed rail: one icon per group, with a menu* superseded, once it is built, by:
+  [0146](0146-one-navigation-drawn-three-ways.md), whose arrangement also says which modules are left out, how
+  the sidebar starts, and which places a phone's bar holds
 - The three-level expanded sidebar and drawer (a module's pages beneath it inside its group) superseded by: [0068](0068-module-focused-dashboard-navigation.md); groups, the editor, the API, persistence, and the collapsed rail's group menus stand
 - Supersedes, in part: [0027](0027-dashboard-navigation-and-flat-modules.md) (empty groups are no
   longer drawn in the everyday navigation; a group gains an optional icon; whole-arrangement
