@@ -1,8 +1,8 @@
 # 0154: Privacy is a property of the platform
 
-- Status: **Proposed.** It becomes Accepted only on the maintainer's approval, after an independent review.
-  Nothing is built on it before then.
-- Date: 2026-12-28. Second version, after the maintainer's review of the same day.
+- Status: Accepted on the maintainer's approval of the pull request that accepts it, after two rounds of independent review of
+  its text (#413) and a third of what that pull request adds to §5. Not built.
+- Date: 2026-12-28. Fourth version. The maintainer approved its direction at 21:40 UTC, with conditions that are in §5.
 - Records the maintainer's direction of 2026-12-28 for a platform-wide privacy foundation, and the answer of 02:43 UTC on
   who may give access to people's information (§5).
 - Builds on, and does not change:
@@ -15,14 +15,14 @@
   - [0084](0084-database-roles-migration-authority-and-module-trust.md): installed modules are trusted
     code;
   - [0103](0103-backup-responsibility-boundary.md): what is verified, confirmed, missing, or unknown.
-- **Would amend, once accepted,** with §5 below:
+- **Amends,** once §5 below is built:
   - [0077](0077-administrative-authority-without-a-permanent-owner.md) §4: administrators can't give themselves access to
     `personal` information alone;
   - [0078](0078-protected-content-and-emergency-access.md) §5, §5a and §6: in a church with one administrator, waiting and
     a command on the server no longer open `sensitive` or `safeguarding` information. Somebody independent agrees, always.
 - **Everything else it leaves to others.** Where a rule below goes further than an accepted decision, that
   decision stays in force until the ADR named beside the rule amends it:
-  [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (Proposed with this one), and 0156, 0157
+  [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (accepted with this one), and 0156, 0157
   and 0158, which are reserved and outlined in the
   [design report](../privacy/design-and-threat-model.md).
 - Supporting documents, in [`docs/architecture/privacy/`](../privacy/README.md): what exists today, the
@@ -135,9 +135,20 @@ accepted rules still allow it. An administrator may give themselves any permissi
 
 | Access for oneself to | Somebody independent exists | Nobody else exists | Before the first person's record is in |
 | --- | --- | --- | --- |
-| `personal` information | They agree | After **72 announced hours**. One permission, as narrow as it goes, with a reason, for 90 days at most | At once |
+| `personal` information | They agree | After **72 announced hours**, and only in a church that has never named a keyholder. One permission, as narrow as it goes, with a reason, for 90 days at most | At once |
 | `sensitive` information | They agree. Emergency access too | **Not possible** until somebody independent is named | At once, for setting up. It ends with the first record, unless somebody independent has agreed |
 | `safeguarding` information | They agree, and 0078 §6's other conditions stay | **Not possible,** also not from the server's command line | The same |
+
+**Time never stands in for a person** *(made explicit on the maintainer's word of 2026-12-28, 21:34 UTC)*
+
+- Where somebody independent exists, only their yes counts. **No answer is not a yes,** however long it takes, and telling
+  somebody isn't asking them.
+- The 72 hours are for one case only: ordinary information, in a church where there has never been anybody to ask. **They end for
+  good when the first keyholder is named.** Losing or removing a keyholder, restoring an older backup or going back to an
+  older release doesn't bring them back. Where keyholders have to be named before real people's information goes in, they never
+  apply to it.
+- **Getting back into administration is another matter,** and gives nobody access to people's information. What replaces 0077 §6
+  once keyholders are named is decided with Governance & Recovery (0160, being written, and task 21a). What is said here holds after a recovery too.
 
 **Who counts as independent**
 
@@ -162,12 +173,16 @@ If the one who makes it could then open more, it is a grant to oneself:
 | Removing whoever could refuse, or making them inactive | Ending access in an emergency always works. But whoever caused it can't use the 72 hours (0078 §5a's rule for who is responsible, now for `personal` too) |
 | Naming a helper as the independent one | Naming, replacing and removing them needs the others already named. 21a decides how the first is named, with the person themselves there |
 | Taking over the other's sign-in, by changing their address or password | An administrator alone can't change the sign-in of anyone who may agree |
-| Emptying the module, so that it counts as new | "Before the first record" is over for good with the first record |
-| Giving oneself access at setup and using it later | `personal`: with the first record it is announced like any other, goes on meanwhile, and ends after 90 days unless it is asked for again. The others: above |
+| Installing or updating a module, or Ekklesia itself, with code that opens it | Installed code can reach everything on the server, whatever it declares (0084). So who may install and update follows from that reach, in a decision of its own (0163, being written). A module's own statement never makes it easier |
+| Emptying a module, or removing it and installing it again, so that it counts as new | "Before the first record" is over for good with the first record. **Core keeps that mark itself,** for each module and class. It is written in one step with the first record, and into the audit, so it is in the copy off the server too (0155 §11). Neither removing the module nor erasing its information takes it away |
+| Restoring a backup from before the first record, going back to an older release, or setting Ekklesia up again on the old data | **A restored installation is never new.** After each of these the exceptions for setup are over for every module, and so are the 72 hours, unless what is kept off the server shows that there never was a record, or a keyholder |
+| Setting up a new, empty installation, giving oneself access, and then bringing the old information in | What one gave oneself at setup doesn't reach what comes in by an import. That can run at once. Seeing it waits for somebody independent, or for the 72 hours where they are possible |
+| Giving oneself access at setup and using it later | `personal`: with the first record that is typed in it is announced like any other, goes on meanwhile, and ends after 90 days unless it is asked for again. The others: above |
 
 - During the 72 hours everyone who may agree, who is an administrator, or who already has that access is told, and each of
   them can stop it. Nobody can shorten it. A change to the request starts it again.
-- Every step is recorded, and everyone who is told can see it later.
+- Every step is recorded, and everyone who is told can see it later. **What can't be recorded doesn't happen,** at setup and in an
+  emergency too (0155 §2).
 - **What stays possible:** whoever controls the server can change the program or the database (0084, 0077 §6). And one
   person can invent another, if nobody looks. Ekklesia makes that slow and visible. It can't make it impossible, and says so.
 - Giving a permission to somebody else stays an administrator's work. Everything else in 0076 to 0078 stays.
@@ -311,7 +326,7 @@ testing with invented people needs none of this.
 
   | ADR | Decides | State |
   | --- | --- | --- |
-  | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) | What is recorded, in which order, and what a person can see | Proposed here |
+  | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) | What is recorded, in which order, and what a person can see | Accepted |
   | 0156 | What a module declares about personal information, and what Core checks | Outlined |
   | 0157 | Requests, erasure across modules, and what a restore replays | Outlined |
   | 0158 | Keys and operators when Ekklesia hosts | Outlined, research first |
