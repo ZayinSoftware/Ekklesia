@@ -476,6 +476,23 @@ describe("installing", () => {
     expect(window.textContent).toContain("This page can’t tell how it went.");
   });
 
+  it("goes on following while where the change stands can't be read for a moment", async () => {
+    const server = createModuleServer();
+    await render(server, { timing: IMPATIENT });
+    await click("install-announcements");
+    await click("module-change-confirm");
+    await until(() => expect(server.asked).toHaveLength(1));
+    server.request = "unread";
+    await until(() => expect(said("module-changing-step")).toBe("This takes longer than usual."));
+    expect(query("module-change-failed")).toBeNull();
+    server.request = { ...REQUEST, step: "starting" };
+    await until(() =>
+      expect(said("module-changing-step")).not.toBe("This takes longer than usual."),
+    );
+    installed(server);
+    await shows("module-ready");
+  });
+
   it("can be put away while the server is busy, and still says when it fails", async () => {
     const server = createModuleServer();
     await render(server, { timing: IMPATIENT });
