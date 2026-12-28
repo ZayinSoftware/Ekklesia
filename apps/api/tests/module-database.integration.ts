@@ -17,6 +17,7 @@ import { createApiDatabase } from "../src/database.js";
 import { type RunningApi, startApi } from "../src/server.js";
 import {
   adminDatabaseUrl,
+  adminUrlFor,
   assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
@@ -420,7 +421,7 @@ function readRecorder(): RecordedEvent[] {
 
 async function tableExists(url: string): Promise<boolean> {
   // `information_schema` names only the tables a role may use, and this one is the module's.
-  const admin = await openAdministrativeClient(ownerUrlFor(url));
+  const admin = await openAdministrativeClient(adminUrlFor(url));
   try {
     const rows = await safeQuery<{ exists: boolean }>(
       admin,
@@ -437,8 +438,8 @@ async function fetchRecordRow(
   url: string,
   id: string,
 ): Promise<{ id: string; value: string } | undefined> {
-  // The module's table, which Core's runtime role can't read.
-  const admin = await openAdministrativeClient(ownerUrlFor(url));
+  // The module's table, which neither of Core's roles can read.
+  const admin = await openAdministrativeClient(adminUrlFor(url));
   try {
     const rows = await safeQuery<{ id: string; value: string }>(
       admin,

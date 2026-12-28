@@ -2,6 +2,7 @@ import {
   moduleIdOfTablePrefix,
   moduleLoginRoleMarker,
   moduleLoginRoleName,
+  moduleTablesRoleSql,
   OVERLAPPING_MODULES_SQL,
 } from "./module-roles.js";
 import { DATABASE_ROLE_MARKER_PREFIX, dollarQuoteTag, sqlLiteral } from "./roles.js";
@@ -606,6 +607,9 @@ DECLARE
   module_logins constant text[] := ARRAY[${moduleIds.map((id) => sqlLiteral(moduleLoginRoleName(plan.databaseName, id))).join(", ")}]::text[];
   module_markers constant text[] := ARRAY[${moduleIds.map((id) => sqlLiteral(moduleLoginRoleMarker(plan.databaseName, id))).join(", ")}]::text[];
   module_functions constant text[] := ARRAY[${moduleFunctions.join(", ")}]::text[];
+  outer_role constant text := pg_catalog.current_setting('role');
+  ${KNOWN_MODULES_DECLARATIONS}
+  tables_role text;
   core_names constant text[] := ARRAY[${coreNames.join(", ")}]::text[];
   retained_prefixes text[] := '{}'::text[];
   module_login text;
@@ -642,6 +646,15 @@ BEGIN
   ${OVERLAPPING_MODULES_SQL("module_prefixes", "retained_prefixes")} INTO unmanaged;
   IF unmanaged IS NOT NULL THEN
     RAISE EXCEPTION 'ekklesia privileges: modules whose tables'' names cannot be told apart: %. A removed module counts, because its tables stay. Take one of them out of module storage, then run this again.', unmanaged;
+  END IF;
+  ${readKnownModulesSql(plan.databaseName, moduleIds)}
+  SELECT string_agg(m.role, ', ' ORDER BY m.role) INTO unmanaged
+    FROM unnest(known_tables_roles, known_tables_markers) AS m(role, marker)
+   WHERE NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles AS r
+                      WHERE r.rolname = m.role
+                        AND pg_catalog.shobj_description(r.oid, 'pg_authid') = m.marker);
+  IF unmanaged IS NOT NULL THEN
+    RAISE EXCEPTION 'ekklesia privileges: modules'' tables have no owner role of their own: %. Provision the database roles first (ADR 0153), then run this again.', unmanaged;
   END IF;
 
   -- Ekklesia revokes only what it manages: PUBLIC, superusers (whose grants change nothing), and
@@ -686,12 +699,19 @@ BEGIN
   FOREACH module_login IN ARRAY module_logins LOOP
     EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', module_login);
   END LOOP;
+  -- A foreign key is checked as the owner of its table, who has to reach the schema for it.
+  FOREACH tables_role IN ARRAY known_tables_roles LOOP
+    EXECUTE format('GRANT USAGE ON SCHEMA public TO %I', tables_role);
+  END LOOP;
 
+  -- Only an object's owner may say who else uses it, so each is reconciled as its owner: Core's owner
+  -- role for Core, and for a module's the role that owns that module's tables (ADR 0153 §1).
   FOR object IN
-    SELECT c.oid, c.relkind FROM pg_catalog.pg_class AS c
+    SELECT c.oid, c.relkind, c.relowner FROM pg_catalog.pg_class AS c
      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
        AND ${EXTENSION_MEMBER_CONDITION("pg_catalog.pg_class", "c.oid")}
   LOOP
+    PERFORM pg_catalog.set_config('role', pg_catalog.pg_get_userbyid(object.relowner), true);
     IF object.relkind = 'S' THEN
       EXECUTE format('REVOKE ALL ON SEQUENCE %s FROM PUBLIC, %I, %I CASCADE', object.oid::regclass, runtime_role, sealer_role);
     ELSE
@@ -721,10 +741,11 @@ BEGIN
   END LOOP;
 
   FOR object IN
-    SELECT p.oid FROM pg_catalog.pg_proc AS p
+    SELECT p.oid, p.proowner FROM pg_catalog.pg_proc AS p
      WHERE p.pronamespace = 'public'::regnamespace AND p.prokind IN ('f', 'p', 'a', 'w')
        AND ${EXTENSION_MEMBER_CONDITION("pg_catalog.pg_proc", "p.oid")}
   LOOP
+    PERFORM pg_catalog.set_config('role', pg_catalog.pg_get_userbyid(object.proowner), true);
     EXECUTE format('REVOKE ALL ON ROUTINE %s FROM PUBLIC, %I, %I CASCADE', object.oid::regprocedure, runtime_role, sealer_role);
     FOR grantee IN
       SELECT DISTINCT a.grantee::regrole::text FROM pg_catalog.pg_proc AS p, aclexplode(p.proacl) AS a
@@ -733,6 +754,7 @@ BEGIN
       EXECUTE format('REVOKE ALL ON ROUTINE %s FROM %s CASCADE', object.oid::regprocedure, grantee);
     END LOOP;
   END LOOP;
+  PERFORM pg_catalog.set_config('role', outer_role, true);
 
   FOR entry IN SELECT * FROM (VALUES ${tables.join(", ")}) AS t(name, grantee, privileges) LOOP
     IF pg_catalog.to_regclass(format('public.%I', entry.name)) IS NOT NULL THEN
@@ -767,12 +789,13 @@ BEGIN
   -- The module rule. An object is the installed module's whose prefix its name has. No other known
   -- module's fits it: that was refused above.
   FOR object IN
-    SELECT c.oid, c.relkind, c.reloptions, owning.login FROM pg_catalog.pg_class AS c
+    SELECT c.oid, c.relkind, c.reloptions, c.relowner, owning.login FROM pg_catalog.pg_class AS c
      CROSS JOIN LATERAL (${OWNING_MODULE_SQL("c.relname")}) AS owning
      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'S')
        AND NOT starts_with(c.relname, ${sqlLiteral(CORE_OBJECT_PREFIX)})
        AND NOT (c.relname = ANY (core_names))
   LOOP
+    PERFORM pg_catalog.set_config('role', pg_catalog.pg_get_userbyid(object.relowner), true);
     IF object.relkind = 'S' THEN
       EXECUTE format('GRANT ${MODULE_SEQUENCE_PRIVILEGES.join(", ")} ON SEQUENCE %s TO %I', object.oid::regclass, object.login);
     ELSIF object.relkind IN ('r', 'p')
@@ -783,14 +806,16 @@ BEGIN
   END LOOP;
 
   FOR object IN
-    SELECT p.oid, owning.login FROM pg_catalog.pg_proc AS p
+    SELECT p.oid, p.proowner, owning.login FROM pg_catalog.pg_proc AS p
      CROSS JOIN LATERAL (${OWNING_MODULE_SQL("p.proname")}) AS owning
      WHERE p.pronamespace = 'public'::regnamespace AND p.prokind IN ('f', 'p')
        AND NOT p.prosecdef
        AND NOT starts_with(p.proname, ${sqlLiteral(CORE_OBJECT_PREFIX)})
   LOOP
+    PERFORM pg_catalog.set_config('role', pg_catalog.pg_get_userbyid(object.proowner), true);
     EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO %I', object.oid::regprocedure, object.login);
   END LOOP;
+  PERFORM pg_catalog.set_config('role', outer_role, true);
 END
 `;
   const tag = dollarQuoteTag(body, "ekklesia_privileges");
@@ -798,6 +823,46 @@ END
   // on it, every `regclass` and `regprocedure` the block formats is written schema-qualified.
   return ["SET LOCAL search_path = pg_catalog, pg_temp;", `DO ${tag}${body}${tag};`].join("\n");
 }
+
+/** What {@link readKnownModulesSql} fills, for the `DECLARE` part of the block that runs it. */
+export const KNOWN_MODULES_DECLARATIONS = `known_modules text[];
+  known_tables_roles text[];
+  known_tables_markers text[];`;
+
+/**
+ * PL/pgSQL that fills the variables above with every module that has tables or may get them: the
+ * installed ones, and those that were removed and left theirs (ADR 0048), with the role that owns each
+ * one's tables and that role's marker (ADR 0153 §1).
+ */
+export const readKnownModulesSql = (
+  databaseName: string,
+  installedModuleIds: readonly string[],
+): string => {
+  const role = moduleTablesRoleSql(databaseName, "k.id");
+  return `known_modules := ARRAY[${installedModuleIds.map(sqlLiteral).join(", ")}]::text[];
+  IF pg_catalog.to_regclass('public.ekklesia_core_migrations') IS NOT NULL THEN
+    EXECUTE $known$SELECT ARRAY(
+        SELECT i.id FROM unnest($1) AS i(id)
+        UNION
+        SELECT h.module_id FROM public.ekklesia_core_migrations AS h
+         WHERE h.module_id <> 'core' AND h.module_id ~ '^[a-z][a-z0-9]*(-[a-z0-9]+)*$'
+           AND NOT starts_with(${sqlLiteral(CORE_OBJECT_PREFIX)}, replace(h.module_id, '-', '_') || '_')
+      )$known$ INTO known_modules USING known_modules;
+  END IF;
+  SELECT coalesce(array_agg(${role.name} ORDER BY k.n), '{}'::text[]),
+         coalesce(array_agg(${role.marker} ORDER BY k.n), '{}'::text[])
+    INTO known_tables_roles, known_tables_markers
+    FROM unnest(known_modules) WITH ORDINALITY AS k(id, n);`;
+};
+
+/** After {@link readKnownModulesSql}: the role that owns `name`, by the only prefix that fits, or
+ * `otherwise` for what is no module's. Two fit only when both modules are gone (the others are refused,
+ * {@link OVERLAPPING_MODULES_SQL}); then it is nobody's. */
+export const tablesRoleOfSql = (name: string, otherwise: string): string =>
+  `coalesce((SELECT min(k.role) FROM unnest(known_modules, known_tables_roles) AS k(id, role)
+              WHERE NOT starts_with(${name}, ${sqlLiteral(CORE_OBJECT_PREFIX)})
+                AND starts_with(${name}, replace(k.id, '-', '_') || '_')
+              HAVING count(*) = 1), ${otherwise})`;
 
 /** Inside the reconciliation block: the login of the installed module that owns `name`, and no row when
  * it is a removed module's. */

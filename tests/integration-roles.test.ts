@@ -72,6 +72,7 @@ const suites: Readonly<Record<string, Classification>> = {
   "core/tests/relationship-grants.integration.ts": runtime,
   "core/tests/module-transaction-functions.integration.ts": runtime,
   "core/tests/module-logins.integration.ts": runtime,
+  "core/tests/module-migrations-as-module.integration.ts": runtime,
   "core/tests/earlier-release-0017.integration.ts": runtime,
   "core/tests/earlier-release-0018.integration.ts": runtime,
   "core/tests/earlier-release-0019.integration.ts": runtime,

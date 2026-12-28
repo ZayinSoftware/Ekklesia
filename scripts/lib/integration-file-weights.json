@@ -71,6 +71,7 @@
   "core/tests/module-delivery.integration.ts": 6.3,
   "core/tests/module-lifecycle-store.integration.ts": 1.0,
   "core/tests/module-logins.integration.ts": 6.0,
+  "core/tests/module-migrations-as-module.integration.ts": 11.0,
   "core/tests/module-storage-traversal.integration.ts": 0.9,
   "core/tests/module-tables.integration.ts": 8.5,
   "core/tests/module-storage.integration.ts": 1.8,

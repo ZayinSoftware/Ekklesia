@@ -20,6 +20,7 @@ import {
   startModuleRuntime,
 } from "../src/modules/index.js";
 import {
+  adminUrlFor,
   assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
@@ -176,8 +177,8 @@ const handledCreated = async (accountId: string) =>
            JOIN ekklesia_core_event AS e ON e.id = h.event_id
           WHERE e.stream = $1 AND e.type = 'core.account.created'`,
         [`account:${accountId}`],
-        // The module's table and Core's together: only the owner role reads both.
-        ownerUrlFor(runtimeUrl),
+        // The module's table and Core's together, which only the superuser reads (ADR 0153).
+        adminUrlFor(runtimeUrl),
       )
     )[0]?.n,
   );

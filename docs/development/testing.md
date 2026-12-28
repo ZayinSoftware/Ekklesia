@@ -533,7 +533,7 @@ never the API's own pool — before that pool closes. See
   then only tables have changed, and from then on all of it is done, once.
 - `core/tests/module-tables.integration.ts`, on a PostgreSQL of its own, copies every module's tables,
   lets a migration and starting modules change them, and puts them back: the same dump as before, with
-  who may use them, and nothing of Core's touched.
+  who may use them, and nothing of Core's touched. Provisioning then gives them back to their modules.
 - `core/tests/module-hold.test.ts`, `module-door.test.ts` and `module-storage.test.ts` cover the order of
   what waits, a start that waits for it, and a failure of the work itself.
 - `tests/installer-modules.test.ts` cuts a change off after every step, and the installer suite's
@@ -1137,6 +1137,20 @@ Each module's own database login (ADR 0153) is proven in the same run by
   somebody changed, and changes every password with a new secret;
 - a role that has a login's name without its marker is never taken over, and no migration is applied for a
   module without a login.
+
+That a module's migrations run as the owner of its tables (ADR 0153 §5) is proven beside it by
+`core/tests/module-migrations-as-module.integration.ts`:
+- everything they make belongs to that role, and the module's login uses it, a cascade included;
+- PostgreSQL refuses each of 19 ways out, with its SQLSTATE: another module's tables, Core's, a schema, a
+  role, and every way back to the owner role;
+- one that replaces the function it runs in gains nothing, a type named like one of PostgreSQL's never runs in
+  Core's own checks, a name without the module's prefix is refused, and no setting outlasts the module's turn;
+- a run stops where a module's roles or the owner of its tables aren't right, a removed module's included,
+  and provisioning repairs it without touching a row;
+- the SQL that names a removed module's role gives the same names as the code, for long names too.
+
+`core/tests/migration-runner-safety.integration.ts` runs the runner's own rules both ways, with the separate
+roles and with one role for everything.
 
 `apps/api/tests/module-start-failure.integration.ts` shows that the API stops, naming the module, before
 any module's code runs when a login is missing or refused. `core/tests/module-roles.test.ts` and

@@ -3,7 +3,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { readDatabaseRoleDiagnosis, sqlIdentifier } from "@ekklesia/core/database";
+import {
+  moduleTablesRoleName,
+  readDatabaseRoleDiagnosis,
+  sqlIdentifier,
+} from "@ekklesia/core/database";
 import { databaseRoleChecks } from "@ekklesia/core/diagnostics";
 import {
   applyModuleMigrations,
@@ -114,13 +118,17 @@ describe("converting a 0.2.8 installation to the owner and runtime roles (ADR 00
 
   it("provisions, converts ownership, and migrates the rest as the owner role", async () => {
     database = await provisionDatabaseRoles(name, signagePrefixes);
-    const notOwned = await query<{ count: number }>(
+    // Core's objects to the owner role, and Signage's to the owner of Signage's tables (ADR 0153 §1).
+    const owned = await query<{ owner: string; signage: boolean }>(
       database.adminUrl,
-      `SELECT count(*)::int AS count FROM pg_class
-        WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'v', 'S')
-          AND relowner <> (SELECT oid FROM pg_roles WHERE rolname = '${database.roles.owner}')`,
+      `SELECT DISTINCT pg_get_userbyid(relowner)::text AS owner, starts_with(relname, 'signage_') AS signage
+         FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'v', 'S')
+        ORDER BY signage`,
     );
-    expect(notOwned).toEqual([{ count: 0 }]);
+    expect(owned).toEqual([
+      { owner: database.roles.owner, signage: false },
+      { owner: moduleTablesRoleName(name, "signage"), signage: true },
+    ]);
 
     const aggregate = await discoverAllMigrations({
       coreMigrationsDirectory: path.join(repositoryRoot, "core", "drizzle"),
@@ -182,7 +190,7 @@ describe("converting a 0.2.8 installation to the owner and runtime roles (ADR 00
         "UPDATE signage_timelines SET description = 'converted', revision = revision + 1",
       ),
     ).toBeUndefined();
-    // The owner role made its tables: its login cannot change their shape.
+    // They belong to another role than its login, which cannot change their shape.
     expect(await sqlState(signage, "ALTER TABLE signage_timelines ADD COLUMN x int")).toBe("42501");
   });
 

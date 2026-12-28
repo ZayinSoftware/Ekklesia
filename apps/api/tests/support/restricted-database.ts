@@ -6,9 +6,12 @@ import {
   type DatabaseRoleNames,
   databaseRoleNames,
   MODULE_LOGIN_MARKER_PREFIX,
+  MODULE_TABLES_MARKER_PREFIX,
   type ModuleDatabaseAccess,
   moduleDatabaseAccess,
   moduleOfLoginMarker,
+  moduleOfTablesMarker,
+  moduleTablesRoleName,
   sqlIdentifier,
 } from "@ekklesia/core/database";
 import type { MigrationPrivilegePlan } from "@ekklesia/core/migrations";
@@ -160,6 +163,25 @@ export async function provisionForModules(
   });
 }
 
+/**
+ * Runs `sql` as the owner of a module's tables, who may create in schema `public` for as long: what that
+ * module's migrations could leave behind, without the runner that checks them.
+ */
+export async function asTablesOwner(
+  database: RestrictedDatabase,
+  moduleId: string,
+  sql: string,
+): Promise<void> {
+  const role = sqlIdentifier(moduleTablesRoleName(database.name, moduleId));
+  await withClient(database.ownerUrl, async (client) => {
+    await client.query(`GRANT CREATE ON SCHEMA public TO ${role}`);
+    await client.query(`SET ROLE ${role}`);
+    await client.query(sql);
+    await client.query("RESET ROLE");
+    await client.query(`REVOKE CREATE ON SCHEMA public FROM ${role}`);
+  });
+}
+
 async function provision(
   name: string,
   modulePrefixes: readonly string[],
@@ -305,18 +327,23 @@ export async function dropRestrictedDatabase(name: string): Promise<void> {
   const roles = databaseRoleNames(name);
   await withClient(adminDatabaseUrl(), async (client) => {
     await client.query(`DROP DATABASE IF EXISTS ${sqlIdentifier(name)} WITH (FORCE)`);
-    const modules = await client.query<{ name: string; marker: string }>(
+    const marked = await client.query<{ name: string; marker: string }>(
       `SELECT r.rolname AS name, pg_catalog.shobj_description(r.oid, 'pg_authid') AS marker
          FROM pg_catalog.pg_roles AS r
-        WHERE starts_with(pg_catalog.shobj_description(r.oid, 'pg_authid'), $1)`,
-      [MODULE_LOGIN_MARKER_PREFIX],
+        WHERE starts_with(pg_catalog.shobj_description(r.oid, 'pg_authid'), $1)
+           OR starts_with(pg_catalog.shobj_description(r.oid, 'pg_authid'), $2)`,
+      [MODULE_LOGIN_MARKER_PREFIX, MODULE_TABLES_MARKER_PREFIX],
     );
-    const logins = modules.rows
-      .filter(({ marker }) => moduleOfLoginMarker(name, marker) !== undefined)
+    const modules = marked.rows
+      .filter(({ marker }) =>
+        [moduleOfLoginMarker, moduleOfTablesMarker].some(
+          (read) => read(name, marker) !== undefined,
+        ),
+      )
       .map((row) => row.name);
     // One statement for the roles: teardown hooks drop many databases in a row (#230).
     await client.query(
-      `DROP ROLE IF EXISTS ${[roles.runtime, roles.sealer, roles.backup, roles.owner, ...logins].map(sqlIdentifier).join(", ")}`,
+      `DROP ROLE IF EXISTS ${[roles.runtime, roles.sealer, roles.backup, roles.owner, ...modules].map(sqlIdentifier).join(", ")}`,
     );
   });
 }

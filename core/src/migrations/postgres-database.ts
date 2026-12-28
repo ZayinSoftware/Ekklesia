@@ -9,13 +9,18 @@ import {
   moduleIdOfTablePrefix,
   moduleLoginRoleMarker,
   moduleLoginRoleName,
+  moduleTablesRoleMarker,
+  moduleTablesRoleName,
 } from "../database/module-roles.js";
 import {
+  CORE_OBJECT_PREFIX,
   CORE_TRIGGER_MANIFEST,
   createPrivilegeReconciliationSql,
+  EXTENSION_MEMBER_CONDITION,
   normalizeModulePrefixes,
 } from "../database/privileges.js";
 import { readDatabaseRoleDiagnosisOn } from "../database/role-diagnosis.js";
+import { sqlIdentifier } from "../database/roles.js";
 import {
   type DatabaseTransportPolicy,
   databaseTlsConnectionOptions,
@@ -30,6 +35,7 @@ import type {
   MigrationPrivilegePlan,
   MigrationProtectionCheck,
   MigrationTransaction,
+  SchemaObject,
 } from "./runner.js";
 
 /**
@@ -53,6 +59,65 @@ export function containMigrationSql(
   }
   throw new TypeError("No unused quote tag could be chosen for a migration.");
 }
+
+/**
+ * The same containment for a module's migration, as the owner of that module's tables (ADR 0153 §5):
+ * the text becomes a function which that role makes, and owns, and `SECURITY DEFINER` runs it as that
+ * role whoever calls it. In such a function PostgreSQL refuses `SET ROLE`, `RESET ROLE` and
+ * `SET SESSION AUTHORIZATION` as well, so the text has no way back to Core's owner role.
+ *
+ * **One function for each migration, with a random name.** A migration can replace the function it runs
+ * in, so nothing may ever call one twice.
+ */
+export function moduleMigrationFunctionSql(
+  sql: string,
+  functionName: string,
+  randomTag: () => string = () => randomBytes(12).toString("hex"),
+): string {
+  const contained = containMigrationSql(sql, randomTag);
+  return `CREATE FUNCTION public.${functionName}() RETURNS void LANGUAGE plpgsql SECURITY DEFINER AS ${contained.slice("DO ".length)}`;
+}
+
+/** What is a module's, and doesn't belong to the owner of that module's tables: `$1` holds each known
+ * module's prefix, once, and `$2` the role. The only prefix that fits decides, as everywhere. */
+const MISOWNED_MODULE_OBJECTS_SQL = `
+SELECT EXISTS (
+  SELECT 1 FROM (
+    SELECT c.relname::text AS name, c.relowner AS owner FROM pg_catalog.pg_class AS c
+     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+       AND ${EXTENSION_MEMBER_CONDITION("pg_catalog.pg_class", "c.oid")}
+    UNION ALL
+    SELECT p.proname::text, p.proowner FROM pg_catalog.pg_proc AS p
+     WHERE p.pronamespace = 'public'::regnamespace
+       AND ${EXTENSION_MEMBER_CONDITION("pg_catalog.pg_proc", "p.oid")}
+  ) AS o
+  CROSS JOIN LATERAL (
+    SELECT min(k.role) AS role FROM unnest($1::text[], $2::text[]) AS k(prefix, role)
+     WHERE starts_with(o.name, k.prefix) AND NOT starts_with(o.name, '${CORE_OBJECT_PREFIX}')
+    HAVING count(*) = 1
+  ) AS owning
+  WHERE pg_catalog.pg_get_userbyid(o.owner) <> owning.role
+) AS misowned`;
+
+/** Every relation, function and type in schema public that no extension brought. */
+const SCHEMA_OBJECTS_SQL = `
+SELECT 'relation' AS kind, c.relname::text AS name, c.relname::text AS described
+  FROM pg_catalog.pg_class AS c
+ WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+   AND ${EXTENSION_MEMBER_CONDITION("pg_catalog.pg_class", "c.oid")}
+UNION ALL
+SELECT 'function', p.proname::text,
+       p.proname || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')'
+  FROM pg_catalog.pg_proc AS p
+ WHERE p.pronamespace = 'public'::regnamespace
+   AND ${EXTENSION_MEMBER_CONDITION("pg_catalog.pg_proc", "p.oid")}
+UNION ALL
+SELECT 'type', t.typname::text, t.typname::text FROM pg_catalog.pg_type AS t
+ WHERE t.typnamespace = 'public'::regnamespace
+   AND (t.typtype IN ('e', 'd', 'r')
+        OR (t.typtype = 'c' AND (SELECT c.relkind FROM pg_catalog.pg_class AS c WHERE c.oid = t.typrelid) = 'c'))
+   AND ${EXTENSION_MEMBER_CONDITION("pg_catalog.pg_type", "t.oid")}
+ ORDER BY 1, 3`;
 
 /**
  * The Core-object guard's digest (database trust boundaries P3): the tuple identity (`oid` or key,
@@ -493,6 +558,8 @@ class PostgresMigrationDatabaseSession implements MigrationDatabaseSession {
   #transactionActive = false;
   /** The migration transaction's id, read right after `BEGIN` (P3's transaction-identity check). */
   #transactionId: string | undefined;
+  /** The owner of a module's tables, while that module's migrations run (`#asModule`). */
+  #tablesRole: string | undefined;
 
   constructor(client: Client) {
     this.#client = client;
@@ -663,11 +730,14 @@ class PostgresMigrationDatabaseSession implements MigrationDatabaseSession {
       executeMigrationSql: async (sql) => this.#executeMigrationSql(sql),
       insertAppliedMigration: async (migration) => this.#insertAppliedMigration(migration),
       assertMigrationRole: async (plan) => this.#assertMigrationRole(plan),
+      assertModuleRoles: async (plan) => this.#assertModuleRoles(plan),
+      asModule: async (plan, moduleId, run) => this.#asModule(plan, moduleId, run),
       reconcilePrivileges: async (plan) => this.#reconcilePrivileges(plan),
       recordAppliedMigrations: async (input) => this.#recordAppliedMigrations(input),
       findDeferrableModuleTriggers: async () => this.#findDeferrableModuleTriggers(),
       readCoreObjectState: async () => this.#readCoreObjectState(),
       findDisallowedModuleObjects: async (prefixes) => this.#findDisallowedModuleObjects(prefixes),
+      readSchemaObjects: async () => this.#readSchemaObjects(),
       verifyProtections: async (input) => this.#verifyProtections(input),
     });
 
@@ -694,6 +764,7 @@ class PostgresMigrationDatabaseSession implements MigrationDatabaseSession {
     } finally {
       this.#transactionActive = false;
       this.#transactionId = undefined;
+      this.#tablesRole = undefined;
     }
   }
 
@@ -754,17 +825,32 @@ class PostgresMigrationDatabaseSession implements MigrationDatabaseSession {
    * `DO` block ({@link containMigrationSql}), where PostgreSQL refuses every form of transaction
    * control. A migration can therefore never commit the work before it, or run outside the runner's
    * transaction. Afterwards the transaction's id is read again, and must be the one `BEGIN` started.
+   *
+   * **A module's, in split-role mode, runs as the owner of that module's tables**
+   * ({@link moduleMigrationFunctionSql}): that role makes the function, this one calls it once and
+   * drops it, whatever the migration made of it.
    */
   async #executeMigrationSql(sql: string): Promise<void> {
     this.#assertTransactionActive("POSTGRES_MIGRATION_EXECUTION_FAILED");
     try {
-      await this.#client.query(containMigrationSql(sql));
+      if (this.#tablesRole === undefined) {
+        await this.#client.query(containMigrationSql(sql));
+      } else {
+        const name = `ekklesia_migration_${randomBytes(12).toString("hex")}`;
+        await this.#client.query(`SET LOCAL ROLE ${sqlIdentifier(this.#tablesRole)}`);
+        await this.#client.query(moduleMigrationFunctionSql(sql, name));
+        await this.#client.query("SET LOCAL ROLE NONE");
+        await this.#client.query(`SELECT public.${name}()`);
+        // As the owner of schema public, so it goes whoever owns it by now.
+        await this.#client.query(`DROP FUNCTION IF EXISTS public.${name}()`);
+      }
     } catch {
       throw databaseError("POSTGRES_MIGRATION_EXECUTION_FAILED", "A module migration failed.");
     }
     let current: string | undefined;
     try {
-      current = await this.#readTransactionId();
+      // Guarded: a name in it must not find what the migration made under the same name.
+      current = await this.#guardRead(() => this.#readTransactionId());
     } catch {
       current = undefined;
     }
@@ -843,6 +929,23 @@ class PostgresMigrationDatabaseSession implements MigrationDatabaseSession {
       throw databaseError(
         "POSTGRES_MIGRATION_GUARD_FAILED",
         "Core's objects could not be read for the migration guard.",
+      );
+    }
+  }
+
+  async #readSchemaObjects(): Promise<readonly SchemaObject[]> {
+    this.#assertTransactionActive("POSTGRES_MIGRATION_GUARD_FAILED");
+    try {
+      const { rows } = await this.#guardRead(() =>
+        this.#client.query<SchemaObject & QueryResultRow>(SCHEMA_OBJECTS_SQL),
+      );
+      return Object.freeze(
+        rows.map(({ kind, name, described }) => Object.freeze({ described, kind, name })),
+      );
+    } catch {
+      throw databaseError(
+        "POSTGRES_MIGRATION_GUARD_FAILED",
+        "The database's objects could not be read for the migration guard.",
       );
     }
   }
@@ -932,30 +1035,119 @@ class PostgresMigrationDatabaseSession implements MigrationDatabaseSession {
     }
   }
 
-  async #reconcilePrivileges(plan: MigrationPrivilegePlan): Promise<void> {
+  /**
+   * Every module's roles, before anything changes (ADR 0153 §6): the login of each installed module, and
+   * for each module that is installed or left tables the owner of those tables, which this role may act
+   * as, and to which everything of that module's belongs. Provisioning makes and repairs all of it.
+   */
+  async #assertModuleRoles(plan: MigrationPrivilegePlan): Promise<void> {
     this.#assertTransactionActive("POSTGRES_MIGRATION_PRIVILEGES_FAILED");
-    // Named on their own: an installation converted before ADR 0084 P4 has no sealer role until it is
-    // provisioned again, nor has a module installed since a login (ADR 0153 §6), and reconciliation
-    // would otherwise fail with a message that names nothing.
-    const modules = normalizeModulePrefixes(plan.modulePrefixes).map(moduleIdOfTablePrefix);
-    let sealerExists: boolean;
-    let modulesHaveLogins: boolean;
+    let ready: boolean;
     try {
-      const result = await this.#client.query<{ sealer: boolean; modules: boolean }>(
-        `SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1) AS sealer,
-                NOT EXISTS (SELECT 1 FROM unnest($2::text[], $3::text[]) AS m(login, marker)
-                             WHERE NOT EXISTS (
-                               SELECT 1 FROM pg_catalog.pg_roles AS r
-                                WHERE r.rolname = m.login
-                                  AND pg_catalog.shobj_description(r.oid, 'pg_authid') = m.marker)) AS modules`,
+      const { rows: ledger } = await this.#client.query<{ present: boolean }>(
+        "SELECT pg_catalog.to_regclass('public.ekklesia_core_migrations') IS NOT NULL AS present",
+      );
+      const { rows: applied } =
+        ledger[0]?.present === true
+          ? await this.#client.query<{ module_id: string }>(
+              "SELECT DISTINCT module_id FROM public.ekklesia_core_migrations WHERE module_id <> 'core'",
+            )
+          : { rows: [] };
+      const installed = normalizeModulePrefixes(plan.modulePrefixes);
+      const known = normalizeModulePrefixes([
+        ...installed,
+        ...applied.map((row) => `${row.module_id.replaceAll("-", "_")}_`),
+      ]);
+      const logins = installed.map(moduleIdOfTablePrefix);
+      const owners = known.map(moduleIdOfTablePrefix);
+      const tablesRoles = owners.map((id) => moduleTablesRoleName(plan.databaseName, id));
+      if (known.length === 0) {
+        return;
+      }
+      const { rows: roles } = await this.#client.query<{ ready: boolean }>(
+        `SELECT NOT EXISTS (
+                  SELECT 1 FROM unnest($1::text[], $2::text[]) AS m(role, marker)
+                   WHERE NOT EXISTS (
+                     SELECT 1 FROM pg_catalog.pg_roles AS r
+                      WHERE r.rolname = m.role
+                        AND pg_catalog.shobj_description(r.oid, 'pg_authid') = m.marker))
+            AND NOT EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_roles AS r
+                   WHERE r.rolname = ANY ($3::text[])
+                     AND NOT pg_catalog.pg_has_role(r.oid, 'SET')) AS ready`,
         [
-          plan.sealerRole,
-          modules.map((id) => moduleLoginRoleName(plan.databaseName, id)),
-          modules.map((id) => moduleLoginRoleMarker(plan.databaseName, id)),
+          [...logins.map((id) => moduleLoginRoleName(plan.databaseName, id)), ...tablesRoles],
+          [
+            ...logins.map((id) => moduleLoginRoleMarker(plan.databaseName, id)),
+            ...owners.map((id) => moduleTablesRoleMarker(plan.databaseName, id)),
+          ],
+          tablesRoles,
         ],
       );
+      const { rows: objects } = await this.#client.query<{ misowned: boolean }>(
+        MISOWNED_MODULE_OBJECTS_SQL,
+        [known, tablesRoles],
+      );
+      ready = roles[0]?.ready === true && objects[0]?.misowned === false;
+    } catch {
+      throw databaseError(
+        "POSTGRES_MIGRATION_PRIVILEGES_FAILED",
+        "Modules' database roles could not be read.",
+      );
+    }
+    if (!ready) {
+      throw databaseError(
+        "POSTGRES_MIGRATION_MODULE_ROLES_MISSING",
+        "A module does not have the database roles it needs, or its tables do not belong to them. Provision the database roles again (ADR 0153), then apply migrations; nothing was changed.",
+      );
+    }
+  }
+
+  /**
+   * One module's migrations as the owner of its tables (ADR 0153 §5). It may create in schema `public`
+   * until `run` is done and no longer. Settings the migrations made for the session end with them, so
+   * neither the next module nor Core's own statements after this run under them. A failure rolls the
+   * whole transaction back, so nothing is undone for one here.
+   */
+  async #asModule(
+    plan: MigrationPrivilegePlan,
+    moduleId: string,
+    run: () => Promise<void>,
+  ): Promise<void> {
+    this.#assertTransactionActive("POSTGRES_MIGRATION_EXECUTION_FAILED");
+    const role = moduleTablesRoleName(plan.databaseName, moduleId);
+    const change = async (sql: string): Promise<void> => {
+      try {
+        await this.#client.query(sql);
+      } catch {
+        throw databaseError(
+          "POSTGRES_MIGRATION_EXECUTION_FAILED",
+          "A module's migrations could not be run as the module.",
+        );
+      }
+    };
+    await change(`GRANT CREATE ON SCHEMA public TO ${sqlIdentifier(role)}`);
+    this.#tablesRole = role;
+    try {
+      await run();
+    } finally {
+      this.#tablesRole = undefined;
+    }
+    await change("RESET ALL");
+    await change(`REVOKE CREATE ON SCHEMA public FROM ${sqlIdentifier(role)}`);
+  }
+
+  async #reconcilePrivileges(plan: MigrationPrivilegePlan): Promise<void> {
+    this.#assertTransactionActive("POSTGRES_MIGRATION_PRIVILEGES_FAILED");
+    // Named on its own: an installation converted before ADR 0084 P4 has no sealer role until it is
+    // provisioned again, and reconciliation would otherwise fail with a message that names nothing.
+    let sealerExists: boolean;
+    try {
+      const result = await this.#client.query<{ sealer: boolean }>(
+        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = $1) AS sealer",
+        [plan.sealerRole],
+      );
       sealerExists = result.rows[0]?.sealer === true;
-      modulesHaveLogins = result.rows[0]?.modules === true;
     } catch {
       throw databaseError(
         "POSTGRES_MIGRATION_PRIVILEGES_FAILED",
@@ -966,12 +1158,6 @@ class PostgresMigrationDatabaseSession implements MigrationDatabaseSession {
       throw databaseError(
         "POSTGRES_MIGRATION_SEALER_ROLE_MISSING",
         "The audit worker's sealer role does not exist. Provision the database roles again (ADR 0084 P4), then apply migrations; nothing was changed.",
-      );
-    }
-    if (!modulesHaveLogins) {
-      throw databaseError(
-        "POSTGRES_MIGRATION_MODULE_ROLES_MISSING",
-        "An installed module has no database login of its own. Provision the database roles again (ADR 0153), then apply migrations; nothing was changed.",
       );
     }
     try {

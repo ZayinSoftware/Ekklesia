@@ -57,6 +57,7 @@ cooperative. None of them constrains a module that is not:
 | `Object.freeze` on contexts and services | Prevents accidental mutation; a module can still reach the underlying objects |
 | The Module Database ABI v1 executor | A stable contract. `query` takes arbitrary SQL |
 | A database login for each module (ADR 0153) | Contains a module's mistakes and SQL injections to its own tables. Not a boundary against module code, which shares the process that holds every login's secret |
+| A module's migrations run as the owner of its tables (ADR 0153 §5) | A migration reaches its own module's tables only, in a process that loads no module code. What it does to them is not checked |
 | Capability registry | Explicit inter-module wiring, not access control |
 | Bounded stop/rollback deadlines (ADR 0020) | The platform stops *waiting*; module code is not cancelled or terminated |
 

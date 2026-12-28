@@ -136,6 +136,14 @@ class ScriptedDatabase implements MigrationDatabase {
           assertMigrationRole: async () => {
             events.push("role");
           },
+          assertModuleRoles: async () => {
+            events.push("module-roles");
+          },
+          asModule: async (_plan, moduleId, run) => {
+            events.push(`as:${moduleId}`);
+            await run();
+            events.push("as:end");
+          },
           reconcilePrivileges: async () => {
             events.push("reconcile");
           },

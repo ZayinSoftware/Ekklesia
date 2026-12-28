@@ -11,8 +11,11 @@ import {
 import {
   CORE_OBJECT_PREFIX,
   createPrivilegeReconciliationSql,
+  KNOWN_MODULES_DECLARATIONS,
   normalizeModulePrefixes,
   EXTENSION_MEMBER_CONDITION as notExtensionMember,
+  readKnownModulesSql,
+  tablesRoleOfSql,
 } from "./privileges.js";
 import {
   assertDatabaseName,
@@ -50,7 +53,7 @@ export interface DatabaseProvisioningInput {
 
 /**
  * The SQL that provisions an installation's owner, runtime, and sealer roles (ADR 0084 §1, §6, and
- * §7), and a login for each installed module (ADR 0153 §1 and §6), for the bootstrap superuser to run, normally through `psql` on the database container's own socket, so
+ * §7), and each module's two roles (ADR 0153 §1 and §6), for the bootstrap superuser to run, normally through `psql` on the database container's own socket, so
  * that no Ekklesia process ever holds the superuser's credential.
  *
  * One transaction, and idempotent: a clean database, an existing single-role database (every 0.2.x
@@ -73,12 +76,15 @@ export interface DatabaseProvisioningInput {
  *    **Each installed module's login** (ADR 0153 §1) is provisioned the same way, with a bound on its
  *    sessions, and refused below PostgreSQL 18. **A removed module's login is closed:** it keeps its
  *    marker and can't sign in, until the module is installed again.
+ *    **The owner of each module's tables** (ADR 0153 §1), of the installed modules and of the removed
+ *    ones that left tables, can't sign in. Core's owner role may act as it and inherits nothing from it.
  * 3. **The database.** `PUBLIC`, and every role but the database's owner, lose every right on it
  *    (`CONNECT` and `TEMPORARY`); each of these roles gets `CONNECT` only, so none can create
  *    schemas or temporary objects, and no other role can connect. Database-level `ekklesia.*`
  *    settings, which could pre-set the audit's flags, are removed.
- * 4. **Ownership.** Schema `public` and every object in it are given to the owner role. Extension
- *    members stay as their extension made them.
+ * 4. **Ownership.** Schema `public` and Core's objects are given to the owner role, and each module's to
+ *    the owner of that module's tables. No row is read or changed. Extension members stay as their
+ *    extension made them.
  * 5. **Grants.** The privilege manifest is applied (`createPrivilegeReconciliationSql`).
  *
  * The superuser itself is never altered, so pointing an installation back at it remains possible
@@ -130,6 +136,7 @@ DECLARE
   backup_verifier constant text := ${backupVerifier === undefined ? "NULL" : sqlLiteral(backupVerifier)};
   module_logins constant text[] := ARRAY[${moduleLogins}]::text[];
   module_login text;
+  ${KNOWN_MODULES_DECLARATIONS}
   role_entry record;
   member_entry record;
   setting_entry record;
@@ -153,9 +160,10 @@ BEGIN
   END IF;
   -- Core's functions for modules rely on it (ADR 0153 §4): an audit capture that waits for the commit
   -- runs as the role that made the change, not as the module's login.
-  IF cardinality(module_logins) > 0
+  ${readKnownModulesSql(database, modulePrefixes.map(moduleIdOfTablePrefix))}
+  IF cardinality(known_modules) > 0
      AND pg_catalog.current_setting('server_version_num')::integer < ${MODULE_LOGIN_POSTGRES_VERSION} THEN
-    RAISE EXCEPTION 'ekklesia provisioning: modules'' database logins need PostgreSQL 18 or later';
+    RAISE EXCEPTION 'ekklesia provisioning: modules'' database roles need PostgreSQL 18 or later';
   END IF;
 
   -- Everything provisioning is about to take over, it must recognise: Core's namespace, an
@@ -266,6 +274,36 @@ BEGIN
     EXECUTE format('ALTER ROLE %I WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL', role_entry.name);
   END LOOP;
 
+  -- The owner of each module's tables (ADR 0153 §1), installed or removed: it can't sign in, and only
+  -- Core's owner role may act as it, for that module's migrations and grants. Nothing is inherited.
+  FOR role_entry IN SELECT * FROM unnest(known_tables_roles, known_tables_markers) AS r(name, marker) LOOP
+    IF role_entry.name = current_user THEN
+      RAISE EXCEPTION 'ekklesia provisioning: a derived role name is the superuser running this';
+    END IF;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = role_entry.name) THEN
+      IF pg_catalog.shobj_description(
+           (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = role_entry.name), 'pg_authid')
+         IS DISTINCT FROM role_entry.marker THEN
+        RAISE EXCEPTION 'ekklesia provisioning: a role with a derived name exists and was not provisioned for this database';
+      END IF;
+      EXECUTE format('ALTER ROLE %I WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL', role_entry.name);
+    ELSE
+      EXECUTE format('CREATE ROLE %I WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT', role_entry.name);
+      EXECUTE format('COMMENT ON ROLE %I IS %L', role_entry.name, role_entry.marker);
+    END IF;
+    FOR member_entry IN
+      SELECT m.roleid::regrole::text AS granted, m.member::regrole::text AS member,
+             m.grantor::regrole::text AS grantor
+        FROM pg_catalog.pg_auth_members AS m
+       WHERE m.member = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = role_entry.name)
+          OR m.roleid = (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = role_entry.name)
+    LOOP
+      EXECUTE format('REVOKE %s FROM %s GRANTED BY %s',
+        member_entry.granted, member_entry.member, member_entry.grantor);
+    END LOOP;
+    EXECUTE format('GRANT %I TO %I WITH INHERIT FALSE, SET TRUE, ADMIN FALSE', role_entry.name, owner_role);
+  END LOOP;
+
   -- The backup role (ADR 0102 §6): provisioned with its credential; one that exists without it is
   -- brought to the same read-only shape, its password left as it is. Never dropped.
   IF backup_verifier IS NOT NULL OR EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = backup_role) THEN
@@ -342,53 +380,58 @@ BEGIN
   END IF;
   EXECUTE format('ALTER SCHEMA public OWNER TO %I', owner_role);
 
-  -- Tables, views, materialized views, and foreign tables; their indexes, and the sequences a
-  -- column owns, follow their table.
+  -- What is a module's by its name goes to the owner of that module's tables, and everything else to
+  -- Core's owner role. Tables, views, materialized views, and foreign tables; their indexes, and the
+  -- sequences a column owns, follow their table.
   FOR object IN
-    SELECT c.oid, c.relkind FROM pg_catalog.pg_class AS c
+    SELECT c.oid, c.relkind, owning.role FROM pg_catalog.pg_class AS c
+     CROSS JOIN LATERAL (SELECT ${tablesRoleOfSql("c.relname", "owner_role")} AS role) AS owning
      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
-       AND c.relowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = owner_role)
+       AND c.relowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = owning.role)
        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend AS ext
                         WHERE ext.classid = 'pg_catalog.pg_class'::regclass AND ext.objid = c.oid AND ext.deptype = 'e')
   LOOP
     EXECUTE format('ALTER %s %s OWNER TO %I',
       CASE object.relkind WHEN 'v' THEN 'VIEW' WHEN 'm' THEN 'MATERIALIZED VIEW'
                           WHEN 'f' THEN 'FOREIGN TABLE' ELSE 'TABLE' END,
-      object.oid::regclass, owner_role);
+      object.oid::regclass, object.role);
   END LOOP;
   -- Sequences no column owns.
   FOR object IN
-    SELECT c.oid FROM pg_catalog.pg_class AS c
+    SELECT c.oid, owning.role FROM pg_catalog.pg_class AS c
+     CROSS JOIN LATERAL (SELECT ${tablesRoleOfSql("c.relname", "owner_role")} AS role) AS owning
      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'S'
-       AND c.relowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = owner_role)
+       AND c.relowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = owning.role)
        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend AS d
                         WHERE d.classid = 'pg_catalog.pg_class'::regclass AND d.objid = c.oid
                           AND d.deptype IN ('a', 'i', 'e'))
   LOOP
-    EXECUTE format('ALTER SEQUENCE %s OWNER TO %I', object.oid::regclass, owner_role);
+    EXECUTE format('ALTER SEQUENCE %s OWNER TO %I', object.oid::regclass, object.role);
   END LOOP;
   -- Functions, procedures, and aggregates.
   FOR object IN
-    SELECT p.oid FROM pg_catalog.pg_proc AS p
+    SELECT p.oid, owning.role FROM pg_catalog.pg_proc AS p
+     CROSS JOIN LATERAL (SELECT ${tablesRoleOfSql("p.proname", "owner_role")} AS role) AS owning
      WHERE p.pronamespace = 'public'::regnamespace
-       AND p.proowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = owner_role)
+       AND p.proowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = owning.role)
        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend AS ext
                         WHERE ext.classid = 'pg_catalog.pg_proc'::regclass AND ext.objid = p.oid AND ext.deptype = 'e')
   LOOP
-    EXECUTE format('ALTER ROUTINE %s OWNER TO %I', object.oid::regprocedure, owner_role);
+    EXECUTE format('ALTER ROUTINE %s OWNER TO %I', object.oid::regprocedure, object.role);
   END LOOP;
   -- Enums, domains, ranges, and free-standing composite types. Array and multirange types, and a
   -- table's own row type, follow the type or table they belong to.
   FOR object IN
-    SELECT t.oid FROM pg_catalog.pg_type AS t
+    SELECT t.oid, owning.role FROM pg_catalog.pg_type AS t
+     CROSS JOIN LATERAL (SELECT ${tablesRoleOfSql("t.typname", "owner_role")} AS role) AS owning
      WHERE t.typnamespace = 'public'::regnamespace
-       AND t.typowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = owner_role)
+       AND t.typowner <> (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = owning.role)
        AND (t.typtype IN ('e', 'd', 'r')
             OR (t.typtype = 'c' AND (SELECT c.relkind FROM pg_catalog.pg_class AS c WHERE c.oid = t.typrelid) = 'c'))
        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_depend AS ext
                         WHERE ext.classid = 'pg_catalog.pg_type'::regclass AND ext.objid = t.oid AND ext.deptype = 'e')
   LOOP
-    EXECUTE format('ALTER TYPE %s OWNER TO %I', object.oid::regtype, owner_role);
+    EXECUTE format('ALTER TYPE %s OWNER TO %I', object.oid::regtype, object.role);
   END LOOP;
   -- Operators. Doctor reports any that exist (D10); they still belong to the owner, not the superuser.
   FOR object IN

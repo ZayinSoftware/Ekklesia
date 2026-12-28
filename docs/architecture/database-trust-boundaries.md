@@ -14,8 +14,9 @@
 - Tracking: issue #196, including its checkpoint 2 comment on the migration runner.
 - **Update (track M1, #400):** decided in
   [ADR 0153](decisions/0153-a-database-user-for-each-module.md), for release 0.2.15 and so earlier than
-  D8 planned. Each module has its login and its pool (§3 of that ADR); a module's migrations still run as
-  the owner role until its next part. How to use it is in
+  D8 planned. Each module has its login and its pool (§3 of that ADR), and its migrations run as the owner
+  of its own tables (§5). Where §2 to §7 here say that every module's tables belong to the owner role, or
+  that a module's migration runs as it, that is how it was before. How to use it is in
   [Database roles](../development/database-roles.md). Where it differs from this document, the ADR is
   right: module migrations keep one transaction with Core's (§7 expected not), and a module's login gets
   three delivery functions, not one (§11, *Track M1*).
@@ -474,6 +475,12 @@ can `RESET ROLE` (§14.4).
 - Recovery means replacing or removing the module package and running the command again.
 - Track M1's separate connections cannot share one transaction. It keeps all-or-nothing per module,
   and records a Core-only run first. That consequence is part of M1's own decision.
+
+> **As built (track M1, ADR 0153 §5):** a module's migrations no longer run as the owner role. Each one's
+> text is the body of a `SECURITY DEFINER` function that the owner of that module's tables owns, with a random
+> name, called once and dropped. PostgreSQL refuses `SET ROLE` and `RESET ROLE` there, so this keeps one
+> transaction for the whole run. That role reaches no table and no function of Core's, so the first two
+> points below no longer hold for migrations. The checks are still no sandbox.
 
 **What stays possible, stated plainly:**
 
@@ -1384,9 +1391,9 @@ P4-provisioned database):
 
 ### Track M1 — Per-module database roles (later; not #196)
 
-> **Decided in [ADR 0153](decisions/0153-a-database-user-for-each-module.md) (#400), and built in parts:**
-> the login and the pool are there, migrations come next. It keeps this scope, except that module
-> migrations run in the same transaction as Core's, each as its module's role.
+> **Decided in [ADR 0153](decisions/0153-a-database-user-for-each-module.md) (#400), and built:**
+> the login, the pool, and migrations that run as the module. It keeps this scope, except that module
+> migrations run in the same transaction as Core's, each as the owner of its module's tables.
 
 - **Scope:**
   - one login role per module, with credentials generated and stored by Core;

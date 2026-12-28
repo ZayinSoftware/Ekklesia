@@ -2674,6 +2674,14 @@ destructive behavior. Review those properties explicitly. Core is the only migra
 follows Drizzle's exact `--> statement-breakpoint` delimiter and never naively splits semicolons or
 falls back to non-transactional execution.
 
+**Your migrations run as your module** ([ADR
+0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §5): as the database role that owns
+your module's tables, and nothing else. PostgreSQL refuses a statement that reads, changes or refers to
+another module's table or one of Core's, and the whole run is rolled back. To fill a new column from another
+module's information, ask for it through a capability when your module starts, not in a migration. In a
+development database with one role for everything PostgreSQL refuses none of this, so try your migrations
+with [the separate roles](../development/database-roles.md#setting-up) before you release them.
+
 Core refuses, before anything commits, a module's migrations that (ADR 0084, phase P3):
 
 - **control the transaction:** `COMMIT`, `ROLLBACK`, `BEGIN`, `SAVEPOINT`, `PREPARE TRANSACTION`, and
@@ -2681,7 +2689,9 @@ Core refuses, before anything commits, a module's migrations that (ADR 0084, pha
   migration's text inside PL/pgSQL `EXECUTE`;
 - **change any of Core's objects,** even if they undo the change before they end. That includes a
   foreign key to a Core table (ADR 0074), and an index, trigger, policy, rule, or child table on one;
-- **create an object that would run with the database owner's privileges:** a `SECURITY DEFINER`
+- **create anything without your module's table prefix,** or with another module's: a table, view, sequence,
+  function or type (ADR 0153);
+- **create an object that would run with its owner's privileges:** a `SECURITY DEFINER`
   function, a rule, a view without `security_invoker`, a materialized view, an operator, a cast, an
   aggregate, a domain, a function not named with your module's table prefix, or a deferrable
   constraint trigger (it would run at commit). A deferrable foreign key is fine.
@@ -2689,8 +2699,8 @@ Core refuses, before anything commits, a module's migrations that (ADR 0084, pha
 Your own tables, indexes, sequences, constraints, enum and composite types, `security_invoker`
 views, and `SECURITY INVOKER` functions and triggers named with your prefix are allowed. The error
 names your module, and the whole run rolls back. [Database roles](../development/database-roles.md)
-lists every rule. These checks are not a sandbox: data changes are not checked, and your migrations
-remain trusted SQL.
+lists every rule. This isn't a sandbox: what your migrations do to your own data is not checked, and they
+are reviewed before release like the rest of your module.
 
 ## Module Database ABI v1
 

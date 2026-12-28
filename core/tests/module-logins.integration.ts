@@ -15,6 +15,7 @@ import {
   moduleDatabaseAccess,
   moduleLoginRoleMarker,
   moduleLoginRoleName,
+  moduleTablesRoleName,
   readDatabaseRoleDiagnosis,
   sqlIdentifier,
   sqlLiteral,
@@ -372,7 +373,8 @@ describe("provisioning again (ADR 0153 §6)", () => {
 });
 
 describe("two modules whose tables' names could not be told apart (ADR 0153)", () => {
-  /** Every module login of this database, and every grant on a module's table: what a refusal must leave. */
+  /** Every module login of this database, and every module's table with its owner and its grants: what a
+   * refusal must leave. */
   const rights = async (database: RestrictedDatabase) =>
     await withClient(
       database.adminUrl,
@@ -381,7 +383,7 @@ describe("two modules whose tables' names could not be told apart (ADR 0153)", (
           await client.query(
             `SELECT (SELECT array_agg(a.rolname || ' ' || a.rolcanlogin || ' ' || coalesce(a.rolpassword, '') ORDER BY a.rolname)
                        FROM pg_authid AS a WHERE starts_with(a.rolname, $1)) AS logins,
-                    (SELECT array_agg(c.relname || ' ' || coalesce(c.relacl::text, '') ORDER BY c.relname)
+                    (SELECT array_agg(c.relname || ' ' || pg_get_userbyid(c.relowner) || ' ' || coalesce(c.relacl::text, '') ORDER BY c.relname)
                        FROM pg_class AS c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
                         AND NOT starts_with(c.relname, 'ekklesia_core_')) AS tables`,
             [`${database.name}_module_`],
@@ -440,10 +442,21 @@ describe("two modules whose tables' names could not be told apart (ADR 0153)", (
         "CREATE TABLE songs_import_rows (id int); INSERT INTO songs_import_rows VALUES (7)",
       ),
     );
-    await migrate(database, ["songs"]);
+    // Made by hand, so provisioning gives it to its module (ADR 0153 §1).
+    await install(database, ["songs"]);
     return database;
   }
   const TAKEN = "SELECT id FROM songs_import_rows";
+  const ownerOfTaken = async (database: RestrictedDatabase) =>
+    await withClient(
+      database.adminUrl,
+      async (client) =>
+        (
+          await client.query<{ owner: string }>(
+            "SELECT pg_get_userbyid(relowner)::text AS owner FROM pg_class WHERE relname = 'songs_import_rows'",
+          )
+        ).rows[0]?.owner,
+    );
   const pair = "cannot be told apart: songs and songs-import.";
 
   it("aren't installed together, and each table stays its module's, with that one installed, removed and installed again", async () => {
@@ -451,6 +464,7 @@ describe("two modules whose tables' names could not be told apart (ADR 0153)", (
     const own = moduleUrlFor(database.runtimeUrl, "songs");
     expect(await sqlState(own, TAKEN)).toBeUndefined();
 
+    expect(await ownerOfTaken(database)).toBe(moduleTablesRoleName(database.name, "songs"));
     const before = await rights(database);
     expect(await provisioningRefusal(database, ["songs", "songs-import"])).toContain(pair);
     await expect(migrate(database, ["songs", "songs-import"])).rejects.toMatchObject({
@@ -467,6 +481,7 @@ describe("two modules whose tables' names could not be told apart (ADR 0153)", (
     expect(await rights(database)).toEqual(before);
 
     await install(database, []);
+    expect(await ownerOfTaken(database)).toBe(moduleTablesRoleName(database.name, "songs"));
     expect(await sqlState(own)).toBe("28P01");
     expect(await sqlState(database.runtimeUrl, TAKEN)).toBe("42501");
     const removed = await rights(database);
@@ -538,8 +553,13 @@ describe("two modules whose tables' names could not be told apart (ADR 0153)", (
       expect(checks["database.privileges"]?.status, String(installed)).toBe("failure");
     }
     expect(await rights(database)).toEqual(before);
-    // Two removed modules concern nobody, and don't keep the others from being provisioned.
+    // Two removed modules don't keep the others from being provisioned. The table that could be either's is
+    // nobody's: it goes to Core's owner role, and neither can come back.
     expect(await provisioningRefusal(database, ["calendar"])).toBeUndefined();
+    expect(await ownerOfTaken(database)).toBe(database.roles.owner);
+    expect(statuses(await doctor(database, ["calendar"]))).toEqual(PASS);
+    await install(database, ["calendar"]);
+    expect(await provisioningRefusal(database, ["songs"])).toContain(pair);
     expect(await sqlState(database.runtimeUrl, TAKEN)).toBe("42501");
   });
 });

@@ -88,13 +88,13 @@ and `EKKLESIA_TLS_DIR` in `deploy/.env` move the directories.
 
 ### Database roles
 
-The database has five identities (ADR 0084, ADR 0102 §6), and one more for each installed module (ADR
-0153). Each credential reaches only what uses it:
+The database has five identities (ADR 0084, ADR 0102 §6), and two more for each module (ADR 0153).
+Each credential reaches only what uses it:
 
 | Role | Credential in | Used by | Can |
 | --- | --- | --- | --- |
 | Bootstrap superuser (`POSTGRES_USER`) | `postgres.env` | `postgres` itself; provisioning, through the container's socket | Everything. No Ekklesia service ever receives it. |
-| Owner, `<POSTGRES_DB>_owner` | `migrations.env` | `migrations` (and `provision`, which only prints SQL) | Own the schema and everything in it: apply migrations, grant |
+| Owner, `<POSTGRES_DB>_owner` | `migrations.env` | `migrations` (and `provision`, which only prints SQL) | Own the schema and everything of Core's in it: apply migrations, grant. For a module's migrations it acts as the owner of that module's tables |
 | Runtime, `<POSTGRES_DB>_runtime` | `ekklesia.env` | `api`, `migrate` | Read and write data, through exactly the privileges Core's manifest lists. No DDL, ownership, `TRUNCATE`, or server access. Appends audit records through the definer function only. |
 | Sealer, `<POSTGRES_DB>_sealer` | `audit.env` | `audit` | Seal the audit and record checkpoints: insert links, move the sealer's progress, call the re-baseline and the checkpoint functions. Reads no identity or module table. |
 | Backup, `<POSTGRES_DB>_backup` | `backup.env` | backups (slice S6); `provision` hashes its password | Read every table, through one membership of `pg_read_all_data`, which it inherits and can never `SET ROLE` to. It can change no table: it owns nothing, holds no grant but `CONNECT`, cannot create temporary objects, use a sequence, or run a privileged routine, and does not bypass row-level security. Like every role that can connect, it can still take advisory locks, send notifications, and create large objects; Doctor counts any large object it owns. It cannot read large objects, which `pg_read_all_data` does not cover: Ekklesia stores none, and Doctor fails while one exists, because `pg_dump` as this role would fail rather than leave it out. `pg_dump` works as it otherwise. The API refuses to start with its credential in its environment, so neither the API nor a module can hold it. Needs PostgreSQL 16 or later. |
@@ -161,9 +161,10 @@ same state. It never alters the superuser and never runs a migration.
 
 **Run it again whenever a module is added or removed,** before the migrations (ADR 0153). It makes the
 login of each module in module storage, and closes the login of one that is no longer there: it can't
-sign in, and has no password. Only provisioning does either. `apply-migrations.js` refuses and changes
-nothing (`MIGRATION_MODULE_ROLES_MISSING`) while those logins and module storage don't agree, and the
-API does not start a module that has no login of its own. With the installer, none of this is yours to
+sign in, and has no password. It also gives every module's tables to a role of that module's, which can't
+sign in and which its migrations run as. Only provisioning does any of this. `apply-migrations.js` refuses
+and changes nothing (`MIGRATION_MODULE_ROLES_MISSING`) while the roles and module storage don't agree, or
+a module's tables belong to somebody else, and the API does not start a module that has no login of its own. With the installer, none of this is yours to
 do.
 
 **The backup role** is provisioned when `backup.env` exists, which the provision service reads only
@@ -2748,7 +2749,7 @@ end is part of it.
    `scripts/module-tables.sh` copies every module's tables to `module-change/tables`, and puts them back
    once in a transaction that is rolled back, so the way back is known to work.
    The package is put in module storage, or taken out of it. The database is provisioned again, which
-   makes the module's own login or closes it ([Database roles](#database-roles)). The approved
+   makes the module's own database roles or closes its login ([Database roles](#database-roles)). The approved
    migrations are applied, in one transaction, and no others.
 4. **The API starts behind a closed door:** the file `closed` in `module-requests/told`. It starts every
    module, says so with the file `started` in `module-requests/asked`, and answers nobody. Doctor has to
@@ -2757,10 +2758,10 @@ end is part of it.
    door opened.
 6. **The modules record** names what is installed, and the journal goes.
 
-**Anything that fails before it is decided is undone:** module storage as it was, the modules' database
-logins with it, every module's tables as they were, the migration history with them, and the API started
-again. The tables go back in one
-transaction, which changes nothing when something that is no module's would be lost with them.
+**Anything that fails before it is decided is undone:** module storage as it was, every module's tables as
+they were, the migration history with them, the modules' database roles, and the API started again. The
+tables go back in one transaction, which changes nothing when something that is no module's would be lost
+with them. Provisioning then gives them to their modules again.
 **Once it is decided it is only ever finished,** since people may be using it.
 
 **What a module does as it starts.** Every module starts before the decision, and any of them may write
@@ -3275,8 +3276,8 @@ image, during a maintenance window:
 4. **Change `DATABASE_URL` in `ekklesia.env`** to the runtime role's URL. The running API keeps its
    old connection until it restarts.
 5. **Provision:** `bash scripts/provision-database.sh`. In one transaction it creates the three roles
-   and each installed module's login, gives schema `public` and everything in it to the owner role, and applies the grants. If it
-   refuses, nothing changed: it names the cause.
+   and each module's own, gives schema `public` and everything of Core's to the owner role and each module's
+   tables to that module's, and applies the grants. If it refuses, nothing changed: it names the cause.
 6. **Apply migrations as the owner:** `docker compose run --rm migrations node core/dist/cli/apply-migrations.js`.
    It applies anything pending and reconciles the grants again, which changes nothing new.
 7. **Restart:** `docker compose -f compose.yaml -f compose.proxy.yaml up -d --wait`. The API now
@@ -3335,7 +3336,8 @@ The installer does this itself. By hand, during a maintenance window, in this or
 3. **Change `EKKLESIA_IMAGE`** to the new release and pull it.
 4. **Stop the API:** `docker compose stop api`. The next step takes modules' tables from the role the old
    API reads them as.
-5. **Provision:** `bash scripts/provision-database.sh`. It makes each installed module's login.
+5. **Provision:** `bash scripts/provision-database.sh`. It makes each installed module's login, and gives
+   every module its tables. No row is read or changed.
 6. **Plan, then apply:** `docker compose run --rm migrations`, then
    `docker compose run --rm migrations node core/dist/cli/apply-migrations.js`.
 7. **Restart:** `docker compose -f compose.yaml -f compose.proxy.yaml up -d --wait`.
@@ -3669,8 +3671,8 @@ one way or the other. The installer's rollback does all of this itself, from the
 - **Roll forward** (preferred): put the new image back, run `bash scripts/provision-database.sh`, and
   `up -d --wait`.
 - **Roll back deliberately:** with the previous image and the API stopped, run
-  `bash scripts/provision-database.sh`. It gives the runtime role modules' tables again. Modules' logins
-  stay, unused.
+  `bash scripts/provision-database.sh`. It gives the owner role and the runtime role modules' tables again.
+  Modules' own roles stay, unused.
 
 ### Recovering suspended permission records
 

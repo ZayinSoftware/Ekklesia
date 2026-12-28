@@ -29023,12 +29023,12 @@ module_place() {
 }
 
 # module_provision: a database login of its own for each module in module storage, and every other
-# module's closed (ADR 0153 §6). Before module_migrate, which makes no login, and applies nothing while
-# one is missing.
+# module's closed; and each module's tables given to the role that owns them (ADR 0153 §6). Before
+# module_migrate, which makes no role, and applies nothing while one is missing.
 module_provision() {
   provision_database >"$state_directory/logs/module-provision.log" 2>&1 || {
     tail -n 5 -- "$state_directory/logs/module-provision.log" >&2
-    die "the modules' database logins could not be brought in line with module storage."
+    die "the modules' database roles could not be brought in line with module storage."
   }
 }
 
@@ -29188,11 +29188,10 @@ module_put_back() {
   esac
   sync -- "$storage"
   module_put_tables_back
-  # The modules' logins and their rights as they were, too.
-  if [[ "$module_verb" != restart ]]; then
-    module_provision
-    module_migrate_undone
-  fi
+  # The modules' database roles and their rights as they were, too. After a restart as well: what was put
+  # back belongs to Core's owner role until provisioning gives it to its module again.
+  module_provision
+  module_migrate_undone
   module_change_set step undone
 }
 

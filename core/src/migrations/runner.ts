@@ -1,5 +1,5 @@
-import { moduleTablePrefix } from "@ekklesia/contracts";
-import { overlappingModules } from "../database/module-roles.js";
+import { type ModuleId, moduleTablePrefix } from "@ekklesia/contracts";
+import { overlappingModules, owningModulePrefix } from "../database/module-roles.js";
 import type {
   DiscoveredModuleMigration,
   ModuleMigrationAggregate,
@@ -66,6 +66,22 @@ export interface MigrationTransaction {
    * (ADR 0084 §1). Required only when the caller asks for privileges to be reconciled.
    */
   assertMigrationRole?(plan: MigrationPrivilegePlan): Promise<void>;
+  /**
+   * Split-role mode: confirms, before anything changes, that every module that is installed or has
+   * left tables has its database roles, and that what is a module's belongs to the owner of its tables
+   * (ADR 0153 §6). Only provisioning can repair that, so the run stops and names it.
+   */
+  assertModuleRoles?(plan: MigrationPrivilegePlan): Promise<void>;
+  /**
+   * Split-role mode: until `run` is done, `executeMigrationSql` runs what it is given as the owner of
+   * this module's tables, who may create in schema `public` only for as long (ADR 0153 §5). What the
+   * module's migrations set for the session is undone at the end.
+   */
+  asModule?(
+    plan: MigrationPrivilegePlan,
+    moduleId: string,
+    run: () => Promise<void>,
+  ): Promise<void>;
   /** Brings every grant to exactly the privilege manifest, inside this transaction (ADR 0084 §2). */
   reconcilePrivileges?(plan: MigrationPrivilegePlan): Promise<void>;
   /**
@@ -89,6 +105,11 @@ export interface MigrationTransaction {
    */
   findDisallowedModuleObjects?(modulePrefixes: readonly string[]): Promise<readonly string[]>;
   /**
+   * Every relation, function and type in schema `public`, by name. The runner compares what is there
+   * before and after a module's migrations: what they add must carry that module's prefix.
+   */
+  readSchemaObjects?(): Promise<readonly SchemaObject[]>;
+  /**
    * Protections intact at commit (P3): the security audit's integrity check, and in split-role mode
    * the privilege comparison, inside this transaction after reconciliation. Each problem as one
    * sanitized line; empty when everything holds.
@@ -101,6 +122,15 @@ export interface MigrationTransaction {
    * against a database whose audit store does not exist yet records nothing.
    */
   recordAppliedMigrations?(input: MigrationAuditInput): Promise<void>;
+}
+
+/** Something in schema `public`: catalog identifiers only. */
+export interface SchemaObject {
+  readonly kind: "function" | "relation" | "type";
+  /** Its own name, which says whose it is. */
+  readonly name: string;
+  /** The name with a function's argument types, for a message. */
+  readonly described: string;
 }
 
 /** What the protections check before commit covers (database trust boundaries P3). */
@@ -121,8 +151,8 @@ export interface MigrationAuditInput {
  * the role, and installed modules' table prefixes, that grants are reconciled for.
  */
 export interface MigrationPrivilegePlan {
-  /** The database, which names each installed module's login (ADR 0153 §1). Reconciliation refuses
-   * while one of them does not exist. */
+  /** The database, which names each module's roles (ADR 0153 §1). The run refuses while one of them
+   * does not exist. */
   readonly databaseName: string;
   readonly ownerRole: string;
   readonly runtimeRole: string;
@@ -258,7 +288,7 @@ const errorMessages: Readonly<Record<MigrationRunnerErrorCode, string>> = Object
   MIGRATION_MODULE_IDS_OVERLAP:
     "Two modules have names from which their tables' names could not be told apart; nothing was applied. A removed module counts, because its tables stay. Take one of them out of module storage.",
   MIGRATION_MODULE_ROLES_MISSING:
-    "An installed module has no database login of its own, so its grants cannot be reconciled; nothing was committed. Provision the database roles again (ADR 0153: the reference deployment's scripts/provision-database.sh, or pnpm database:provision), then apply migrations.",
+    "A module does not have the database roles it needs, or its tables do not belong to them; nothing was applied. Provision the database roles again (ADR 0153: the reference deployment's scripts/provision-database.sh, or pnpm database:provision), then apply migrations.",
   MIGRATION_OBJECTS_NOT_ALLOWED:
     "A module migration created an object no module may create; nothing was committed (database trust boundaries P3).",
   MIGRATION_PLAN_CHANGED:
@@ -335,6 +365,30 @@ function runnerError(
   return new MigrationRunnerError(code, context);
 }
 
+/**
+ * What a module's migrations added that doesn't carry the module's prefix (ADR 0153 §5): a grant, and
+ * whose tables they are, follow the name, so another module's name would hand it to that module.
+ */
+function wronglyNamedObjects(
+  before: readonly SchemaObject[],
+  after: readonly SchemaObject[],
+  modulePrefix: string,
+  knownPrefixes: readonly string[],
+): readonly string[] {
+  const key = (object: SchemaObject) => `${object.kind} ${object.described}`;
+  const existing = new Set(before.map(key));
+  return after
+    .filter(
+      (object) =>
+        !existing.has(key(object)) &&
+        owningModulePrefix(object.name, [...knownPrefixes, modulePrefix]) !== modulePrefix,
+    )
+    .map(
+      (object) =>
+        `${object.kind[0]?.toUpperCase()}${object.kind.slice(1)} public.${object.described} does not carry the module's own prefix, ${modulePrefix}.`,
+    );
+}
+
 /** Consecutive pending migrations of one source: Core first, then each module, as discovered. */
 function groupBySource(pending: readonly DiscoveredModuleMigration[]): readonly {
   readonly moduleId: string;
@@ -363,15 +417,20 @@ function inventoryModulePrefixes(aggregate: ModuleMigrationAggregate): readonly 
       .map((module) => module.moduleId)
       .filter((moduleId) => moduleId !== CORE_MIGRATION_SOURCE_ID),
   ]);
-  const prefixes: string[] = [];
-  for (const id of [...ids].sort()) {
-    try {
-      prefixes.push(moduleTablePrefix(id));
-    } catch {
-      // Not a valid module id, so never a real installed module's: no prefix is admitted for it.
-    }
-  }
-  return Object.freeze(prefixes);
+  return modulePrefixesOf([...ids].sort());
+}
+
+function modulePrefixesOf(moduleIds: readonly string[]): readonly string[] {
+  return Object.freeze(
+    moduleIds.flatMap((id) => {
+      try {
+        return [moduleTablePrefix(id as ModuleId)];
+      } catch {
+        // Not a valid module id, so never a real installed module's: no prefix is admitted for it.
+        return [];
+      }
+    }),
+  );
 }
 
 /**
@@ -784,7 +843,8 @@ export async function applyModuleMigrations(
     const releaseCore = releaseCoreAfterRun(applied, pending);
 
     let executingIdentity: string | undefined;
-    let stage: "audit" | "migrations" | "privileges" | "protections" | "role" = "role";
+    let stage: "audit" | "migrations" | "module-roles" | "privileges" | "protections" | "role" =
+      "role";
     let unsupported = false;
     let refusal: MigrationRunnerError | undefined;
     const refuse = (error: MigrationRunnerError): never => {
@@ -824,12 +884,16 @@ export async function applyModuleMigrations(
         if (privileges !== undefined) {
           if (
             transaction.assertMigrationRole === undefined ||
+            transaction.assertModuleRoles === undefined ||
+            transaction.asModule === undefined ||
             transaction.reconcilePrivileges === undefined
           ) {
             unsupported = true;
             throw runnerError("MIGRATION_CONFIGURATION_INVALID");
           }
           await transaction.assertMigrationRole(privileges);
+          stage = "module-roles";
+          await transaction.assertModuleRoles(privileges);
         }
         stage = "migrations";
         if (pending.length > 0) {
@@ -864,19 +928,29 @@ export async function applyModuleMigrations(
             guarded && transaction.readCoreObjectState !== undefined
               ? await safetyCheck(() => transaction.readCoreObjectState?.())
               : undefined;
-          for (const migration of group.migrations) {
-            executingIdentity = migration.identity;
-            // PostgreSQL parses the batch, not this runner. Drizzle's `--> statement-breakpoint`
-            // lines are ordinary `--` comments to the server, so sending the migration whole keeps
-            // the marker's bytes meaningful wherever they legitimately appear — inside a string
-            // literal, a dollar-quoted function body, a quoted identifier, or a comment — while a
-            // literal `split` on those bytes tore such a migration into fragments that were no
-            // longer valid SQL. Deliberately not a homegrown SQL lexer and not a new parser
-            // dependency: the database already has the only correct parser.
-            await transaction.executeMigrationSql(migration.sql);
-            await transaction.insertAppliedMigration(freezeHistoryInsert(migration));
+          const objectsBefore = guarded
+            ? await safetyCheck(() => transaction.readSchemaObjects?.())
+            : undefined;
+          const migrate = async (): Promise<void> => {
+            for (const migration of group.migrations) {
+              executingIdentity = migration.identity;
+              // PostgreSQL parses the batch, not this runner. Drizzle's `--> statement-breakpoint`
+              // lines are ordinary `--` comments to the server, so sending the migration whole keeps
+              // the marker's bytes meaningful wherever they legitimately appear — inside a string
+              // literal, a dollar-quoted function body, a quoted identifier, or a comment — while a
+              // literal `split` on those bytes tore such a migration into fragments that were no
+              // longer valid SQL. Deliberately not a homegrown SQL lexer and not a new parser
+              // dependency: the database already has the only correct parser.
+              await transaction.executeMigrationSql(migration.sql);
+              await transaction.insertAppliedMigration(freezeHistoryInsert(migration));
+            }
+            executingIdentity = undefined;
+          };
+          if (guarded && privileges !== undefined && transaction.asModule !== undefined) {
+            await transaction.asModule(privileges, group.moduleId, migrate);
+          } else {
+            await migrate();
           }
-          executingIdentity = undefined;
           if (!guarded) {
             continue;
           }
@@ -896,6 +970,23 @@ export async function applyModuleMigrations(
               refuse(
                 runnerError("MIGRATION_OBJECTS_NOT_ALLOWED", {
                   details: found,
+                  moduleId: group.moduleId,
+                }),
+              );
+            }
+          }
+          const [modulePrefix] = modulePrefixesOf([group.moduleId]);
+          if (objectsBefore !== undefined && modulePrefix !== undefined) {
+            const misnamed = wronglyNamedObjects(
+              objectsBefore,
+              (await safetyCheck(() => transaction.readSchemaObjects?.())) ?? [],
+              modulePrefix,
+              [...modulePrefixes, ...modulePrefixesOf(retained.map((module) => module.moduleId))],
+            );
+            if (misnamed.length > 0) {
+              refuse(
+                runnerError("MIGRATION_OBJECTS_NOT_ALLOWED", {
+                  details: misnamed,
                   moduleId: group.moduleId,
                 }),
               );
@@ -956,14 +1047,18 @@ export async function applyModuleMigrations(
       if (stage === "audit") {
         throw runnerError("MIGRATION_AUDIT_FAILED");
       }
-      if (stage === "privileges") {
-        const { code } = error as { code?: unknown };
+      if (stage === "module-roles") {
         throw runnerError(
-          code === "POSTGRES_MIGRATION_SEALER_ROLE_MISSING"
+          (error as { code?: unknown }).code === "POSTGRES_MIGRATION_MODULE_ROLES_MISSING"
+            ? "MIGRATION_MODULE_ROLES_MISSING"
+            : "MIGRATION_SAFETY_CHECK_FAILED",
+        );
+      }
+      if (stage === "privileges") {
+        throw runnerError(
+          (error as { code?: unknown }).code === "POSTGRES_MIGRATION_SEALER_ROLE_MISSING"
             ? "MIGRATION_SEALER_ROLE_MISSING"
-            : code === "POSTGRES_MIGRATION_MODULE_ROLES_MISSING"
-              ? "MIGRATION_MODULE_ROLES_MISSING"
-              : "MIGRATION_PRIVILEGES_FAILED",
+            : "MIGRATION_PRIVILEGES_FAILED",
         );
       }
       if ((error as { code?: unknown }).code === "POSTGRES_MIGRATION_TRANSACTION_LOST") {

@@ -359,7 +359,8 @@ async function insertAccount(cluster: Cluster, id: string): Promise<void> {
 
 /** How many times the template handled `created` for an Account, and the probe saw it. */
 async function deliveries(cluster: Cluster, accountId: string) {
-  const url = ownerUrl(cluster);
+  // Core's tables and two modules' together, which only the superuser reads (ADR 0153).
+  const url = cluster.url(adminUser, adminPassword);
   const [template] = await query<{ n: string }>(
     url,
     `SELECT count(*)::text AS n FROM example_handled_account_events AS h
