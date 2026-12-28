@@ -1,6 +1,7 @@
 import {
   capabilityIdSchema,
   EMPTY_MODULE_SECRET_SOURCE,
+  isClassifiedManifest,
   isVersionCompatible,
   logicalBucketIdSchema,
   type ModuleSecretSource,
@@ -559,12 +560,12 @@ async function readPermissionReviewForRuntime(
   }
 }
 
-/** The scope types a set of modules declares (manifest version 10), as `apps/api`'s
+/** The scope types a set of modules declares (manifest version 10 and later), as `apps/api`'s
  * `declaredScopeTypesOf(scopeDirectoryModules(...))` reads them. */
 function scopeTypesDeclaredBy(modules: readonly DiscoveredModule[]): ReadonlySet<string> {
   return new Set(
     modules.flatMap((module) =>
-      module.manifest.manifestVersion === 10
+      isClassifiedManifest(module.manifest)
         ? (module.manifest.scopeTypes as readonly { readonly id: string }[]).map((type) => type.id)
         : [],
     ),

@@ -1,12 +1,12 @@
 {
-  "manifestVersion": 10,
+  "manifestVersion": 11,
   "id": "example",
   "name": "Example Module",
   "description": "A minimal Ekklesia module template with backend behavior and optional primary and display UI.",
   "version": "0.1.0",
   "compatibility": {
-    "platform": ">=0.2.12 <0.3.0",
-    "moduleSdk": ">=0.2.12 <0.3.0"
+    "platform": ">=0.2.14 <0.3.0",
+    "moduleSdk": ">=0.2.14 <0.3.0"
   },
   "database": {
     "abi": 1
@@ -20,18 +20,24 @@
   "permissions": [
     {
       "id": "example.records.read",
+      "label": "Records",
+      "access": "read",
       "baseline": "restricted",
       "description": "Read example records.",
       "protection": "internal"
     },
     {
       "id": "example.display.view",
+      "label": "Display",
+      "access": "read",
       "baseline": "restricted",
       "description": "View the example full-screen display.",
       "protection": "internal"
     },
     {
       "id": "example.notes.read",
+      "label": "Notes",
+      "access": "read",
       "baseline": "restricted",
       "description": "Read the notes on example boards.",
       "protection": "internal",
@@ -40,6 +46,8 @@
     },
     {
       "id": "example.boards.members.manage",
+      "label": "Board members",
+      "access": "write",
       "baseline": "restricted",
       "description": "Add and remove the members of example boards.",
       "protection": "internal",
@@ -52,6 +60,8 @@
       "description": "One board of example notes."
     }
   ],
+  "externalConnections": [],
+  "dataReadableBy": [],
   "configuration": [
     {
       "key": "greeting",

@@ -8,7 +8,7 @@ The reader it is built on is task 7's ([snapshot-reader.md](snapshot-reader.md))
 
 ## What a module gets
 
-A module receives these only if its manifest (version 10) declares `account.events` and uses
+A module receives these only if its manifest (version 10 or later) declares `account.events` and uses
 `database: { abi: 1 }`:
 
 | Where | What |
