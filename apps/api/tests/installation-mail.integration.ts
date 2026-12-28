@@ -39,6 +39,7 @@ import {
   dropRestrictedDatabase,
   ownerUrlFor,
   privilegesFor,
+  restrictedDatabaseFor,
 } from "./support/restricted-database.js";
 
 /**
@@ -395,6 +396,7 @@ describe.sequential("Settings → Email against two relays, without a restart", 
       createApiRuntimeConfig(
         {
           databaseUrl: url,
+          moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
           host: "127.0.0.1",
           identity: {
             baseUrl: origin,
@@ -595,6 +597,7 @@ describe.sequential("Settings → Email against two relays, without a restart", 
       coreMigrationsDirectory,
       databaseEnvironment: "development",
       databaseUrl: url,
+      moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
       mailDirectory,
       moduleDiscovery: {
         moduleSdkVersion: "0.1.0",

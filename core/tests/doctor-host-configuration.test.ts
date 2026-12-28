@@ -163,6 +163,7 @@ function dependencies(overrides: Partial<DoctorDependencies> = {}): DoctorDepend
         modules.flatMap((discovered) => [...discovered.manifest.permissions]),
       ),
     ),
+    checkModuleSignIns: vi.fn(async () => Object.freeze([])),
     createMigrationDatabase: vi.fn(() => {
       throw new Error("not used");
     }),

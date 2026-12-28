@@ -483,6 +483,11 @@ db_sealer_password="${BASH_REMATCH[1]}"
 [[ "$backup_url" =~ ^postgresql://ekklesia_backup:([0-9a-f]+)@postgres:5432/ekklesia$ ]] ||
   fail "gen-secrets.sh did not print the backup role's EKKLESIA_BACKUP_DATABASE_URL."
 db_backup_password="${BASH_REMATCH[1]}"
+# What each installed module's own database password is made from (ADR 0153): only in
+# module-database.env, which the API, `migrate`, and provisioning read.
+module_database_secret="$(secret EKKLESIA_MODULE_DATABASE_SECRET)"
+[[ "$module_database_secret" =~ ^[0-9a-f]{64}$ ]] ||
+  fail "gen-secrets.sh did not print EKKLESIA_MODULE_DATABASE_SECRET."
 [[ "$(printf '%s\n' "$postgres_password" "$db_runtime_password" "$db_owner_password" "$db_sealer_password" \
   "$db_backup_password" | sort -u | wc -l)" == 5 ]] || fail "gen-secrets.sh reused a database password."
 s3_access_key="$(secret S3_ACCESS_KEY)"
@@ -496,7 +501,7 @@ if [[ "$scenario" == upgrade ]]; then
 fi
 # Masked in any diagnostics below, along with anything else that looks like a credential.
 COMPOSE_DIAGNOSTICS_SECRETS=("$postgres_password" "$db_runtime_password" "$db_owner_password" "$db_sealer_password"
-  "$db_backup_password" "$s3_access_key" "$s3_secret_key" "$identity_secret")
+  "$db_backup_password" "$module_database_secret" "$s3_access_key" "$s3_secret_key" "$identity_secret")
 
 mkdir -p "$work/env"
 # set_env <file> <key> <value>: replaces an uncommented KEY= line, keeping the value byte-exact.
@@ -509,7 +514,7 @@ set_env() {
   ' "$1" >"$1.next"
   mv "$1.next" "$1"
 }
-for name in ekklesia audit backup migrations postgres object-storage; do
+for name in ekklesia audit backup migrations module-database postgres object-storage; do
   cp "deploy/env/${name}.env.example" "$work/env/${name}.env"
 done
 ekklesia_env="$work/env/ekklesia.env"
@@ -521,6 +526,7 @@ set_env "$work/env/audit.env" EKKLESIA_DATABASE_CA "${database_ca_line#EKKLESIA_
 # The read-only backup role's connection, as an installation made by the installer always has
 # (ADR 0102 §6); provisioning reads it, and nothing else does yet.
 set_env "$work/env/backup.env" EKKLESIA_BACKUP_DATABASE_URL "$backup_url"
+set_env "$work/env/module-database.env" EKKLESIA_MODULE_DATABASE_SECRET "$module_database_secret"
 set_env "$work/env/migrations.env" EKKLESIA_MIGRATION_DATABASE_URL "$owner_url"
 set_env "$work/env/migrations.env" EKKLESIA_DATABASE_CA "${database_ca_line#EKKLESIA_DATABASE_CA=}"
 set_env "$ekklesia_env" EKKLESIA_IDENTITY_BASE_URL "https://${hostname}"
@@ -823,10 +829,14 @@ if [[ "$scenario" == upgrade ]]; then
   if [[ -n "$rollback_image" ]]; then
     step "Rollback rehearsal: the previous image against the upgraded database"
     set_env "$work/compose.env" EKKLESIA_IMAGE "$rollback_image"
+    # A release from before ADR 0153 reaches modules' tables as the runtime role, which this release
+    # took them from. Its own provisioning gives them back, as deploy/README.md says.
+    provision_roles || fail "the previous image's provisioning failed on the upgraded database."
     recreate_api
     upgrade_checks || fail "upgrade checks failed on the previous image after the upgrade."
     step "Rolling forward again to this image"
     set_env "$work/compose.env" EKKLESIA_IMAGE "$image"
+    provision_roles || fail "provisioning after rolling forward again failed."
     recreate_api
     upgrade_checks || fail "upgrade checks failed after rolling forward again."
   fi
@@ -978,6 +988,29 @@ plan_output() {
   "${compose[@]}" run --rm --no-deps migrations 2>&1 || fail "migration planning failed."
 }
 
+# module_logins <condition>: the module's own database login where <condition> holds, or nothing. Read
+# from pg_authid by what provisioning wrote on the role, never by a name made here (ADR 0153).
+module_logins() {
+  psql_as_superuser "SELECT coalesce(string_agg(rolname, ','), '') FROM pg_authid WHERE shobj_description(oid, 'pg_authid') LIKE '%purpose=module; module=${module_id}; database=ekklesia' AND ($1)"
+}
+
+# expect_module_login_open: provisioning made the installed module's login, which can sign in with its
+# password and holds no privileged attribute, no membership, and nothing it owns.
+expect_module_login_open() {
+  local login
+  login="$(module_logins "rolcanlogin AND rolpassword IS NOT NULL AND NOT (rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls)")"
+  [[ -n "$login" && "$login" != *,* ]] || fail "the installed module has no database login of its own."
+  [[ "$(psql_as_superuser "SELECT (SELECT count(*) FROM pg_auth_members WHERE member = '${login}'::regrole OR roleid = '${login}'::regrole) + (SELECT count(*) FROM pg_class WHERE relowner = '${login}'::regrole)")" == 0 ]] ||
+    fail "the module's database login has a membership, or owns something."
+}
+
+# expect_module_login_closed: the login of a module that is not installed can't sign in, and has no
+# password.
+expect_module_login_closed() {
+  [[ -n "$(module_logins "NOT rolcanlogin AND rolpassword IS NULL")" && -z "$(module_logins "rolcanlogin")" ]] ||
+    fail "the removed module's database login is still open."
+}
+
 if [[ "$topology" == split ]]; then
   step "Booting the generic image with empty module storage"
   module_check absent || fail "the image without modules did not run module-free."
@@ -985,13 +1018,23 @@ if [[ "$topology" == split ]]; then
   step "Rejecting an invalid package before installation"
   reject_invalid_package
 
-  step "Installing the test module into module storage, migrating explicitly, and restarting the API"
+  step "Installing the test module into module storage, provisioning its database login, migrating explicitly, and restarting the API"
   install_module_and_migrate() {
     install_test_module
-    local plan
+    local plan refused
     plan="$(plan_output)"
     grep -q "^- \\[pending\\] ${module_id}:" <<<"$plan" ||
       fail "the plan does not list the installed module's migration as pending."
+    # A module's login comes first (ADR 0153): without it nothing is migrated.
+    if refused="$("${compose[@]}" run --rm --no-deps migrations node core/dist/cli/apply-migrations.js 2>&1)"; then
+      fail "migrations were applied for a module that has no database login yet."
+    fi
+    grep -q '^\[MIGRATION_MODULE_ROLES_MISSING\]' <<<"$refused" ||
+      fail "applying without the module's database login failed for another reason."
+    grep -q "^- \\[pending\\] ${module_id}:" <<<"$(plan_output)" ||
+      fail "a refused apply changed the module's migrations."
+    provision_roles || fail "provisioning the installed module's database login failed."
+    expect_module_login_open
     "${compose[@]}" run --rm --no-deps migrations node core/dist/cli/apply-migrations.js >/dev/null ||
       fail "applying the installed module's migration failed."
     plan="$(plan_output)"
@@ -1176,7 +1219,13 @@ if [[ "$topology" == split ]]; then
     run_browser_checks || fail "the re-enabled module UI did not return."
 
     step "Removing the module from module storage and restarting: Core runs, its data stays"
-    restart_api module_storage "rm -rf /modules/${module_id}"
+    # As documented: remove, provision, then apply. Provisioning closes the module's own login.
+    remove_module() {
+      module_storage "rm -rf /modules/${module_id}"
+      provision_roles || fail "provisioning without the removed module failed."
+      expect_module_login_closed
+    }
+    restart_api remove_module
     module_check absent || fail "the removed module is still running."
     plan="$(plan_output)"
     grep -q "^- \\[retained\\] ${module_id}: .*applied migration.*kept; the module is not installed$" \
@@ -1197,11 +1246,13 @@ if [[ "$topology" == split ]]; then
     echo "ok   the module is gone, Core runs, its history is retained, and its data survives"
 
     step "Reinstalling the exact same package and restarting: the module returns with its previous data"
-    # As documented: install, then apply. Applying with the module absent revoked the runtime role's
-    # grants on its tables (only installed modules are granted, ADR 0084); applying with it
-    # installed grants them again, with nothing to migrate.
+    # As documented: install, provision, then apply. Provisioning with the module absent closed its
+    # login and took back its grants on its tables (ADR 0153); with it installed again it opens the
+    # login and grants them again, with nothing to migrate.
     reinstall_and_reconcile() {
       install_test_module
+      provision_roles || fail "provisioning after reinstalling the module failed."
+      expect_module_login_open
       "${compose[@]}" run --rm --no-deps migrations node core/dist/cli/apply-migrations.js >/dev/null ||
         fail "applying after reinstalling the module failed."
     }
@@ -1342,13 +1393,21 @@ step "Proving the API's database identity is the restricted runtime role, and wh
 touch_api_database
 api_roles="$(psql_as_superuser "SELECT string_agg(DISTINCT usename, ',') FROM pg_stat_activity WHERE client_addr = '${api_data_address}'")"
 [[ -n "$api_roles" ]] || fail "the API holds no database connection to inspect."
-[[ "$api_roles" == "ekklesia_runtime" ]] ||
-  fail "the API connects as something other than the runtime role alone (roles: ${api_roles})."
+# Core's work is the runtime role's, and each installed module's its own login's (ADR 0153). A module's
+# connections end when idle, so its login may be missing here; anything else may not be there.
+module_login=""
+if [[ "$topology" == split || "$scenario" == upgrade ]]; then
+  module_login="$(module_logins rolcanlogin)"
+  [[ -n "$module_login" ]] || fail "the installed module has no database login of its own."
+fi
+[[ "$api_roles" == "ekklesia_runtime" ||
+  (-n "$module_login" && "$api_roles" == "${module_login},ekklesia_runtime") ]] ||
+  fail "the API connects as something other than the runtime role and the installed module's login (roles: ${api_roles})."
 [[ "$(psql_as_superuser "SELECT rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls FROM pg_roles WHERE rolname = 'ekklesia_runtime'")" == "f" ]] ||
   fail "the runtime role holds a privileged attribute."
 [[ "$(psql_as_superuser "SELECT count(*) FROM pg_class WHERE relowner = 'ekklesia_runtime'::regrole")" == "0" ]] ||
   fail "the runtime role owns objects."
-echo "ok   every API connection is ekklesia_runtime: no superuser, no attribute, owns nothing"
+echo "ok   every API connection is the runtime role's or an installed module's own (${api_roles}); the runtime role is no superuser, holds no attribute, and owns nothing"
 
 # What the API's own process can see. Its environment and file system are what any installed module
 # can read too (ADR 0084 §3): neither the owner role's nor the superuser's credential may be there.
@@ -1381,24 +1440,27 @@ echo "ok   the API's environment, mounts, and configuration hold neither the own
 migrations_view="$("${compose[@]}" run --rm --no-deps migrations node -e '
   const keys = Object.keys(process.env);
   process.stdout.write(["EKKLESIA_MIGRATION_DATABASE_URL", "DATABASE_URL", "EKKLESIA_SEALER_DATABASE_URL",
+    "EKKLESIA_MODULE_DATABASE_SECRET",
     "EKKLESIA_IDENTITY_SECRET", "S3_SECRET_KEY", "S3_ACCESS_KEY", "POSTGRES_PASSWORD"].filter((k) => keys.includes(k)).join(","));' 2>/dev/null)" ||
   fail "could not inspect the migrations service."
 [[ "$migrations_view" == "EKKLESIA_MIGRATION_DATABASE_URL" ]] ||
   fail "the migrations service holds more than the owner role's credential (${migrations_view})."
-echo "ok   the migrations service holds the owner role's credential, and no identity, storage, runtime, or sealer secret"
+echo "ok   the migrations service holds the owner role's credential, and no identity, storage, runtime, module, or sealer secret"
 
 # The audit worker holds the sealer role's credential and nothing else (ADR 0084 P4): not the API's
 # runtime credential, not the owner's, not the superuser's, and no identity or storage secret.
 audit_view="$("${compose[@]}" exec -T audit node -e '
   const keys = Object.keys(process.env);
   process.stdout.write(["EKKLESIA_SEALER_DATABASE_URL", "DATABASE_URL", "EKKLESIA_MIGRATION_DATABASE_URL",
+    "EKKLESIA_MODULE_DATABASE_SECRET",
     "EKKLESIA_IDENTITY_SECRET", "S3_SECRET_KEY", "S3_ACCESS_KEY", "POSTGRES_PASSWORD"].filter((k) => keys.includes(k)).join(","));' 2>/dev/null)" ||
   fail "could not inspect the audit worker."
 [[ "$audit_view" == "EKKLESIA_SEALER_DATABASE_URL" ]] ||
   fail "the audit worker holds more than the sealer role's credential (${audit_view})."
 audit_env_dump="$("${compose[@]}" exec -T audit node -e 'process.stdout.write(JSON.stringify(process.env))')" ||
   fail "could not inspect the audit worker's environment."
-for value in "$db_runtime_password" "$db_owner_password" "$postgres_password" "$s3_secret_key" "$identity_secret"; do
+for value in "$db_runtime_password" "$db_owner_password" "$postgres_password" "$module_database_secret" "$s3_secret_key" \
+  "$identity_secret"; do
   if grep -qF -- "$value" <<<"$audit_env_dump"; then
     fail "the audit worker's environment carries another service's secret."
   fi
@@ -1683,7 +1745,15 @@ for line in '✓ Owner, runtime, sealer, and backup roles separated' '✓ Databa
   'Audit worker separated (ADR 0084 §6, P4): only ekklesia_sealer'; do
   grep -qF -- "$line" <<<"$doctor_output" || fail "Doctor did not report: ${line}"
 done
-for value in "$postgres_password" "$db_runtime_password" "$db_owner_password" "$db_sealer_password" "$s3_secret_key" "$identity_secret"; do
+# Each installed module's own login (ADR 0153): there, able to sign in, and holding exactly its grants.
+if [[ -n "$module_login" ]]; then
+  modules_line='✓ Each module has a database login of its own'
+else
+  modules_line='✓ No module needs a database login'
+fi
+grep -qF -- "$modules_line" <<<"$doctor_output" || fail "Doctor did not report: ${modules_line}"
+for value in "$postgres_password" "$db_runtime_password" "$db_owner_password" "$db_sealer_password" "$module_database_secret" \
+  "$s3_secret_key" "$identity_secret"; do
   if grep -qF -- "$value" <<<"$doctor_output"; then
     fail "Doctor output contains a secret."
   fi
@@ -1744,7 +1814,7 @@ api_logs="$("${compose[@]}" logs --no-color api 2>&1)"
 if grep -q 'security audit sealing stopped' <<<"$api_logs"; then
   fail "the API's audit sealer stopped."
 fi
-for value in "$postgres_password" "$db_runtime_password" "$db_owner_password" "$s3_secret_key" "$identity_secret" \
+for value in "$postgres_password" "$db_runtime_password" "$db_owner_password" "$module_database_secret" "$s3_secret_key" "$identity_secret" \
   "$owner_password"; do
   if grep -qF -- "$value" <<<"$api_logs"; then
     fail "the API's logs contain a secret."

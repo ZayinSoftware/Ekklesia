@@ -1955,8 +1955,8 @@ acquired — guard on what you actually took, and never assume `start` completed
 
 Stop and rollback hooks have finite time: the platform waits at most **10 seconds** per module hook,
 then records a timeout and continues with the next module in reverse order. Settle promptly. A hook
-that exceeds its deadline is not killed — the platform simply stops waiting for it — but the shared
-PostgreSQL pool closes after the bounded stop sequence, so **a timed-out hook cannot rely on
+that exceeds its deadline is not killed — the platform simply stops waiting for it — but your module's
+database connections close after the bounded stop sequence, so **a timed-out hook cannot rely on
 database availability afterwards**, and any late query will fail. The platform cannot undo side
 effects your module performed outside its stop hook.
 
@@ -2719,7 +2719,11 @@ not Core.
   authorized handler the identical object.
 - **Never run or generate a migration from code.** Schema changes remain
   [explicit deployment work](#drizzle-migrations), applied before the code that depends on them starts.
-- **Query only your own tables.** To get another module's information, use a capability it offers.
+- **Query only your own tables.** To get another module's information, use a capability it offers. Your
+  module signs in to the database as itself, so PostgreSQL refuses every other table, Core's included,
+  with SQLSTATE `42501` ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md)).
+- **Your module has at most five connections.** A transaction holds one until it ends, so keep it short, and
+  never wait in it for something that needs another connection.
 - **A database error in a handler** becomes the same `500 {"code":"MODULE_HANDLER_FAILED"}` as any other
   failure (see [HTTP routes](#http-routes)). Catch it yourself to answer something more specific.
 

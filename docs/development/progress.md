@@ -149,8 +149,8 @@ See [API](api.md#module-http-routes),
 Phase 5C gives a module's own lifecycle hooks and HTTP handlers access to their own PostgreSQL
 tables. `context.services.database` — since ADR 0050 the Module Database ABI v1 executor, and only that
 since ADR 0153; never a raw `pg` client, pool, or connection string — is available to `start`,
-`stop`, and every authorized route handler, and reuses the one PostgreSQL pool `apps/api` already
-owns; registration remains declarative and database-free. Modules continue to own and import their
+`stop`, and every authorized route handler, and since ADR 0153 signs in as that module's own database
+login; registration remains declarative and database-free. Modules continue to own and import their
 own Drizzle schemas and generated migrations, applied explicitly and never automatically at
 startup. See [API](api.md#module-database-access),
 [Module development](../module-development/README.md#module-database-abi-v1), and
@@ -1066,11 +1066,15 @@ is back, and a permission that waited for a decision waits on ([Modules from the
 Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
 
 **A database user for each module** ([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md))
-has its first part: what Core does inside a module's own transaction (giving and taking back access
-because of a relationship, and reading an Account's state in an event handler) is one database function
-each, so that connection needs no right on Core's tables for it. Forms that take the module from the
-login itself, those for acknowledging events included, are there for the next part. Modules still share
-one database role until then.
+is built for what modules do while they run. Each installed module signs in to PostgreSQL as itself, over
+a small pool of its own, and PostgreSQL refuses it every table but its own. What Core does inside a module's
+transaction (giving and taking back access because of a relationship, reading an Account's state in an
+event handler, acknowledging an event) is one database function each, which takes the module from that
+login. `provision` makes, repairs and closes the logins, the installer runs it whenever a module comes or
+goes, and Doctor checks them ([Database roles](database-roles.md)). A module's migrations still run as the
+owner role, and Core doesn't yet record which module asks another for something: those are the next parts.
+This protects against mistakes and SQL injection. It isn't isolation, because modules still run in the
+API's process.
 
 ## Stage 2: accounts, access, and data protection
 

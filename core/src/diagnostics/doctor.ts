@@ -29,11 +29,14 @@ import {
   PROTECTED_LEVEL_REFUSAL_MESSAGES,
   protectedLevelRefusal,
 } from "../authorization/index.js";
+import { type ModuleDatabaseAccess, moduleDatabaseAccess } from "../database/module-roles.js";
+import { checkModuleSignIns } from "../database/module-sign-in.js";
 import { createValidatedPostgresPool, type PostgresPoolOptions } from "../database/pool.js";
 import {
   type DatabaseRoleDiagnosis,
   readDatabaseRoleDiagnosis,
 } from "../database/role-diagnosis.js";
+import { DatabaseRoleError } from "../database/roles.js";
 import {
   assertProductionDatabaseTransport,
   createDatabaseTransportPolicy,
@@ -160,6 +163,7 @@ import {
 import {
   type DatabaseRoleCheckId,
   databaseRoleChecks,
+  type ModuleSignIns,
   skippedDatabaseRoleChecks,
   unavailableDatabaseRoleChecks,
 } from "./database-role-checks.js";
@@ -321,6 +325,9 @@ export interface DoctorOptions {
   /** Whether `EKKLESIA_BACKUP_DATABASE_URL`, the backup role's credential, is in this process's
    * environment. Doctor loads module code, so it must not hold it either (ADR 0102 §6). */
   readonly backupCredentialInEnvironment?: boolean | undefined;
+  /** `EKKLESIA_MODULE_DATABASE_SECRET`, raw (ADR 0153 §2): Doctor signs in as each module with it,
+   * exactly as the API does before it starts them. */
+  readonly moduleDatabaseSecret?: string | undefined;
   /** Where the security audit's public evidence lies on this host (`loadHostConfiguration`'s
    * `audit`): the checkpoint file's directory and the signing key's public key file. Never the
    * private key, which only the audit worker reads (ADR 0084 §6, #197). */
@@ -418,6 +425,8 @@ export interface DoctorDependencies {
     connectionString: string,
     options: PostgresPoolOptions,
   ) => Promise<DatabaseRoleDiagnosis>;
+  /** Signs in once as each module, and says which were refused (ADR 0153 §7). */
+  readonly checkModuleSignIns: typeof checkModuleSignIns;
   readonly planMigrations: (options: {
     readonly aggregate: ModuleMigrationAggregate;
     readonly database: MigrationDatabase;
@@ -703,6 +712,7 @@ const productionDependencies: DoctorDependencies = Object.freeze({
   probeStorage: probeStorageForRuntime,
   readModuleConfiguration: readModuleConfigurationForRuntime,
   readDatabaseRoles: readDatabaseRoleDiagnosis,
+  checkModuleSignIns,
   readModuleLifecycle: readModuleLifecycleForRuntime,
   readModuleInventory: readModuleInventoryForRuntime,
   readSecurityAudit: readSecurityAuditForRuntime,
@@ -1251,6 +1261,28 @@ function migrationDiscoveryFailure(): DoctorCheck {
   return freezeCheck("migrations.discovery", "failure", "Migration validation failed", [
     "Installed module migrations could not be validated.",
   ]);
+}
+
+/** Whether each installed module can sign in as itself. `undefined` where one database role does
+ * everything, so modules have no login. */
+async function moduleSignIns(
+  check: DoctorDependencies["checkModuleSignIns"],
+  databaseUrl: string,
+  secret: string | undefined,
+  moduleIds: readonly string[],
+  connection: PostgresPoolOptions,
+): Promise<ModuleSignIns | undefined> {
+  let access: ModuleDatabaseAccess;
+  try {
+    access = moduleDatabaseAccess(databaseUrl, secret);
+  } catch (error) {
+    return error instanceof DatabaseRoleError && error.code === "DATABASE_ROLE_SECRET_MISSING"
+      ? { kind: "secret-missing" }
+      : { kind: "secret-invalid" };
+  }
+  return access.kind === "shared"
+    ? undefined
+    : { kind: "tried", refused: await check(access, moduleIds, connection) };
 }
 
 function configuredDatabaseFailure(error: unknown): readonly [DoctorCheck, DoctorCheck] {
@@ -1904,13 +1936,21 @@ export async function diagnoseEkklesia(
       const rolesTransport = createDatabaseTransportPolicy(options.databaseTransport, {
         environment: options.databaseEnvironment ?? "production",
       });
+      const rolesConnection = {
+        connectionTimeoutMs: doctorPostgresTimeoutMs,
+        operationTimeoutMs: doctorPostgresTimeoutMs,
+        transport: rolesTransport,
+      };
       databaseRoleCheckResults = databaseRoleChecks(
-        await dependencies.readDatabaseRoles(databaseUrl as string, {
-          connectionTimeoutMs: doctorPostgresTimeoutMs,
-          operationTimeoutMs: doctorPostgresTimeoutMs,
-          transport: rolesTransport,
-        }),
+        await dependencies.readDatabaseRoles(databaseUrl as string, rolesConnection),
         {
+          moduleSignIns: await moduleSignIns(
+            dependencies.checkModuleSignIns,
+            databaseUrl as string,
+            options.moduleDatabaseSecret,
+            discoveredModules.map((module) => module.manifest.id),
+            rolesConnection,
+          ),
           migrationCredentialInEnvironment: options.migrationCredentialInEnvironment === true,
           sealerCredentialInEnvironment: options.sealerCredentialInEnvironment === true,
           backupCredentialInEnvironment: options.backupCredentialInEnvironment === true,

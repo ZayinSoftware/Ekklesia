@@ -43,7 +43,7 @@ async function createdFunctions() {
 const entryOf = (name: string) =>
   Object.entries(CORE_FUNCTION_MANIFEST).find(([key]) => key.startsWith(`${name}(`))?.[1];
 
-/** The forms that take the module's id: what modules on the shared runtime role use. */
+/** The forms that take the module's id: only the role that owns them may, where one role does everything. */
 const NAMED = [
   "ekklesia_core_module_account_status_as",
   "ekklesia_core_module_grant_create_as",
@@ -75,14 +75,15 @@ describe("migration 0030's functions (ADR 0153 §4)", () => {
     }
   });
 
-  it("lets the runtime role call the forms with a module's id, and no role the forms for a login or a helper", async () => {
+  it("lets modules' logins call the forms that take the module from the session, and nobody but the owner the rest", async () => {
     for (const fn of await createdFunctions()) {
       const entry = entryOf(fn.name);
       expect(fn.header, fn.name).toContain("SET search_path = pg_catalog, public, pg_temp");
       const definer = [...NAMED, ...OWN].includes(fn.name);
       expect(fn.header.includes("SECURITY DEFINER"), fn.name).toBe(definer);
       expect(entry?.securityDefiner, fn.name).toBe(definer);
-      expect(entry?.runtimeExecute, fn.name).toBe(NAMED.includes(fn.name));
+      expect(entry?.moduleExecute, fn.name).toBe(OWN.includes(fn.name));
+      expect(entry?.runtimeExecute, fn.name).toBe(false);
       expect(entry?.sealerExecute, fn.name).toBe(false);
     }
   });

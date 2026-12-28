@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { moduleTablePrefix } from "@ekklesia/contracts";
 import {
   applyModuleMigrations,
   createPostgresMigrationDatabase,
@@ -19,9 +20,11 @@ import {
   assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
+  moduleAccessFor,
   modulePrefixesOf,
   ownerUrlFor,
   privilegesFor,
+  restrictedDatabaseFor,
 } from "./support/restricted-database.js";
 
 /**
@@ -55,6 +58,8 @@ const fixtureModulesDirectory = path.join(
 );
 
 const RECORDS_TABLE = "db_facade_records";
+/** The fixture module's, whose login every database here is provisioned with (ADR 0153). */
+const FIXTURE_PREFIX = moduleTablePrefix("db-facade");
 const RECORDER_GLOBAL_KEY = "ekklesia.integration.db-facade.recorder";
 // Must match `STARTUP_RECORD_ID` in the fixture's `server/index.js` exactly.
 const STARTUP_RECORD_ID = "11111111-1111-1111-1111-111111111111";
@@ -175,7 +180,7 @@ async function connectionsLeftAfterShutdown(databaseName: string): Promise<numbe
 async function createDisposableDatabase(label: string): Promise<{ name: string; url: string }> {
   const name = makeDatabaseName(label);
   trackedDatabases.add(name);
-  const database = await createRestrictedDatabase(name);
+  const database = await createRestrictedDatabase(name, [FIXTURE_PREFIX]);
   return { name, url: database.runtimeUrl };
 }
 
@@ -231,7 +236,7 @@ async function applyCoreMigrations(url: string): Promise<void> {
     await applyModuleMigrations({
       aggregate,
       database: createPostgresMigrationDatabase(ownerUrlFor(url)),
-      privileges: privilegesFor(url),
+      privileges: privilegesFor(url, [FIXTURE_PREFIX]),
     });
     await assertRestrictedRuntime(url);
   } finally {
@@ -314,6 +319,7 @@ async function startMigratedApi(
   const config = createApiRuntimeConfig(
     {
       databaseUrl: url,
+      moduleDatabaseSecret: restrictedDatabaseFor(url).moduleDatabaseSecret,
       host: "127.0.0.1",
       identity: {
         baseUrl: identityBaseUrl,
@@ -413,7 +419,8 @@ function readRecorder(): RecordedEvent[] {
 }
 
 async function tableExists(url: string): Promise<boolean> {
-  const admin = await openAdministrativeClient(url);
+  // `information_schema` names only the tables a role may use, and this one is the module's.
+  const admin = await openAdministrativeClient(ownerUrlFor(url));
   try {
     const rows = await safeQuery<{ exists: boolean }>(
       admin,
@@ -430,7 +437,8 @@ async function fetchRecordRow(
   url: string,
   id: string,
 ): Promise<{ id: string; value: string } | undefined> {
-  const admin = await openAdministrativeClient(url);
+  // The module's table, which Core's runtime role can't read.
+  const admin = await openAdministrativeClient(ownerUrlFor(url));
   try {
     const rows = await safeQuery<{ id: string; value: string }>(
       admin,
@@ -477,7 +485,7 @@ describe.sequential("live API — module database explicit migration ownership",
       await applyCoreMigrations(database.url);
       expect(await tableExists(database.url)).toBe(false);
 
-      const handle = createApiDatabase(database.url);
+      const handle = createApiDatabase(database.url, moduleAccessFor(database.url));
       const alpha = handle.moduleExecutor("alpha");
       const beta = handle.moduleExecutor("beta");
       expect(alpha).not.toBe(beta);

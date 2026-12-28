@@ -22,7 +22,7 @@ import {
   reconcilePermissionRecords,
   recordInstalledScopeTypes,
 } from "@ekklesia/core/authorization";
-import { createValidatedPostgresPool } from "@ekklesia/core/database";
+import { createValidatedPostgresPool, type PostgresPoolHandle } from "@ekklesia/core/database";
 import {
   applyModuleMigrations,
   createPostgresMigrationDatabase,
@@ -47,6 +47,7 @@ import {
   assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
+  moduleUrlFor,
   ownerUrlFor,
   privilegesFor,
 } from "./support/restricted-database.js";
@@ -75,6 +76,7 @@ let scratch: string;
 let runtimeUrl: string;
 let runtime: StartedModuleRuntime;
 let closePool: () => Promise<void>;
+let own: PostgresPoolHandle;
 let admin: Client;
 let app: Hono;
 let observed: ReturnType<typeof composeObservedPermissions>;
@@ -126,7 +128,8 @@ beforeAll(async () => {
       [id, `${id}@example.test`],
     );
   }
-  await admin.query(
+  own = createValidatedPostgresPool(moduleUrlFor(runtimeUrl, "example"));
+  await own.pool.query(
     "INSERT INTO example_board_notes (id, board_id, body) VALUES ($1, 'alpha', 'Alpha one')",
     [NOTE],
   );
@@ -143,10 +146,10 @@ beforeAll(async () => {
     [
       "example",
       Object.freeze({
-        database: createModuleDatabaseExecutor(pool, { moduleId: "example" }),
+        database: createModuleDatabaseExecutor(own.pool, { moduleId: "example" }),
         relationshipGrants: createModuleRelationshipGrants({
           moduleId: "example" as ModuleId,
-          writer: createRelationshipGrantWriter({ lockTimeoutMs: 300 }),
+          writer: createRelationshipGrantWriter({ access: "logins", lockTimeoutMs: 300 }),
         }),
       }),
     ],
@@ -178,6 +181,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await runtime?.stop().catch(() => undefined);
   await admin?.end().catch(() => undefined);
+  await own?.close().catch(() => undefined);
   await closePool?.().catch(() => undefined);
   await dropRestrictedDatabase(name).catch(() => undefined);
   await rm(scratch, { force: true, recursive: true });
@@ -194,7 +198,7 @@ async function as(user: EkklesiaUserId, method: string, local: string) {
 
 const members = async () =>
   (
-    await admin.query<{ id: string; board_id: string; account_id: string }>(
+    await own.pool.query<{ id: string; board_id: string; account_id: string }>(
       "SELECT id, board_id, account_id FROM example_board_members ORDER BY board_id, account_id",
     )
   ).rows;

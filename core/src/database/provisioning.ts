@@ -1,4 +1,13 @@
 import {
+  MODULE_LOGIN_CONNECTION_LIMIT,
+  MODULE_LOGIN_MARKER_PREFIX,
+  MODULE_LOGIN_POSTGRES_VERSION,
+  moduleDatabasePassword,
+  moduleIdOfTablePrefix,
+  moduleLoginRoleMarker,
+  moduleLoginRoleName,
+} from "./module-roles.js";
+import {
   CORE_OBJECT_PREFIX,
   createPrivilegeReconciliationSql,
   normalizeModulePrefixes,
@@ -31,14 +40,16 @@ export interface DatabaseProvisioningInput {
    * read-only shape below, its password left as it is.
    */
   readonly backupPassword?: string;
-  /** Installed modules' table prefixes, for the module grant rule. */
+  /** The installation's one secret for modules' logins (ADR 0153 §2): each one's password is derived
+   * from it here, and only verifiers are sent. */
+  readonly moduleDatabaseSecret: string;
+  /** Installed modules' table prefixes: each module gets a login, and the module grant rule. */
   readonly modulePrefixes: readonly string[];
 }
 
 /**
  * The SQL that provisions an installation's owner, runtime, and sealer roles (ADR 0084 §1, §6, and
- * §7), for the
- * bootstrap superuser to run, normally through `psql` on the database container's own socket, so
+ * §7), and a login for each installed module (ADR 0153 §1 and §6), for the bootstrap superuser to run, normally through `psql` on the database container's own socket, so
  * that no Ekklesia process ever holds the superuser's credential.
  *
  * One transaction, and idempotent: a clean database, an existing single-role database (every 0.2.x
@@ -58,8 +69,11 @@ export interface DatabaseProvisioningInput {
  *    reads every table through the membership and can never switch to it, or to anything else.
  *    PostgreSQL 16 is the first with those grant options; provisioning refuses the backup role below
  *    it.
+ *    **Each installed module's login** (ADR 0153 §1) is provisioned the same way, with a bound on its
+ *    sessions, and refused below PostgreSQL 18. **A removed module's login is closed:** it keeps its
+ *    marker and can't sign in, until the module is installed again.
  * 3. **The database.** `PUBLIC`, and every role but the database's owner, lose every right on it
- *    (`CONNECT` and `TEMPORARY`); each of the three roles gets `CONNECT` only, so neither can create
+ *    (`CONNECT` and `TEMPORARY`); each of these roles gets `CONNECT` only, so none can create
  *    schemas or temporary objects, and no other role can connect. Database-level `ekklesia.*`
  *    settings, which could pre-set the audit's flags, are removed.
  * 4. **Ownership.** Schema `public` and every object in it are given to the owner role. Extension
@@ -80,11 +94,29 @@ export function createDatabaseProvisioningSql(input: DatabaseProvisioningInput):
   const backupVerifier =
     input.backupPassword === undefined ? undefined : scramSha256Verifier(input.backupPassword);
 
-  const prefixes = normalizeModulePrefixes(input.modulePrefixes).map(sqlLiteral);
-  const roleRows = DATABASE_ROLE_PURPOSES.map(
-    (purpose) =>
-      `(${sqlLiteral(names[purpose])}, ${sqlLiteral(databaseRoleMarker(database, purpose))}, ${sqlLiteral(verifiers[purpose])})`,
-  ).join(", ");
+  const modulePrefixes = normalizeModulePrefixes(input.modulePrefixes);
+  const prefixes = modulePrefixes.map(sqlLiteral);
+  const modules = modulePrefixes.map((prefix) => {
+    const moduleId = moduleIdOfTablePrefix(prefix);
+    return {
+      login: moduleLoginRoleName(database, moduleId),
+      marker: moduleLoginRoleMarker(database, moduleId),
+      verifier: scramSha256Verifier(
+        moduleDatabasePassword(input.moduleDatabaseSecret, database, moduleId),
+      ),
+    };
+  });
+  const moduleLogins = modules.map(({ login }) => sqlLiteral(login)).join(", ");
+  const roleRows = [
+    ...DATABASE_ROLE_PURPOSES.map(
+      (purpose) =>
+        `(${sqlLiteral(names[purpose])}, ${sqlLiteral(databaseRoleMarker(database, purpose))}, ${sqlLiteral(verifiers[purpose])}, -1)`,
+    ),
+    ...modules.map(
+      ({ login, marker, verifier }) =>
+        `(${sqlLiteral(login)}, ${sqlLiteral(marker)}, ${sqlLiteral(verifier)}, ${MODULE_LOGIN_CONNECTION_LIMIT})`,
+    ),
+  ].join(", ");
 
   const body = `
 DECLARE
@@ -95,6 +127,8 @@ DECLARE
   backup_role constant text := ${sqlLiteral(names.backup)};
   backup_marker constant text := ${sqlLiteral(databaseRoleMarker(database, BACKUP_DATABASE_ROLE_PURPOSE))};
   backup_verifier constant text := ${backupVerifier === undefined ? "NULL" : sqlLiteral(backupVerifier)};
+  module_logins constant text[] := ARRAY[${moduleLogins}]::text[];
+  module_login text;
   role_entry record;
   member_entry record;
   setting_entry record;
@@ -112,8 +146,15 @@ BEGIN
   IF current_database() <> target_database THEN
     RAISE EXCEPTION 'ekklesia provisioning: connected to a different database than the one named';
   END IF;
-  IF current_user IN (owner_role, runtime_role, sealer_role, backup_role) THEN
+  IF current_user IN (owner_role, runtime_role, sealer_role, backup_role)
+     OR current_user = ANY (module_logins) THEN
     RAISE EXCEPTION 'ekklesia provisioning: a derived role name is the superuser running this';
+  END IF;
+  -- Core's functions for modules rely on it (ADR 0153 §4): an audit capture that waits for the commit
+  -- runs as the role that made the change, not as the module's login.
+  IF cardinality(module_logins) > 0
+     AND pg_catalog.current_setting('server_version_num')::integer < ${MODULE_LOGIN_POSTGRES_VERSION} THEN
+    RAISE EXCEPTION 'ekklesia provisioning: modules'' database logins need PostgreSQL 18 or later';
   END IF;
 
   -- Everything provisioning is about to take over, it must recognise: Core's namespace, an
@@ -170,18 +211,18 @@ BEGIN
     RAISE EXCEPTION 'ekklesia provisioning: the database grants privileges to roles Ekklesia does not manage: %. Revoke them, then run provisioning again.', unmanaged;
   END IF;
 
-  FOR role_entry IN SELECT * FROM (VALUES ${roleRows}) AS r(name, marker, verifier) LOOP
+  FOR role_entry IN SELECT * FROM (VALUES ${roleRows}) AS r(name, marker, verifier, connection_limit) LOOP
     IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = role_entry.name) THEN
       IF pg_catalog.shobj_description(
            (SELECT oid FROM pg_catalog.pg_roles WHERE rolname = role_entry.name), 'pg_authid')
          IS DISTINCT FROM role_entry.marker THEN
         RAISE EXCEPTION 'ekklesia provisioning: a role with a derived name exists and was not provisioned for this database';
       END IF;
-      EXECUTE format('ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT CONNECTION LIMIT -1 VALID UNTIL %L PASSWORD %L',
-        role_entry.name, 'infinity', role_entry.verifier);
+      EXECUTE format('ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT CONNECTION LIMIT %s VALID UNTIL %L PASSWORD %L',
+        role_entry.name, role_entry.connection_limit, 'infinity', role_entry.verifier);
     ELSE
-      EXECUTE format('CREATE ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD %L',
-        role_entry.name, role_entry.verifier);
+      EXECUTE format('CREATE ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT CONNECTION LIMIT %s PASSWORD %L',
+        role_entry.name, role_entry.connection_limit, role_entry.verifier);
       EXECUTE format('COMMENT ON ROLE %I IS %L', role_entry.name, role_entry.marker);
     END IF;
 
@@ -204,6 +245,19 @@ BEGIN
     LOOP
       EXECUTE format('ALTER ROLE %I IN DATABASE %I RESET ALL', role_entry.name, setting_entry.datname);
     END LOOP;
+  END LOOP;
+
+  -- A removed module's login is closed (ADR 0153 §1), and gets no right below. It isn't dropped, and
+  -- installing the module again opens it. The marker says whose it is: only a superuser can write one.
+  FOR role_entry IN
+    SELECT r.rolname AS name FROM pg_catalog.pg_roles AS r
+     CROSS JOIN LATERAL (SELECT pg_catalog.shobj_description(r.oid, 'pg_authid') AS marker) AS c
+     WHERE c.marker = ${sqlLiteral(MODULE_LOGIN_MARKER_PREFIX)}
+                      || substring(c.marker FROM '; module=([a-z0-9-]+); ')
+                      || '; database=' || target_database
+       AND NOT (r.rolname = ANY (module_logins))
+  LOOP
+    EXECUTE format('ALTER ROLE %I WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS NOINHERIT PASSWORD NULL', role_entry.name);
   END LOOP;
 
   -- The backup role (ADR 0102 §6): provisioned with its credential; one that exists without it is
@@ -264,6 +318,9 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = backup_role) THEN
     EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', target_database, backup_role);
   END IF;
+  FOREACH module_login IN ARRAY module_logins LOOP
+    EXECUTE format('GRANT CONNECT ON DATABASE %I TO %I', target_database, module_login);
+  END LOOP;
   FOR setting IN
     SELECT split_part(c.setting, '=', 1)
       FROM pg_catalog.pg_db_role_setting AS s, unnest(s.setconfig) AS c(setting)
@@ -362,6 +419,7 @@ END
     `DO ${guardTag}${guard}${guardTag};`,
     `DO ${tag}${body}${tag};`,
     createPrivilegeReconciliationSql({
+      databaseName: database,
       modulePrefixes: input.modulePrefixes,
       runtimeRole: names.runtime,
       sealerRole: names.sealer,
