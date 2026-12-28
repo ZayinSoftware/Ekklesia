@@ -12,6 +12,7 @@ import {
   type ModuleServer,
   OFFER,
   REQUEST,
+  SERVICE,
   UPDATE,
 } from "./support/module-installer.js";
 import { act, beginSteps, endSteps } from "./support/react-steps.js";
@@ -254,6 +255,8 @@ describe("installing", () => {
     for (const fact of [OFFER.version, OFFER.repository, OFFER.sha256]) {
       expect(said("module-change-details")).toContain(fact);
     }
+    // It talks to no service outside, and nothing is said of any.
+    expect(query("module-change-services")).toBeNull();
     expect(server.asked).toEqual([]);
 
     await click("module-change-confirm");
@@ -602,6 +605,40 @@ describe("a change that was already running", () => {
     expect(said("module-change-failed")).toContain("Countdown couldn’t be removed");
     expect(said("module-change-failed")).toContain("Songs needs it. Remove Songs first.");
     expect(query("module-change-again")).toBeNull();
+  });
+});
+
+describe("the services outside a module talks to", () => {
+  const services = () =>
+    [...required("module-change-services").children].map((line) => [
+      line.querySelector("span")?.firstChild?.textContent,
+      line.querySelector("small")?.textContent,
+      line.querySelector(".ek-badge")?.lastChild?.textContent,
+    ]);
+
+  it("are said before it is installed, each with what it is for", async () => {
+    await render(createModuleServer({ found: [{ ...OFFER, access: [SERVICE] }] }));
+    await click("install-announcements");
+    expect(services()).toEqual([["Example Video", "Shows your videos.", undefined]]);
+    expect(required("module-change-install").textContent).toContain("It connects to");
+    // It can do nothing else that needs saying.
+    expect(query("module-change-access")).toBeNull();
+  });
+
+  it("are marked before an update that adds one", async () => {
+    const access = [
+      ...UPDATE.access,
+      { ...SERVICE, isNew: false },
+      { ...SERVICE, isNew: true, name: "Example Mail", purpose: "Sends it.", service: "mail" },
+    ];
+    const server = withCountdown({ update: { ...UPDATE, access } });
+    await render(server, { view: "installed" });
+    await click("update-countdown");
+    expect(services()).toEqual([
+      ["Example Video", "Shows your videos.", undefined],
+      ["Example Mail", "Sends it.", "New"],
+    ]);
+    expect(required("module-change-access").children).toHaveLength(UPDATE.access.length);
   });
 });
 

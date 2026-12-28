@@ -716,8 +716,9 @@ Each rule is refused with a stable code: `MANIFEST_PERMISSION_ROW_DUPLICATED`,
 `MANIFEST_PERMISSION_ROW_WRITE_MUST_IMPLY_READ`, `MANIFEST_EXTERNAL_CONNECTION_DUPLICATED`,
 `MANIFEST_DATA_READABLE_BY_DUPLICATED`, and `MANIFEST_DATA_READABLE_BY_NOT_EARLIER`.
 
-**What loading means today.** Core validates and keeps these fields. The matrix, and the Dashboard's
-use of the two lists, arrive with the releases that build them.
+**What loading means today.** Core validates and keeps these fields. The Dashboard names your outside
+services before an owner installs your module, and marks what an update adds or changes among them. The
+matrix, and going back by `dataReadableBy`, arrive with the releases that build them.
 
 ### Manifest version 10: permissions, accounts, and audit
 
