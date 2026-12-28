@@ -103,8 +103,8 @@ const moduleStorageSchema = z
   .strict()
   .default(() => ({ buckets: [] }));
 
-/** The database contract Core delivers to this module. Omitted means the temporary ADR 0016
- * legacy facade; ABI v1 is the stable SQL boundary from ADR 0050. */
+/** The database contract Core delivers to this module: ABI v1, the stable SQL boundary from ADR 0050.
+ * Omitted means that the module has no tables: Core refuses one that has, and omits it (ADR 0153 §7). */
 export const moduleDatabaseDeclarationSchema = z
   .object({
     abi: z.literal(1),
@@ -194,7 +194,7 @@ function reportDuplicates(
  * module keeps loading exactly as before: its permissions are **unclassified** (ADR 0078 §1).
  *
  * Every other version fails validation: there is no conversion and no guessing. Version 7 and
- * earlier must be rebuilt; omitting `database` selects the legacy facade.
+ * earlier must be rebuilt.
  */
 export const SUPPORTED_MODULE_MANIFEST_VERSIONS = Object.freeze([8, 9, 10] as const);
 

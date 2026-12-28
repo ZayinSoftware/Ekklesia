@@ -315,3 +315,14 @@ functions now, with the same rules and the same records. Nothing to do. Modules 
 database user in this release.
 
 No API, permission, or module contract changes.
+
+## The old database connection for modules is gone (ADR 0153 §7)
+
+**For operators:** a module that brings database tables but doesn't declare `database: { abi: 1 }` is
+refused, by name, when the API starts and when its package is checked. No module we publish is like that:
+Signage, Announcements and Calendar all declare it. If a module of your own is refused, ask its author
+for a release that declares it, before you install this one.
+
+**For module authors:** `services.database` is the Module Database ABI v1 executor, or it isn't there.
+The older Drizzle database object, which a module got when it had tables and declared nothing, is removed
+([Using it well](../module-development/README.md#using-it-well)).

@@ -146,10 +146,9 @@ See [API](api.md#module-http-routes),
 [Module development](../module-development/README.md#http-routes), and
 [ADR 0014](../architecture/decisions/0014-module-permission-declarations-and-platform-registry.md#deferred).
 
-Phase 5C gives a module's own lifecycle hooks and HTTP handlers typed access to their own
-PostgreSQL tables. `context.services.database` — a restricted, typed `ModuleDatabase` view over
-Drizzle's `select`/`selectDistinct`/`selectDistinctOn`/`insert`/`update`/`delete`/`execute`/
-`transaction`, never a raw `pg` client, pool, or connection string — is available to `start`,
+Phase 5C gives a module's own lifecycle hooks and HTTP handlers access to their own PostgreSQL
+tables. `context.services.database` — since ADR 0050 the Module Database ABI v1 executor, and only that
+since ADR 0153; never a raw `pg` client, pool, or connection string — is available to `start`,
 `stop`, and every authorized route handler, and reuses the one PostgreSQL pool `apps/api` already
 owns; registration remains declarative and database-free. Modules continue to own and import their
 own Drizzle schemas and generated migrations, applied explicitly and never automatically at

@@ -30,7 +30,7 @@ A module's `dist/server` entrypoint is imported into, and runs arbitrary JavaScr
 - monkey-patch Core's own exports, Node built-ins, `globalThis`, or another module's objects;
 - keep running work after its lifecycle hooks return.
 
-It also **shares the API's single PostgreSQL role and connection pool**. `ModuleDatabase.execute`
+It also **shares the API's single PostgreSQL role and connection pool**. A module's executor
 accepts arbitrary SQL, so a module has exactly the database authority the API has — every table in
 the database, including `ekklesia_core_user`, `ekklesia_core_grant`,
 `ekklesia_core_platform_owner`, `ekklesia_core_platform_owner_bootstrap`,
@@ -53,7 +53,7 @@ cooperative. None of them constrains a module that is not:
 | Scoped realtime channels, publishers, and subscriptions | Correct module-local state wiring, permission enforcement, and finite fanout — not process isolation |
 | Display declaration, permission, and exact publication record | Correct role selection and normal authorization for an eligible/running module — not browser isolation |
 | `Object.freeze` on contexts and services | Prevents accidental mutation; a module can still reach the underlying objects |
-| The `ModuleDatabase` facade | A typed, ergonomic surface — not a privilege reduction, since `execute` is arbitrary SQL |
+| The Module Database ABI v1 executor | A stable contract — not a privilege reduction, since `query` takes arbitrary SQL |
 | Capability registry | Explicit inter-module wiring, not access control |
 | Bounded stop/rollback deadlines (ADR 0020) | The platform stops *waiting*; module code is not cancelled or terminated |
 

@@ -656,7 +656,7 @@ account.
    permission registry (Core's own declarations plus every module's) — `prepareStartupModuleInventory`,
    `apps/api/src/platform-permissions.ts`.
 2. Construct the one shared PostgreSQL pool.
-3. Construct the module database facade and the frozen `ModuleRuntimeServices` object from that same
+3. Construct each module's database executor and frozen `ModuleRuntimeServices` object over that same
    pool (see [Module database access](#module-database-access)).
 4. Construct the Core identity runtime, authorization store, and evaluator.
 5. Construct the host object-storage provider from validated configuration, if this installation has
@@ -2058,28 +2058,19 @@ and Companion integration remain future work.
 ## Module database access
 
 `context.services.database` gives a module's `start`/`stop` lifecycle hooks and every authorized
-HTTP handler a typed Drizzle query surface over its own tables — never during `register`, which
+HTTP handler the Module Database ABI v1 (ADR 0050) for its own tables — never during `register`, which
 stays declarative and database-free. See
 [Module development](../module-development/README.md#module-database-abi-v1) for the
 module-authoring contract; this section covers only how `apps/api` composes and wires it.
 
-- **`ModuleDatabase`.** A restricted, typed view over `NodePgDatabase`
-  (`core/src/modules/database.ts`, Core's own type: no published package references Drizzle, per
-  ADR 0053), exposing exactly `select`, `selectDistinct`,
-  `selectDistinctOn`, `insert`, `update`, `delete`, `execute`, and `transaction`, each preserving
-  Drizzle's own table-aware argument and result inference. It exposes no `$client`, no internal
-  session/dialect state, no schema-bound relational `query` builder, and no connection string,
-  pool, or raw `pg` client — not merely hidden by the TypeScript type, but physically absent from
-  the constructed object at runtime (`core/src/modules/database.ts`'s `createModuleDatabaseView`
-  builds a frozen object with each operation explicitly bound, rather than handing out Drizzle's
-  own instance).
-- **One pool, one facade, one services object.** `apps/api/src/database.ts`'s `createApiDatabase`
-  wraps the one shared PostgreSQL pool in three independent typed Drizzle views — identity,
-  authorization, and now `module` (a `ModuleDatabase`). `startApi` builds one frozen
-  `ModuleRuntimeServices` object (currently just `{ database }`) from that pool and passes the
-  *same* object to every module's `start` and `stop` hook and to every module HTTP handler for the
-  lifetime of one running API — never a fresh object per hook or per request, and never a second
-  pool or facade.
+- **One executor and one services object for each module.** `composeModuleServices`
+  (`apps/api/src/module-services.ts`) builds, for every eligible module that declares
+  `database: { abi: 1 }`, one frozen object with its executor and its relationship-grant service, both
+  bound to that module's id. Its `start` and `stop` hooks and every one of its handlers receive that same
+  object for the lifetime of one running API. A module that declares no database gets an empty one, and a
+  module with tables that declares none is refused at discovery (ADR 0153 §7).
+- **No driver is reachable.** An executor offers `query` and `transaction`, and no `pg` client, pool,
+  connection string, or ORM.
 - **No database access without authorization.** A handler's context — and therefore
   `services.database` — is unreachable until `requirePermission` (and, for a state-changing
   method, `requireTrustedOrigin`) has already succeeded; a denied request, a rejected-Origin
@@ -2089,12 +2080,11 @@ module-authoring contract; this section covers only how `apps/api` composes and 
   `MODULE_HANDLER_FAILED` boundary described above — there is no separate, database-specific public
   error contract. A module that deliberately catches its own database failure may still return any
   valid `Response` of its own choosing.
-- **Migrations stay explicit.** Constructing the facade performs no query and no migration.
+- **Migrations stay explicit.** Constructing an executor performs no query and no migration.
   Module schema and migration changes still follow the existing generation, validation, policy, and
   deployment flow (see [Module development](../module-development/README.md#drizzle-migrations)); nothing
   in module discovery, registration, start, or an HTTP request infers a schema or creates a table
-  automatically. See [ADR 0016](../architecture/decisions/0016-module-database-access.md) for the
-  complete design and its rejected alternatives.
+  automatically.
 
 ## Database connection limits
 
@@ -2108,8 +2098,7 @@ and `statement_timeout`, so a hung or unexpectedly slow query is aborted rather 
 connection (and its caller) indefinitely. An invalid timeout (non-integer, zero, negative, or
 larger than PostgreSQL's own maximum) is rejected as configuration error before any pool is
 constructed, sanitized the same way an invalid connection string already is. The identity,
-authorization, and module domains all read from this one pool through independent typed Drizzle
-views — see [Authorization](authorization.md#shared-database-composition) for why there is exactly
+authorization, and module domains all read from this one pool — see [Authorization](authorization.md#shared-database-composition) for why there is exactly
 one pool, not two.
 
 ## Database transport (TLS)
@@ -2224,7 +2213,7 @@ is called. In order: it refuses new realtime subscribers and closes every existi
 stops the HTTP listener from accepting new connections and lets finite in-flight requests finish,
 keeping no connection for a next one, so a proxy with an open page behind it can't hold the drain;
 then stops the module runtime in reverse dependency order; then closes storage and the one shared
-PostgreSQL pool (identity, authorization, and the module database facade all read from it — see
+PostgreSQL pool (identity, authorization, and modules' executors all read from it — see
 [Authorization](authorization.md#shared-database-composition)). Unlike a startup-failure cleanup
 path (below), a module-stop failure here is not swallowed — it is a genuine result a caller should
 observe — but pool cleanup always still runs first, so a stop failure never leaves the pool open,

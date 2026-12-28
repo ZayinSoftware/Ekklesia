@@ -36,7 +36,7 @@ import {
   type ScopeTypeId,
   safeParseModuleRouteDefinition,
 } from "@ekklesia/contracts";
-import type { AnyModuleRuntimeServices, ModuleDatabase } from "./database.js";
+import type { AnyModuleRuntimeServices } from "./database.js";
 import {
   type DiscoveredModule,
   discoverModules,
@@ -187,8 +187,7 @@ function configurationFor(
  */
 export type ModuleStorageLookup = ReadonlyMap<string, ModuleStorage>;
 
-/** One frozen service object per module id. Legacy modules may point at objects wrapping the same
- * facade; ABI-v1 modules each point at their own attributed executor. */
+/** One frozen service object per module id. A module that declares a database has its own executor in it. */
 export type ModuleRuntimeServicesLookup = ReadonlyMap<string, AnyModuleRuntimeServices>;
 export type ModuleRuntimeServicesSource = ModuleRuntimeServicesLookup | AnyModuleRuntimeServices;
 
@@ -201,7 +200,7 @@ function servicesFor(
     throw new TypeError(`Module ${module.manifest.id} has no runtime services.`);
   }
   const expectsAbi = module.manifest.database?.abi === 1;
-  const isAbi = "abiVersion" in selected.database && selected.database.abiVersion === 1;
+  const isAbi = selected.database?.abiVersion === 1;
   if (expectsAbi !== isAbi) {
     throw new TypeError(`Module ${module.manifest.id} has the wrong database service.`);
   }
@@ -264,12 +263,8 @@ interface LoadedModule {
   readonly discovered: DiscoveredModule;
 }
 
-type AnyRegistrationHook = (
-  context: ModuleRegistrationContext<ModuleDatabase | ModuleDatabaseExecutor>,
-) => unknown;
-type AnyRuntimeHook = (
-  context: ModuleRuntimeContext<ModuleDatabase | ModuleDatabaseExecutor>,
-) => unknown;
+type AnyRegistrationHook = (context: ModuleRegistrationContext<ModuleDatabaseExecutor>) => unknown;
+type AnyRuntimeHook = (context: ModuleRuntimeContext<ModuleDatabaseExecutor>) => unknown;
 
 interface CapabilityRegistrationStage {
   readonly capabilities: CapabilityRegistrar;
@@ -418,7 +413,7 @@ class StagedCapabilityRegistry {
     realtime: ModuleRealtimePublisher,
     hold: ModuleHold,
     accountStatus?: ModuleAccountStatusLookup,
-  ): ModuleRuntimeContext<ModuleDatabase | ModuleDatabaseExecutor> {
+  ): ModuleRuntimeContext<ModuleDatabaseExecutor> {
     const capabilities: CapabilityResolver = Object.freeze({
       resolve: (capabilityId: CapabilityId): RegisteredCapability | undefined => {
         this.#assertAccess(module, capabilityId, phase);
@@ -438,7 +433,8 @@ class StagedCapabilityRegistry {
       services,
       storage,
       whenOpen: (work: () => Awaitable<void>) => hold.whenOpen(module.manifest.id, work),
-    });
+      // A module without a database is typed by the SDK as having none (`servicesFor` checks which).
+    }) as ModuleRuntimeContext<ModuleDatabaseExecutor>;
   }
 
   publish(): CapabilityRegistry {
@@ -972,7 +968,7 @@ async function registerModules(
       moduleId: module.discovered.manifest.id,
       realtime: realtimeStage.realtime,
       ...(scopeStage.scopes === undefined ? {} : { scopes: scopeStage.scopes }),
-    }) as ModuleRegistrationContext<ModuleDatabase | ModuleDatabaseExecutor>;
+    }) as ModuleRegistrationContext<ModuleDatabaseExecutor>;
     try {
       await (module.definition.register as AnyRegistrationHook | undefined)?.(context);
     } catch (error) {
@@ -1109,7 +1105,7 @@ async function stopModules(
               realtimeRegistry.publisherFor(moduleId),
               hold,
               options.accountStatus,
-            ) as ModuleRuntimeContext<ModuleDatabase | ModuleDatabaseExecutor>,
+            ) as ModuleRuntimeContext<ModuleDatabaseExecutor>,
           ),
         ).then(() => undefined),
         timeoutMs,
@@ -1173,7 +1169,7 @@ async function startModules(
             realtimeRegistry.publisherFor(module.discovered.manifest.id),
             hold,
             options.accountStatus,
-          ) as ModuleRuntimeContext<ModuleDatabase | ModuleDatabaseExecutor>,
+          ) as ModuleRuntimeContext<ModuleDatabaseExecutor>,
         ),
       );
       const missingSnapshots = realtimeRegistry.missingSnapshots(module.discovered.manifest.id);

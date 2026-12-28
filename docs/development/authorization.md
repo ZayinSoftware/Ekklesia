@@ -1522,13 +1522,13 @@ Every response sets `Cache-Control: no-store`.
 
 `apps/api/src/database.ts`'s `createApiDatabase(databaseUrl, options)` is the one place `apps/api`
 touches PostgreSQL connection setup. It constructs exactly one validated, timeout-bounded
-`pg.Pool` (`createValidatedPostgresPool`, `@ekklesia/core/database`) and wraps it with three
+`pg.Pool` (`createValidatedPostgresPool`, `@ekklesia/core/database`) and wraps it with
 independent typed Drizzle views — `createIdentityDrizzleView(pool)`,
-`createAuthorizationDrizzleView(pool)`, and `createModuleDatabaseView(pool)` (the `ModuleDatabase`
-facade module code queries through `context.services.database`; see
+`createAuthorizationDrizzleView(pool)`, and the others — and with one Module Database ABI executor for
+each module (what module code reaches through `context.services.database`; see
 [API](api.md#module-database-access) and
-[Module development](../module-development/README.md#database-access)) — rather than three
-separate pools. `close()` on the returned handle is the only thing that ever calls `pool.end()`;
+[Module development](../module-development/README.md#module-database-abi-v1)) — rather than separate
+pools. `close()` on the returned handle is the only thing that ever calls `pool.end()`;
 no domain view owns or closes the pool itself. `apps/api/src/server.ts` calls `createApiDatabase`
 once during `startApi()`, builds the identity runtime from `.identity`, the
 `AuthorizationStore`/`AuthorizationEvaluator` from `.authorization`, and the frozen

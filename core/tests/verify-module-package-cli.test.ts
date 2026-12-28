@@ -76,16 +76,12 @@ describe("verify-module-package execution scratch", () => {
 });
 
 describe("verify-module-package platform facts", () => {
-  it("reads this platform's versions and its transitional database runtime from the repository", async () => {
+  it("reads this platform's versions from the repository", async () => {
     const root = JSON.parse(await readFile(path.join(repositoryRoot, "package.json"), "utf8"));
-    const core = JSON.parse(
-      await readFile(path.join(repositoryRoot, "core", "package.json"), "utf8"),
-    );
     const sdk = JSON.parse(
       await readFile(path.join(repositoryRoot, "packages", "module-sdk", "package.json"), "utf8"),
     );
     await expect(readModulePackagePlatform(repositoryRoot)).resolves.toEqual({
-      databaseRuntime: { "drizzle-orm": core.dependencies["drizzle-orm"] },
       moduleSdkVersion: sdk.version,
       platformVersion: root.version,
     });

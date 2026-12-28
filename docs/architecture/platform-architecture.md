@@ -777,7 +777,5 @@ Module Package v1, a deterministic `.tar.gz` with its SHA-256.
 - **What exists today.** The `any` and `linux-x64-glibc` targets. No other operating system or CPU
   target exists yet. A manifest-v8 ABI module carries no
   `transitional.databaseRuntime`; Drizzle may be bundled as its private implementation detail, and
-  Core validates plain schema metadata without comparing ORM versions. A version 8 module that
-  omits `database` remains on the temporary legacy facade and keeps ADR 0049's exact transitional
-  Drizzle agreement. The canonical template now demonstrates ABI v1. The legacy facade still
-  exists.
+  Core validates plain schema metadata without comparing ORM versions. A module that has
+  tables and omits `database` is refused (ADR 0153 §7). The canonical template demonstrates ABI v1.

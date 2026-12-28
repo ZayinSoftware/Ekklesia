@@ -2,8 +2,8 @@ import type { Dirent } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import {
-  isProtectedLevel,
   describeCompatibilityVersion,
+  isProtectedLevel,
   isVersionCompatible,
   type ModuleCapabilityDeclaration,
   type ModuleManifest,
@@ -43,6 +43,7 @@ export type ModuleDiscoveryIssueCode =
   | "DISCOVERY_CONFIGURATION_INVALID"
   | "MODULE_CAPABILITY_INCOMPATIBLE"
   | "MODULE_CAPABILITY_MISSING"
+  | "MODULE_DATABASE_UNDECLARED"
   | "MODULE_DEPENDENCY_CYCLE"
   | "MODULE_DEPENDENCY_INCOMPATIBLE"
   | "MODULE_DEPENDENCY_MISSING"
@@ -548,6 +549,17 @@ async function resolveEntrypoints(
 }
 
 /**
+ * Whether a module brings tables or migrations without declaring the database contract they need. Such a
+ * module once got a shared connection, which can't be held to its own tables (ADR 0153 §7).
+ */
+export function hasUndeclaredDatabase(manifest: ModuleManifest): boolean {
+  return (
+    manifest.database === undefined &&
+    (manifest.entrypoints.schema !== undefined || manifest.entrypoints.migrations !== undefined)
+  );
+}
+
+/**
  * Refuses every protected level (`sensitive`, `safeguarding`) a version 10 manifest declares while
  * this platform cannot protect it (ADR 0078 implementation step 1, Stage 2 plan decision D5): on a
  * permission, a storage bucket, or an audit action. Each is named with its path, so the author can
@@ -710,6 +722,16 @@ async function scanModuleDirectory(
       moduleDirectory: directoryName,
       moduleId: manifest.id,
       path: "id",
+    });
+  }
+
+  if (hasUndeclaredDatabase(manifest)) {
+    issues.push({
+      code: "MODULE_DATABASE_UNDECLARED",
+      message: `Module ${manifest.id} has database tables but does not declare "database": { "abi": 1 }. Update it to a version that does.`,
+      moduleDirectory: directoryName,
+      moduleId: manifest.id,
+      path: "database",
     });
   }
 

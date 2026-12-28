@@ -41,12 +41,10 @@ import {
   createAccountStatusLookup,
   createModuleConfigurationView,
   createModuleDatabaseExecutor,
-  createModuleDatabaseView,
   createModuleInventoryView,
   createModuleLifecycleView,
   type EventDispatcher,
   type ModuleConfigurationDrizzleDatabase,
-  type ModuleDatabase,
   type ModuleInventoryDrizzleDatabase,
   type ModuleLifecycleDrizzleDatabase,
   startAccountEventDispatcher,
@@ -60,7 +58,6 @@ export interface ApiDatabaseHandle {
   readonly identity: IdentityDrizzleDatabase;
   /** The church's name and branding (ADR 0102 §9). */
   readonly installation: InstallationDrizzleDatabase;
-  readonly module: ModuleDatabase;
   /** Builds one ABI-v1 executor attributed to exactly one module, over this handle's shared pool. */
   readonly moduleExecutor: (moduleId: ModuleId) => ModuleDatabaseExecutor;
   readonly moduleConfiguration: ModuleConfigurationDrizzleDatabase;
@@ -146,13 +143,12 @@ function pingStatement(statementTimeoutMs: number): string {
 
 /**
  * Composes the one physical PostgreSQL pool this process uses for Core's identity and
- * authorization schemas plus the module database facade: one validated, timeout-bounded
+ * authorization schemas and for modules' executors: one validated, timeout-bounded
  * `pg.Pool` (`createValidatedPostgresPool`, `@ekklesia/core/database`), wrapped by independent
  * typed Drizzle views (`createIdentityDrizzleView`, `createAuthorizationDrizzleView`,
- * `createDashboardDrizzleView`, `createModuleLifecycleView`, `createModuleConfigurationView`,
- * `createModuleDatabaseView`). No domain
- * owns or closes the pool in this composition — `close()`
- * here is the only thing that ever calls `pool.end()`. `createIdentityDrizzleDatabase`/
+ * `createDashboardDrizzleView`, `createModuleLifecycleView`, `createModuleConfigurationView`). No
+ * domain owns or closes the pool in this composition — `close()` here is the only thing that ever
+ * calls `pool.end()`. `createIdentityDrizzleDatabase`/
  * `createAuthorizationDrizzleDatabase` remain available, unaffected, and independently testable
  * for callers that only need one domain.
  */
@@ -199,7 +195,6 @@ export function createApiDatabase(
     dashboard: createDashboardDrizzleView(pool),
     identity: createIdentityDrizzleView(pool),
     installation: createInstallationDrizzleView(pool),
-    module: createModuleDatabaseView(pool),
     moduleExecutor: (moduleId: ModuleId) => createModuleDatabaseExecutor(pool, { moduleId }),
     moduleConfiguration: createModuleConfigurationView(pool),
     moduleInventory: createModuleInventoryView(pool),

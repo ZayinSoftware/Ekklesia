@@ -511,7 +511,7 @@ A third dedicated suite (`apps/api/tests/module-database.integration.ts`, includ
 installed test module (`core/tests/fixtures/module-database-integration/db-facade/` — never the
 repository's live `modules/` directory, and invisible to normal discovery/Doctor/`modules:validate`
 unless a test explicitly points discovery at it): the module's own table does not exist until its
-migration is explicitly applied, and constructing the pool or facade never creates it; `start`,
+migration is explicitly applied, and constructing the pool or an executor never creates it; `start`,
 `stop`, and an authorized HTTP handler all receive the identical `ModuleRuntimeServices` object,
 proven by reference equality; a real authorized mutation persists and a later read observes it,
 gated by the same permission/trusted-Origin enforcement every other module route uses; a real

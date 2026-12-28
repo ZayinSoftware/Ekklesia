@@ -451,8 +451,8 @@ function bindServer(
  * 1. Discover every installed module's manifest exactly once and compose the one immutable
  *    platform permission registry from Core's own declarations plus every module's
  *    (`prepareStartupModuleInventory`, `./platform-permissions.js`).
- * 2. Construct the one shared PostgreSQL pool (identity, authorization, and the module database
- *    facade each get a typed Drizzle view over it — see `./database.js`).
+ * 2. Construct the one shared PostgreSQL pool (identity and authorization each get a typed Drizzle
+ *    view over it, and each module an executor of its own — see `./database.js`).
  * 3. Construct the Core identity runtime, authorization store, and evaluator from that pool.
  * 4. Read the stored module enablement configuration and resolve, from that exact same discovered
  *    inventory, which modules are eligible to run (`resolveModuleEligibility`).
@@ -468,7 +468,7 @@ function bindServer(
  * manifest, a dependency-graph problem, a module claiming the reserved `core.*` permission
  * namespace, or a duplicate permission declaration — leaves nothing to close: it propagates
  * directly, and startup never falls back to a Core-only registry. Core infrastructure (the pool,
- * module database facade, identity, authorization) exists before any executable module lifecycle
+ * identity, authorization) exists before any executable module lifecycle
  * code runs, and every module route is published only after the entire module runtime has
  * registered and started successfully, so no request can ever reach a module before every module
  * has started. A module that is disabled, or blocked by a disabled required dependency, is never
@@ -506,7 +506,7 @@ export async function startApi(
     connectionTimeoutMs,
     operationTimeoutMs,
     // The one validated transport policy reaches this runtime's single physical pool here; the
-    // identity, authorization, and module Drizzle views are all typed views over that same pool,
+    // identity and authorization views and modules' executors all use that same pool,
     // so TLS never introduces a second connection.
     transport: config.databaseTransport,
   });
@@ -731,14 +731,13 @@ export async function startApi(
   });
 
   // Relationship grants (ADR 0096): one writer, bound per module, for modules on the Database ABI,
-  // whose transactions Core's work joins. A legacy module has no ABI transaction and gets none.
+  // whose transactions Core's work joins. A module without a database has none.
   const relationshipGrantWriter = createRelationshipGrantWriter();
   // The church's name, branding and time zone (ADR 0102 §9, ADR 0142), read and changed at run time:
   // one store, for the platform's own routes and for the time zone every module can read.
   const installationStore = createInstallationStore(databaseHandle.installation);
   const services = composeModuleServices(eligibility.eligibleModules, {
     installation: createModuleInstallation(installationStore),
-    legacyDatabase: databaseHandle.module,
     moduleExecutor: (moduleId) => databaseHandle.moduleExecutor(moduleId),
     relationshipGrants: (moduleId) =>
       createModuleRelationshipGrants({
@@ -964,7 +963,7 @@ export async function startApi(
         providerConfigured: storageProvider !== undefined,
         snapshots: moduleStorages,
       },
-      // A typed view over the same single pool as identity, authorization, and the module facade.
+      // A typed view over the same single pool as identity and authorization.
       dashboard: createDashboardStore(databaseHandle.dashboard),
       // The same pool again: a person's own account summary and preferences (ADR 0062).
       account: createAccountStore(databaseHandle.account),
@@ -1112,7 +1111,7 @@ export async function startApi(
   // observes it complete (or fail) exactly once. Realtime subscriptions are closed *before* HTTP
   // drain begins: they are intentionally long-lived HTTP responses and would otherwise keep every
   // clean shutdown open until the forced-drain deadline. Order matters, and is now additionally
-  // load-bearing for the module database facade: the HTTP listener is drained and closed first so
+  // load-bearing for modules' databases: the HTTP listener is drained and closed first so
   // no new or in-flight request can reach a module handler while the module runtime is stopping;
   // then the module runtime stops — its stop hooks may still use `services.database`, which is
   // safe because the pool is not yet closed; only then does the shared pool close, so no module

@@ -330,7 +330,6 @@ describe.runIf(onTargetHost && cache !== undefined && existsSync(cache ?? ""))(
           expectedSha256: createHash("sha256").update(archive).digest("hex"),
           extractTo,
           platform: {
-            databaseRuntime: { "drizzle-orm": "0.45.2" },
             moduleSdkVersion: "0.2.1",
             platformVersion: "0.2.1",
           },
