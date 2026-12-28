@@ -360,6 +360,7 @@ describe("the Settings landing page", () => {
         access: NO_SETTINGS_ACCESS,
         modules: [{ available: true, id: "signage", name: "Signage" }],
         sections: [],
+        updates: 0,
       },
     });
     await settle();
@@ -380,7 +381,7 @@ describe("the Settings landing page", () => {
 
   it("says plainly when there is nothing for this person to change", async () => {
     await render("/settings", {
-      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: [] },
+      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: [], updates: 0 },
     });
 
     expect(query("settings-home")?.textContent).toContain(
@@ -773,6 +774,7 @@ describe("Settings in the navigation", () => {
         access: NO_SETTINGS_ACCESS,
         modules: [{ available: true, id: "signage", name: "Signage" }],
         sections: ["displays"],
+        updates: 0,
       },
     });
 
@@ -784,7 +786,9 @@ describe("Settings in the navigation", () => {
   });
 
   it("is not offered at all to someone with nothing to change", async () => {
-    await render("/", { settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: [] } });
+    await render("/", {
+      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: [], updates: 0 },
+    });
 
     expect(query("select-settings")).toBeNull();
   });
