@@ -269,6 +269,17 @@ Ekklesia's own first-party modules, such as Signage, offer no AI integrations; t
 
 ## 18. Apply the principles without expanding the roadmap
 
+> **Build for genuine needs. Architect for possibilities. Do not confuse the two.**
+
+Build what the pilot church needs, but architect it so the pilot church is not the only church that can use it.
+
+- Build functionality that solves a real problem of the pilot church, or one that another church has asked for.
+- Design contracts that can be extended, without implementing every possible integration in advance.
+- Do not widen the scope only to match another product's features.
+- Do not add complexity to everyday work for a hypothetical need.
+- Choose the first integrations by real operational need.
+- Leave room for more providers and capabilities later, without rewriting the architecture.
+
 These principles travel across domains while preserving their specific contracts:
 
 | Surface | Application and guardrail |
@@ -323,6 +334,7 @@ Before calling a first-party workflow UI-complete, review the actual task rather
 - [ ] Phone/tablet/desktop, light/dark, zoom, reduced motion, and keyboard behavior have been reviewed as applicable.
 - [ ] Empty, loading, error, permission, provider-unavailable, and offline states have been exercised where relevant.
 - [ ] Representative real content includes long names, missing previews, many items, mixed eligibility, and failed persistence.
+- [ ] The change solves a problem a church really has, and its contracts leave room for more without building it yet (§18).
 - [ ] The change preserves locked decisions and does not silently expand stage scope.
 
 Evidence should include important before/after states, observed interaction results, accessibility checks, and unresolved limitations. Passing backend tests alone does not establish a good interaction; screenshots alone do not establish persistence or safe recovery.
@@ -340,5 +352,7 @@ The maintainer's direction of 9 December 2026 supplies the save-as-you-go, delib
 The maintainer's direction for Signage supplies the specific expectations for file-explorer-like selection, visible folders alongside media, group movement, folder-based timeline composition, visual ordering, contextual provider settings, stable rename, and unambiguous duration controls. Reports of prior fixes provide problem context, not proof of compliance or authority to supersede the contracts.
 
 The maintainer's direction of 13 December 2026 supplies the deterministic-by-design principle in §17A.
+
+The maintainer's direction of 27 December 2026 supplies the rule at the start of §18: build for genuine needs, and architect for possibilities.
 
 The legacy Announcements branch/archive is historical inspiration, not an architectural dependency or a reason to restore obsolete implementation choices. This document does not claim a source-code or screenshot audit of that legacy implementation. The actionable intent is captured from the maintainer's stated workflow expectations.
