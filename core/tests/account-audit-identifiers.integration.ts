@@ -546,7 +546,12 @@ describe.sequential("audited operations with Accounts outside the writer's share
       audit: { correlationId: "lab-267-people-gone" },
       observed: core,
     });
-    const review = createPermissionReview({ db, observed: core, scopeTypeOwners: new Set() });
+    const review = createPermissionReview({
+      db,
+      installedModules: new Set(["people"]),
+      observed: core,
+      scopeTypeOwners: new Set(),
+    });
     const kept = await head();
     expect((await review.keepDormant({ permission: NOTES, reviewer: LEGACY.bidi })).state).toBe(
       "dormant",
