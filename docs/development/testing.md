@@ -168,8 +168,9 @@ rejection that names no limit, size, or body content. The live suite uploads a r
 a real socket end to end and proves the server is healthy immediately afterwards.
 
 **Display offline fallback** (ADR 0043). The worker's caching logic is exercised directly, because it
-touches no global: first online load, offline reload after one successful visit, a missing uncached
-artifact failing honestly, contributed-renderer fallback, version upgrade with pruning that keeps
+touches no global: first online load, offline reload after one successful visit, a proxy that answers
+`502`, `503` or `504` for an API that is away (the stored copy is used, while every other answer is
+passed on), a missing uncached artifact failing honestly, contributed-renderer fallback, version upgrade with pruning that keeps
 every artifact of the current version and never touches another module's, superseded cache
 generations removed while unrelated ones survive, network-first behaviour picking up rebuilt bytes,
 and an explicit inventory proving the descriptor, principal, module API, realtime stream, pairing
@@ -821,7 +822,7 @@ The Stage 1 review corrections
 - None of these defects showed until the product was assembled, so a change to the shell's layout
   also gets a real-browser look at wide, collapsed, and phone widths in Light and Dark.
 
-Installing and removing modules from the Dashboard
+Installing, updating and removing modules from the Dashboard
 ([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)) is proven here:
 
 - `surfaces/shell/tests/modules-pages.test.tsx` covers Discover and Installed: what each person may
@@ -833,7 +834,15 @@ Installing and removing modules from the Dashboard
 - `surfaces/shell/tests/server-presence.test.ts` and `server-away.test.tsx` cover the short absence of
   a server that starts again: which answers mean it, the line that says so, and what is read again
   once it is back.
-- The server's side is in [the API's guide](api.md) and `deploy/README.md`.
+- `tests/installer-modules.test.ts` and `tests/installer-module-updates.test.ts` run the server's side
+  against stand-ins for Docker, GitHub and systemd (`tests/fixtures/module-requests/host.sh`): what is
+  refused, what an interruption at each step leaves, and that every failure puts everything back.
+- `apps/api/tests/permission-records-startup.integration.ts` proves that a start that fails suspends
+  nobody's access. `core/tests/permission-review.integration.ts` and
+  `core/tests/permission-recovery.integration.ts` cover what comes back with a module and what waits.
+- `apps/api/tests/http-drain.test.ts` holds the API to a prompt stop while an open page keeps asking:
+  every change of a module stops it once.
+- The rest is in [the API's guide](api.md) and `deploy/README.md`.
 
 The second review's corrections
 ([ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)) are

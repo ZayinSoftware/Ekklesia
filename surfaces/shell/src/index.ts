@@ -122,6 +122,7 @@ export {
   askToLook,
   askToRemove,
   askToRestart,
+  askToUpdate,
   readModuleInstaller,
   readModuleRequest,
 } from "./module-installer-protocol.js";

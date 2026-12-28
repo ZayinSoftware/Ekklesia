@@ -1986,7 +1986,7 @@ describe("rolling an upgrade back (ADR 0102 §5, slice S9-3)", () => {
       [
         "journal database; kept; switched",
         "confirm_name=main; command_rollback",
-        "this rollback restores the upgrade's restore point in place, which is attended: it asks for R and R′ from recovery record 1, which are never kept on a host. Run it at a terminal; nothing was changed.",
+        "this rollback restores the upgrade's restore point in place, which is attended: it asks for R and R′ from recovery record 1, never kept on a host. Run it at a terminal; nothing was changed.",
       ],
     ] as const) {
       const target = await installation();
