@@ -1905,7 +1905,7 @@ setup_names() {
   setup_backup_fact storage-hostname
   # And of the one that is here, which may have been installed at a terminal.
   recorded_network hostnames | tr ' ' '\n'
-  backup_computer
+  recorded_repository computer
 }
 
 # setup_sanitized <the installer's sentence>: for Details, without the names and addresses of the church
