@@ -210,6 +210,7 @@ shows mail as managed on the server.
   `egress` network's gateway, is allowed. These are application-level restrictions, not network
   isolation: anything on this server listening on every address is reachable through that gateway, so
   bind host services that shouldn't be to loopback, or firewall the bridge.
+
 ### Setup in the browser
 
 One line on a server with nothing on it, and the rest on a phone or computer (ADR 0135):
