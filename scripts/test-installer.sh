@@ -4872,7 +4872,7 @@ module_build="$(mktemp -d)"
 git clone --quiet --depth 1 "file://${repository_root}" "${module_build}/src"
 DOCKER_BUILDKIT=1 docker build --file scripts/lib/build-module-package.Dockerfile "${label[@]}" \
   --build-arg SOURCE_REVISION="$revision" \
-  --build-arg NEWER_VERSIONS="0.1.5+with-migration+with-work+does-not-start 0.1.6+with-work" \
+  --build-arg NEWER_VERSIONS="0.1.5+with-migration+with-work+does-not-start 0.1.6+with-work 0.2.0 0.3.0+with-migration" \
   --output "type=local,dest=${module_build}/out" "${module_build}/src" \
   >"${module_build}/build.log" 2>&1 || {
   tail -n 30 "${module_build}/build.log" >&2
@@ -4883,9 +4883,9 @@ module_file=example-0.1.0-any.tar.gz
 [[ -f "${module_build}/out/${module_file}" ]] || fail "the module package is not ${module_file}."
 module_sha256="$(sha256sum "${module_build}/out/${module_file}" | awk '{ print $1 }')"
 hrun sh -c 'cat >"$1"' x "${stage}/${module_file}" <"${module_build}/out/${module_file}"
-# Newer versions of it (newer-example-module.mjs).
+# Newer versions of it (newer-example-module.mjs): the last two change it, without a migration and with one.
 hrun mkdir "${stage}/newer-modules"
-for version in 0.1.5 0.1.6; do
+for version in 0.1.5 0.1.6 0.2.0 0.3.0; do
   hrun sh -c 'cat >"$1"' x "${stage}/newer-modules/example-${version}-any.tar.gz" \
     <"${module_build}/out/example-${version}-any.tar.gz" || fail "module example ${version} was not packaged."
 done
@@ -4979,7 +4979,7 @@ github_publish_module() { # github_publish_module <version>: a draft release of 
 [[ "$(github_release 0.9.7)" == "false false false" ]] || fail "release 0.9.7 is not a mutable release on the test GitHub."
 [[ "$(github_release 0.9.21)" == "false false true" ]] ||
   fail "release 0.9.21 is not flagged as a full release on the test GitHub."
-pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's CA: 26 release cases of Ekklesia, 6 of a module in Signage's repository, and the pinned verifier's own release"
+pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's CA: 26 release cases of Ekklesia, 8 of a module in Signage's repository, and the pinned verifier's own release"
 
 # --- Release composition (S2a; ADR 0108 §18) ------------------------------------------------------
 
@@ -5462,6 +5462,12 @@ hrun grep -q '"modules":\[\]}$' "${m_requests}/told/modules.json" || fail "a rel
 output_has_text "$api" docker ps --quiet --no-trunc || fail "a look stopped the API."
 pass "a look asks about every module of the catalog, offers no release whose authorization or package is refused, and stops nothing; what the API writes that is no request is removed, and it cannot write what it is told"
 
+m_permissions() { # m_permissions <state>: the module's permissions whose records are in that state
+  m_database "SELECT permission_id FROM ekklesia_core_permission_record WHERE module_id = 'example' AND state = '$1' ORDER BY permission_id COLLATE \"C\""
+}
+m_access="${state_root}/${m}/module-access/example"
+active="$(m_permissions active)"
+(($(grep -c . <<<"$active") > 1)) || fail "the installed module's permissions are not active."
 m_database "INSERT INTO example_records (id, value) VALUES (gen_random_uuid(), 'kept through a removal')"
 m_ask remove.example
 m_module_run remove 0
@@ -5471,6 +5477,16 @@ expect_told "a removal" done "$none_told"
 m_running || fail "the API is not healthy once a module was removed."
 [[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal'")" == 1 ]] ||
   fail "removing a module removed its data."
+[[ "$(hrun cat "$m_access")" == "$active" && "$(m_permissions dormant)" == "$active" ]] ||
+  fail "removing a module did not suspend its permissions, or not keep which were active."
+# As one that waited for review when the module was removed: it isn't among what is kept.
+in_review="$(sed -n 1p <<<"$active")"
+returning="$(sed 1d <<<"$active")"
+hrun sed -i 1d "$m_access"
+m_ask look
+m_module_run look-removed 0
+hrun grep -qF "\"returns\":[\"${returning//$'\n'/\",\"}\"]" "${m_requests}/told/modules.json" ||
+  fail "the offer does not name exactly the access that comes back with the module."
 m_offer() { # m_offer <version>: the digest of the offer of that version of example, if that is what is offered
   hrun sed -n -E 's/.*"state":"ready","digest":"([0-9a-f]{64})","offer":\{"format":1,"module":\{"id":"example",.*"version":"'"${1//./\\.}"'".*/\1/p' \
     "${m_requests}/told/modules.json"
@@ -5478,7 +5494,7 @@ m_offer() { # m_offer <version>: the digest of the offer of that version of exam
 offer="$(m_offer 0.1.0)"
 [[ -n "$offer" && "$offer" == "$(hrun sha256sum "${state_root}/${m}/module-offers/example/offer.json" | awk '{ print $1 }')" ]] ||
   fail "the removed module's newest release that suits is not offered by its offer's SHA-256."
-pass "a module is removed as asked: its package and its record go, its data stays, the API is healthy without it, and its newest release that suits is offered"
+pass "a module is removed as asked: its package and its record go, its data stays, the API is healthy without it, and its newest release that suits is offered, with the access that comes back named"
 
 m_ask "install.example.$(printf '0%.0s' {1..64})"
 m_module_run other-offer 0
@@ -5517,9 +5533,11 @@ m_running || fail "the API is not healthy with the module installed."
 [[ "$(hrun cat "$m_record")" == "$before" ]] || fail "the record of a module installed again is not what its first install recorded."
 [[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'kept through a removal'")" == 1 ]] ||
   fail "a module installed again did not find its data."
+[[ "$(m_permissions active)" == "$returning" && "$(m_permissions pending_review)" == "$in_review" ]] ||
+  fail "installing a module again did not give back exactly the access its offer named."
 installer m-after-modules 3 install --answers "${stage}/answers/m-install.env"
 expect_output "an install after a module change" "modules: done, and verified again"
-pass "an installation cut off once its module had started, with nobody answered until it is decided, is finished by the next run: its record is exactly a first install's, it finds its data again, and an install run verifies it like any other"
+pass "an installation cut off once its module had started, with nobody answered until it is decided, is finished by the next run: its record is exactly a first install's, it finds its data again, the access its offer named is given back and the rest waits, and an install run verifies it like any other"
 
 # Versions that do more as they start than write their own records: they replace one stored file, delete
 # another, tell an outside service, and add a record by themselves (newer-example-module.mjs). 0.1.5
@@ -5619,6 +5637,8 @@ unchanged_elsewhere "before it was decided, after a power cut"
 m_module_run starting-finished 0
 expect_told "a version that reaches further" done "$none_told"
 m_running || fail "the API is not healthy with the version that reaches further."
+[[ "$(m_permissions active)" == "$returning" && "$(m_permissions pending_review)" == "$in_review" ]] ||
+  fail "the access the module had was not given back once, though an installation in between was undone."
 for _ in $(seq 1 30); do
   [[ "$(m_files)" != picture=new || -z "$(heard)" ]] || break
   sleep 1
@@ -5629,6 +5649,66 @@ done
   fail "the module's own work was not done exactly once."
 docker rm --force "$outside" >/dev/null
 pass "a version whose start replaces and deletes files, and has work and an outside service waiting, does none of it before it is decided, not through a power cut either, and all of it, once, afterwards"
+
+github_publish_module 0.2.0
+m_ask look
+m_module_run look-newer 0
+offer="$(m_offer 0.2.0)"
+[[ -n "$offer" ]] || fail "the installed module's newer release is not offered."
+m_ask "update.example.${offer}"
+m_module_run update 0
+expect_told "an update" done "$none_told"
+m_running || fail "the API is not healthy with the module updated."
+hrun grep -q '"version": *"0\.2\.0"' "${m_storage}/example/ekklesia.module.json" || fail "the update is not in module storage."
+hrun grep -q '^pin=example 0\.2\.0 any ' "$m_record" || fail "the record does not name the update."
+hrun sh -c '! test -e "$1/module-change" && ! test -e "$1/module-access/example"' x "${state_root}/${m}" ||
+  fail "an update left what it could have been undone with, or the access of a module that is installed."
+[[ "$(m_permissions active)" == "$returning" && "$(m_permissions pending_review)" == "$in_review" ]] ||
+  fail "an update gave or took access."
+before="$(hrun cat "$m_record")"
+pass "a module is updated to exactly the approved offer, and recorded; nobody's access changes with it"
+
+github_publish_module 0.3.0
+m_ask look
+m_module_run look-migration 0
+offer="$(m_offer 0.3.0)"
+[[ -n "$offer" ]] || fail "the update with a migration is not offered."
+stored_before="$(m_stored)"
+[[ "$stored_before" =~ ^[0-9a-f]{32}$ ]] || fail "what the module has stored could not be read."
+m_ask "update.example.${offer}"
+fault=module-change:migrated
+m_module_run update-cut-off 137
+fault=""
+[[ "$(m_database "SELECT count(*) FROM example_records WHERE value LIKE 'kept through a removal, started%, rewritten'")" == 1 ]] ||
+  fail "the run was not killed with the update's migration applied."
+m_module_run update-undone 0
+expect_told "a cut-off update" failed '"step":null,"reason":"FAILED","blockedBy":null'
+[[ "$(m_stored)" == "$stored_before" ]] || fail "undoing an update did not put back exactly what the module had stored."
+[[ "$(hrun cat "$m_record")" == "$before" ]] || fail "undoing an update changed the record."
+hrun grep -q '"version": *"0\.2\.0"' "${m_storage}/example/ekklesia.module.json" || fail "undoing an update left the new version in module storage."
+m_running || fail "the API is not healthy once an update was undone."
+installer m-after-module-updates 3 install --answers "${stage}/answers/m-install.env"
+expect_output "an install after an undone update" "modules: done, and verified again"
+pass "an update cut off once its migration was applied is undone: what the module had stored, its history, its package and its record are exactly as they were, and the API is healthy"
+
+# Cut off right after the API may answer: what is entered from then on is never lost.
+m_ask "update.example.${offer}"
+fault=module-change:answering
+m_module_run update-answering 137
+fault=""
+m_answers || fail "the API does not answer once the update is decided."
+hrun sh -c 'test -e "$1/module-change.journal" && ! test -e "$1/module-change"' x "${state_root}/${m}" ||
+  fail "the API answers while the update could still be undone."
+m_database "INSERT INTO example_records (id, value, mark) VALUES (gen_random_uuid(), 'entered at once', 'new')"
+m_module_run update-finished 0
+expect_told "an update cut off once it was decided" done "$none_told"
+[[ "$(m_database "SELECT count(*) FROM example_records WHERE value = 'entered at once' AND mark = 'new'")" == 1 ]] ||
+  fail "what was entered right after an update was decided is lost."
+hrun grep -q '^pin=example 0\.3\.0 any ' "$m_record" || fail "the record does not name the update that was finished."
+m_running || fail "the API is not healthy once a decided update was finished."
+installer m-after-finished-update 3 install --answers "${stage}/answers/m-install.env"
+expect_output "an install after a finished update" "modules: done, and verified again"
+pass "an update cut off once it was decided is finished, with what was entered in the meantime"
 
 step "First use: the password breach check, and the initial owner"
 hrun grep -qx 'password-breach-check=off' "${etc_root}/${m}/first-use" ||
