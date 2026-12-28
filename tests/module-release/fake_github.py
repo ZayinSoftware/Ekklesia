@@ -49,6 +49,8 @@ WRITERS = frozenset({"app", "writer"})
 # an app, so the administrator who verifies a ruleset and the release App read one moment differently.
 ADMIN_ZONE = datetime.timezone(datetime.timedelta(hours=-6))
 ZERO = "0" * 40
+# GitHub refuses a push that holds a larger file (its documentation, "About large files on GitHub").
+LARGEST_FILE = 100 * 1024 * 1024
 
 HOOK = '''#!{python}
 """Enforces the fake GitHub's rulesets on a push, as GitHub does: a refused update refuses the push."""
@@ -57,6 +59,7 @@ sys.path.insert(0, {tool!r})
 from release_github import ref_pattern_matches
 
 ZERO = "0" * 40
+LARGEST_FILE = {largest}
 if not os.environ.get("FAKE_GITHUB_RULES"):
     sys.exit(0)  # a push from the test's own file path stands in for a merge through main's queue
 with open(os.environ["FAKE_GITHUB_RULES"], encoding="utf-8") as handle:
@@ -65,6 +68,14 @@ identity = os.environ.get("REMOTE_USER", "")
 refused = []
 for line in sys.stdin.read().splitlines():
     old, new, ref = line.split()
+    if new != ZERO:
+        pushed = subprocess.run(["git", "rev-list", "--objects", "--no-object-names", new, "--not", "--all"],
+                                capture_output=True, check=True).stdout
+        sizes = subprocess.run(["git", "cat-file", "--batch-check=%(objectsize)"], input=pushed, capture_output=True,
+                               check=True).stdout
+        if any(int(size) > LARGEST_FILE for size in sizes.split()):
+            print("error: GH001: Large files detected.", file=sys.stderr)
+            sys.exit(1)
     action = "creation" if old == ZERO else "deletion" if new == ZERO else "update"
     for ruleset in rules["rulesets"]:
         if ruleset.get("enforcement") != "active":
@@ -144,7 +155,7 @@ class FakeGitHub:
         self.bare.parent.mkdir(parents=True)
         subprocess.run(["git", "init", "--quiet", "--bare", "--initial-branch=main", str(self.bare)], check=True)
         hook = self.bare / "hooks" / "pre-receive"
-        hook.write_text(HOOK.format(python=sys.executable, tool=str(TOOL)), encoding="utf-8")
+        hook.write_text(HOOK.format(python=sys.executable, tool=str(TOOL), largest=LARGEST_FILE), encoding="utf-8")
         hook.chmod(0o755)
         self.rules_file = self.root / "rules.json"
         self.lock = threading.RLock()
