@@ -2,6 +2,7 @@ import { mkdir, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { Installation, removeScratch } from "./backup-test-support.js";
+import { kitCode, kitGrouped, kitKeys } from "./recovery-kit-support.js";
 
 /**
  * Removing the keys the recovery record does not name, `maintenance keys` (ADR 0102 §15 "The backup
@@ -20,6 +21,7 @@ const R = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGH";
 const R_GROUPED = "abcde-fghij-klmno-pqrst-uvwxy-z2345-67abc-defgh";
 const R_PRIME = "QRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRSTUVWX";
 const OTHER = "MNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPQRST";
+const KIT = kitCode("ABCDEFGHJKLMNPQRSTUVWXYZ");
 
 /** Each repository's keys: R or R′ (recorded), this host's own, and an old host's. */
 const KEYS = {
@@ -132,6 +134,23 @@ async function configured(
   return installation;
 }
 
+/** The installation's recovery kit in place of its records: the kit's keys in each repository. */
+async function withKit(installation: Installation): Promise<void> {
+  const keys = kitKeys(KIT);
+  for (const [repository, record, kit] of [
+    ["data", R, keys.data],
+    ["anchors", R_PRIME, keys.anchors],
+  ] as const) {
+    const file = path.join(installation.work, `keys-${repository}`);
+    await writeFile(
+      file,
+      ((await installation.read(`keys-${repository}`)) ?? "").replace(record, kit),
+    );
+  }
+  const recovery = path.join(installation.work, "etc", "backup", "recovery");
+  await writeFile(recovery, `${await installation.read("etc/backup/recovery")}kit=1\n`);
+}
+
 async function removeKeys(
   installation: Installation,
   typed: string[] | undefined,
@@ -148,6 +167,32 @@ async function left(installation: Installation, repository: "data" | "anchors"):
 }
 
 describe("maintenance keys", () => {
+  it("asks for the recovery kit's code once, where the installation has one, and never for R or R′", async () => {
+    const installation = await configured();
+    await withKit(installation);
+    const result = await removeKeys(installation, [kitGrouped(KIT), "main"]);
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("Kept: the recovery kit's keys and this host's own keys.");
+    expect(await left(installation, "data")).toEqual([KEYS.data.recovery, KEYS.data.own]);
+    expect(await left(installation, "anchors")).toEqual([KEYS.anchors.recovery, KEYS.anchors.own]);
+    const terminal = (await installation.read("terminal")) ?? "";
+    expect(terminal.split("Type the code from the recovery kit")).toHaveLength(2);
+    expect(terminal).not.toContain("record 1");
+    expect(result.output).not.toContain(kitGrouped(KIT));
+
+    const other = await configured();
+    await withKit(other);
+    const refused = await removeKeys(other, [kitCode("ZYXWVUTSRQPNMLKJHGFEDCBA"), "main"]);
+    expect(refused.code).toBe(1);
+    expect(refused.output).toContain(
+      "this recovery kit does not open the data repository on the share: it is another installation's, or an older one; nothing was removed.",
+    );
+    const unattended = await removeKeys(other, undefined);
+    expect(unattended.output).toContain(
+      "removing keys is attended: it asks for the recovery kit's code, never kept on this host.",
+    );
+  });
+
   it("with R, R′ and the instance's name, removes every key the record does not name but this host's own, and reads both repositories back", async () => {
     const installation = await configured();
     const result = await removeKeys(installation, [R_GROUPED, R_PRIME.toLowerCase(), "main"]);
@@ -231,7 +276,7 @@ describe("maintenance keys", () => {
     const cases: [string[], string, string[]][] = [
       [
         ["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"],
-        "R does not open the data repository on the share; nothing was removed. Check it against record 1.",
+        "R does not open the data repository on the share. Check it against record 1; nothing was removed.",
         ["data key list --json"],
       ],
       [
