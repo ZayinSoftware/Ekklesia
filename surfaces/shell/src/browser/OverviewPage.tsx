@@ -135,7 +135,7 @@ function FinishPanel(props: {
         )}
         {running !== undefined && (
           <li data-running>
-            <ShellIcon name="running" size={18} />
+            <ShellIcon name="busy" size={18} />
             {running}
           </li>
         )}
