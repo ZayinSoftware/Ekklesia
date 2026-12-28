@@ -159,6 +159,8 @@ function NavigationItem(props: {
   readonly ancestor?: boolean;
   readonly child?: boolean;
   readonly disclosure?: "open" | "closed";
+  /** How many things wait there, and what they are. None is drawn as nothing. */
+  readonly count?: { readonly value: number; readonly label: string };
   /** Marks the item as a module's own link, so focus can be put back on it. */
   readonly moduleId?: string;
   /** Where a page opened from here comes back to (`?return=`, ADR 0063). */
@@ -207,6 +209,20 @@ function NavigationItem(props: {
         >
           {props.label}
         </span>
+        {props.count === undefined || props.count.value === 0 ? undefined : (
+          <>
+            {presentation.collapsed ? undefined : (
+              <span
+                aria-hidden="true"
+                className="ek-shell-nav-item__count"
+                data-testid={`${props.testId}-count`}
+              >
+                {props.count.value}
+              </span>
+            )}
+            <span className="ek-shell-visually-hidden">, {props.count.label}</span>
+          </>
+        )}
         {props.disclosure === undefined || presentation.collapsed ? undefined : (
           <span
             className="ek-shell-nav-item__disclosure"
@@ -714,7 +730,7 @@ export interface NavigationListProps {
  * it as its child (ADR 0127). Exactly one item is the current page: Discover on its own
  * page, or the open child, with Discover marked as that child's parent. Collapsed, the rail shows
  * Discover alone, current for every Discover page; its child needs the label the rail has no room
- * for.
+ * for. How many updates there are is said beside Installed, or beside Discover while that is hidden.
  */
 function DiscoverNavigation(props: {
   readonly id: string;
@@ -722,9 +738,11 @@ function DiscoverNavigation(props: {
   readonly history: HostHistory;
   readonly presentation: NavigationPresentation;
   readonly onNavigate?: () => void;
+  readonly updates: number;
 }): ReactElement {
   const onNavigate = props.onNavigate ? { onNavigate: props.onNavigate } : {};
-  const { route, presentation } = props;
+  const { route, presentation, updates } = props;
+  const count = { label: updates === 1 ? "1 update" : `${updates} updates`, value: updates };
   const openView = route.kind === "discover" ? route.view : undefined;
   const showChildren = openView !== undefined && !presentation.collapsed;
   const copy = SETTINGS_SECTION_COPY.discover;
@@ -732,6 +750,7 @@ function DiscoverNavigation(props: {
     <>
       <NavigationItem
         ancestor={showChildren && openView !== "browse"}
+        {...(showChildren ? {} : { count })}
         current={openView !== undefined && (openView === "browse" || !showChildren)}
         destination={settingsSectionDestination("discover")}
         disclosure={showChildren ? "open" : "closed"}
@@ -753,6 +772,7 @@ function DiscoverNavigation(props: {
             {DISCOVER_CHILD_VIEWS.map((view) => (
               <NavigationItem
                 child
+                {...(view === "installed" ? { count } : {})}
                 current={openView === view}
                 destination={{ kind: "discover", view }}
                 history={props.history}
@@ -935,6 +955,7 @@ function SettingsNavigation(props: {
                       {...onNavigate}
                       presentation={props.presentation}
                       route={route}
+                      updates={settings.updates}
                     />
                   ) : (
                     <NavigationItem

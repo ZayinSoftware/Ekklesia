@@ -37,7 +37,7 @@ import {
   type ModuleInstallerTiming,
   useModuleInstaller,
 } from "./module-installer-state.js";
-import { DISCOVER_VIEW_TITLE } from "./settings-catalog.js";
+import { DISCOVER_VIEW_TITLE, opensPermissionReview } from "./settings-catalog.js";
 import { ShellIcon } from "./shell-icons.js";
 
 /**
@@ -142,17 +142,23 @@ function FoundModuleEnd(props: {
   }
 }
 
-function DiscoverModules(props: {
+/** What is said of the search for releases, and asking for it now. */
+function LookLine(props: {
   readonly controls: ModuleInstallerControls;
-  readonly now: Date;
-  readonly view: ModuleInstaller;
+  readonly children?: ReactNode;
 }): ReactElement {
-  const { controls, view } = props;
-  const modules = [...view.found, ...view.installed].sort(
-    (left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
+  const { controls } = props;
+  return (
+    <p className="ek-shell-module-look" data-testid="discover-look-line">
+      {props.children}
+      <LookAgain controls={controls} />
+    </p>
   );
-  const line = lookLine(view, controls.look === "failed", props.now);
-  const again = (
+}
+
+function LookAgain(props: { readonly controls: ModuleInstallerControls }): ReactElement {
+  const { controls } = props;
+  return (
     <Button
       data-testid="discover-look"
       disabled={controls.change !== undefined || controls.look === "looking"}
@@ -163,6 +169,18 @@ function DiscoverModules(props: {
       {controls.look === "looking" ? "Checking…" : "Check again"}
     </Button>
   );
+}
+
+function DiscoverModules(props: {
+  readonly controls: ModuleInstallerControls;
+  readonly now: Date;
+  readonly view: ModuleInstaller;
+}): ReactElement {
+  const { controls, view } = props;
+  const modules = [...view.found, ...view.installed].sort(
+    (left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
+  );
+  const line = lookLine("browse", view, controls.look === "failed", props.now);
   return (
     <>
       {view.available ? undefined : (
@@ -183,13 +201,10 @@ function DiscoverModules(props: {
           ))}
         </ul>
       ) : view.available ? (
-        <EmptyState action={again} title="No modules to add yet" />
+        <EmptyState action={<LookAgain controls={controls} />} title="No modules to add yet" />
       ) : undefined}
       {view.available && modules.length > 0 && line !== undefined ? (
-        <p className="ek-shell-module-look" data-testid="discover-look-line">
-          {line}
-          {again}
-        </p>
+        <LookLine controls={controls}>{line}</LookLine>
       ) : undefined}
     </>
   );
@@ -206,6 +221,8 @@ function InstalledRow(props: {
   const change = controls.change?.module.id === module.id ? controls.change : undefined;
   const badge = installedBadge(module, view.installed);
   const go = (destination: DashboardDestination) => () => history.push(dashboardPath(destination));
+  const changeable = view.owner && view.available;
+  const { update } = module;
   const items: ActionMenuItem[] = [
     ...(settings.modules.some(({ available, id }) => id === module.id && available)
       ? [
@@ -246,7 +263,7 @@ function InstalledRow(props: {
       onSelect: () => controls.ask({ kind: module.on ? "off" : "on", module }),
       testId: `switch-${module.id}`,
     },
-    ...(view.owner && view.available
+    ...(changeable
       ? [
           {
             danger: true,
@@ -269,9 +286,22 @@ function InstalledRow(props: {
         {change !== undefined || badge === undefined ? undefined : (
           <Badge tone={badge.tone}>{badge.label}</Badge>
         )}
+        {change !== undefined || update === null ? undefined : (
+          <Badge tone="info">Update ready</Badge>
+        )}
       </div>
-      {change === undefined ? undefined : (
+      {change !== undefined ? (
         <ModuleState icon="busy">{ACTION_COPY[change.kind].doing}</ModuleState>
+      ) : update === null || !changeable ? undefined : (
+        <Button
+          aria-label={`Update ${module.name}`}
+          data-testid={`update-${module.id}`}
+          disabled={controls.change !== undefined}
+          onClick={() => controls.ask({ kind: "update", module: { ...module, update } })}
+          variant="primary"
+        >
+          {ACTION_COPY.update.button}
+        </Button>
       )}
       <ActionMenu
         disabled={controls.change !== undefined}
@@ -286,10 +316,12 @@ function InstalledRow(props: {
 function InstalledModules(props: {
   readonly controls: ModuleInstallerControls;
   readonly history: HostHistory;
+  readonly now: Date;
   readonly settings: DashboardSettings;
   readonly view: ModuleInstaller;
 }): ReactElement {
-  const { installed } = props.view;
+  const { controls, view } = props;
+  const { installed } = view;
   return installed.length === 0 ? (
     <EmptyState
       action={
@@ -302,11 +334,18 @@ function InstalledModules(props: {
       title="No modules yet"
     />
   ) : (
-    <ul className="ek-shell-module-list" data-testid="installed-modules">
-      {installed.map((module) => (
-        <InstalledRow {...props} key={module.id} module={module} />
-      ))}
-    </ul>
+    <>
+      <ul className="ek-shell-module-list" data-testid="installed-modules">
+        {installed.map((module) => (
+          <InstalledRow {...props} key={module.id} module={module} />
+        ))}
+      </ul>
+      {view.available ? (
+        <LookLine controls={controls}>
+          {lookLine("installed", view, controls.look === "failed", props.now)}
+        </LookLine>
+      ) : undefined}
+    </>
   );
 }
 
@@ -314,6 +353,7 @@ export function ModulesPage(props: ModulesPageProps): ReactElement {
   const { hasPage, history, settings } = props;
   const controls = useModuleInstaller(props);
   const { dialog, state } = controls;
+  const now = props.now?.() ?? new Date();
   const page = useRef<HTMLDivElement>(null);
   const shown = useRef(false);
 
@@ -356,15 +396,12 @@ export function ModulesPage(props: ModulesPageProps): ReactElement {
       ) : undefined}
       {state.kind === "ready" ? (
         props.view === "browse" ? (
-          <DiscoverModules
-            controls={controls}
-            now={props.now?.() ?? new Date()}
-            view={state.view}
-          />
+          <DiscoverModules controls={controls} now={now} view={state.view} />
         ) : (
           <InstalledModules
             controls={controls}
             history={history}
+            now={now}
             settings={settings}
             view={state.view}
           />
@@ -377,6 +414,7 @@ export function ModulesPage(props: ModulesPageProps): ReactElement {
           onOpen={(moduleId) =>
             hasPage(moduleId) ? go({ kind: "module", moduleId, path: "" }) : undefined
           }
+          onReview={opensPermissionReview(settings) ? go({ kind: "access-review" }) : undefined}
           onWhoCanUse={
             settings.sections.includes("access")
               ? go({ kind: "settings-section", section: "access" })
