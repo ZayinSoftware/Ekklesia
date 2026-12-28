@@ -11,16 +11,20 @@
 // only the IPv4 address. Both can run beside each other: they share the port, as the RFC provides.
 //
 // What the network says is trusted for one thing only: that a name is taken. A name another device
-// answers for is never answered for here; it is asked for again every RETRY_MS.
+// answers for is never answered for here; it is asked for again every RETRY_MS. That holds for a device
+// with only an IPv6 address too. Phones and computers ask over IPv4 and IPv6, and would find both.
 
-import { existsSync } from "node:fs";
 import { createSocket } from "node:dgram";
+import { existsSync } from "node:fs";
+import { SocketAddress } from "node:net";
 import { networkInterfaces } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const GROUP = "224.0.0.251";
+const GROUP6 = "ff02::fb";
 const PORT = 5353;
 const A = 1;
+const AAAA = 28;
 const NSEC = 47;
 const ANY = 255;
 const IN = 1;
@@ -47,6 +51,12 @@ const nameBytes = (name) =>
     Buffer.from([0]),
   ]);
 const addressBytes = (address) => Buffer.from(address.split(".").map(Number));
+/** 16 bytes, as `networkInterfaces` writes an IPv6 address. */
+const address6Text = (bytes) =>
+  new SocketAddress({
+    address: bytes.toString("hex").match(/.{4}/gu).join(":"),
+    family: "ipv6",
+  }).address;
 
 const record = (name, type, kind, ttl, data) =>
   Buffer.concat([
@@ -140,7 +150,8 @@ export function readMessage(bytes) {
       }
       at += size;
       const address = type === A && kind === IN && size === 4 ? [...data].join(".") : undefined;
-      return { address, name: owner, ttl, type };
+      const address6 = type === AAAA && kind === IN && size === 16 ? address6Text(data) : undefined;
+      return { address, address6, name: owner, ttl, type };
     };
     const [answers, authority, additional] = counts
       .slice(1)
@@ -164,11 +175,13 @@ export function readMessage(bytes) {
 /**
  * One name's answers: first it asks whether anyone else answers for it, then it answers, and it stops
  * at once when somebody does after all (RFC 6762 §8, §9). `send` takes a message for everyone, or for
- * one asker. Time comes from outside, so that a test can make it.
+ * one asker. `own6` says whether an IPv6 address is this host's own, which its Avahi may give for the
+ * name. Time comes from outside, so that a test can make it.
  */
 export class AnnouncedName {
   #address;
   #name;
+  #own6;
   #random;
   #say;
   #send;
@@ -179,10 +192,20 @@ export class AnnouncedName {
   #timer;
   #sentAt = Number.NEGATIVE_INFINITY;
 
-  constructor({ address, name, now = Date.now, random = Math.random, say, send, wait }) {
+  constructor({
+    address,
+    name,
+    now = Date.now,
+    own6 = () => false,
+    random = Math.random,
+    say,
+    send,
+    wait,
+  }) {
     this.#address = address;
     this.#name = name;
     this.#now = now;
+    this.#own6 = own6;
     this.#random = random;
     this.#say = say;
     this.#send = send;
@@ -266,8 +289,13 @@ export class AnnouncedName {
   }
 
   /** Whether a record is another device's claim to this name. */
-  #claims({ address, name, ttl }) {
-    return name === this.#name && address !== undefined && address !== this.#address && ttl > 0;
+  #claims({ address, address6, name, ttl }) {
+    return (
+      name === this.#name &&
+      ttl > 0 &&
+      ((address !== undefined && address !== this.#address) ||
+        (address6 !== undefined && !this.#own6(address6)))
+    );
   }
 
   hear(heard, asker) {
@@ -277,7 +305,7 @@ export class AnnouncedName {
     if (heard.response) {
       const claim = [...heard.answers, ...heard.additional].find((one) => this.#claims(one));
       if (claim && this.#state === "asking") {
-        this.#lose(claim.address);
+        this.#lose(claim.address ?? claim.address6);
       } else if (claim) {
         // Both answer: whoever is still there when asked keeps it.
         this.#ask(0);
@@ -285,9 +313,15 @@ export class AnnouncedName {
       return;
     }
     if (this.#state === "asking") {
-      const other = heard.authority.find((one) => this.#claims(one));
-      // Two devices that ask at once: the greater address goes on, the other waits and asks again.
-      if (other && addressBytes(other.address).compare(addressBytes(this.#address)) > 0) {
+      const others = heard.authority.filter((one) => this.#claims(one));
+      const other = others.find(({ address }) => address !== undefined);
+      // Two devices that ask at once: the greater address goes on, the other waits and asks again. One
+      // with only an IPv6 address is the greater (RFC 6762 §8.2: the kind of record counts first).
+      if (
+        other
+          ? addressBytes(other.address).compare(addressBytes(this.#address)) > 0
+          : others.length > 0
+      ) {
         this.#ask(1_000);
       }
       return;
@@ -359,46 +393,90 @@ function netmaskOf(address) {
     .find((entry) => entry.family === "IPv4" && entry.address === address)?.netmask;
 }
 
-/** The network <address> is on, and nothing else of the host's. */
+/** The interface that <address> is on, if it has an IPv6 address too. */
+function interface6Of(address) {
+  const all = Object.entries(networkInterfaces());
+  const [label] = all.find(([, entries]) => entries.some((entry) => entry.address === address));
+  // A second IPv4 address may be listed as `eth0:1`.
+  const [name] = label.split(":");
+  const has6 = all.some(
+    ([other, entries]) => other === name && entries.some(({ family }) => family === "IPv6"),
+  );
+  return has6 ? name : undefined;
+}
+
+/** Whether an IPv6 address is this host's own. */
+const isOwn6 = (address6) =>
+  Object.values(networkInterfaces())
+    .flat()
+    .some((entry) => entry.family === "IPv6" && entry.address === address6);
+
+/** A socket that hears what is sent to a group, and sends to it, on one interface alone. */
+async function joinGroup(type, group, from, bound = group) {
+  const socket = createSocket({ ipv6Only: type === "udp6", reuseAddr: true, type });
+  await new Promise((resolve, reject) => {
+    socket.once("error", reject);
+    // The group's own address: what is sent to this host alone stays with whoever else has the port.
+    socket.bind(PORT, bound, resolve);
+  });
+  socket.addMembership(group, from);
+  socket.setMulticastInterface(from);
+  socket.setMulticastTTL(255);
+  // This host asks for the names too, and another program of it may answer for one.
+  socket.setMulticastLoopback(true);
+  return socket;
+}
+
+/** The network <address> is on, by IPv4 and, where the host has it there, IPv6; nothing else of it. */
 async function openNetwork(address, hear) {
   const netmask = netmaskOf(address);
   if (netmask === undefined) {
     throw new Error(`${address} is no address of this host.`);
   }
-  const socket = createSocket({ reuseAddr: true, type: "udp4" });
-  await new Promise((resolve, reject) => {
-    socket.once("error", reject);
-    // The group's own address: what is sent to this host alone stays with whoever else has the port.
-    socket.bind(PORT, GROUP, resolve);
-  });
-  socket.addMembership(GROUP, address);
-  socket.setMulticastInterface(address);
-  socket.setMulticastTTL(255);
-  // This host asks for the names too, and another program of it may answer for one.
-  socket.setMulticastLoopback(true);
-  socket.on("message", (bytes, asker) => {
-    const heard = onNetwork(address, netmask, asker.address) ? readMessage(bytes) : undefined;
-    if (heard && (!heard.response || asker.port === PORT)) {
-      hear(heard, asker);
+  const listen = (socket, near) =>
+    socket.on("message", (bytes, asker) => {
+      const heard = near(asker) ? readMessage(bytes) : undefined;
+      if (heard && (!heard.response || asker.port === PORT)) {
+        hear(heard, asker);
+      }
+    });
+  const four = await joinGroup("udp4", GROUP, address);
+  listen(four, (asker) => onNetwork(address, netmask, asker.address));
+  const name = interface6Of(address);
+  const group6 = `${GROUP6}%${name}`;
+  // Bound to the interface, and no router passes this group on: whoever is heard is on the network.
+  const six = name && (await joinGroup("udp6", GROUP6, `::%${name}`, group6));
+  if (six) {
+    listen(six, () => true);
+  }
+  // A network that is gone for a moment is asked and told again: nothing is lost with one message.
+  const lost = () => undefined;
+  const send = (bytes, asker) => {
+    if (asker) {
+      (asker.address.includes(":") ? six : four).send(bytes, asker.port, asker.address, lost);
+      return;
     }
-  });
-  const send = (bytes, asker) =>
-    // A network that is gone for a moment is asked and told again: nothing is lost with one message.
-    socket.send(bytes, asker?.port ?? PORT, asker?.address ?? GROUP, () => undefined);
-  return { close: () => new Promise((resolve) => socket.close(resolve)), send };
+    four.send(bytes, PORT, GROUP, lost);
+    six?.send(bytes, PORT, group6, lost);
+  };
+  const close = (socket) => socket && new Promise((resolve) => socket.close(resolve));
+  return { close: () => Promise.all([close(four), close(six)]), send };
 }
 
-/** Who answers for each name: `Map` of the name to every address given for it. */
+/** Who answers for each name: `Map` of the name to every address given for it, but this host's IPv6. */
 export async function askNetwork(address, names, ms = 1_500) {
   const found = new Map(names.map((name) => [name, new Set()]));
   const network = await openNetwork(address, (heard) => {
-    for (const { address: given, name, ttl } of heard.response ? heard.answers : []) {
+    for (const { address: four, address6, name, ttl } of heard.response ? heard.answers : []) {
+      const given = four ?? (address6 !== undefined && !isOwn6(address6) ? address6 : undefined);
       if (given !== undefined && ttl > 0) {
         found.get(name)?.add(given);
       }
     }
   });
-  const question = message({ questions: names.map((name) => ({ name, type: A })) });
+  const question = message({
+    questions: names.flatMap((name) => [A, AAAA].map((type) => ({ name, type }))),
+  });
   network.send(question);
   await new Promise((resolve) => setTimeout(resolve, ms / 2));
   network.send(question);
@@ -415,7 +493,9 @@ async function serve(address, marker, names) {
       name.hear(heard, asker);
     }
   });
-  owned = names.map((name) => new AnnouncedName({ address, name, say, send: network.send }));
+  owned = names.map(
+    (name) => new AnnouncedName({ address, name, own6: isOwn6, say, send: network.send }),
+  );
   const look = () => {
     if (netmaskOf(address) === undefined) {
       // Docker starts this again, until the network is back.

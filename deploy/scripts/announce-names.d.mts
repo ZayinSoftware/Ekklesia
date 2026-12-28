@@ -10,6 +10,8 @@ export interface HeardQuestion {
 export interface HeardRecord {
   /** An IPv4 address record's address. */
   readonly address: string | undefined;
+  /** An IPv6 address record's, in its short form. */
+  readonly address6: string | undefined;
   readonly name: string;
   readonly ttl: number;
   readonly type: number;
@@ -33,6 +35,8 @@ export declare class AnnouncedName {
     readonly address: string;
     readonly name: string;
     readonly now?: () => number;
+    /** Whether an IPv6 address is this host's own. */
+    readonly own6?: (address6: string) => boolean;
     readonly random?: () => number;
     readonly say: (line: string) => void;
     readonly send: (bytes: Buffer, asker?: Asker) => void;
