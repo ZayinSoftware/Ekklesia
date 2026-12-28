@@ -337,6 +337,7 @@ describe.sequential("approving a scope type restores management, and every previ
         db: install.db,
         declaredScopeTypes: team,
         observed: installed,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: team,
       });
       const item = await review.get(READ);
@@ -446,6 +447,7 @@ describe.sequential("approving a scope type restores management, and every previ
         db: install.db,
         declaredScopeTypes: site,
         observed: expanded,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: site,
       });
       expect(
@@ -496,6 +498,7 @@ describe.sequential("approving a scope type restores management, and every previ
         db: install.db,
         declaredScopeTypes: team,
         observed: returned,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: team,
       });
       const extra = await review.get(EXTRA);
@@ -566,6 +569,7 @@ describe.sequential("approving a scope type restores management, and every previ
         db: install.db,
         declaredScopeTypes: new Set(),
         observed: installed,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: team,
       });
       expect(
@@ -602,6 +606,7 @@ describe.sequential("approving a scope type restores management, and every previ
         db: install.db,
         declaredScopeTypes: team,
         observed: widened,
+        installedModules: new Set(["people"]),
         scopeTypeOwners: team,
       }).get(EXTRA);
       expect(extra?.kind).toBe("expansion");
