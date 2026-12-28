@@ -1,9 +1,9 @@
 # 0147: Keeping your place, and never losing work that is not saved yet
 
-- Status: Proposed. The maintainer approved this direction on 2026-12-27, and asked for the part about
-  unsaved work and lost connections to be designed before it is considered complete. This ADR is that
-  design. It is accepted on their approval of the pull request that adds it. Nothing here is built
-  before that.
+- Status: Accepted on the maintainer's approval of the pull request that adds it (#382, 2026-12-27). The
+  maintainer approved this direction the same day, and asked for the part about unsaved work and lost
+  connections to be designed before it is considered complete. This ADR is that design. When it is built is
+  the maintainer's to decide; until then the amended decisions stand as they are.
 - Date: 2026-12-27
 - **Amends [0022](0022-module-ui-authoring-and-host-contract.md)** (the host context gains two optional
   members), **[0024](0024-browser-safe-ui-sdk-and-host-loader.md)** ("Lifecycle: idempotent unmount": when
