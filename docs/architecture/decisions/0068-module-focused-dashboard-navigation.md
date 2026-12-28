@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-10-19
+- The module context, its back arrow, and what choosing the open module does superseded, once it is
+  built, by: [0146](0146-one-navigation-drawn-three-ways.md)
 - The clickable module name in the header, a focused root experience for a module with no pages, the single-icon rail for one, "the manifest is unchanged", the landing-label deferral, and "no page icons" superseded by: [0069](0069-module-landing-entry-and-single-page-modules.md), which also states the final Settings *Back to …* behaviour (Core issue #118)
 - Supersedes, in part: [0067](0067-administrator-owned-navigation-groups.md) (the three-level
   expanded sidebar and drawer — group → module → page — are now two separate navigations, and the

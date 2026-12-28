@@ -9,6 +9,8 @@
     once, at startup, and rendered into the page. That conflicted with DESIGN.md's branding, which
     is edited in Settings at run time (#101). The section now gives the run-time model.
 - Date: 2026-10-03; revised 2026-11-30
+- Amended by [0145](0145-windowlight-materials-backgrounds-and-accessibility.md): once it is built, a church's visual identity also has a background and an amount
+  of glass. The principle is unchanged.
 - Related: [ADR 0021](0021-modules-as-hostable-products.md),
   [ADR 0034](0034-host-owned-browser-authentication.md),
   [ADR 0037](0037-host-provided-outbound-email.md),
