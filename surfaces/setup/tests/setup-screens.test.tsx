@@ -232,6 +232,9 @@ describe("where backups go", () => {
     expect(await refuse({ problem: "unreachable" })).toBe(
       "Nothing answered. Check the name or address.",
     );
+    expect(await refuse({ problem: "several" })).toBe(
+      "More than one device has this name. Enter its address.",
+    );
   });
 
   it("can be left for later", async () => {
