@@ -195,6 +195,7 @@ jobs:
         id: plan
         env:
           RELEASE_TOKEN: ${{ github.token }}
+          RELEASE_STORE_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
           RELEASE_TITLE: ${{ inputs.title }}
           RELEASE_NOTES: ${{ inputs.notes }}
@@ -351,9 +352,15 @@ jobs:
       # Revalidates the actors, the artifact against prepare's outputs, main and every earlier
       # release, then creates the complete draft release, release/v<version> and the tag, all before
       # anything reaches npm. The tag makes the release commit's source public.
+      #
+      # RELEASE_STORE_TOKEN, here and in the steps that keep or restore the staging evidence and in
+      # abandon, is the job's own token (contents: read), used only to read the attestation store:
+      # the App's grant names Contents only, and a read without a credential draws on GitHub's 60
+      # requests an hour per address, which a hosted runner shares with other jobs (#198).
       - name: Record the release on GitHub
         env:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_STORE_TOKEN: ${{ github.token }}
           RELEASE_APP_ID: ${{ vars.EKKLESIA_RELEASE_APP_ID }}
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
@@ -370,6 +377,7 @@ jobs:
         id: restore
         env:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_STORE_TOKEN: ${{ github.token }}
           EARLIER_EVIDENCE_SHA256: ${{ inputs.evidence_sha256 }}
           RUN_KEPT_EVIDENCE: release-staging-kept/staging-evidence.json
         run: node scripts/release.ts evidence pull --out staging-evidence.json
@@ -413,6 +421,7 @@ jobs:
         if: (success() || failure()) && hashFiles('staging-evidence.json') != ''
         env:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_STORE_TOKEN: ${{ github.token }}
         run: node scripts/release.ts evidence push --file staging-evidence.json
 
       - name: Keep the staging evidence in this run
@@ -509,6 +518,7 @@ jobs:
       - name: Restore the staging evidence
         env:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_STORE_TOKEN: ${{ github.token }}
           RUN_KEPT_EVIDENCE: release-staging-kept/staging-evidence.json
         run: node scripts/release.ts evidence pull --out staging-evidence.json
 
@@ -525,6 +535,7 @@ jobs:
         if: (success() || failure()) && hashFiles('staging-evidence.json') != ''
         env:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_STORE_TOKEN: ${{ github.token }}
         run: node scripts/release.ts evidence push --file staging-evidence.json
 
       - name: Keep the staging evidence in this run after approval
@@ -1016,6 +1027,7 @@ jobs:
       - name: Abandon the version
         env:
           RELEASE_TOKEN: ${{ steps.app.outputs.token }}
+          RELEASE_STORE_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
           RELEASE_DRY_RUN: ${{ inputs.dry_run }}
           RELEASE_ACTOR: ${{ github.actor }}
