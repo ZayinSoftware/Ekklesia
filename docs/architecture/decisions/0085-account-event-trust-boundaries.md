@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-11-13
+- Amended by [0153](0153-a-database-user-for-each-module.md) §4 (2026-12-28): a module's own database user calls only
+  forms of the acknowledgements and the reconciliation fence that accept that module's own consumers.
 - Tracking: issue #206 (security audit, checkpoint 2, items 1–5). #206 also tracks the residual risk
   this ADR does not remove: SQL running as the shared runtime role can drive another consumer's
   delivery transitions (§4.4, §4.6). Track M1 is its remedy.
