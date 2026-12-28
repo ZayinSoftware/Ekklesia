@@ -527,7 +527,7 @@ setup_try_place() {
   local server
   local -a tried=()
   server="$(setup_storage_address "${asked[server]}")" || {
-    setup_refuse unreachable
+    setup_refuse "$server"
     return 1
   }
   share="//${server}/${asked[folder]}"
@@ -555,17 +555,25 @@ setup_try_place() {
 }
 
 # setup_storage_address <name or address>: how this server can reach it. A name that only the church's
-# own network answers for, which no DNS server has, is turned into its address.
+# own network answers for, which no DNS server has, is turned into its IPv4 address. Without one it
+# fails, and says `unreachable`; and `several` where the name has more than one: which answer came first
+# never decides where backups go.
 setup_storage_address() {
-  local name="$1" found
+  local name="$1" answers found=""
   if [[ "$name" != *.local ]] && getent ahostsv4 "$name" >/dev/null 2>&1; then
     printf '%s' "$name"
     return 0
   fi
   name="${name%.local}.local"
-  [[ "$name" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.local$ ]] || return 1
-  found="$(names_on_network "$(cat "$setup_home/image")" "$(cat "$setup_home/address")" "$name")" || return 1
-  [[ "$found" =~ ^"$name "(([0-9]{1,3}\.){3}[0-9]{1,3}) ]] && printf '%s' "${BASH_REMATCH[1]}"
+  if [[ "$name" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.local$ ]] &&
+    answers="$(names_on_network "$(cat "$setup_home/image")" "$(cat "$setup_home/address")" "$name")"; then
+    found="$(sed -nE "s/^${name//./\\.} (([0-9]{1,3}\.){3}[0-9]{1,3})$/\1/p" <<<"$answers" | sort -u)"
+  fi
+  case "$found" in
+  "") echo unreachable && return 1 ;;
+  *$'\n'*) echo several && return 1 ;;
+  *) printf '%s' "$found" ;;
+  esac
 }
 
 # setup_login: the login, in mount.cifs's credentials format. A Windows domain comes before a backslash.
