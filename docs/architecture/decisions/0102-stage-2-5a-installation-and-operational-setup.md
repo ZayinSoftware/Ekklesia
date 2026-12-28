@@ -240,6 +240,10 @@
     installation's modules can change after its first install, from the Dashboard.
   - **§9 amended by [0145](0145-windowlight-materials-backgrounds-and-accessibility.md) (2026-12-27):**
     once it is built, branding also stores the background and the amount of glass.
+  - **§3, §5, §11 and §14 amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md)
+    (2026-12-28), once it is built:** the owner's approval in Settings → System confirms an upgrade,
+    too; a failed one is undone from a local copy, without the recovery codes, until it is decided;
+    and nothing is anchored before that. The off-host restore point before every upgrade stays.
 - Date: 2026-11-30
 - Implements:
   - the workspace ROADMAP's Stage 2.5a, and the Stage 2 implementation plan's 2.5a rows (§5);
