@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-08-23
+- Amended by [0147](0147-keeping-your-place-and-your-work.md) §6: once it is built, what happens to a module with unsaved work at sign-out and
+  when a session ends, and the account that every module request names.
 - Amends: [0011](0011-identity-http-transport-and-public-enrollment.md)
 - Extends: [0026](0026-minimal-ekklesia-module-ui-host.md),
   [0027](0027-dashboard-navigation-and-flat-modules.md)

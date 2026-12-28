@@ -23,7 +23,7 @@ describe("build identity", () => {
     const identity = buildIdentity("0.2.0-development", revision);
     expect(identity).toEqual({
       channel: "development",
-      compatibleAs: "0.2.12",
+      compatibleAs: "0.2.13",
       line: "0.2",
       revision,
       version: "0.2.0-development",
@@ -93,7 +93,7 @@ describe("Doctor's platform.build check", () => {
     expect(development?.details.join(" ")).toContain(
       "0.2.0-development+1a2b3c4d5e6f: a development build of the 0.2 line",
     );
-    expect(development?.details.join(" ")).toContain("Module ranges are checked as 0.2.12");
+    expect(development?.details.join(" ")).toContain("Module ranges are checked as 0.2.13");
     const production = await check(buildIdentity("0.2.0-development", revision), "production");
     expect(production?.status).toBe("warning");
     const untargeted = await check(buildIdentity("0.3.0-development", revision), "development");
