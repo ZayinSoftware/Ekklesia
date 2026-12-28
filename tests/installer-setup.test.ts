@@ -696,6 +696,10 @@ describe("the work", () => {
       "https://www.hope.example.org/api at fe80::1c2d%eth0 is not files.hope.example.org.",
       "https://this name/api at this address is not this name.",
     ],
+    [
+      "the keys repository at /hall-7k2q-keys/ekklesia on //nas/backups holds nothing.",
+      "the keys repository at /this name-keys/ekklesia on the backup place holds nothing.",
+    ],
     ["Printer.LAN and my-nas.home.arpa: no answer.", "this name and this name: no answer."],
     [
       // What a helper needs stays.
@@ -705,14 +709,14 @@ describe("the work", () => {
   ])("leaves the network's and the church's names out of the details: %s", async (said, details) => {
     const after = await start(
       "install",
-      `printf '%s\\n' HOSTNAME=hope.example.org STORAGE_HOSTNAME=files.hope.example.org >"${work}/home/answers"`,
+      `printf '%s\\n' HOSTNAME=hope.example.org STORAGE_HOSTNAME=files.hope.example.org BACKUP_COMPUTER=hall-7k2q >"${work}/home/answers"`,
       `echo 'ekklesia-install: ${said}' >&2`,
       "exit 1",
     );
     expect(after.details).toBe(details);
     expect(await read("home/state")).toContain(`details=${details}\n`);
     for (const file of ["home/state", "run/door/state.json"]) {
-      expect(await read(file)).not.toMatch(/hope|nas|lan\b/iu);
+      expect(await read(file)).not.toMatch(/hope|nas|hall|lan\b/iu);
     }
   });
 

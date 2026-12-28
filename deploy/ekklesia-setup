@@ -659,6 +659,7 @@ setup_account_problem() {
 setup_names() {
   marker_get "$(setup_answers_file)" HOSTNAME
   marker_get "$(setup_answers_file)" STORAGE_HOSTNAME
+  marker_get "$(setup_answers_file)" BACKUP_COMPUTER
 }
 
 # setup_sanitized <the installer's sentence>: for Details, without the names and addresses of the church
