@@ -1548,6 +1548,16 @@ describe("bringing an installation back", () => {
     expect(await ask({ ask: "older" })).toEqual({ ok: false, problem: "stage" });
   });
 
+  it("leaves the names of the installation that is here out of the details", async () => {
+    await mkdir(path.join(work, "etc", "backup"), { recursive: true });
+    await writeFile(path.join(work, "etc", "backup", "repositories"), "computer=hall-7k2q\n");
+    await writeFile(path.join(work, "network"), "hostnames=files.example.net hope.example.org\n");
+    const said = "hope.example.org and files.example.net: the backups of hall-7k2q are not there.";
+    expect((await run(`setup_sanitized '${said}'`)).out).toBe(
+      "this name and this name: the backups of this name are not there.\n",
+    );
+  });
+
   it("leaves the names of what it brings back out of the details", async () => {
     await writeFile(path.join(work, "home", "restore.answers"), "RESTORE_COMPUTER=hall-7k2q\n");
     await writeFile(
