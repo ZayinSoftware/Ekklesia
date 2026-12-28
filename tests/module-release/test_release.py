@@ -1697,8 +1697,8 @@ class ReleaseTest(unittest.TestCase):
         # the new run's `record` never replaces it while nothing is kept.
         recorded = self.handed_on(again, "record-again")
         refused = self.phase(recorded, "record", ok=False, GITHUB_RUN_ID="4343")
-        self.assertIn(f"holds the {RELEASE_MANIFEST} that v0.3.0's release authorization signed, and the files it "
-                      "signed are not kept", refused.stderr)
+        self.assertIn(f"holds the {RELEASE_MANIFEST} that v0.3.0's release authorization signed, and that "
+                      "authorization is not kept yet", refused.stderr)
         self.assertEqual(self.published_file("v0.3.0", RELEASE_MANIFEST), signed)
         # `record` holds the release App's token, which GitHub does not let read attestations (it holds
         # contents only): it read the store as anyone does, and never with that token.

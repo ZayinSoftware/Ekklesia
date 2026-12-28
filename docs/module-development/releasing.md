@@ -222,9 +222,12 @@ with the files it built itself, and it signs nothing. It does so only when the k
 exactly this release: it differs from the run's own only in the run and what that run found about `main`,
 so it names the same files, by SHA-256, as this run built. `finalize` replaces this run's own release
 manifest on the draft with the kept one before it publishes. A kept copy of anything else stops the run,
-and nothing is published for that version. So if the draft's files and the signing run's artifacts are
-both gone, the version can be finished only by a run that builds the same bytes again; otherwise it is
-[recorded as unavailable](#one-release-at-a-time), for which the kept copy holds what is needed.
+and nothing is published for that version.
+
+So a new run must build the same bytes again. When it cannot, re-running the signing run's failed jobs
+can still finish the version, because they use the files that run built. GitHub allows that for 30 days
+after the run started. After that the version is [recorded `unavailable`](#one-release-at-a-time), with
+the two files the kept copy holds.
 
 ### Which versions are allowed
 
@@ -373,12 +376,14 @@ reads what exists and finishes the release. The run's log says where it stopped.
 | Any phase: "The Ekklesia release this tool comes from does not list this repository" | nothing new | Add the module to Ekklesia (ADR 0141), and pin the Ekklesia release that lists it in `ci/release-tool.env` |
 | **Plan**: "... states the module id ..., which is not the module Ekklesia lists for ..." | nothing | Correct `id` in `ekklesia.module.json`: a module's id is the one Ekklesia lists for its repository |
 | **Authorize**: "This run is at ..., not v<version>'s base" | a draft, nothing signed | `main` moved on after the release was recorded. Re-run the failed jobs of the run that recorded it: it runs at the base |
-| **Record**: "holds the ekklesia-release-manifest.json that v<version>'s release authorization signed, and the files it signed are not kept" | a draft holding an earlier run's signed release manifest | The new run leaves the draft alone, so the signed manifest survives. Re-run the failed jobs of the run that signed it ([One authorization per version](#one-authorization-per-version)) |
+| **Record**: "holds the ekklesia-release-manifest.json that v<version>'s release authorization signed, and that authorization is not kept yet" | a draft holding an earlier run's signed release manifest | The new run leaves the draft alone, so the signed manifest survives. Re-run the failed jobs of the run that signed it ([One authorization per version](#one-authorization-per-version)) |
 | **Authorize**: "already authorized ... for another release manifest", or "with other files" | an authorization signed by another run, not yet kept | Re-run the failed jobs of the run that signed it ([One authorization per version](#one-authorization-per-version)). Never sign again |
 | **Authorize** or **Finalize**: "release-authorization/v<version> keeps another release", "holds other files than this release carries", "keeps another ... than the one this run sealed", or "holds no ekklesia-release-manifest.json" | a kept authorization of a release other than this run's | Nothing more is published for that version. Run the release again exactly as the kept release manifest describes it, or tell the maintainer ([One authorization per version](#one-authorization-per-version)) |
 | **Authorize**: signing or verifying (network, Sigstore) | a draft; perhaps an authorization in GitHub's store | Re-run this run's failed jobs: it hands on what this run signed |
 | **Finalize**: "No repository administrator has verified the rulesets", "changed after a repository administrator verified it", "No verified ruleset stops anyone but the release App creating", or "No verified ruleset that nobody may bypass stops anyone" | an authorized draft; perhaps its kept copy; nothing published | Add or correct the `release-authorization/v*` rulesets ([Settings the release needs](#settings-the-release-needs)), [verify them](#verifying-the-rulesets), then re-run this run's failed jobs |
 | **Authorize** or **Finalize**: "is not one parentless commit", or "holds something other than plain files" | a `release-authorization/v<version>` this tool did not keep | Nothing is signed or published from it, and it is never changed. Tell the maintainer: someone who may bypass the rulesets made it |
+| **Finalize**: "could not be created, so the authorization is not kept" | an authorized draft; nothing kept or published | GitHub's reason, when it gave one, ends the message. A ruleset (GH013): correct it ([Settings the release needs](#settings-the-release-needs)), [verify the rulesets](#verifying-the-rulesets), then re-run this run's failed jobs. A file over 100 MiB (GH001): the tool this run used cannot keep the authorization, and a re-run uses the same one. Record the version `unavailable` ([One release at a time](#one-release-at-a-time)), and release the next one with a newer tool. No reason: re-run this run's failed jobs |
+| **Prepare**, at the seal: "GitHub takes only files under 2 GiB into a release" | nothing | Make the file it names smaller in a pull request, then run again |
 | **Finalize**: "is not the release authorization `authorize` verified and handed on" | an authorized draft | Re-run this run's failed jobs, `authorize` included |
 | **Finalize**: "is not immutable" | a published release | Turn on immutable releases ([Settings the release needs](#settings-the-release-needs)). The published release cannot be made immutable afterwards: tell the maintainer, who decides whether to release the next version |
 | **Record**, or the run was cancelled or the runner died before `authorize` signed | perhaps the branch, the tag, a draft | Run again |

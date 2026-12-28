@@ -1473,7 +1473,7 @@ def record(env: Environment, out: Path, actors: Actors, app_id: int | None, sett
         if replaced is not None and read_kept_copy(env, state["version"]) is None \
                 and store_listing(env, asset_sha256(env, replaced), anonymous=True):
             raise Refused([f"The draft release of {state['tag']} holds the {RELEASE_MANIFEST} that {state['tag']}'s release "
-                           "authorization signed, and the files it signed are not kept, so a new run cannot finish "
+                           "authorization signed, and that authorization is not kept yet, so a new run cannot finish "
                            f"{state['tag']}: re-run the failed jobs of the run that authorized it. {ONE_AUTHORIZATION}"])
 
     # A ruleset that would stop the App is found before anything is written.
