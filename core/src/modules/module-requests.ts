@@ -78,10 +78,14 @@ async function ifThere<T>(reading: Promise<T>): Promise<T | undefined> {
  */
 export function createModuleRequests(directory: string | undefined): ModuleRequests {
   const root = directory !== undefined && path.isAbsolute(directory) ? directory : undefined;
-  const read = async (name: string): Promise<string | undefined> =>
-    root === undefined ? undefined : ifThere(readFile(path.join(root, "told", name), "utf8"));
   const names = async (part: "asked" | "told"): Promise<readonly string[]> =>
     root === undefined ? [] : readdir(path.join(root, part));
+  /** What the server tells under `name`. Looked for in the list first: to a read alone, a directory that
+   * is gone for a moment is the same as a file that isn't in it. */
+  const read = async (name: string): Promise<string | undefined> =>
+    (await names("told")).includes(name)
+      ? readFile(path.join(root ?? "", "told", name), "utf8")
+      : undefined;
 
   /** A request that is still in `asked`: the server states every state but this one. */
   const waiting = async (name: string): Promise<ToldModuleRequest | undefined> => {
@@ -114,10 +118,15 @@ export function createModuleRequests(directory: string | undefined): ModuleReque
     // The server tells of a request before it takes it from `asked`. So one that is in neither was never
     // asked, or is long over, and one that was taken while this looked is told now.
     const asked = (await names("asked")).find((name) => name.startsWith(`${id}.`));
-    return (
-      (await status(id)) ??
-      (asked === undefined ? undefined : ((await waiting(asked))?.status ?? (await status(id))))
-    );
+    const stated = await status(id);
+    if (stated !== undefined || asked === undefined) {
+      return stated;
+    }
+    const known = (await waiting(asked))?.status ?? (await status(id));
+    if (known === undefined) {
+      throw new Error("A request went away while it was read.");
+    }
+    return known;
   };
 
   return Object.freeze({

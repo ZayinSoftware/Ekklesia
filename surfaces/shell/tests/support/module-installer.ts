@@ -113,8 +113,9 @@ export interface ModuleServer {
   /** `METHOD /path body`, without the reads. */
   readonly asked: string[];
   view: Served;
-  /** Where the open request stands, or no answer at all: the web server's own. */
-  request: ModuleRequest | "away" | undefined;
+  /** Where the open request stands; or no answer at all, the web server's own; or the API's, which can't
+   * read what the server tells just now. */
+  request: ModuleRequest | "away" | "unread" | undefined;
   /** The next answer to anything asked, instead of doing it. */
   refuse: { readonly status: number; readonly code?: string } | undefined;
   readonly reads: () => number;
@@ -166,6 +167,9 @@ export function createModuleServer(view: Partial<Served> = {}): ModuleServer {
       }
       if (server.request === "away") {
         return away();
+      }
+      if (server.request === "unread") {
+        return Response.json({ code: "MODULE_INSTALLER_READ_FAILED" }, { status: 503 });
       }
       if (pathname.includes("/requests/")) {
         return server.request === undefined

@@ -104,16 +104,13 @@ describe("asking the server", () => {
     await writeFile(path.join(directory, "told", "ready"), "ready\n");
     expect(await requests.listens()).toBe(true);
 
-    for (const nowhere of [undefined, "", "relative/path", path.join(directory, "missing")]) {
+    for (const nowhere of [undefined, "", "relative/path"]) {
       const none = createModuleRequests(nowhere);
       expect(await none.listens()).toBe(false);
       expect(await none.findings()).toBeUndefined();
-      await expect(none.ask("a".repeat(32), { verb: "look" })).rejects.toThrow();
-    }
-    for (const nowhere of [undefined, "", "relative/path"]) {
-      const none = createModuleRequests(nowhere);
       expect(await none.all()).toEqual([]);
       expect(await none.told("a".repeat(32))).toBeUndefined();
+      await expect(none.ask("a".repeat(32), { verb: "look" })).rejects.toThrow();
     }
   });
 });
@@ -211,6 +208,42 @@ describe("what can't be read", () => {
     // Taken meanwhile: it is told.
     await tell(gone, { module: null, verb: "look" });
     expect(await requests.all()).toHaveLength(2);
+  });
+});
+
+describe("a configured directory that is gone for a moment", () => {
+  it("is an error in every read, and what was there is there again with it", async () => {
+    // The server has told of it, and taken it from what is asked.
+    const id = "a".repeat(32);
+    const unknown = "b".repeat(32);
+    await tell(id, { state: "working", step: "starting" });
+    await writeFile(path.join(directory, "told", "ready"), "ready\n");
+    const reads = () =>
+      Promise.allSettled([
+        requests.told(id),
+        requests.told(unknown),
+        requests.listens(),
+        requests.findings(),
+        requests.all(),
+      ]).then((results) => results.map(({ status }) => status));
+
+    const kept = path.join(directory, "kept");
+    await rename(path.join(directory, "told"), kept);
+    expect(await reads()).toEqual(Array(5).fill("rejected"));
+    await rename(kept, path.join(directory, "told"));
+    expect(await reads()).toEqual(Array(5).fill("fulfilled"));
+    expect(await requests.told(id)).toMatchObject({ state: "working", step: "starting" });
+    expect(await requests.told(unknown)).toBeUndefined();
+    expect(await requests.listens()).toBe(true);
+  });
+
+  it("is an error, too, when it goes between one look and the next", async () => {
+    // Listed, and gone by the time it is read, with nothing told of it.
+    const id = "a".repeat(32);
+    await symlink("nowhere", path.join(directory, "asked", `${id}.look`));
+    await expect(requests.told(id)).rejects.toThrow();
+    await symlink("nowhere", path.join(directory, "told", id));
+    await expect(requests.told(id)).rejects.toThrow();
   });
 });
 

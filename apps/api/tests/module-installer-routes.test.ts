@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import {
@@ -692,6 +692,29 @@ describe("asking", () => {
     expect([unread.status, unread.body]).toEqual([503, { code: "MODULE_REQUEST_FAILED" }]);
     expect(await asked()).toEqual([]);
     expect(records).toEqual([]);
+  });
+
+  it("is still followed when what the server tells was gone for a moment", async () => {
+    const { dashboard, get, post } = harness();
+    const { id } = (await post(INSTALL, { digest: DIGEST })).body as { id: string };
+    // The server tells of it, and only then takes it.
+    await tell(id, { step: "starting" });
+    await rm(path.join(directory, "asked", `${id}.install.announcements.${DIGEST}`));
+    const told = path.join(directory, "told");
+    const kept = path.join(directory, "kept");
+    await rename(told, kept);
+    for (const route of [`/requests/${id}`, `/requests/${"b".repeat(32)}`, ""]) {
+      const { body, status } = await get(route);
+      expect([status, body], route).toEqual([503, { code: "MODULE_INSTALLER_READ_FAILED" }]);
+    }
+    // The page goes on asking after any answer but a refusal (`surfaces/shell`).
+    await expect(readModuleRequest(dashboard, id)).rejects.toMatchObject({
+      failure: { status: 503 },
+    });
+
+    await rename(kept, told);
+    expect(await readModuleRequest(dashboard, id)).toMatchObject({ id, step: "starting" });
+    expect((await get(`/requests/${"b".repeat(32)}`)).status).toBe(404);
   });
 
   it("asks nothing that can't be recorded, or that nobody would answer", async () => {
