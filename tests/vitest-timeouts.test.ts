@@ -9,7 +9,8 @@ import { repositoryRoot } from "./release-test-support.ts";
  * kinds, two policies, each kept from being lowered or removed by accident:
  *
  * - suites that do real work (packing, verifying, spawning Git and bundlers): at least 30 s
- *   (issue #114);
+ *   (issue #114), and for the root suite each hook too, since its hooks make and remove many Git
+ *   repositories (issue #264);
  * - the surfaces' DOM suites, the shell's of which mounts the whole shell in happy-dom: at least 15 s
  *   for each test and each hook (issue #180).
  *
@@ -17,7 +18,7 @@ import { repositoryRoot } from "./release-test-support.ts";
  */
 
 const POLICIES = [
-  { file: "vitest.config.ts", minimum: 30_000, hooks: false },
+  { file: "vitest.config.ts", minimum: 30_000, hooks: true },
   { file: "core/vitest.config.ts", minimum: 30_000, hooks: false },
   { file: "packages/module-pack/vitest.config.ts", minimum: 30_000, hooks: false },
   { file: "surfaces/setup/vitest.config.ts", minimum: 15_000, hooks: true },

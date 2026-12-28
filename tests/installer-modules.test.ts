@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   INSTALLATION,
@@ -10,6 +8,22 @@ import {
   removeScratch,
   repositoryRoot,
 } from "./backup-test-support.js";
+import {
+  CALENDAR,
+  DONE,
+  digest,
+  execFileAsync,
+  type FakeModule,
+  failed,
+  JOURNAL,
+  ModuleHost,
+  REQUESTS,
+  REVISION,
+  readPermission,
+  SIGNAGE,
+  settledText,
+  TOLD,
+} from "./module-host-test-support.js";
 
 /**
  * Modules from the Dashboard (ADR 0143), the server's part: `ekklesia-install maintenance modules`, with
@@ -18,7 +32,8 @@ import {
  * - what may be asked, and that nothing else is ever acted on;
  * - what a look offers, and what it tells, exactly as Core's reader is tested with
  *   (core/tests/fixtures/module-requests, core/tests/module-offer.test.ts);
- * - installing, removing and starting again: what is told, recorded, and left alone;
+ * - installing, removing and starting again: what is told, recorded, and left alone (updating, and who
+ *   can use a module that was away: tests/installer-module-updates.test.ts);
  * - a change that fails, or is cut off after any of its steps, finished or put back, with what every
  *   module had stored (the copy itself: core/tests/module-tables.integration.ts);
  * - what keeps modules from being changed, and what an interrupted change keeps from starting.
@@ -27,325 +42,6 @@ import {
  */
 
 afterAll(removeScratch);
-
-const execFileAsync = promisify(execFile);
-const HOST = path.join(repositoryRoot, "tests", "fixtures", "module-requests", "host.sh");
-const REVISION = "5f1e0c4b7a6d5f1e0c4b7a6d5f1e0c4b7a6d5f1e";
-const REQUESTS = "state/module-requests";
-const JOURNAL = "state/module-change.journal";
-
-const digest = (letter: string): string => letter.repeat(64);
-const TOLD = path.join(repositoryRoot, "core", "tests", "fixtures", "module-requests");
-
-/** What Core's module-offer.ts reads, as far as these tests look at it. */
-interface Told {
-  readonly verb: string;
-  readonly module: string | null;
-  readonly state: string;
-  readonly step: string | null;
-  readonly reason: string | null;
-  readonly blockedBy: string | null;
-}
-interface Findings {
-  readonly lookedAt: string;
-  readonly completeAt: string | null;
-  readonly modules: readonly {
-    readonly state: string;
-    readonly digest?: string;
-    readonly offer?: { readonly module: { readonly id: string; readonly version: string } };
-    readonly module?: { readonly id: string; readonly version: string };
-  }[];
-}
-
-/** With what differs from run to run as the fixtures have it. */
-const settledText = (text: string): string =>
-  text
-    .replaceAll(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ/gu, "2026-12-27T03:10:00Z")
-    .replaceAll(/"digest":"[0-9a-f]{64}"/gu, `"digest":"${digest("d")}"`)
-    .replaceAll(/("repository":"[^"]+","sha256":)"[0-9a-f]{64}"/gu, `$1"${digest("5")}"`);
-
-interface FakeModule {
-  readonly id: string;
-  readonly version?: string;
-  readonly target?: string;
-  readonly suits?: "no";
-  readonly requires?: readonly string[];
-  readonly migrations?: readonly string[];
-  /** How it misbehaves (host.sh). */
-  readonly flags?: readonly string[];
-  /** How its release does: `prerelease`, `no-answer`, `unauthorized`, `unpublished`. */
-  readonly release?: readonly string[];
-}
-
-const CALENDAR: FakeModule = {
-  id: "calendar",
-  migrations: [`calendar:0000_events@${digest("a")}`, `calendar:0001_places@${digest("b")}`],
-};
-
-async function moduleDirectory(directory: string, module: FakeModule): Promise<string> {
-  const { id, version = "0.1.0", target = "any" } = module;
-  await mkdir(directory, { recursive: true });
-  const identity = `${id} ${version} ${target}\n`;
-  await writeFile(path.join(directory, "ekklesia.package.json"), identity);
-  await writeFile(
-    path.join(directory, "description.json"),
-    `${JSON.stringify({
-      id,
-      name: id,
-      description: `What "${id}" is for, isn't it?`,
-      version,
-      ...(module.suits === "no"
-        ? {}
-        : { target, platform: ">=0.2.12 <0.3.0", access: [{ kind: "files" }] }),
-    })}\n`,
-  );
-  for (const [file, lines] of [
-    ["suits", module.suits === undefined ? undefined : [module.suits]],
-    ["requires", module.requires],
-    ["migrations", module.migrations],
-  ] as const) {
-    if (lines !== undefined) {
-      await writeFile(path.join(directory, file), lines.map((line) => `${line}\n`).join(""));
-    }
-  }
-  for (const flag of module.flags ?? []) {
-    await writeFile(path.join(directory, flag), "");
-  }
-  return identity;
-}
-
-class ModuleHost {
-  private requests = 0;
-  private constructor(readonly installation: Installation) {}
-
-  /** An installation with these modules, whose catalog lists them and these too. */
-  static async create(
-    installed: readonly FakeModule[],
-    catalog: readonly string[] = ["signage", "calendar"],
-  ): Promise<ModuleHost> {
-    const host = new ModuleHost(await Installation.create());
-    for (const directory of [
-      `${REQUESTS}/asked`,
-      `${REQUESTS}/told`,
-      "state/logs",
-      "state/modules",
-      "state/steps",
-      "etc/module-requests",
-      "releases",
-      "runner/deploy",
-      "tables",
-    ]) {
-      await mkdir(host.path(directory), { recursive: true });
-    }
-    await host.write("etc/composition", `kind=release\nrevision=${REVISION}\n`);
-    await host.write("etc/module-requests/revision", `revision=${REVISION}\n`);
-    await host.write("runner/.tree", "");
-    await host.write(
-      "runner/deploy/module-catalog",
-      `# <module id> <repository>\n${catalog
-        .map((id) => `${id} https://github.com/example-org/${id}\n`)
-        .join("")}`,
-    );
-    for (const marker of ["composition", "module-requests/revision"]) {
-      expect(await host.read(`etc/${marker}`)).toContain(REVISION);
-    }
-    for (const file of ["etc", "state"]) {
-      await host.write(
-        `${file}/.ekklesia-install`,
-        "instance=main\nid=0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b\n",
-      );
-    }
-    await host.write("state/steps/services", "inputs=sha256:none\n");
-    await host.write("api", "running\n");
-    await host.write("restarts", "0\n");
-    await host.write("starts", "");
-    let record = `selection=${installed.length}\n`;
-    let applied = "core:0000_identity\n";
-    const beside = installed
-      .map(({ id, version = "0.1.0" }) => `${id}@${version}`)
-      .sort()
-      .join(" ");
-    for (const module of installed) {
-      const identity = await moduleDirectory(host.path(`state/modules/${module.id}`), module);
-      const { stdout } = await execFileAsync("sha256sum", [
-        host.path(`state/modules/${module.id}/ekklesia.package.json`),
-      ]);
-      record += `pin=${identity.trim()} https://github.com/example-org/${module.id} ${digest("e")}\n`;
-      record += `package=${module.id} ${stdout.slice(0, 64)}\n`;
-      applied += (module.migrations ?? []).map((line) => `${line}\n`).join("");
-      if (module.migrations !== undefined) {
-        await host.write(
-          `tables/${module.id}`,
-          [
-            ...module.migrations.map((line) => `changed by ${line.split("@")[0]}`),
-            `started with ${beside}`,
-            `entered with ${beside}`,
-          ]
-            .map((line) => `${line}\n`)
-            .join(""),
-        );
-      }
-    }
-    await host.write("etc/modules", record);
-    await host.write("applied", applied);
-    await host.write(
-      "state/installation.json",
-      '{\n  "steps": [\n    { "name": "modules", "state": "done", "inputs": "sha256:before" },\n    { "name": "services", "state": "done", "inputs": "sha256:none" }\n  ]\n}\n',
-    );
-    return host;
-  }
-
-  path(file: string): string {
-    return path.join(this.installation.work, file);
-  }
-
-  async write(file: string, content: string): Promise<void> {
-    await writeFile(this.path(file), content);
-  }
-
-  async read(file: string): Promise<string | undefined> {
-    return this.installation.read(file);
-  }
-
-  async release(module: FakeModule, file?: string): Promise<void> {
-    const { id, version = "0.1.0", target = "any" } = module;
-    const directory = this.path(`releases/${id}/${version}`);
-    const made = this.path(`made-${id}-${version}`);
-    await mkdir(directory, { recursive: true });
-    await moduleDirectory(made, module);
-    await execFileAsync("tar", [
-      "--sort=name",
-      "--mtime=@0",
-      "-cf",
-      path.join(directory, file ?? `${id}-${version}-${target}.tar.gz`),
-      "-C",
-      made,
-      ".",
-    ]);
-    await rm(made, { recursive: true });
-    for (const flag of module.release ?? []) {
-      await writeFile(path.join(directory, flag), "");
-    }
-  }
-
-  async run(script: string): Promise<{ code: number | null; output: string }> {
-    return this.installation.run(`source ${JSON.stringify(HOST)}\n${script}`, { answers: {} });
-  }
-
-  /** One run of what the units start, killed at a point of a change when one is named. */
-  async serve(fault?: string): Promise<string> {
-    const { code, output } = await this.run(
-      `${fault === undefined ? "" : `export EKKLESIA_INSTALL_FAULT=module-change:${fault}\n`}command_maintenance_modules`,
-    );
-    expect(code, output).toBe(fault === undefined ? 0 : null);
-    return output;
-  }
-
-  /** Asks as the API does, and answers with the request's id. */
-  async ask(verb: string, module?: string, offer?: string): Promise<string> {
-    this.requests += 1;
-    const id = this.requests.toString(16).padStart(32, "0");
-    await this.write(
-      `${REQUESTS}/asked/${[id, verb, module, offer].filter((part) => part !== undefined).join(".")}`,
-      "",
-    );
-    return id;
-  }
-
-  async told(id: string): Promise<Told> {
-    const text = (await this.read(`${REQUESTS}/told/${id}`)) ?? "";
-    const known = (await readFile(path.join(TOLD, "statuses.jsonl"), "utf8")).split("\n");
-    // The same as one Core's reader is tested with, but for which module it is about.
-    const like = settledText(text.trim()).replace(/"module":"[a-z-]+"/u, '"module":"calendar"');
-    expect(
-      known.map((line) => line.replace(/"verb":"[a-z]+"/u, "")),
-      text,
-    ).toContain(like.replace(/"verb":"[a-z]+"/u, ""));
-    return JSON.parse(text) as Told;
-  }
-
-  async findings(): Promise<Findings> {
-    return JSON.parse((await this.read(`${REQUESTS}/told/modules.json`)) ?? "") as Findings;
-  }
-
-  /** What is said of each module: `<id> <version> <state>`. */
-  async found(): Promise<string[]> {
-    return (await this.findings()).modules.map((finding) => {
-      const module = finding.offer?.module ?? finding.module;
-      return `${module?.id} ${module?.version} ${finding.state}`;
-    });
-  }
-
-  async offer(id: string): Promise<string> {
-    const finding = (await this.findings()).modules.find((each) => each.offer?.module.id === id);
-    expect(finding, `an offer of ${id}`).toBeDefined();
-    return finding?.digest ?? "";
-  }
-
-  /** The offer looked for, asked for as approved, and what became of it. */
-  async install(id: string): Promise<Told> {
-    await this.ask("look");
-    await this.serve();
-    const request = await this.ask("install", id, await this.offer(id));
-    await this.serve();
-    return this.told(request);
-  }
-
-  async installed(): Promise<string[]> {
-    const { stdout } = await execFileAsync("ls", ["-A", this.path("state/modules")]);
-    return stdout.split("\n").filter((line) => line !== "");
-  }
-
-  async pinned(): Promise<string[]> {
-    return ((await this.read("etc/modules")) ?? "")
-      .split("\n")
-      .filter((line) => line.startsWith("pin="))
-      .map((line) => line.slice(4).split(" ").slice(0, 2).join(" "));
-  }
-
-  async calls(): Promise<string[]> {
-    return this.installation.lines("calls");
-  }
-
-  /** What every module has stored: `<module>: <what happened>`, in order. */
-  async stored(): Promise<string[]> {
-    const stored: string[] = [];
-    for (const module of (await readdir(this.path("tables"))).sort()) {
-      const lines = ((await this.read(`tables/${module}`)) ?? "").trimEnd().split("\n");
-      stored.push(...lines.map((line) => `${module}: ${line}`));
-    }
-    return stored;
-  }
-
-  /** Whether the API answers anyone: it runs, and its door is open. */
-  async answers(): Promise<boolean> {
-    return (
-      (await this.read("api")) === "running\n" &&
-      !(await this.installation.exists(`${REQUESTS}/told/closed`))
-    );
-  }
-
-  /** Nothing of a change is left: no journal, nothing it held, the API running and its door open. */
-  async settled(): Promise<void> {
-    expect(await this.read(JOURNAL)).toBeUndefined();
-    expect(await this.installation.exists(`${REQUESTS}/told/closed`)).toBe(false);
-    expect(await this.installation.exists("state/module-change")).toBe(false);
-    expect(await this.read("api")).toBe("running\n");
-  }
-}
-
-const SIGNAGE: FakeModule = {
-  id: "signage",
-  version: "0.4.0",
-  migrations: [`signage:0000_channels@${digest("c")}`],
-};
-const failed = (reason: string, blockedBy: string | null = null) => ({
-  state: "failed",
-  step: null,
-  reason,
-  blockedBy,
-});
-const DONE = { state: "done", step: null, reason: null, blockedBy: null };
 
 describe("what the Dashboard may ask", () => {
   it("acts on a name of the known shapes, and removes everything else unread", async () => {
@@ -429,6 +125,7 @@ describe("what a look offers", () => {
             target: "any",
             platform: ">=0.2.12 <0.3.0",
             access: [{ kind: "files" }],
+            permissions: [readPermission("calendar")],
           },
           repository: "https://github.com/example-org/calendar",
           sha256: expect.stringMatching(/^[0-9a-f]{64}$/u),
@@ -438,6 +135,7 @@ describe("what a look offers", () => {
             { id: "calendar:0000_events", sha256: digest("a") },
             { id: "calendar:0001_places", sha256: digest("b") },
           ],
+          returns: [],
         },
       },
     ]);
@@ -1576,7 +1274,12 @@ describe("a command started while the host looks for modules", () => {
 
 describe("what is told, as Core reads it", () => {
   it("is what Core's reader is tested with: every kind of finding", async () => {
-    const host = await ModuleHost.create([SIGNAGE], ["signage", "calendar", "countdown", "people"]);
+    const host = await ModuleHost.create(
+      [SIGNAGE, CALENDAR],
+      ["signage", "calendar", "countdown", "people"],
+    );
+    await host.write("permissions", "calendar.read active\ncalendar.events.write active\n");
+    expect(await host.change("remove", "calendar")).toMatchObject(DONE);
     await host.release({ ...SIGNAGE, version: "0.5.0", release: ["prerelease"] });
     await host.write(
       "etc/composition",
