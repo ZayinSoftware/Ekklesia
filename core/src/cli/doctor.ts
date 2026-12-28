@@ -9,6 +9,7 @@ import {
   type DoctorOptions,
   diagnoseEkklesia,
   doctorExitCode,
+  doctorFailuresLine,
   doctorRequirementOutcome,
   formatDoctorReport,
   parseDoctorArguments,
@@ -142,7 +143,7 @@ async function buildRevision(repositoryRoot: string): Promise<string | undefined
 }
 
 /**
- * Runs Doctor and prints its report. `args` are Doctor's own (`--require`, see
+ * Runs Doctor and prints its report. `args` are Doctor's own (`--require`, `--failures`, see
  * `doctor-requirements.ts`): a usage error prints the usage and exits 64 before anything is read.
  * Otherwise the exit code is 1 when the installation is not ready or a required check did not
  * pass, and 0 when it is ready (with or without warnings) and every required check passed.
@@ -175,7 +176,13 @@ export async function runDoctorCommand(
   );
 
   const requirement = doctorRequirementOutcome(report, parsed.required);
-  console.log([...formatDoctorReport(report), ...requirement.lines].join("\n"));
+  console.log(
+    [
+      ...formatDoctorReport(report),
+      ...requirement.lines,
+      ...(parsed.failures ? [doctorFailuresLine(report)] : []),
+    ].join("\n"),
+  );
   const exitCode = doctorExitCode(report);
   return exitCode === 0 && !requirement.satisfied ? 1 : exitCode;
 }

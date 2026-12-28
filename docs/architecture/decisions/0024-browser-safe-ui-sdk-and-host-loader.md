@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-08-21
+- Amended by [0147](0147-keeping-your-place-and-your-work.md): once a host offers `unsaved`, it doesn't unmount a module whose tracked work
+  isn't saved, with the exceptions named there.
 - Extends: [0022](0022-module-ui-authoring-and-host-contract.md),
   [0023](0023-module-ui-build-pipeline.md)
 - Supersedes (partial): [0022](0022-module-ui-authoring-and-host-contract.md) — only its decision to

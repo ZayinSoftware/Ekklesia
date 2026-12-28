@@ -379,6 +379,17 @@ describe("Core's action schemas", () => {
       "grant.revoke": [],
       "migrations.apply": ["moduleId:identifier", "migration:identifier"],
       "module.blocked": ["reason:enum"],
+      // ADR 0143 §3: what an owner asked, and what became of it.
+      "module.change.request": [
+        "requestId:identifier",
+        "change:enum",
+        "version:identifier",
+        "versionSha256:identifier",
+        "build:identifier",
+        "buildSha256:identifier",
+        "packageSha256:identifier",
+      ],
+      "module.change.result": ["requestId:identifier", "change:enum"],
       "module.configuration.change": ["key:identifier", "change:enum"],
       "module.disable": [],
       "module.discovered": [
@@ -388,6 +399,7 @@ describe("Core's action schemas", () => {
         "buildSha256:identifier",
       ],
       "module.enable": [],
+      "module.look": [],
       "module.removed": [
         "version:identifier",
         "versionSha256:identifier",

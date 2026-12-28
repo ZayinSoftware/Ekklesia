@@ -178,6 +178,15 @@ export interface ReleaseEnvironment extends GitHubEnvironment {
    * the kept copy, as a repository administrator verified them with `release.ts rulesets` (§20).
    */
   readonly authorizationRulesets?: string;
+  /**
+   * The job's own token (`RELEASE_STORE_TOKEN`), with which the steps that hold the release App's
+   * token read this repository's attestation store (#198). GitHub lets a repository's own token
+   * list a public repository's attestations without the attestations permission, and answers it
+   * 404 only for a subject nothing was signed for. Without it the store is read without a
+   * credential, which GitHub limits to 60 requests an hour per address: a hosted runner shares its
+   * address with other people's jobs, so that allowance may be spent before the job starts.
+   */
+  readonly storeToken?: string;
 }
 
 /** What the pinned verifier reports of a release authorization it verified. */
@@ -2855,6 +2864,28 @@ export function trustedEvidenceSha256(
 }
 
 /**
+ * Brings the draft's staging evidence back to the copy an earlier attempt of this run kept as its
+ * own artifact, before a re-run restores it (#396). An attempt keeps its evidence on the draft and
+ * then as the run's copy whatever the draft push did, so a push that failed (a refused read, the
+ * network) leaves the draft behind the run's copy, and the restore would refuse it on every re-run.
+ * The run's copy is what the run itself wrote, which nothing outside the run can change (§9), so it
+ * replaces the draft's under the draft push's own rules: the same train, every package the draft's
+ * copy names, never evidence an authorization covers. Once the version's authorization is kept, or
+ * with no draft, nothing is changed and the restore decides.
+ */
+export async function catchUpEvidence(
+  environment: ReleaseEnvironment,
+  state: ReleaseState,
+  kept: Uint8Array,
+): Promise<"current" | "attached" | "replaced"> {
+  if ((await readKeptCopy(environment, state.version)) !== undefined) return "current";
+  const { draft } = await theDraft(environment, state);
+  if (draft === undefined) return "current";
+  const outcome = await pushEvidence(environment, state, kept);
+  return outcome === "unchanged" ? "current" : outcome;
+}
+
+/**
  * Keeps this run's staging evidence in the draft. The draft's copy is replaced only by evidence of
  * the same train that still names every package the earlier copy named, so evidence is never lost
  * by being overwritten.
@@ -3831,21 +3862,29 @@ export async function keepAuthorization(
 
 /**
  * Whether GitHub's attestation store holds an authorization of the version for any of these subjects.
- * `record`, `push-evidence` and `abandon` ask it holding the release App's token, so the store is read
- * without a credential (#181). A full page is more than one page can show: counted as one, never as
- * none. GitHub's 404 is its "none", but also its answer for a repository it does not show: so when
- * any subject read none, the repository is asked again after the last listing, before the answer is
- * used, and must still be public. Asking once per call rather than once per 404 keeps a step within
- * the 60 requests an hour GitHub allows without a credential. Anything unreadable refuses.
+ * `record`, `push-evidence` and `abandon` ask it holding the release App's token, whose grant names
+ * Contents only (#181), so the store is read with the job's own token when the workflow gives it
+ * (`storeToken`, #198). That token sees its own repository, so GitHub's 404 is its "none".
+ *
+ * Without it, the store is read without a credential. GitHub's 404 is then its "none", but also its
+ * answer for a repository it does not show: so when any subject read none, the repository is asked
+ * again after the last listing, before the answer is used, and must still be public. Asking once per
+ * call rather than once per 404 keeps a step within the 60 requests an hour GitHub allows without a
+ * credential. A full page is more than one page can show: counted as one, never as none. Anything
+ * unreadable refuses.
  */
 async function storeAuthorizes(
   environment: ReleaseEnvironment,
   version: string,
   digests: Iterable<string>,
 ): Promise<boolean> {
+  const signedIn = environment.storeToken !== undefined;
+  const reader: ReleaseEnvironment = signedIn
+    ? { ...environment, token: environment.storeToken }
+    : environment;
   let none = false;
   for (const digest of new Set(digests)) {
-    const listed = await storeListing(environment, digest, { anonymous: true });
+    const listed = await storeListing(reader, digest, { anonymous: !signedIn });
     if (listed === undefined) {
       none = true;
       continue;
@@ -3855,7 +3894,7 @@ async function storeAuthorizes(
       return true;
     }
   }
-  if (none) await requirePublic(environment);
+  if (none && !signedIn) await requirePublic(environment);
   return false;
 }
 
@@ -4445,9 +4484,11 @@ export function environmentFromProcess(): ReleaseEnvironment {
     ]);
   }
   const authorizationRulesets = variable("RELEASE_AUTHORIZATION_RULESETS");
+  const storeToken = variable("RELEASE_STORE_TOKEN");
   return {
     ...github,
     ...(authorizationRulesets === undefined ? {} : { authorizationRulesets }),
+    ...(storeToken === undefined ? {} : { storeToken }),
     registry: registry.endsWith("/") ? registry : `${registry}/`,
     workdir: process.cwd(),
   };
@@ -4727,6 +4768,14 @@ async function main(argv: readonly string[]): Promise<void> {
           keptPath === undefined || keptPath === ""
             ? undefined
             : await readFile(keptPath).catch(() => undefined);
+        if (kept !== undefined) {
+          const caughtUp = await catchUpEvidence(environment, state, kept);
+          if (caughtUp !== "current") {
+            process.stdout.write(
+              `${STAGING_EVIDENCE} on ${state.tag}'s draft was not the copy this run kept earlier, so it was ${caughtUp === "attached" ? "attached" : "replaced"} with that copy (SHA-256 ${sha256(kept)}).\n`,
+            );
+          }
+        }
         const trusted = trustedEvidenceSha256(kept, process.env.EARLIER_EVIDENCE_SHA256);
         const data = await pullEvidence(environment, state, trusted);
         if (data !== undefined) await writeFile(target, data);

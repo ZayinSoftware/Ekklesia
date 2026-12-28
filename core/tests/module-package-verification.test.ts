@@ -15,6 +15,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   currentModulePackageHost,
+  discoverModuleSchemas,
   type ModulePackageHost,
   ModulePackageVerificationError,
   type ModulePackageVerificationErrorCode,
@@ -116,6 +117,40 @@ describe("Module Package v1 verification (ADR 0049)", () => {
       target: "any",
       version: "0.1.0",
     });
+  });
+
+  it("verifies a package that requires other modules, which it is checked with once installed", async () => {
+    const extractTo = path.join(await scratch(), "example");
+    const requires = abiPackage({
+      manifest: (manifest) => ({
+        ...manifest,
+        database: { abi: 1 },
+        dependencies: {
+          capabilities: { optional: {}, required: { "signage.content-providers": "^1.0.0" } },
+          modules: { optional: {}, required: { calendar: "^1.0.0" } },
+        },
+      }),
+    });
+    const { archivePath } = await archiveFile(requires);
+    await expect(verifyModulePackage({ archivePath, extractTo, platform })).resolves.toMatchObject({
+      moduleId: "example",
+    });
+    // Once it is installed without them, the platform's own check names them.
+    const installed = discoverModuleSchemas({
+      moduleSdkVersion: platform.moduleSdkVersion,
+      modulesDirectory: path.dirname(extractTo),
+      platformVersion: platform.platformVersion,
+    });
+    await expect(installed).rejects.toMatchObject({
+      issues: [{ code: "MODULE_CAPABILITY_MISSING" }, { code: "MODULE_DEPENDENCY_MISSING" }],
+    });
+
+    // Everything else is still checked: here, a backend that does not load.
+    const error = await rejection(
+      { ...requires, serverSource: 'import "a-package-that-is-not-there";\n' },
+      "MODULE_PACKAGE_ENTRYPOINT_LOAD_FAILED",
+    );
+    expect(error.issueCodes).toEqual([]);
   });
 
   it("uses an explicit execution scratch for pure JavaScript and cleans concurrent runs", async () => {
