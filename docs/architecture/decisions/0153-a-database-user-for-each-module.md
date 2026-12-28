@@ -124,6 +124,7 @@ function, owned by Core's owner role, `SECURITY DEFINER`:
 | Acknowledge an account event, in the main pass and in a replay, and the fence of a reconciliation (0085 §4) | Built as functions that act for any consumer. A module's login gets forms that accept only that module's own |
 | Read an account's state inside an event handler (0075 §2) | Built, moves into a function |
 | Accept a large upload (0139 §4), write a module's own audit record, record that a protected value was created, changed or destroyed, and ask for a key to be destroyed together with what it protects | Not on `main` yet. They start this way |
+| Take a message into Core's queue ([0148](0148-messages-are-delivered-through-core-routes.md), if it is accepted) | Not built. It starts this way, instead of with a statement of Core's own |
 
 - **The module comes from the session, never from an argument.** The function reads the marker of
   `session_user`. A session that isn't a module's is refused, and so is an event consumer of another
