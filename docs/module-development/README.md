@@ -393,8 +393,8 @@ with source obligations
 - **Kept copies.** An address can stop serving the file that was recorded, for example when a project
   moves a tag. The recorded size and SHA-256 stay, because they name what the binary was built from.
   The file itself is then kept beside the recipe, as `kept/<its SHA-256>`, and acquisition takes it
-  from there. A copy is accepted only of a file the recipe records, with exactly its bytes. Keep one
-  only when its licence allows passing it on.
+  from there. Its `origin` then names the exact commit. A copy is accepted only of a file the recipe
+  records, with exactly its bytes. Keep one only when its licence allows passing it on.
 
 Releasing a native package publicly takes three steps after packaging:
 
@@ -470,6 +470,9 @@ verified cache, two byte-identical builds, the gate, and sharp running from the 
 - curate and review its supplement (ADR 0052);
 - curate and review its source recipe and `BUILDING.md`, recording every source input the
   dependency's build fetches;
+- never record a source by a tag that its project moves. libimagequant, inside sharp's libvips, gives
+  every release the version 2.4.1 and moves the tag `v2.4.1`. For each new sharp or libvips version, find
+  the commit that tag named when the binary was built, record that commit, and keep the file;
 - prove both with the native packaging tests and `pnpm test:corresponding-source`.
 
 ### License

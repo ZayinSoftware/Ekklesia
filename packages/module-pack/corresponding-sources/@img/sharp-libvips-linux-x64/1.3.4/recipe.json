@@ -423,7 +423,7 @@
       "version": "2.4.1",
       "role": "compiled",
       "license": "BSD 2-Clause",
-      "relationship": "Compiled into lib/libvips-cpp.so.8.18.7. This is commit ce5fdeb1ccd9db288950faa21fd09c42c0a59bbb, which the tag v2.4.1 named when libvips was built; the tag was moved to another commit on 2026-11-24.",
+      "relationship": "Compiled into lib/libvips-cpp.so.8.18.7. This is commit ce5fdeb1ccd9db288950faa21fd09c42c0a59bbb, as GitHub served it under the tag v2.4.1 when libvips was built. The project reuses that version number and moves the tag, so only the commit and the SHA-256 name this source.",
       "licenseMaterial": [
         {
           "name": "libimagequant",
@@ -433,7 +433,7 @@
       "sources": [
         {
           "file": "sources/libimagequant-2.4.1.tar.gz",
-          "origin": "https://github.com/lovell/libimagequant/archive/v2.4.1.tar.gz",
+          "origin": "https://github.com/lovell/libimagequant/tree/ce5fdeb1ccd9db288950faa21fd09c42c0a59bbb",
           "sha256": "47d2a84b7b1052975c9d50a3d4e3cacbf57b43d84a4c3131210848ead9964dfb",
           "size": 45792
         }
