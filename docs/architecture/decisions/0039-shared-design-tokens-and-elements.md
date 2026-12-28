@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-08-27
+- Amended by [0145](0145-windowlight-materials-backgrounds-and-accessibility.md): once it is built, the registry also holds materials and backgrounds, the list in
+  DESIGN.md P12 decides which parts are shared, and a gallery of them is no longer deferred.
 - Supersedes: none
 - Related: [ADR 0021](0021-modules-as-hostable-products.md),
   [ADR 0022](0022-module-ui-authoring-and-host-contract.md),
