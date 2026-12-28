@@ -18,8 +18,7 @@
 // `--cases candidate` (scripts/test-setup-servers.sh, `upgrade`) makes the release that is published now,
 // at its own commit, and the one that would follow it, of the commit under test; and one release of
 // Signage, with the package given. Its checkout is a clone with the whole history, which has the
-// published release's commit. The setup line takes no CA file, so the newer one's copy of the installer
-// brings the test's.
+// published release's commit.
 //
 // It runs the fake GitHub (scripts/lib/fake-github) under GitHub's own host names on port 443, with the
 // test's certificate, in a container on its own Docker network whose aliases are those names: the
@@ -261,8 +260,9 @@ const HELPER_CA = "deploy/scripts/test-github-ca.crt";
 /**
  * The installer as the shipped one, but for two things only a test may change: its release helpers
  * run on this test's network, where GitHub's names resolve to the fake, and its verifier is given the
- * test Sigstore instance's trust root. A candidate's helpers are given the test's CA too. Each change must apply exactly once, or the shipped installer
- * has changed in a way this test must be taught.
+ * test Sigstore instance's trust root. A candidate's helpers are given the test's CA too, since nothing
+ * else can: the setup line takes no answers. Each change must apply exactly once, or the shipped
+ * installer has changed in a way this test must be taught.
  */
 async function harnessCopy(checkout: string): Promise<void> {
   const replaceOnce = async (file: string, pattern: RegExp, replacement: string) => {
