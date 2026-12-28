@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-10-15
+- Amended by [0145](0145-windowlight-materials-backgrounds-and-accessibility.md): once it is built, a token may also vary by the amount of glass, and contrast is
+  also tested over backgrounds.
 - Teal accent and teal-tinted dark palette superseded by: [0066](0066-default-purple-accent.md)
 - Extends: [0039](0039-shared-design-tokens-and-elements.md),
   [0040](0040-module-stylesheets-and-artifact-isolation.md),

@@ -132,17 +132,17 @@ import it yourself, because what it exports is the platform's, not a supported a
     "build": "tsc --project tsconfig.build.json && ekklesia-build-module-ui"
   },
   "dependencies": {
-    "@ekklesia/module-database": "^0.2.12",
-    "@ekklesia/module-sdk": "^0.2.12",
-    "@ekklesia/module-ui-sdk": "^0.2.12",
-    "@ekklesia/ui": "^0.2.12",
+    "@ekklesia/module-database": "^0.2.13",
+    "@ekklesia/module-sdk": "^0.2.13",
+    "@ekklesia/module-ui-sdk": "^0.2.13",
+    "@ekklesia/ui": "^0.2.13",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
   "devDependencies": {
-    "@ekklesia/module-pack": "0.2.12",
-    "@ekklesia/module-ui-build": "^0.2.12",
-    "@ekklesia/typescript-config": "^0.2.12",
+    "@ekklesia/module-pack": "0.2.13",
+    "@ekklesia/module-ui-build": "^0.2.13",
+    "@ekklesia/typescript-config": "^0.2.13",
     "typescript": "7.0.2"
   }
 }
@@ -186,20 +186,20 @@ range, when you add them; never add them without one.
 - **An exact version** installs exactly that release:
 
   ```bash
-  pnpm add @ekklesia/module-sdk@0.2.12
-  npm install --save-exact @ekklesia/module-sdk@0.2.12
+  pnpm add @ekklesia/module-sdk@0.2.13
+  npm install --save-exact @ekklesia/module-sdk@0.2.13
   ```
 
   Pin `@ekklesia/module-pack` this way.
 - **`next`** is the newest pre-release. pnpm and npm write the version it resolved to into your
-  `package.json`, as `^0.2.12`:
+  `package.json`, as `^0.2.13`:
 
   ```bash
   pnpm add @ekklesia/module-sdk@next
   ```
-- **A range** such as `^0.2.12` or `>=0.2.12 <0.3.0` selects the newest release inside it,
+- **A range** such as `^0.2.13` or `>=0.2.13 <0.3.0` selects the newest release inside it,
   pre-releases included, whatever `latest` names. Ekklesia's pre-releases have ordinary numeric
-  versions such as `0.2.12`, not semver pre-release suffixes such as `-rc.1`, so a range matches
+  versions such as `0.2.13`, not semver pre-release suffixes such as `-rc.1`, so a range matches
   them like any other version.
 - **`latest`** is the newest full release. Until the first one exists, it names `0.0.0-stage`. That
   is an empty placeholder npm made when the packages were first staged. It is deprecated, and it is
@@ -353,7 +353,9 @@ require exact agreement with Core. The legacy facade has not been removed.
 
 `node core/dist/cli/verify-module-package.js <archive> --sha256-file <archive>.sha256`, run from an
 Ekklesia installation (`/opt/ekklesia` in the image), checks a package against that platform without
-installing it. Pass `--extract-to <new directory>` to receive the verified module directory.
+installing it. Pass `--extract-to <new directory>` to receive the verified module directory. The
+modules and capabilities your module requires aren't looked for: they are checked once it is
+installed, with the modules it is installed with (`validate-modules.js`).
 [deploy/README.md](../../deploy/README.md#installed-modules) shows the supported hardened container
 invocation; use it rather than inventing mount flags. Backend verification executes package code.
 Its container is therefore the isolation boundary: general `/tmp` remains `noexec`, while a narrow,
@@ -388,12 +390,18 @@ with source obligations
   relationship to the binary. Every source file and patch is recorded by origin, size, and SHA-256,
   and every exclusion has a reason. Like supplements, recipes are reviewed data, and the mechanism
   knows no particular library.
+- **Kept copies.** An address can stop serving the file that was recorded, for example when a project
+  moves a tag. The recorded size and SHA-256 stay, because they name what the binary was built from.
+  The file itself is then kept beside the recipe, as `kept/<its SHA-256>`, and acquisition takes it
+  from there. Its `origin` then names the exact commit. A copy is accepted only of a file the recipe
+  records, with exactly its bytes. Keep one only when its licence allows passing it on.
 
 Releasing a native package publicly takes three steps after packaging:
 
 ```bash
 # 1. Acquisition: the only step that uses the network. It fetches each recorded file once into a
-#    cache keyed by SHA-256, refusing any response that differs from the recipe.
+#    cache keyed by SHA-256, refusing any response that differs from the recipe. A file kept beside
+#    the recipe is not fetched.
 pnpm exec ekklesia-corresponding-source acquire --package ../packages/<id>-<version>-linux-x64-glibc.tar.gz \
   --cache ~/.cache/ekklesia/corresponding-sources
 
@@ -462,6 +470,9 @@ verified cache, two byte-identical builds, the gate, and sharp running from the 
 - curate and review its supplement (ADR 0052);
 - curate and review its source recipe and `BUILDING.md`, recording every source input the
   dependency's build fetches;
+- never record a source by a tag that its project moves. libimagequant, inside sharp's libvips, gives
+  every release the version 2.4.1 and moves the tag `v2.4.1`. For each new sharp or libvips version, find
+  the commit that tag named when the binary was built, record that commit, and keep the file;
 - prove both with the native packaging tests and `pnpm test:corresponding-source`.
 
 ### License
@@ -659,11 +670,12 @@ reads it beside versions 8 and 9.
 **Which Core loads it.** Release 0.2.9 published the contract, but its Core refuses a version 10
 module. Core reads version 10 from **0.2.10**, the first release that includes Stage 2 task 5.
 Loading is not everything, though: account events, route scopes, scope directories, and relationship
-grants all arrived in **0.2.12**, the first release on npm. Declare `"platform": ">=0.2.12 <0.3.0"`,
-as the template does. `moduleSdk` is the oldest Module SDK whose API your code uses (the template's
-`>=0.2.12 <0.3.0`); at runtime the SDK is always the platform's own version, so the platform range
-decides where the module loads. A version 10 manifest
-whose platform range admits anything older is refused
+grants all arrived in **0.2.12**, the first release on npm, where the template starts. Start your own
+module at **0.2.13** (`"platform": ">=0.2.13 <0.3.0"`): 0.2.12's installer refuses every release, so it
+can't install a released module (#390). `moduleSdk` is the oldest Module SDK whose API your code uses
+(the template's `>=0.2.12 <0.3.0`); at runtime the SDK is always the platform's own version, so the
+platform range decides where the module loads. A version 10 manifest whose platform range
+admits anything older is refused
 (`MANIFEST_COMPATIBILITY_PLATFORM_PRECEDES_MANIFEST_VERSION`): an older Core would refuse the whole
 module, and a refused module stops the platform from starting. See
 [Compatibility ranges](#compatibility-ranges).
@@ -849,7 +861,7 @@ So the range is a promise to every installation:
   A version 10 manifest that admits anything older is refused. Versions 8 and 9 are not refused for
   this, because modules made from earlier templates declared `^0.2.0`, but `pnpm doctor` names them.
 - **End it before the next minor release, until you have tested on it.** Before 1.0 a minor release
-  may break modules, so write `>=0.2.12 <0.3.0` and widen it in a release you have tested on the next
+  may break modules, so write `>=0.2.13 <0.3.0` and widen it in a release you have tested on the next
   minor line. `pnpm doctor` names each installed module whose range excludes the next minor
   (`modules.compatibility`), and Ekklesia's release workflow refuses to release a version that a
   first-party module's latest release excludes (#153).
@@ -1885,8 +1897,8 @@ contains `moduleId`, capability access, the frozen configuration snapshot, and t
 declaration registrars, plus `accounts` for a module that declares account events and `scopes` for one
 that declares scope types ([Scope directories](#scope-directories-labels-and-containment)) — never live
 `services` or storage. `start` and `stop` share one context shape:
-capability access, configuration, `services`, storage, and a module-scoped realtime publisher. The
-same scoped objects are also supplied to the module's HTTP handlers; see
+capability access, configuration, `services`, storage, a module-scoped realtime publisher, and
+`whenOpen` ([`start()` may be a trial](#start-may-be-a-trial)). The same scoped objects are also supplied to the module's HTTP handlers; see
 [Database access](#module-database-abi-v1), [Object storage](#object-storage), and
 [Realtime state](#realtime-state).
 
@@ -1908,6 +1920,48 @@ that exceeds its deadline is not killed — the platform simply stops waiting fo
 PostgreSQL pool closes after the bounded stop sequence, so **a timed-out hook cannot rely on
 database availability afterwards**, and any late query will fail. The platform cannot undo side
 effects your module performed outside its stop hook.
+
+### `start()` may be a trial
+
+When the owner adds, updates, removes or turns on a module in the Dashboard, the server starts every
+module, yours included, before it decides that the change stays
+([ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md) §6). If anything
+fails, it puts every module's tables back and starts again as before. Nobody is answered until then, so
+no request reaches you. What you do in the meantime must not outlive a change that is undone:
+
+| In `start()`, and in what it sets going | |
+| --- | --- |
+| Read: tables, objects, an account's status | Do it. |
+| Write your own tables | Do it. An undone change puts them back. |
+| `storage` `put` and `delete`, `relationshipGrants` `grant` and `revoke` | Do them in `whenOpen`. Called earlier, they wait until the change is decided, and then go on. **Never wait for one in `start()`:** the decision comes only after every `start()` has returned, so Core ends such a start after ten seconds and the change is undone. |
+| Schedules, queues, clean-ups, messages, calls to an outside service or a device | Begin them in `whenOpen`. |
+
+```ts
+  async start(context) {
+    await prepareTables(context.services.database);
+    const begin = () => {
+      timer = setInterval(() => {
+        sendReminders(context).catch(() => console.error("Reminders could not be sent."));
+      }, 60_000);
+    };
+    // Absent before Core had it: there, nothing is undone, so begin at once.
+    if (context.whenOpen === undefined) begin();
+    else context.whenOpen(begin);
+  },
+```
+
+`whenOpen` returns at once and runs its work once every module has started and the change is decided. On
+any other start that is as soon as every module has started. It never runs when the change is undone, so
+`stop()` must not expect that it did. Handle errors in the work itself: Core logs only that it failed.
+Don't leave a promise that nobody waits for, there or in `start()`: when it fails, the whole server stops.
+
+`start()` can run more than once before a change is decided, for example after a power cut. Write it so
+that a second run does no harm.
+
+Core can't see a connection your module opens itself, so this rule is yours to keep. Prove it in your
+integration test: start the API with a file `told/closed` in the directory that
+`EKKLESIA_MODULE_REQUESTS_DIR` names, wait until it writes `asked/started` there, and check that nothing
+went out. Then take the file away, and check that your work begins.
 
 ## HTTP routes
 

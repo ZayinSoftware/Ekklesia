@@ -22,6 +22,7 @@ a module for each job, such as digital signage, announcements or a calendar.
   why.
 - **Screens:** open a page in the browser of any TV or computer, and pair it from the Dashboard with the
   six-digit code it shows.
+- **Modules:** the owner installs them from the Dashboard, turns them off and removes them.
 - **Email:** sent through your own mail server, set up in the Dashboard.
 - **Installer:** installs, upgrades and rolls back, and gets HTTPS certificates. It works with a proxy
   you already run, a Cloudflare Tunnel, or your local network alone.
@@ -29,8 +30,8 @@ a module for each job, such as digital signage, announcements or a calendar.
   restores.
 - **Security audit:** a sealed, signed record of sign-ins and access changes.
 
-**Not there yet:** inviting other people to sign in, and installing modules from the Dashboard. The
-[roadmap](docs/product/ROADMAP.md) says what comes when.
+**Not there yet:** inviting other people to sign in. The [roadmap](docs/product/ROADMAP.md) says what
+comes when.
 
 ## Modules
 

@@ -150,10 +150,11 @@ type RequestBody =
   | { readonly kind: "json"; readonly value: unknown }
   | { readonly kind: "file"; readonly value: Blob; readonly mediaType: InstallationLogoMediaType };
 
-/** One request. A `2xx` answers its JSON; anything else throws a {@link HostInstallationError}. */
-async function request(
+/** One request. A `2xx` answers its JSON; anything else throws a {@link HostInstallationError}. Also
+ * for the module installer's requests (`module-installer-protocol.ts`). */
+export async function request(
   config: EkklesiaHostConfig,
-  method: "GET" | "PUT" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   rootRelativePath: string,
   body: RequestBody,
   cache: RequestCache,
@@ -205,12 +206,12 @@ async function request(
   return payload;
 }
 
-function invalid(): HostInstallationError {
+export function invalid(): HostInstallationError {
   return new HostInstallationError({ code: "HOST_RESPONSE_INVALID", status: 200 });
 }
 
 /** A plain object with exactly these keys. */
-function exact(value: unknown, keys: readonly string[]): Record<string, unknown> {
+export function exact(value: unknown, keys: readonly string[]): Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw invalid();
   }

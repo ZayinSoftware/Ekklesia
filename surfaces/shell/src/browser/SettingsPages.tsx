@@ -1,7 +1,7 @@
 import { designToken } from "@ekklesia/design-tokens";
 import { Button, EmptyState, ErrorState, PageHeader } from "@ekklesia/ui";
 import { type ReactElement, type ReactNode, useCallback, useEffect, useId, useState } from "react";
-import type { DashboardDestination, DiscoverView, SettingsSection } from "../dashboard-routes.js";
+import type { DashboardDestination, SettingsSection } from "../dashboard-routes.js";
 import {
   type DashboardSettings,
   type DashboardSettingsModule,
@@ -22,7 +22,6 @@ import { lastSeenPhrase } from "./display-time.js";
 import type { HostHistory } from "./host-history.js";
 import { LandingReviewLine } from "./review-count.js";
 import {
-  DISCOVER_VIEW_COPY,
   navigableModuleSettings,
   opensPermissionReview,
   SETTINGS_SECTION_COPY,
@@ -35,8 +34,8 @@ import { systemLandingLine } from "./system-copy.js";
  * The Dashboard's Settings pages (ADR 0061).
  *
  * The landing page is an overview of the installation, and each section is a real page of its own.
- * Discover's views and a module's own settings are not built yet, so each says so plainly rather
- * than showing fake fields; the work that builds one replaces its placeholder.
+ * A module's own settings are not built yet, so they say so plainly rather than showing fake fields;
+ * the work that builds them replaces the placeholder.
  */
 
 const BACK_TO_SETTINGS: DashboardDestination = { kind: "settings" };
@@ -575,30 +574,6 @@ export function SettingsHomePage(props: {
           )}
         </div>
       ) : undefined}
-    </div>
-  );
-}
-
-/** `/settings/discover/<view>`: one of Discover's views, not built yet. Module lifecycle lives
- * here; configuring a module is its own `/settings/<module-id>`. */
-export function DiscoverPage(props: {
-  readonly history: HostHistory;
-  readonly view: DiscoverView;
-  readonly returnTo?: SettingsReturn;
-}): ReactElement {
-  const copy = DISCOVER_VIEW_COPY[props.view];
-  return (
-    <div
-      data-testid={`settings-discover-${props.view}`}
-      style={{ display: "grid", gap: designToken("spacing.xl") }}
-    >
-      <PageHeader
-        back={settingsBack(props.history, props.returnTo)}
-        description={copy.description}
-        eyebrow="Discover"
-        title={copy.title}
-      />
-      <EmptyState description={copy.notYet} title="Not available yet" />
     </div>
   );
 }

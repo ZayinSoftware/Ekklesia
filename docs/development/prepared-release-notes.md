@@ -35,6 +35,48 @@ guide says ("Before a first install").
 
 No migration, and no API, permission, or module contract changes.
 
+## A module that ships sharp can be released again (#408)
+
+**For module authors, important.** A module that ships `sharp` 0.35.5 could not finish a release or a
+practice run: it stopped at **Build and verify the corresponding source** with
+`CORRESPONDING_SOURCE_ACQUISITION_FAILED`. A library inside sharp, libimagequant, had moved its `v2.4.1`
+tag, so the recorded address served another file. `@ekklesia/module-pack` now carries the recorded file
+itself. Move the module's `@ekklesia/*` packages to this release before its next release. A module
+without sharp is not affected.
+
+No migration, and no API, permission, or module contract changes.
+
+## Modules are installed and removed in the Dashboard (ADR 0143)
+
+**For platform owners:** Settings → Discover shows the modules there are, and installs one: what it can do
+is said first, in plain words. Settings → Discover → Installed turns a module off and on, and removes it.
+What was written in a removed module is kept, and is there again when it is installed again. The Dashboard
+is away for about 10 seconds during a change, and screens keep playing. A module that doesn't start is
+taken out again by itself.
+
+**For operators:**
+
+- The next run of the installer adds one step, `module-requests`: two directories, and three systemd
+  units named `ekklesia-<instance>-<id>-modules`. The API is started once more for it. About once a day
+  the server looks for new releases of the modules in the catalog, and it installs or removes one when a
+  platform owner asks for it ([Modules from the Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
+  An installation without systemd, or one not made by the installer, has none of this.
+- Once an installation has its first modules, `MODULE_1` to `MODULE_9` in the answers file no longer say
+  what is installed: a run keeps what is there, and says so, where it used to stop at another pin.
+- Installer commands wait for a change of modules to end, up to 15 minutes, instead of refusing at once.
+- The API stops at once when it is told to, also while an open page keeps asking. It could take 30
+  seconds.
+- A start that fails no longer suspends the permissions of a module that it didn't find.
+
+**For module authors:** `start()` may be a trial. While a change of modules isn't decided, storing or
+deleting a file and granting or revoking access wait, so `start()` must not wait for them: one that does is
+given up after ten seconds. Work that a module begins by itself, and whatever it asks of an outside service
+or a device, goes in the new `context.whenOpen`
+([`start()` may be a trial](../module-development/README.md#start-may-be-a-trial)). A module that only reads,
+and writes its own tables, needs no change.
+
+No migration.
+
 ## Backups no longer fail once the database has grown (#241)
 
 **For operators, important.** In 0.2.12, `ekklesia-install backup`, the nightly backup, and an upgrade's

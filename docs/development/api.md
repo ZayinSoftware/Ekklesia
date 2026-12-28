@@ -61,6 +61,7 @@ No real values are shown here — configure per environment and never commit the
 | `EKKLESIA_API_HOST` | Optional. Listen address. Defaults to loopback (`127.0.0.1`). An explicit non-loopback address is permitted for future deployment. |
 | `EKKLESIA_API_PORT` | Optional. Listen port, `0`–`65535` (`0` requests an OS-assigned port). Defaults to `3000`. |
 | `EKKLESIA_MODULES_DIR` | Optional. The installed-modules directory, as an absolute path ([ADR 0048](../architecture/decisions/0048-generic-image-and-installed-module-storage.md)). Unset means the checkout's own `modules/`, where a missing directory is simply zero modules. Set, the directory must exist: a relative, blank, or unreadable value, or a missing directory, stops startup before any database connection with a sanitized `MODULES_DIRECTORY_INVALID` or `MODULES_DIRECTORY_UNREADABLE` that never contains the value. The production image sets `/var/lib/ekklesia/modules`. Every operator command and Doctor read the same value. |
+| `EKKLESIA_MODULE_REQUESTS_DIR` | Optional, set by the installer for its own installations. The directory in which this server's installer is asked to change modules and answers, as an absolute path (ADR 0143). Unset means nothing on this server changes them. |
 | `EKKLESIA_IDENTITY_SECRET` | At least 32 characters, high entropy (for example `openssl rand -base64 32`). Same requirement as Phase 4A. |
 | `EKKLESIA_IDENTITY_BASE_URL` | Exactly one canonical `http`/`https` origin — scheme, host, and non-default port only, with no path, trailing slash, query, fragment, credentials, or explicit default port. `https` is required in production; loopback and unspecified hosts are rejected in production. |
 | `EKKLESIA_IDENTITY_TRUSTED_ORIGINS` | Comma-separated list of canonical origins, validated identically to the base URL (no wildcards). Used for both Better Auth's own CSRF/origin checks and the API's CORS policy — there is only one trusted-origin list. The base URL's own origin is always trusted as well and need not be listed ([ADR 0045](../architecture/decisions/0045-split-dashboard-and-api-origins.md)). |
@@ -110,6 +111,7 @@ No real values are shown here — configure per environment and never commit the
 | `GET /display/<module-id>` | Ekklesia | Stable, full-viewport display page with no Dashboard chrome. Requires the module-owned permission declared beside `entrypoints.display`. See [Module display host](#module-display-host). |
 | `GET /api/v1/module-displays/<module-id>` | Ekklesia | Protected descriptor for one display page: exact artifact, module API/realtime roots, and presentation-only permission hints. Requires that display's module-owned permission. See [Module display host](#module-display-host). |
 | `GET /api/v1/module-lifecycle` | Ekklesia | Which installed modules are enabled, what this process actually did with each, and whether a restart is pending. Requires `core.modules.lifecycle.manage` (baseline `restricted`). See [Module lifecycle](#module-lifecycle). |
+| `/api/v1/module-installer` and beneath it | Ekklesia | Discover and Installed: which modules there are, and asking this server to install or remove one. See [Installing and removing modules](#installing-and-removing-modules). |
 | `PUT /api/v1/module-lifecycle/<module-id>/enabled` | Ekklesia | Enable or disable one installed module. Takes effect at the next API start. Requires `core.modules.lifecycle.manage` and a trusted `Origin`. See [Module lifecycle](#module-lifecycle). |
 | `GET /api/v1/module-configuration/<module-id>` | Ekklesia | One module's declared configuration schema, its stored values, and whether a restart is pending. Never returns a secret value. Requires `core.modules.configuration.manage` (baseline `restricted`). See [Module configuration](#module-configuration). |
 | `PUT /api/v1/module-configuration/<module-id>` | Ekklesia | Replace one module's stored configuration. Takes effect at the next API start. Requires `core.modules.configuration.manage` and a trusted `Origin`. See [Module configuration](#module-configuration). |
@@ -670,7 +672,13 @@ account.
 7. Create the Hono application, mounting the started module runtime's HTTP routes and realtime
    channels, publishing UI for that same eligible set, and passing the identical scoped runtime
    objects to module HTTP handlers.
-8. Bind the HTTP server.
+8. While this server's installer changes a module, say that every module has started, and wait for it to
+   decide that the change stays (`createModuleDoor`,
+   [ADR 0143 §5](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)). Until then
+   what a module changes in its files or in people's access waits, and so does the work it gave
+   `whenOpen` (`createModuleHold`, §6). Only then are permissions a module no longer declares recorded
+   as such.
+9. Bind the HTTP server.
 
 Discovery and permission composition happen before any pool, Better Auth instance, module
 entrypoint import, or HTTP server exists, so a discovery or composition failure (an invalid
@@ -808,6 +816,41 @@ modules that are no longer deployed are retained and ignored, so redeploying res
 
 No response carries a filesystem path, package name, manifest path, entrypoint, caught error, or
 stack.
+
+### Installing and removing modules
+
+Settings → Discover and Installed (ADR 0143, `apps/api/src/module-installer-routes.ts`). The API installs
+nothing: it leaves this server a request, and reads what the server says
+([the server's side](../../deploy/README.md#modules-from-the-dashboard)).
+
+| Route | Who | What it does |
+| --- | --- | --- |
+| `GET /api/v1/module-installer` | `core.modules.lifecycle.manage` | `installed`; `found`, the other modules of the last look; `lookedAt` and `completeAt`; `open`, what the server is doing; `available`, whether it listens; `owner`, whether the viewer may install and remove |
+| `GET …/requests/<id>` | the same | Where one request stands: `waiting`, `working` with its `step`, `done`, or `failed` with a `reason` and what is `blockedBy` |
+| `POST …/look` | the same | Looks for releases now. One that is open already is answered instead of a second |
+| `POST …/modules/<id>/restart` | the same | Starts the API again, after a module was turned on or off with `PUT /api/v1/module-lifecycle/<id>/enabled` |
+| `POST …/modules/<id>/install` | a platform owner | `{"digest"}`: installs exactly the offer with that digest, which `found` gave |
+| `POST …/modules/<id>/remove` | a platform owner | Removes the module and keeps its data |
+
+Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and is refused with:
+
+| Refused with | When |
+| --- | --- |
+| `400 INVALID_REQUEST` | The body is anything but a digest. |
+| `403 AUTHORIZATION_DENIED` | The viewer may not, or the request isn't the Dashboard's own. |
+| `404 MODULE_NOT_INSTALLED` | Nothing of that name to remove or restart for. |
+| `409 OFFER_CHANGED` | The module has no offer, or another one by now. |
+| `409 MODULE_CHANGE_OPEN` | A change is waiting or being made. |
+| `409 MODULE_INSTALLER_UNAVAILABLE` | This server doesn't listen: a manual deployment, or one without systemd. |
+| `503 MODULE_REQUEST_FAILED` | The request could not be recorded in the audit, or left for the server. |
+
+**How it is asked.** `EKKLESIA_MODULE_REQUESTS_DIR` holds `asked`, where a request is an empty file whose
+name is all of it, and `told`, which only root writes. The request is recorded first, as
+`module.change.request`. The server stops the API to make the change, so `module.change.result` is written
+by whichever API runs next, once for each request (`core/src/modules/module-request-results.ts`).
+
+`core/tests/module-requests.test.ts` and `apps/api/tests/module-installer-routes.test.ts` cover this side,
+`tests/installer-modules.test.ts` the server's.
 
 ### Recovering from a module that breaks startup
 
@@ -2111,7 +2154,8 @@ executable entry point and tests) returns `{app, server, shutdown}`. `shutdown()
 shared promise the first time it is called: every caller, concurrent or sequential, awaits the
 exact same operation, and that operation runs exactly once no matter how many times `shutdown()`
 is called. In order: it refuses new realtime subscribers and closes every existing stream; then
-stops the HTTP listener from accepting new connections and lets finite in-flight requests finish;
+stops the HTTP listener from accepting new connections and lets finite in-flight requests finish,
+keeping no connection for a next one, so a proxy with an open page behind it can't hold the drain;
 then stops the module runtime in reverse dependency order; then closes storage and the one shared
 PostgreSQL pool (identity, authorization, and the module database facade all read from it — see
 [Authorization](authorization.md#shared-database-composition)). Unlike a startup-failure cleanup

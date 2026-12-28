@@ -26,7 +26,7 @@ import type { HostHistory } from "./host-history.js";
 import { EntryIcon, GroupIcon, ModuleIcon } from "./module-icon.js";
 import { useNavTooltip } from "./NavTooltip.js";
 import {
-  DISCOVER_CHILD_LABEL,
+  DISCOVER_VIEW_TITLE,
   hasVisibleSettings,
   isAccessRoute,
   isSettingsRoute,
@@ -715,11 +715,11 @@ export interface NavigationListProps {
 
 /**
  * Discover in the Settings navigation (ADR 0064): one item that opens Discover's own page, where
- * modules are found and installed, and — while any Discover page is open — shows Installed and
- * Updates beneath it as its children. Exactly one item is the current page: Discover on its own
+ * modules are found and installed, and — while any Discover page is open — shows Installed beneath
+ * it as its child (ADR 0127). Exactly one item is the current page: Discover on its own
  * page, or the open child, with Discover marked as that child's parent. Collapsed, the rail shows
- * Discover alone, current for every Discover page; its children need the labels the rail has no
- * room for.
+ * Discover alone, current for every Discover page; its child needs the label the rail has no room
+ * for.
  */
 function DiscoverNavigation(props: {
   readonly id: string;
@@ -762,7 +762,7 @@ function DiscoverNavigation(props: {
                 destination={{ kind: "discover", view }}
                 history={props.history}
                 key={view}
-                label={DISCOVER_CHILD_LABEL[view]}
+                label={DISCOVER_VIEW_TITLE[view]}
                 {...onNavigate}
                 presentation={presentation}
                 testId={`select-discover-${view}`}
