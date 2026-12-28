@@ -1,8 +1,8 @@
 # 0146: One navigation, drawn three ways: a floating sidebar, a dock, and a phone's bottom bar
 
-- Status: Proposed. The maintainer approved this direction on 2026-12-27, with one correction that
-  section 3 records. It is accepted on their approval of the pull request that adds it. Nothing here is
-  built before that.
+- Status: Accepted on the maintainer's approval of the pull request that adds it (#382, 2026-12-27). The
+  maintainer approved this direction the same day, with one correction that section 3 records. When it is
+  built is the maintainer's to decide; until then the navigation stays as the earlier decisions have it.
 - Date: 2026-12-27
 - **Supersedes in part [0068](0068-module-focused-dashboard-navigation.md)** (the two navigation contexts
   and the back arrow between them),
@@ -187,7 +187,8 @@ address, so that opening it in a new tab goes to the same place.
 ### 7. Accessibility
 
 - One `nav` landmark, and exactly one entry with `aria-current="page"`.
-- Every entry is a real link, and every fold is a real button with `aria-expanded`.
+- Every entry that goes to a page is a real link. One that folds a group, or opens a menu or the sheet, is a
+  real button with `aria-expanded`. That includes **Not saved yet** when there are several pieces.
 - The open module's name heads the list of its pages and names it.
 - The announcement "Showing Signage navigation" goes, because nothing is replaced any more. After a
   choice, focus goes to the page as ADR 0057 decided.

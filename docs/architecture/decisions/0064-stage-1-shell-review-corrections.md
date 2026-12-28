@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-10-15
+- *Phones get a restrained sticky header* superseded, once it is built, by:
+  [0146](0146-one-navigation-drawn-three-ways.md)
 - Supersedes, in part: [0058](0058-dashboard-shell-navigation-and-lucide-icons.md) (the device panel
   in the sidebar and drawer; "no application top bar" on phones),
   [0061](0061-settings-hierarchy-and-module-settings-routes.md) (Discover entered at
