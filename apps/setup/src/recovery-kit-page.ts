@@ -229,6 +229,8 @@ export function recoveryKitPage(kit: RecoveryKit): RecoveryKitPage {
     row("Address", kit.address, "address");
   }
   row("Backups are on", kit.share.split("/").filter(Boolean).join(" / "), "share");
+  // Several servers can keep their backups there. The installer's own kit calls it this too.
+  row("Computer's name", kit.computer);
   row("User name", kit.domain ? `${kit.domain}\\${kit.username}` : kit.username, "username");
   row("Password", kit.password, "password");
   row("Kit", `${kit.number}, made ${day(kit.made)}`);
