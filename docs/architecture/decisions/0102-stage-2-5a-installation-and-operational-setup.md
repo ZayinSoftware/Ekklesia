@@ -238,6 +238,8 @@
     the installation is back there.
   - **§8 amended by [0143](0143-modules-are-installed-from-the-dashboard.md) (2026-12-26):** an
     installation's modules can change after its first install, from the Dashboard.
+  - **§9 amended by [0145](0145-windowlight-materials-backgrounds-and-accessibility.md) (2026-12-27):**
+    once it is built, branding also stores the background and the amount of glass.
 - Date: 2026-11-30
 - Implements:
   - the workspace ROADMAP's Stage 2.5a, and the Stage 2 implementation plan's 2.5a rows (§5);

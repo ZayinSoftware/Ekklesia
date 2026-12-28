@@ -1012,6 +1012,35 @@ describe.sequential("pnpm permissions:records and permissions:reactivate, as an 
     }
   }
 
+  it("says on one line which of a module's permissions are active, for the installer to keep", async () => {
+    const audit = await installation("cli-active");
+    try {
+      const db = createAuthorizationDrizzleView(audit.pool);
+      const active = async (moduleId: string) => {
+        const said = await cli(["--active", "--module", moduleId], {
+          EKKLESIA_MIGRATION_DATABASE_URL: ownerUrlFor(audit.url),
+          // No module is read: the one it is asked about may be what is being taken out.
+          EKKLESIA_MODULES_DIR: path.join(tmpdir(), "ekklesia-recovery-nowhere"),
+        });
+        expect(said).toMatchObject({ code: 0, stderr: "" });
+        return said.stdout;
+      };
+      await reconcilePermissionRecords(db, startup([...coreObserved, ...signage]));
+      expect(await active("signage")).toBe(
+        "Active permissions: signage.timelines.manage signage.view\n",
+      );
+      // One the module stopped declaring waits for a decision, and isn't kept.
+      const left = signage.filter(
+        ({ permissionId }) => permissionId !== "signage.timelines.manage",
+      );
+      await reconcilePermissionRecords(db, startup([...coreObserved, ...left], "startup-left"));
+      expect(await active("signage")).toBe("Active permissions: signage.view\n");
+      expect(await active("people")).toBe("Active permissions: none\n");
+    } finally {
+      await audit.close();
+    }
+  });
+
   it("lists, dry-runs, and reactivates through the built command, and prints nothing it must not", async () => {
     const audit = await installation("cli");
     const modules = await mkdtemp(path.join(tmpdir(), "ekklesia-recovery-cli-modules-"));

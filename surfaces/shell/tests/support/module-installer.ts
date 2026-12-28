@@ -16,6 +16,8 @@ export const OFFER = {
     { kind: "files" },
     { kind: "module", module: "signage", name: "Signage", required: false },
   ],
+  accessReturns: "none",
+  accessWaits: false,
   description: "Write announcements and choose when they show.",
   digest: "d".repeat(64),
   icon: "megaphone",
@@ -33,17 +35,32 @@ const installed = (
   name: string,
   more: Partial<InstalledModule> = {},
 ): InstalledModule => ({
+  accessGiven: false,
+  accessWaits: false,
   id,
   name,
   neededBy: [],
   on: true,
   restartRequired: false,
-  restricted: true,
   screens: false,
   state: "running",
+  update: null,
   version: "0.4.0",
   ...more,
 });
+
+/** As the API sends it, like {@link OFFER}. */
+export const UPDATE = {
+  access: [
+    { isNew: true, kind: "names" },
+    { isNew: false, kind: "module", module: "signage", name: "Signage", required: false },
+  ],
+  digest: "c".repeat(64),
+  migrations: 0,
+  repository: "https://github.com/example-org/countdown",
+  sha256: "6".repeat(64),
+  version: "0.5.0",
+} as const;
 
 export const INSTALLED = {
   countdown: installed("countdown", "Countdown"),
@@ -85,8 +102,11 @@ export const REQUEST: ModuleRequest = {
   verb: "install",
 };
 
-type Served = Omit<ModuleInstaller, "found"> & {
+type Served = Omit<ModuleInstaller, "found" | "installed"> & {
   readonly found: readonly (Omit<ModuleOffer, "access"> | object)[];
+  readonly installed: readonly (Omit<InstalledModule, "update"> & {
+    readonly update: object | null;
+  })[];
 };
 
 export interface ModuleServer {
@@ -97,6 +117,8 @@ export interface ModuleServer {
   /** Where the open request stands; or no answer at all, the web server's own; or the API's, which can't
    * read what the server tells just now. */
   request: ModuleRequest | "away" | "unread" | undefined;
+  /** What there is can't be read just now, though the request can. */
+  viewUnread: boolean;
   /** The next answer to anything asked, instead of doing it. */
   refuse: { readonly status: number; readonly code?: string } | undefined;
   readonly reads: () => number;
@@ -157,6 +179,9 @@ export function createModuleServer(view: Partial<Served> = {}): ModuleServer {
           ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
           : Response.json(server.request);
       }
+      if (server.viewUnread) {
+        return Response.json({ code: "MODULE_INSTALLER_READ_FAILED" }, { status: 503 });
+      }
       reads += 1;
       return Response.json(server.view);
     }) as typeof fetch,
@@ -164,6 +189,7 @@ export function createModuleServer(view: Partial<Served> = {}): ModuleServer {
     refuse: undefined,
     request: undefined,
     view: { ...VIEW, ...view } as Served,
+    viewUnread: false,
   };
   return server;
 }

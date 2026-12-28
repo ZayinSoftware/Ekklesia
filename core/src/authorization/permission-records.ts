@@ -388,7 +388,7 @@ export function diffPermissionRecords(
  * assignment of a role listing one), revived the moment its type is approved. Archived roles and
  * deactivated Accounts included: unarchiving or reactivating would revive them too.
  */
-async function readManagedScopeTypes(
+export async function readManagedScopeTypes(
   tx: Pick<AuthorizationDrizzleDatabase, "execute">,
 ): Promise<ReadonlySet<string>> {
   const management = JSON.stringify([...CORE_ANY_SCOPE_TYPE_PERMISSIONS]);
