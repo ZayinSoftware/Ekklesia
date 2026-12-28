@@ -1,0 +1,298 @@
+# 0150: What a message is for decides how it may be sent, and Core enforces it on every path
+
+- Status: **Proposed.** The maintainer approved the direction and then the revised plan on 2026-12-27,
+  with points for this ADR to settle: the recipient's handle and what changes after an approval (§3), one
+  last check on every path (§4), and a real way to collect consent for texts (§5). It is accepted only by
+  its own later approval, and nothing here is built before that.
+- Date: 2026-12-27
+- Records the maintainer's decisions of 2026-12-27: every path to the outside follows the platform's
+  rules, also a module that sends without Communications; account security is not a label a module can
+  pick; consent and opt-outs survive a change of provider; and Core gets no directory of the church
+  through its delivery records.
+- **Would amend, once accepted:**
+  - [0074](0074-account-and-person-boundary.md), "What People owns and Core never stores", and
+    [0075](0075-account-contracts-for-modules.md) §1. Both stay true: Core stores no address, number, or
+    Person identifier. This adds what Core may hold instead (§3, §5) and that it may hold an address in
+    memory while it sends.
+  - [0081](0081-encryption-keys-deletion-and-retention.md) §12, "An email, push message, or display never
+    carries a protected value". Taken literally, it forbids a volunteer's own name and assignments in an
+    email to them. §7 below says which personal values a message may carry. And §8: the mark of someone
+    who asked not to be contacted outlives the deletion of their record (§5).
+  - [0080](0080-security-audit.md) §3: new actions (§6).
+- **Needs beside it:** [0148](0148-messages-are-delivered-through-core-routes.md) (routes, states, queue).
+- **Changes the approved People design,** where People itself fills in the address and sends. Here People
+  answers Core's question for the address at the moment of sending. People's own ADR records its part.
+- Related: [0078](0078-protected-content-and-emergency-access.md) §6 and DESIGN §18.4 (safeguarding),
+  [#300](https://github.com/ZayinSoftware/Ekklesia/issues/300) (roles with Read and Write).
+
+## Context
+
+Several modules will send: Roster its schedule, Communications a newsletter, Calendar a change to an
+event. If each decides for itself whether someone may be written to, one of them will get it wrong, and
+the church will write to somebody who asked it to stop.
+
+Core is where every message passes. But Core knows no people. It must not learn who belongs to the
+church by being the one that delivers.
+
+A module could also call its newsletter an "account security message", because those reach everyone. The
+rule has to make that impossible, not forbidden.
+
+## Decision
+
+### 1. Classes of messages
+
+There are four, and Core's code holds the list:
+
+| Class | For | Who can send it | What it may skip |
+| --- | --- | --- | --- |
+| **Account security** | Verification, password reset, invitation, a warning about a sign-in | **Core only.** It is not in the module contract | The person's preferences. Nobody can switch off their own password reset |
+| **Contact check** | The code that proves a number or address is someone's | Only the module that owns contact details, with Core's fixed text (ADR 0151) | Recorded consent, for that one message the person just asked for |
+| **Service** | Something the recipient takes part in or asked for: their own schedule, a change to an event they signed up for | A module, with an approved kind | Nothing |
+| **Announcement** | What the church wants many to know: a newsletter, an invitation | A module, with an approved kind | Nothing |
+
+**No class a module can choose skips an opt-out, a preference, a missing consent, a contact restriction,
+or a limit.** So there is nothing to gain by choosing the wrong one. There is no "urgent" class: if a
+church ever needs one, it is a decision of its own.
+
+### 2. Kinds, senders, and who may send
+
+- **A module declares its kinds of messages** in its manifest, each with a name people understand and a
+  class: "Monthly schedule", service. The review before installing shows them, and an update that adds one
+  or changes its class is asked about again.
+- **In Settings → Email the owner sees every kind,** with its module, its sender, and how much was sent.
+  The owner can switch a kind off, or treat a service kind as an announcement, never the other way round.
+- **A sender is given to a module** by the owner (ADR 0148 §3).
+- **Who may press Send is the module's own permission,** as Announcements and Calendar have one for
+  publishing. Core records the Account that approved the message, or the standing rule the church switched
+  on, and refuses a message without either.
+
+### 3. Recipients: a handle, never a person
+
+**The sending module works with people only through People,** by its public contract, and holds no
+addresses. For each message People makes a **handle**. The module gives Core the handle, and at the moment
+of sending Core asks People what it stands for, through functions People gives Core at `register`, as the
+scope directory does (0095 §1).
+
+| A handle | |
+| --- | --- |
+| What it is | A long random value without a meaning. Only People can tell what it stands for |
+| When it is made | When the message is approved, for everyone it covers then. With a rule as its audience, people who are new get theirs when the rule is worked out before sending |
+| What it is bound to | One person, one channel, one kind, one message by the module's key (0148 §5), the module it was made for, and the address the person had at that moment |
+| How long it is valid | Until the message's deadline. An approval that waits longer than 90 days needs new handles, and so a new look |
+| What may be repeated | Core may ask again for **the same delivery,** as often as it tries. Nothing else |
+| What is refused | A second delivery with it, by Core. Another module, kind, or channel, by People. "Send again" and "send it as a text instead" need a new one |
+| When it ends | Core deletes it when the delivery leaves the queue. People deletes it when it is no longer valid |
+
+- **Core names the module.** A capability isn't told which module calls it (0006), so a module can only
+  say for itself whom a handle is for. When Core asks People, it passes the module it knows for certain,
+  and People refuses a handle made for another. It passes `personal` (0148 §5) as well, for the table below.
+- **People answers with the address, or says "don't"** with one of a few reasons: no address, address
+  changed, asked not to, no consent, may not be contacted, no longer there. *May not be contacted* covers
+  every safeguarding reason, and says no more than that to anyone. An unknown age is a reason too (DESIGN
+  §18.4).
+- **Core asks right before every submission, each repeat included.** An answer serves one try, within a
+  minute, and is never kept. The address is in no table, log, error, or answer to the module.
+- **No answer means not sent.** The message waits, until its deadline at most.
+- **A handle isn't a directory.** Core can't list handles by person, compare two of them, or ask People
+  about anyone it has no handle for.
+
+**What changes between approval and sending.** A message was approved for a person at an address. If that
+pair no longer holds, private content doesn't follow by itself:
+
+| What happened | What Core gets, and does |
+| --- | --- |
+| Nothing | The address |
+| The person has another address or number now | *Nothing personal in the message* (`personal: false`): the new one, where the person's choices allow it. *Personal content:* the new one only if the person confirmed it themselves. Otherwise "address changed" |
+| Another phone number, for a text | As above, and only with consent recorded for **that** number |
+| The address was removed, or now belongs to someone else | "Address changed". It never goes to the new holder |
+| Several people share an address, as a household does | The address. That it is also someone else's isn't a change |
+| Consent or a preference was taken back, or the person may no longer be contacted | "Don't", from that moment |
+| Two records of one person were merged | The address, if the remaining record has the same one. Otherwise as a changed address |
+| The person was archived or deleted | "No longer there" |
+| The person's **Account** was deactivated | No difference. An Account isn't a Person (0074), and Core passes nothing on about it |
+
+"Address changed" is a reason that staff see. They look, and send again to those people with one action,
+which makes new handles.
+
+**A number or an address that got a new owner outside Ekklesia** can't be seen from here. Three things keep
+the harm small: consent and confirmation are recorded with a date and belong to one number, not to the
+person; a permanent failure marks the address (§5), and People then shows it as not working, until someone
+has confirmed it again; and the new owner's STOP counts at once, for everyone's messages to that number.
+
+**No duplicates.** One key makes one delivery (0148 §5), one handle serves one delivery, and Core repeats
+nothing that may have gone out (0148 §6). Several people at one address is the sending module's question:
+People tells it which recipients share one, without showing it, so that a newsletter arrives once and
+personal schedules arrive for each.
+
+**Who the content is for.** Core can't check that a personal text belongs to the handle beside it: it
+knows neither. The sending module renders a message and names its handle in one step, from the same
+recipient, and Core seals the two together (0148 §5). Each sending module proves its half with a test.
+
+The one other recipient is a staff member's own Account, for a test message to themselves. Accounts as
+recipients in general come with Notifications (Stage 10).
+
+### 4. The check just before sending
+
+There is one way out for a module's messages: the service of 0148 §5. So one check covers Communications,
+Roster, and a module nobody has written yet. It runs before **every** submission, repeats included,
+whatever was checked before:
+
+| Check | Service and announcement | Contact check | Test to oneself | Account security |
+| --- | --- | --- | --- | --- |
+| 1. This installation may send (0148 §9), and the route is ready | Yes | Yes | Yes | Yes |
+| 2. The module still runs, its kind is on, and it still has the sender | Yes | Yes | Yes | Core's own mail |
+| 3. The deadline hasn't passed (0148 §7) | Yes | Sent at once or not at all | Yes | The link's own life |
+| 4. The sending module says that the approval still holds (0148 §5) | Yes | No approval | No approval | No approval |
+| 5. People says yes, with preferences, consent, and safeguarding as they are now | Yes | Yes, except consent | The Account's own email | Doesn't depend on People |
+| 6. The address carries no mark of Core's for this class (§5) | Yes | Yes | Yes | **A mark never stops it** |
+| 7. No limit is reached | Yes | Its own (0151 §3) | Yes | Its own, never those of church mail (0148 §8) |
+
+- **A check can only take a recipient away or hold the message.** It never adds someone, and never changes
+  the text. A question without an answer holds it, too.
+- **A mark doesn't stop account security,** because someone who unsubscribed from a newsletter must still
+  be able to reset a password. Such mail leaves only when someone enters that address to sign in, to
+  register, or to invite, or to warn its owner.
+
+### 5. Consent belongs to People, the opt-out mark to Core
+
+**People keeps consent and preferences,** because they are about a person:
+
+- For which channel and which kinds, for which number or address, when, and how it was given: a form on
+  the web, on paper, spoken, by text, or imported. It keeps the words the person agreed to and who
+  recorded it. This is also what carriers ask for when a church registers for texting.
+- Nothing is overwritten. Taking consent back is a new entry.
+- **Texts need recorded consent.** Having a number, having checked it (ADR 0151), or having it imported
+  is not consent.
+- **Consent for texts belongs to one number.** It ends when the number is taken from the person, and
+  doesn't pass to their next number or to the next person with that number.
+
+**Texting comes with a way to agree to it.** A church can't use texting that it has no consent for, so
+the first release of texting (Stage 11A) has at least one practical way to collect consent that can be
+shown to others. For the pilot church this is a **public form to sign up for texts:**
+
+- **People owns the form and what it records:** the name and number typed, the exact words shown and their
+  version, the kinds agreed to, when, and that it was this form. The words of an old version are kept as
+  long as a consent refers to them.
+- **It meets what carriers ask for.** Twilio wants to see a
+  [form of its own, with the church's name, whose box isn't ticked beforehand](https://www.twilio.com/en-us/blog/insights/best-practices/improving-your-chances-of-toll-free-verification-approval),
+  not hidden among other agreements. A reviewer must be able to
+  [open it without signing in, and it has to work](https://www.twilio.com/docs/api/errors/30509).
+- **So it opens before the first text can go out.** Sign-ups until then are kept as agreed, with the number
+  not yet checked. The check by code (ADR 0151) follows once the church's number is registered.
+- **Staff can record consent given on paper,** with the date and who recorded it. An installation without
+  a public address has only this way, and the page says so. Spoken consent
+  [isn't enough for promotion](https://www.twilio.com/en-us/blog/insights/best-practices/improving-your-chances-of-toll-free-verification-approval),
+  and the page says that too.
+- **The text route isn't *Ready* without a way to collect consent.** Its page leads there first, then to the
+  registration.
+
+Nothing of this is needed before Stage 11A, and it moves no stage.
+
+**Core keeps a mark for an address that must not be written to,** because it has to work for every module
+and every provider:
+
+- It holds the channel, a token made from the address with a key (0081 §5), what it covers, the reason,
+  and the time. No address, no name, no link to a person. The reason is one of: asked to stop, bounced
+  for good, complained, blocked by the carrier.
+- **Core sets it without having kept the address.** A report of the provider names the address, and the
+  link for unsubscribing carries it, sealed so that only Core can read it.
+- People can ask whether an address **it already holds** carries a mark, and shows it with the person's
+  contact details. Core never lists marks.
+- **What it covers:** STOP, a complaint and a permanent bounce cover every message on that channel. The
+  unsubscribe link in a newsletter covers announcements, so that a volunteer who has had enough of the
+  newsletter still gets the schedule. Its page also offers to stop everything. The choice of single
+  kinds is a preference in People, not a mark.
+- **It stays when the provider changes, and when the person's record is deleted.** That is why it is kept:
+  so that the church doesn't write to them again. Because it can't be made again from anything else, its
+  key isn't destroyed with a person's keys, and its backup goes with the other keys.
+- A mark of someone who **asked** to stop is lifted only by that person: by START, or by consent they give
+  again. Staff can lift a bounce after correcting the address.
+- Where a provider's own list can be read (ADR 0148 §4), Core turns its entries into marks and keeps no
+  addresses from it. When a provider has already answered STOP, Core doesn't answer again.
+
+**Every announcement carries a working way to stop,** visible in the message and in the form that mail
+programs show as their own button. It works without signing in. A service message carries a link to
+choose what to receive. Core adds both, so no module can leave them out. The preview gets them from Core as
+well, so what is approved already contains them.
+
+### 6. What Core records
+
+| Recorded | Not recorded |
+| --- | --- |
+| Delivery id, module, kind, class, route, provider, sender, the states and their times, the reason, size or number of text segments, estimated cost | The address or number, a name, the person, the household, the subject, the text |
+
+- **Who can connect it to a person:** only the sending module, which keeps "this delivery was for this
+  person" with its own record and under its own permission. Core can't answer "what did this person get".
+- **Who can see it:** the owner sees totals and problems in Settings → Email. A module sees its own
+  deliveries.
+- **The security audit** records what changes the rules: a route, a sender, a kind switched, a limit, a
+  message to many approved, and by whom. It holds counts, never recipients or text.
+- **How long:** a recommendation is below. After it, only counts for each day and kind stay.
+
+### 7. What a message may contain
+
+- **Personal details of the recipient,** and those that everyone in the message's audience may see in the
+  module anyway, such as a team's schedule. The module that supplies a value decides that by its own
+  permissions, for the staff member who prepares the message and for the recipient.
+- **Never a `sensitive` or `safeguarding` value** (0078). The message says that there is something to
+  read, and leads to it.
+- **Nothing about a child** until the safeguarding design that DESIGN §18.4 asks for exists.
+- An email can be forwarded. That is why a personal calendar link can be replaced.
+
+## What is approved, and what is not decided
+
+**Approved by the maintainer:** rules on every path; account security outside the module contract;
+consent and opt-outs kept across providers; the same last check on every path; a checked number is not
+consent; no directory in Core; private content never follows a changed address in silence; a practical way to
+collect consent in the first release of texting; two-way texts planned, not built.
+
+**Not decided, with what is recommended:**
+
+| Question | Recommended |
+| --- | --- |
+| How long delivery records stay | 13 months. The handle goes when the delivery leaves the queue |
+| How long an approval may wait before its handles are made again | 90 days |
+| When a person counts as having confirmed an address | They answered a check for that entry of their record (ADR 0151 §1), or changed it themselves while signed in. For People's design |
+| Whether an old number is confirmed again before a personal text | Yes, after 18 months without a sign of life from it. US carriers give numbers to new people, and the caller [needs the new holder's consent](https://www.fcc.gov/reassigned-numbers-database) |
+| Announcements by email: until someone says stop, or only after they agreed | The church chooses. Laws differ by country, and Ekklesia gives no legal advice |
+| Someone who signs up on a public form and isn't in People | People keeps them as a contact waiting to be matched. For People's design |
+| Who can see an opt-out reason | The staff who may see that person's contact details |
+| How a church writes to people when People isn't installed | It can't at first, apart from tests |
+
+## Consequences
+
+- One place decides, and every module inherits it. A module that sends on its own is as safe as
+  Communications.
+- Without People, church mail has no recipients. Roster needs People already.
+- Core can't tell a church whom it wrote to. That is on purpose. The module's history can.
+- A module is trusted code (0084 §3). It could still misuse its kind, for example a newsletter sent as a
+  schedule. The person still can stop it, the owner sees it by name, and nothing reaches anyone who opted
+  out.
+
+## How it would be proven
+
+- A test sends from a module without Communications, once for each reason, and each time nothing leaves.
+- Consent is taken back between approval and sending, and again between two tries: nothing leaves.
+- Every row of the table in §3 is a test, with a personal message and with one that isn't.
+- A handle is used by another module, for another kind, for a second delivery, and after its deadline: each
+  is refused, and nothing leaves.
+- Someone with a mark for "complained" asks for a password reset, and gets it.
+- A module that asks for account security doesn't compile, and is refused at runtime.
+- Planted addresses and names are looked for in Core's tables, logs and backups. They are nowhere.
+- The test that guards 0074 passes without a new exception.
+- A provider is replaced: whoever opted out before gets nothing after.
+
+## Alternatives considered
+
+- **Communications enforces the rules.** Every module that sends without it would be outside them.
+- **Core keeps consent.** Core would need to know the person it belongs to, which 0074 rules out.
+- **People keeps the opt-out mark too.** Then it would be gone with the person's record, and couldn't
+  protect a message that doesn't come from People.
+- **Fix the address at approval.** The module or Core would then hold addresses, and mail would go to an
+  address the person has since given up.
+- **Always use the newest address.** Simpler, but a typing mistake or a wrong merge would then send
+  somebody's private details to a stranger, and nobody would notice.
+- **Core gets Person identifiers.** Rejected: its delivery records would become a history of who the
+  church wrote to about what.
+- **Rely on the provider's opt-out list.** It ends with the provider, and Twilio's applies to one sender's
+  number, not to the church.

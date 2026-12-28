@@ -217,9 +217,25 @@ Decided by the maintainer on 2026-12-20. The platform owns each delivery channel
 
 - When no provider is installed for a channel, the call fails with a clear error code.
 - The platform keeps what must outlast a change of provider, such as who has opted out of texts.
-- Core keeps its built-in plain SMTP for now, so sign-in, invitation and password-reset email keep working. Once an SMTP provider module exists, plain SMTP moves out of Core into it.
+- Core keeps its built-in plain SMTP for now, so sign-in, invitation and password-reset email keep working. Once an SMTP provider module exists, plain SMTP moves out of Core into it. *(2026-12-27: account email may not depend on a module, so whether it still moves is open; ADR 0148, proposed.)*
 - Password resets must not depend on a provider. The owner can already reset their own password at the server's terminal (ADR 0117). For everyone else, the ADR adds a way that works with no email or text provider installed, for example a one-time reset that an administrator hands to the person.
 - The contract gets an ADR, amending ADR 0037, before it is built.
+
+### Communications belong to Ekklesia, delivery to a provider
+
+Decided by the maintainer on 2026-12-27. What it means for the people who use it is in DESIGN §18A. How it would be built is proposed in ADRs [0148](../architecture/decisions/0148-messages-are-delivered-through-core-routes.md), [0149](../architecture/decisions/0149-a-module-secret-can-be-typed-in-settings.md), [0150](../architecture/decisions/0150-what-a-message-is-for-decides-how-it-may-be-sent.md), and [0151](../architecture/decisions/0151-people-checks-a-contact-number-and-it-is-never-a-sign-in.md), which are not accepted yet.
+
+- Ekklesia owns how messages are written, designed, personalized, addressed, scheduled, sent, and followed up. Providers are replaceable delivery infrastructure.
+- **Church-wide email is part of 1.0** (§24). It replaces what the pilot church uses Subsplash's communications for.
+- **A first-party Communications module** is where staff write and send. Its first version is developed beside Roster, and the monthly schedule email is its first acceptance scenario (§10). Each is developed and released on its own: Roster doesn't wait for the email designer.
+- **The platform owns** delivery routes, approved senders, the choice of provider, limits and spending, the storage of credentials, and whether a provider is ready. **A provider module owns** its own settings page, its guided connection, and what its service needs. Both are reached from Settings.
+- **Providers.** Twilio SendGrid is the first email API to be connected. Plain SMTP and the guided Google connection ([#301](https://github.com/ZayinSoftware/Ekklesia/issues/301)) stay. No church has to subscribe to a provider to send email. A provider is built when a church needs it, not to complete a list (PRINCIPLES §18).
+- **Account email** (verification, invitations, password resets) has a route of its own, which the church sets up and which depends on no module.
+- Ekklesia sets no email allowance. Provider quotas, the limits an administrator sets, and abuse prevention still apply. No limit set for church email stops account email. Ekklesia can't promise that for a provider that both share, so account email has a fallback of its own, and recovery that needs no email stays (ADRs 0117 and 0148 §8). A message held back past its time is reported as not sent, never sent late.
+- **Nothing is sent by itself** unless the church switched that on for that kind of message. Publishing a schedule prepares a draft.
+- Texts stay in Stage 11A (§17A), and 1.0 doesn't require them.
+
+This moves no stage, starts no work, and blocks no release before 1.0.
 
 ## 3.4 Module ownership
 
@@ -1299,6 +1315,7 @@ Replace the current manual roster-generation/distribution workflow.
 - Printable roster.
 - Main/nursery-style presentation needs.
 - Email delivery directly from People contact information.
+- The month's schedule email, prepared as a draft when the schedule is published (DESIGN §18A.9).
 - Notification hooks for volunteers who have Accounts.
 - Future mobile “You're serving” cards.
 - Calendar integration contract.
@@ -1308,6 +1325,8 @@ Replace the current manual roster-generation/distribution workflow.
 Scheduling is built on **People**, not Accounts.
 
 A volunteer does not need a login account to be scheduled. If a Person has an email address, Scheduling can send that Person their assignments even when no Account exists. If one or more assigned People have no usable email/contact path, the publishing workflow must identify those People by name rather than reporting only an anonymous count.
+
+*Decided 2026-12-27:* the first version of the Communications module (§3.3) is developed beside Roster, and its first complete workflow is the monthly schedule email. Roster's release doesn't wait for the email designer, and this stage's exit criteria are unchanged: without Communications, Roster can send a plain message through the platform itself.
 
 ## Exit criteria
 
@@ -1693,7 +1712,7 @@ Added 2026-12-20 by the maintainer ([#307](https://github.com/ZayinSoftware/Ekkl
 
 ## Goal
 
-Let a church send text messages through its own Twilio account: SMS, and RCS where the phone supports it. Texting is a platform channel beside email and push, and Twilio connects through a provider module (§3.3).
+Let a church send text messages, SMS and MMS, through its own Twilio account. Texting is a platform channel beside email and push, and Twilio connects through a provider module (§3.3).
 
 ## Scope
 
@@ -1702,19 +1721,25 @@ Let a church send text messages through its own Twilio account: SMS, and RCS whe
 - **The church's own account.** The church connects its Twilio account in the Twilio module's settings. Its credentials stay on its own installation, and no shared service sits between the church and Twilio.
 - **Twilio first.** Other providers can follow later as their own modules.
 - **Recipients come from People.** Phone numbers belong to People (§3.3), and texting keeps no phone list of its own.
-- **Opting out.** Once a person replies STOP, no module texts them again. The platform keeps that record, so it survives a change of provider.
-- **Registration.** US carriers block texts from unregistered numbers. The Twilio module explains the church's Twilio registration in plain language.
+- **Consent.** A text goes only to someone who agreed to it. People records what they agreed to, when, and how, and their preferences.
+- **A way to collect consent** *(2026-12-27)*. The first release of texting includes at least one practical way that can be verified. The pilot church needs a public form to sign up for texts. Carriers look at that form before they let a church send, so it opens before the first text goes out. Consent given on paper can be recorded by staff.
+- **Opting out.** Once a person replies STOP, no module texts them again. The platform keeps that record, so it survives a change of provider. HELP is answered too.
+- **Checking a number.** People can check that a number is someone's by texting a code. That isn't consent, and it never becomes a way to sign in (proposed ADR 0151). Twilio Verify isn't needed.
+- **Registration.** US carriers block texts from unregistered numbers. The Twilio module explains the church's Twilio registration in plain language, and shows how far it is.
+- **Cost.** Staff see how many texts a message uses, and about what it costs, before sending.
 - **Replies and delivery status.** Twilio sends these to a web address that has to stay reachable, which Stage 3's central services provide.
 - **Deterministic.** A text goes out only when a person sends it, or when a rule the church set sends it (PRINCIPLES §17A).
 - **Notifications.** Stage 10's notifications can then offer texts as a channel, under each person's preferences.
+- **Also planned for** *(2026-12-27)*: replies, later in an inbox that staff share. RCS, WhatsApp, and other services are possible later, without a commitment.
 
 ## Exit criteria
 
 - An administrator can install the Twilio module, connect the church's Twilio account and send a test text.
 - A module can text a person in People through `sms.send`, with no Twilio code of its own.
 - With no provider installed, sending fails with a clear error code.
-- Every module honors opt-outs.
-- Failed and pending texts are shown honestly.
+- The church can collect and record consent, with a public sign-up form where it has a public address, and complete its registration with it.
+- Every module honors consent and opt-outs.
+- Failed, pending, and expired texts are shown honestly.
 
 ---
 
@@ -1758,6 +1783,7 @@ Track:
 - Groups/chat.
 - Website.
 - Notifications.
+- Church-wide email.
 - Mobile.
 - Media.
 - Livestream.
@@ -1984,7 +2010,7 @@ Stage numbers give **scope**; they no longer give **execution order**. Task numb
      2. Site Node and Fleet Agent
      3. Production
      4. People
-     5. Roster
+     5. Roster, with the first version of Communications developed beside it (§3.3, decided 2026-12-27; neither's release waits for the other)
      6. Calendar
      7. Announcements
 4. Stages not named in either track keep their place in the canonical order above, after Stage 3. When they start relative to Track B is decided later.
@@ -2049,6 +2075,7 @@ At minimum, the production system includes:
 - Groups.
 - E2EE Chat.
 - Website/Builder.
+- Church-wide email (§3.3, DESIGN §18A; decided 2026-12-27).
 - Notifications.
 - iOS and Android member app, with its first staff actions (DESIGN §19.4).
 - Cloud-hosted central services.
@@ -2063,4 +2090,4 @@ At minimum, the production system includes:
 
 Giving is intentionally allowed to remain external after 1.0.
 
-Text messaging (Stage 11A, §17A) is planned before 1.0, but 1.0 does not require it.
+Text messaging, SMS and MMS (Stage 11A, §17A), is planned before 1.0, but 1.0 does not require it.
