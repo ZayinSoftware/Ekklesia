@@ -168,8 +168,9 @@ rejection that names no limit, size, or body content. The live suite uploads a r
 a real socket end to end and proves the server is healthy immediately afterwards.
 
 **Display offline fallback** (ADR 0043). The worker's caching logic is exercised directly, because it
-touches no global: first online load, offline reload after one successful visit, a missing uncached
-artifact failing honestly, contributed-renderer fallback, version upgrade with pruning that keeps
+touches no global: first online load, offline reload after one successful visit, a proxy that answers
+`502`, `503` or `504` for an API that is away (the stored copy is used, while every other answer is
+passed on), a missing uncached artifact failing honestly, contributed-renderer fallback, version upgrade with pruning that keeps
 every artifact of the current version and never touches another module's, superseded cache
 generations removed while unrelated ones survive, network-first behaviour picking up rebuilt bytes,
 and an explicit inventory proving the descriptor, principal, module API, realtime stream, pairing
