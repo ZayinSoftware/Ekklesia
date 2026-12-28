@@ -35,19 +35,13 @@ guide says ("Before a first install").
 
 No migration, and no API, permission, or module contract changes.
 
-## Modules are installed, updated and removed in the Dashboard (ADR 0143)
+## Modules are installed and removed in the Dashboard (ADR 0143)
 
 **For platform owners:** Settings → Discover shows the modules there are, and installs one: what it can do
 is said first, in plain words. Settings → Discover → Installed turns a module off and on, and removes it.
 What was written in a removed module is kept, and is there again when it is installed again. The Dashboard
 is away for about 10 seconds during a change, and screens keep playing. A module that doesn't start is
 taken out again by itself.
-
-Installed also says when a module has an update, and installs it when an owner asks; nothing updates by
-itself. An update that fails puts back the version before, with everything it had stored. After one that
-worked there is no way back to the old version yet, and the window says so first. Whoever could use a
-module that was removed can use it again once it is installed again, as far as its new version still has
-what they could do; the window says so first when it doesn't, and when some access waits for review.
 
 **For operators:**
 
