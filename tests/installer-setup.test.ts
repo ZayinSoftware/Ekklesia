@@ -1313,6 +1313,48 @@ describe("the work", () => {
     expect(await read("run/door/state.json")).not.toContain("nas.church");
   });
 
+  it.each([
+    [
+      // What an install says of a name that is in use (resolve_announce).
+      "another device on your network already answers for a name: hope.local at 192.168.1.44, hope-files.local at fd00:1:2::44. Choose another. Nothing was changed.",
+      "another device on your network already answers for a name: this name at this address, this name at this address. Choose another. Nothing was changed.",
+    ],
+    [
+      "https://www.hope.example.org/api at fe80::1c2d%eth0 is not files.hope.example.org.",
+      "https://this name/api at this address is not this name.",
+    ],
+    [
+      "the keys repository at /hall-7k2q-keys/ekklesia on //nas/backups holds nothing.",
+      "the keys repository at /this name-keys/ekklesia on the backup place holds nothing.",
+    ],
+    [
+      "server hall, in charge of this installation since 2026-12-24T08:31:40Z, is still running.",
+      "the other server, in charge of this installation since 2026-12-24T08:31:40Z, is still running.",
+    ],
+    [
+      "server hall-2 took charge of this installation just now. This server stays isolated.",
+      "the other server took charge of this installation just now. This server stays isolated.",
+    ],
+    ["Printer.LAN and my-nas.home.arpa: no answer.", "this name and this name: no answer."],
+    [
+      // What a helper needs stays.
+      "https://registry-1.docker.io/v2/ gave no answer at 12:30:45, for 0.2.14 by answers.env.",
+      "https://registry-1.docker.io/v2/ gave no answer at 12:30:45, for 0.2.14 by answers.env.",
+    ],
+  ])("leaves the network's and the church's names out of the details: %s", async (said, details) => {
+    const after = await start(
+      "install",
+      `printf '%s\\n' HOSTNAME=hope.example.org STORAGE_HOSTNAME=files.hope.example.org BACKUP_COMPUTER=hall-7k2q >"${work}/home/answers"`,
+      `echo 'ekklesia-install: ${said}' >&2`,
+      "exit 1",
+    );
+    expect(after.details).toBe(details);
+    expect(await read("home/state")).toContain(`details=${details}\n`);
+    for (const file of ["home/state", "run/door/state.json"]) {
+      expect(await read(file)).not.toMatch(/hope|nas|hall|lan\b/iu);
+    }
+  });
+
   it("can go on after it was cut off", async () => {
     await ask(TRIAL);
     await run("command_stopped");
@@ -1567,6 +1609,29 @@ describe("bringing an installation back", () => {
       expect(await ask({ ask: "address", name: "hope", reach })).toEqual({ ok: true });
       expect(await ask({ ask: "restore" })).toEqual({ ok: true });
     }
+  });
+
+  it("leaves the names of the installation that is here out of the details", async () => {
+    await mkdir(path.join(work, "etc", "backup"), { recursive: true });
+    await writeFile(path.join(work, "etc", "backup", "repositories"), "computer=hall-7k2q\n");
+    await writeFile(path.join(work, "network"), "hostnames=files.example.net hope.example.org\n");
+    const said = "hope.example.org and files.example.net: the backups of hall-7k2q are not there.";
+    expect((await run(`setup_sanitized '${said}'`)).out).toBe(
+      "this name and this name: the backups of this name are not there.\n",
+    );
+  });
+
+  it("leaves the names of what it brings back out of the details", async () => {
+    await writeFile(path.join(work, "home", "restore.answers"), "RESTORE_COMPUTER=hall-7k2q\n");
+    await writeFile(
+      path.join(work, "home", "backup"),
+      "hostname=hope.example.org\nstorage-hostname=files.example.net\n",
+    );
+    const said =
+      "the data repository holds no run of computer hall-7k2q for https://hope.example.org or files.example.net.";
+    expect((await run(`setup_sanitized '${said}'`)).out).toBe(
+      "the data repository holds no run of computer this name for https://this name or this name.\n",
+    );
   });
 
   it("brings back only an installation, from the release that made it", async () => {

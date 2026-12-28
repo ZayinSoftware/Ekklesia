@@ -1997,7 +1997,7 @@ setup_home_open() {
 
 # setup_moved <plan | move | cancel> <the installer's exit status>: what comes next.
 setup_moved() {
-  local job="$1" status="$2" reason
+  local job="$1" status="$2" said
   if ((status == 0)); then
     if [[ "$job" == plan ]]; then
       setup_facts_set stage plan job "" step "" minutes "$(marker_get "$(setup_plan_facts)" minutes)"
@@ -2011,8 +2011,8 @@ setup_moved() {
     setup_here
     return 0
   fi
-  reason="$(setup_sanitized "$(sed -n 's/^ekklesia-install: //p' "$setup_log" | tail -n 1)")"
-  setup_facts_set stage stopped problem "$(setup_moved_problem "$job" "$reason")" details "$reason"
+  said="$(sed -n 's/^ekklesia-install: //p' "$setup_log" | tail -n 1)"
+  setup_facts_set stage stopped problem "$(setup_moved_problem "$job" "$said")" details "$(setup_sanitized "$said")"
 }
 
 # setup_moved_problem <job> <the installer's sentence>: the word the page has a sentence for.
@@ -2137,7 +2137,7 @@ setup_turn() {
 
 # setup_worked <job> <the installer's exit status>: what comes next.
 setup_worked() {
-  local job="$1" status="$2" next reason
+  local job="$1" status="$2" next reason said
   # The installer has the backup place's login where it needs it.
   [[ "$job" == place ]] || ! backup_configured || rm -f -- "$(setup_credentials)"
   if [[ "$job" == find ]]; then
@@ -2170,7 +2170,8 @@ setup_worked() {
     fi
     return 0
   fi
-  reason="$(setup_sanitized "$(sed -n 's/^ekklesia-install: //p' "$setup_log" | tail -n 1)")"
+  said="$(sed -n 's/^ekklesia-install: //p' "$setup_log" | tail -n 1)"
+  reason="$(setup_sanitized "$said")"
   if [[ "$job" == account ]]; then
     if [[ "$(setup_next)" == account ]]; then
       # The account is asked for again: its password may be what was wrong, and is not kept.
@@ -2180,12 +2181,12 @@ setup_worked() {
     # The account is there. What is left needs no password.
     setup_facts_set job install
   fi
-  if [[ "$job" =~ ^(restore|takeover)$ ]] && setup_overtaken "$reason"; then
+  if [[ "$job" =~ ^(restore|takeover)$ ]] && setup_overtaken "$said"; then
     setup_facts_set stage stopped job restore problem running details "$reason"
     return 0
   fi
   # The old server was to stop by itself, and did not say that it has (claims_take_over).
-  if [[ "$job" == takeover && "$reason" == *" gave no word that it has stopped"* ]]; then
+  if [[ "$job" == takeover && "$said" == *" gave no word that it has stopped"* ]]; then
     setup_facts_set stage stopped old silent heard "" problem running details ""
     return 0
   fi
@@ -2278,9 +2279,38 @@ setup_account_problem() {
   fi
 }
 
-# setup_sanitized <the installer's sentence>: without the church's addresses, for Details (ADR 0135 §11).
+# setup_names: every name of this installation or its network that this setup knows, one a line.
+setup_names() {
+  marker_get "$(setup_answers_file)" HOSTNAME
+  marker_get "$(setup_answers_file)" STORAGE_HOSTNAME
+  marker_get "$(setup_answers_file)" BACKUP_COMPUTER
+  # And of the installation that is brought back.
+  marker_get "$(setup_restore_answers)" RESTORE_COMPUTER
+  setup_backup_fact hostname
+  setup_backup_fact storage-hostname
+  # And of the one that is here, which may have been installed at a terminal.
+  recorded_network hostnames | tr ' ' '\n'
+  backup_computer
+}
+
+# setup_sanitized <the installer's sentence>: for Details, without the names and addresses of the church
+# and its network (ADR 0135 §11): the backup place, every IPv6 and IPv4 address, every name with an
+# ending that only a network of one's own gives, the names above, and another server's, as the installer
+# says it. The rest stays, for a helper: which site on the internet did not answer, a version, a time.
 setup_sanitized() {
-  printf '%s' "$1" | sed -E 's#//[A-Za-z0-9.-]+/[^ ,;:)]*#the backup place#g; s#([0-9]{1,3}\.){3}[0-9]{1,3}#this address#g' | cut -c 1-600
+  local name hex='[0-9A-Fa-f]' part='[A-Za-z0-9_-]+'
+  local -a edits=(
+    -e "s#\\bserver [A-Za-z0-9._-]+(,? (in charge|has (been|kept)|took charge|on [0-9]))#the other server\\1#g"
+    -e "s#(^|[^:])//[A-Za-z0-9.:_-]+/[^ ,;:)]*#\\1the backup place#g"
+    -e "s#(^|[^A-Za-z0-9:])((${hex}{0,4}:){1,7}(:${hex}{1,4}){1,7}|(${hex}{1,4}:){7}${hex}{1,4}|(${hex}{1,4}:){1,7}:)(%[A-Za-z0-9]+)?#\\1this address#g"
+    -e "s#([0-9]{1,3}\\.){3}[0-9]{1,3}#this address#g"
+    -e "s#(${part}\\.)+(local|localdomain|lan|home|internal|intranet|private|corp|home\\.arpa)\\b#this name#Ig"
+  )
+  while IFS= read -r name; do
+    # With whatever is before it: www.church.example.org is the church's too.
+    [[ ! "$name" =~ ^[A-Za-z0-9.-]+$ ]] || edits+=(-e "s#[A-Za-z0-9_.-]*${name//./\\.}\\b#this name#Ig")
+  done < <(setup_names)
+  printf '%s' "$1" | sed -E "${edits[@]}" | cut -c 1-600
 }
 
 # The work's unit ended without saying how: it was killed, or the server went off.
