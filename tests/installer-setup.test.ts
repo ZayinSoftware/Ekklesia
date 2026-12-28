@@ -686,6 +686,36 @@ describe("the work", () => {
     expect(await read("run/door/state.json")).not.toContain("nas.church");
   });
 
+  it.each([
+    [
+      // What an install says of a name that is in use (resolve_announce).
+      "another device on your network already answers for a name: hope.local at 192.168.1.44, hope-files.local at fd00:1:2::44. Choose another. Nothing was changed.",
+      "another device on your network already answers for a name: this name at this address, this name at this address. Choose another. Nothing was changed.",
+    ],
+    [
+      "https://www.hope.example.org/api at fe80::1c2d%eth0 is not files.hope.example.org.",
+      "https://this name/api at this address is not this name.",
+    ],
+    ["Printer.LAN and my-nas.home.arpa: no answer.", "this name and this name: no answer."],
+    [
+      // What a helper needs stays.
+      "https://registry-1.docker.io/v2/ gave no answer at 12:30:45, for 0.2.14 by answers.env.",
+      "https://registry-1.docker.io/v2/ gave no answer at 12:30:45, for 0.2.14 by answers.env.",
+    ],
+  ])("leaves the network's and the church's names out of the details: %s", async (said, details) => {
+    const after = await start(
+      "install",
+      `printf '%s\\n' HOSTNAME=hope.example.org STORAGE_HOSTNAME=files.hope.example.org >"${work}/home/answers"`,
+      `echo 'ekklesia-install: ${said}' >&2`,
+      "exit 1",
+    );
+    expect(after.details).toBe(details);
+    expect(await read("home/state")).toContain(`details=${details}\n`);
+    for (const file of ["home/state", "run/door/state.json"]) {
+      expect(await read(file)).not.toMatch(/hope|nas|lan\b/iu);
+    }
+  });
+
   it("can go on after it was cut off", async () => {
     await ask(TRIAL);
     await run("command_stopped");

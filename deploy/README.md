@@ -4709,7 +4709,8 @@ ANNOUNCE=yes
 - **Every host name is one word and `.local`.** Many Linux computers do not ask the network for a name
   with more, such as `storage.church.local`.
 - **The names must be free.** At the first install the network is asked whether another device already
-  answers for one of them. If one does, the installer names it and stops before anything is made.
+  answers for one of them, with an IPv4 or an IPv6 address. If one does, the installer names it and
+  stops before anything is made.
 - **Only on the network of `LISTEN_ADDRESS`,** and only once the installation is published. A device on
   another network, such as a guest Wi-Fi or a VPN, does not find the names.
 - **The `announce` container answers.** It is the installation's one container on the host's own

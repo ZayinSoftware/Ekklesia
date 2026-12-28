@@ -16,7 +16,12 @@ import {
 
 const OURS = "192.168.1.20";
 const OTHER = "192.168.1.44";
+/** Another device's, and this host's own, which its Avahi gives for the host's name. */
+const OTHER6 = "fd00:1:2::44";
+const OWN6 = "fe80::1";
 const PHONE: Asker = { address: "192.168.1.77", port: 5353 };
+/** A device that has no IPv4 address at all. */
+const DEVICE6: Asker = { address: "fe80::44%eth0", port: 5353 };
 const PROGRAM: Asker = { address: "192.168.1.78", port: 40_001 };
 const [A, NSEC, AAAA, ANY] = [1, 47, 28, 255];
 
@@ -29,6 +34,14 @@ const record = (address: string, ttl = "00000078") =>
   `${NAME} 0001 8001 ${ttl} 0004 ${Buffer.from(address.split(".").map(Number)).toString("hex")}`;
 const reply = (address: string, ttl?: string) =>
   hex("0000 8400 0000 0001 0000 0000", record(address, ttl));
+const DATA6: Record<string, string> = {
+  [OTHER6]: "fd000001000200000000000000000044",
+  [OWN6]: "fe800000000000000000000000000001",
+};
+const record6 = (address: string, ttl = "00000078") =>
+  `${NAME} 001c 8001 ${ttl} 0010 ${DATA6[address]}`;
+const reply6 = (address: string, ttl?: string) =>
+  hex("0000 8400 0000 0001 0000 0000", record6(address, ttl));
 
 describe("a message", () => {
   it("is read as other programs write it, also with a name that points back at another", () => {
@@ -48,9 +61,11 @@ describe("a message", () => {
         ...["c00c 001c 8001 00000078 0010", "fe80".padEnd(32, "0")],
       ),
     );
-    expect(two?.answers.map(({ address, name, type }) => [name, type, address])).toEqual([
-      ["church.local", A, OURS],
-      ["church.local", AAAA, undefined],
+    expect(
+      two?.answers.map(({ address, address6, name, type }) => [name, type, address, address6]),
+    ).toEqual([
+      ["church.local", A, OURS, undefined],
+      ["church.local", AAAA, undefined, "fe80::"],
     ]);
   });
 
@@ -80,6 +95,7 @@ describe("a name", () => {
       address: OURS,
       name: "church.local",
       now: () => clock,
+      own6: (address) => address === OWN6,
       random: () => 0.5,
       say: (line) => said.push(line),
       send: (bytes, to) => {
@@ -250,6 +266,51 @@ describe("a name", () => {
     expect(name.state).toBe("asking");
     expect(sent).toEqual([]);
     hear(reply("192.168.1.200"));
+    expect(name.state).toBe("taken");
+  });
+
+  it("is left to a device that has only an IPv6 address, also when that one appears later", () => {
+    name.start();
+    pass(400);
+    hear(reply6(OTHER6), DEVICE6);
+    expect(name.state).toBe("taken");
+    expect(said).toEqual([
+      `church.local is not answered for: ${OTHER6} on this network already answers for it.`,
+    ]);
+    sent = [];
+    hear(ask("0001"));
+    expect(sent).toEqual([]);
+    // It is gone after a minute, and comes back once the name is ours.
+    pass(63_000);
+    expect(name.state).toBe("ours");
+    hear(reply6(OTHER6), DEVICE6);
+    expect(name.state).toBe("asking");
+    pass(300);
+    hear(reply6(OTHER6), DEVICE6);
+    expect(name.state).toBe("taken");
+  });
+
+  it("is not lost to this host's own IPv6 address, nor to one that is given up", () => {
+    name.start();
+    pass(400);
+    hear(reply6(OWN6));
+    hear(reply6(OTHER6, "00000000"), DEVICE6);
+    pass(3_000);
+    expect(name.state).toBe("ours");
+    hear(reply6(OWN6));
+    hear(reply6(OTHER6, "00000000"), DEVICE6);
+    expect(name.state).toBe("ours");
+  });
+
+  it("goes to a device with only an IPv6 address when both ask for it at once", () => {
+    name.start();
+    pass(200);
+    sent = [];
+    hear(ask("00ff", "8001", record6(OTHER6)), DEVICE6);
+    pass(900);
+    expect(name.state).toBe("asking");
+    expect(sent).toEqual([]);
+    hear(reply6(OTHER6), DEVICE6);
     expect(name.state).toBe("taken");
   });
 
