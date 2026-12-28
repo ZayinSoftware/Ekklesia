@@ -1,0 +1,117 @@
+# Decisions
+
+Where each of the thirteen questions stands after the maintainer's review and answers of 28 December 2026, what changed
+because of them, and what is left. The ADRs hold the rules. This page only says who decided what.
+
+- [Where each question stands](#where-each-question-stands)
+- [The three answers](#the-three-answers)
+- [Still for the maintainer](#still-for-the-maintainer)
+- [What changed after the independent review](#what-changed-after-the-independent-review)
+- [What changed in the second version](#what-changed-in-the-second-version)
+
+## Where each question stands
+
+**Resolved:** decided by the maintainer, and written down. **In principle:** the direction is decided, its details are
+proposed here. **Later:** settled in the named design. **Open:** needs the maintainer.
+
+| | Question | Stands | What was decided | What is left |
+| --- | --- | --- | --- | --- |
+| D1 | What is recorded? | **Resolved** | What is disclosed, not how it is stored. Lists, searches and pickers too, naming everyone in them. No watching of mouse or screen. 0155 §1 | The exact calls: with task 53 |
+| D2 | Who does a person see? | **Resolved**, subject to a lawyer | Name and role of that time. No church-wide switch to roles. A name can be left out for one person's safety. 0155 §5, §8, §9 | A lawyer's answer (5) |
+| D3 | People who have left | **Resolved**, subject to a lawyer | Still known until the entry ends, stored apart and encrypted. 0155 §5 | A lawyer's answer (7) |
+| D4 | How long? | **Resolved**, subject to a lawyer | 3 years, `sensitive` 10. No clearing, no choosing, nothing reaches back. Legal holds come first. 0155 §10 | A lawyer's answer (6). Safeguarding: no end until its design |
+| D5 | The copy off the server | **Resolved** | Yes, encrypted, where the server can't delete it, and tried **before** real information goes in. After 72 hours without one, openings stop. 0155 §11 | Later: [what may be opened for somebody's safety then](#still-for-the-maintainer) |
+| D6 | Restricting what is shown | **In principle** | An entry is never deleted or hidden by a label. Two people without a part in it, a ground, an end. 0155 §9 | Later: screens and first confirmation, with #202 |
+| D7 | Check-In without a connection | **In principle** | Yes, with the handing over and each opening recorded. 0155 §7 | Later: Check-In's design, and [the emergency card](#still-for-the-maintainer) |
+| D8 | A removed module's information | **In principle** | Ask: delete or keep. Kept means still answered for. Design §7 | Later: 0157 |
+| D9 | Telemetry | **Resolved** | None, not even optional. Connections that are needed are listed and explained. 0154 §9 | The register and its tests: plan 0.4 |
+| D10 | Hosting | **Resolved** for now | None with protected information before 0158. A sealed machine is one part, not the answer. Cloudflare's tunnel stays for a church's own server, explained. 0154 §10, design §11 | Later: 0158, after two trials |
+| D11 | A lawyer | **Resolved** | Yes, independent, before real information goes in, beside the building | The [twelve questions](swiss-requirements.md#for-a-lawyer) |
+| D12 | Does task 53 wait? | **Resolved** | Yes, as a whole. Tasks 50 and 51, manifest 11 and 0153 don't. Plan, step 1 | Accepting 0155 |
+| D13 | The two known gaps | **Resolved** | Both in 0.2.15, as two pull requests of their own. Plan 0.2, 0.3 | Nothing here |
+
+## The three answers
+
+### 1. When the history can't be copied: stop after 72 hours
+
+- **15 minutes, 24 hours, 48 hours:** warnings, each stronger. **72 hours:** no new disclosure of protected information. When
+  everything that waited is copied and **checked**, it goes on by itself.
+- **The storage may stand in the building.** Off the server doesn't mean off the premises. An internet outage changes nothing
+  then.
+- The time runs from the oldest entry without a checked copy. No restart, setting or person changes it.
+- **After a restart, somebody else has to confirm the time:** the storage, or a time service. If entries are waiting and
+  both are out of reach, nobody knows whether the 72 hours are over, and it stops at once.
+- **Changed because of these rules:** a copy on a stick saves the entries, and no longer ends the stop. A stick can be wiped,
+  and would then lengthen the time.
+- **To know:** an ordinary shared folder on a network storage, as it is used for backups today, isn't enough, because the server can
+  delete in it. The storage needs a write-once folder, or an append-only service of its own. Which one a church's storage can
+  do has to be looked at there.
+- 0155 §11.
+
+### 2. How long: 3 years, sensitive 10
+
+- **Counted from the end of the month** in which something was recorded, so that a month ends as a whole. An entry stays up to
+  a month longer, never less.
+- Safeguarding has no end until its own design. A legal hold comes before every period. A lawyer looks at all of them.
+- **What stays for good names nobody.** The accepted audit design keeps each record's id, class and time for good. That goes
+  when the entry ends. Hashes stay, and a count for each month and class.
+- 0155 §10.
+
+### 3. Administrators giving themselves access: not alone
+
+- **Who agrees needn't be an administrator.** The keyholders decided on in November (Governance & Recovery) fit: a pastor or
+  an elder can agree, sees no settings, and gets no access by agreeing.
+- Ordinary personal information, where nobody else exists: 72 announced hours, one narrow permission, 90 days at most.
+- **Sensitive and safeguarding information: never alone, however small the church.** *This changes an accepted decision.* 0078
+  lets a church's only administrator open sensitive information, by emergency access or after 72 hours, and safeguarding
+  with a command on the server and 72 hours. A church in which nobody else is named can't open such information at all.
+- Before there are records, at once. Ways around it, such as roles, second Accounts or removing the other person, are closed one
+  by one.
+- 0154 §5.
+
+## Still for the maintainer
+
+Nothing now. These come with their own designs:
+
+| Question | Recommended | With |
+| --- | --- | --- |
+| May a check-in tablet show an allergy and an emergency number when it can't record that? | Yes, only this card, and it reports how often | Check-In |
+| What may be opened for somebody's safety after 72 hours without a copy? | Few named tasks, one person at a time, only by who may anyway, recorded, and looked at afterwards by somebody independent | Check-In, #202 |
+| Must a church name two people to oversee before it uses safeguarding modules, one of them from outside if need be? | Yes | #202 |
+| Do names in People have to be readable for searching? | No. Core searches encrypted names itself, and keeps them open in its memory meanwhile. That is an exception to 0081 §12, and accepting 0155 accepts it. Asked again only if it turns out too slow | People |
+| How is the first independent person named, and what if all are lost? | Never by one person alone in the product | Task 21a |
+| Accepting 0154 and 0155 | After the independent review | The design's pull request |
+
+## What changed after the independent review
+
+The review of 28 December supports the direction and asks for six rules to be exact. None changes an answer above.
+
+| Point | Now |
+| --- | --- |
+| "Some entry" isn't enough for an answer | Each answer, and each piece of one, says which saved entry covers each person in it. Core checks that, and the test kit looks for whoever was left out. 0155 §1 |
+| Being found is a disclosure | Core's search records every hit before the module gets it, also when nothing is opened afterwards. 0155 §1 |
+| A guest without a record in People | Has a history like everyone, can ask for it, and can be linked later. Nobody is joined by a guess. 0155 §4 |
+| Proof that an ended entry was due | A count for each class, sealed when a month closes. Whoever takes one out early leaves its group one short. 0155 §10 |
+| One key for a month | Everything under a key ends together. What a legal hold covers is moved to a key of its own first. "Erased" waits for the backups. 0155 §11 |
+| A clock nobody can trust after a restart | Something outside confirms the time, or nothing is opened. It is looked at for each release. 0155 §11 |
+
+## What changed in the second version
+
+| Change | Why |
+| --- | --- |
+| Lists, searches and pickers are recorded, with everyone in them | The review: a name found again and again tells something. How it is stored doesn't matter |
+| Live updates carry nothing protected. An update's steps record everyone they open | Read against the code: the first can't wait for an entry, and the second would have named nobody |
+| No readable names or households are assumed any more | No accepted decision allows households at all, and names only through a procedure (0081 §1, §5) |
+| Core refuses an answer that should have an entry and has none | Otherwise lists would depend on every module's care |
+| Each call is a record of its own. Outcomes are added, never changed | One request can open several things. "Prepared" isn't "delivered" |
+| Safeguarding no longer hides by itself | It waits for somebody independent, and every wait is on a list |
+| Rules for who can't decide, small churches, and orders by an authority | They were missing |
+| The entry points to who acted, in the role of that time. An erased person's entries stay together | Otherwise leaving, or erasing someone, would cover up what was done |
+| Periods can't be set by a church, and no change reaches back, for the whole audit | A shorter period would have been a way to delete |
+| One custodian can't dispose of safeguarding records any more | The same, already in an accepted decision (0081 §10) |
+| A random value in each entry, and links without id, class and time | Hashes that stay for good could otherwise be guessed, and the rest said more than the proof needs |
+| The history's copy is a condition of activation, on a place the server can't delete from | It came after the first real people. And on today's setup, the server could have deleted it |
+| An administrator doesn't give themselves access alone, and a church's only administrator no longer can | Recording a thing doesn't make it right |
+| Removed modules: erasing and answering without their code | A harmful module must not be installed again for that |
+| Signage, Announcements and Calendar: "no records about people" instead of "no information about people". Lite accordingly | Slides and events name people |
+| Swiss law as of December 2025, the FDPIC's logging advice of October 2026 | The first version used outdated texts |

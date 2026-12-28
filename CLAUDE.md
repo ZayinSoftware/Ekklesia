@@ -47,6 +47,9 @@ Rules from those documents that every change here must respect:
 - **Ownership.** Modules own their domain data, behaviour, and UI. Shared resources — displays and
   devices, accounts and identity, roles and authorization, branding, mail, push, storage providers,
   and module installation/lifecycle — belong to the platform, and modules consume them.
+- **Privacy.** A change that touches people's information gets a privacy review: `PRINCIPLES.md` §17B says
+  which changes those are and which five questions the pull request answers. Convenience is not a reason
+  to weaken a promise there.
 - **Branding.** Normal user-facing UI never hard-codes "Ekklesia"; product identity comes from
   installation branding (ADR 0046). Package names, diagnostics, logs, and developer tooling may.
   Existing hard-coded shell strings are known debt for Stage 1, not a pattern to copy.

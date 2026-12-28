@@ -42,7 +42,7 @@ TOOL = ROOT / "scripts/module-release"
 sys.path[:0] = [str(HERE), str(TOOL)]
 import release_github  # noqa: E402
 import release_version as versions  # noqa: E402
-from fake_github import ADMIN_TOKEN, APP_ID, APP_TOKEN, READ_TOKEN, WRITE_TOKEN, FakeGitHub  # noqa: E402
+from fake_github import ADMIN_TOKEN, APP_ID, APP_TOKEN, LARGEST_FILE, READ_TOKEN, WRITE_TOKEN, FakeGitHub  # noqa: E402
 
 _release_spec = importlib.util.spec_from_file_location("release_tool", TOOL / "release.py")
 assert _release_spec is not None and _release_spec.loader is not None
@@ -408,7 +408,7 @@ class Fixture:
 
 
 def gate_bundle(checkout: Path, out: Path, version: str, commit: str, *, manifest: dict | None = None,
-                package_version: str | None = None, target: str = "linux-x64-glibc") -> Path:
+                package_version: str | None = None, target: str = "linux-x64-glibc", source_size: int = 0) -> Path:
     """The files the packer and the corresponding-source tool leave for a release: a package holding
     the commit's manifest and metadata binding version and revision, and, unless it holds no native
     code (`any`), its source files."""
@@ -433,6 +433,8 @@ def gate_bundle(checkout: Path, out: Path, version: str, commit: str, *, manifes
         return out
     source = out / f"{name}-corresponding-source.tar.gz"
     source.write_bytes(f"corresponding source of {commit}".encode())
+    if source_size:
+        os.truncate(source, source_size)
     (out / f"{source.name}.sha256").write_text(f"{digest(source)}  {source.name}\n", encoding="utf-8")
     (out / f"{name}.redistribution.json").write_text(json.dumps({
         "package": {"file": package.name, "sha256": digest(package)},
@@ -661,8 +663,8 @@ class ReleaseTest(unittest.TestCase):
                          sorted([*ASSET_NAMES, RELEASE_MANIFEST, AUTHORIZATION_BUNDLE]))
 
         # The authorization: one signature, by this run, of the release manifest and every file, kept
-        # in GitHub's attestation store and on release-authorization/v0.3.0, a commit of its own that
-        # holds exactly what was signed and the signature.
+        # in GitHub's attestation store and, with the release manifest, on release-authorization/v0.3.0,
+        # a commit of its own. The manifest names every other file by its SHA-256.
         manifest = self.published_file("v0.3.0", RELEASE_MANIFEST)
         bundle = self.published_file("v0.3.0", AUTHORIZATION_BUNDLE)
         stored = self.fake.attestations[hashlib.sha256(manifest).hexdigest()]
@@ -675,7 +677,8 @@ class ReleaseTest(unittest.TestCase):
         kept = refs[AUTHORIZATION_REF]
         self.assertEqual(git(origin, "rev-list", "--parents", "-n", "1", kept), kept)
         listed = git(origin, "ls-tree", "--name-only", kept).splitlines()
-        self.assertEqual(sorted(listed), sorted([*ASSET_NAMES, RELEASE_MANIFEST, AUTHORIZATION_BUNDLE]))
+        self.assertEqual(sorted(listed), sorted([RELEASE_MANIFEST, AUTHORIZATION_BUNDLE]))
+        self.assertEqual(sorted(asset["name"] for asset in json.loads(manifest)["assets"]), sorted(ASSET_NAMES))
         for name in listed:
             blob = subprocess.run(["git", "cat-file", "blob", f"{kept}:{name}"], cwd=origin, capture_output=True, check=True)
             self.assertEqual(blob.stdout, self.published_file("v0.3.0", name))
@@ -1694,8 +1697,8 @@ class ReleaseTest(unittest.TestCase):
         # the new run's `record` never replaces it while nothing is kept.
         recorded = self.handed_on(again, "record-again")
         refused = self.phase(recorded, "record", ok=False, GITHUB_RUN_ID="4343")
-        self.assertIn(f"holds the {RELEASE_MANIFEST} that v0.3.0's release authorization signed, and the files it "
-                      "signed are not kept", refused.stderr)
+        self.assertIn(f"holds the {RELEASE_MANIFEST} that v0.3.0's release authorization signed, and that "
+                      "authorization is not kept yet", refused.stderr)
         self.assertEqual(self.published_file("v0.3.0", RELEASE_MANIFEST), signed)
         # `record` holds the release App's token, which GitHub does not let read attestations (it holds
         # contents only): it read the store as anyone does, and never with that token.
@@ -1761,29 +1764,70 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual(report["from"], "kept copy")
         self.assertEqual(report["releaseManifestSha256"], hashlib.sha256(kept_manifest).hexdigest())
 
-    def test_a_new_run_never_publishes_a_kept_copy_of_another_release(self) -> None:
-        # Whatever the kept copy holds that is not exactly this release, a new run publishes nothing and
-        # signs nothing, and the kept copy is never changed.
-        _, _, kept = self.kept_then_refused_publication()
+    def test_a_release_with_a_file_too_large_for_git_is_published(self) -> None:
+        # A library's source archive can be larger than GitHub takes in a push, though not in a release.
+        prepared, _ = self.prepare("0.3.0", bundle=functools.partial(gate_bundle, source_size=LARGEST_FILE + 1))
+        self.publish(prepared)
+        release = self.release_for("v0.3.0")
+        self.assertFalse(release["draft"])
+        source = next(name for name in ASSET_NAMES if name.endswith("-corresponding-source.tar.gz"))
+        self.assertEqual(len(self.published_file("v0.3.0", source)), LARGEST_FILE + 1)
+
+    def test_a_copy_kept_with_every_file_is_still_this_releases(self) -> None:
+        # The first released tool kept every file of the release. Such a version is finished from its copy.
+        prepared, publish, kept = self.kept_then_refused_publication()
+        files = {path.name: path.read_bytes() for path in (publish / "build/release-prepared/assets").iterdir()}
+        whole = self.plant_kept_copy({name: data for name, data in files.items() if name != RELEASE_MANIFEST})
+        self.assertNotEqual(whole, kept)
+        again, _ = self.prepare("0.3.0", GITHUB_RUN_ID="4343")
+        self.publish(again, GITHUB_RUN_ID="4343")
+        self.assertFalse(self.release_for("v0.3.0")["draft"])
+        self.assertEqual(self.published_file("v0.3.0", RELEASE_MANIFEST), files[RELEASE_MANIFEST])
+        self.assertEqual(self.fixture.refs()[AUTHORIZATION_REF], whole)
+
+    def test_a_copy_github_refuses_says_why(self) -> None:
+        prepared, _ = self.prepare("0.3.0")
+        publish = self.publish(prepared, finalize=False)
+        self.authorize(prepared, publish)
+        hook = self.fake.bare / "hooks" / "pre-receive"
+        for code, reason in (("GH001: Large files detected.", "because of a file over 100 MiB (GH001)"),
+                             ("GH013: Repository rule violations found.", "because of a ruleset (GH013)")):
+            with self.subTest(code):
+                hook.write_text(f"#!/bin/sh\necho 'error: {code} See https://example.invalid/path' >&2\nexit 1\n", encoding="utf-8")
+                refused = self.phase(publish, "finalize", ok=False)
+                self.assertIn(f"{AUTHORIZATION_REF} could not be created", refused.stderr)
+                self.assertIn(f"GitHub refused the push {reason}.", refused.stderr)
+                self.assertNotIn("example.invalid", refused.stderr)
+        self.assertTrue(self.release_for("v0.3.0")["draft"])
+
+    def plant_kept_copy(self, changed: dict[str, bytes], entries: dict[str, str] | None = None) -> str:
+        """Puts another kept copy where this version's is: its files, or `entries`, and `changed`."""
         seed = self.fixture.seed
-        git(seed, "fetch", "--quiet", str(self.fixture.origin), AUTHORIZATION_REF)
-        entries = {line.split("\t", 1)[1]: line.split("\t", 1)[0] for line in git(seed, "ls-tree", "FETCH_HEAD").splitlines()}
+        if entries is None:
+            entries = self.kept_entries()
 
         def blob(data: bytes) -> str:
             return subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=seed, input=data,
                                   capture_output=True, check=True).stdout.decode().strip()
 
-        def plant(changed: dict[str, bytes]) -> str:
-            tree = dict(entries)
-            for name, data in changed.items():
-                tree[name] = f"100644 blob {blob(data)}"
-            listing = "".join(f"{mode}\t{name}\n" for name, mode in sorted(tree.items()))
-            made = subprocess.run(["git", "mktree"], cwd=seed, input=listing.encode(), capture_output=True, check=True)
-            commit = git(seed, "commit-tree", made.stdout.decode().strip(), "-m", "another kept copy")
-            git(seed, "push", "--quiet", "--force", str(self.fixture.origin), f"{commit}:{AUTHORIZATION_REF}")
-            return commit
+        tree = {**entries, **{name: f"100644 blob {blob(data)}" for name, data in changed.items()}}
+        listing = "".join(f"{mode}\t{name}\n" for name, mode in sorted(tree.items()))
+        made = subprocess.run(["git", "mktree"], cwd=seed, input=listing.encode(), capture_output=True, check=True)
+        commit = git(seed, "commit-tree", made.stdout.decode().strip(), "-m", "another kept copy")
+        git(seed, "push", "--quiet", "--force", str(self.fixture.origin), f"{commit}:{AUTHORIZATION_REF}")
+        return commit
 
-        manifest = json.loads(git(seed, "show", f"FETCH_HEAD:{RELEASE_MANIFEST}"))
+    def kept_entries(self) -> dict[str, str]:
+        seed = self.fixture.seed
+        git(seed, "fetch", "--quiet", str(self.fixture.origin), AUTHORIZATION_REF)
+        return {line.split("\t", 1)[1]: line.split("\t", 1)[0] for line in git(seed, "ls-tree", "FETCH_HEAD").splitlines()}
+
+    def test_a_new_run_never_publishes_a_kept_copy_of_another_release(self) -> None:
+        # Whatever the kept copy holds that is not exactly this release, a new run publishes nothing and
+        # signs nothing, and the kept copy is never changed.
+        _, _, kept = self.kept_then_refused_publication()
+        entries = self.kept_entries()
+        manifest = json.loads(git(self.fixture.seed, "show", f"FETCH_HEAD:{RELEASE_MANIFEST}"))
         notice = next(name for name in ASSET_NAMES if name.endswith(".source-notice.txt"))
         cases = {
             "a manifest of another release": ({RELEASE_MANIFEST: json.dumps({**manifest, "prerelease": not manifest["prerelease"]}).encode()},
@@ -1796,7 +1840,7 @@ class ReleaseTest(unittest.TestCase):
         recorded = self.publish(again, finalize=False, GITHUB_RUN_ID="4343")
         for case, (changed, reason) in cases.items():
             with self.subTest(case=case):
-                planted = plant(changed)
+                planted = self.plant_kept_copy(changed, entries)
                 refused = self.authorize(again, recorded, ok=False, GITHUB_RUN_ID="4343")
                 self.assertIn(f"{AUTHORIZATION_REF} {reason}", refused.stderr)
                 self.assertIn("It is never changed, and nothing else is published for v0.3.0", refused.stderr)
@@ -2526,6 +2570,14 @@ class UnfinishedReleasesTest(unittest.TestCase):
             "0.3.0 abandoned 2026-12-09 started by mistake\n0.3.0 abandoned 2026-12-10 again\n")
         self.assertEqual([entry.date for entry in records], ["2026-12-09"])
         self.assertEqual(problems, [f"{UNFINISHED} lists 0.3.0 twice."])
+
+
+class SizeTest(unittest.TestCase):
+    def test_a_file_github_takes_into_no_release_is_refused_before_anything_is_made(self) -> None:
+        sized = lambda size: [{"name": "source.tar.gz", "sha256": "0" * 64, "size": size}]  # noqa: E731
+        self.assertEqual(release_tool.size_problems(sized(2 * 1024 ** 3 - 1)), [])
+        self.assertEqual(release_tool.size_problems(sized(2 * 1024 ** 3)),
+                         ["source.tar.gz is 2147483648 bytes, and GitHub takes only files under 2 GiB into a release."])
 
 
 class VersionTest(unittest.TestCase):
