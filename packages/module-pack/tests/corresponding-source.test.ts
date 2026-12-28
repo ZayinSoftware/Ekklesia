@@ -236,6 +236,13 @@ function verify(fx: Fixture, source?: string, metadata?: string) {
   });
 }
 
+/** Keeps a copy beside the recipe, as `kept/<name>`. */
+async function keep(fx: Fixture, name: string, content: string) {
+  const directory = path.join(fx.recipesDirectory, "fake-native", "1.0.0", "kept");
+  await mkdir(directory, { recursive: true });
+  await writeFile(path.join(directory, name), content);
+}
+
 async function rejects(promise: Promise<unknown>, code: CorrespondingSourceErrorCode) {
   const error = await promise.then(
     () => undefined,
@@ -673,6 +680,39 @@ describe("source recipes are reviewed inputs", () => {
     );
   });
 
+  it("accepts a kept copy only of a file the recipe records, by its name, size, and SHA-256", async () => {
+    const recorded = SOURCES["sources/fakelib-2.0.tar.gz"] ?? "";
+    const withKept = async (name: string, content: string) => {
+      const fx = await fixture();
+      await keep(fx, name, content);
+      return loadSourceRecipes(fx.recipesDirectory);
+    };
+    const recipes = await withKept(sha256(recorded), recorded);
+    expect(recipes.get("fake-native")?.[0]?.kept).toEqual(
+      new Map([[sha256(recorded), Buffer.from(recorded)]]),
+    );
+    for (const [name, content] of [
+      // Other bytes under a recorded name: what a moved tag serves.
+      [sha256(recorded), `${recorded}upstream changed\n`],
+      // A file no component records.
+      [sha256("something else\n"), "something else\n"],
+      // The right bytes, but not named by them.
+      ["fakelib-2.0.tar.gz", recorded],
+    ] as const) {
+      await rejects(withKept(name, content), "CORRESPONDING_SOURCE_RECIPE_INVALID");
+    }
+  });
+
+  it("refuses a document listed under the kept copies' directory", async () => {
+    await rejects(
+      loadWith((recipe) => {
+        const [document] = recipe.documents as Record<string, unknown>[];
+        (document as Record<string, unknown>).path = "kept/BUILDING.md";
+      }),
+      "CORRESPONDING_SOURCE_RECIPE_INVALID",
+    );
+  });
+
   it("recognizes licences with source obligations, by SPDX identifier or by upstream name", () => {
     for (const licence of [
       "LGPL-3.0-or-later",
@@ -770,5 +810,45 @@ describe("acquisition is separate, verified, and the only network step", () => {
     );
     const { readdir } = await import("node:fs/promises");
     expect(await readdir(path.join(tampered, "sha256"))).toEqual([]);
+  });
+
+  it("takes a kept copy instead of an origin that now serves another file, and builds the same artifact (#408)", async () => {
+    const fx = await fixture();
+    const before = await build(fx);
+    const recorded = SOURCES["sources/fakelib-2.0.tar.gz"] ?? "";
+    const moved = "https://example.org/fakelib-2.0.tar.gz";
+    const served = new Map(
+      Object.entries(SOURCES).map(([file, content]) => [
+        `https://example.org/${path.basename(file)}`,
+        content,
+      ]),
+    );
+    served.set(moved, `${recorded}the tag names another commit now\n`);
+    const fetched: string[] = [];
+    const acquire = (cacheDirectory: string) =>
+      acquireCorrespondingSources({
+        cacheDirectory,
+        fetch: async (url) => {
+          fetched.push(url);
+          return Buffer.from(served.get(url) ?? "");
+        },
+        packageArchivePath: fx.packagePath,
+        recipesDirectory: fx.recipesDirectory,
+        supplementsDirectory: fx.supplementsDirectory,
+      });
+    const refused = await rejects(
+      acquire(path.join(fx.root, "without-copy")),
+      "CORRESPONDING_SOURCE_ACQUISITION_FAILED",
+    );
+    expect(refused.subject).toBe("fake-native@1.0.0/sources/fakelib-2.0.tar.gz");
+
+    await keep(fx, sha256(recorded), recorded);
+    fetched.length = 0;
+    const cache = path.join(fx.root, "with-copy");
+    expect(await acquire(cache)).toMatchObject({ fetched: 4, files: 5 });
+    expect(fetched).toHaveLength(4);
+    expect(fetched).not.toContain(moved);
+    const after = await build({ ...fx, cache }, path.join(fx.root, "kept-out"));
+    expect(after.sourceSha256).toBe(before.sourceSha256);
   });
 });
