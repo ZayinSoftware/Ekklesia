@@ -80,6 +80,9 @@ pnpm infrastructure:config
   browser — and it reaches the server over HTTP.
 - Add or update tests when changing a contract or architectural rule.
 - Record major architectural changes in an ADR rather than burying them in an implementation.
+- A change that touches people's information answers the five questions of
+  [`PRINCIPLES.md` §17B](docs/product/PRINCIPLES.md) in its pull request. A reviewer asks for them where they
+  are missing. Never put a real person's information in a test, an issue, a commit, or a screenshot.
 
 Runtime registries and aggregate schemas will be produced by later phases. Do not add a manually
 maintained feature-module registry; discovery starts from validated `ekklesia.module.json` files.
