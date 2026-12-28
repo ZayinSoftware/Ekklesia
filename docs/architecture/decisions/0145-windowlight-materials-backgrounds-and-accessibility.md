@@ -1,8 +1,9 @@
 # 0145: Windowlight: glass materials, the church's background, and staying readable
 
-- Status: Proposed. The maintainer approved Windowlight as the artistic direction on 2026-12-27, with
-  refinements that this ADR records. It is accepted on their approval of the pull request that adds it.
-  Nothing here is built before that.
+- Status: Accepted on the maintainer's approval of the pull request that adds it (#382, 2026-12-27). The
+  maintainer approved Windowlight as the artistic direction the same day, with refinements that this ADR
+  records. When it is built is the maintainer's to decide; until then the amended decisions stand as they
+  are.
 - Date: 2026-12-27
 - **Amends [0039](0039-shared-design-tokens-and-elements.md)** (what the token registry holds; "This is
   deliberately not a large catalogue"; the deferred documentation site),
