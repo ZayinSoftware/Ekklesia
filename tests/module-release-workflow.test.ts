@@ -107,6 +107,7 @@ describe("the release workflow every first-party module runs", () => {
       verify: read,
       authorize: { ...read, "id-token": "write", attestations: "write" },
       finalize: read,
+      "check-abandon": { ...read, actions: "read" },
       "approve-abandon": {},
       abandon: read,
     });
@@ -145,6 +146,7 @@ describe("the release workflow every first-party module runs", () => {
     }
     expect(needs("approve")).toEqual(["prepare"]);
     expect(needs("abandon")).toEqual(["approve-abandon"]);
+    expect(needs("approve-abandon")).toEqual(["check-abandon"]);
     // An approval holds nothing and runs nothing of the module's: the environment is all it is for.
     for (const name of APPROVALS) {
       const job = jobs[name] as Job;
@@ -152,7 +154,7 @@ describe("the release workflow every first-party module runs", () => {
       expect(JSON.stringify(job)).not.toMatch(/secrets\.|vars\.|github\.token/u);
       for (const step of job.steps) {
         expect(step.uses, step.name).toBeUndefined();
-        expect(step.run, step.name).toMatch(/^(?:echo ".*"\n(?:exit 1\n)?|echo ".*")$/u);
+        expect(step.run, step.name).toMatch(/^echo ".*"$/u);
       }
     }
     // The settings those two environments need are the maintainer's to make, so the guide names both.
@@ -315,7 +317,8 @@ describe("the release workflow every first-party module runs", () => {
       verify: ["prepare", "approve", "record"],
       authorize: ["prepare", "approve", "record", "verify"],
       finalize: ["prepare", "approve", "record", "verify", "authorize"],
-      "approve-abandon": undefined,
+      "check-abandon": undefined,
+      "approve-abandon": "check-abandon",
       abandon: "approve-abandon",
     });
     expect(jobs.prepare?.if).toBe("${{ !inputs.abandon }}");
@@ -323,20 +326,38 @@ describe("the release workflow every first-party module runs", () => {
       "needs.prepare.outputs.mode == 'release' && github.ref == 'refs/heads/main'",
     );
     // No condition of their own: GitHub skips each when a job it needs was skipped or failed.
-    for (const name of ["record", "verify", "authorize", "finalize", "abandon"]) {
+    for (const name of [
+      "record",
+      "verify",
+      "authorize",
+      "finalize",
+      "approve-abandon",
+      "abandon",
+    ]) {
       expect(jobs[name]?.if, name).toBeUndefined();
     }
-    const asked = jobs["approve-abandon"];
-    expect(asked?.if).toBe("${{ inputs.abandon && github.ref == 'refs/heads/main' }}");
-    expect(asked?.steps[0]?.if).toBe("${{ inputs.dry_run }}");
-    expect(asked?.steps[0]?.run).toContain("exit 1");
+    // An abandon is refused, a dry run among them, before the maintainer is asked and with a token
+    // that can only read.
+    const checked = jobs["check-abandon"] as Job;
+    expect(checked.if).toBe("${{ inputs.abandon && github.ref == 'refs/heads/main' }}");
+    inOrder(checked, FETCH_TOOL, phase("check-abandon"));
+    const check = checked.steps[at(checked, phase("check-abandon"))];
+    expect(check?.if).toBeUndefined();
+    expect(check?.env).toMatchObject({
+      RELEASE_TOKEN: "${{ github.token }}",
+      RELEASE_DRY_RUN: "${{ inputs.dry_run }}",
+    });
   });
 
   it("trusts what an earlier job handed on only at the digest that job reported", async () => {
-    const digest = "${{ needs.prepare.outputs.release_manifest_sha256 }}";
-    expect((await jobOf("prepare")).outputs?.release_manifest_sha256).toBe(
-      "${{ steps.seal.outputs.release_manifest_sha256 }}",
-    );
+    const digests = {
+      RELEASE_MANIFEST_SHA256: "${{ needs.prepare.outputs.release_manifest_sha256 }}",
+      RELEASE_NOTES_SHA256: "${{ needs.prepare.outputs.release_notes_sha256 }}",
+    };
+    expect((await jobOf("prepare")).outputs).toMatchObject({
+      release_manifest_sha256: "${{ steps.seal.outputs.release_manifest_sha256 }}",
+      release_notes_sha256: "${{ steps.seal.outputs.release_notes_sha256 }}",
+    });
     for (const [name, call] of [
       ["record", phase("record")],
       ["verify", phase("verify")],
@@ -345,7 +366,7 @@ describe("the release workflow every first-party module runs", () => {
       ["finalize", phase("finalize")],
     ] as const) {
       const job = await jobOf(name);
-      expect(job.steps[at(job, call)]?.env?.RELEASE_MANIFEST_SHA256, `${call}`).toBe(digest);
+      expect(job.steps[at(job, call)]?.env, `${call}`).toMatchObject(digests);
     }
     const finalize = await jobOf("finalize");
     expect(finalize.steps[at(finalize, phase("finalize"))]?.env).toMatchObject({

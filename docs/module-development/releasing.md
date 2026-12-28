@@ -84,27 +84,24 @@ A newer tool is one reviewed pull request that moves the pin and copies both fil
 ## Make a release
 
 1. Make sure `main` holds what you want to release, and that CI passed on its latest commit.
-2. Optional, for notes longer than a line: on GitHub, **Releases → Draft a new release**, type the tag
-   `v<version>` (for example `v0.3.0`) as a new tag, write the title and notes, and choose **Save
-   draft**. A draft creates no tag. The workflow keeps its title and notes, unless you type notes when
-   you run it.
-3. **Actions → Release module → Run workflow**, on `main`:
+2. **Actions → Release module → Run workflow**, on `main`:
 
    | Input | What to enter |
    | --- | --- |
    | **Version** | `MAJOR.MINOR.PATCH`, such as `0.3.1`: no `v`, no suffix |
-   | **Title** | Optional. Empty: the draft's title, or `<module> v<version>` |
-   | **Notes** | Optional. Empty: the draft's notes, or notes generated from the pull requests merged since the last release. Markdown; `\n` starts a new line |
+   | **Title** | Optional. Empty: `<module> v<version>` |
+   | **Notes** | Optional. Empty: notes generated from the pull requests merged since the last release. Markdown; `\n` starts a new line. A draft release made on GitHub is not read |
    | **Pre-release** | Ticked (the default before 1.0) |
    | **Dry run** | Tick it to rehearse: everything below is checked and built, nothing is changed |
    | **Abandon** | Leave it unticked. It deletes a resolved version's draft instead of releasing ([Abandon a version](#abandon-a-version)), and is refused with **Dry run** |
 
-4. Approve the `approve` job when GitHub asks. It is the release's one approval, after every check has
-   passed and before anything is written. The run's summary shows what you approve: the version, its
-   commit, its files, its title and its notes. If you refuse, nothing was made and the version stays free.
-5. When the run is green, the release is published and immutable. Read it on GitHub; edit its notes
-   there if you like (editing notes changes no file and no tag). Nothing else follows: `main` is not
-   changed, and no pull request is opened.
+3. Approve the `approve` job when GitHub asks. It is the release's one approval, after every check has
+   passed and before the run writes anything. The run's summary shows what you approve: the version, its
+   commit, its files, and its title and notes, which are published exactly as shown. If you refuse, this
+   run made nothing, and the version stays free unless an earlier run began it, which the summary says.
+4. When the run is green, the release is published and immutable. Read it on GitHub; edit its notes
+   there if you like, for longer ones for example (editing notes changes no file and no tag). Nothing
+   else follows: `main` is not changed, and no pull request is opened.
 
 A **dry run** checks the request, makes the release commit in the runner only, runs the whole gate,
 builds the package and its corresponding source, installs that package into Ekklesia, and keeps the
@@ -124,20 +121,21 @@ prepare (read-only token)
 
 | Phase | What it does |
 | --- | --- |
-| **plan** (`$tool/release.py plan`) | Refuses unless the user who started the run and the user who triggered this attempt are listed in `.github/release-maintainers.txt`, the run is on `main` (or is a dry run), the run's commit is still `main`'s tip, CI passed on it, the Ekklesia it runs from lists this repository and the module id its manifest states (`deploy/module-catalog`), the two files the module keeps unchanged are this tool's ([Taking up the release tool](#taking-up-the-release-tool)), and the version is valid and new (below). CI counts only when the GitHub Actions app ran each check `main`'s rules require for `ci.yml` on that commit (ADR 0108 §3). Reads the rulesets as far as its read-only token can, so one that would stop the release App is found before anything is built. Refuses unless both [environments](#settings-the-release-needs) admit only `main` and `release` has a required reviewer; a dry run only says so. [One release at a time](#one-release-at-a-time): refuses while another version is unresolved, a version `main`'s record lists, or a line of that record that does not hold, checking the record and other versions' releases with Ekklesia's pinned verifier. Decides `fresh` or `resume`, and the notes |
+| **plan** (`$tool/release.py plan`) | Refuses unless the user who started the run and the user who triggered this attempt are listed in `.github/release-maintainers.txt`, the run is on `main` (or is a dry run), the run's commit is still `main`'s tip, CI passed on it, the Ekklesia it runs from lists this repository and the module id its manifest states (`deploy/module-catalog`), the two files the module keeps unchanged are this tool's ([Taking up the release tool](#taking-up-the-release-tool)), and the version is valid and new (below). CI counts only when the GitHub Actions app ran each check `main`'s rules require for `ci.yml` on that commit (ADR 0108 §3). Reads the rulesets as far as its read-only token can, so one that would stop the release App is found before anything is built. Refuses unless both [environments](#settings-the-release-needs) admit only `main` and `release` has a required reviewer; a dry run only says so. [One release at a time](#one-release-at-a-time): refuses while another version is unresolved, a version `main`'s record lists, or a line of that record that does not hold, checking the record and other versions' releases with Ekklesia's pinned verifier. Decides `fresh` or `resume`, and the title and notes: what was typed, or generated |
 | **commit** | Makes the release commit: `main`'s tip with only the version edit applied, written with Git's plumbing, authored `Module release workflow <release@module.invalid>`, message `chore(release): <version>`. Verifies it is exactly its parent plus that edit. Nothing is pushed: it reaches `record` as a Git bundle |
 | **check** | In a checkout of the release commit: it is that commit, unmodified, and every versioned file states the version |
 | gate | `pnpm install --frozen-lockfile` and the module's own checks (`pnpm verify`), on the release commit |
 | package | `ci/package.sh`, once, with the release commit as the package's source revision; `$tool/release_assets.py verify-package` |
 | Ekklesia | The exact package installed into the lowest Ekklesia its range admits (`ci/platform.env`), by the module's own integration test (`ci/integration.sh`) |
 | source | `ekklesia-corresponding-source acquire`, `build`, `verify` |
-| **seal** | [The release files](#what-the-workflow-does) (`$tool/release_assets.py verify`), the package naming this version and the release commit, and the manifest inside the package byte-for-byte the release commit's, and every file under the 2 GiB GitHub allows in a release. Writes the [release manifest](#the-release-manifest) and `release-state.json`, reports the release manifest's SHA-256 as the job's output, and writes what the maintainer is asked to approve to the job's summary |
+| **seal** | [The release files](#what-the-workflow-does) (`$tool/release_assets.py verify`), the package naming this version and the release commit, and the manifest inside the package byte-for-byte the release commit's, and every file under the 2 GiB GitHub allows in a release. Writes the [release manifest](#the-release-manifest) and `release-state.json`, writes what the maintainer is asked to approve to the job's summary, and reports the SHA-256 of the release manifest, and of the title and notes shown there, as the job's outputs |
 | **approve** (job) | Waits in the `release` environment for the maintainer. It holds no token, secret or variable and does nothing else. Every job below needs it, so until it has passed nothing is written or signed |
-| **record** (job) | Checks who started this attempt and that the release manifest it received is the one `prepare` sealed (by SHA-256), then, with the release App's token: re-verifies the commit against `main` (which must not have moved since `prepare`, unless the version was already recorded), checks [one release at a time](#one-release-at-a-time) again against `main` as it is now, with the drafts its token sees, refuses if a ruleset would stop the App, prepares a **draft** release, pushes `release/v<version>` and tag `v<version>` at the release commit, and uploads every missing file and the release manifest, reading each back. Hands the bytes it read back to `verify`. Nothing is published |
+| **record** (job) | Checks who started this attempt and that the release manifest, title and notes it received are the ones `prepare` sealed and showed (by SHA-256; every later job checks it too), then, with the release App's token: re-verifies the commit against `main` (which must not have moved since `prepare`, unless the version was already recorded), checks [one release at a time](#one-release-at-a-time) again against `main` as it is now, with the drafts its token sees, refuses if a ruleset would stop the App, prepares a **draft** release with the approved title and notes (refusing one that has other text of its own, which nobody was shown), pushes `release/v<version>` and tag `v<version>` at the release commit, and uploads every missing file and the release manifest, reading each back. Hands the bytes it read back to `verify`. Nothing is published |
 | **verify** (job) | Read-only: the job's own `contents: read` token, no environment and no App token. A read-only token cannot see a draft, so it checks the draft's files as `record` read them back: exactly the files the sealed release manifest names, each once, byte for byte, with the digest GitHub lists. Then it checks again what it can prove for itself: the tag and `release/v<version>` are the release commit, which is the manifest's base with only the version edit; the read-back package names the version and that commit and carries its manifest; and Ekklesia's redistribution gate (`ekklesia-corresponding-source verify`), with the tools the tag locks, passes the read-back package, corresponding source and metadata |
 | **authorize** (job) | Signs the [release authorization](#the-release-authorization), with the job's own ID token and no environment, App token or secret. Checks who started this attempt and the release manifest's SHA-256, and that `main`'s record does not list the version, and looks for an earlier authorization of the version, in its kept copy and then in GitHub's attestation store, with its read-only token. With none, it signs from a run at the release manifest's base, through `actions/attest`; with one of exactly this release, it signs nothing and hands that one on. Either way it verifies the authorization with Ekklesia's pinned verifier over every file, as an installer does, and hands it on with its SHA-256 |
-| **finalize** (job) | Checks who started this attempt and the release manifest's SHA-256, and that `main`'s record does not list the version, fetches Ekklesia's code and verifier before it holds a credential, then, with the release App's token: verifies everything again, takes the authorization only at the SHA-256 `authorize` reported, keeps it with the release manifest on `release-authorization/v<version>`, publishes the release with it as the release manifest classifies it (GitHub's latest release only moves forward, never to a pre-release), and reads it back **without** a credential until GitHub reports it published and immutable, with every file's exact bytes and the authorization verifying over what anyone downloads |
-| **abandon** (job, instead of a release) | Only with **Abandon** ticked, on `main`, once the maintainer has approved the `approve-abandon` job, and nothing else runs. Checks who started this attempt, fetches Ekklesia's code and verifier before it holds a credential, then, with the release App's token: refuses unless `main`'s record lists the version and every line of it holds, then deletes the version's drafts. The tag and the release branch stay ([Abandon a version](#abandon-a-version)) |
+| **finalize** (job) | Checks who started this attempt and the release manifest's SHA-256, and that `main`'s record does not list the version, fetches Ekklesia's code and verifier before it holds a credential, then, with the release App's token: verifies everything again, takes the authorization only at the SHA-256 `authorize` reported, keeps it with the release manifest on `release-authorization/v<version>`, publishes the release with it, under the approved title and notes, as the release manifest classifies it (GitHub's latest release only moves forward, never to a pre-release), and reads it back **without** a credential until GitHub reports it published and immutable, with every file's exact bytes and the authorization verifying over what anyone downloads |
+| **check-abandon** (job, instead of a release) | Only with **Abandon** ticked, on `main`, and nothing of a release runs. Read-only, before the maintainer is asked: refuses a dry run, a user `.github/release-maintainers.txt` does not list, a version `main`'s record does not list, and [environments](#settings-the-release-needs) that are not set up as a release needs them |
+| **abandon** (job, instead of a release) | Once `check-abandon` has passed and the maintainer has approved the `approve-abandon` job. Checks who started this attempt, fetches Ekklesia's code and verifier before it holds a credential, then, with the release App's token: refuses unless `main`'s record lists the version and every line of it holds, then deletes the version's drafts. The tag and the release branch stay ([Abandon a version](#abandon-a-version)) |
 
 The release files are, for version `X.Y.Z` of a module whose package runs on `<target>`:
 
@@ -176,6 +174,11 @@ The **pre-release classification is the manifest's**: `finalize` publishes the r
 says, whatever the draft was changed to on GitHub. `record` and `finalize` trust what `prepare` handed
 on only once its release manifest has the SHA-256 `prepare` reported and every other file and the state
 agree with it.
+
+The **title and notes are the approved ones**. They are not in the manifest, so `prepare` reports their
+SHA-256 beside its own, and every later job refuses others. `finalize` publishes them, whatever the
+draft's text was changed to since the approval. It names what it replaced in the run's
+`release-report.json`.
 
 A new run of a recorded release seals its own manifest, naming its own run. While the release is a
 draft, `record` replaces the earlier run's manifest only when both describe the same release: the same
@@ -314,8 +317,10 @@ Once `main`'s record resolves a version, its draft release is a leftover. **Aban
 1. Record the version in `.github/unfinished-releases.txt` through a reviewed pull request, as above,
    and merge it.
 2. **Actions → Release module → Run workflow**, on `main`, with the version and **Abandon** ticked,
-   and **Dry run** not ticked: abandon deletes, so a run with both is refused before any credential
-   exists. Nothing else runs: no `prepare`, no release.
+   and **Dry run** not ticked: abandon deletes, so a run with both is refused. Nothing else runs: no
+   `prepare`, no release. `check-abandon` first checks, with a token that can only read, that the
+   version is recorded and that GitHub will ask you and only `main` reaches the App's key, as a release
+   does. Until it has passed, you are not asked and no credential exists.
 3. Approve the `approve-abandon` job when GitHub asks. `abandon` then runs with the release App's token.
 
 It refuses unless `main`'s record lists the version and every line of that record holds, checked as
@@ -366,9 +371,11 @@ reads what exists and finishes the release. The run's log says where it stopped.
 | **Plan** or **Record**: "... records <version> as unavailable, but main has no ...", "is not the release manifest it names", or "does not verify" | a record whose files on `main` are missing or wrong | Add or correct the named file on `main` in a reviewed pull request |
 | **Plan**: "Version <version> was abandoned" or "is recorded unavailable"; **Authorize** or **Finalize**: "the version is spent" | the spent version's traces | Nothing more is released as that version: release the next one |
 | **Authorize** or **Finalize**: "... is not a record this run can read" | the version's tag, branch and draft | Correct `.github/unfinished-releases.txt` on `main` in a reviewed pull request, then re-run the failed jobs |
-| **Abandon**: "<version> is not recorded", or a line of the record that does not hold | the version's tag, branch and draft, unchanged | Record the version, or correct the named line, through a reviewed pull request, then run **Abandon** again |
-| **Plan**: "The environment ... does not exist", "does not admit only the branch main", "has no required reviewer", or "could not be read" | nothing | Correct the environment ([Settings the release needs](#settings-the-release-needs)), run again |
-| **Approve**: refused, or never answered | nothing | Nothing to undo. Run again when you want the release |
+| **Check-abandon** or **Abandon**: "<version> is not recorded", or a line of the record that does not hold | the version's tag, branch and draft, unchanged | Record the version, or correct the named line, through a reviewed pull request, then run **Abandon** again |
+| **Plan** or **Check-abandon**: "The environment ... does not exist", "does not admit only the branch main", "has no required reviewer", or "could not be read" | nothing new | Correct the environment ([Settings the release needs](#settings-the-release-needs)), run again |
+| **Approve**: refused, or never answered | nothing new | Nothing to undo. Run again when you want the release |
+| **Record**: "The draft release of v<version> on GitHub has ... of its own" | a draft with a title or notes the approval did not show | Run again with that text typed into **Title** and **Notes**, or remove it from the draft first. The title an earlier run was given is typed again too |
+| Any later job: "The title and notes in release-state.json are not the ones `prepare` showed" | nothing new | Run the workflow again; do not re-run only the later job with an artifact from another run |
 | **Record**, minting the App's token: no private key | nothing | The `release-app` environment has no `MODULE_RELEASE_APP_PRIVATE_KEY` ([Settings the release needs](#settings-the-release-needs)): add it, then re-run the failed jobs |
 | **Record**: "Ruleset ... restricts creating ..." | nothing | Make the release App a bypass actor of that ruleset ([Settings the release needs](#settings-the-release-needs)), run again |
 | **Record**: "main has moved" | nothing | Run again: a new run releases `main`'s current tip |
@@ -420,9 +427,8 @@ installed from it), a maintainer may clear it:
 2. Delete the release on GitHub (the release's **Delete** button). This keeps the tag.
 3. Delete the tag (**Tags**, the tag's menu, **Delete tag**). A ruleset that protects `v*` tags must
    allow it, so this is an owner's step.
-4. Optional: save the title and notes as a new **draft** for the same tag (step 2 of
-   [Make a release](#make-a-release)).
-5. Run **Release module** with that version.
+4. Run **Release module** with that version, and type the title and notes into **Title** and **Notes** if
+   you want to keep them.
 
 If anyone may have installed from that tag, do not clear it: release the next version instead.
 

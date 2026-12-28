@@ -81,6 +81,8 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       # The release manifest `seal` wrote: every later job trusts what it was handed only at this digest.
       release_manifest_sha256: ${{ steps.seal.outputs.release_manifest_sha256 }}
+      # The title and notes the summary shows, which are what is approved and what is published.
+      release_notes_sha256: ${{ steps.seal.outputs.release_notes_sha256 }}
     env:
       DOCKER_BUILDKIT: "1"
       # Names the Docker stacks this job starts, so its cleanup removes exactly these.
@@ -222,8 +224,8 @@ jobs:
           echo "Nothing was pushed, tagged, published, or released. Run again without Dry run to release."
 
   # The release's one approval (ADR 0159). The `release` environment waits for the maintainer before this
-  # job starts, and `prepare`'s summary says what is approved. Refused, nothing was written and no version
-  # is spent.
+  # job starts, and `prepare`'s summary says what is approved, title and notes included. Refused, this run
+  # wrote nothing, and a version that no earlier run began is not spent.
   approve:
     needs: prepare
     if: needs.prepare.outputs.mode == 'release' && github.ref == 'refs/heads/main'
@@ -236,7 +238,8 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
-        run: echo "Version $RELEASE_VERSION is approved, with the release manifest $RELEASE_MANIFEST_SHA256."
+          RELEASE_NOTES_SHA256: ${{ needs.prepare.outputs.release_notes_sha256 }}
+        run: echo "Version $RELEASE_VERSION is approved, with the release manifest $RELEASE_MANIFEST_SHA256 and the title and notes $RELEASE_NOTES_SHA256."
 
   record:
     needs: [prepare, approve]
@@ -295,6 +298,7 @@ jobs:
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          RELEASE_NOTES_SHA256: ${{ needs.prepare.outputs.release_notes_sha256 }}
           RELEASE_VERIFIER_ARCHIVE: ${{ runner.temp }}/verifier.tar.gz
           RELEASE_TRUST_STATE: ${{ runner.temp }}/sigstore-trust
         run: python3 "$TOOL/release.py" record
@@ -353,6 +357,7 @@ jobs:
         env:
           RELEASE_TOKEN: ${{ github.token }}
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          RELEASE_NOTES_SHA256: ${{ needs.prepare.outputs.release_notes_sha256 }}
         run: python3 "$TOOL/release.py" verify
 
       # The redistribution gate again, on the files the draft served, with the tools the release commit
@@ -436,6 +441,7 @@ jobs:
         env:
           RELEASE_TOKEN: ${{ github.token }}
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          RELEASE_NOTES_SHA256: ${{ needs.prepare.outputs.release_notes_sha256 }}
         run: >-
           python3 "$TOOL/release.py" authorization find
           --bundle build/release-authorized/ekklesia-release-authorization.sigstore.json
@@ -468,6 +474,7 @@ jobs:
         id: authorized
         env:
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          RELEASE_NOTES_SHA256: ${{ needs.prepare.outputs.release_notes_sha256 }}
           RELEASE_VERIFIER_ARCHIVE: ${{ runner.temp }}/verifier.tar.gz
           RELEASE_TRUST_STATE: ${{ runner.temp }}/sigstore-trust
         run: >-
@@ -550,6 +557,7 @@ jobs:
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          RELEASE_NOTES_SHA256: ${{ needs.prepare.outputs.release_notes_sha256 }}
           AUTHORIZATION_SHA256: ${{ needs.authorize.outputs.authorization_sha256 }}
           AUTHORIZED_MANIFEST_SHA256: ${{ needs.authorize.outputs.authorized_manifest_sha256 }}
           RELEASE_AUTHORIZATION_RULESETS: ${{ vars.MODULE_RELEASE_AUTHORIZATION_RULESETS }}
@@ -571,22 +579,44 @@ jobs:
           echo "The release did not finish. Nothing was overwritten or deleted."
           echo "Its authorization is signed: re-run this run's failed jobs, not a new run, to finish it."
 
-  # Instead of a release: `abandon` deletes a draft, so it has an approval of its own, as `approve` is a
-  # release's.
-  approve-abandon:
+  # Instead of a release: `abandon` deletes a draft. This is read-only: it refuses a dry run, a version
+  # main's record does not list, and settings under which GitHub would not ask the maintainer. The two
+  # jobs below need it, so nobody is asked, and no credential exists, before it has passed.
+  check-abandon:
     if: ${{ inputs.abandon && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The environments are read with `actions`, as `prepare` reads them.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the pinned release tool
+        run: bash ci/fetch-platform.sh ci/release-tool.env build/release-tool
+
+      - name: Check the version may be abandoned
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: python3 "$TOOL/release.py" check-abandon
+
+  # An abandon's own approval, as `approve` is a release's.
+  approve-abandon:
+    needs: check-abandon
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment: release
     permissions: {}
     steps:
-      # Refused before any other job, so no credential exists (`release.py abandon` refuses it too).
-      - name: Refuse a dry run
-        if: ${{ inputs.dry_run }}
-        run: |
-          echo "::error::Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run."
-          exit 1
-
       - name: Say what was approved
         env:
           RELEASE_VERSION: ${{ inputs.version }}

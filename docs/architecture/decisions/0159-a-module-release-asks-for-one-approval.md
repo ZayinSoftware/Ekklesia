@@ -4,7 +4,8 @@
 - Date: 2026-12-28
 - Amends:
   - [0108](0108-github-native-releases-and-npm-staged-publishing.md) §14 (D11), for the modules that use
-    the shared release tool: what the `release` environment holds, and which jobs run in it;
+    the shared release tool: what the `release` environment holds, and which jobs run in it; and §10, for
+    the same modules: a draft prepared on GitHub no longer supplies a release's title and notes;
   - [0141](0141-new-first-party-modules-are-trusted-before-their-first-release.md) §6: a module has two
     release environments, not one.
 - Leaves unchanged:
@@ -29,19 +30,25 @@ and after it both need the App's key. So one approval means that the key no long
 
 1. **A release asks once, in a job of its own.** `approve` runs in the `release` environment after `prepare`
    has proven the whole release, and before anything is written. `record`, `verify`, `authorize` and
-   `finalize` all need it. A refusal leaves nothing behind: no draft, no branch, no tag, and the version is
-   not spent.
+   `finalize` all need it. A refused run leaves nothing behind: no draft, no branch, no tag, and it spends
+   no version. A run that resumes a version says in its summary that an earlier run made its branch or tag.
 2. **The approval holds nothing.** `approve` has no permission, secret or variable, and runs none of the
    module's code. `prepare`'s summary says what is approved: the version, its commit, its files, its title
    and its notes.
-3. **The App's key has an environment of its own, `release-app`.** It admits only `main` and has no required
+3. **What is published is what was shown.** Every later job takes the files, the title and the notes only by
+   the SHA-256s `prepare` reported. `prepare` cannot read a draft, so it cannot show one's text: a draft with
+   a title or notes of its own is refused before anything is written, unless the maintainer typed what
+   replaces it. `finalize` publishes the approved title and notes, whatever the draft says by then.
+4. **The App's key has an environment of its own, `release-app`.** It admits only `main` and has no required
    reviewer. `record`, `finalize` and `abandon` run in it, and no other job may. `authorize` runs in no
    environment: it needs no secret.
-4. **`plan` refuses to release unless the settings hold.** `release` must have a required reviewer, and both
+5. **`plan` refuses to release unless the settings hold.** `release` must have a required reviewer, and both
    environments must admit only the branch `main`. GitHub makes an environment that a job names and nobody
    made, with no protection, so a missing one is refused too. A dry run needs no settings and only says what
    a release would refuse.
-5. **`abandon` keeps an approval of its own,** in `approve-abandon`: it deletes a draft.
+6. **`abandon` keeps an approval of its own,** in `approve-abandon`: it deletes a draft. `check-abandon` comes
+   before it, with a token that can only read: it refuses a dry run, a version `main`'s record does not list,
+   and settings that `plan` would refuse, so the approval it asks for is a real one.
 
 ## Consequences
 
@@ -57,6 +64,8 @@ and after it both need the App's key. So one approval means that the key no long
   (0108 §18).
 - The maintainer no longer sees the draft before the signature. `verify` compares it with what was approved,
   byte for byte, and stops the run on any difference.
+- Notes prepared as a draft on GitHub are no longer used. They are typed into the run, or edited on the
+  release once it is published, which changes no file and no tag.
 - The maintainer makes one more environment in each module's repository, with a new private key of the
   same App. The guide has the order. A module that has not done so cannot release with the new tool.
 - A module gets this when it moves its pin of the release tool. Until then its workflow asks three times.

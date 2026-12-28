@@ -54,7 +54,8 @@
     is built:** the release manifest gains three facts about updating to that release (§18, §19).
   - **Amended by [0159](0159-a-module-release-asks-for-one-approval.md) (2026-12-28):** a module on the
     shared release tool asks for one approval, in a job that holds nothing, and the release App's key
-    moves to the `release-app` environment, which has no reviewer (§14).
+    moves to the `release-app` environment, which has no reviewer (§14). Its title and notes are typed or
+    generated, never a draft's (§10).
 - Date: 2026-12-04
 - Amends [0070](0070-one-workflow-releases.md):
   - the sequence: the release branch and tag are created before any package, not after;
