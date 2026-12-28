@@ -1,6 +1,9 @@
 # 0080: One security audit: append-only, sealed into a verifiable chain, and honest about its limits
 
 - Status: Accepted
+- Amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md) (2026-12-28), once it is
+  built, §6: while a platform update isn't decided yet, the audit worker seals, signs and writes no
+  checkpoint.
 - Cross-reference (2026-11-30): [0101](0101-password-security-policy.md) (**Accepted**, #271) adds
   two `authentication` actions to §3, `auth.password.refused` and `auth.password.check.degraded`,
   under §5's flood bounds. This ADR's text is unchanged, and 0101 is implemented (task 24a,

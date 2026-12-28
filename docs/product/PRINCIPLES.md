@@ -251,6 +251,8 @@ Safeguarding must be structural. Do not infer authority from a shared address or
 
 Installation must inspect and stage before executing/activating module code, explain **Uses platform services** separately from **Direct external connections**, and obtain administrator approval. Declining removes the staged installation. New access on update requires explicit approval. Normal module installation/update must not require manually stopping the whole API.
 
+Only the platform's owner may start an update of the platform itself, and one approval is for one update. It starts only after a verified backup off the server. An update that fails before anyone uses the new version undoes itself, without keys and without a terminal; once people work with the new version, the update never replaces what they saved with an older copy. While the product is away, it says so in its own words, and never shows a state or a result it doesn't know. (ADR 0152.)
+
 Availability expectations depend on the surface. Central services and the public website must remain available when the church site loses power. Local displays, Check-In, and building workflows need their specified offline and recovery behavior; not every screen is thereby required to support arbitrary offline edits.
 
 Show online, offline, cached, stale, pending, and acknowledged states honestly. Do not present a queued Parent Call as received or a stale display heartbeat as proof of current playback. Recovery after restart or lost connectivity must be documented and tested where the workflow depends on it.

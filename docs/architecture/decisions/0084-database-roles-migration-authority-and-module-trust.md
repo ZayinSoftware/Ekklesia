@@ -1,6 +1,9 @@
 # 0084: The runtime is not the database owner, migrations hold the only DDL authority, and modules stay trusted code
 
 - Status: Accepted
+- Amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md) (2026-12-28), once it is
+  built: §5, the audit worker waits while a platform update isn't decided yet; and §7, a failed platform
+  update is undone by the server from a local copy of the whole database.
 - Date: 2026-11-13
 - Tracking: issue #196 (and its checkpoint 2 comment on the migration runner)
 - Design, evidence, and roadmap: [Database trust boundaries](../database-trust-boundaries.md). Every

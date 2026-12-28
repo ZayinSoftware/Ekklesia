@@ -238,6 +238,10 @@
     the installation is back there.
   - **§8 amended by [0143](0143-modules-are-installed-from-the-dashboard.md) (2026-12-26):** an
     installation's modules can change after its first install, from the Dashboard.
+  - **§3, §5, §11 and §14 amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md)
+    (2026-12-28), once it is built:** the owner's approval in Settings → System confirms an upgrade,
+    too; a failed one is undone from a local copy, without the recovery codes, until it is decided;
+    and nothing is anchored before that. The off-host restore point before every upgrade stays.
 - Date: 2026-11-30
 - Implements:
   - the workspace ROADMAP's Stage 2.5a, and the Stage 2 implementation plan's 2.5a rows (§5);
