@@ -848,8 +848,11 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 **What `installed` and `found` say beside the module itself:**
 - `update`: the newer version, the approval it takes (`digest`, `sha256`, `repository`, `migrations`), and
   what the new version can do, each with `isNew`. `null` when there is none.
-- `accessReturns` and `accessWaits`, of a module that isn't installed: somebody could use it before it was
-  removed, and can again once it is installed; and some of its access will wait in Permission review.
+- `accessGiven` and `accessWaits`, of an installed module: somebody besides an owner can use it now; and
+  some of its access waits in Permission review.
+- `accessReturns` and `accessWaits`, of one that isn't installed: whether whoever could use it before it
+  was removed can again (`all`, `part` or `none`), by what its new release declares; and whether some of
+  its access will wait then ([who can use a module](authorization.md)).
 
 **How it is asked.** `EKKLESIA_MODULE_REQUESTS_DIR` holds `asked`, where a request is an empty file whose
 name is all of it, and `told`, which only root writes. The request is recorded first, as

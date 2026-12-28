@@ -67,6 +67,16 @@ export const CALENDAR: FakeModule = {
   migrations: [`calendar:0000_events@${digest("a")}`, `calendar:0001_places@${digest("b")}`],
 };
 
+/** The one permission each of them declares, as Core's `describe-module-package` says it. */
+export const readPermission = (id: string) => ({
+  id: `${id}.read`,
+  baseline: "restricted",
+  description: "Read it.",
+  scopes: [],
+  implies: [],
+  relationshipGrantable: false,
+});
+
 async function moduleDirectory(directory: string, module: FakeModule): Promise<string> {
   const { id, version = "0.1.0", target = "any" } = module;
   await mkdir(directory, { recursive: true });
@@ -81,7 +91,12 @@ async function moduleDirectory(directory: string, module: FakeModule): Promise<s
       version,
       ...(module.suits === "no"
         ? {}
-        : { target, platform: ">=0.2.12 <0.3.0", access: [{ kind: "files" }] }),
+        : {
+            target,
+            platform: ">=0.2.12 <0.3.0",
+            access: [{ kind: "files" }],
+            permissions: [readPermission(id)],
+          }),
     })}\n`,
   );
   for (const [file, lines] of [

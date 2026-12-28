@@ -5,6 +5,7 @@ import { ModulesPage } from "../src/browser/ModulesPages.js";
 import { SHELL_STYLESHEET } from "../src/browser/shell-styles.js";
 import type { DiscoverView } from "../src/dashboard-routes.js";
 import { type DashboardSettings, NO_SETTINGS_ACCESS } from "../src/host-protocol.js";
+import type { InstalledModule } from "../src/module-installer-protocol.js";
 import {
   createModuleServer,
   INSTALLED,
@@ -32,7 +33,7 @@ const TIMING = { busyAfterMs: 60_000, longAfterMs: 60_000, pollMs: 2, rereadMs: 
 const IMPATIENT = { ...TIMING, busyAfterMs: 20, longAfterMs: 20 };
 const BACK = { href: "/settings", label: "Back to Settings", onBack: () => undefined };
 const SETTINGS: DashboardSettings = {
-  access: NO_SETTINGS_ACCESS,
+  access: { ...NO_SETTINGS_ACCESS, review: true },
   modules: [{ available: true, id: "signage", name: "Signage" }],
   sections: ["access", "discover"],
   updates: 0,
@@ -128,13 +129,13 @@ async function render(
 const configs = new WeakMap<ModuleServer, { apiBaseUrl: string; fetch: typeof fetch }>();
 
 /** The server did what was asked: Announcements is there, and there is nothing open. */
-function installed(server: ModuleServer): void {
+function installed(server: ModuleServer, more: Partial<InstalledModule> = {}): void {
   server.view = {
     ...server.view,
-    found: server.view.found.filter((module) => module !== OFFER),
+    found: server.view.found.filter((module) => !("digest" in module)),
     installed: [
       ...server.view.installed,
-      { ...INSTALLED.countdown, id: "announcements", name: "Announcements" },
+      { ...INSTALLED.countdown, id: "announcements", name: "Announcements", ...more },
     ],
   };
   server.request = { ...REQUEST, state: "done", step: null };
@@ -143,6 +144,15 @@ function installed(server: ModuleServer): void {
 async function chooseFrom(moduleId: string, item: string): Promise<void> {
   await click(`installed-actions-${moduleId}`);
   await click(item);
+}
+
+/** Opens the page, asks for Announcements, looks at the question, and confirms it. */
+async function install(server: ModuleServer, asked: () => void = () => undefined): Promise<void> {
+  await render(server);
+  await click("install-announcements");
+  asked();
+  await click("module-change-confirm");
+  await until(() => expect(server.asked).toHaveLength(1));
 }
 
 const INSTALL_CALL = `POST /api/v1/module-installer/modules/announcements/install ${JSON.stringify({ digest: OFFER.digest })}`;
@@ -276,7 +286,7 @@ describe("installing", () => {
     expect(required("module-ready").querySelector("h2")?.textContent).toBe(
       "Announcements is ready",
     );
-    expect(said("module-ready")).toContain("Only you can use it so far.");
+    expect(said("module-ready")).toContain("Only owners can use it so far.");
     expect(said("discover-module-announcements")).toContain("Installed");
 
     // Findings follow a change a little later.
@@ -287,34 +297,29 @@ describe("installing", () => {
     expect(history.pathname()).toBe("/announcements");
   });
 
-  it("leads to who can use it, and says nothing of it for one that kept its access", async () => {
+  it("leads to who can use it", async () => {
     const server = createModuleServer();
-    await render(server);
-    await click("install-announcements");
-    await click("module-change-confirm");
-    await until(() => expect(server.asked).toHaveLength(1));
+    await install(server);
     installed(server);
     await shows("module-ready");
     // There is no page to open yet.
     expect(query("module-ready-open")).toBeNull();
+    expect(said("module-ready-who")).toBe("Choose who can use it");
     await click("module-ready-who");
     expect(history.pathname()).toBe("/settings/access");
+  });
 
-    // Here before: whoever was given access then has it again, which is said beforehand.
-    await act(async () => root.unmount());
-    root = createRoot(container);
-    const again = createModuleServer({ found: [{ ...OFFER, accessReturns: true }] });
-    await render(again);
-    await click("install-announcements");
-    expect(said("module-change-returns")).toBe(
-      "Everyone who could use it before can use it again.",
-    );
-    expect(query("module-change-waits")).toBeNull();
-    await click("module-change-confirm");
-    await until(() => expect(again.asked).toHaveLength(1));
-    installed(again);
+  it("says before installing a module again that whoever could use it can, and is done once they can", async () => {
+    const server = createModuleServer({ found: [{ ...OFFER, accessReturns: "all" }] });
+    await install(server, () => {
+      expect(said("module-change-returns")).toBe(
+        "Everyone who could use it before can use it again.",
+      );
+      expect(query("module-change-waits")).toBeNull();
+    });
+    installed(server, { accessGiven: true });
     await shows("module-ready");
-    expect(said("module-ready")).not.toContain("Only you");
+    expect(said("module-ready")).not.toContain("Only owners");
     expect(query("module-ready-who")).toBeNull();
     await click("module-ready-done");
     await gone("module-ready");
@@ -322,11 +327,42 @@ describe("installing", () => {
     expect(document.activeElement).toBe(required("settings-discover-browse"));
   });
 
-  it("says when some of a returning module's access still waits", async () => {
-    await render(createModuleServer({ found: [{ ...OFFER, accessWaits: true }] }));
+  it("says when its new version gives people less than they had, and when some of it waits", async () => {
+    await render(
+      createModuleServer({ found: [{ ...OFFER, accessReturns: "part", accessWaits: true }] }),
+    );
     await click("install-announcements");
-    expect(said("module-change-waits")).toBe("Some access still waits for review.");
-    expect(query("module-change-returns")).toBeNull();
+    expect(said("module-change-returns")).toBe(
+      "Some people can’t do everything they could before.",
+    );
+    expect(said("module-change-waits")).toBe("Some access waits for review.");
+  });
+
+  it("says who can use it as the server has it afterwards, whatever was expected before", async () => {
+    // Everyone was to have their access again, and the server couldn't give it back.
+    const server = createModuleServer({ found: [{ ...OFFER, accessReturns: "all" }] });
+    await install(server);
+    installed(server, { accessGiven: false, accessWaits: true });
+    await shows("module-ready");
+    expect(said("module-ready")).toContain(
+      "Only owners can use it so far. Some access waits for review.",
+    );
+    expect(said("module-ready-who")).toBe("Review access");
+    await click("module-ready-who");
+    expect(history.pathname()).toBe("/settings/access/review");
+  });
+
+  it("claims nothing about who can use it when that couldn't be read, and still leads there", async () => {
+    const server = createModuleServer({ found: [{ ...OFFER, accessReturns: "all" }] });
+    await install(server);
+    installed(server, { accessWaits: true });
+    server.viewUnread = true;
+    await shows("module-ready");
+    expect(required("module-ready").textContent).toBe(
+      "Announcements is readyChoose who can use it",
+    );
+    await click("module-ready-who");
+    expect(history.pathname()).toBe("/settings/access");
   });
 
   it("shows the offer again when it isn't the one that was approved", async () => {

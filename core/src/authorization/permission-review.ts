@@ -14,6 +14,16 @@ import {
   withPlannedRecords,
 } from "./management-restoration.js";
 import {
+  concernsAnybody,
+  declarationUnderReview,
+  type HolderFacts,
+  type ModuleHolders,
+  moduleHolders,
+  type ReturningHolders,
+  type ReturningModule,
+  returningHolders,
+} from "./module-holders.js";
+import {
   type PermissionImpact,
   type PermissionImpactSource,
   permissionImpact,
@@ -27,6 +37,7 @@ import {
   type PermissionRecord,
   type PermissionRecordState,
   planPermissionReactivation,
+  readManagedScopeTypes,
   readPermissionRecords,
   relationshipGrantableOf,
   sameDeclaration,
@@ -149,14 +160,6 @@ export class PermissionReviewError extends Error {
   }
 }
 
-/** Who can use a module once it is back (ADR 0143 §8). */
-export interface ReturningAccess {
-  /** Somebody can again. */
-  readonly returns: boolean;
-  /** Somebody can't yet: a permission of it still waits for review. */
-  readonly waits: boolean;
-}
-
 export interface PermissionReview {
   /**
    * What waits for somebody, in permission-id order: every wider declaration, and a suspended
@@ -165,11 +168,14 @@ export interface PermissionReview {
   list(): Promise<readonly PermissionReviewItem[]>;
   /** One record's facts; `undefined` when it does not wait for a decision. */
   get(permission: PermissionId): Promise<PermissionReviewItem | undefined>;
-  /** For each of these modules that aren't installed, by id with the permissions that work again once it
-   * is: who can use it then (ADR 0143 §8). A module that has nothing suspended isn't in the answer. */
-  returningAccess(
-    modules: ReadonlyMap<string, readonly string[]>,
-  ): Promise<ReadonlyMap<string, ReturningAccess>>;
+  /** For each installed module, by id: who can use it now (ADR 0143 §8). One without a permission on
+   * record isn't in the answer. */
+  moduleHolders(): Promise<ReadonlyMap<string, ModuleHolders>>;
+  /** For each of these modules that aren't installed: who can use it once it is. One that has nothing
+   * suspended isn't in the answer. */
+  returningHolders(
+    modules: ReadonlyMap<string, ReturningModule>,
+  ): Promise<ReadonlyMap<string, ReturningHolders>>;
   /** Keep a suspended permission dormant: nothing changes; the decision is recorded. */
   keepDormant(input: {
     readonly permission: PermissionId;
@@ -205,16 +211,6 @@ function view(snapshot: PermissionDeclarationSnapshot): PermissionDeclarationVie
 function minus(left: readonly string[], right: readonly string[]): readonly string[] {
   const present = new Set(right);
   return Object.freeze(left.filter((value) => !present.has(value)));
-}
-
-/** Whether a permission with this impact gives anybody anything, or would once something else changes. */
-function concernsAnybody(impact: PermissionImpact): boolean {
-  return (
-    impact.baseline !== "restricted" ||
-    [impact.roles.direct, impact.roles.indirect, impact.accounts].some((n) => n > 0) ||
-    Object.values(impact.references).some((n) => n > 0) ||
-    Object.values(impact.ineffective).some((n) => n > 0)
-  );
 }
 
 function changesOf(
@@ -302,9 +298,7 @@ export function createPermissionReview(options: CreatePermissionReviewOptions): 
       .map((row) => row.permissionId as PermissionId);
     const { impact, scopeTypes: holderScopeTypes } = permissionImpact(
       record,
-      kind === "expansion" && record.pending !== null
-        ? record.pending
-        : (reactivated ?? record.approved),
+      declarationUnderReview(record, current),
       records,
       sources,
       options.declaredScopeTypes,
@@ -428,30 +422,49 @@ export function createPermissionReview(options: CreatePermissionReviewOptions): 
     return concernsAnybody(item.affects);
   }
 
+  /** The records there are, and every source of these modules' permissions. */
+  async function holderFacts(moduleIds: readonly string[]): Promise<HolderFacts> {
+    const modules = new Set<string | null>(moduleIds);
+    const records = await readPermissionRecords(options.db);
+    return {
+      declaredScopeTypes: options.declaredScopeTypes,
+      installedScopeTypes: options.scopeTypeOwners,
+      records,
+      // A permission is only ever implied by another one of its owner.
+      sources: await readPermissionImpactSources(
+        options.db,
+        records.filter((row) => modules.has(row.moduleId)).map((row) => row.permissionId),
+      ),
+    };
+  }
+
   const review: PermissionReview = {
-    returningAccess: async (modules) => {
+    moduleHolders: async () => {
       try {
-        const records = modules.size === 0 ? [] : await readPermissionRecords(options.db);
-        const asked = records.filter(
-          ({ moduleId, state }) => state !== "active" && moduleId !== null && modules.has(moduleId),
+        const facts = await holderFacts([...options.installedModules]);
+        return new Map(
+          [...options.installedModules].flatMap((id) => {
+            const holders = moduleHolders(id, declared, facts);
+            return holders === undefined ? [] : [[id, holders] as const];
+          }),
         );
-        const sources = await readPermissionImpactSources(options.db, [
-          ...new Set(asked.flatMap((row) => permissionImpactAsks(row, records))),
-        ]);
-        const answer = new Map<string, ReturningAccess>();
-        for (const row of asked) {
-          const moduleId = row.moduleId ?? "";
-          const works = modules.get(moduleId)?.includes(row.permissionId) === true;
-          // The scope types a removed module declares have no owner until it is back.
-          const { impact } = permissionImpact(row, row.approved, records, sources);
-          const known = answer.get(moduleId) ?? { returns: false, waits: false };
-          answer.set(moduleId, {
-            returns: known.returns || (works && impact.accounts > 0),
-            // What the review will list once the module is installed.
-            waits: known.waits || (!works && concernsAnybody(impact)),
-          });
-        }
-        return answer;
+      } catch {
+        throw new PermissionReviewError("PERMISSION_REVIEW_FAILED");
+      }
+    },
+    returningHolders: async (modules) => {
+      if (modules.size === 0) {
+        return new Map();
+      }
+      try {
+        const facts = await holderFacts([...modules.keys()]);
+        const managed = await readManagedScopeTypes(options.db);
+        return new Map(
+          [...modules].flatMap(([id, module]) => {
+            const holders = returningHolders(id, module, facts, managed);
+            return holders === undefined ? [] : [[id, holders] as const];
+          }),
+        );
       } catch {
         throw new PermissionReviewError("PERMISSION_REVIEW_FAILED");
       }

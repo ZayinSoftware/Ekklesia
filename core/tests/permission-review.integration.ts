@@ -510,26 +510,112 @@ describe.sequential("the administrator's review (ADR 0093)", () => {
         observed: [...core, declared(NOTES)],
         scopeTypeOwners: new Set(),
       });
+      /** Each comes back as it was, with these permissions given back. */
       const returning = async (modules: Readonly<Record<string, readonly string[]>>) =>
-        Object.fromEntries(await review.returningAccess(new Map(Object.entries(modules))));
+        Object.fromEntries(
+          await review.returningHolders(
+            new Map(
+              Object.entries(modules).map(([id, returns]) => [
+                id,
+                { declares: all.filter(({ moduleId }) => moduleId === id), returns },
+              ]),
+            ),
+          ),
+        );
       const everything = { calendar: [], people: [NOTES], songs: [SING, SEE], teams: [LEAD] };
       expect(await returning(everything)).toEqual({});
       await install.reconcile([...core, declared(NOTES)], "startup-without");
       expect(await returning(everything)).toEqual({
-        songs: { returns: false, waits: false },
-        teams: { returns: true, waits: false },
+        songs: { returns: "all", waits: false },
+        teams: { returns: "all", waits: false },
       });
-      // What wasn't active when its module was removed waits on, as the review will then list it.
+      // What wasn't active when its module was removed waits on.
       expect(await returning({ songs: [SING], teams: [] })).toEqual({
-        songs: { returns: false, waits: true },
-        teams: { returns: false, waits: true },
+        songs: { returns: "none", waits: true },
+        teams: { returns: "none", waits: true },
       });
       expect(await returning({})).toEqual({});
       // Access taken away while the module was gone doesn't come back with it.
       await roles.revokeAssignment({ actor, assignmentId: lees.id });
       expect(await returning({ teams: [LEAD] })).toEqual({
-        teams: { returns: false, waits: false },
+        teams: { returns: "none", waits: false },
       });
+      // Only of what is installed, and only of what has a permission.
+      expect(await review.moduleHolders()).toEqual(
+        new Map([["people", { given: true, waits: false }]]),
+      );
+    } finally {
+      await install.close();
+    }
+  });
+
+  it("says beforehand what a newer release's narrower and wider permissions then do, and afterwards what they did", async () => {
+    const install = await installation("newer");
+    try {
+      const [SING, LEAD, PLAN] = [P("songs.sing"), P("songs.lead"), P("songs.plan")];
+      const [team, choir] = ["songs.team", "songs.choir"];
+      const both = [...core, declared(SING), declared(LEAD, { scopes: [team, choir] })];
+      const first = [...both, declared(PLAN, { scopes: [team] })];
+      await install.reconcile(first, "startup-first");
+      const grants = createAuthorizationStore(install.db, {
+        installedScopeTypes: new Set([team, choir]),
+      });
+      for (const [permission, userId, scope] of [
+        [SING, ada, undefined],
+        [LEAD, sam, `${team}:1`],
+        [PLAN, lee, `${team}:1`],
+      ] as const) {
+        await grants.createGrant({
+          actor,
+          permission,
+          sourceKind: "explicit",
+          userId,
+          ...(scope === undefined ? {} : { scope: scope as AuthorizationScope }),
+        });
+      }
+      await install.reconcile(core, "startup-without");
+
+      const reviewOf = (observed: readonly ObservedPermission[], modules: readonly string[]) =>
+        createPermissionReview({
+          db: install.db,
+          installedModules: new Set(modules),
+          observed,
+          scopeTypeOwners: new Set(modules.length === 0 ? [] : [team, choir]),
+        });
+      const returns = [SING, LEAD, PLAN];
+      const newer = (observed: readonly ObservedPermission[]) => ({
+        declares: observed.filter(({ moduleId }) => moduleId === "songs"),
+        returns,
+      });
+      const beforehand = async (observed: readonly ObservedPermission[]) =>
+        (await reviewOf(core, []).returningHolders(new Map([["songs", newer(observed)]]))).get(
+          "songs",
+        );
+      expect(await beforehand(first)).toEqual({ returns: "all", waits: false });
+      // songs.sing is gone, songs.lead is narrower, and songs.plan is wider.
+      const second = [
+        ...core,
+        declared(LEAD, { scopes: [choir], version: "2.0.0" }),
+        declared(PLAN, { scopes: [team, choir], version: "2.0.0" }),
+      ];
+      expect(await beforehand(second)).toEqual({ returns: "part", waits: true });
+
+      // It is installed, and nothing is given back yet: what the owner sees if that never works.
+      await install.reconcile(second, "startup-second");
+      const review = reviewOf(second, ["songs"]);
+      expect((await review.moduleHolders()).get("songs")).toEqual({ given: false, waits: true });
+      await reactivatePermissionRecords(install.owner, {
+        observed: second,
+        selection: { permissionIds: returns },
+      });
+      expect((await review.moduleHolders()).get("songs")).toEqual({ given: true, waits: true });
+      expect((await review.list()).map(({ kind, permission }) => [permission, kind])).toEqual([
+        [PLAN, "expansion"],
+        [SING, "dormant"],
+      ]);
+      expect(await install.holds(ada, SING)).toBe(false);
+      expect(await install.holds(sam, LEAD, `${team}:1`)).toBe(false);
+      expect(await install.holds(lee, PLAN, `${team}:1`)).toBe(true);
     } finally {
       await install.close();
     }

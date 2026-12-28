@@ -16,7 +16,7 @@ export const OFFER = {
     { kind: "files" },
     { kind: "module", module: "signage", name: "Signage", required: false },
   ],
-  accessReturns: false,
+  accessReturns: "none",
   accessWaits: false,
   description: "Write announcements and choose when they show.",
   digest: "d".repeat(64),
@@ -35,12 +35,13 @@ const installed = (
   name: string,
   more: Partial<InstalledModule> = {},
 ): InstalledModule => ({
+  accessGiven: false,
+  accessWaits: false,
   id,
   name,
   neededBy: [],
   on: true,
   restartRequired: false,
-  restricted: true,
   screens: false,
   state: "running",
   update: null,
@@ -116,6 +117,8 @@ export interface ModuleServer {
   /** Where the open request stands; or no answer at all, the web server's own; or the API's, which can't
    * read what the server tells just now. */
   request: ModuleRequest | "away" | "unread" | undefined;
+  /** What there is can't be read just now, though the request can. */
+  viewUnread: boolean;
   /** The next answer to anything asked, instead of doing it. */
   refuse: { readonly status: number; readonly code?: string } | undefined;
   readonly reads: () => number;
@@ -176,6 +179,9 @@ export function createModuleServer(view: Partial<Served> = {}): ModuleServer {
           ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
           : Response.json(server.request);
       }
+      if (server.viewUnread) {
+        return Response.json({ code: "MODULE_INSTALLER_READ_FAILED" }, { status: 503 });
+      }
       reads += 1;
       return Response.json(server.view);
     }) as typeof fetch,
@@ -183,6 +189,7 @@ export function createModuleServer(view: Partial<Served> = {}): ModuleServer {
     refuse: undefined,
     request: undefined,
     view: { ...VIEW, ...view } as Served,
+    viewUnread: false,
   };
   return server;
 }

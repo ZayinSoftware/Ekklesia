@@ -68,12 +68,7 @@ export type ModuleDialog =
       readonly changed?: boolean;
     }
   | { readonly kind: "changing" }
-  | {
-      readonly kind: "ready";
-      readonly module: NamedModule;
-      /** Nobody else has been given access to it. */
-      readonly closed: boolean;
-    }
+  | { readonly kind: "ready"; readonly module: NamedModule }
   | { readonly kind: "failed"; readonly failure: ModuleChangeFailure };
 
 export type ModulesState =
@@ -294,11 +289,7 @@ export function useModuleInstaller(options: {
           shown?.kind !== "changing"
             ? shown
             : action?.kind === "install"
-              ? {
-                  closed: !action.module.accessReturns,
-                  kind: "ready",
-                  module,
-                }
+              ? { kind: "ready", module }
               : undefined,
         );
       }

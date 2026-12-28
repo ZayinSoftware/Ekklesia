@@ -46,7 +46,8 @@ taken out again by itself.
 Installed also says when a module has an update, and installs it when an owner asks; nothing updates by
 itself. An update that fails puts back the version before, with everything it had stored. After one that
 worked there is no way back to the old version yet, and the window says so first. Whoever could use a
-module that was removed can use it again once it is installed again.
+module that was removed can use it again once it is installed again, as far as its new version still has
+what they could do; the window says so first when it doesn't, and when some access waits for review.
 
 **For operators:**
 

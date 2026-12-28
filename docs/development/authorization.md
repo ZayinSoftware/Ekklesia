@@ -1181,9 +1181,18 @@ The single item is found either way, for the pages that link to one permission.
 **A removed module that is installed again** from the Dashboard gets back exactly the permissions that
 were active when it was removed there. The owner approves them with the module, by name
 ([the server's side](../../deploy/README.md#modules-from-the-dashboard)). The rest waits, and is on this
-list from then on. `returningAccess` tells the Dashboard beforehand, for each such module: `returns`,
-whether somebody can use it again at once, and `waits`, whether anything will wait. The server reads
-which permissions are active with `permission-records.js --active --module <id>`, which changes nothing.
+list from then on. The server reads which permissions are active with
+`permission-records.js --active --module <id>`, which changes nothing.
+
+**Who can use a module** is what the Dashboard says before and after installing one
+(`core/src/authorization/module-holders.ts`). Both answers apply the rules of the start and of a
+reactivation; neither is a second set of them:
+- **Before:** `returningHolders` works out the records as they will be with what the release to install
+  declares, which may be less or more than the removed one did. `returns` is `all` when whoever could use
+  the module has all of it again, `part` when somebody has less, and `none` when nobody could. `waits`
+  says whether a decision that concerns somebody will wait.
+- **After:** `moduleHolders` reads the records as they are, so an access that couldn't be given back shows
+  as that. `given`: somebody besides an owner can use it.
 
 **An item:**
 - **Identity:** `{ permission, moduleId, kind, state, registered }`.

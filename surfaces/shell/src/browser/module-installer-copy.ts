@@ -133,10 +133,23 @@ export const ACTION_COPY: Readonly<
 
 export const REMOVE_KEEPS = "What you wrote is kept, and comes back if you install it again.";
 
-/** Said before installing a module that was here before. */
-export const ACCESS_RETURNS = "Everyone who could use it before can use it again.";
-/** …where not all of its access was given when it was removed. */
-export const ACCESS_WAITS = "Some access still waits for review.";
+/** Said before installing a module that people could use when it was removed. */
+export const ACCESS_RETURNS: Readonly<Record<"all" | "part", string>> = Object.freeze({
+  all: "Everyone who could use it before can use it again.",
+  part: "Some people can’t do everything they could before.",
+});
+/** …before and after installing it. */
+export const ACCESS_WAITS = "Some access waits for review.";
+
+/** Who can use a module that was just installed, as the server has it now; nothing when it is given to
+ * somebody and nothing waits, or when that couldn't be read. */
+export function whoCanUse(module: InstalledModule | undefined): string | undefined {
+  const lines = [
+    ...(module?.accessGiven === false ? ["Only owners can use it so far."] : []),
+    ...(module?.accessWaits === true ? [ACCESS_WAITS] : []),
+  ];
+  return lines.length === 0 ? undefined : lines.join(" ");
+}
 
 /** Said before an update. */
 export const NO_WAY_BACK = "You can’t go back to the old version after this update.";

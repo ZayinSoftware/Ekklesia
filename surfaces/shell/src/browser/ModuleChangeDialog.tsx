@@ -1,6 +1,10 @@
 import { Badge, Button, Dialog, IconButton, InlineNotice } from "@ekklesia/ui";
 import { type ReactElement, type ReactNode, useRef } from "react";
-import type { ModuleInstaller, ModuleUpdate } from "../module-installer-protocol.js";
+import type {
+  InstalledModule,
+  ModuleInstaller,
+  ModuleUpdate,
+} from "../module-installer-protocol.js";
 import { ModuleIcon } from "./module-icon.js";
 import {
   ACCESS_RETURNS,
@@ -16,6 +20,7 @@ import {
   removeFirst,
   SLOW_LINE,
   stopsToo,
+  whoCanUse,
 } from "./module-installer-copy.js";
 import type {
   ModuleAction,
@@ -202,9 +207,9 @@ function AskDialog(props: {
           {NO_WAY_BACK}
         </Note>
       ) : undefined}
-      {action.kind === "install" && action.module.accessReturns ? (
+      {action.kind === "install" && action.module.accessReturns !== "none" ? (
         <Note icon="accessNames" testId="module-change-returns">
-          {ACCESS_RETURNS}
+          {ACCESS_RETURNS[action.module.accessReturns]}
         </Note>
       ) : undefined}
       {action.kind === "install" && action.module.accessWaits ? (
@@ -282,13 +287,20 @@ function ChangingDialog(props: {
 
 function ReadyDialog(props: {
   readonly name: string;
-  readonly closed: boolean;
+  /** As the server has it now; `undefined` when that couldn't be read. */
+  readonly module: InstalledModule | undefined;
   readonly onDismiss: () => void;
   readonly onOpen?: (() => void) | undefined;
+  readonly onReview?: (() => void) | undefined;
   readonly onWhoCanUse?: (() => void) | undefined;
 }): ReactElement {
+  const { module } = props;
   const primary = useRef<HTMLButtonElement>(null);
-  const who = props.closed ? props.onWhoCanUse : undefined;
+  const review = module?.accessWaits === true ? props.onReview : undefined;
+  // Nothing is left to do only when everyone who should can use it.
+  const who =
+    review ?? (module?.accessGiven === true && !module.accessWaits ? undefined : props.onWhoCanUse);
+  const description = whoCanUse(module);
   return (
     <Dialog
       actions={
@@ -300,7 +312,7 @@ function ReadyDialog(props: {
           <>
             {who === undefined ? undefined : (
               <Button data-testid="module-ready-who" onClick={who}>
-                Choose who can use it
+                {review === undefined ? "Choose who can use it" : "Review access"}
               </Button>
             )}
             {props.onOpen === undefined ? undefined : (
@@ -318,7 +330,7 @@ function ReadyDialog(props: {
       }
       className="ek-shell-module-dialog"
       data-testid="module-ready"
-      {...(props.closed ? { description: "Only you can use it so far." } : {})}
+      {...(description === undefined ? {} : { description })}
       onDismiss={props.onDismiss}
       open
       title={`${props.name} is ready`}
@@ -390,6 +402,8 @@ export function ModuleChangeDialog(props: {
   readonly view: ModuleInstaller;
   /** Opens the module, when the Dashboard has a page for it. */
   readonly onOpen: (moduleId: string) => (() => void) | undefined;
+  /** Opens Permission review, when this person may. */
+  readonly onReview: (() => void) | undefined;
   /** Opens Roles & Access, when this person may. */
   readonly onWhoCanUse: (() => void) | undefined;
 }): ReactElement | undefined {
@@ -413,14 +427,12 @@ export function ModuleChangeDialog(props: {
     case "ready":
       return (
         <ReadyDialog
-          closed={
-            dialog.closed &&
-            view.installed.some(({ id, restricted }) => id === dialog.module.id && restricted)
-          }
           key="ready"
+          module={view.installed.find(({ id }) => id === dialog.module.id)}
           name={dialog.module.name}
           onDismiss={controls.closeDialog}
           onOpen={props.onOpen(dialog.module.id)}
+          onReview={props.onReview}
           onWhoCanUse={props.onWhoCanUse}
         />
       );

@@ -37,7 +37,7 @@ import {
   type ModuleInstallerTiming,
   useModuleInstaller,
 } from "./module-installer-state.js";
-import { DISCOVER_VIEW_TITLE } from "./settings-catalog.js";
+import { DISCOVER_VIEW_TITLE, opensPermissionReview } from "./settings-catalog.js";
 import { ShellIcon } from "./shell-icons.js";
 
 /**
@@ -414,6 +414,7 @@ export function ModulesPage(props: ModulesPageProps): ReactElement {
           onOpen={(moduleId) =>
             hasPage(moduleId) ? go({ kind: "module", moduleId, path: "" }) : undefined
           }
+          onReview={opensPermissionReview(settings) ? go({ kind: "access-review" }) : undefined}
           onWhoCanUse={
             settings.sections.includes("access")
               ? go({ kind: "settings-section", section: "access" })

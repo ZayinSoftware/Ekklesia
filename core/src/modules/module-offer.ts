@@ -6,10 +6,12 @@ import {
   moduleManifestNavigation,
   namespaceOwnerOf,
   permissionIdSchema,
+  scopeTypeIdSchema,
   semanticVersionRangeSchema,
   semanticVersionSchema,
 } from "@ekklesia/contracts";
 import type { ReadonlyModuleManifest } from "./discovery.js";
+import { type ModulePermission, modulePermissions } from "./permissions.js";
 
 /**
  * What the server found when it looked for modules, and what became of what it was asked (ADR 0143
@@ -58,6 +60,8 @@ export interface ModuleDescription extends ModuleIntroduction {
   readonly platform: string;
   readonly icon?: ModuleNavigationIcon;
   readonly access: readonly ModuleAccess[];
+  /** What it declares: who can use it once it is installed again follows from it (ADR 0143 §8). */
+  readonly permissions: readonly ModulePermission[];
 }
 
 export interface ModuleOffer {
@@ -71,8 +75,8 @@ export interface ModuleOffer {
   readonly replaces: string | null;
   /** The migrations installing it applies, in order. */
   readonly migrations: readonly { readonly id: string; readonly sha256: string }[];
-  /** The permissions that work again with it: those that were active when it was removed here
-   * (ADR 0143 §8). Any other one that was suspended waits for review. */
+  /** The permissions given back with it: those that were active when it was removed here (ADR 0143 §8).
+   * Each works again as far as it still declares it; any other suspended one waits for review. */
   readonly returns: readonly string[];
 }
 
@@ -221,6 +225,7 @@ export function describeModule(manifest: ModuleManifest, target: string): Module
     platform: manifest.compatibility.platform,
     ...(icon === undefined ? {} : { icon }),
     access: moduleAccess(manifest),
+    permissions: modulePermissions(manifest),
   };
 }
 
@@ -329,10 +334,29 @@ const readAccess: Read<ModuleAccess> = (value) => {
   };
 };
 
+const readPermission: Read<ModulePermission> = (value) => {
+  const given = record(value, [
+    "id",
+    "baseline",
+    "description",
+    "scopes",
+    "implies",
+    "relationshipGrantable",
+  ]);
+  return {
+    id: permission(given.id),
+    baseline: oneOf(["public", "authenticated", "restricted"])(given.baseline),
+    description: words(240)(given.description),
+    scopes: listOf(contract(scopeTypeIdSchema))(given.scopes),
+    implies: listOf(permission)(given.implies),
+    relationshipGrantable: flag(given.relationshipGrantable),
+  };
+};
+
 const readDescription: Read<ModuleDescription> = (value) => {
   const given = record(
     value,
-    [...INTRODUCTION_KEYS, "target", "platform", "access"],
+    [...INTRODUCTION_KEYS, "target", "platform", "access", "permissions"],
     ["description", "icon"],
   );
   return {
@@ -341,6 +365,7 @@ const readDescription: Read<ModuleDescription> = (value) => {
     platform: contract(semanticVersionRangeSchema)(given.platform),
     ...(given.icon === undefined ? {} : { icon: icon(given.icon) }),
     access: listOf(readAccess)(given.access),
+    permissions: listOf(readPermission)(given.permissions),
   };
 };
 

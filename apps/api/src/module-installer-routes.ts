@@ -12,7 +12,7 @@ import {
   type AuthorizationPlatformOwnerPort,
   CORE_MODULES_LIFECYCLE_MANAGE,
   type PermissionReview,
-  type ReturningAccess,
+  type ReturningHolders,
 } from "@ekklesia/core/authorization";
 import {
   type DiscoveredModule,
@@ -35,6 +35,7 @@ import {
   type ModuleStorageAvailability,
   moduleAccess,
   newModuleRequestId,
+  observeModulePermissions,
   recordedModuleVersion,
   resolveModuleLifecycleView,
 } from "@ekklesia/core/modules";
@@ -110,8 +111,10 @@ export interface InstalledModuleView extends IntroducedModuleView {
   readonly restartRequired: boolean;
   /** Whether it shows on paired screens. */
   readonly screens: boolean;
-  /** Whether nobody but an owner can use it before being given access: every permission is restricted. */
-  readonly restricted: boolean;
+  /** Whether somebody besides an owner can use it now; also when it has no permission to give. */
+  readonly accessGiven: boolean;
+  /** Whether some access to it waits for review. */
+  readonly accessWaits: boolean;
   /** The installed modules that need it. */
   readonly neededBy: readonly NamedModuleView[];
   /** The newer version it can be updated to. */
@@ -124,9 +127,10 @@ export type FoundModuleView = IntroducedModuleView &
     | (ApprovedPackageView & {
         readonly state: "ready";
         readonly access: readonly ModuleAccessView[];
-        /** Whether people could use it before it was removed, and can again once it is installed. */
-        readonly accessReturns: boolean;
-        /** Whether some access to it waits for review also then. */
+        /** Whether whoever could use it before it was removed can again once it is installed: `all` of
+         * it, or not all (`part`); `none` when nobody could. */
+        readonly accessReturns: ReturningHolders["returns"];
+        /** Whether some access to it then waits for review. */
         readonly accessWaits: boolean;
       })
     | { readonly state: "needs-module"; readonly needs: readonly NamedModuleView[] }
@@ -168,7 +172,7 @@ export interface ModuleInstallerOptions {
 export interface CreateModuleInstallerRoutesOptions extends AuthorizationMiddlewareOptions {
   readonly installer: ModuleInstallerOptions;
   readonly platformOwners: AuthorizationPlatformOwnerPort;
-  readonly review: Pick<PermissionReview, "returningAccess">;
+  readonly review: Pick<PermissionReview, "moduleHolders" | "returningHolders">;
   readonly snapshot: ModuleLifecycleSnapshot;
   readonly store: ModuleLifecycleStore;
   readonly configuration: {
@@ -325,9 +329,10 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
     findings: ModuleFindings | undefined,
     named: (id: string) => NamedModuleView,
   ): Promise<readonly InstalledModuleView[]> => {
-    const [configuration, settings] = await Promise.all([
+    const [configuration, settings, holders] = await Promise.all([
       options.store.readConfiguration(),
       options.configuration.store.readSettings(),
+      options.review.moduleHolders(),
     ]);
     const access = new Map(
       [...manifests].map(([id, manifest]) => [id, requiredModules(moduleAccess(manifest))]),
@@ -345,15 +350,17 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
         }
         const { icon } = moduleManifestNavigation(manifest);
         const update = moduleUpdate(findings, manifest);
+        const { given = true, waits = false } = holders.get(view.moduleId) ?? {};
         return {
           ...introduce({ ...manifest, ...(icon === undefined ? {} : { icon }) }),
+          accessGiven: given,
+          accessWaits: waits,
           neededBy: [...access]
             .filter(([, needs]) => needs.includes(view.moduleId))
             .map(([id]) => named(id))
             .sort(byName),
           on: view.configured.enabled,
           restartRequired: view.restartRequired,
-          restricted: manifest.permissions.every(({ baseline }) => baseline === "restricted"),
           screens: manifest.entrypoints.display !== undefined,
           state: view.runtime.state,
           update: update === undefined ? null : viewOfUpdate(update, manifest, named),
@@ -364,13 +371,13 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
 
   const viewOfFinding = (
     finding: ModuleFinding,
-    returning: ReadonlyMap<string, ReturningAccess>,
+    returning: ReadonlyMap<string, ReturningHolders>,
     named: (id: string) => NamedModuleView,
   ): FoundModuleView => {
     switch (finding.state) {
       case "ready": {
         const { module } = finding.offer;
-        const { returns = false, waits = false } = returning.get(module.id) ?? {};
+        const { returns = "none", waits = false } = returning.get(module.id) ?? {};
         return {
           ...introduce(module),
           ...viewOfPackage(finding),
@@ -415,11 +422,12 @@ export function createModuleInstallerRoutes(options: CreateModuleInstallerRoutes
         openRequest(true),
       ]);
       const named = namesIn(modules);
-      const returning = await options.review.returningAccess(
+      const returning = await options.review.returningHolders(
         new Map(
-          available
-            ? modules.filter(isReady).map(({ offer }) => [offer.module.id, offer.returns] as const)
-            : [],
+          (available ? modules.filter(isReady) : []).map(({ offer: { module, returns } }) => [
+            module.id,
+            { declares: observeModulePermissions(module), returns },
+          ]),
         ),
       );
       return c.json(

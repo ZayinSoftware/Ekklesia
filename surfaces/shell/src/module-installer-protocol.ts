@@ -54,8 +54,10 @@ export interface InstalledModule extends IntroducedModule {
   /** The two disagree until the server starts again. */
   readonly restartRequired: boolean;
   readonly screens: boolean;
-  /** Whether nobody but an owner can use it before being given access. */
-  readonly restricted: boolean;
+  /** Whether somebody besides an owner can use it now; also when it has no permission to give. */
+  readonly accessGiven: boolean;
+  /** Whether some access to it waits for review. */
+  readonly accessWaits: boolean;
   readonly neededBy: readonly NamedModule[];
   readonly update: ModuleUpdate | null;
 }
@@ -63,9 +65,10 @@ export interface InstalledModule extends IntroducedModule {
 export interface ModuleOffer extends IntroducedModule, ApprovedPackage {
   readonly state: "ready";
   readonly access: readonly ModuleAccess[];
-  /** Whether whoever could use it before it was removed can again. */
-  readonly accessReturns: boolean;
-  /** Whether some access to it waits for review also then. */
+  /** Whether whoever could use it before it was removed can again: `all` of it, or not all (`part`);
+   * `none` when nobody could. */
+  readonly accessReturns: "all" | "part" | "none";
+  /** Whether some access to it then waits for review. */
   readonly accessWaits: boolean;
 }
 
@@ -222,20 +225,22 @@ function parseUpdate(value: unknown): ModuleUpdate {
 
 function parseInstalled(value: unknown): InstalledModule {
   const { introduction, rest } = introduced(value, [
+    "accessGiven",
+    "accessWaits",
     "neededBy",
     "on",
     "restartRequired",
-    "restricted",
     "screens",
     "state",
     "update",
   ]);
   return Object.freeze({
     ...introduction,
+    accessGiven: flag(rest.accessGiven),
+    accessWaits: flag(rest.accessWaits),
     neededBy: list(parseNamed, rest.neededBy),
     on: flag(rest.on),
     restartRequired: flag(rest.restartRequired),
-    restricted: flag(rest.restricted),
     screens: flag(rest.screens),
     state: oneOf(["running", "disabled", "blocked"] as const, rest.state),
     update: orNull(parseUpdate, rest.update),
@@ -259,7 +264,7 @@ function parseFound(value: unknown): FoundModule {
         ...introduction,
         ...parsePackage(rest),
         access: list(parseAccess, rest.access),
-        accessReturns: flag(rest.accessReturns),
+        accessReturns: oneOf(["all", "part", "none"] as const, rest.accessReturns),
         accessWaits: flag(rest.accessWaits),
         state: "ready",
       });

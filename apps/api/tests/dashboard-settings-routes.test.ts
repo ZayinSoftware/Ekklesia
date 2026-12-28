@@ -315,7 +315,15 @@ describe("GET /api/v1/dashboard/settings", () => {
       offer: {
         format: 1,
         migrations: [],
-        module: { access: [], id, name: id, platform: "*", target: "any", version: "9.0.0" },
+        module: {
+          access: [],
+          id,
+          name: id,
+          permissions: [],
+          platform: "*",
+          target: "any",
+          version: "9.0.0",
+        },
         prerelease: false,
         replaces,
         repository: `https://github.com/example-org/${id}`,

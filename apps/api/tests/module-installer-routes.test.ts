@@ -4,8 +4,8 @@ import path from "node:path";
 import {
   ANONYMOUS_PRINCIPAL,
   createAuthenticatedPrincipal,
-  EMPTY_MODULE_SECRET_SOURCE,
   type EkklesiaPrincipal,
+  EMPTY_MODULE_SECRET_SOURCE,
   parseModuleManifest,
 } from "@ekklesia/contracts";
 import { buildSecurityAuditEnvelope, type SecurityAuditRecordInput } from "@ekklesia/core/audit";
@@ -107,6 +107,14 @@ const MODULES = [
   }),
 ];
 
+const READ = {
+  baseline: "restricted",
+  description: "Read them",
+  id: "announcements.read",
+  implies: [],
+  relationshipGrantable: false,
+  scopes: ["announcements.board"],
+};
 const introduction = (id: string, name: string) => ({
   description: `What ${name} is for.`,
   id,
@@ -116,6 +124,7 @@ const introduction = (id: string, name: string) => ({
 const description = (id: string, name: string, access: readonly unknown[]) => ({
   ...introduction(id, name),
   access,
+  permissions: [READ],
   platform: ">=0.2.12 <0.3.0",
   target: "any",
 });
@@ -200,7 +209,8 @@ const tell = (id: string, change: Partial<ModuleRequestStatus>) =>
 function harness(
   change: {
     readonly record?: (record: SecurityAuditRecordInput) => Promise<unknown>;
-    readonly returning?: PermissionReview["returningAccess"];
+    readonly holders?: PermissionReview["moduleHolders"];
+    readonly returning?: PermissionReview["returningHolders"];
     readonly store?: ReturnType<typeof createInMemoryModuleLifecycleStore>;
   } = {},
 ) {
@@ -234,7 +244,10 @@ function harness(
       },
       platformOwners: { isActivePlatformOwner: isOwner },
       registry,
-      review: { returningAccess: change.returning ?? (async () => new Map()) },
+      review: {
+        moduleHolders: change.holders ?? (async () => new Map()),
+        returningHolders: change.returning ?? (async () => new Map()),
+      },
       runtime,
       snapshot: moduleLifecycleSnapshotFor(MODULES),
       storage: { providerConfigured: false },
@@ -299,7 +312,7 @@ describe("what there is", () => {
             // Neither installed nor found: named by its id.
             { kind: "module", module: "live-video", name: "Live video", required: false },
           ],
-          accessReturns: false,
+          accessReturns: "none",
           accessWaits: false,
           digest: DIGEST,
           migrations: 1,
@@ -316,13 +329,14 @@ describe("what there is", () => {
       ],
       installed: [
         {
+          accessGiven: true,
+          accessWaits: false,
           description: "What Countdown is for.",
           id: "countdown",
           name: "Countdown",
           neededBy: [],
           on: true,
           restartRequired: false,
-          restricted: false,
           screens: false,
           state: "running",
           update: {
@@ -346,13 +360,14 @@ describe("what there is", () => {
           version: "0.4.0",
         },
         {
+          accessGiven: true,
+          accessWaits: false,
           description: "What Signage is for.",
           id: "signage",
           name: "Signage",
           neededBy: [{ id: "countdown", name: "Countdown" }],
           on: true,
           restartRequired: false,
-          restricted: true,
           screens: true,
           state: "running",
           update: null,
@@ -392,8 +407,8 @@ describe("what there is", () => {
     expect(body.found).toEqual([]);
   });
 
-  it("says when who could use a module before can again, and when some access still waits", async () => {
-    const returns = ["announcements.read"];
+  it("says who can use a removed module once it is back, by what its new release declares", async () => {
+    const returns = [READ.id];
     const modules = [
       ready("countdown", "Countdown", "0.4.0", []),
       ready("announcements", "Announcements", null, [], {}, returns),
@@ -403,14 +418,31 @@ describe("what there is", () => {
       JSON.stringify({ ...FINDINGS, modules }),
     );
     const returning = vi.fn(
-      async () => new Map([["announcements", { returns: true, waits: true }]]),
+      async () => new Map([["announcements", { returns: "part", waits: true } as const]]),
     );
     const { body } = await harness({ returning }).get();
     expect(body.found).toMatchObject([
-      { accessReturns: true, accessWaits: true, id: "announcements" },
+      { accessReturns: "part", accessWaits: true, id: "announcements" },
     ]);
-    // Only of what isn't installed: an update takes nobody's access away.
-    expect(returning).toHaveBeenCalledWith(new Map([["announcements", returns]]));
+    const { id, ...declaration } = READ;
+    const declares = [
+      {
+        declaration: { ...declaration, moduleVersion: "0.1.0" },
+        moduleId: "announcements",
+        permissionId: id,
+      },
+    ];
+    // Only of what isn't installed.
+    expect(returning).toHaveBeenCalledWith(new Map([["announcements", { declares, returns }]]));
+  });
+
+  it("says who can use an installed module as it is now", async () => {
+    const holders = async () => new Map([["signage", { given: false, waits: true }]]);
+    expect((await harness({ holders }).get()).body.installed).toMatchObject([
+      // Nothing of its is on record: then nobody is said to be without access.
+      { accessGiven: true, accessWaits: false, id: "countdown" },
+      { accessGiven: false, accessWaits: true, id: "signage" },
+    ]);
   });
 
   it("offers nothing where no installer listens, and nothing before the first look", async () => {
