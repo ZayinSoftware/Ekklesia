@@ -142,6 +142,7 @@ services.delivery.email.send(transaction, {
   recipient,      // a one-time handle, never an address (ADR 0150 §3)
   content,        // subject, HTML, plain text, attachments
   personal,       // whether the content holds details of this recipient (ADR 0150 §3)
+  approval,       // the module's own reference to the exact version that was approved
   notBefore,      // optional: at most one hour ahead
   expiresAt,      // required: after this it must not go out (§7)
   approvedBy,     // the account, or the standing rule, that allows it
@@ -158,8 +159,22 @@ services.delivery.email.send(transaction, {
 - **What was handed over can't be edited,** only cancelled while it waits. Core seals the content
   together with the delivery and its handle, so one person's text can't be paired with another's address
   in the queue.
-- **A module that handed something over keeps watching it.** When what the message is about changes, it
-  cancels what still waits.
+- **Core asks whether the approval still holds,** right before every submission and every repeat. A message
+  can wait in the queue for days, and what it is about can change in that time. Watching and cancelling
+  alone would leave a gap between the change and the moment the module notices it:
+  - A module that sends gives Core a function for this at `register`, as People does (0150 §3). Core passes
+    it the `approval` it was handed.
+  - **The module answers from what is true now,** not from what it noticed last. It asks the module that
+    owns the record whether the approved revision is still the current one, and compares what DESIGN §18A.6
+    lists.
+  - The answer is *holds*, or *ended* with a reason. *Ended* makes the message *Not sent*.
+  - **Anything else is not a yes.** An error, a timeout, or a module that isn't running, the sending one or
+    the one that owns the record, leaves the message waiting, until its deadline at most.
+- **Where the line is.** Core records that a submission begins only after all checks, under a lock on that
+  delivery. A change that was stored before Core asked stops the message. One stored after that doesn't, as
+  with Undo. `cancel` takes the same lock and answers *cancelled* or *too late*, so a module always knows
+  which it was.
+- A module still cancels what waits as soon as it notices a change, so that staff see it at once.
 - Core sends the queue from the API process, with a claim that one process holds, as the event log's
   delivery does ([0085](0085-account-event-trust-boundaries.md)).
 
@@ -202,9 +217,9 @@ services.delivery.email.send(transaction, {
 - **Before each submission Core records that it begins.** If the process ends before the answer is
   recorded, the message becomes `unknown`, not `queued`.
 - **Core repeats a submission by itself only when it is certain that the message was not taken:** *not
-  sent*, or *refused for now*. It waits longer each time, asks for the recipient again each time (ADR
-  0150 §3), and stops at `expiresAt`. An *uncertain* one is repeated only when the provider declares
-  repeat-safe submission, within the time it states.
+  sent*, or *refused for now*. It waits longer each time, asks again each time about the approval (§5) and
+  the recipient (ADR 0150 §3), and stops at `expiresAt`. An *uncertain* one is repeated only when the
+  provider declares repeat-safe submission, within the time it states.
 - **`unknown` ends only with evidence that it was taken:** a report or a found record that carries its
   delivery id. **A lookup that finds nothing changes nothing.**
 - **A person may send an `unknown` one again,** after reading that the recipient may get it twice. That is
@@ -252,12 +267,12 @@ because a limit was reset.
   wait until when, and how many would then be too late. So staff learn it before they press Send.
 - A sudden large send, far above what the church normally sends, is held until a person confirms it.
 
-**Account mail can't be locked out by any of it.** Someone who can't reset a password can't fix a limit
-either.
+**None of Ekklesia's own limits can lock out account mail.** Someone who can't reset a password can't fix a
+limit either.
 
-- **Nothing that stops church mail stops account mail:** not a limit, an amount of money, a pause, a held
-  send, a switched-off kind, or an opt-out mark of Core's (ADR 0150 §4). It isn't in the queue, so it waits
-  behind nothing.
+- **Nothing in Ekklesia that stops church mail stops account mail:** not a limit, an amount of money, a
+  pause, a held send, a switched-off kind, or an opt-out mark of Core's (ADR 0150 §4). It isn't in the
+  queue, so it waits behind nothing.
 - **A quota shared at the provider is kept from running out.** When both routes use one provider or one
   mail server, church mail stops before the daily limit that the provider's module or the owner states,
   and the rest is left for account mail. If the provider refuses all the same, Core's own SMTP is used
@@ -265,9 +280,13 @@ either.
 - **No total for the whole installation stops it.** Anyone can open the sign-in page, so such a total
   would let a stranger lock everybody out. Its limits against abuse are per visitor, as today (0038), and
   per account. An unusual total warns the owner and stops nothing.
-- **When both routes use one provider, Settings → Email says what that means:** a provider that blocks a
-  church for its newsletter blocks its password resets as well. The owner decides.
-- What needs no email at all stays: the owner's reset at the terminal (0117).
+- **What Ekklesia can't promise** is a provider's part. A provider that blocks a church for its newsletter
+  blocks its password resets as well, when both routes use it. Settings → Email says so when the owner
+  chooses the same one twice, and the owner decides.
+- **So there are two ways out that don't depend on that provider:** Core's own SMTP, where it is set up as
+  another service (§2), and recovery without any email: the owner's reset at the terminal (0117), and for
+  everyone else the one-time reset that ROADMAP §3.3 asks for. Until that one is built, an installation
+  whose only mail service is blocked can recover the owner's Account and no other.
 
 ### 9. Restores and moves
 
@@ -300,6 +319,7 @@ between modules.
 | How long the undo time is, and how long a queue waits before a retry | 30 seconds; 1, 5, 15, then 60 minutes |
 | The longest deadline | Seven days after the handover. A longer wait belongs in the module's schedule |
 | How much of a shared daily quota is left for account mail | A tenth, and at least 100 messages |
+| Whether one answer about an approval may serve several messages of the same approval (§5) | Yes, for those Core submits within the next ten seconds. For a large send this saves thousands of questions, and moves the line by that much |
 | Reports without a public address, as in a local installation | Ask the provider now and then where it can be asked; otherwise *Sent* stays |
 | What a normal and a sudden large send is | Decided with real use |
 | Who gets a reply to a text, for a shared inbox later | Core passes it on, People says whose number it is, and Communications holds the inbox. A decision of its own, when it is built |
@@ -319,13 +339,18 @@ between modules.
 - A provider for tests that can be told to answer each of the four ways, to stop in between, and to send
   reports late, twice, in the wrong order, or never.
 - The process is ended at every step around a submission: nothing is ever submitted twice.
+- **The queue is paused, the record behind a waiting message is changed, and the queue is released before
+  any watcher has run:** nothing leaves. The same with a message that waits for a repeat, with the owning
+  module stopped, and with an answer that never comes.
+- A cancellation and a submission at the same moment: either nothing leaves and the module is told
+  *cancelled*, or it is told *too late*.
 - The module's transaction is rolled back, and the process ended, at every step of a handover: there is
   never a module's record without its delivery, or the reverse. The same portion handed over twice makes one
   delivery each.
 - A send that meets a limit, with a deadline before the limit resets: nothing goes out afterwards, and
   every message says why.
 - Church mail has used up every limit, is paused, and has marked the owner's address: the owner's password
-  reset still arrives.
+  reset still goes out.
 - A restored backup with waiting messages sends none.
 - With every module stopped, a password reset arrives.
 - Core's source has no provider's name in it.

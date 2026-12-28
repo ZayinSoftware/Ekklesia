@@ -142,12 +142,13 @@ whatever was checked before:
 | 1. This installation may send (0148 §9), and the route is ready | Yes | Yes | Yes | Yes |
 | 2. The module still runs, its kind is on, and it still has the sender | Yes | Yes | Yes | Core's own mail |
 | 3. The deadline hasn't passed (0148 §7) | Yes | Sent at once or not at all | Yes | The link's own life |
-| 4. People says yes, with preferences, consent, and safeguarding as they are now | Yes | Yes, except consent | The Account's own email | Doesn't depend on People |
-| 5. The address carries no mark of Core's for this class (§5) | Yes | Yes | Yes | **A mark never stops it** |
-| 6. No limit is reached | Yes | Its own (0151 §3) | Yes | Its own, never those of church mail (0148 §8) |
+| 4. The sending module says that the approval still holds (0148 §5) | Yes | No approval | No approval | No approval |
+| 5. People says yes, with preferences, consent, and safeguarding as they are now | Yes | Yes, except consent | The Account's own email | Doesn't depend on People |
+| 6. The address carries no mark of Core's for this class (§5) | Yes | Yes | Yes | **A mark never stops it** |
+| 7. No limit is reached | Yes | Its own (0151 §3) | Yes | Its own, never those of church mail (0148 §8) |
 
 - **A check can only take a recipient away or hold the message.** It never adds someone, and never changes
-  the text.
+  the text. A question without an answer holds it, too.
 - **A mark doesn't stop account security,** because someone who unsubscribed from a newsletter must still
   be able to reset a password. Such mail leaves only when someone enters that address to sign in, to
   register, or to invite, or to warn its owner.
@@ -251,7 +252,7 @@ collect consent in the first release of texting; two-way texts planned, not buil
 | --- | --- |
 | How long delivery records stay | 13 months. The handle goes when the delivery leaves the queue |
 | How long an approval may wait before its handles are made again | 90 days |
-| When a person counts as having confirmed an address | They answered a check (ADR 0151), or changed it themselves while signed in. For People's design |
+| When a person counts as having confirmed an address | They answered a check for that entry of their record (ADR 0151 §1), or changed it themselves while signed in. For People's design |
 | Whether an old number is confirmed again before a personal text | Yes, after 18 months without a sign of life from it. US carriers give numbers to new people, and the caller [needs the new holder's consent](https://www.fcc.gov/reassigned-numbers-database) |
 | Announcements by email: until someone says stop, or only after they agreed | The church chooses. Laws differ by country, and Ekklesia gives no legal advice |
 | Someone who signs up on a public form and isn't in People | People keeps them as a contact waiting to be matched. For People's design |

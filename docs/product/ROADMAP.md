@@ -231,7 +231,7 @@ Decided by the maintainer on 2026-12-27. What it means for the people who use it
 - **The platform owns** delivery routes, approved senders, the choice of provider, limits and spending, the storage of credentials, and whether a provider is ready. **A provider module owns** its own settings page, its guided connection, and what its service needs. Both are reached from Settings.
 - **Providers.** Twilio SendGrid is the first email API to be connected. Plain SMTP and the guided Google connection ([#301](https://github.com/ZayinSoftware/Ekklesia/issues/301)) stay. No church has to subscribe to a provider to send email. A provider is built when a church needs it, not to complete a list (PRINCIPLES §18).
 - **Account email** (verification, invitations, password resets) has a route of its own, which the church sets up and which depends on no module.
-- Ekklesia sets no email allowance. Provider quotas, the limits an administrator sets, and abuse prevention still apply. None of them can stop account email, and a message held back past its time is reported as not sent, never sent late.
+- Ekklesia sets no email allowance. Provider quotas, the limits an administrator sets, and abuse prevention still apply. No limit set for church email stops account email. Ekklesia can't promise that for a provider that both share, so account email has a fallback of its own, and recovery that needs no email stays (ADRs 0117 and 0148 §8). A message held back past its time is reported as not sent, never sent late.
 - **Nothing is sent by itself** unless the church switched that on for that kind of message. Publishing a schedule prepares a draft.
 - Texts stay in Stage 11A (§17A), and 1.0 doesn't require them.
 

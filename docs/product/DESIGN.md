@@ -2196,7 +2196,7 @@ Modules supply the details a message can use. There is no fixed list in the prod
 
 ## 18A.5 Sending and results
 
-- The church chooses its providers. Account email, such as a password reset, and church email may use different ones (ROADMAP §3.3). Account email works whatever happens to church email.
+- The church chooses its providers. Account email, such as a password reset, and church email may use different ones (ROADMAP §3.3). No limit, pause, or opt-out that the church sets for church email stops account email. When both go through the same provider, that provider can still block both. The product says so where the provider is chosen, uses the church's own mail server instead where one is set up, and keeps a way to recover an account that needs no email.
 - The product sets no email allowance. It respects the provider's limits and those an administrator sets for sending or spending, and it prevents abuse.
 - **Undo works for a short time after Send, before the message leaves.** The product never suggests that it can take back a message that has gone out.
 - **Results say what is known, and no more:** Waiting, Sent, Delivered, Not delivered, Not sent with the reason, or We can't tell. *Sent* means that the provider took the message. It is not called delivered.
@@ -2237,7 +2237,7 @@ An approval keeps, and the message's history shows:
 
 Staff see what changed, and approve it again with one action. Only the details marked as filled in when it is sent may differ from what was approved.
 
-**Just before sending** the product checks again who may receive it: consent, preferences, permissions, safeguarding, and opt-outs. That check only takes someone out or stops the message. It never adds anyone, and never changes the text.
+**Just before sending** the product checks two things again: that the approval still holds, so that nothing it is about has changed in the meantime, and who may receive the message: consent, preferences, permissions, safeguarding, and opt-outs. When the first can't be established, the message is not sent. That check only takes someone out or stops the message. It never adds anyone, and never changes the text.
 
 **Sending without a person** happens only where the church switched it on, for that one kind of message, such as "Send the schedule when it is published". It is off at first, and the product never switches it on or suggests that it did. Switching it on is the deliberate act that §2.8 asks for. The switch shows who turned it on, and the message still gets the checks above.
 
@@ -2248,7 +2248,7 @@ Staff see what changed, and approve it again with one action. Only the details m
 - **Texts need the person's agreement.** Ekklesia records what they agreed to, when, and how: on a web form, on paper, in conversation, or by text. Having a number is not agreement.
 - **Texting comes with a way to agree to it.** Its first release has at least one practical way to collect consent that can be shown to others, such as a public form to sign up for texts (ROADMAP §17A).
 - STOP and HELP are answered, and an opt-out stays when the church changes its provider.
-- Someone who unsubscribes from a newsletter still gets what they take part in, such as their schedule, and can always reset their password.
+- Someone who unsubscribes from a newsletter still gets what they take part in, such as their schedule, and unsubscribing never stops a password reset.
 - **Private content does not follow a changed address by itself.** When someone's address or number changes after a message was approved, and they have not confirmed the new one, a message with personal details is not sent there. Staff see it, and decide.
 - **Checking that a number belongs to someone** is about contact details, nothing else. It does not turn on signing in by phone, a code by text at sign-in, or another way to recover an account, and it is not agreement to be texted.
 - Staff can see before sending how many people will not get a message and why, within what they are allowed to know. A safeguarding reason is only ever shown as "may not be contacted".

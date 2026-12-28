@@ -46,15 +46,28 @@ People makes the code, keeps what is needed to compare it, decides, and records 
 own tables. **Core learns nothing new:** no number, no code, no "verified". It delivers one more class of
 message.
 
-- **The code:** six random digits. It works once, for ten minutes, for one number and one purpose. A new
-  code ends the one before. Five wrong tries end it too.
+- **The code:** six random digits. It works once, for ten minutes. A new code for the same subject ends the
+  one before. Five wrong tries end it too.
+- **A check belongs to a subject, not only to a number.** People stores with it what it was started for,
+  and the subject is one of two:
+  - **An entry in a person's record:** that person, that contact entry, and the entry's revision.
+  - **One sign-up on a public form:** that attempt, and the number typed in it.
+- **The answer counts only for that subject.** It has to come through the check it was made for: the page or
+  sign-up that started it, which carries a secret of its own, never the number alone. Two checks for the
+  same number, for two records or two sign-ups, have two codes, and one says nothing about the other.
+- **Confirming is one step in the database.** People uses up the code and marks the entry only if the entry
+  still has the revision the check was started for. If the number was edited, moved to someone else, removed,
+  or the record was merged or deleted in the meantime, the check is over, and nothing is confirmed.
+- **A confirmed sign-up confirms no record.** When staff match it to a person later, the consent and the
+  number are added as what they are. Whether that person's entry then counts as confirmed is a check of its
+  own.
 - **Kept only as a token** made with a key (0081 §5), never readable. A plain hash of six digits can be
   guessed in a moment.
 - **The answer is the same** whether the number is known, new, or blocked, so a form can't be used to find
   out who is in People.
 - **The result** is "this number was confirmed, then and in this way", on that number. Changing the number
-  removes it. A confirmed number may get personal messages that were approved before the change (ADR 0150
-  §3).
+  removes it. Because a number that a person confirmed may get personal messages approved before the change
+  (ADR 0150 §3), only a confirmation of that very entry, in that revision, counts there.
 - **Checking waits until texting works.** The public form that collects consent has to be open before a
   carrier lets the church send its first text (ADR 0150 §5). Until then a number is "not checked yet", and
   gets nothing.
@@ -116,6 +129,12 @@ built. Checking an extra email address the same way is possible, and waits for a
 ## How it would be proven
 
 - Tests for a wrong, late, used, replaced and guessed code, and for every limit.
+- **Stale and simultaneous checks:** the number is edited while its code is on the way; two records and two
+  sign-ups check the same number at once and swap their codes; the same code is sent twice at the same
+  moment; the record is merged before the answer. At most the subject that started a check is confirmed, once,
+  and an entry that changed never is.
+- A personal message approved for the old number isn't sent to a new one that was confirmed for another
+  record or sign-up.
 - After a number is confirmed: the Account, its sign-in methods, its recovery and the consent record are
   the same as before.
 - Core's test for 0074 passes unchanged. Better Auth's list of plugins doesn't change.
