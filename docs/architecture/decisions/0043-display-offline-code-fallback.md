@@ -1,6 +1,9 @@
 # 0043: The display caches its shell and declared code, and nothing else
 
 - Status: Accepted
+- Amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md) (2026-12-28), once it is
+  built, *Network first, always*: a proxy's `502`, `503` or `504` for the shell or the declared code counts
+  as a failed fetch, so the stored copy is used. What is stored, and what never is, is unchanged.
 - Date: 2026-08-27
 - Supersedes: none
 - Related: [ADR 0025](0025-trusted-module-ui-asset-publication.md),
