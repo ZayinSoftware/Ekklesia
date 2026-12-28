@@ -181,7 +181,12 @@ behind.
 | A module is removed | After its package is gone: its login is closed |
 | A change of modules is undone | After the tables came back from the copy, before the API starts. The journal has the step, so a power cut doesn't skip it |
 | A backup is restored | Backups hold no roles and no rights. The restore already provisions before and after, so older backups work too |
-| A server goes back to the release before | That release's own provisioning gives everything back to the shared roles. It closes the modules' logins, because it knows the marker |
+| A server goes back to the release before | That release's own provisioning gives everything back to the shared roles. From every other role that has the marker it takes each right on this database: to connect to it, and on everything in it |
+
+**After going back, a module's login still exists and isn't disabled.** The release before doesn't know what
+it is for. It can't connect to the installation's database any more, and has no right and no membership left.
+It can still sign in to the server's own `postgres` database, as every login can, where Ekklesia keeps
+nothing. Provisioning gives it its rights again when the server comes forward.
 
 `migrations:apply` never makes a role. If one is missing, it changes nothing and names the step to run.
 
@@ -206,10 +211,20 @@ it. What was missing is who asks.
 - **Core hands each module its own copy of a capability,** made for it. Its functions call the
   original's, and Core knows for as long as the call runs which module made it and for which request. A
   module can't leave its name out or use another's.
+- **Another module's information is given out only in the answer to such a call,** so there is always a
+  module that asked. When one question leads to another, each names the module that asked it, and all of
+  them the request that began it.
 - **A capability's implementation is a plain object** whose functions are the questions it answers. Its
-  other values are handed on as they are.
-- **Core sees the call, not what comes after it.** An object or a callback that a capability returns or
-  is given is outside this. New capabilities between modules should take and return plain data.
+  other values only describe the interface, such as its version: text, numbers, and yes or no. Core reads
+  them once, when the module registers, and refuses a module that puts anything else there.
+- **An object with functions, or a callback, that a call returns or is given may not be a way around
+  this.** What goes through it later has to be attributed as a call is, to the module that asks and to the
+  request, and meet what the audit asks of each access. Core has nothing yet that does this. Until it has:
+  - a capability that gives out personal information takes and returns plain data only, without exception;
+  - so does every other new capability, unless a decision of its own says why not.
+- **One capability already takes callbacks,** and stays: `signage.content-providers`, through which
+  Announcements gives Signage its slides. They hand on only what a church shows on its screens, and may not
+  carry anything else. The daily number doesn't have them.
 
 **What the security audit gets:**
 
@@ -255,11 +270,15 @@ It is built for 0.2.15, in this order, each its own pull request:
    installer, Doctor (§1 to §3, §6, §7). Module tables still belong to the owner role;
 4. each module's `_tables_` role, which takes over its tables, and module migrations as the module (§5),
    with what a restore and an undone change need for that (§6);
-5. who asks, and its records (§8).
+5. who asks, and its records (§8). Its proofs include a question that leads to another, and requests at
+   the same time: each call names the module that asked it and the request that began it, and nothing of
+   one request shows in another.
 
 - **Parts 3 and 4 are each proven** on the real installer: an upgrade from the release before with all
   first-party modules and their data, going back to that release and forward again, a restore of an older
-  backup, and a change of modules that is undone.
+  backup, and a change of modules that is undone. The release before is the published one, with its own
+  installer and image. After going back, the proof looks at the roles themselves: which can sign in, and
+  what each can reach.
 - **Encryption for modules** isn't on `main` yet. What it does with a module's stored values goes through
   that module's connections, whichever of the two merges first. This decision settles nothing else about
   its interface.
@@ -311,9 +330,10 @@ Calendar:
   the end left nothing. Attempts on another module's table, on accounts, on another role, and to commit
   were refused. A foreign key's check needs the role to keep `USAGE` on schema `public`.
 - **Existing data.** Handing over a 1.2 GB table took about 1 ms, and 60 tables took 11 ms.
-- **Back and forward.** After the tables were handed over, today's provisioning, unchanged, gave all of
-  them back to the shared roles and closed the modules' logins. Handing them over again worked. So did a
-  restore without roles, and tables put back by the owner role.
+- **Back and forward.** After the tables were handed over, the provisioning of release 0.2.13 gave all of
+  them back to the shared roles. The modules' logins still existed, and were refused by the database.
+  Handing everything over again worked. So did a restore without roles, and tables put back by the owner
+  role.
 - **Who asks.** Two people using one capability at once were told apart, and so was the module that asked,
   at 0.15 µs a call. A connection takes about 3 ms to open.
 
