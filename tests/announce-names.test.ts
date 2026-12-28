@@ -1,8 +1,12 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { EventEmitter } from "node:events";
+import type { networkInterfaces } from "node:os";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AnnouncedName,
   type Asker,
+  askNetwork,
   type HeardMessage,
+  interfaceOf,
   onNetwork,
   readMessage,
   StorageFound,
@@ -24,6 +28,37 @@ const PHONE: Asker = { address: "192.168.1.77", port: 5353 };
 const DEVICE6: Asker = { address: "fe80::44%eth0", port: 5353 };
 const PROGRAM: Asker = { address: "192.168.1.78", port: 40_001 };
 const [A, NSEC, AAAA, ANY] = [1, 47, 28, 255];
+
+/** This host's interfaces, and what the devices on the network of the asked one say to each question. */
+const host = vi.hoisted(() => ({
+  interfaces: {} as ReturnType<typeof networkInterfaces>,
+  says: [] as { bytes: Buffer; from: { address: string; port: number } }[],
+}));
+vi.mock("node:os", async (original) => ({
+  ...(await original<typeof import("node:os")>()),
+  networkInterfaces: () => host.interfaces,
+}));
+vi.mock("node:dgram", () => ({
+  createSocket: ({ type }: { type: string }) => {
+    const socket = new EventEmitter();
+    const nothing = () => undefined;
+    return Object.assign(socket, {
+      addMembership: nothing,
+      bind: (_port: number, _address: string, then: () => void) => then(),
+      close: (then: () => void) => then(),
+      send: () => {
+        for (const { bytes, from } of host.says) {
+          if (from.address.includes(":") === (type === "udp6")) {
+            socket.emit("message", bytes, from);
+          }
+        }
+      },
+      setMulticastInterface: nothing,
+      setMulticastLoopback: nothing,
+      setMulticastTTL: nothing,
+    });
+  },
+}));
 
 const hex = (...parts: string[]) => Buffer.from(parts.join("").replaceAll(" ", ""), "hex");
 /** `church.local`, as a message writes it. */
@@ -420,5 +455,35 @@ describe("the network", () => {
     expect(onNetwork(OURS, "255.255.255.0", "192.168.2.20")).toBe(false);
     expect(onNetwork("172.20.3.4", "255.255.0.0", "172.20.250.1")).toBe(true);
     expect(onNetwork("200.1.1.1", "255.255.255.0", "201.1.1.1")).toBe(false);
+  });
+
+  const four = (address: string) => ({ address, family: "IPv4", netmask: "255.255.255.0" });
+  const six = (address: string) => ({ address, family: "IPv6", netmask: "ffff:ffff:ffff:ffff::" });
+  const interfaces = (all: Record<string, object[]>) => all as typeof host.interfaces;
+
+  it("is one interface's, whose IPv6 addresses alone are this host's own there", () => {
+    const all = interfaces({
+      eth0: [four("192.168.1.10"), six("fe80::10"), six("fd00:1:2::10")],
+      // A second IPv4 address of eth0's, as some systems list it.
+      "eth0:1": [four(OURS)],
+      eth1: [four("10.0.0.5"), six(OWN6)],
+      eth2: [four("10.0.1.5")],
+    });
+    const first = { addresses6: ["fe80::10", "fd00:1:2::10"], name: "eth0" };
+    expect(interfaceOf("192.168.1.10", all)).toEqual(first);
+    expect(interfaceOf(OURS, all)).toEqual(first);
+    expect(interfaceOf("10.0.0.5", all)).toEqual({ addresses6: [OWN6], name: "eth1" });
+    expect(interfaceOf("10.0.1.5", all)).toEqual({ addresses6: [], name: "eth2" });
+    expect(interfaceOf(OTHER, all)).toEqual({ addresses6: [], name: undefined });
+  });
+
+  it("has another device's address there, although this host has the same one on another link", async () => {
+    const asked = async () => [...(await askNetwork(OURS, ["church.local"], 10)).values()][0];
+    host.says = [{ bytes: reply6(OWN6), from: { address: `${OWN6}%eth0`, port: 5353 } }];
+    host.interfaces = interfaces({ eth0: [four(OURS), six("fe80::10")], eth1: [six(OWN6)] });
+    expect(await asked()).toEqual(new Set([OWN6]));
+    // On the same link it is this host itself.
+    host.interfaces = interfaces({ eth0: [six(OWN6)], "eth0:1": [four(OURS)] });
+    expect(await asked()).toEqual(new Set());
   });
 });

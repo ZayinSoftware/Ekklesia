@@ -1,21 +1,28 @@
 // TEST-ONLY: a device with no IPv4 address that has a name already. It hears and answers multicast DNS
 // over IPv6 alone, as such a device does (scripts/test-installer.sh, private-ca).
 //
-//   node ipv6-device.mjs <interface> <name>.local
+//   node ipv6-device.mjs <interface> <its IPv6 address, with a ::> <name>.local
 import { createSocket } from "node:dgram";
 
-const [device, name] = process.argv.slice(2);
+const [device, address, name] = process.argv.slice(2);
 const u16 = (value) => Buffer.from([value >> 8, value & 255]);
 const nameBytes = Buffer.concat([
   ...name.split(".").map((label) => Buffer.from([label.length, ...Buffer.from(label)])),
   Buffer.from([0]),
 ]);
+const [before, after] = address.split("::").map((part) =>
+  part
+    .split(":")
+    .filter(Boolean)
+    .map((group) => Number.parseInt(group, 16)),
+);
+const zeros = Array(8 - before.length - after.length).fill(0);
 const AAAA = 28;
-// One answer: the name's IPv6 address, fd00:1:2::44, for two minutes.
+// One answer: the name's address, for two minutes.
 const answer = Buffer.concat([
   ...[0, 0x8400, 0, 1, 0, 0].map(u16),
   ...[nameBytes, u16(AAAA), u16(0x8001), u16(0), u16(120), u16(16)],
-  Buffer.from("fd000001000200000000000000000044", "hex"),
+  ...[...before, ...zeros, ...after].map(u16),
 ]);
 
 const socket = createSocket({ ipv6Only: true, reuseAddr: true, type: "udp6" });
