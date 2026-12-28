@@ -2122,8 +2122,7 @@ setup_run_installer() {
 }
 
 # setup_turn: waits until nothing else works on the installation. Once it is there, the server's own tasks
-# do every few minutes, for a moment, and at night and right after setup for as long as a backup takes,
-# which the page says.
+# do every few minutes, for a moment, and longer for a backup or for modules, which the page says.
 setup_turn() {
   local turn
   [[ -e "$lock_file" ]] || return 0
