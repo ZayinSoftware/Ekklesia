@@ -1309,6 +1309,10 @@ setup_names() {
   marker_get "$(setup_answers_file)" HOSTNAME
   marker_get "$(setup_answers_file)" STORAGE_HOSTNAME
   marker_get "$(setup_answers_file)" BACKUP_COMPUTER
+  # And of the installation that is brought back.
+  marker_get "$(setup_restore_answers)" RESTORE_COMPUTER
+  setup_backup_fact hostname
+  setup_backup_fact storage-hostname
 }
 
 # setup_sanitized <the installer's sentence>: for Details, without the names and addresses of the church

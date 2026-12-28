@@ -1221,6 +1221,19 @@ describe("bringing an installation back", () => {
     expect(await ask({ ask: "older" })).toEqual({ ok: false, problem: "stage" });
   });
 
+  it("leaves the names of what it brings back out of the details", async () => {
+    await writeFile(path.join(work, "home", "restore.answers"), "RESTORE_COMPUTER=hall-7k2q\n");
+    await writeFile(
+      path.join(work, "home", "backup"),
+      "hostname=hope.example.org\nstorage-hostname=files.example.net\n",
+    );
+    const said =
+      "the data repository holds no run of computer hall-7k2q for https://hope.example.org or files.example.net.";
+    expect((await run(`setup_sanitized '${said}'`)).out).toBe(
+      "the data repository holds no run of computer this name for https://this name or this name.\n",
+    );
+  });
+
   it("brings back only what this setup can open again, from the release that made it", async () => {
     await backups();
     for (const [found, problem] of [
