@@ -2,8 +2,8 @@
 
 - Status: Accepted
 - Amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md) (2026-12-28), once it is
-  built, §6: while a platform update isn't decided yet, the audit worker seals, signs and writes no
-  checkpoint.
+  built, §6: the old version's audit worker makes its last checkpoint before the update's trial begins.
+  From then until the update is decided, no audit worker seals, signs or writes a checkpoint.
 - Cross-reference (2026-11-30): [0101](0101-password-security-policy.md) (**Accepted**, #271) adds
   two `authentication` actions to §3, `auth.password.refused` and `auth.password.check.degraded`,
   under §5's flood bounds. This ADR's text is unchanged, and 0101 is implemented (task 24a,

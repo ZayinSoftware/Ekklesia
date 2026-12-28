@@ -51,7 +51,8 @@
   [0109](0109-api-managed-cloudflare-tunnel.md) and
   [0112](0112-certificate-management-managed-proxy-and-dns-01.md) (the ways an installation is reached),
   [0046](0046-installation-owned-branding.md) (branding),
-  [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) (order of work). *Product documents* below lists what changes in ROADMAP, DESIGN and PRINCIPLES.
+  [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) (order of work). *Product documents*
+  below lists what changes in ROADMAP, DESIGN and PRINCIPLES.
 
 ## Context
 
@@ -207,11 +208,14 @@ Nothing may change before the decision that this table can't take back.
 Everything in step 1 happens days or hours before; steps 2 to 9 hold the installation's lock.
 
 1. **Prepare and verify** (§3). Give notice (§10).
-2. **Stop every writer.** Check the approved offer again (§11). Put the waiting page up (§9), close the
-   door, end the API's open requests, stop it, let the audit worker seal what is there and stop it after
-   its checkpoint, send that checkpoint off the host, and see that no one-shot service runs.
+2. **Stop every writer, and seal the old version's history.** Check the approved offer again (§11). End
+   the API's open requests, stop it and put the waiting page up (§9). The **old** audit worker then seals
+   and signs what is there for the last time, as today, and stops after its checkpoint. That checkpoint is
+   sent off the host, read back and compared. See that no one-shot service runs. Only then is the door
+   closed for the trial (§6), and that is on the disk before step 3 begins.
 3. **Make and check both ways back:** the off-host restore point, exactly as today, and then, with
-   PostgreSQL stopped, the local copy of its volume and of the configuration (§7).
+   PostgreSQL stopped, the local copy of its volume and of the configuration (§7). One line in the
+   journal, synced to the disk, says that the copy is good. Until that line, nothing of step 4 may start.
 4. **Apply the update:** configuration, images, provisioning, the approved migrations. The plan is made
    once more right before; if it isn't the approved one, the update is undone.
 5. **Start the new version behind the closed door** (§6): PostgreSQL, storage, the audit worker, the API
@@ -220,7 +224,7 @@ Everything in step 1 happens days or hours before; steps 2 to 9 hold the install
    nothing that it didn't find before, a session from before the update is still valid, and the new proxy
    answers for the church's own address.
 7. **Decide.** One line in the journal, synced to the disk, says that the update stays. Before that line,
-   everything goes back. After it, nothing does.
+   everything goes back (§8). After it, nothing does, whether or not anyone has used the new version yet.
 8. **Open the door:** the local copy is removed, the door opens, held work begins, and the waiting page
    goes.
 9. **Finish:** the proxy, units, firewall and outside services (§4), the anchors, the history and the
@@ -229,8 +233,8 @@ Everything in step 1 happens days or hours before; steps 2 to 9 hold the install
 **The copy is gone before anyone can write.** Removing it comes between the decision and the open door, so
 there is never a moment in which people work and an older database could be put over what they entered.
 
-**When the Dashboard is away.** From step 2 to step 8. The waiting page answers all that time (§9), and
-screens keep playing (§12).
+**When the Dashboard is away.** From step 2 to step 8. The waiting page answers all that time (§9). What
+screens do is in §12.
 
 ### 6. Behind the closed door
 
@@ -240,11 +244,17 @@ platform update adds what a module change never touches:
 | Part | While the door is closed |
 | --- | --- |
 | **The API** | Starts every module, listens to nobody, delivers no account event, sends no mail, runs no clean-up |
-| **The audit worker** | Checks its key, its role and the chain, says that it is ready, then waits. It seals, signs and writes no checkpoint. It learns the same door file as the API |
+| **The new audit worker** | Checks its key, its role and the chain, says that it is ready, then waits. It seals, signs and writes no checkpoint. It learns the same door file as the API |
 | **The new release's install steps** | Run only what §4 lets a trial change. A step that reaches outside the server says so in the release, and the trial skips it |
 | **The network** | The new containers join only the installation's internal networks. No connector, proxy or mail relay is among them |
 | **Backups, anchors, certificates, clean-up timers** | Find the installation's lock taken, and wait or leave |
 
+- **The old version's last seal comes before the door, never through it.** The old audit worker finishes in
+  step 2, while the door isn't closed for the trial yet and nothing of the new version runs. If the server
+  restarts just then, no trial has begun: the installer ends the update and starts the old version, its
+  audit worker goes on from where it was, and one more checkpoint is an ordinary one, because the history
+  it seals is still the only one. If the last checkpoint can't be sent, or reads back differently, the update stops there.
+  From the closed door until it opens, no worker of either version seals, and no checkpoint is sent.
 - **A start by itself changes nothing.** Docker starts containers again after a restart of the server. An
   API or audit worker that starts that way finds the door closed. PostgreSQL is **removed**, not only
   stopped, while its volume is being copied or put back, so Docker can't start it on half a volume.
@@ -283,17 +293,31 @@ whatever wasn't synced, keeping none, half or most of the rest at random:
 
 ### 8. When it fails, or is cut off
 
-**Before the decision,** any failure, any exceeded time limit, and any restart of the server ends the
-same way: the installer stops what the trial started, puts the volume and the configuration back, lets
-the installed release's own install run check everything, starts the old version, and opens the door. It
-needs no person and no key.
+**Before the decision,** any failure, any exceeded time limit, and any restart of the server ends with the
+old version, without a person and without a key. **How it gets there depends on one line in the journal,**
+the one that says that the copy is good (§5, step 3):
+
+| The journal says | Which database counts | What the installer does |
+| --- | --- | --- |
+| Stopping, backing up or copying: **no good copy yet** | The original volume. Nothing has changed it | Never puts anything back. It removes only the unfinished copy that this journal names, checks that the configuration is the old one, and starts the old version |
+| **The copy is good,** and later, until the decision | The copy | Stops what the trial started, puts the volume and the configuration back from the copy, and compares them |
+| Putting back has begun | The copy | Begins putting back again, from the start |
+
+In each case the installed release's own install run then checks everything, starts the old version and opens
+the door. An unfinished copy is never read, whatever is in it, and a copy without that line counts as
+unfinished. The history says that the old version came back only after those checks passed.
 
 **After the decision,** any interruption ends with the new version: the copy is removed if it is still
-there, the door opens, and the finishing steps go on. A platform that has trouble from then on is an
-ordinary failure, for a fix or, in the worst case, a restore. It is never "undone".
+there, the door opens, and the finishing steps go on. That holds from the decision itself, also when
+nobody has used the new version yet. A platform that has trouble from then on is an ordinary failure, for a
+fix or, in the worst case, a restore. It is never "undone", and nothing says that the old version came
+back. When a finishing step fails, the new version runs, the step is tried again, and System says that the
+update is installed but not finished, and what is still missing.
 
 **After a power cut** the installer runs as the server starts, reads the journal, and does one or the
-other. Until then every writer is absent or behind the closed door, and only the waiting page answers.
+other. Until then every writer is absent or behind the closed door, and only the waiting page answers. The
+one exception is step 2, before the door is closed: there the old audit worker may still run, on the
+database that nothing has changed.
 
 **When putting back fails too,** for example because the disk is full or broken, the state is **recovery
 required**. The installer tries again at each start and at growing intervals, and deletes nothing: the
@@ -358,9 +382,22 @@ Nothing in this section keeps work on the server for a module. Work belongs to t
 - **An open Dashboard never reloads by itself.** It stays as it is, with everything typed, says "Back in a
   few minutes", and stops asking the server for anything but whether it is back.
 - **A save that was under way** is answered before the API stops, for up to its usual time. One that got no
-  answer is **not known to be saved**. The page says so, and sends it again when the server is back. Core's
-  own saves carry the revision they were based on, so sending one twice can't undo someone else's change.
-  The module guide asks the same of modules, and a second copy of something new must not appear.
+  answer is **not known to be saved**, because the server may have kept it and only the answer was lost. The
+  page says so, and keeps what was typed.
+- **A page sends such a save again by itself only when both are true:**
+  - **Doing it twice is the same as doing it once.** Either the save carries an id of its own that the server
+    stores with the change, in the same transaction, and answers a second time without a second change; or
+    a test proves that repeating it changes nothing. A save that states the revision it was based on is
+    refused when that revision has passed. The page then compares, and calls it saved only if what it sent is
+    what is there.
+  - **The same account is still signed in,** in a session that is still valid, and may still do it. A save
+    is never sent under another account, and someone else who signs in on that page neither sends nor sees
+    it.
+- **In every other case it isn't sent again.** The page shows what is there now beside what was typed, and
+  the person decides. That is so for anything that creates something new without such an id, such as a new
+  timeline in Signage today: sent again, it could be there twice.
+- **The host never repeats a module's request.** The module guide states the rule, and each first-party
+  module is checked against it before 0.2.15.
 - **Afterwards an open page still works.** The new release accepts what the previous release's Dashboard
   sends. A small line asks to reload when the person is done; it never does that for them.
 - **After an update that was undone,** the page says two different things and never mixes them: *Everything
@@ -431,9 +468,17 @@ screen has stored.
 ### 13. What System shows
 
 The approved pictures stay, with §3's words. The version card has one line for the state, one button at
-most, and a quiet **History** that opens a list: each version, when, and *Installed*, *Didn't work, the
-old version came back*, or *Didn't run*. It covers updates made at the terminal, too. No path, run or
-check name is in it.
+most, and a quiet **History** that opens a list: each version, when, and how it ended:
+
+| In the history | When it may say so |
+| --- | --- |
+| *Installed* | It was decided, and every finishing step is done |
+| *Installed, not finished yet* | It was decided, and a finishing step is still being tried |
+| *Didn't work, the old version came back* | The old version was checked and runs. Not before |
+| *Needs help* | Putting the old version back hasn't worked yet |
+| *Didn't run* | Nothing was stopped |
+
+It covers updates made at the terminal, too. No path, run or check name is in it.
 
 The installer keeps the list in the installation's record, and gives System a short copy through the
 report (0130). The report still holds nothing secret, because every module can read it.
@@ -501,8 +546,12 @@ step) comes first, in 0.2.15. The maintainer decided that on 2026-12-28; ADR 015
 **Cut off at every step.** The installer's suite stops the update after every journal line, and in the
 middle of the copy, the migrations and putting back; as a killed process and as a restart of the server.
 Each time the installation ends with exactly the old or exactly the new version, before anything can write
-and before anyone is answered. **Around the decision** it stops at every boundary: checks passed, decided,
-copy removed, door opened, page gone, finished. A row written right after the door opened is always there.
+and before anyone is answered. **Before the copy is good** it stops while the old audit worker seals, while
+its checkpoint is sent, and during the backup and the copy: the original volume is byte for byte the same,
+only the unfinished copy is gone, a damaged or complete-looking copy without its journal line is never used,
+and the audit history goes on without a gap. **Around the decision** it stops at every boundary: checks
+passed, decided, copy removed, door opened, page gone, finished. A row written right after the door opened is
+always there. An update that was decided goes forward also when nobody has used it.
 
 **The power-cut test of §7** becomes part of CI, with its careless control, on the file systems we
 support.
@@ -514,7 +563,9 @@ support.
 | A migration fails, takes too long, or isn't the approved one | Undone |
 | A module doesn't start, or waits for what is held | Undone, and the module is named to the owner |
 | The new installer hangs, ends, or answers nonsense | Undone by the installed one |
-| Putting back fails; then works | *Needs help*, nothing deleted; then the old version |
+| Putting back fails; then works | *Needs help*, nothing deleted; then the old version, and only then *the old version came back* |
+| The last checkpoint can't be sent, or reads back differently | The update stops, and the old version runs |
+| A finishing step fails after the decision, with and without anyone having signed in | The new version stays, *Installed, not finished yet*, and the step is tried again |
 | An old approval, a changed module, a changed plan, a wrong moment, a malformed or repeated request | Refused, with nothing stopped |
 | Two updates, or an update with a module change, backup, restore, move or terminal upgrade, at once | One runs; the other waits or is refused |
 | A trial that mails, calls a service or a device, deletes a file, seals, uploads or renews | Nothing leaves the server before the decision; done once after it |
@@ -534,8 +585,11 @@ screen removed just before. Pairing and assignments are the same after each, no 
 page, and what the screen shows is compared, not assumed.
 
 **People:** an open page with unsaved text through an update and through an undone one; a save cut off
-before, during and after the server took it; the previous release's page with the new server; a person
-whose access ended meanwhile.
+before, during and after the server took it; **something new that was created while its answer was lost,**
+which must be there once; someone else's change to the same thing meanwhile; a session that ran out or was
+ended; another account signing in on the same page; a person whose access ended meanwhile; the previous
+release's page with the new server. Core's saves and those of Signage, Announcements and Calendar are each
+listed with the reason why they may be repeated, or that they aren't.
 
 **The attended test before 0.2.15 is published.** On a real server that isn't the church's, set up like
 one, the owner updates between two test versions from the Dashboard, on a phone and on a computer: *now*,
@@ -549,7 +603,7 @@ release server and trust root, so nothing unfinished is ever signed as a real re
 | 1 | **This decision** | The ADR, its cross-references, the product documents below | — |
 | 2 | **The server's part** | Preparing and offers; the copy; the decision and the undo; the audit worker's door; the manifest's facts; the terminal using the same steps; the power-cut test | #392, the module updates and the guided setup's five parts merged; ADR 0153's installer part |
 | 3 | **The waiting page** | The page, its address, every proxy; the display's worker (#402); the display tests | 2 |
-| 4 | **System** | The states, *Now* and *Tonight*, the notice, open pages, the history | 3, and the church's time zone (0142) |
+| 4 | **System** | The states, *Now* and *Tonight*, the notice, open pages, which saves may be sent again (§10), the history | 3, and the church's time zone (0142) |
 
 Then the attended test, and only then 0.2.15. Each builds on the merged one before it (0106). Pull request 2
 may be reviewed in smaller pieces, as the guided setup's parts are, and is approved as one.
@@ -560,11 +614,11 @@ may be reviewed in smaller pieces, as the guided setup's parts are, and is appro
   Stage 1 table and its completion milestone, and §23 (0.2.15 holds this, 0.2.16 Windowlight).
 - **DESIGN:** §9.5 (System updates the platform and has a history), §12.5 (the five words, *Now* and
   *Tonight*), §12.7 (the waiting page), decision 99.
-- **PRINCIPLES:** §17 (who may start a platform update, and that it can undo itself).
+- **PRINCIPLES:** §17 (who may start a platform update, and the one moment until which it undoes itself).
 - **`deploy/README.md`** (*Upgrading with the installer*, *Rolling an upgrade back*), `docs/development/releases.md`
   (the manifest's facts), `docs/architecture/database-trust-boundaries.md` (the copy), the security
-  documentation (§2's costs) and the module development guide (an update with the platform is a trial, too)
-  change with the pull request that builds each part.
+  documentation (§2's costs) and the module development guide (an update with the platform is a trial, too,
+  and which saves may be sent again) change with the pull request that builds each part.
 
 ## Alternatives considered
 

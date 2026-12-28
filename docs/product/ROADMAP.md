@@ -540,7 +540,7 @@ Updates that request additional access must explicitly call out the new access b
 
 The platform's own update is shown in Settings → System, beside its version, and a managed device's on that device's own page ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)).
 
-*Updated 2026-12-28 ([ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)):* the owner also starts the platform's own update there, **Now** or **Tonight**. The server prepares it while everyone keeps working, makes a backup first, and brings the old version back by itself when an update fails before anyone uses it. While the Dashboard is away, a page at the same address says how far it is. The terminal keeps working, with the same steps.
+*Updated 2026-12-28 ([ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)):* the owner also starts the platform's own update there, **Now** or **Tonight**. The server prepares it while everyone keeps working, makes a backup first, and checks the new version before anyone can use it. An update that fails until then brings the old version back by itself; once it is decided, it only goes forward. While the Dashboard is away, a page at the same address says how far it is. The terminal keeps working, with the same steps.
 
 Automatic updates are deferred until update/rollback behavior is proven.
 

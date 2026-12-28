@@ -1656,7 +1656,9 @@ Platform-update details may differ from module-update details, but both use the 
 - A version is called ready only when nothing stands in its way.
 - The owner chooses **Now** or **Tonight**. Tonight is 3 AM in the church's time zone. A night on which it couldn't run isn't repeated by itself.
 - People who are working get notice first. An open page is never reloaded for them.
-- An update that didn't work is said in one sentence, with what is true now: the old version is back, and everything saved is still there.
+- An update that didn't work is said in one sentence, with what is true now. *The old version is back, and everything saved is still there* is said only once that was checked. Until then the page says that the old version is being put back, or that the server needs help.
+- An update that was decided is never said to be undone, even when nobody has used it yet. If a last step is still open, it says *Installed, not finished yet* and what is missing.
+- **History** uses the same words, one for each update: *Installed*, *Installed, not finished yet*, *Didn't work, the old version came back*, *Needs help*, or *Didn't run*.
 
 ## 12.6 Availability
 
@@ -1679,7 +1681,7 @@ The platform's own update takes minutes, not seconds (ADR 0152). Until it is ove
 - It shows the stage the update is really in, and an estimate that is called one. It never shows a made-up percentage.
 - It says it plainly when the old version is being put back, and when the server needs help.
 - Everyone who opens the address sees it, so it shows no version, path, log or reason. Those are in `Settings → System` for the owner.
-- An open Dashboard stays as it is, with everything typed, and says when the server is back. A save that got no answer is never called saved.
+- An open Dashboard stays as it is, with everything typed, and says when the server is back. A save that got no answer is never called saved, and is sent again by itself only when repeating it can't do it twice and the same person is still signed in. Otherwise the page keeps what was typed, shows what is there now, and the person decides.
 
 Displays stay paired and come back by themselves. No page says that they keep playing meanwhile until that is proven with the module that plays.
 
