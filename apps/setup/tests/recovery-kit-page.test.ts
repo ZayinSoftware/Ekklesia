@@ -8,7 +8,8 @@ const KIT: RecoveryKit = {
   made: "2026-12-05",
   address: "church.example.org",
   share: "//church-nas/backups",
-  computer: "church-server",
+  // As setup makes one: its end is random.
+  computer: "church-k3vd",
   username: "backups",
   password: "maple-orbit-tin-47",
 };
@@ -50,6 +51,7 @@ describe("the recovery kit's page", () => {
       ...["OO47", "WRQL", "3JXO", "VMSO", "IQTH", "XY3Q", "GF3U", "W272"],
       ...["Address", "church.example.org"],
       ...["Backups are on", "church-nas / backups"],
+      ...["Computer's name", "church-k3vd"],
       ...["User name", "backups"],
       ...["Password", "maple-orbit-tin-47"],
       ...["Kit", "2, made December 5, 2026"],
@@ -58,6 +60,26 @@ describe("the recovery kit's page", () => {
       ...["2. Choose ", "Restore a backup", "."],
       "3. Use this kit.",
     ]);
+  });
+
+  it("on paper alone has all that a restore asks for", () => {
+    // Read from what is drawn, by a person, with nothing of the line that the file carries too.
+    const page = shown(recoveryKitPage(KIT).pdf);
+    const beside = (label: string) => page[page.indexOf(label) + 1] ?? "";
+    const place = beside("Backups are on").replaceAll(" / ", "/");
+    expect({
+      code: page.filter((value) => /^[A-Z2-7]{4}$/.test(value)).join(""),
+      computer: beside("Computer's name"),
+      password: beside("Password"),
+      share: `//${place}`,
+      username: beside("User name"),
+    }).toEqual({
+      code: KIT.code,
+      computer: KIT.computer,
+      password: KIT.password,
+      share: KIT.share,
+      username: KIT.username,
+    });
   });
 
   it("is a whole PDF of one page that reads back as the same kit", () => {
