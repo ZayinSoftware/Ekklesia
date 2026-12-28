@@ -31,7 +31,7 @@
   | [0102](0102-stage-2-5a-installation-and-operational-setup.md) §13 to §15 | Entries are copied off the server, to a place the server can't delete from, and a restore brings them back (§11) |
   | [0083](0083-two-phase-key-destruction-and-rules-before-activation.md) and Stage 2.5b's activation | One more condition: that copy exists and a drill has recovered entries from it (§11) |
 
-- Uses, and doesn't repeat, 0153 (a database user for each module, in preparation): Core knows which module
+- Uses, and doesn't repeat, 0153 (a database user for each module): Core knows which module
   asks another, and for which request.
 - **Leaves unchanged:** one audit store with its chain, checkpoints, anchors and verifier; every permission
   rule; who may read protected audit records; 0083's rules before activation.
@@ -305,7 +305,7 @@ happened at 14:05 may recognise the entry. Ekklesia says so, and never calls it 
 | Someone using Ekklesia | Their Account |
 | A job someone started | The module and its task, **and** who started it. The module says who that is |
 | A job on a schedule or after an event | The module and its task, with what set it off. **Never a person who didn't act** |
-| A module asked by another | Both modules, and the person whose request it was (0153 §8) |
+| A module asked by another | The module that gave it out, the one that asked it, and the person whose request began it (0153 §8) |
 | A screen or a check-in station | The device, and the signed-in helper where there is one |
 | An operator's command on the server | "Server operator", with the name they typed. Nobody verified it, and the history says so |
 | Someone who acted for another, through a request, or through emergency access | Themselves, and which of these it was |
@@ -364,7 +364,7 @@ account" at once. Someone could look through a hundred records, leave, delete th
 | A long job | Records as it goes, before each part is used, and one at the end |
 | Email, texting, or another outside service | "Sent to", with the service's name, before sending. It doesn't say what the message was about, and doesn't link to Communications' own delivery records (0150) |
 | A push message, or a screen | Holds nothing protected (0081 §12) |
-| An update's own step, which may open every value of a kind | Like any other call: each one saves its record with everyone in it, on disk before the first value, with the module, the step and the operator. Also when a stopped step goes on. In a person's history that is one line: "An update of People went through your contact details" |
+| An update's own step, which may open every value of a kind | Like any other call: each one saves its record with everyone in it, on disk before the first value, with the module, the step and the operator. Also when a stopped step goes on. It begins only once the update is decided (0143 §6, 0152 §6), so that an undo never takes an entry with it. In a person's history that is one line: "An update of People went through your contact details" |
 
 #### Without a connection *(D7, for named Check-In tasks only)*
 
@@ -769,8 +769,9 @@ longer to save than a single entry (PostgreSQL 16).
   in that module's name only (§2), and naming a person who didn't act. It couldn't write a false "released".
 - **What a module does with a hit.** Core's search records whom it gave out. Whether the module then showed them, the entry
   doesn't say. And if a module finds somebody in its own table and keeps that to itself, no entry says so.
-- **A callback.** If Roster hands People a function to call back, Core sees only People, and so does the entry.
-  Modules should pass each other plain data (0153 §8).
+- **A function handed from one module to another.** Core would see only the first call, and so would the entry. So a
+  capability that gives out personal information takes and returns plain data only (0153 §8). Whoever breaks that rule on
+  purpose is the first point of this list.
 - **A search that finds nobody** names nobody. That somebody was looked for and isn't there leaves no entry.
 - **Someone who controls the server** and its keys can open values without Ekklesia. They can also feed it a wrong time from
   every side, or stop a virtual machine together with its clocks.

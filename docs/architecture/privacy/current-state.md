@@ -1,7 +1,7 @@
 # What exists today
 
 Read from `main` at `2a463c0e` on 2026-12-28, its accepted ADRs, its open pull requests and issues, and looked through
-again at `e89d5a71`: what merged in between changes nothing here. The latest
+again at `3f0dd699`: what merged in between adds decisions, which are named below, and changes nothing else here. The latest
 release is 0.2.13, a pre-release. **No church uses Ekklesia for its people's information**, and production
 refuses to hold any (ADR 0083).
 
@@ -38,7 +38,7 @@ People, giving, groups, chat, check-in and rosters don't exist yet. So most of w
 | Asking for access, emergency access, several people responsible | Decided | ADR 0078 §3 to §6, tasks 37 to 42 |
 | An administrator can't give themselves access to people's information | **Only where there is a second person.** Ordinary permissions, such as the directory, they can. A church's only administrator can also reach `sensitive` information, by emergency access or after 72 hours, and `safeguarding` with a command on the server and 72 hours | ADR 0077 §4, 0078 §5 and §6 |
 | A household or a shared address gives no authority | Decided | PRINCIPLES §17, ADR 0078. The full design is in pull request #202 |
-| One module can't read another's tables | **Not true.** All modules share one database role | ADR 0084 §3. A decision for a database user per module is being prepared (0153), with issue #400 behind it |
+| One module can't read another's tables | **Decided, not yet true.** All modules still share one database role | ADR 0153, for 0.2.15. A process for each module is issue #400, after 1.0 |
 
 ### What is recorded
 
@@ -133,8 +133,8 @@ before activation), 0084 (honest about modules), 0101 (little about passwords le
 | 0143 §8 | A removed module's data stays, and nobody can answer for it or delete it | 0157 |
 | Manifest 11 and task 53's `data` | No purpose, no tasks, no "can export and erase" | 0156 |
 
-**Proposed decisions of others that must fit:** 0148 to 0151 (communications, #403), 0119 with DESIGN §20A
-(safeguarding, #202), and 0153 (a database user for each module). The
+**Decisions of others that must fit:** 0148 to 0151 (communications, Proposed), 0119 with DESIGN §20A (safeguarding,
+#202, not merged), 0152 (updates from the Dashboard) and 0153 (a database user for each module), both Accepted. The
 [design](design-and-threat-model.md#16-how-it-fits-with-work-under-way) says how.
 
 ## What can't be guaranteed

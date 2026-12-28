@@ -619,12 +619,12 @@ people in tests are **invented**; and what no test can show is written down as s
 | Work | Where it meets this |
 | --- | --- |
 | **Encryption for modules** (tasks 50, 51, 53; #381) | 0155's changes to the calls go into task 53, and the entries into the pull request after it, both before a release has either. Its author read both versions against the code, tried the parts that looked doubtful, and what couldn't work was changed. The whole hasn't been built. Tasks 50 and 51 don't touch anything a module can use, and can merge now (plan, step 1) |
-| **A database user for each module** (0153, in preparation) | Gives 0155 "who asked through whom". It leaves what is recorded to 0155, and its daily count never stands in for an entry |
+| **A database user for each module** (0153, accepted, for 0.2.15) | Gives 0155 "who asked through whom", and allows only plain data where personal information is given out. It leaves what is recorded to 0155, and its daily count never stands in for an entry |
 | **Manifest 11** (branch, for a coming release) | 0156 joins the version that brings `data`. If 11 ships before, that is the next one |
 | **People** (design approved 25 December) | **Changes.** That design keeps names, households and relationships readable. The maintainer's review of 28 December asks for a reason first, and none was found that holds (0155 §1). So: households sealed, names sealed and searched by Core, lists and searches recorded, merges reported to Core, export and erase, a map of its records. Relationships are treated like households |
-| **Communications** (0148 to 0151, #403) | Fits: consent stays in People, no person ids in Core's delivery records. When People gives an address for sending, the entry says "sent to the mail provider", without which message |
+| **Communications** (0148 to 0151, Proposed) | Fits: consent stays in People, no person ids in Core's delivery records. When People gives an address for sending, the entry says "sent to the mail provider", without which message |
 | **Safeguarding** (#202, on hold) | §10. Its privacy notice (§20A.11) uses 0156's declarations |
-| **Updating Ekklesia from the Dashboard** (0152, in preparation) | A new outside connection in an update belongs in the register, and so in its review |
+| **Updating Ekklesia from the Dashboard** (0152, accepted) | A new outside connection in an update belongs in the register, and so in its review. A step that opens people's information begins only once the update is decided, so that undoing it takes no entry away (0155 §7) |
 | **Stage 2's plan** | Tasks 43 to 48, 53 to 57 keep their places. 0155 to 0157 add to them. No finished task is opened again |
 
 ## 17. Open questions and trade-offs
