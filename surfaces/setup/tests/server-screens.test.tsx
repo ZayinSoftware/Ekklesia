@@ -95,9 +95,9 @@ describe("a server that has its installation", () => {
     expect(text()).toContain("Checking this server");
     // Right after setup, the first backup comes before it.
     await show({ ...HERE, job: "plan", stage: "working", waits: true });
-    expect(text()).toContain("A backup is still running.");
+    expect(text()).toContain("still busy with something else.");
     await show({ ...HERE, job: "move", stage: "working", waits: true });
-    expect(text()).toContain("A backup is still running.");
+    expect(text()).toContain("still busy with something else.");
     await show(SERVER);
     expect(heading()).toBe("This server");
   });
@@ -244,7 +244,7 @@ describe("another backup place", () => {
     await show({ ...PLACE_STAGE, change: "same", stage: "working" });
     expect(text()).toContain("About a minute.");
     await show({ ...PLACE_STAGE, change: "same", stage: "working", waits: true });
-    expect(text()).toContain("A backup is still running.");
+    expect(text()).toContain("still busy with something else.");
     await show({ ...SERVER, change: "same", job: "place" });
     expect(text()).toContain("The new kit works. Destroy the old one.");
   });
