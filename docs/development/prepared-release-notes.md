@@ -35,7 +35,13 @@ guide says ("Before a first install").
 
 No migration, and no API, permission, or module contract changes.
 
-## The server can install and remove modules for the Dashboard (ADR 0143)
+## Modules are installed and removed in the Dashboard (ADR 0143)
+
+**For platform owners:** Settings → Discover shows the modules there are, and installs one: what it can do
+is said first, in plain words. Settings → Discover → Installed turns a module off and on, and removes it.
+What was written in a removed module is kept, and is there again when it is installed again. The Dashboard
+is away for about 10 seconds during a change, and screens keep playing. A module that doesn't start is
+taken out again by itself.
 
 **For operators:**
 
