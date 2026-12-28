@@ -125,7 +125,8 @@ const ROLES: readonly SourceComponentRole[] = ["build-definition", "build-input"
 export interface RecipeFile {
   /** Relative to the dependency's directory in the artifact: `sources/…` or `patches/…`. */
   readonly file: string;
-  /** Where the bytes were obtained from. Acquisition only; construction never reads it. */
+  /** Where the bytes were obtained from; for a kept copy, the exact upstream commit or page that
+   * identifies them. Acquisition only; construction only repeats it in the provenance. */
   readonly origin: string;
   readonly sha256: string;
   readonly size: number;
@@ -987,7 +988,7 @@ export async function acquireCorrespondingSources(options: AcquireOptions): Prom
     }
     // Upstream hosts fail transiently (rate limits, resets). A few attempts are made, and only bytes
     // with the recorded size and SHA-256 are ever accepted. A kept copy was verified as the recipe
-    // loaded, and its origin is known to serve something else, so it is not asked.
+    // loaded, and its origin no longer serves the file, so it is not asked.
     const copy = kept.get(digest);
     let data = copy;
     for (let attempt = 1; attempt <= ACQUISITION_ATTEMPTS && data === undefined; attempt += 1) {
