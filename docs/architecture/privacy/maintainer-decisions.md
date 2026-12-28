@@ -4,7 +4,7 @@ Where each of the thirteen questions stands after the maintainer's review and an
 because of them, and what is left. The ADRs hold the rules. This page only says who decided what.
 
 - [Where each question stands](#where-each-question-stands)
-- [The three answers](#the-three-answers)
+- [The answers](#the-answers)
 - [Still for the maintainer](#still-for-the-maintainer)
 - [What came with the maintainer's approval](#what-came-with-the-maintainers-approval)
 - [What changed after the independent review](#what-changed-after-the-independent-review)
@@ -31,7 +31,7 @@ proposed here. **Later:** settled in the named design. **Open:** needs the maint
 | D12 | Does task 53 wait? | **Resolved** | It did, until 0155 was accepted. Tasks 50 and 51, manifest 11 and 0153 never did. Plan, step 1 | Nothing here |
 | D13 | The two known gaps | **Resolved** | Both in 0.2.15, as two pull requests of their own. Plan 0.2, 0.3 | Nothing here |
 
-## The three answers
+## The answers
 
 ### 1. When the history can't be copied: stop after 72 hours
 
@@ -79,6 +79,12 @@ proposed here. **Later:** settled in the named design. **Open:** needs the maint
 - Before there are records, at once. Ways around it, such as roles, second Accounts or removing the other person, are closed one
   by one.
 - 0154 §5.
+
+### 4. A link that says something sensitive by itself: never readable
+
+- "Is in the recovery group" says it all without any text, and [0081](../decisions/0081-encryption-keys-deletion-and-retention.md) leaves
+  every link readable in the database. Such links are now sealed, without exceptions. It costs a pastoral or groups module some work.
+- Approved with [ADR 0156](../decisions/0156-modules-say-what-they-know-about-people.md), §3.
 
 ## Still for the maintainer
 

@@ -2,7 +2,7 @@
 
 It explains how [ADR 0154](../decisions/0154-privacy-is-a-property-of-the-platform.md) and
 [ADR 0155](../decisions/0155-every-opening-is-recorded-and-people-can-see-it.md) work together with what is
-decided already, and outlines three decisions that aren't written yet: 0156, 0157 and 0158. Outlines are a
+decided already, and outlines two decisions that aren't written yet: 0157 and 0158. Outlines are a
 direction, not a decision.
 
 It adds to the threat model in [`security.md`](../../development/security.md) and ADR 0081 §12, and doesn't
@@ -13,7 +13,7 @@ replace either.
 3. [Which information, and how little of it](#3-which-information-and-how-little-of-it)
 4. [Encryption and who holds the keys](#4-encryption-and-who-holds-the-keys)
 5. [The history of openings](#5-the-history-of-openings)
-6. [What modules declare (outline of ADR 0156)](#6-what-modules-declare-outline-of-adr-0156)
+6. [What modules declare](#6-what-modules-declare)
 7. [A person's requests (outline of ADR 0157)](#7-a-persons-requests-outline-of-adr-0157)
 8. [Consent and purpose](#8-consent-and-purpose)
 9. [What leaves the server](#9-what-leaves-the-server)
@@ -191,43 +191,24 @@ What is claimed about each step, from "refused" to "delivered", is in 0155 §3. 
 is in 0155 §10. "Nobody can erase what happened" and "nothing is kept for ever" are both true, because an entry ends by a
 rule for all, and the proof that nothing was changed doesn't need its content.
 
-## 6. What modules declare (outline of ADR 0156)
+## 6. What modules declare
 
-**One manifest.** Everything goes into fields that exist or are planned, in the manifest version that brings
-task 53's `data`. There is no privacy file, and no second list.
+**Decided in [ADR 0156](../decisions/0156-modules-say-what-they-know-about-people.md),** in the manifest and nowhere else. In short:
 
-| Declaration | Where | What Core does with it |
-| --- | --- | --- |
-| Kinds of records, their class, how long, why, what happens at the end | `data.recordClasses` (task 53) | **Refuses** a value or a retention outside it |
-| Encrypted fields and their permission, and **whether Core may search them** (new) | `data.fields` (task 53) | **Refuses** to open or seal anything else, or to search what isn't marked |
-| Fields stored readable, with the reason and the risk | `data.encryptionExceptions` (task 53) | **Refuses** the module until an administrator accepts it |
-| **Kinds of information that aren't one field:** who is on a team, who was there, names in readable content | New, beside `data.fields` | **Refuses** `disclose` for a kind that isn't declared |
-| **Tasks**: a plain name, which kinds, what it does with them (shows, uses inside, exports, prints, sends), whether it needs a matter of safeguarding | New: `data.operations[]` | **Refuses** a release without one |
-| **What each route, capability and file can give out,** or "none". A live channel is always "none" (0155 §7) | New, on each of them | **Refuses** an answer that doesn't say which saved entry covers each person and kind in it, piece by piece (0155 §1) |
-| **Whether people appear in what users write or upload,** and what the module isn't made for | New, on the module | Shows it, lists the place in requests (§7), tells Lite (§12) |
-| **Where a record says whom it is about:** table, id, person | New, on the record class | Finds the records without the module's code after it was removed (§7) |
-| **Purpose** of each kind of record, and whether the person must give it | New, on the record class | Shows it, and puts it in the privacy notice |
-| Outside services, **what they get, from which record classes, where they are, how long they keep it, optional or not** | `externalConnections[]`, more fields | Shows it, asks again when it grows. **Can't stop** a connection that isn't listed |
-| That it can **export, erase and restrict** a person's records | New entry points on the server side | **Refuses to start** a module with personal records and without them. Whether they are complete, tests show |
-| Whether records can be about children | New, on the record class | Refused until the safeguarding design is accepted |
-| Needs for backups | Nothing new: all module data is in the backup | — |
-| Permissions | `permissions[]`, as today | As today |
-
-**What an update may not do quietly.** ADR 0143 §9 already shows new permissions and outside services before a
-module is updated. The same review shows a new kind of information, a higher class shown as lower, a changed
-purpose, a new task, a new recipient, and a longer time. The person who agrees is recorded.
-
-**How far each promise goes:**
-
-| | Means |
+| A module declares | Core |
 | --- | --- |
-| **Refused by Core** | It doesn't work without. True for every module that uses Core's calls |
-| **Shown as the module's own word** | "Giving says that it sends amounts to Stripe" |
-| **Tested** | The module test kit and Core's deployment test show it for the cases they cover |
-| **Needs walls** | Only a process of its own could enforce it: outside connections, reading another module's keys, naming the right person |
+| **Kinds** of information, with class, purpose, permission and period | Refuses to open or give out anything else |
+| **Tasks,** each with one effect: show, use, export, print, send to a service | Refuses a release without one, and takes the entry's words from it |
+| **Whom records are about, and where they stand** | Finds them when the module is gone (§7) |
+| **What each route, capability and file gives out,** or "none" | Refuses an answer in which somebody has no saved entry |
+| **What outside services receive,** where they are, how long they keep it | Shows it, and refuses a task that sends more. **Can't stop** a connection that isn't listed |
+| **Where people can appear in what others write** | Shows it, and lists the place in requests |
 
-**For authors** *(after the contracts are released, not before)*. The template gets one small example: a record with
-one encrypted field, one task, an export and an erase. The test kit fails a module that:
+An update that changes any of this shows it before anybody agrees. The names a module had stay readable in the history for good, and
+no later version can rewrite them.
+
+**For authors** *(after the contracts are released, not before)*. The template gets one small example: a record with one encrypted field,
+one task, an export and an erase. The test kit fails a module that:
 
 - puts a protected value into a log, an error, a live update or a temporary file;
 - returns a protected value without `no-store`;
