@@ -447,6 +447,15 @@ describe("network storage", () => {
     }
     expect(found.servers.map((server) => server.name)).toEqual(["Archive", "vault"]);
   });
+
+  it("is listed with every address its name has here, whichever came last", () => {
+    found.hear(told([pointer("NAS"), service("NAS", "nas"), address("nas", "192.168.1.40")]));
+    found.hear(told([address("nas", "192.168.1.41"), address("nas", "172.17.0.1")]));
+    expect(found.servers).toEqual([
+      { address: "192.168.1.40", name: "NAS" },
+      { address: "192.168.1.41", name: "NAS" },
+    ]);
+  });
 });
 
 describe("the network", () => {

@@ -281,6 +281,7 @@ const PROBLEMS = [
   "folder",
   "login",
   "readonly",
+  "several",
   "space",
   "unreachable",
   // About a backup to bring back.
