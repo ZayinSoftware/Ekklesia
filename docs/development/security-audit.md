@@ -306,7 +306,7 @@ tables.
 
 | Table | Operation | Record |
 | --- | --- | --- |
-| `ekklesia_core_session` | `INSERT` | `auth.signin`: the Account, the session **row id**, and the client network and kind from the row. A trigger cannot tell a Better Auth sign-in from a row inserted by SQL. Updates and deletes record nothing. |
+| `ekklesia_core_session` | `INSERT` | `auth.signin`: the Account, the session **row id**, and the client network and kind from the row, which holds only those two (ADR 0081 §1; migration `core:0028_session_client_reduced` lets the kind describe itself). A trigger cannot tell a Better Auth sign-in from a row inserted by SQL. Updates and deletes record nothing. |
 | `ekklesia_core_account` | `INSERT`, `DELETE` | `account.signin-method.add` / `.remove`, with the provider id only |
 | | `UPDATE` of `password` | `auth.password.changed`. The hash is never copied. Any other update: nothing. The operator's terminal reset (ADR 0117) writes its own `auth.password.changed` as the `operator`, which describes the change, so this trigger stays silent for it. |
 | `ekklesia_core_user` | `INSERT` | `account.created`, how `database` |

@@ -412,11 +412,22 @@ describe("sign-in", () => {
     expect(response.status).toBe(200);
     expect(cookie).toBeDefined();
 
-    const [session] = await query<{ id: string; token: string }>(
+    const [session] = await query<{
+      id: string;
+      token: string;
+      ip_address: string | null;
+      user_agent: string | null;
+    }>(
       install.url,
-      "select id, token from ekklesia_core_session where user_id = $1",
+      "select id, token, ip_address, user_agent from ekklesia_core_session where user_id = $1",
       [id],
     );
+    // The row keeps only the network and the browser family (ADR 0081 §1), and the record, which its
+    // trigger makes from the row, still names the same two.
+    expect(session).toMatchObject({
+      ip_address: "127.0.0.0/24",
+      user_agent: "Firefox on Linux",
+    });
     expect(await stored(install, "auth.signin")).toEqual([
       expect.objectContaining({
         actor_id: id,

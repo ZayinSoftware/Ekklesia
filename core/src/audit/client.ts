@@ -4,8 +4,12 @@ import { isIP } from "node:net";
  * What a record may say about the client (ADR 0080 §2): its network, never its address, and a short
  * browser and platform family, never the user-agent header. These are the TypeScript twins of
  * `ekklesia_core_security_audit_client_network` and `ekklesia_core_security_audit_client_kind`
- * (`core/drizzle/0012_security_audit_capture.sql`), so a boundary record and a table record describe
- * the same client the same way; an integration test holds them equal.
+ * (`core/drizzle/0012_security_audit_capture.sql`, replaced for the kind by migration 0028), so a
+ * boundary record and a table record describe the same client the same way; an integration test holds
+ * them equal.
+ *
+ * Both keep a value they already made. A session's row stores only these two values (ADR 0081 §1), and
+ * the capture trigger describes the client from that row.
  */
 
 function ipv4Network(address: string): string {
@@ -59,7 +63,8 @@ function formatIpv6(groups: readonly number[]): string {
 
 /** The address's IPv4 /24 or IPv6 /56 network, as PostgreSQL writes it; undefined if it is none. */
 export function clientNetworkOf(address: string | null | undefined): string | undefined {
-  const trimmed = address?.trim() ?? "";
+  // A network this function already made is described again by its own address.
+  const trimmed = (address?.trim() ?? "").replace(/\/(?:24|56)$/u, "");
   const family = isIP(trimmed);
   if (family === 4) {
     return ipv4Network(trimmed);
@@ -81,10 +86,17 @@ export function clientNetworkOf(address: string | null | undefined): string | un
   return `${formatIpv6(masked)}/56`;
 }
 
+/** Exactly what {@link clientKindOf} can answer. */
+const CLIENT_KIND =
+  /^(?:Edge|Opera|Firefox|Chrome|Safari|Other browser) on (?:iOS|Android|ChromeOS|Windows|macOS|Linux|another platform)$/u;
+
 /** "Firefox on Linux", from a user agent; undefined for none. */
 export function clientKindOf(agent: string | null | undefined): string | undefined {
   if (agent === null || agent === undefined || agent.trim() === "") {
     return undefined;
+  }
+  if (CLIENT_KIND.test(agent)) {
+    return agent;
   }
   const browser = /Edg(e|A|iOS)?\//u.test(agent)
     ? "Edge"

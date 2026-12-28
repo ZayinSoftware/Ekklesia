@@ -1127,5 +1127,8 @@ the database's released capture checks refuse, confusable groups, and those outs
 rule (step 273d; [docs/development/identity.md](identity.md)). The database refuses
 any new identifier outside the creation rule, the same on every locale, and its capture checks follow
 the contract (step 273e, migration 0024, which needs a UTF-8 database).
+A session's row keeps only the client's network and browser family, never the full address or
+user-agent header, and the API deletes expired sessions and verification rows hourly (task 56a, ADR
+0081 §1, migration 0028; [docs/development/identity.md](identity.md)).
 Core records a version 10 module's role templates without acting on them, and
 refuses protected levels until the owner role is retired and encryption is activated.

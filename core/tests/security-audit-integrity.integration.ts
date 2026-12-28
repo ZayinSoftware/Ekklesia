@@ -108,6 +108,11 @@ const releasedSql = (async () =>
   (await readFile(
     path.join(coreMigrationsDirectory, "0027_password_reset_stored_hashed.sql"),
     "utf8",
+  )) +
+  // Migration 0028 replaces 0012's client-kind function: a kind describes itself (ADR 0081 §1).
+  (await readFile(
+    path.join(coreMigrationsDirectory, "0028_session_client_reduced.sql"),
+    "utf8",
   )))();
 
 /**

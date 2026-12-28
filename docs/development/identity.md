@@ -721,6 +721,24 @@ sessions from existing at all:
 Password reset revokes sessions and creates none, and verification never signs in, so neither
 restores access. A device principal is a separate path and is unaffected.
 
+### What a session keeps, and for how long (ADR 0081 §1)
+
+- **Only the client's network and browser family.** Better Auth would store the address and the
+  user-agent header of whoever signs in. The same session-creation hook replaces them before the row is
+  written: `ip_address` holds the IPv4 `/24` or IPv6 `/56` network, and `user_agent` holds a short text
+  such as "Firefox on Linux". They are the two values the security audit records, made by the same
+  functions (`core/src/audit/client.ts`). Migration `core:0028_session_client_reduced` reduced the
+  sessions already stored, because a session in use is extended and could otherwise have kept its full
+  values indefinitely. Rate limiting is unaffected: it reads the address from the request.
+- **Not after it has expired.** Better Auth refuses an expired session, and an expired verification or
+  reset row, but deletes one only when it is presented again. The API deletes all of them when it has
+  started and then every hour (`core/src/identity/expiry-sweep.ts`), over its own pool. This ends
+  nobody's access and changes no response, so it records nothing in the security audit. A pass that
+  fails writes one fixed line and the next one tries again. While no API runs, nothing is deleted; the
+  next start does it.
+
+A backup keeps what the database held when it was made, until the backup itself is deleted.
+
 ## Account status: deactivating and reactivating (ADR 0088)
 
 ```sh

@@ -5,6 +5,7 @@ export * from "./bootstrap-identity.js";
 export * from "./client-address.js";
 export * from "./config.js";
 export * from "./database.js";
+export * from "./expiry-sweep.js";
 export * from "./notifications.js";
 export * from "./password-enforcement.js";
 export * from "./password-policy.js";

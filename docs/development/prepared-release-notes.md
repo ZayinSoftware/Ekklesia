@@ -134,6 +134,24 @@ stored form, and Doctor's audit integrity check expects that. Nothing to do.
 
 No API, permission, or module contract changes.
 
+## Sign-ins keep less about the device, and expired ones are deleted (ADR 0081 §1)
+
+**For operators. Migration `core:0028_session_client_reduced` is applied by `pnpm migrations:apply`**,
+as every migration is. A signed-in session was stored with the full network address and the browser's
+full description. It now keeps only the network the address belongs to (`203.0.113.0/24` instead of
+`203.0.113.77`) and a short name such as "Firefox on Linux", which is what the security audit already
+recorded. The migration shortens the sessions already stored in the same way; the full values can't be
+brought back, and nothing used them. Nobody is signed out.
+
+Expired sessions, and expired password-reset links, were refused but could stay in the database for
+good. They are now deleted when the server starts and every hour after that.
+
+Backups made before the upgrade still hold the full values until they are deleted. If an upgrade is
+rolled back, the earlier release stores the full values again for new sign-ins, and upgrading again does
+not shorten those; each lasts until its session ends. Nothing to do.
+
+No API, permission, or module contract changes.
+
 ## Verifying a release no longer ends without a word, now and then (#238)
 
 **For operators:** the installer could, rarely, stop just after `Verifying release <version> from

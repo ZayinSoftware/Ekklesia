@@ -1906,7 +1906,8 @@ keep their places.
 - **Objective:** ADR 0081 slice 10, in two pull requests:
   - **56a**, which needs no encryption and may be pulled forward to any milestone: reduce session
     client data to network and client kind through Better Auth's session-creation hook, and sweep
-    expired sessions and verification rows daily.
+    expired sessions and verification rows daily. **Built** (migration
+    `core:0028_session_client_reduced`; [identity.md](identity.md#what-a-session-keeps-and-for-how-long-adr-0081-1)).
   - **56b**: the register of Core's plaintext personal fields in Settings → Data and `pnpm doctor`, and
     the test that every plaintext personal column in Core's schema is in it. Invitation and
     registration addresses are already sealed by tasks 31 and 34.
