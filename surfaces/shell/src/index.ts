@@ -117,3 +117,11 @@ export {
   createModuleUiContext,
   moduleUiSourceUrl,
 } from "./module-context.js";
+export {
+  askToInstall,
+  askToLook,
+  askToRemove,
+  askToRestart,
+  readModuleInstaller,
+  readModuleRequest,
+} from "./module-installer-protocol.js";
