@@ -1688,7 +1688,7 @@ request_home() {
 
 # setup_moved <plan | move | cancel> <the installer's exit status>: what comes next.
 setup_moved() {
-  local job="$1" status="$2" reason
+  local job="$1" status="$2" said
   if ((status == 0)); then
     if [[ "$job" == plan ]]; then
       setup_facts_set stage plan job "" step "" minutes "$(marker_get "$(setup_plan_facts)" minutes)"
@@ -1702,8 +1702,8 @@ setup_moved() {
     setup_here
     return 0
   fi
-  reason="$(setup_sanitized "$(sed -n 's/^ekklesia-install: //p' "$setup_log" | tail -n 1)")"
-  setup_facts_set stage stopped problem "$(setup_moved_problem "$job" "$reason")" details "$reason"
+  said="$(sed -n 's/^ekklesia-install: //p' "$setup_log" | tail -n 1)"
+  setup_facts_set stage stopped problem "$(setup_moved_problem "$job" "$said")" details "$(setup_sanitized "$said")"
 }
 
 # setup_moved_problem <job> <the installer's sentence>: the word the page has a sentence for.
