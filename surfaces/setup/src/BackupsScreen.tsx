@@ -65,7 +65,7 @@ export function BackupsScreen(props: { readonly ask: Ask }): ReactElement {
     problem && !(problem === "unreachable" && elsewhere)
       ? PLACE_PROBLEM[problem]?.(label, refused)
       : undefined;
-  const inField = problem === "login" || problem === "folder" || problem === "unreachable";
+  const inField = ["folder", "login", "several", "unreachable"].includes(problem ?? "");
 
   /** Something else than what was tried: what was said about that is over. */
   function change<Value>(set: (value: Value) => void): (value: Value) => void {
@@ -123,7 +123,9 @@ export function BackupsScreen(props: { readonly ask: Ask }): ReactElement {
                 ? PLACE_FIELD.server
                 : problem === "unreachable"
                   ? PLACE_FIELD.noServer
-                  : undefined
+                  : problem === "several"
+                    ? PLACE_FIELD.several
+                    : undefined
             }
             label="Storage"
           >

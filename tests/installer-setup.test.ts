@@ -687,6 +687,31 @@ describe("a request", () => {
     });
   });
 
+  it("takes a name of the network's only with one address, whatever answers first", async () => {
+    await ask(CHURCH);
+    const named = async (...addresses: string[]) => {
+      const answers = addresses.map((address) => `church-nas.local ${address}\n`).join("");
+      await writeFile(path.join(work, "names"), answers);
+      await state("stage=backups");
+      return ask({ ...PLACE, server: "church-nas" });
+    };
+    // Two devices, or one with two addresses: nothing is tried, and no login leaves this server.
+    for (const both of [
+      ["192.168.1.40", "192.168.1.41"],
+      ["192.168.1.41", "192.168.1.40"],
+      ["fe80::40", "192.168.1.41", "192.168.1.40"],
+    ]) {
+      expect(await named(...both)).toEqual({ ok: false, problem: "several" });
+    }
+    expect(await named("fe80::40")).toEqual({ ok: false, problem: "unreachable" });
+    expect(await read("knocked")).toBe("");
+    expect(await read("mounted")).toBe("");
+    expect(await read("home/share.credentials")).toBe("");
+    // Its IPv6 address may come first, and the same answer twice.
+    expect(await named("fe80::40", "192.168.1.40", "192.168.1.40")).toEqual({ ok: true });
+    expect(await read("home/answers")).toContain("\nBACKUP_SHARE=//192.168.1.40/backups\n");
+  });
+
   it("without backups starts too, also after a place was chosen", async () => {
     await ask(CHURCH);
     await ask(PLACE);
