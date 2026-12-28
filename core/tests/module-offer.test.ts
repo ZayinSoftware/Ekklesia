@@ -76,7 +76,7 @@ const versions = [
     manifest: {
       ...manifest,
       manifestVersion: 11,
-      compatibility: { platform: ">=0.2.14 <0.3.0", moduleSdk: ">=0.2.14 <0.3.0" },
+      compatibility: { platform: ">=0.2.15 <0.3.0", moduleSdk: ">=0.2.15 <0.3.0" },
       dataReadableBy: [],
       externalConnections: [],
     },
@@ -147,6 +147,53 @@ describe.each(versions)("what a module can do, manifest version $version (ADR 01
       { kind: "screens" },
       { kind: "module", module: "people", required: true },
       { kind: "module", module: "signage", required: false },
+    ]);
+  });
+});
+
+describe("what a module declares of its permissions", () => {
+  it("is every one, with what decides who has it, and none of an older manifest's is wider", () => {
+    const read = {
+      id: "announcements.read",
+      baseline: "restricted",
+      description: "Read them.",
+      protection: "internal",
+      scopes: ["announcements.board"],
+      relationshipGrantable: true,
+    };
+    const edit = {
+      id: "announcements.edit",
+      baseline: "restricted",
+      description: "Write them.",
+      protection: "internal",
+      implies: ["announcements.read"],
+    };
+    const declared = parseModuleManifest({
+      ...manifest,
+      permissions: [read, edit],
+      scopeTypes: [{ id: "announcements.board", description: "One board." }],
+    });
+    const { protection: _read, ...readable } = read;
+    const { protection: _edit, ...editable } = edit;
+    expect(describeModule(declared, "any").permissions).toEqual([
+      { ...readable, implies: [] },
+      { ...editable, relationshipGrantable: false, scopes: [] },
+    ]);
+    const older = parseModuleManifest({
+      ...manifest,
+      capabilities: [],
+      manifestVersion: 8,
+      permissions: [{ baseline: "authenticated", description: "Read.", id: "announcements.read" }],
+    });
+    expect(describeModule(older, "any").permissions).toEqual([
+      {
+        id: "announcements.read",
+        baseline: "authenticated",
+        description: "Read.",
+        scopes: [],
+        implies: [],
+        relationshipGrantable: false,
+      },
     ]);
   });
 });
@@ -281,14 +328,23 @@ describe("inspecting a module package without running it (ADR 0143 §4)", () => 
 });
 
 const digest = "ab".repeat(32);
+const READ = {
+  id: "announcements.read",
+  baseline: "restricted",
+  description: "Read them.",
+  scopes: ["announcements.board"],
+  implies: ["announcements.see"],
+  relationshipGrantable: false,
+} as const;
 const offer: ModuleOffer = {
   format: 1,
-  module: describeModule(parseModuleManifest(manifest), "any"),
+  module: { ...describeModule(parseModuleManifest(manifest), "any"), permissions: [READ] },
   repository: "https://github.com/ZayinSoftware/Announcements",
   sha256: digest,
   prerelease: true,
   replaces: null,
   migrations: [{ id: "announcements:0000_first", sha256: digest }],
+  returns: ["announcements.read"],
 };
 const findings = {
   format: 1,
@@ -350,6 +406,15 @@ describe("reading what the installer wrote", () => {
     ["a missing key", { ...offer, sha256: undefined }],
     ["a repository elsewhere", { ...offer, repository: "https://example.org/a/b" }],
     ["a digest that isn't one", { ...offer, sha256: "AB" }],
+    ["access that isn't a permission", { ...offer, returns: ["Everything"] }],
+    [
+      "a permission that isn't declared whole",
+      { ...offer, module: { ...offer.module, permissions: [{ ...READ, scopes: undefined }] } },
+    ],
+    [
+      "a permission everybody would have by another word",
+      { ...offer, module: { ...offer.module, permissions: [{ ...READ, baseline: "open" }] } },
+    ],
     ["an icon the Dashboard can't draw", { ...offer, module: { ...offer.module, icon: "skull" } }],
     [
       "a kind of access without words",

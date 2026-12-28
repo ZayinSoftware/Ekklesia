@@ -213,11 +213,11 @@ export const MODULE_MANIFEST_VERSION = 11;
  * must never admit a platform older than this, because that platform refuses the manifest outright
  * (and a refused module stops the platform from starting). Version 10 is read from 0.2.10, the first
  * release after 0.2.9 that includes Stage 2 task 5: 0.2.9 published its contracts but refuses it.
- * Version 11 is read from 0.2.14.
+ * Version 11 is read from 0.2.15.
  */
 export const MODULE_MANIFEST_FIRST_PLATFORM_VERSIONS: Readonly<
   Record<(typeof SUPPORTED_MODULE_MANIFEST_VERSIONS)[number], string>
-> = Object.freeze({ 8: "0.2.0", 9: "0.2.6", 10: "0.2.10", 11: "0.2.14" });
+> = Object.freeze({ 8: "0.2.0", 9: "0.2.6", 10: "0.2.10", 11: "0.2.15" });
 
 /**
  * When a declared platform range admits a platform too old to read the manifest's version: the lowest

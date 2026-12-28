@@ -32,7 +32,7 @@ function manifest(change: Json = {}): Json {
     id: "calendar",
     name: "Calendar",
     version: "0.4.0",
-    compatibility: { platform: ">=0.2.14 <0.3.0", moduleSdk: ">=0.2.14 <0.3.0" },
+    compatibility: { platform: ">=0.2.15 <0.3.0", moduleSdk: ">=0.2.15 <0.3.0" },
     permissions: [
       permission("events.read", "Events", "read"),
       permission("events.write", "Events", "write", { implies: ["calendar.events.read"] }),

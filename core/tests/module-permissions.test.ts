@@ -287,7 +287,7 @@ function discovered(input: Record<string, unknown>): DiscoveredModule {
 /** A module whose metadata, if anything acted on it, would widen access: `implies`, a role template,
  * scopes, and `relationshipGrantable`. Version 11 also says where each permission sits. */
 function classifiedPeople(manifestVersion: 10 | 11 = 10): DiscoveredModule {
-  const firstPlatform = manifestVersion === 11 ? "0.2.14" : "0.2.10";
+  const firstPlatform = manifestVersion === 11 ? "0.2.15" : "0.2.10";
   const placed = (label: string, access: "read" | "write") =>
     manifestVersion === 11 ? { access, label } : {};
   return discovered({

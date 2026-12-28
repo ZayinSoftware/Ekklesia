@@ -10,6 +10,7 @@ import {
   type PermissionReactivationPlan,
   PermissionRecoveryError,
   type PermissionRecoverySelection,
+  readActivePermissions,
   reactivatePermissionRecords,
   startFreshPermissionRecords,
 } from "../authorization/index.js";
@@ -51,6 +52,10 @@ import { resolveCommandModulesDirectory } from "./modules-directory-environment.
  * the current declaration adds stays pending until it is accepted (permissions:accept-expansion). There is no "everything": each
  * permission, module, or Core is named.
  *
+ * One more is the installer's alone, and only reads (`deploy/ekklesia-install maintenance modules`, ADR
+ * 0143 §8): `--active --module <module-id>` says on one line which of that module's permissions
+ * authorize now, which it keeps right before it removes the module. It reads no manifest.
+ *
  * Authorized by host access alone, like `migrations:apply`: it connects as the database's **owner**
  * role (`EKKLESIA_MIGRATION_DATABASE_URL`, or `DATABASE_URL` in single-role mode), never as the
  * runtime role, and needs no product Account, permission, or platform owner. The registry is
@@ -71,6 +76,7 @@ const usage =
 
 const modes = {
   "--accept-expansion": "accept-expansion",
+  "--active": "active",
   "--list": "list",
   "--reactivate": "reactivate",
   "--start-fresh": "start-fresh",
@@ -128,6 +134,9 @@ export function parsePermissionRecordsArgs(argv: readonly string[]): ParsedArgs 
   }
   const selected = permissionIds.length > 0 || moduleIds.length > 0 || core;
   if (mode === "list" ? selected || dryRun : !selected) {
+    throw new PermissionRecordsCliError(usage);
+  }
+  if (mode === "active" && (moduleIds.length !== 1 || permissionIds.length > 0 || core || dryRun)) {
     throw new PermissionRecordsCliError(usage);
   }
   // Starting fresh and accepting an expansion change what people hold: each permission is named.
@@ -314,9 +323,7 @@ function printRestoration(
   }
 }
 
-async function main(): Promise<void> {
-  const args = parsePermissionRecordsArgs(process.argv.slice(2));
-  const { declaredScopeTypes, observed } = await composeCurrentRegistry();
+async function connectAsOwner() {
   const databaseUrl = resolveOwnerDatabaseUrl(process.env);
   const transport = resolveExecutableDatabaseTransport(databaseUrl);
   const client = createValidatedPostgresClient(databaseUrl, { transport });
@@ -327,6 +334,28 @@ async function main(): Promise<void> {
       "Could not connect to the database. Nothing was changed; run pnpm doctor for the cause.",
     );
   }
+  return client;
+}
+
+async function sayActive(moduleId: string): Promise<void> {
+  const client = await connectAsOwner();
+  try {
+    const active = await readActivePermissions(client, moduleId);
+    console.log(`Active permissions: ${active.length === 0 ? "none" : active.join(" ")}`);
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
+async function main(): Promise<void> {
+  const args = parsePermissionRecordsArgs(process.argv.slice(2));
+  const [onlyModule] = args.selection.moduleIds ?? [];
+  if (args.mode === "active" && onlyModule !== undefined) {
+    await sayActive(onlyModule);
+    return;
+  }
+  const { declaredScopeTypes, observed } = await composeCurrentRegistry();
+  const client = await connectAsOwner();
   try {
     if (args.mode === "list") {
       const plans = await describePermissionRecords(client, observed);

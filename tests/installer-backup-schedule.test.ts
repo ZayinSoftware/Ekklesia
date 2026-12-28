@@ -833,6 +833,31 @@ describe("the first backup", () => {
     expect(await installation.lines("runs")).toEqual(["backup", "check"]);
   });
 
+  it("is reported as under way from its start until a run has ended", async () => {
+    const installation = await enrolled();
+    const runs = async (file = "state/report/installation-report.json") =>
+      (JSON.parse((await installation.read(file)) ?? "{}") as { backups?: { runs?: object } })
+        .backups?.runs;
+    const started = {
+      firstStartedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/u),
+    };
+    // The report as it stands while the first backup is being made.
+    const during = TICK.replace(
+      "backup_now() {",
+      'backup_now() { cp "$state_directory/report/installation-report.json" "$WORK/during";',
+    );
+    expect((await installation.run(during)).code).toBe(0);
+    expect(await runs("during")).toMatchObject(started);
+    // Its end, recorded as a run's: the report then gives the run instead.
+    await writeFile(
+      path.join(installation.work, "state", "backup-status"),
+      "run=20270603T023012Z-0123abcd\nresult=failed\ncompleted=2027-06-03T02:41:00Z\n",
+    );
+    expect((await installation.run("write_backup_report")).code).toBe(0);
+    expect(await runs()).toMatchObject({ last: { result: "failed" } });
+    expect(await runs()).not.toHaveProperty("firstStartedAt");
+  });
+
   it("is also the backup of a night that is due", async () => {
     const installation = await enrolled();
     await nightLater(installation);
@@ -871,6 +896,7 @@ describe("the first backup", () => {
     );
     expect((await backedUp.run(TICK)).code).toBe(0);
     expect(await backedUp.lines("runs")).toEqual(["check"]);
+    expect(await state(backedUp)).not.toContain("first-backup-started");
     const checked = await enrolled();
     for (const [file, content] of [
       ["backup-status", "run=mine\nresult=succeeded\nlast-success=mine 2027-06-01T10:00:00Z\n"],

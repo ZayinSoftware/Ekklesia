@@ -217,9 +217,25 @@ Decided by the maintainer on 2026-12-20. The platform owns each delivery channel
 
 - When no provider is installed for a channel, the call fails with a clear error code.
 - The platform keeps what must outlast a change of provider, such as who has opted out of texts.
-- Core keeps its built-in plain SMTP for now, so sign-in, invitation and password-reset email keep working. Once an SMTP provider module exists, plain SMTP moves out of Core into it.
+- Core keeps its built-in plain SMTP for now, so sign-in, invitation and password-reset email keep working. Once an SMTP provider module exists, plain SMTP moves out of Core into it. *(2026-12-27: account email may not depend on a module, so whether it still moves is open; ADR 0148, proposed.)*
 - Password resets must not depend on a provider. The owner can already reset their own password at the server's terminal (ADR 0117). For everyone else, the ADR adds a way that works with no email or text provider installed, for example a one-time reset that an administrator hands to the person.
 - The contract gets an ADR, amending ADR 0037, before it is built.
+
+### Communications belong to Ekklesia, delivery to a provider
+
+Decided by the maintainer on 2026-12-27. What it means for the people who use it is in DESIGN §18A. How it would be built is proposed in ADRs [0148](../architecture/decisions/0148-messages-are-delivered-through-core-routes.md), [0149](../architecture/decisions/0149-a-module-secret-can-be-typed-in-settings.md), [0150](../architecture/decisions/0150-what-a-message-is-for-decides-how-it-may-be-sent.md), and [0151](../architecture/decisions/0151-people-checks-a-contact-number-and-it-is-never-a-sign-in.md), which are not accepted yet.
+
+- Ekklesia owns how messages are written, designed, personalized, addressed, scheduled, sent, and followed up. Providers are replaceable delivery infrastructure.
+- **Church-wide email is part of 1.0** (§24). It replaces what the pilot church uses Subsplash's communications for.
+- **A first-party Communications module** is where staff write and send. Its first version is developed beside Roster, and the monthly schedule email is its first acceptance scenario (§10). Each is developed and released on its own: Roster doesn't wait for the email designer.
+- **The platform owns** delivery routes, approved senders, the choice of provider, limits and spending, the storage of credentials, and whether a provider is ready. **A provider module owns** its own settings page, its guided connection, and what its service needs. Both are reached from Settings.
+- **Providers.** Twilio SendGrid is the first email API to be connected. Plain SMTP and the guided Google connection ([#301](https://github.com/ZayinSoftware/Ekklesia/issues/301)) stay. No church has to subscribe to a provider to send email. A provider is built when a church needs it, not to complete a list (PRINCIPLES §18).
+- **Account email** (verification, invitations, password resets) has a route of its own, which the church sets up and which depends on no module.
+- Ekklesia sets no email allowance. Provider quotas, the limits an administrator sets, and abuse prevention still apply. No limit set for church email stops account email. Ekklesia can't promise that for a provider that both share, so account email has a fallback of its own, and recovery that needs no email stays (ADRs 0117 and 0148 §8). A message held back past its time is reported as not sent, never sent late.
+- **Nothing is sent by itself** unless the church switched that on for that kind of message. Publishing a schedule prepares a draft.
+- Texts stay in Stage 11A (§17A), and 1.0 doesn't require them.
+
+This moves no stage, starts no work, and blocks no release before 1.0.
 
 ## 3.4 Module ownership
 
@@ -540,9 +556,11 @@ Updates that request additional access must explicitly call out the new access b
 
 The platform's own update is shown in Settings → System, beside its version, and a managed device's on that device's own page ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)).
 
+*Updated 2026-12-28 ([ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)):* the owner also starts the platform's own update there, **Now** or **Tonight**. The server prepares it while everyone keeps working, makes a backup first, and checks the new version before anyone can use it. An update that fails until then brings the old version back by itself; once it is decided, it only goes forward. While the Dashboard is away, a page at the same address says how far it is. The terminal keeps working, with the same steps.
+
 Automatic updates are deferred until update/rollback behavior is proven.
 
-This deferral covers **modules**. Software on **managed devices** (classroom computers, players, and other on-site agents) keeps a channel-based automatic update model (#297, decision 4), as Classroom already uses, subject to: independently signed releases, whose release-authoring signing key neither the on-site node nor Ekklesia holds; Preview and Stable channels; installation outside services and active device use; verified rollback; administrator approval of new access requirements; and no arbitrary remote command execution. These are requirements for a future implementation, not a scheduled task.
+This deferral covers **modules** and the **platform**: a planned update is one update the owner approved, not permission for the next. Software on **managed devices** (classroom computers, players, and other on-site agents) keeps a channel-based automatic update model (#297, decision 4), as Classroom already uses, subject to: independently signed releases, whose release-authoring signing key neither the on-site node nor Ekklesia holds; Preview and Stable channels; installation outside services and active device use; verified rollback; administrator approval of new access requirements; and no arbitrary remote command execution. These are requirements for a future implementation, not a scheduled task.
 
 *Owner's addition, 2026-11-29 (#303):* administrators can adjust updates **per computer**: the update timing (days and times), still never during services or active use; the channel, **Stable or Preview** (release or pre-release); and **rollback** to the previously installed version, which stays installed for that purpose, as one deliberate action. Each computer shows its version, channel, update timing, and last result. Also, confirmed by the owner: room or group defaults; holding updates until a date, or pinning the current version; and an update history on each computer. **Switching back to Stable:** a computer that went onto Preview by mistake can be switched to Stable and return to Stable's version, even when that is older, but only behind a safeguard. Each release declares the oldest version a computer may safely return to from it: a small fix that leaves stored data and settings readable allows it; a release that changes too much, such as Classroom 0.3.0, does not. When a return is not safe, the computer stays where it is, says why, and waits for a Stable release that supersedes it (a fix forward). The same rule protects rollback. The exact safeguard is for the device-updates design.
 
@@ -604,7 +622,7 @@ there, and nothing here interrupts it. **Owner** is the repository that implemen
 | Exit criterion | State | What remains | Owner | Intended stage |
 | --- | --- | --- | --- | --- |
 | A responsive Dashboard design system exists | Met | — | — | — |
-| Settings is a real platform surface | Partly met: Settings, its hierarchy, Displays, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)), and so does Branding, with the church's name since General joined it (Stage 2.5a slice S4, [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md); [ADR 0129](../architecture/decisions/0129-settings-general-joins-branding.md)) and Email (slice S5, [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)); Settings → System shows the version, the modules, and whether backups and certificates are fine ([ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)) | The rest of Settings → System, and Discover's Installed page with module updates ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)) | Core | Stage 1 completion milestone, in Track A (below) |
+| Settings is a real platform surface | Partly met: Settings, its hierarchy, Displays, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)), and so does Branding, with the church's name since General joined it (Stage 2.5a slice S4, [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md); [ADR 0129](../architecture/decisions/0129-settings-general-joins-branding.md)) and Email (slice S5, [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)); Settings → System shows the version, the modules, and whether backups and certificates are fine ([ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)) | The rest of Settings → System, with the platform's own update ([ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)), and Discover's Installed page with module updates ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)) | Core | Stage 1 completion milestone, in Track A (below) |
 | Displays are globally owned and paired in Settings | Met: Settings → Displays and `/display/setup` ([ADR 0064](../architecture/decisions/0064-stage-1-shell-review-corrections.md), [ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)) | — | — | — |
 | Signage consumes displays instead of owning pairing identity | Partly met: pairing is in Settings → Displays, but Signage keeps its own roster and labels | Modules can read a display's platform identity and name ([#12](https://github.com/ZayinSoftware/Ekklesia/issues/12)) | Core | A shared Core capability for Track B's Signage work, delivered in a Core release first (§23) |
 | | | Signage selects existing platform displays and stops naming its own | Signage | Track B, Signage, once Core 0.2.12 is published (§23) |
@@ -631,7 +649,11 @@ runs **next in Track A, before Stage 2 resumes at M4** (§23). Its scope:
 
 It reuses Core's verified release, artifact-validation and migration infrastructure. All existing
 0.3.0 gates are unchanged. The platform's own update in Settings → System comes after the module
-installer.
+installer, in release 0.2.15 (the maintainer's decision of 2026-12-28,
+[ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)). A database user for each
+module comes before it in the same release, and Windowlight follows in 0.2.16. Before 0.2.15 is
+published, the owner updates between two test versions on a real server, with one update that is made to
+fail.
 
 ---
 
@@ -1299,6 +1321,7 @@ Replace the current manual roster-generation/distribution workflow.
 - Printable roster.
 - Main/nursery-style presentation needs.
 - Email delivery directly from People contact information.
+- The month's schedule email, prepared as a draft when the schedule is published (DESIGN §18A.9).
 - Notification hooks for volunteers who have Accounts.
 - Future mobile “You're serving” cards.
 - Calendar integration contract.
@@ -1308,6 +1331,8 @@ Replace the current manual roster-generation/distribution workflow.
 Scheduling is built on **People**, not Accounts.
 
 A volunteer does not need a login account to be scheduled. If a Person has an email address, Scheduling can send that Person their assignments even when no Account exists. If one or more assigned People have no usable email/contact path, the publishing workflow must identify those People by name rather than reporting only an anonymous count.
+
+*Decided 2026-12-27:* the first version of the Communications module (§3.3) is developed beside Roster, and its first complete workflow is the monthly schedule email. Roster's release doesn't wait for the email designer, and this stage's exit criteria are unchanged: without Communications, Roster can send a plain message through the platform itself.
 
 ## Exit criteria
 
@@ -1693,7 +1718,7 @@ Added 2026-12-20 by the maintainer ([#307](https://github.com/ZayinSoftware/Ekkl
 
 ## Goal
 
-Let a church send text messages through its own Twilio account: SMS, and RCS where the phone supports it. Texting is a platform channel beside email and push, and Twilio connects through a provider module (§3.3).
+Let a church send text messages, SMS and MMS, through its own Twilio account. Texting is a platform channel beside email and push, and Twilio connects through a provider module (§3.3).
 
 ## Scope
 
@@ -1702,19 +1727,25 @@ Let a church send text messages through its own Twilio account: SMS, and RCS whe
 - **The church's own account.** The church connects its Twilio account in the Twilio module's settings. Its credentials stay on its own installation, and no shared service sits between the church and Twilio.
 - **Twilio first.** Other providers can follow later as their own modules.
 - **Recipients come from People.** Phone numbers belong to People (§3.3), and texting keeps no phone list of its own.
-- **Opting out.** Once a person replies STOP, no module texts them again. The platform keeps that record, so it survives a change of provider.
-- **Registration.** US carriers block texts from unregistered numbers. The Twilio module explains the church's Twilio registration in plain language.
+- **Consent.** A text goes only to someone who agreed to it. People records what they agreed to, when, and how, and their preferences.
+- **A way to collect consent** *(2026-12-27)*. The first release of texting includes at least one practical way that can be verified. The pilot church needs a public form to sign up for texts. Carriers look at that form before they let a church send, so it opens before the first text goes out. Consent given on paper can be recorded by staff.
+- **Opting out.** Once a person replies STOP, no module texts them again. The platform keeps that record, so it survives a change of provider. HELP is answered too.
+- **Checking a number.** People can check that a number is someone's by texting a code. That isn't consent, and it never becomes a way to sign in (proposed ADR 0151). Twilio Verify isn't needed.
+- **Registration.** US carriers block texts from unregistered numbers. The Twilio module explains the church's Twilio registration in plain language, and shows how far it is.
+- **Cost.** Staff see how many texts a message uses, and about what it costs, before sending.
 - **Replies and delivery status.** Twilio sends these to a web address that has to stay reachable, which Stage 3's central services provide.
 - **Deterministic.** A text goes out only when a person sends it, or when a rule the church set sends it (PRINCIPLES §17A).
 - **Notifications.** Stage 10's notifications can then offer texts as a channel, under each person's preferences.
+- **Also planned for** *(2026-12-27)*: replies, later in an inbox that staff share. RCS, WhatsApp, and other services are possible later, without a commitment.
 
 ## Exit criteria
 
 - An administrator can install the Twilio module, connect the church's Twilio account and send a test text.
 - A module can text a person in People through `sms.send`, with no Twilio code of its own.
 - With no provider installed, sending fails with a clear error code.
-- Every module honors opt-outs.
-- Failed and pending texts are shown honestly.
+- The church can collect and record consent, with a public sign-up form where it has a public address, and complete its registration with it.
+- Every module honors consent and opt-outs.
+- Failed, pending, and expired texts are shown honestly.
 
 ---
 
@@ -1758,6 +1789,7 @@ Track:
 - Groups/chat.
 - Website.
 - Notifications.
+- Church-wide email.
 - Mobile.
 - Media.
 - Livestream.
@@ -1978,13 +2010,13 @@ Stage numbers give **scope**; they no longer give **execution order**. Task numb
 1. Stage 2, M0–M3 — complete.
 2. Stage 2.5a — Installation and operational setup, including task 24a, moved forward (24a complete, 2026-11-30). It is **completed and released** before Track A begins, except Stage 2 tasks 50, 51 and 53, which begin once Core 0.2.12 is published, and the Dashboard module installer, which comes next *(updated 2026-12-26)*. Track B begins once Core 0.2.12 is published *(updated 2026-12-25 and 2026-12-26)*. Its current status is in the [Stage 2 implementation plan](../development/stage-2-implementation-plan.md).
 3. Two tracks, in parallel:
-   - **Track A — Core.** First the Stage 1 completion milestone, the Dashboard module installer (§5; moved up 2026-12-26, [ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)); then Stage 2 resumes at M4 and completes M4–M9; then Stage 2.5b (governance establishment and protected-data activation); the existing 0.3.0 release gates; then Stage 3.
+   - **Track A — Core.** First the Stage 1 completion milestone, the Dashboard module installer (§5; moved up 2026-12-26, [ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)); after it, in the same milestone, the platform's own update from Settings → System in release 0.2.15 (added 2026-12-28, [ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)); then Stage 2 resumes at M4 and completes M4–M9; then Stage 2.5b (governance establishment and protected-data activation); the existing 0.3.0 release gates; then Stage 3.
    - **Track B — operational modules and supporting infrastructure,** in this priority order:
      1. Signage
      2. Site Node and Fleet Agent
      3. Production
      4. People
-     5. Roster
+     5. Roster, with the first version of Communications developed beside it (§3.3, decided 2026-12-27; neither's release waits for the other)
      6. Calendar
      7. Announcements
 4. Stages not named in either track keep their place in the canonical order above, after Stage 3. When they start relative to Track B is decided later.
@@ -2049,6 +2081,7 @@ At minimum, the production system includes:
 - Groups.
 - E2EE Chat.
 - Website/Builder.
+- Church-wide email (§3.3, DESIGN §18A; decided 2026-12-27).
 - Notifications.
 - iOS and Android member app, with its first staff actions (DESIGN §19.4).
 - Cloud-hosted central services.
@@ -2063,4 +2096,4 @@ At minimum, the production system includes:
 
 Giving is intentionally allowed to remain external after 1.0.
 
-Text messaging (Stage 11A, §17A) is planned before 1.0, but 1.0 does not require it.
+Text messaging, SMS and MMS (Stage 11A, §17A), is planned before 1.0, but 1.0 does not require it.

@@ -50,6 +50,8 @@
   - **Amended by [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md) (2026-12-25):** the
     setup line reads GitHub's list of releases to find the newest, and until there is a full release it
     gives the installer the consent to a pre-release itself (§11).
+  - **Amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md) (2026-12-28), once it
+    is built:** the release manifest gains three facts about updating to that release (§18, §19).
 - Date: 2026-12-04
 - Amends [0070](0070-one-workflow-releases.md):
   - the sequence: the release branch and tag are created before any package, not after;

@@ -1,7 +1,7 @@
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SystemSettingsPage } from "../src/browser/SystemSettingsPage.js";
-import { systemLandingLine } from "../src/browser/system-copy.js";
+import { backupsFact, systemLandingLine } from "../src/browser/system-copy.js";
 import type { InstallationSystem } from "../src/installation-protocol.js";
 import { act, beginSteps, endSteps } from "./support/react-steps.js";
 
@@ -35,7 +35,7 @@ afterEach(async () => {
 });
 
 const RELEASE: InstallationSystem = {
-  backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "ok" },
+  backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "backed-up" },
   certificates: { state: "ok", validUntil: "2027-03-01T00:00:00Z" },
   channel: "release",
   modules: [
@@ -160,11 +160,11 @@ describe("Settings → System", () => {
     await render(() =>
       Response.json({
         ...RELEASE,
-        backups: { state: "attention" },
+        backups: { problem: "backup", state: "failed" },
         certificates: { state: "attention", validUntil: "2026-12-27T00:00:00Z" },
       }),
     );
-    expect(said("system-backups-status")).toBe("Needs attention");
+    expect(said("system-backups-status")).toBe("Backup failed");
     expect(said("system-backups-detail")).toBe("No backup yet");
     expect(said("system-backups-hint")).toBe("The server's status shows why.");
     expect(said("system-certificates-status")).toBe("Needs attention");
@@ -177,9 +177,10 @@ describe("Settings → System", () => {
     await render(() =>
       Response.json({
         ...RELEASE,
-        backups: { lastSuccessAt: "2026-12-12T03:15:00Z", state: "attention" },
+        backups: { lastSuccessAt: "2026-12-12T03:15:00Z", problem: "backup", state: "overdue" },
       }),
     );
+    expect(said("system-backups-status")).toBe("Backups overdue");
     expect(said("system-backups-detail")).toMatch(/^Last backup on .*2026/u);
   });
 
@@ -193,7 +194,8 @@ describe("Settings → System", () => {
       }),
     );
     expect(said("system-backups-status")).toBe("Not set up");
-    expect(query("system-backups-detail")).toBeNull();
+    expect(said("system-backups-detail")).toBe("Not protected yet");
+    expect(query("system-backups-hint")).toBeNull();
     expect(said("system-certificates-status")).toBe("Not reported");
     expect(said("system-certificates-detail")).toBe("This server doesn't report certificates.");
     expect(said("system-modules-none")).toBe("No modules installed");
@@ -205,6 +207,45 @@ describe("Settings → System", () => {
     await render(() => Response.json({ ...RELEASE, backups: { state: "not-reported" } }));
     expect(said("system-backups-status")).toBe("Not reported");
     expect(said("system-backups-detail")).toBe("This server doesn't report backups.");
+  });
+
+  it("says that a backup protects nothing until one was restored to check it", () => {
+    const now = new Date("2026-12-20T12:00:00Z");
+    const lastSuccessAt = "2026-12-20T03:15:00Z";
+    const words = (backups: InstallationSystem["backups"]) => {
+      const { attention, badge, detail } = backupsFact(backups, now, "en-US");
+      return [badge.label, badge.tone, detail, attention];
+    };
+    expect(words({ state: "place-set" })).toEqual([
+      "Backup place set",
+      "warning",
+      "Not protected yet. The first backup starts by itself.",
+      undefined,
+    ]);
+    expect(words({ state: "first-running" })).toEqual([
+      "First backup running",
+      "warning",
+      "Not protected yet",
+      undefined,
+    ]);
+    expect(words({ lastSuccessAt, state: "first-running" })).toEqual([
+      "Backup not checked yet",
+      "warning",
+      "Not protected yet",
+      undefined,
+    ]);
+    expect(words({ lastSuccessAt, problem: "check", state: "failed" }).slice(0, 2)).toEqual([
+      "Backup check failed",
+      "warning",
+    ]);
+    expect(words({ lastSuccessAt, problem: "check", state: "overdue" }).slice(0, 2)).toEqual([
+      "Backup check overdue",
+      "warning",
+    ]);
+    expect(words({ lastSuccessAt, state: "backed-up" }).slice(0, 2)).toEqual([
+      "Backed up",
+      "success",
+    ]);
   });
 
   it("tells someone it refuses that the page isn't theirs, and keeps the review card", async () => {
@@ -242,13 +283,13 @@ describe("Settings → System", () => {
 describe("System's line on the Settings landing page", () => {
   it("is the version, and names only what needs attention", () => {
     expect(systemLandingLine(RELEASE)).toBe("Version 0.2.11");
-    expect(systemLandingLine({ ...RELEASE, backups: { state: "attention" } })).toBe(
+    expect(systemLandingLine({ ...RELEASE, backups: { problem: "check", state: "overdue" } })).toBe(
       "Version 0.2.11 · Backups need attention",
     );
     expect(
       systemLandingLine({
         ...RELEASE,
-        backups: { state: "attention" },
+        backups: { state: "unreadable" },
         certificates: { state: "attention" },
       }),
     ).toBe("Version 0.2.11 · Backups and certificates need attention");

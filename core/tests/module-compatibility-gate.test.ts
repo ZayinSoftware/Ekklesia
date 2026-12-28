@@ -149,19 +149,19 @@ describe("the released Signage manifests", () => {
 });
 
 describe("the manifest 11 template", () => {
-  it("runs on 0.2.14 and is refused on 0.2.13, which cannot read manifest 11", async () => {
+  it("runs on 0.2.15 and is refused on 0.2.14, which cannot read manifest 11", async () => {
     const accepted = await modulesDirectory();
     await install(accepted, await template());
-    const [example] = await discover(accepted, "0.2.14");
+    const [example] = await discover(accepted, "0.2.15");
     expect(example?.manifest.manifestVersion).toBe(11);
 
     const refusedDirectory = await modulesDirectory();
     await install(refusedDirectory, await template());
-    const issues = await refusal(refusedDirectory, "0.2.13");
+    const issues = await refusal(refusedDirectory, "0.2.14");
     expect(
       issues.find((issue) => issue.code === "MODULE_PLATFORM_INCOMPATIBLE")?.message,
     ).toContain(
-      "example 0.1.0 (manifest version 11) requires platform >=0.2.14 <0.3.0; this platform is 0.2.13.",
+      "example 0.1.0 (manifest version 11) requires platform >=0.2.15 <0.3.0; this platform is 0.2.14.",
     );
   });
 
@@ -260,7 +260,7 @@ describe("an incompatible module never runs", () => {
 });
 
 describe("a development build (ADR 0082)", () => {
-  it("of the 0.2 line, checked as its target 0.2.14, runs every module that admits 0.2.14", async () => {
+  it("of the 0.2 line, checked as its target 0.2.15, runs every module that admits 0.2.15", async () => {
     for (const manifest of [
       await released("released-v8-signage-0.1.5.module.json"),
       await released("released-v9-signage-0.2.0.module.json"),
@@ -274,7 +274,7 @@ describe("a development build (ADR 0082)", () => {
   });
 
   it("refuses a module that needs a future release's capabilities (>=0.2.99 <0.3.0), naming its target", async () => {
-    for (const platform of [">=0.2.99 <0.3.0", ">=0.2.15"]) {
+    for (const platform of [">=0.2.99 <0.3.0", ">=0.2.16"]) {
       const manifest = await template();
       const directory = await modulesDirectory();
       const { importedMarker } = await install(directory, {
@@ -284,7 +284,7 @@ describe("a development build (ADR 0082)", () => {
       const issues = await refusal(directory, "0.2.0-development");
       const refusedPlatform = issues.find((issue) => issue.code === "MODULE_PLATFORM_INCOMPATIBLE");
       expect(refusedPlatform?.message, platform).toContain(
-        `requires platform ${platform}; this platform is 0.2.0-development (a development build, checked as 0.2.14).`,
+        `requires platform ${platform}; this platform is 0.2.0-development (a development build, checked as 0.2.15).`,
       );
       // Refused before any of its code runs.
       await expect(readFile(importedMarker)).rejects.toThrow();

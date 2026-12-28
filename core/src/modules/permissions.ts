@@ -1,4 +1,9 @@
-import { isClassifiedManifest, type PermissionId, type ProtectionLevel } from "@ekklesia/contracts";
+import {
+  isClassifiedManifest,
+  type PermissionBaseline,
+  type PermissionId,
+  type ProtectionLevel,
+} from "@ekklesia/contracts";
 import {
   CORE_PERMISSION_DECLARATIONS,
   CORE_PERMISSION_PROTECTION,
@@ -7,7 +12,7 @@ import {
   type PermissionRegistry,
 } from "../authorization/index.js";
 import { normalizedSet, type ObservedPermission } from "../authorization/permission-records.js";
-import type { DiscoveredModule } from "./discovery.js";
+import type { DiscoveredModule, ReadonlyModuleManifest } from "./discovery.js";
 
 const CORE_PERMISSION_NAMESPACE_PREFIX = "core.";
 
@@ -158,19 +163,60 @@ export function composePlatformPermissionClassification(
   return Object.freeze(entries);
 }
 
+/** One permission as its module's manifest declares it: the parts a permission record keeps. */
+export interface ModulePermission {
+  readonly id: string;
+  readonly baseline: PermissionBaseline;
+  readonly description: string;
+  readonly scopes: readonly string[];
+  readonly implies: readonly string[];
+  readonly relationshipGrantable: boolean;
+}
+
+/** A manifest version 8 or 9 permission declares no scope types, no `implies`, and no relationship
+ * grants. */
+export function modulePermissions(manifest: ReadonlyModuleManifest): readonly ModulePermission[] {
+  return manifest.permissions.map((declaration) => {
+    const { baseline, description, id } = declaration;
+    const classified = isClassifiedManifest(manifest) && "implies" in declaration;
+    return {
+      id,
+      baseline,
+      description,
+      scopes: normalizedSet(classified ? declaration.scopes : []),
+      implies: normalizedSet(classified ? declaration.implies : []),
+      relationshipGrantable: classified && declaration.relationshipGrantable === true,
+    };
+  });
+}
+
+/** The same, as the permission records compare them. */
+export function observeModulePermissions(module: {
+  readonly id: string;
+  readonly version: string;
+  readonly permissions: readonly ModulePermission[];
+}): readonly ObservedPermission[] {
+  return module.permissions.map(({ id, ...declaration }) =>
+    Object.freeze({
+      declaration: Object.freeze({ ...declaration, moduleVersion: module.version }),
+      moduleId: module.id,
+      permissionId: id,
+    }),
+  );
+}
+
 /**
  * What this start's registry declares, for the permission records (ADR 0076 §11, ADR 0087 §2): every
  * registered permission, Core's first, with its owner, its module's version, and the parts of its
  * declaration a record keeps. Built from the same discovered modules the registry is composed from,
- * disabled and blocked ones included, so enablement never makes a permission go missing. A manifest
- * version 8 or 9 permission declares no scope types, no `implies`, and no relationship grants.
+ * disabled and blocked ones included, so enablement never makes a permission go missing.
  *
  * Pure and synchronous over already discovered modules, like `composePlatformPermissionRegistry`.
  */
 export function composeObservedPermissions(
   modules: readonly DiscoveredModule[],
 ): readonly ObservedPermission[] {
-  const entries: ObservedPermission[] = CORE_PERMISSION_DECLARATIONS.map((declaration) =>
+  const core = CORE_PERMISSION_DECLARATIONS.map((declaration) =>
     Object.freeze({
       declaration: Object.freeze({
         baseline: declaration.baseline,
@@ -185,32 +231,14 @@ export function composeObservedPermissions(
       permissionId: declaration.id,
     }),
   );
-  for (const module of modules) {
-    const manifest = module.manifest;
-    for (const declaration of manifest.permissions) {
-      const metadata =
-        isClassifiedManifest(manifest) && "implies" in declaration
-          ? {
-              implies: declaration.implies,
-              relationshipGrantable: declaration.relationshipGrantable === true,
-              scopes: declaration.scopes,
-            }
-          : { implies: [], relationshipGrantable: false, scopes: [] };
-      entries.push(
-        Object.freeze({
-          declaration: Object.freeze({
-            baseline: declaration.baseline,
-            description: declaration.description,
-            implies: normalizedSet(metadata.implies),
-            moduleVersion: manifest.version,
-            relationshipGrantable: metadata.relationshipGrantable,
-            scopes: normalizedSet(metadata.scopes),
-          }),
-          moduleId: manifest.id,
-          permissionId: declaration.id,
-        }),
-      );
-    }
-  }
-  return Object.freeze(entries);
+  return Object.freeze([
+    ...core,
+    ...modules.flatMap(({ manifest }) =>
+      observeModulePermissions({
+        id: manifest.id,
+        permissions: modulePermissions(manifest),
+        version: manifest.version,
+      }),
+    ),
+  ]);
 }

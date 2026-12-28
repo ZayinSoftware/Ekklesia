@@ -390,12 +390,18 @@ with source obligations
   relationship to the binary. Every source file and patch is recorded by origin, size, and SHA-256,
   and every exclusion has a reason. Like supplements, recipes are reviewed data, and the mechanism
   knows no particular library.
+- **Kept copies.** An address can stop serving the file that was recorded, for example when a project
+  moves a tag. The recorded size and SHA-256 stay, because they name what the binary was built from.
+  The file itself is then kept beside the recipe, as `kept/<its SHA-256>`, and acquisition takes it
+  from there. Its `origin` then names the exact commit. A copy is accepted only of a file the recipe
+  records, with exactly its bytes. Keep one only when its licence allows passing it on.
 
 Releasing a native package publicly takes three steps after packaging:
 
 ```bash
 # 1. Acquisition: the only step that uses the network. It fetches each recorded file once into a
-#    cache keyed by SHA-256, refusing any response that differs from the recipe.
+#    cache keyed by SHA-256, refusing any response that differs from the recipe. A file kept beside
+#    the recipe is not fetched.
 pnpm exec ekklesia-corresponding-source acquire --package ../packages/<id>-<version>-linux-x64-glibc.tar.gz \
   --cache ~/.cache/ekklesia/corresponding-sources
 
@@ -464,6 +470,9 @@ verified cache, two byte-identical builds, the gate, and sharp running from the 
 - curate and review its supplement (ADR 0052);
 - curate and review its source recipe and `BUILDING.md`, recording every source input the
   dependency's build fetches;
+- never record a source by a tag that its project moves. libimagequant, inside sharp's libvips, gives
+  every release the version 2.4.1 and moves the tag `v2.4.1`. For each new sharp or libvips version, find
+  the commit that tag named when the binary was built, record that commit, and keep the file;
 - prove both with the native packaging tests and `pnpm test:corresponding-source`.
 
 ### License
@@ -509,8 +518,8 @@ without executing module code:
   "name": "Calendar",
   "version": "0.1.0",
   "compatibility": {
-    "platform": ">=0.2.14 <0.3.0",
-    "moduleSdk": ">=0.2.14 <0.3.0"
+    "platform": ">=0.2.15 <0.3.0",
+    "moduleSdk": ">=0.2.15 <0.3.0"
   },
   "dependencies": {
     "modules": {
@@ -678,7 +687,7 @@ section only makes a declared permission *usable* through Core's existing, gener
 **Manifest version 11** is version 10 with four fields, all **required**, so that you have decided each
 one. Nothing else about version 10 changes: everything under
 [Manifest version 10](#manifest-version-10-permissions-accounts-and-audit) holds for version 11 too.
-Core reads it from **0.2.14**, so its platform range starts there
+Core reads it from **0.2.15**, so its platform range starts there
 ([Compatibility ranges](#compatibility-ranges)).
 
 | Field | Meaning | Decided by |
@@ -688,7 +697,7 @@ Core reads it from **0.2.14**, so its platform range starts there
 | `externalConnections` | The outside services your module talks to: `{ id, name, purpose }`. The owner reads `name` (up to 40 characters) and `purpose` (one short sentence, up to 80) before installing it. `[]` when it talks to none. | [ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md) §9 |
 | `dataReadableBy` | The exact earlier versions of your module that can go on working with everything this version may have stored. `[]` when you have proven none. | ADR 0143 §7 |
 
-To move from version 10: change `10` to `11`, start both ranges at `0.2.14`, give every permission a
+To move from version 10: change `10` to `11`, start both ranges at `0.2.15`, give every permission a
 `label` and an `access`, and add the two lists.
 
 **Rows.** Permissions with the same `label` form one row, with at most one `read` and one `write`. When
@@ -916,12 +925,12 @@ So the range is a promise to every installation:
   | 8 | 0.2.0 |
   | 9 | 0.2.6 |
   | 10 | 0.2.10 |
-  | 11 | 0.2.14 |
+  | 11 | 0.2.15 |
 
   A version 10 or 11 manifest that admits anything older is refused. Versions 8 and 9 are not refused for
   this, because modules made from earlier templates declared `^0.2.0`, but `pnpm doctor` names them.
 - **End it before the next minor release, until you have tested on it.** Before 1.0 a minor release
-  may break modules, so write `>=0.2.14 <0.3.0` and widen it in a release you have tested on the next
+  may break modules, so write `>=0.2.15 <0.3.0` and widen it in a release you have tested on the next
   minor line. `pnpm doctor` names each installed module whose range excludes the next minor
   (`modules.compatibility`), and Ekklesia's release workflow refuses to release a version that a
   first-party module's latest release excludes (#153).

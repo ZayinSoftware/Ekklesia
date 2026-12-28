@@ -4,8 +4,8 @@ import path from "node:path";
 import {
   ANONYMOUS_PRINCIPAL,
   createAuthenticatedPrincipal,
-  EMPTY_MODULE_SECRET_SOURCE,
   type EkklesiaPrincipal,
+  EMPTY_MODULE_SECRET_SOURCE,
   parseModuleManifest,
 } from "@ekklesia/contracts";
 import {
@@ -243,7 +243,7 @@ describe("what Settings → System shows (ADR 0130)", () => {
     let file = await reportFile(GOOD_REPORT);
     const get = harness({ report: () => readInstallationReportFile(file) });
     expect((await get()).body).toMatchObject({
-      backups: { lastSuccessAt: at(-0.4), state: "ok" },
+      backups: { lastSuccessAt: at(-0.4), state: "first-running" },
       certificates: { state: "ok", validUntil: at(80) },
     });
     file = await reportFile({ ...GOOD_REPORT, certificates: undefined, backups: undefined });
@@ -257,7 +257,7 @@ describe("what Settings → System shows (ADR 0130)", () => {
     const file = await reportFile({ format: "something-else" });
     const unusable = await harness({ report: () => readInstallationReportFile(file) })();
     expect(unusable.body).toMatchObject({
-      backups: { state: "attention" },
+      backups: { state: "unreadable" },
       certificates: { state: "attention" },
     });
     const failing = await harness({
@@ -267,7 +267,7 @@ describe("what Settings → System shows (ADR 0130)", () => {
     })();
     expect(failing.status).toBe(200);
     expect(failing.body).toMatchObject({
-      backups: { state: "attention" },
+      backups: { state: "unreadable" },
       certificates: { state: "attention" },
     });
     expect(failing.text).not.toContain("s3cret");
