@@ -5,14 +5,14 @@ import { parse } from "yaml";
 import { repositoryRoot } from "./release-test-support.ts";
 
 /**
- * CI starts every job at once, `verify` among them, as soon as `queue-reuse` has finished, seconds
- * after the run starts (ADR 0120). `verify` used to run first and alone
+ * CI starts every job at once, `verify`'s parts among them, as soon as `queue-reuse` has finished,
+ * seconds after the run starts (ADR 0120). `verify` used to run first and alone
  * (issue #180 of the previous tracker): every job then shared one self-hosted machine, and while
  * `verify`'s unit suites ran beside the image builds and browser smokes its CPUs saturated and correct
  * tests timed out. Each job now has a GitHub-hosted runner of its own, a fresh virtual machine, and
  * waiting for `verify` only added its 7 to 12 minutes to every run. The jobs are independent of each
  * other, so this holds every dependency to the genuine ones (the verdict every job takes, a job that
- * consumes another's artifact, and the required check that judges the installer suite's parts), every
+ * consumes another's artifact, and the required checks that judge a suite's parts), every
  * job that consumes something to the job that produces it, every job to a hosted runner, and the
  * whole graph free of cycles.
  */
@@ -53,16 +53,17 @@ function ancestorsOf(
 }
 
 describe("CI starts every job at once", () => {
-  it("starts verify at once: it waits only for queue-reuse, which waits for nothing", async () => {
+  it("starts verify's parts at once: they wait only for queue-reuse, which waits for nothing", async () => {
     const all = await jobs();
-    expect(needsOf(all.verify as Job)).toEqual(["queue-reuse"]);
+    expect(needsOf(all["verify-part"] as Job)).toEqual(["queue-reuse"]);
     expect(needsOf(all["queue-reuse"] as Job)).toEqual([]);
   });
 
-  it("makes no job wait for verify, directly or through another job", async () => {
+  it("makes no job wait for verify, directly or through another job, and only verify for its parts", async () => {
     const all = await jobs();
     for (const id of Object.keys(all)) {
       expect([...ancestorsOf(all, id)], id).not.toContain("verify");
+      if (id !== "verify") expect([...ancestorsOf(all, id)], id).not.toContain("verify-part");
     }
   });
 
@@ -84,14 +85,14 @@ describe("CI starts every job at once", () => {
     }
   });
 
-  it("keeps every dependency genuine: the verdict, an artifact consumer, and the installer's judge", async () => {
+  it("keeps every dependency genuine: the verdict, an artifact consumer, and the judges of a suite's parts", async () => {
     const dependencies = Object.fromEntries(
       Object.entries(await jobs())
         .map(([id, job]) => [id, needsOf(job)] as const)
         .filter(([, parents]) => parents.length > 0),
     );
     const verdictOnly = [
-      "verify",
+      "verify-part",
       "deploy-smoke-split",
       "installer-part",
       "release-automation",
@@ -105,9 +106,10 @@ describe("CI starts every job at once", () => {
     expect(dependencies).toEqual({
       ...Object.fromEntries(verdictOnly.map((id) => [id, ["queue-reuse"]])),
       "package-publication": ["queue-reuse", "package-release"],
-      // It takes the verdict through the parts it judges.
+      // These take the verdict through the parts they judge.
       installer: ["installer-part"],
       "storage-encryption": ["storage-part"],
+      verify: ["verify-part"],
     });
   });
 
@@ -141,9 +143,11 @@ describe("CI starts every job at once", () => {
     }
   });
 
-  it("still runs verify as a job of its own that every pull request must pass", async () => {
-    const verify = (await jobs()).verify as Job;
-    expect(verify.steps.flatMap((step) => step.run ?? [])).toContain("pnpm ci:verify");
+  it("still runs verify's gate in jobs of its own that every pull request must pass", async () => {
+    // What each part runs, and that `verify` judges them all: tests/ci-verify-parts.test.ts.
+    const commands = (await jobs())["verify-part"]?.steps.flatMap((step) => step.run ?? []);
+    expect(commands).toContain("pnpm ci:verify:code");
+    expect(commands).toContain('pnpm ci:verify:tests -- --shard="$SHARD"');
   });
 
   it("lists the longest jobs first, because the runner starts jobs in file order", async () => {
