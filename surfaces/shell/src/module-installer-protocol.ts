@@ -2,8 +2,8 @@ import type { EkklesiaHostConfig } from "./host-protocol.js";
 import { exact, invalid, request } from "./installation-protocol.js";
 
 /**
- * How Discover and Installed read which modules there are, and ask the server to install one, remove
- * one, or start again with one turned on or off (ADR 0143; the routes are
+ * How Discover and Installed read which modules there are, and ask the server to install one, update it,
+ * remove it, or start again with it turned on or off (ADR 0143; the routes are
  * `apps/api/src/module-installer-routes.ts`).
  *
  * Part of the shell's protocol boundary, as `installation-protocol.ts` is, with its requests and its
@@ -31,6 +31,21 @@ interface IntroducedModule extends NamedModule {
   readonly icon?: string;
 }
 
+/** What an owner approves of a package: exactly this one, and what putting it in place does. */
+interface ApprovedPackage {
+  readonly digest: string;
+  /** Where its releases are, a web address. */
+  readonly repository: string;
+  readonly sha256: string;
+  readonly migrations: number;
+}
+
+export interface ModuleUpdate extends ApprovedPackage {
+  readonly version: string;
+  /** What the new version can do. `isNew`: the one that is here can't. */
+  readonly access: readonly (ModuleAccess & { readonly isNew: boolean })[];
+}
+
 export interface InstalledModule extends IntroducedModule {
   /** What someone decided: it runs, or it is turned off. */
   readonly on: boolean;
@@ -39,19 +54,22 @@ export interface InstalledModule extends IntroducedModule {
   /** The two disagree until the server starts again. */
   readonly restartRequired: boolean;
   readonly screens: boolean;
-  /** Whether nobody but an owner can use it before being given access. */
-  readonly restricted: boolean;
+  /** Whether somebody besides an owner can use it now; also when it has no permission to give. */
+  readonly accessGiven: boolean;
+  /** Whether some access to it waits for review. */
+  readonly accessWaits: boolean;
   readonly neededBy: readonly NamedModule[];
+  readonly update: ModuleUpdate | null;
 }
 
-export interface ModuleOffer extends IntroducedModule {
+export interface ModuleOffer extends IntroducedModule, ApprovedPackage {
   readonly state: "ready";
-  /** What the owner approves: exactly this package, and what installing it does. */
-  readonly digest: string;
   readonly access: readonly ModuleAccess[];
-  readonly repository: string;
-  readonly sha256: string;
-  readonly migrations: number;
+  /** Whether whoever could use it before it was removed can again: `all` of it, or not all (`part`);
+   * `none` when nobody could. */
+  readonly accessReturns: "all" | "part" | "none";
+  /** Whether some access to it then waits for review. */
+  readonly accessWaits: boolean;
 }
 
 /** A module that isn't installed: one to install, or one that waits for something else. */
@@ -60,7 +78,7 @@ export type FoundModule =
   | (IntroducedModule & { readonly state: "needs-module"; readonly needs: readonly NamedModule[] })
   | (IntroducedModule & { readonly state: "needs-platform" });
 
-export type ModuleChangeVerb = "install" | "remove" | "restart";
+export type ModuleChangeVerb = "install" | "update" | "remove" | "restart";
 
 /** Where something that was asked of the server stands. */
 export interface ModuleRequest {
@@ -75,7 +93,7 @@ export interface ModuleRequest {
 }
 
 export interface ModuleInstaller {
-  /** Whether this server can install and remove at all. */
+  /** Whether this server can change what is installed at all. */
   readonly available: boolean;
   /** Whether the viewer may. */
   readonly owner: boolean;
@@ -100,6 +118,14 @@ function flag(value: unknown): boolean {
     throw invalid();
   }
   return value;
+}
+
+function webAddress(value: unknown): string {
+  const address = text(value);
+  if (!URL.canParse(address) || new URL(address).protocol !== "https:") {
+    throw invalid();
+  }
+  return address;
 }
 
 function time(value: unknown): string {
@@ -176,23 +202,48 @@ function parseAccess(value: unknown): ModuleAccess {
   });
 }
 
+function parsePackage(given: Record<string, unknown>): ApprovedPackage {
+  return {
+    digest: text(given.digest),
+    migrations: count(given.migrations),
+    repository: webAddress(given.repository),
+    sha256: text(given.sha256),
+  };
+}
+
+function parseUpdate(value: unknown): ModuleUpdate {
+  const given = exact(value, ["access", "digest", "migrations", "repository", "sha256", "version"]);
+  return Object.freeze({
+    ...parsePackage(given),
+    access: list((entry) => {
+      const { isNew, ...access } = (entry ?? {}) as Record<string, unknown>;
+      return Object.freeze({ ...parseAccess(access), isNew: flag(isNew) });
+    }, given.access),
+    version: text(given.version),
+  });
+}
+
 function parseInstalled(value: unknown): InstalledModule {
   const { introduction, rest } = introduced(value, [
+    "accessGiven",
+    "accessWaits",
     "neededBy",
     "on",
     "restartRequired",
-    "restricted",
     "screens",
     "state",
+    "update",
   ]);
   return Object.freeze({
     ...introduction,
+    accessGiven: flag(rest.accessGiven),
+    accessWaits: flag(rest.accessWaits),
     neededBy: list(parseNamed, rest.neededBy),
     on: flag(rest.on),
     restartRequired: flag(rest.restartRequired),
-    restricted: flag(rest.restricted),
     screens: flag(rest.screens),
     state: oneOf(["running", "disabled", "blocked"] as const, rest.state),
+    update: orNull(parseUpdate, rest.update),
   });
 }
 
@@ -201,6 +252,8 @@ function parseFound(value: unknown): FoundModule {
     case "ready": {
       const { introduction, rest } = introduced(value, [
         "access",
+        "accessReturns",
+        "accessWaits",
         "digest",
         "migrations",
         "repository",
@@ -209,11 +262,10 @@ function parseFound(value: unknown): FoundModule {
       ]);
       return Object.freeze({
         ...introduction,
+        ...parsePackage(rest),
         access: list(parseAccess, rest.access),
-        digest: text(rest.digest),
-        migrations: count(rest.migrations),
-        repository: text(rest.repository),
-        sha256: text(rest.sha256),
+        accessReturns: oneOf(["all", "part", "none"] as const, rest.accessReturns),
+        accessWaits: flag(rest.accessWaits),
         state: "ready",
       });
     }
@@ -254,7 +306,7 @@ export function parseModuleRequest(value: unknown): ModuleRequest {
     reason: orNull(text, given.reason),
     state: oneOf(["waiting", "working", "done", "failed"] as const, given.state),
     step: orNull(text, given.step),
-    verb: oneOf(["look", "install", "remove", "restart"] as const, given.verb),
+    verb: oneOf(["look", "install", "update", "remove", "restart"] as const, given.verb),
   });
 }
 
@@ -339,6 +391,15 @@ export function askToInstall(
   digest: string,
 ): Promise<string> {
   return ask(config, modulePath(moduleId, "install"), { digest });
+}
+
+/** Updates it to what `digest` names, which is what the owner was shown. */
+export function askToUpdate(
+  config: EkklesiaHostConfig,
+  moduleId: string,
+  digest: string,
+): Promise<string> {
+  return ask(config, modulePath(moduleId, "update"), { digest });
 }
 
 export function askToRemove(config: EkklesiaHostConfig, moduleId: string): Promise<string> {

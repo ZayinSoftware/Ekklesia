@@ -1,4 +1,5 @@
 import type { EkklesiaUserId, PermissionBaseline, PermissionId } from "@ekklesia/contracts";
+import { isNull } from "drizzle-orm";
 import {
   appendSecurityAuditRecord,
   type SecurityAuditRequestContext,
@@ -14,6 +15,16 @@ import {
   withPlannedRecords,
 } from "./management-restoration.js";
 import {
+  concernsAnybody,
+  declarationUnderReview,
+  type HolderFacts,
+  type ModuleHolders,
+  moduleHolders,
+  type ReturningHolders,
+  type ReturningModule,
+  returningHolders,
+} from "./module-holders.js";
+import {
   type PermissionImpact,
   type PermissionImpactSource,
   permissionImpact,
@@ -27,10 +38,12 @@ import {
   type PermissionRecord,
   type PermissionRecordState,
   planPermissionReactivation,
+  readManagedScopeTypes,
   readPermissionRecords,
   relationshipGrantableOf,
   sameDeclaration,
 } from "./permission-records.js";
+import { ekklesiaCorePlatformOwner } from "./schema.js";
 import { lockPermissionRecords } from "./suspension.js";
 
 /**
@@ -150,10 +163,21 @@ export class PermissionReviewError extends Error {
 }
 
 export interface PermissionReview {
-  /** Every record that waits for a decision, in permission-id order. */
+  /**
+   * What waits for somebody, in permission-id order: every wider declaration, and a suspended
+   * permission while its module is installed and it would give access to anyone (ADR 0143 §8).
+   */
   list(): Promise<readonly PermissionReviewItem[]>;
   /** One record's facts; `undefined` when it does not wait for a decision. */
   get(permission: PermissionId): Promise<PermissionReviewItem | undefined>;
+  /** For each installed module, by id: who can use it now (ADR 0143 §8). One without a permission on
+   * record isn't in the answer. */
+  moduleHolders(): Promise<ReadonlyMap<string, ModuleHolders>>;
+  /** For each of these modules that aren't installed: who can use it once it is. One that has nothing
+   * suspended isn't in the answer. */
+  returningHolders(
+    modules: ReadonlyMap<string, ReturningModule>,
+  ): Promise<ReadonlyMap<string, ReturningHolders>>;
   /** Keep a suspended permission dormant: nothing changes; the decision is recorded. */
   keepDormant(input: {
     readonly permission: PermissionId;
@@ -166,6 +190,8 @@ export interface CreatePermissionReviewOptions {
   readonly db: AuthorizationDrizzleDatabase;
   /** The installed software's declarations (`composeObservedPermissions`), as the start read them. */
   readonly observed: readonly ObservedPermission[];
+  /** The installed modules, enabled or not: also those that declare no permission. */
+  readonly installedModules: ReadonlySet<string>;
   /** Scope types the installed modules declare (manifest version 10). */
   readonly scopeTypeOwners: ReadonlySet<string>;
   /** The scope types the **running** modules declare (ADR 0095 §3), as the evaluator is given them,
@@ -274,9 +300,7 @@ export function createPermissionReview(options: CreatePermissionReviewOptions): 
       .map((row) => row.permissionId as PermissionId);
     const { impact, scopeTypes: holderScopeTypes } = permissionImpact(
       record,
-      kind === "expansion" && record.pending !== null
-        ? record.pending
-        : (reactivated ?? record.approved),
+      declarationUnderReview(record, current),
       records,
       sources,
       options.declaredScopeTypes,
@@ -389,7 +413,69 @@ export function createPermissionReview(options: CreatePermissionReviewOptions): 
     );
   }
 
+  /**
+   * Whether an item is a question at all. A removed module's permissions come back with it, and a
+   * permission that would give nobody anything needs no answer. `get` still finds both, for the
+   * places that link to one permission.
+   */
+  function waitsForSomebody(item: PermissionReviewItem): boolean {
+    if (item.kind === "expansion") return true;
+    if (item.moduleId !== null && !options.installedModules.has(item.moduleId)) return false;
+    return concernsAnybody(item.affects);
+  }
+
+  /** The records there are, every source of these modules' permissions, and who the owners are. */
+  async function holderFacts(moduleIds: readonly string[]): Promise<HolderFacts> {
+    const modules = new Set<string | null>(moduleIds);
+    const records = await readPermissionRecords(options.db);
+    const owners = await options.db
+      .select({ userId: ekklesiaCorePlatformOwner.userId })
+      .from(ekklesiaCorePlatformOwner)
+      .where(isNull(ekklesiaCorePlatformOwner.revokedAt));
+    return {
+      declaredScopeTypes: options.declaredScopeTypes,
+      installedScopeTypes: options.scopeTypeOwners,
+      owners: new Set(owners.map(({ userId }) => userId)),
+      records,
+      // A permission is only ever implied by another one of its owner.
+      sources: await readPermissionImpactSources(
+        options.db,
+        records.filter((row) => modules.has(row.moduleId)).map((row) => row.permissionId),
+      ),
+    };
+  }
+
   const review: PermissionReview = {
+    moduleHolders: async () => {
+      try {
+        const facts = await holderFacts([...options.installedModules]);
+        return new Map(
+          [...options.installedModules].flatMap((id) => {
+            const holders = moduleHolders(id, declared, facts);
+            return holders === undefined ? [] : [[id, holders] as const];
+          }),
+        );
+      } catch {
+        throw new PermissionReviewError("PERMISSION_REVIEW_FAILED");
+      }
+    },
+    returningHolders: async (modules) => {
+      if (modules.size === 0) {
+        return new Map();
+      }
+      try {
+        const facts = await holderFacts([...modules.keys()]);
+        const managed = await readManagedScopeTypes(options.db);
+        return new Map(
+          [...modules].flatMap(([id, module]) => {
+            const holders = returningHolders(id, module, facts, managed);
+            return holders === undefined ? [] : [[id, holders] as const];
+          }),
+        );
+      } catch {
+        throw new PermissionReviewError("PERMISSION_REVIEW_FAILED");
+      }
+    },
     get: async (permission) => {
       try {
         return (await read(options.db, permission))[0];
@@ -438,7 +524,7 @@ export function createPermissionReview(options: CreatePermissionReviewOptions): 
     },
     list: async () => {
       try {
-        return await read(options.db);
+        return Object.freeze((await read(options.db)).filter(waitsForSomebody));
       } catch {
         throw new PermissionReviewError("PERMISSION_REVIEW_FAILED");
       }

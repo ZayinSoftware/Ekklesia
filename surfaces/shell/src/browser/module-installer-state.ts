@@ -7,10 +7,12 @@ import {
   askToLook,
   askToRemove,
   askToRestart,
+  askToUpdate,
   type InstalledModule,
   type ModuleInstaller,
   type ModuleOffer,
   type ModuleRequest,
+  type ModuleUpdate,
   type NamedModule,
   readModuleInstaller,
   readModuleRequest,
@@ -34,6 +36,7 @@ import type { ModuleActionKind } from "./module-installer-copy.js";
 /** A change, as someone is asked about it. */
 export type ModuleAction =
   | { readonly kind: "install"; readonly module: ModuleOffer }
+  | { readonly kind: "update"; readonly module: InstalledModule & { update: ModuleUpdate } }
   | { readonly kind: "remove" | "on" | "off"; readonly module: InstalledModule };
 
 /** The change that is running. Its module is only a name when the page found it already running. */
@@ -65,12 +68,7 @@ export type ModuleDialog =
       readonly changed?: boolean;
     }
   | { readonly kind: "changing" }
-  | {
-      readonly kind: "ready";
-      readonly module: NamedModule;
-      /** Nobody else has been given access to it. */
-      readonly closed: boolean;
-    }
+  | { readonly kind: "ready"; readonly module: NamedModule }
   | { readonly kind: "failed"; readonly failure: ModuleChangeFailure };
 
 export type ModulesState =
@@ -124,7 +122,20 @@ function kindOf(request: ModuleRequest, view: ModuleInstaller): ModuleActionKind
   if (request.verb === "restart") {
     return view.installed.find(({ id }) => id === request.module)?.on === true ? "on" : "off";
   }
-  return request.verb === "remove" ? "remove" : "install";
+  return request.verb === "look" ? "install" : request.verb;
+}
+
+/** Installing or updating a module as it is offered now, if it is. */
+function offeredNow(action: ModuleAction, view: ModuleInstaller | undefined) {
+  const { id } = action.module;
+  if (action.kind === "install") {
+    const module = view?.found.find((found) => found.id === id);
+    return module?.state === "ready" ? ({ kind: "install", module } as const) : undefined;
+  }
+  const module = view?.installed.find((installed) => installed.id === id);
+  return action.kind === "update" && module !== undefined && module.update !== null
+    ? ({ kind: "update", module: { ...module, update: module.update } } as const)
+    : undefined;
 }
 
 function moduleNamed(id: string, view: ModuleInstaller): NamedModule {
@@ -278,12 +289,7 @@ export function useModuleInstaller(options: {
           shown?.kind !== "changing"
             ? shown
             : action?.kind === "install"
-              ? {
-                  // Installed before, it may still have the access it was given then.
-                  closed: action.module.migrations > 0,
-                  kind: "ready",
-                  module,
-                }
+              ? { kind: "ready", module }
               : undefined,
         );
       }
@@ -295,7 +301,8 @@ export function useModuleInstaller(options: {
       looking.current = true;
       setLook("looking");
       const outcome = await follow(id, () => undefined);
-      await read();
+      // The navigation counts the updates there are.
+      await Promise.all([onModulesChanged(), read()]);
       looking.current = false;
       if (!running.aborted) {
         setLook(outcome?.state === "failed" ? "failed" : "idle");
@@ -335,6 +342,8 @@ export function useModuleInstaller(options: {
         let id: string | undefined;
         if (action.kind === "install") {
           id = await askToInstall(config, module.id, action.module.digest);
+        } else if (action.kind === "update") {
+          id = await askToUpdate(config, module.id, action.module.update.digest);
         } else if (action.kind === "remove") {
           id = await askToRemove(config, module.id);
         } else if (await setModuleEnabled(config, module.id, action.kind === "on")) {
@@ -363,9 +372,9 @@ export function useModuleInstaller(options: {
           await followOpen(open, module.id, view);
           return;
         }
-        const offer = view?.found.find(({ id }) => id === module.id);
-        if (code === "OFFER_CHANGED" && offer?.state === "ready") {
-          setDialog({ action: { kind: "install", module: offer }, changed: true, kind: "ask" });
+        const offered = offeredNow(action, view);
+        if (code === "OFFER_CHANGED" && offered !== undefined) {
+          setDialog({ action: offered, changed: true, kind: "ask" });
         } else if (code === "MODULE_INSTALLER_UNAVAILABLE" && (kind === "on" || kind === "off")) {
           // The decision is kept, and the page says it takes effect after a restart.
           setDialog(undefined);

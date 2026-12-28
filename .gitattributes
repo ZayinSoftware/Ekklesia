@@ -13,6 +13,9 @@ core/data/password-list/*.bin binary
 # never rewrite their line endings.
 packages/module-pack/license-supplements/** -text
 
+# Source files kept beside their recipe (ADR 0055) are named by the SHA-256 of their exact bytes.
+packages/module-pack/corresponding-sources/**/kept/** binary
+
 # A historical security audit export is verified by the SHA-256 of its exact bytes (#274): Git must
 # never rewrite it.
 core/tests/fixtures/security-audit-export-*/** -text
