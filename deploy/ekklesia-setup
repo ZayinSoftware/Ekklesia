@@ -1717,11 +1717,12 @@ setup_names() {
 
 # setup_sanitized <the installer's sentence>: for Details, without the names and addresses of the church
 # and its network (ADR 0135 §11): the backup place, every IPv6 and IPv4 address, every name with an
-# ending that only a network of one's own gives, and the names above. The rest stays, for a helper: which
-# site on the internet did not answer, a version, a time.
+# ending that only a network of one's own gives, the names above, and another server's, as the installer
+# says it. The rest stays, for a helper: which site on the internet did not answer, a version, a time.
 setup_sanitized() {
   local name hex='[0-9A-Fa-f]' part='[A-Za-z0-9_-]+'
   local -a edits=(
+    -e "s#\\bserver [A-Za-z0-9._-]+(,? (in charge|has (been|kept)|took charge|on [0-9]))#the other server\\1#g"
     -e "s#(^|[^:])//[A-Za-z0-9.:_-]+/[^ ,;:)]*#\\1the backup place#g"
     -e "s#(^|[^A-Za-z0-9:])((${hex}{0,4}:){1,7}(:${hex}{1,4}){1,7}|(${hex}{1,4}:){7}${hex}{1,4}|(${hex}{1,4}:){1,7}:)(%[A-Za-z0-9]+)?#\\1this address#g"
     -e "s#([0-9]{1,3}\\.){3}[0-9]{1,3}#this address#g"

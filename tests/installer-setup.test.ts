@@ -1278,6 +1278,14 @@ describe("the work", () => {
       "the keys repository at /hall-7k2q-keys/ekklesia on //nas/backups holds nothing.",
       "the keys repository at /this name-keys/ekklesia on the backup place holds nothing.",
     ],
+    [
+      "server hall, in charge of this installation since 2026-12-24T08:31:40Z, is still running.",
+      "the other server, in charge of this installation since 2026-12-24T08:31:40Z, is still running.",
+    ],
+    [
+      "server hall-2 took charge of this installation just now. This server stays isolated.",
+      "the other server took charge of this installation just now. This server stays isolated.",
+    ],
     ["Printer.LAN and my-nas.home.arpa: no answer.", "this name and this name: no answer."],
     [
       // What a helper needs stays.
