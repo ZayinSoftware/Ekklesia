@@ -80,7 +80,13 @@ describe("CI pulls Docker Hub images through a mirror (#117)", () => {
 
   it("leaves the jobs that never use Docker alone", async () => {
     const all = await jobs();
-    for (const id of ["verify", "package-release", "installer", "storage-encryption"]) {
+    for (const id of [
+      "verify-part",
+      "verify",
+      "package-release",
+      "installer",
+      "storage-encryption",
+    ]) {
       expect(
         all[id]?.steps.map((step) => step.run ?? ""),
         id,
