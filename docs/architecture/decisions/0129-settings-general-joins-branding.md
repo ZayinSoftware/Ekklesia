@@ -7,6 +7,8 @@
   - **16:51 UTC:** the plan in #299 is built: General joins Branding, after Branding saves as it is
     picked (#296).
 - Date: 2026-12-20
+- §1 amended by [0145](0145-windowlight-materials-backgrounds-and-accessibility.md): once it is built, Settings → Branding also holds the background and the amount
+  of glass.
 - **Amends [0046](0046-installation-owned-branding.md)** ("How installations configure it":
   Settings → General held the name), **[0061](0061-settings-hierarchy-and-module-settings-routes.md)**
   (General as a section of its own, at `/settings/general`), and

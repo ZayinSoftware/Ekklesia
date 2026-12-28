@@ -777,6 +777,9 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         ? {}
         : { directoryAuthority: options.accountDirectory.directoryAuthority }),
       evaluator: options.authorization.evaluator,
+      ...(options.moduleInstaller === undefined
+        ? {}
+        : { moduleRequests: options.moduleInstaller.requests }),
       platformOwners: options.authorization.store,
       registry: options.authorization.registry,
       runtime,
@@ -896,6 +899,7 @@ export function createApiApp(options: CreateApiAppOptions): Hono {
         installer: options.moduleInstaller,
         platformOwners: options.authorization.store,
         registry: options.authorization.registry,
+        review: options.authorization.review,
         runtime,
         snapshot: options.moduleLifecycle.snapshot,
         storage: { providerConfigured: options.moduleStorage.providerConfigured },

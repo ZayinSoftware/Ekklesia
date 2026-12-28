@@ -8,6 +8,8 @@
     that's what it affects. And branding is like church colors the name and actual branding."
   - **2026-12-25 00:17 UTC:** in 0.2.11, in the same pull request as the Branding page's redesign.
 - Date: 2026-12-25
+- §4 superseded in part, once it is built, by [0146](0146-one-navigation-drawn-three-ways.md): the button that collapses the
+  sidebar is always at the account.
 - **Amends [0129](0129-settings-general-joins-branding.md) §1** (Branding holds the church's name,
   its logo, and what the sidebar shows), **[0102](0102-stage-2-5a-installation-and-operational-setup.md)
   §9** (slice S4c: Settings → Branding offers the sidebar choices), and
