@@ -61,8 +61,9 @@ async function records(ask) {
 }
 
 /**
- * publicAddress <who asks> [resolver]: this network's address on the internet, or `undefined` when nobody
- * says, or two say different ones: some providers answer DNS questions themselves.
+ * publicAddress <who asks> [resolver]: this network's address on the internet, when everyone who is asked
+ * says the same, and `undefined` otherwise. Some providers answer DNS questions themselves: then one may
+ * say nothing, and the other the address of the provider's own DNS server.
  */
 export async function publicAddress(whoAsks, at = dnsAt) {
   const said = await Promise.all(
@@ -71,11 +72,13 @@ export async function publicAddress(whoAsks, at = dnsAt) {
       const found = await records(() =>
         type === "TXT" ? dns.resolveTxt(name) : dns.resolve4(name),
       );
-      return found?.flat() ?? [];
+      return found?.flat().filter(isPublicAddress) ?? [];
     }),
   );
-  const addresses = new Set(said.flat().filter(isPublicAddress));
-  return addresses.size === 1 ? [...addresses][0] : undefined;
+  const [address] = said[0] ?? [];
+  return said.every((addresses) => addresses.length === 1 && addresses[0] === address)
+    ? address
+    : undefined;
 }
 
 /** zoneOf <host name> <resolver>: the domain its record belongs in, and that domain's own servers. */
