@@ -1,3 +1,9 @@
+import {
+  type BackupState,
+  backupStanding,
+  CHECK_WARN_HOURS,
+  elapsedSince,
+} from "./backup-state.js";
 import type { BackupRuns, InstallationReportReading } from "./installation-report.js";
 import { installationReportProblemDetails } from "./storage-encryption-check.js";
 
@@ -42,8 +48,14 @@ const WHY = "`sudo deploy/ekklesia-install status` on the host says why the last
 
 const HOUR = 60 * 60 * 1000;
 
-/** A week and a day: one missed or late weekly check is not yet a warning; a second is. */
-export const CHECK_WARN_HOURS = 8 * 24;
+/** Each state a report with a schedule can give (ADR 0135 §9), in words. */
+const STATE_WORDS: Partial<Record<BackupState, string>> = {
+  "backed-up": "backed up, and a backup was restored to check it",
+  failed: "failed",
+  "first-running": "not protected yet, the first backup is being made or checked",
+  overdue: "overdue",
+  "place-set": "not protected yet, no backup has started",
+};
 
 function check(
   status: BackupRecentCheck["status"],
@@ -58,11 +70,6 @@ function check(
   });
 }
 
-/** Milliseconds since `then`; a time after `now` (a clock set back) counts as just now. */
-function elapsedSince(then: string, now: number): number {
-  return Math.max(0, now - Date.parse(then));
-}
-
 /** A moment as the installer records one: RFC 3339 in UTC, to the second. */
 function moment(milliseconds: number): string {
   return new Date(milliseconds).toISOString().replace(/\.\d{3}Z$/u, "Z");
@@ -72,7 +79,7 @@ function hours(count: number): string {
   return count === 1 ? "1 hour" : `${count} hours`;
 }
 
-function runsCheck(runs: BackupRuns, now: number): BackupRecentCheck {
+function runsCheck(runs: BackupRuns, state: BackupState, now: number): BackupRecentCheck {
   const { last, lastSuccess, stagingLeft, warnAfterHours } = runs;
   // The limit is compared with the elapsed time itself; whole hours are only for display.
   const elapsed =
@@ -80,9 +87,12 @@ function runsCheck(runs: BackupRuns, now: number): BackupRecentCheck {
   const age = elapsed === undefined ? undefined : Math.floor(elapsed / HOUR);
   const details = [
     RECORDED_ONLY,
+    `State: ${STATE_WORDS[state] ?? state}.`,
     `Doctor warns once the last successful, checked backup is more than ${hours(warnAfterHours)} old (BACKUP_WARN_HOURS).`,
     last === undefined
-      ? "Last run: none yet. The first runs at the next scheduled time; run one now with `sudo deploy/ekklesia-install backup`."
+      ? runs.firstStartedAt === undefined
+        ? "Last run: none yet. The first starts by itself; run one now with `sudo deploy/ekklesia-install backup`."
+        : `Last run: none yet. The first started ${runs.firstStartedAt} and has not ended.`
       : last.result === "succeeded"
         ? `Last run: ${last.run}, completed ${last.completedAt}: succeeded, read back and checked.`
         : `Last run: ${last.run}, ended ${last.completedAt}: FAILED. ${WHY}`,
@@ -203,7 +213,7 @@ export function backupRecentCheck(
       "The installation report holds no backup runs: the installer has not set up the nightly backup's schedule yet. Run the installer again on the host.",
     ]);
   }
-  return runsCheck(section.runs, now);
+  return runsCheck(section.runs, backupStanding(reading, now).state, now);
 }
 
 /** The check when reading the report failed in a way the reader did not foresee: never a pass. */

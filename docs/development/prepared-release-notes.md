@@ -46,6 +46,14 @@ without sharp is not affected.
 
 No migration, and no API, permission, or module contract changes.
 
+## A screen no longer gets stuck when it starts at the wrong moment (#402)
+
+**For platform owners:** a screen that was switched on or reloaded while the server was restarting could
+show "502 Bad Gateway" and stay there until someone reloaded it. It now shows its own page and goes on by
+itself once the server is back. A screen gets this the first time it loads its page from this release.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Modules are installed and removed in the Dashboard (ADR 0143)
 
 **For platform owners:** Settings → Discover shows the modules there are, and installs one: what it can do
@@ -947,5 +955,52 @@ installer command is refused, as during any backup, and `ekklesia-install status
 one is running.
 
 An installation that already has its recovery keys is not affected: nothing starts by itself there.
+
+No migration, and no API, permission, or module contract changes.
+
+## Settings → System says how well backups protect the church, and a new backup share is checked
+
+**For everyone who looks after an installation:** Settings → System shows one of six states for
+backups: not set up, place set, first backup running, backed up, failed, or overdue. *Backed up* means
+that the newest backup is recent and that a backup was restored to check it. The last good backup's
+time stays in view when a later one fails. Doctor's `backup.recent` names the same state, from the same
+judgement.
+
+**For operators:** before the installer records a backup share, it now writes a small file of its own
+there, reads it back and removes it, and reads the free space. A share that can't be written to, or
+that has too little room for the installation, is refused and unmounted, and another can be named. A
+share recorded before is not checked again.
+
+**For API clients:** in `GET /api/v1/installation/system`, `backups.state` is now `not-set-up`,
+`place-set`, `first-running`, `backed-up`, `failed`, `overdue`, `not-reported` or `unreadable`, in place
+of `ok`, `attention`, `not-set-up` and `not-reported`, and `backups.problem` is new. The installation
+report may hold when the first backup started. An older version of Ekklesia can't use a report that
+holds it, which is only while the first backup is being made.
+
+No migration, and no permission or module contract changes.
+
+## One recovery kit in place of four recovery keys (ADR 0135)
+
+**For operators:** setting up backups used to end with two recovery records on paper: four values of 40
+characters, each written down twice and typed back twice. It now ends with **one recovery kit**: one
+code of 8 groups of 4 letters and digits, with the backup place, its login and this computer's name.
+You write it down twice and type the code back once. A mistyped group is named, and only that group is
+asked for again.
+
+The code is all that a restore, a takeover, a prune, the removal of an old host's keys and a rollback
+ask for, once a run. A restore no longer asks for the audit signing key's line either: the kit has a
+small record on the backup share that names that key, and only the kit can make or check it. After a
+takeover the same kit keeps working. Only the share's new password has to be written on it.
+
+Keep both copies away from the server, in different places: whoever holds the kit and reaches the
+backup share can read everything the installation holds. `deploy/README.md` has a command that gives
+the keys from the code without Ekklesia.
+
+An installation that has two recovery records keeps them, and they go on working: every command still
+takes a key as the record shows it, by the same names. Nothing to do.
+
+`ekklesia-install maintenance kit` makes a new kit while the server works, for a lost kit or in place of
+the two records. It doesn't ask for the old one, which keeps working until the new kit has opened every
+backup, and then opens nothing. If the server is lost meanwhile, one of the two always restores.
 
 No migration, and no API, permission, or module contract changes.
