@@ -311,7 +311,12 @@ describe("Ekklesia shell — bootstrap", () => {
       apiBaseUrl,
       fetch: platformFetch({
         groups: [],
-        settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["branding", "discover"] },
+        settings: {
+          access: NO_SETTINGS_ACCESS,
+          modules: [],
+          sections: ["branding", "discover"],
+          updates: 0,
+        },
         ungrouped: [],
       }),
     });
@@ -327,7 +332,7 @@ describe("Ekklesia shell — bootstrap", () => {
       apiBaseUrl,
       fetch: platformFetch({
         groups: [],
-        settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["branding"] },
+        settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["branding"], updates: 0 },
         ungrouped: [],
       }),
     });
@@ -340,7 +345,7 @@ describe("Ekklesia shell — bootstrap", () => {
     await render({
       apiBaseUrl,
       fetch: platformFetch({
-        settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["discover"] },
+        settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["discover"], updates: 0 },
       }),
     });
 

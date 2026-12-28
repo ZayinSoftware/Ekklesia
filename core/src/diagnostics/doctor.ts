@@ -536,6 +536,8 @@ async function readEventLogForRuntime(
 export interface PermissionReviewInput {
   /** The installed software's declarations: Core's and every discovered module's. */
   readonly observed: readonly ObservedPermission[];
+  /** Every installed module, enabled or not. */
+  readonly installedModules: ReadonlySet<string>;
   /** Scope types every installed module declares, enabled or not. */
   readonly scopeTypeOwners: ReadonlySet<string>;
   /** Scope types the running (eligible) modules declare. */
@@ -2054,6 +2056,7 @@ export async function diagnoseEkklesia(
           declaredScopeTypes: scopeTypesDeclaredBy(
             modules.filter((module) => eligible.has(module.manifest.id)),
           ),
+          installedModules: new Set(modules.map((module) => module.manifest.id)),
           observed: composeObservedPermissions(modules),
           scopeTypeOwners: scopeTypesDeclaredBy(modules),
         },
