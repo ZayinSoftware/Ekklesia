@@ -2157,6 +2157,157 @@ rather than sending one independent noisy notification per assignment when aggre
 
 ---
 
+# 18A. Communications
+
+The maintainer set this direction on 27 December 2026 and refined it the same day. It says what the product must do for its users. How it is built is proposed in ADRs [0148](../architecture/decisions/0148-messages-are-delivered-through-core-routes.md) to [0151](../architecture/decisions/0151-people-checks-a-contact-number-and-it-is-never-a-sign-in.md), which are not accepted yet (§18A.10). This section authorizes no implementation and moves no roadmap stage.
+
+## 18A.1 Ekklesia owns the experience
+
+Staff write, design, personalize, address, schedule, approve, send, and follow up on a message inside Ekklesia. An outside provider only delivers it, and can be replaced. Staff never have to design or manage a message in a provider's own product.
+
+The product must not repeat what makes other church email tools frustrating:
+
+- A footer that cannot be changed.
+- Branding of the vendor that cannot be removed.
+- Too little control over layout and header width.
+- Personal details, such as a name or a date, that cannot be filled in automatically.
+- A monthly email allowance set by the product.
+- The same manual work every month.
+
+## 18A.2 Email designer
+
+The email designer is part of Ekklesia, made from its own components (§2). It offers:
+
+- Drag-and-drop blocks: text, images, buttons, dividers, columns, and spacers.
+- Full-width and contained sections.
+- Control of background, spacing, alignment, and typography.
+- Headers and footers the church designs itself.
+- Reusable templates and sections.
+- Drafts that save by themselves and can be recovered, duplication, and scheduled sending (§2.8).
+- Desktop and mobile preview, and test emails.
+- Output that email programs display correctly, always with a plain-text version.
+
+Email and web pages are produced separately. The designer is built for email. An editing component is shared with the Website Builder (§17) once both really use it, not before: there is no general page-builder framework to build first.
+
+## 18A.3 Branding in email
+
+Email uses the church's central branding: its logo variants, colors, and identity (§3). A template or a single email can override a value, without a second branding system. No email has to carry the branding of Ekklesia or of a provider.
+
+A church's freedom of design does not remove what an email has to have: the required sender details, a way to unsubscribe where it applies, and accessible content.
+
+## 18A.4 Personal details and module content
+
+Modules supply the details a message can use. There is no fixed list in the product. Examples:
+
+| From | Details |
+| --- | --- |
+| People | First, preferred, and last name; household name |
+| Calendar | Event name, dates, location, registration |
+| Roster | Schedule month, upcoming assignments, service times, positions, schedule links |
+| Media | Sermon title, speaker, livestream links |
+| Platform | Current month, next month, current year |
+
+- Modules offer them through approved, versioned public contracts. A module never gets open access to another module's data by offering or using one.
+- A module can also offer a ready-made section, such as a volunteer's own upcoming assignments.
+- A template can define variables of its own, each with a type.
+- A variable is offered only where it has a meaning. Its value is validated and formatted, and the template says what happens when it is missing.
+- Permissions are enforced for every value a message uses.
+- Staff can preview a message as representative recipients would receive it.
+
+## 18A.5 Sending and results
+
+- The church chooses its providers. Account email, such as a password reset, and church email may use different ones (ROADMAP §3.3). No limit, pause, or opt-out that the church sets for church email stops account email. When both go through the same provider, that provider can still block both. The product says so where the provider is chosen, uses the church's own mail server instead where one is set up, and keeps a way to recover an account that needs no email.
+- The product sets no email allowance. It respects the provider's limits and those an administrator sets for sending or spending, and it prevents abuse.
+- **Undo works for a short time after Send, before the message leaves.** The product never suggests that it can take back a message that has gone out.
+- **Results say what is known, and no more:** Waiting, Sent, Delivered, Not delivered, Not sent with the reason, or We can't tell. *Sent* means that the provider took the message. It is not called delivered.
+- **Every message has a time after which it must not go out,** and staff see it when they approve: "Not after Sunday, 9:00". A message that was held for too long, by a limit or an outage, is shown as *Not sent: its time had passed*. It is never sent late, and never disappears without a word. Mail that has left can still arrive later, so a message that is only true for a day names the day.
+- Before sending, staff see when a limit would hold messages back, how many, and until when.
+- *We can't tell* stays until there is evidence. Ekklesia does not send such a message again by itself. A person can, after reading that some recipients may get it twice.
+
+## 18A.6 Approval and scheduled messages
+
+Approving a message means approving **what people will receive**. Nothing that changes afterwards may make it say something else without anyone noticing.
+
+An approval keeps, and the message's history shows:
+
+- the message itself, and the version of the template it came from;
+- the record it is about, such as the April schedule, and the version of it;
+- who it goes to (below);
+- the finished message with everything in it: its images and attachments as they were, the church's branding as it was used, the sections modules supplied, the layout, and the sender;
+- the details filled in when it was approved, and those left to be filled in when it is sent.
+
+**Who it goes to is one of two things, and staff see which:**
+
+- **These people:** "These 42 people". The list itself is approved. Someone can drop out of it. Nobody is added, and nobody takes another's place, without a new approval.
+- **A rule:** "Everyone who serves in April, when it is sent". Staff approve the rule in words, see who it covers now, and choose how many **new** people it may add until it is sent.
+
+**People are compared, never numbers.** Forty-two people can become forty-two others. Before sending, the rule is worked out again and compared with the people staff saw: who is new, and who is gone. A new approval is needed when more people are new than staff allowed, when the rule or the group behind it was changed, or when a new person lacks a detail that the message needs. Staff see the names, not only a count. Someone who is gone needs no new approval.
+
+**Details have two moments,** shown apart in the editor and the preview:
+
+- **Fixed at approval,** which is the normal case: the month, dates, places, assignments.
+- **Filled in when it is sent,** only for what is meant to be current then, such as the recipient's preferred name.
+
+**What was approved is what goes out.** The finished message is kept as it was approved, so a later change of a picture, a file, the logo, a template, or a section can't slip into it. What happens with such a change depends on what it means:
+
+- **The message would now be wrong.** The record it is about has changed, or a section's facts have. The approval ends, and the message is not sent.
+- **The message is still right, only older,** such as after a new logo or a replaced picture. It goes out as approved. Staff are told before, and can take over the new version, which needs a new approval.
+- **A part can no longer be sent as approved,** such as a deleted attachment or a sender that was taken away. The approval ends.
+- **Staff edited it.** Any edit ends the approval, also of only an image, a color, or the layout.
+
+Staff see what changed, and approve it again with one action. Only the details marked as filled in when it is sent may differ from what was approved.
+
+**Just before sending** the product checks two things again: that the approval still holds, so that nothing it is about has changed in the meantime, and who may receive the message: consent, preferences, permissions, safeguarding, and opt-outs. When the first can't be established, the message is not sent. That check only takes someone out or stops the message. It never adds anyone, and never changes the text.
+
+**Sending without a person** happens only where the church switched it on, for that one kind of message, such as "Send the schedule when it is published". It is off at first, and the product never switches it on or suggests that it did. Switching it on is the deliberate act that §2.8 asks for. The switch shows who turned it on, and the message still gets the checks above.
+
+## 18A.7 Preferences, consent, and contact details
+
+- Each person's preferences and consent are respected on every channel (§18.6), by every module, whether it sends through Communications or by itself.
+- A message about signing in, such as a password reset, is the only one that preferences do not stop, and only the platform can send one.
+- **Texts need the person's agreement.** Ekklesia records what they agreed to, when, and how: on a web form, on paper, in conversation, or by text. Having a number is not agreement.
+- **Texting comes with a way to agree to it.** Its first release has at least one practical way to collect consent that can be shown to others, such as a public form to sign up for texts (ROADMAP §17A).
+- STOP and HELP are answered, and an opt-out stays when the church changes its provider.
+- Someone who unsubscribes from a newsletter still gets what they take part in, such as their schedule, and unsubscribing never stops a password reset.
+- **Private content does not follow a changed address by itself.** When someone's address or number changes after a message was approved, and they have not confirmed the new one, a message with personal details is not sent there. Staff see it, and decide.
+- **Checking that a number belongs to someone** is about contact details, nothing else. It does not turn on signing in by phone, a code by text at sign-in, or another way to recover an account, and it is not agreement to be texted.
+- Staff can see before sending how many people will not get a message and why, within what they are allowed to know. A safeguarding reason is only ever shown as "may not be contacted".
+
+## 18A.8 One update, several channels
+
+Email is one channel beside texts, push notifications, the website, the calendar, and displays. Staff should be able to say something once and use it in all of them.
+
+Example: a weekly ministry is closed because of the weather. Staff change the event's status, notify the people it concerns by email, text, and push, and update the website, the calendar, and the screens, without entering the same information again.
+
+- Each module keeps its own data, permissions, and publication rules. No single module takes over the others' work.
+- Safeguarding rules apply to every channel (§18.4).
+- Chat stays private. Email and texts are never a silent fallback for an encrypted conversation.
+
+## 18A.9 Acceptance scenario: the monthly schedule
+
+This is the first workflow to be complete. It solves a real problem of the pilot church.
+
+1. Staff prepare a month's schedule in Roster and publish it.
+2. A draft of its email is ready.
+3. Its subject and text take the month from the schedule itself, not from the date it is sent.
+4. Each recipient gets their own assignments. The message can also include the complete schedule and calendar links.
+5. Staff preview, edit, schedule, or approve it, as the church has set up.
+6. Ekklesia shows the results.
+
+Nobody copies and pastes the same information each month. Publishing a schedule sends nothing, unless the church switched that on (§18A.6).
+
+It does not need the complete email designer. Roster can be finished, released, and used without Communications.
+
+## 18A.10 Not decided yet
+
+- ADRs 0148 to 0151 are proposals: delivery through the platform, a provider's key, what a message is for and what is recorded, and checking a contact number. Each lists what the maintainer approved and what is still open.
+- How the designer produces email. MJML is a candidate to be evaluated, not a choice.
+- The contracts between modules for personal details and ready-made sections, and pictures in email.
+- The scope and the date of the first version of Communications.
+- Two-way texting with a shared staff inbox, RCS, and WhatsApp. The contracts leave room for them. Nothing is built without a church that needs it.
+
+---
+
 # 19. Mobile app
 
 ## 19.1 Audience
@@ -2468,6 +2619,7 @@ These items remain intentionally unresolved and should be settled through protot
 - Whether long-untouched drafts are ever cleaned up, and how the person is told before anything is removed.
 - Whether a module may keep words that are not saved yet on the device, protected, so that they survive a closed tab while the connection is down. ADR 0147 protects them while the tab is open, and says plainly what it does not cover.
 - The exact values of the materials, sizes, and corners of Windowlight, settled in the component gallery by measuring (P2, P12, ADR 0145).
+- What is still open about Communications (§18A.10).
 
 When these are decided, update this file instead of relying on conversation history.
 
