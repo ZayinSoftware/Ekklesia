@@ -317,5 +317,5 @@ Calendar:
 - **Who asks.** Two people using one capability at once were told apart, and so was the module that asked,
   at 0.15 µs a call. A connection takes about 3 ms to open.
 
-**Not tried yet,** and part of §10's proofs: the real installer, an upgrade of a real server, and a change
-of modules from the Dashboard.
+**Not tried here,** and part of §10's proofs, which come with parts 3 and 4: the real installer, an upgrade
+of a server, and a change of modules from the Dashboard.
