@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-08-22
+- Amended by [0146](0146-one-navigation-drawn-three-ways.md) §1: once it is built, a module that declares permissions isn't listed for a
+  person who holds none of them.
 - Module icon and primary pages superseded by: [0063](0063-module-navigation-contract-manifest-v9.md) — a module now declares its own icon and pages; groups and ordering stay the administrator's
 - Empty groups in the everyday navigation, group icons, whole-arrangement saves, and the navigation editor decided by: [0067](0067-administrator-owned-navigation-groups.md)
 - Extends: [0021](0021-modules-as-hostable-products.md),
