@@ -150,6 +150,16 @@ No migration, and no API, permission, or module contract changes.
 the installation's own tasks was running at that moment, the first backup could start up to 15 minutes
 later. It now waits for that task, which takes a few seconds.
 
+## The sign-in library's telemetry can't be switched on
+
+**For operators:** Better Auth, the library behind sign-in, can report how it is set up to an address
+given in its environment. It sends nothing unless both a switch and an address are set there, and
+Ekklesia sets neither, so this repairs no leak. Now it can't be switched on either: the server, and the
+two commands that create the first owner and reset an owner's password, ignore every
+`BETTER_AUTH_TELEMETRY…` variable. A test keeps it so when the library is upgraded. Nothing to do.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Restoring an installation that was restored before, onto another host (#240)
 
 **For operators:** a restore of a backup taken by an installation that was itself restored before

@@ -10,3 +10,4 @@ export * from "./password-enforcement.js";
 export * from "./password-policy.js";
 export * from "./runtime.js";
 export * from "./sign-in-email.js";
+export * from "./telemetry.js";

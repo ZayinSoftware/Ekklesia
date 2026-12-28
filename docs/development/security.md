@@ -821,6 +821,24 @@ The optional breach check ([ADR 0101](../architecture/decisions/0101-password-se
 - **No cache.** A prefix is derived from a password, so no answer is kept. The only reuse is the
   in-process, single-use handoff from a host command's early check to the seam.
 
+### The sign-in library's telemetry stays off
+
+Better Auth, the sign-in library, can report how it is set up: which options are used, the database,
+framework, and host system, and an id made from the installation's address. The pinned release sends
+nothing unless its environment both switches reporting on and names an address to send to, and Ekklesia
+sets neither. What follows is a guard that keeps it that way (`core/src/identity/telemetry.ts`), not the
+repair of a leak.
+- **Every instance says off,** from one shared option. That alone isn't enough: in this release
+  `BETTER_AUTH_TELEMETRY` switches reporting on whatever the option says.
+- **Every executable that builds an instance** (the API, `identity:create-initial-owner`, and
+  `accounts:reset-owner-password`) first removes the `BETTER_AUTH_TELEMETRY…` variables from its own
+  environment and sets `BETTER_AUTH_TELEMETRY=0`. An operator can't switch it on, and one left in the
+  environment file never stops the API.
+- **Tests hold both.** `core/tests/identity-telemetry.test.ts` runs Core's identity runtime as in
+  production with those variables set, and nothing leaves the process, while an instance that is told to
+  report does. It also finds any new instance or executable that lacks its half, and an upgrade whose
+  instances report without being asked fails it.
+
 ### Outbound email is host-owned, and cannot be turned into a relay
 
 Ekklesia sends transactional email through a host-configured SMTP transport

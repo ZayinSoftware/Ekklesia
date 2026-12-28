@@ -44,6 +44,7 @@ import {
   type PasswordBreachChecker,
   PasswordBreachCheckSettingError,
   passwordListStatus,
+  switchOffIdentityTelemetry,
 } from "@ekklesia/core/identity";
 import { createInstallationStore, readInstallationName } from "@ekklesia/core/installation";
 import {
@@ -1196,6 +1197,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
 }
 
 export async function main(): Promise<void> {
+  switchOffIdentityTelemetry(process.env);
   const {
     environment,
     input,

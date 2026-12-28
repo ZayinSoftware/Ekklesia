@@ -16,4 +16,6 @@ export const auth = betterAuth({
   }),
   secret: "0".repeat(32),
   baseURL: "https://identity-schema-generator.invalid",
+  // As in every instance Core builds (core/src/identity/telemetry.ts). It changes no schema.
+  telemetry: { enabled: false },
 });
