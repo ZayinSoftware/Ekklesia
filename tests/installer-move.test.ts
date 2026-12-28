@@ -325,7 +325,7 @@ describe("a move cancelled", () => {
       );
       expect((await calls(old)).filter((call) => call.startsWith("install"))).toEqual([]);
       expect(await old.installation.read("state/fenced"), fault).toMatch(
-        /^state=stopped\n[^]*^name=new-server$/mu,
+        /^state=stopped\n[\s\S]*^name=new-server$/mu,
       );
       expect(await old.installation.exists("state/move"), fault).toBe(false);
       expect((await claimFiles(share)).length, fault).toBe(4);
