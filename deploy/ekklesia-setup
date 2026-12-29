@@ -2531,12 +2531,9 @@ command_open() {
   install -d -m 700 "$setup_home"
   resolve_setup_instance
   docker_work_begins "$setup_home/docker-work" "$image" >/dev/null
-  # What Docker keeps of its own builds is as half saved as the rest.
-  ((!docker_was_cut_off)) || docker builder prune --all --force >/dev/null 2>&1 || true
-  # From exactly the commit being installed, like the platform's image.
-  docker image inspect "$image" >/dev/null 2>&1 ||
-    git -C "$checkout" archive HEAD |
-    docker build --quiet --file deploy/setup-connector.Dockerfile --tag "$image" - >/dev/null || {
+  # What one that was ended in the middle left.
+  setup_builder_forget
+  docker image inspect "$image" >/dev/null 2>&1 || setup_build "$image" || {
     docker_work_done "$setup_home/docker-work"
     setup_sorry "Setup could not be built. Check this server's internet connection, then run the setup line again."
   }
@@ -2556,6 +2553,33 @@ command_open() {
   else
     setup_say_how "$address" "$code"
   fi
+}
+
+# setup_build <image>: setup's own image, from exactly the commit being installed, like the platform's. In
+# a builder of its own, which goes with everything it kept once the image is there. So setup never uses, and
+# never clears, what this server builds for anybody else.
+setup_build() {
+  local name status=0
+  local -x BUILDX_CONFIG="$setup_home/buildx"
+  name="${SETUP_NAME}-$(openssl rand -hex 8)"
+  # Written down before it is made.
+  printf '%s\n' "$name" | write_file "$setup_home/builder" 600 root:root
+  docker buildx create --name "$name" --driver docker-container --driver-opt "image=${BUILDKIT_IMAGE}" >/dev/null &&
+    git -C "$checkout" archive HEAD |
+    docker buildx build --builder "$name" --load --quiet --file deploy/setup-connector.Dockerfile --tag "$1" - >/dev/null || status=1
+  setup_builder_forget
+  return "$status"
+}
+
+# setup_builder_forget: the builder that setup wrote down, whose name nobody else has, and all it kept.
+setup_builder_forget() {
+  local builder_name=""
+  [[ ! -f "$setup_home/builder" ]] || builder_name="$(cat "$setup_home/builder")"
+  if [[ "$builder_name" =~ ^"$SETUP_NAME"-[0-9a-f]{16}$ ]]; then
+    docker rm --force "$(builder_container)" >/dev/null 2>&1 || true
+    docker volume rm "$(builder_volume)" >/dev/null 2>&1 || true
+  fi
+  rm -rf -- "${setup_home:?}/buildx" "${setup_home:?}/builder"
 }
 
 # setup_say_how <address> <code>: how to get to setup, on this server's own screen. The link and its code
