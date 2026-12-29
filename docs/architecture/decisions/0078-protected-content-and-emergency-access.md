@@ -1,6 +1,12 @@
 # 0078: Protected content: classification, access requests, and emergency access
 
 - Status: Accepted
+- Amended by [0154](0154-privacy-is-a-property-of-the-platform.md) (2026-12-28), once it is built: §5, §5a and
+  §6: somebody independent always agrees before `sensitive` or `safeguarding` information is opened, also in a
+  church with one administrator.
+- Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
+  §9: every opening of protected information is recorded before it happens, and depends on that. §7a: live
+  channels carry change notices only, at every protected level.
 - Date: 2026-11-10
 - Builds on:
   - [0074](0074-account-and-person-boundary.md)
