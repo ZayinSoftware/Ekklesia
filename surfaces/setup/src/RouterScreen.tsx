@@ -65,7 +65,7 @@ function useLook(ask: Ask, address: string, way: Way): Look {
       let now: Look = {
         address,
         ...(named?.ok && named.names ? { names: named.names } : {}),
-        ...(named?.ok === false ? { refused: named } : {}),
+        ...(named?.ok === false && named.problem !== "stage" ? { refused: named } : {}),
       };
       // The ports of a name that leads elsewhere are somebody else's.
       if (way === "router" && namesReady(now)) {
@@ -77,7 +77,8 @@ function useLook(ask: Ask, address: string, way: Way): Look {
         now = {
           ...now,
           ...(tried?.ok && tried.ports ? { ports: tried.ports } : {}),
-          ...(tried?.ok === false ? { refused: tried } : {}),
+          // `stage`: this look was ended by a later one.
+          ...(tried?.ok === false && tried.problem !== "stage" ? { refused: tried } : {}),
         };
       }
       setLook(now);
@@ -149,7 +150,7 @@ function ToAdd(props: {
             <Row
               name="80 and 443"
               note={missing.length === 1 ? `Port ${missing[0]} doesn't get here yet` : undefined}
-              ready={props.ports !== undefined && missing.length === 0}
+              ready={props.ports?.["80"] === "ready" && props.ports["443"] === "ready"}
             >
               {server}
             </Row>
