@@ -2199,6 +2199,21 @@ describe("bringing an installation back", () => {
       expect(await shown()).toEqual({ ...last, job: "restore", stage: "working" });
     });
 
+    it("looks again for the move's own backup, though another has a later name", async () => {
+      const EARLIER = "20261224T220000Z-7a7a7a7a";
+      await backups();
+      await claims("released", 0, `move ${EARLIER}`);
+      await ask(FIND);
+      await writeFile(path.join(work, "looks"), "");
+      const looks = `echo look >>"${work}/looks"`;
+      expect(await finds({ ...seen, run: EARLIER }, looks)).toEqual({ ...FOUND, old: "off" });
+      expect(await read("looks")).toBe("look\n");
+      // It moved away only after that.
+      await claims("released", 0, "move 20261223T220000Z-8b8b8b8b");
+      expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+      expect(await shown()).toMatchObject({ job: "find", stage: "working" });
+    });
+
     it("looks once more when it was moved from meanwhile, and leaves an older one that was chosen", async () => {
       await backups();
       await claims("released", 0, "move 20261225T093000Z-5e5e5e5e");
