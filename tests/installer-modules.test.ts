@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -1368,6 +1368,42 @@ describe("what answers the Dashboard: a path unit, a timer and their service", (
     expect(await offers(DEVELOPMENT)).toBe(false);
     await chmod(path.join(checkout, "deploy", "program"), 0o644);
     expect(await offers(DEVELOPMENT)).toBe(true);
+    // Nothing leads out of it: neither a link, wherever it points now, nor what Git has of it elsewhere.
+    const git = path.join(checkout, ".git");
+    await mkdir(path.join(git, "objects", "info"), { recursive: true });
+    expect(await offers(DEVELOPMENT)).toBe(true);
+    const leads = path.join(checkout, "deploy", "leads");
+    for (const [what, make] of [
+      ["a link to a program of somebody's", () => symlink("/tmp/program", leads)],
+      ["a link to a directory", () => symlink("/usr", leads)],
+      ["a link to what is in it", () => symlink("program", leads)],
+      ["something that is no file", () => execFileAsync("mkfifo", [leads])],
+      [
+        "Git's objects elsewhere",
+        () => writeFile(path.join(git, "objects/info/alternates"), "/tmp\n"),
+      ],
+      ["Git's settings elsewhere", () => writeFile(path.join(git, "commondir"), "/tmp\n")],
+    ] as const) {
+      await make();
+      expect(await offers(DEVELOPMENT), what).toBe(false);
+      for (const file of [
+        leads,
+        path.join(git, "objects/info/alternates"),
+        path.join(git, "commondir"),
+      ])
+        await rm(file, { force: true });
+      expect(await offers(DEVELOPMENT), what).toBe(true);
+    }
+    await rm(git, { recursive: true });
+    await writeFile(git, "gitdir: /tmp\n");
+    expect(await offers(DEVELOPMENT)).toBe(false);
+    await rm(git);
+    // Nor is one offered that can't be looked through to its end, as nothing was found in it by then.
+    for (const cut of ["return 1", 'command find "$@"; return 1', "return 124"]) {
+      const find = `find() { if [[ "$1" == "$WORK/checkout" ]]; then ${cut}; else command find "$@"; fi; }`;
+      expect(await offers(`${DEVELOPMENT}\n${find}`), cut).toBe(false);
+      expect(await offers(DEVELOPMENT)).toBe(true);
+    }
     await chmod(checkout, 0o775);
     expect(await offers(DEVELOPMENT)).toBe(false);
     expect(await offers(RELEASE)).toBe(true);

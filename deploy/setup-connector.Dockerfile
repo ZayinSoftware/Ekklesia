@@ -34,8 +34,9 @@ RUN --mount=type=cache,id=ekklesia-pnpm-store,target=/pnpm/store \
 
 FROM base AS runtime
 ENV NODE_ENV=production
+# First, as in the platform's own (deploy/Dockerfile).
+COPY --from=prod-deps /opt/ekklesia/ /opt/ekklesia/
 WORKDIR /opt/ekklesia
-COPY --from=prod-deps /opt/ekklesia/ ./
 COPY --from=build /opt/ekklesia/packages/setup-link/dist/ packages/setup-link/dist/
 COPY --from=build /opt/ekklesia/apps/setup/dist/ apps/setup/dist/
 # Readable by that user whatever the checkout's own file modes are. The key is published and proves

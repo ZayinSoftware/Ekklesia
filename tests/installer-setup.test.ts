@@ -4190,6 +4190,18 @@ curl() {
       );
       expect(other.code).toBe(1);
       expect(other.err).toContain("the checkout it was made from isn't there any more");
+      // For the Dashboard, only one that is root's alone, before anything in it is used, by Git too.
+      const asked = (alone: string) =>
+        run(
+          `${SERVER}\n${done("kind=development", "revision=0123abcd")}\n${from}\ngit() { echo git >>"$WORK/used"; echo 0123abcd; }; root_alone() { [[ "$1" == "${path.dirname(deploy)}" ]] && ${alone}; }\nsetup_open_finished --tell x`,
+        );
+      expect((await asked("true")).out).toBe("its own: open --development --tell x\n");
+      await rm(path.join(work, "used"));
+      const refused = await asked("false");
+      expect(refused.code).toBe(1);
+      expect(refused.out).not.toContain("its own");
+      expect(refused.err).toContain("isn't root's alone");
+      expect(await read("used")).toBe("");
     });
   });
 
@@ -4300,9 +4312,12 @@ git() { [[ "$*" != *rev-parse* ]] || echo 0123456789abcdef; }
     const own = `${SERVER}
 docker() {
   case "$1 \${2-}" in
-  "image inspect") grep -qxF -- "$3" "$WORK/images" 2>/dev/null; return ;;
+  # Each came a day before this server started.
+  "image inspect")
+    grep -qxF -- "\${!#}" "$WORK/images" 2>/dev/null || return 1
+    [[ "$*" != *LastTagTime* ]] || echo "$(($(server_started) - 86400))"
+    return ;;
   "version "*) return 0 ;;
-  "image ls") return 1 ;;
   # Looking is no work.
   "volume ls") return 0 ;;
   esac
@@ -4342,8 +4357,6 @@ command_open --development`;
     );
     expect(build).toContain(`docker buildx build --builder ${name} --load `);
     expect(build).toContain(` --tag ${image} -`);
-    // By which its layers are known again after a power cut.
-    expect(build).toContain(" --label org.ekklesia.build=setup ");
     expect(after).toEqual(gone(name));
     const home = () => readdir(path.join(work, "home"));
     const left = /^(?:docker-work|builder|buildx)$/u;
