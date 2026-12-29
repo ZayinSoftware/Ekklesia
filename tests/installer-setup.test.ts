@@ -3587,6 +3587,18 @@ curl() {
       );
       expect(other.code).toBe(1);
       expect(other.err).toContain("the checkout it was made from isn't there any more");
+      // For the Dashboard, only one that is root's alone, before anything in it is used, by Git too.
+      const asked = (alone: string) =>
+        run(
+          `${SERVER}\n${done("kind=development", "revision=0123abcd")}\n${from}\ngit() { echo git >>"$WORK/used"; echo 0123abcd; }; root_alone() { [[ "$1" == "${path.dirname(deploy)}" ]] && ${alone}; }\nsetup_open_finished --tell x`,
+        );
+      expect((await asked("true")).out).toBe("its own: open --development --tell x\n");
+      await rm(path.join(work, "used"));
+      const refused = await asked("false");
+      expect(refused.code).toBe(1);
+      expect(refused.out).not.toContain("its own");
+      expect(refused.err).toContain("isn't root's alone");
+      expect(await read("used")).toBe("");
     });
   });
 

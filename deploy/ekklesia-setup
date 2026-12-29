@@ -2384,9 +2384,10 @@ setup_open_finished() {
   fi
   there="$(marker_get "$(installed_with_file)" installer)"
   there="${there%/ekklesia-install}"
+  # Before Git is asked, which goes by what is in it.
+  [[ ! -d "$there" ]] || setup_unattended "${there%/deploy}" "$@"
   [[ -x "$there/ekklesia-setup" && "$(git -C "$there" rev-parse HEAD 2>/dev/null)" == "$(recorded_composition revision)" ]] ||
     setup_sorry "This server runs a development build, and the checkout it was made from isn't there any more, or has changed."
-  setup_unattended "${there%/deploy}" "$@"
   exec "$there/ekklesia-setup" open --development "$@"
 }
 

@@ -16706,11 +16706,16 @@ root_only_path() {
   done
 }
 
-# root_alone <directory>: it is reached as root_only_path wants, and everything in it is root's too and
-# nobody else's to write. A link's own permissions say nothing.
+# root_alone <checkout>: it is reached as root_only_path wants, and everything in it is root's too and nobody
+# else's to write. Nothing leads out of it: it has no link, as this repository has none, and Git has all of it
+# there. One that can't be looked through to its end is not known to be.
 root_alone() {
-  [[ -d "$1" ]] && root_only_path "$1" &&
-    [[ -z "$(find "$1" \( \( ! -uid 0 ! -uid "$runner_owner_uid" \) -o \( ! -type l -perm /022 \) \) -print -quit)" ]]
+  local others
+  [[ -d "$1" ]] && root_only_path "$1" || return 1
+  [[ ! -e "$1/.git" ]] ||
+    [[ -d "$1/.git" && ! -e "$1/.git/commondir" && ! -e "$1/.git/objects/info/alternates" ]] || return 1
+  others="$(find "$1" \( \( ! -uid 0 ! -uid "$runner_owner_uid" \) -o -perm /022 -o \
+    \( ! -type f ! -type d \) \) -print -quit 2>/dev/null)" && [[ -z "$others" ]]
 }
 
 maintenance_runner_directory() { printf '%s/maintenance-runner' "$(backup_directory)"; }
@@ -27380,8 +27385,9 @@ setup_ready_file() { printf '%s/told/ready' "$(setup_directory)"; }
 # Where the guided setup looks for an installation, and nowhere else.
 setup_installations=/etc/ekklesia setup_states=/var/lib/ekklesia
 
-# setup_openable: whether it can be opened with no person at this server. What it then runs as root is a release, which it verifies itself, or this development build's own
-# checkout, and that only while it is root's alone.
+# setup_openable: whether it can be opened with no person at this server. What it then runs as root is a
+# release, which it verifies itself, or this development build's own checkout, and that only while it is
+# root's alone.
 setup_openable() {
   [[ "$etc_root" == "$setup_installations" && "$state_root" == "$setup_states" ]] &&
     { [[ "$composition_kind" == release ]] || root_alone "$checkout"; }
