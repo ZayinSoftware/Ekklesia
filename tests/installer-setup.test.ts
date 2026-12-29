@@ -15,7 +15,7 @@ import {
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { kitCode, kitRecord } from "./recovery-kit-support.js";
 
 /**
@@ -92,18 +92,27 @@ docker() {
     if [[ "$*" == *" taken "* ]]; then cat "$WORK/cloudflare-taken" 2>/dev/null || true; else cat "$WORK/cloudflare"; fi
     return ;;
   *public-names.mjs*) printf '%s\\n' "\${all##*public-names.mjs }" >"$WORK/names-asked"; cat "$WORK/public-names"; return ;;
+  "image inspect "*) [[ ! -f "$WORK/no-image" ]]; return ;;
+  # A download takes until the test says that it is done.
+  "pull "*) echo x >>"$WORK/downloads"; until [[ -f "$WORK/downloaded" || ! -d "$WORK" ]]; do sleep 0.05; done; return ;;
+  # One container with that name at a time, like Docker's.
   "run --detach"*)
+    [[ ! -f "$WORK/ports-used" && ! -f "$WORK/container" ]] || return 125
+    all="$(grep -o 'files[.][a-z.]*' "$WORK/run/trial/caddy.json" | head -n 1)"
     cp "$WORK/run/trial/caddy.json" "$WORK/caddy.json"
     printf '%s\\n' "$*" >"$WORK/trial"
-    [[ ! -f "$WORK/ports-used" ]]
+    printf 'starts %s\\n' "$all" >>"$WORK/trials"
+    printf '%s\\n' "$all" | tee "$WORK/container"
+    return ;;
+  "logs files."*) [[ "$2" == "$(cat "$WORK/container" 2>/dev/null)" ]] && cat "$WORK/caddy-log"; return ;;
+  "rm --force "*ekklesia-setup-trial)
+    [[ ! -f "$WORK/container" ]] || { printf 'ends %s\\n' "$(cat "$WORK/container")" >>"$WORK/trials"; rm "$WORK/container"; }
     return ;;
   "ps --filter publish=443 "*) cat "$WORK/web-container" 2>/dev/null; return 0 ;;
   "inspect "*compose.service*) cat "$WORK/web-service" 2>/dev/null; return 0 ;;
   "inspect "*compose.project.working_dir*) cat "$WORK/web-folder" 2>/dev/null; return 0 ;;
   "exec "*" caddy version") echo "v2.11.4 h1:4c5="; return 0 ;;
   "inspect "*Config.User*) cat "$WORK/web-user" 2>/dev/null; return 0 ;;
-  "logs ekklesia-setup-trial") cat "$WORK/caddy-log"; return ;;
-  "rm --force ekklesia-setup-trial") printf 'trial over\\n' >>"$WORK/trials"; return ;;
   esac
   case "$1 \${*: -1}" in
   run*/read-request.js) node "$checkout/apps/setup/src/read-request.ts" ;;
@@ -513,14 +522,113 @@ describe("a request", () => {
         { ca, challenges: { "tls-alpn": { disabled: true } }, subjects: [ROUTER.address] },
         { ca, challenges: { http: { disabled: true } }, subjects: [FILES] },
       ]);
-      // Nothing of it goes on, and a choice ends one that is still trying.
-      expect(await read("trials")).toBe("trial over\ntrial over\n");
+      expect(await read("trials")).toBe(`starts ${FILES}\nends ${FILES}\n`);
+      expect(await readdir(path.join(work, "run"))).not.toContain("trial.now");
       await log(failed(ROUTER.address, "connection"), failed(FILES, "unauthorized"));
       expect(await ask(PORTS)).toEqual({ ok: true, ports: { "443": "waiting", "80": "waiting" } });
       await log(got(ROUTER.address), failed(FILES, "rateLimited"));
       expect(await ask(PORTS)).toEqual({ ok: true, ports: { "443": "unknown", "80": "ready" } });
       await writeFile(path.join(work, "ports-used"), "");
       expect(await ask(PORTS)).toEqual({ ok: false, problem: "address" });
+    });
+
+    describe("while an earlier try of the ports is still under way", () => {
+      const NEXT = { address: "app.grace.example", ask: "ports" };
+      const NEXT_FILES = "files.app.grace.example";
+      const until = (file: string, text: string) =>
+        vi.waitFor(async () => expect(await read(file)).toContain(text), { timeout: 5_000 });
+      const over = { ok: false, problem: "stage" };
+
+      /** A try that is still downloading. What it answers comes once `arrives` was called. */
+      async function delayed() {
+        await writeFile(path.join(work, "no-image"), "");
+        const answer = ask(PORTS);
+        await until("downloads", "x");
+        await rm(path.join(work, "no-image"));
+        return { answer, arrives: () => writeFile(path.join(work, "downloaded"), "") };
+      }
+
+      it("tries another address, which the late one neither ends nor answers for", async () => {
+        const first = await delayed();
+        await log();
+        const second = ask(NEXT);
+        await until("trials", `starts ${NEXT_FILES}`);
+        await first.arrives();
+        expect(await first.answer).toEqual(over);
+        // Still there, and still the one whose log is read.
+        expect(await read("trials")).toBe(`starts ${NEXT_FILES}\n`);
+        await log(got(NEXT.address), got(NEXT_FILES));
+        expect(await second).toEqual({ ok: true, ports: { "443": "ready", "80": "ready" } });
+        expect(await read("trials")).toBe(`starts ${NEXT_FILES}\nends ${NEXT_FILES}\n`);
+      });
+
+      it("ends one that is waiting for its certificates when another address is tried", async () => {
+        await log();
+        const first = ask(PORTS);
+        await until("trials", `starts ${FILES}`);
+        const second = ask(NEXT);
+        await until("trials", `starts ${NEXT_FILES}`);
+        expect(await first).toEqual(over);
+        await log(got(NEXT.address), got(NEXT_FILES));
+        expect(await second).toEqual({ ok: true, ports: { "443": "ready", "80": "ready" } });
+        expect(await read("trials")).toBe(
+          `starts ${FILES}\nends ${FILES}\nstarts ${NEXT_FILES}\nends ${NEXT_FILES}\n`,
+        );
+      });
+
+      it("takes another way in at once, and the installation starts with the ports free", async () => {
+        const first = await delayed();
+        expect(await ask(CHURCH)).toEqual({ ok: true });
+        await first.arrives();
+        expect(await first.answer).toEqual(over);
+        expect(await read("trials")).toBe("");
+
+        // Back once more, and on from there without a word to the try.
+        await log();
+        const second = ask(PORTS);
+        await until("trials", `starts ${FILES}`);
+        expect(await ask({ ask: "no-backups" })).toEqual({ ok: true });
+        expect(await read("trials")).toBe(`starts ${FILES}\nends ${FILES}\n`);
+        expect(await second).toEqual(over);
+        expect(await did()).toContain(START);
+        expect(await shown()).toMatchObject({ reach: "church", stage: "working" });
+      });
+
+      it("starts nothing once the installation has started", async () => {
+        const first = await delayed();
+        expect(await ask(TRIAL)).toEqual({ ok: true });
+        await first.arrives();
+        expect(await first.answer).toEqual(over);
+        expect(await read("trials")).toBe("");
+      });
+
+      it.each(["downloading", "waiting"])("closes setup while it is %s", async (at) => {
+        await log();
+        const first = at === "downloading" ? await delayed() : undefined;
+        const answer = first?.answer ?? ask(PORTS);
+        await (first ?? until("trials", `starts ${FILES}`));
+        expect((await run("command_close")).code).toBe(0);
+        expect(await readdir(work)).not.toContain("run");
+        await first?.arrives();
+        expect(await answer).toEqual(over);
+        // It brings nothing back.
+        expect(await readdir(work)).not.toContain("run");
+        expect(await read("trials")).toBe(first ? "" : `starts ${FILES}\nends ${FILES}\n`);
+      });
+
+      it("leaves alone what is there when setup was opened again", async () => {
+        const first = await delayed();
+        expect((await run("command_close")).code).toBe(0);
+        await mkdir(path.join(work, "run", "door"), { recursive: true });
+        await log();
+        const second = ask(NEXT);
+        await until("trials", `starts ${NEXT_FILES}`);
+        await first.arrives();
+        expect(await first.answer).toEqual(over);
+        await log(got(NEXT.address), got(NEXT_FILES));
+        expect(await second).toEqual({ ok: true, ports: { "443": "ready", "80": "ready" } });
+        expect(await read("trials")).toBe(`starts ${NEXT_FILES}\nends ${NEXT_FILES}\n`);
+      });
     });
 
     it("makes the address and one for its files, with certificates of its own", async () => {
@@ -2363,6 +2471,28 @@ describe("closing", () => {
     );
     expect((await run("command_close")).code).toBe(0);
     expect(await readdir(path.join(work, "restarts"))).toEqual(["someone-elses.conf"]);
+  });
+
+  it("stops a request that takes its time, before anything is removed", async () => {
+    // The lock is free only once the requests were stopped.
+    const held = 'flock() { grep -q "ekklesia-setup@" "$WORK/did"; }';
+    expect((await run(`${held}; command_close`)).code).toBe(0);
+    expect(await did()).toContain("systemctl stop ekklesia-setup@*.service");
+    expect(await readdir(work)).not.toContain("run");
+    await mkdir(path.join(work, "run"));
+    const stuck = await run("flock() { return 1; }; command_close");
+    expect(stuck.code).toBe(1);
+    expect(stuck.err).toContain("still at work");
+    expect(await readdir(work)).toContain("run");
+  });
+
+  it("is the end of a request that waited for its turn meanwhile", async () => {
+    const closed = 'flock() { rm -r "$WORK/run"; }';
+    const { out } = await run(`${closed}; command_request`, `${JSON.stringify(TRIAL)}\n`);
+    expect(JSON.parse(out)).toEqual({ ok: false, problem: "busy" });
+    expect(await did()).toEqual([]);
+    expect(await readdir(path.join(work, "home"))).not.toContain("answers");
+    expect(await readdir(work)).not.toContain("run");
   });
 
   it("leaves work under way alone, and what it needs", async () => {
