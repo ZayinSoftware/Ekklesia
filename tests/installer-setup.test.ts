@@ -3537,6 +3537,8 @@ docker() {
   "image inspect") grep -qxF -- "$3" "$WORK/images" 2>/dev/null; return ;;
   "version "*) return 0 ;;
   "image ls") return 1 ;;
+  # Looking is no work.
+  "volume ls") return 0 ;;
   esac
   printf 'docker %s\\n' "$*" >>"$WORK/did"
   # The name is written down by then, for whoever comes after a power cut.
@@ -3596,7 +3598,7 @@ command_open --development`;
     );
     await writeFile(path.join(work, "home", "builder"), `${before}\n`);
     expect((await run(own)).code).toBe(0);
-    expect(await builds()).toEqual([`docker image rm ${image}`, ...gone(before)]);
+    expect(await builds()).toEqual([...gone(before), `docker image rm ${image}`]);
 
     // One that can't be built leaves nothing either, and a name that setup didn't make is left alone.
     await images();
@@ -3620,7 +3622,7 @@ say() { printf '%s\\n' "$*" | tee -a "$WORK/said"; }
 docker() {
   case "$1 \${2-}" in
   "image inspect") grep -qxF -- "$3" "$WORK/images" 2>/dev/null; return ;;
-  "version "*) return 0 ;;
+  "version "* | "volume ls") return 0 ;;
   esac
   printf 'docker %s\\n' "$*" >>"$WORK/did"
   [[ "$1 $2" == "buildx build" ]] || return 0
