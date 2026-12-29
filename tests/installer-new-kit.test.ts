@@ -374,12 +374,48 @@ describe("a new recovery kit", () => {
     });
   });
 
+  it("waits for a lock that a cut-off backup left, and then finishes by itself", async () => {
+    const installation = await withKit();
+    for (const repository of ["church-server", "church-server-anchors"]) {
+      await writeFile(path.join(directory(installation, repository), "locks"), "c0ffee\n");
+    }
+    // restic calls the first stale after three looks, and the second is as old as that one.
+    const result = await installation.run(
+      [
+        `sleep() {
+          echo "$1" >>"$WORK/slept"
+          [[ "$(wc -l <"$WORK/slept")" != 3 ]] || : >"$WORK/${SHARE_DIRECTORY}/church-server/ekklesia/locks"
+          [[ "$(wc -l <"$WORK/slept")" != 5 ]] || : >"$WORK/${SHARE_DIRECTORY}/church-server-anchors/ekklesia/locks"
+        }`,
+        NEW_KIT,
+      ].join("\n"),
+      enrolled(NEW),
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(await installation.lines("slept")).toEqual(Array(5).fill("30"));
+    const said = result.output
+      .split("\n")
+      .filter((line) => / repository is (?:still locked|free)/u.test(line));
+    expect(said).toEqual([
+      "The data repository is still locked, by a backup that was cut off or by another computer. Waiting up to 35 minutes for it.",
+      "The data repository is free.",
+      "The anchors repository is still locked, by a backup that was cut off or by another computer. Waiting up to 33 minutes for it.",
+      "The anchors repository is free.",
+    ]);
+    await expectReplaced(installation, NEW, 2, [kitKeys(OLD)]);
+  });
+
   it("removes nothing while another computer holds a lock, and finishes later", async () => {
     const installation = await withKit();
     const locks = path.join(directory(installation, "church-server"), "locks");
     await writeFile(locks, "c0ffee\n");
-    const locked = await installation.run(NEW_KIT, enrolled(NEW));
+    const locked = await installation.run(
+      `sleep() { echo "$1" >>"$WORK/slept"; }\n${NEW_KIT}`,
+      enrolled(NEW),
+    );
     expect(locked.code).toBe(1);
+    // Longer than restic needs to call a lock stale that nothing renews.
+    expect(await installation.lines("slept")).toHaveLength(70);
     expect(locked.output).toContain("Run maintenance kit again once it has finished.");
     expect(await opened(installation, kitKeys(NEW), "ekklesia-2")).toEqual(ALL);
     expect(await opened(installation, kitKeys(OLD))).toEqual(ALL);

@@ -20093,23 +20093,38 @@ command_maintenance_keys() {
   repository_keys_run keys_now "nothing was removed"
 }
 
-# repository_keys_remove <command> <what to do>: the keys `remove` names in each repository, removed with the
-# recovery key in `values`, then both repositories' keys read back: those are gone, and the recovery key
-# and this host's own (`own_keys`) still there. The three are its caller's, by repository.
+# How long a new kit waits for the locks on a repository. A backup that a power cut ended leaves one, which
+# restic calls stale once nothing has renewed it for 30 minutes.
+readonly KEYS_LOCK_SECONDS=2100
+
+# repository_keys_remove <command> <what to do> [<seconds>]: the keys `remove` names in each repository, removed
+# with the recovery key in `values`, then both repositories' keys read back: those are gone, and the recovery
+# key and this host's own (`own_keys`) still there. The three are its caller's, by repository. A repository
+# that is locked is waited for that long, or not at all.
 repository_keys_remove() {
-  local repository listed locks id
+  local repository listed locks id left="${3:-0}" locked
   # Stale locks only, never a live one (as the prune's, review of #146; review of #173): this host's
   # locks cover this host alone, and another computer may be restoring from, or checking, either
   # repository. Both are checked before a key is removed from either: while a lock remains in one,
   # nothing is removed, and one taken after this, restic's own exclusive lock for `key remove` refuses.
   for repository in "${BACKUP_REPOSITORIES[@]}"; do
     [[ -n "${remove[$repository]-}" ]] || continue
-    keys_restic "${values[$repository]}" "$repository" unlock >/dev/null 2>&1 ||
-      die "restic could not clear the ${repository} repository's stale locks; nothing was removed."
-    locks="$(keys_restic "${values[$repository]}" "$repository" list locks 2>/dev/null)" ||
-      die "the ${repository} repository's locks could not be listed; nothing was removed."
+    locked=0
+    while :; do
+      keys_restic "${values[$repository]}" "$repository" unlock >/dev/null 2>&1 ||
+        die "restic could not clear the ${repository} repository's stale locks; nothing was removed."
+      locks="$(keys_restic "${values[$repository]}" "$repository" list locks 2>/dev/null)" ||
+        die "the ${repository} repository's locks could not be listed; nothing was removed."
+      [[ -n "$locks" ]] && ((left > 0)) || break
+      # The guided setup's page says that the server waits, from this line to the next.
+      ((locked)) || say "The ${repository} repository is still locked, by a backup that was cut off or by another computer. Waiting up to $((left / 60)) minutes for it."
+      locked=1
+      without_lock sleep 30
+      left=$((left - 30))
+    done
     [[ -z "$locks" ]] ||
       die "the ${repository} repository is locked by another restic (a restore or a check, perhaps from another computer), or by one stopped less than 30 minutes ago; nothing was removed. Run ${1} again once it has finished."
+    ((!locked)) || say "The ${repository} repository is free."
   done
   for repository in "${BACKUP_REPOSITORIES[@]}"; do
     [[ -n "${remove[$repository]-}" ]] || continue
@@ -20201,7 +20216,8 @@ keys_now() {
 #     share itself. Then the new kit's record is written there, in one rename: that is what a restore finds
 #     a kit's repositories by, so from then on the new kit restores as well. Only after that is anything
 #     removed: the old recovery keys from the data and anchors repositories, as maintenance keys removes
-#     one, then the old kit's record and keys repository.
+#     one, then the old kit's record and keys repository. A repository that something still holds is waited
+#     for first: a backup that a power cut ended does, for up to 30 minutes.
 #   - Its progress is `<ETC_ROOT>/<instance>/backup/recovery.new-kit`, an enrollment's progress file with
 #     `old-data` and `old-anchors`, the keys the new kit's replace, and `replacing`, once the new kit's
 #     record is on the share. Interrupted, the same command goes on with the new kit's code; or, when that
@@ -20316,7 +20332,7 @@ kit_now() {
       ! grep -qx -- "$id" <<<"$listed" || remove[$repository]+=" ${id}"
     done <<<"$(recovery_progress "old-${repository}" | tr , '\n' | sort -u)"
   done
-  repository_keys_remove "maintenance kit" "run maintenance kit again"
+  repository_keys_remove "maintenance kit" "run maintenance kit again" "$KEYS_LOCK_SECONDS"
   remove_other_kit_records "$number"
   remove_other_keys_repositories "$place"
   output="$(kit_replaced)"

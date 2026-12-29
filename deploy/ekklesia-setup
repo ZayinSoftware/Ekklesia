@@ -2310,7 +2310,7 @@ setup_place() {
 # far it is, its last sentence is why it stopped, and all it says is in root's log. The installer's exit
 # status.
 setup_run_installer() {
-  local input="$1" line status until=$((SECONDS + SETUP_TURN_SECONDS))
+  local input="$1" line status locked="" until=$((SECONDS + SETUP_TURN_SECONDS))
   shift
   while :; do
     setup_turn
@@ -2319,6 +2319,14 @@ setup_run_installer() {
       printf '%s\n' "$line" >>"$setup_log"
       if [[ "$line" =~ ^'==> ['[0-9]+/[0-9]+'] '([a-z-]+)': ' ]]; then
         setup_facts_set step "${BASH_REMATCH[1]}"
+      fi
+      # A new kit waits for the backups while something still holds them, up to its next line.
+      if [[ "$line" == *" repository is still locked, "* ]]; then
+        setup_facts_set waits yes
+        locked=1
+      elif [[ -n "$locked" ]]; then
+        setup_facts_set waits ""
+        locked=""
       fi
     done || status="${PIPESTATUS[0]}"
     # One of the server's own tasks can still have been the first.
