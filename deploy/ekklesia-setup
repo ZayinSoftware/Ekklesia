@@ -2774,9 +2774,9 @@ command_open() {
   revision="$(git -C "$checkout" rev-parse HEAD)" || setup_sorry "The installer's checkout has no commit."
   image="${SETUP_NAME}:${revision:0:12}"
   resolve_setup_instance
-  docker_work_begins "$setup_home/docker-work" "$image" >/dev/null
   # What one that was ended in the middle left.
   setup_builder_forget
+  docker_work_begins "$setup_home/docker-work" "$image" >/dev/null
   docker image inspect "$image" >/dev/null 2>&1 || setup_build "$image" || {
     docker_work_done "$setup_home/docker-work"
     setup_sorry "Setup could not be built. Check this server's internet connection, then run the setup line again."
