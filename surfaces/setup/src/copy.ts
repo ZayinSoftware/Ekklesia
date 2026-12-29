@@ -153,6 +153,9 @@ export const SETUP_LINE =
 export const BACKUP_FINE = "Your backup is fine.";
 export const OLD_CAN_RETURN = "The old server can also go back on.";
 
+/** The one choice that Cloudflare's form can't be given beforehand, in its own words (ADR 0109 §3). */
+export const KEY_FOR_ONE = "At Cloudflare, choose “Specified Domains” and only your web address.";
+
 /** What is wrong with a key from Cloudflare (ADR 0135 §6). */
 export const KEY_PROBLEM: Readonly<Partial<Record<SetupProblem, string>>> = {
   cloudflare: "Cloudflare didn't answer. Try again in a moment.",
