@@ -5,6 +5,8 @@
   real church installation will not use that release.
   - **Amended by [0140](0140-module-work-and-encryption-tasks-start-once-0-2-12-is-published.md)
     (2026-12-26):** in §1, a pre-release counts as published, so Track B starts with 0.2.12.
+  - **Amended by [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) (2026-12-28):** in §4,
+    Track B's priority order puts People and Roster right after Signage.
 - Date: 2026-12-25
 - Amends [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md), rule 9: when Stage 2.6's
   module implementation, in Track B, may begin.
