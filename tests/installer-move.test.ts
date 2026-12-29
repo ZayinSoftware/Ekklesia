@@ -1,6 +1,8 @@
-import { readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
+import { INSTALLATION } from "./backup-test-support.js";
 import {
   CLAIMS,
   claimFiles,
@@ -31,7 +33,7 @@ const STUBS = [
   "backup_share_free() { echo ${FREE-9999999999}; }",
   "act_doctor() { calls doctor; }; write_record() { :; }; report_readiness() { :; }",
   'backup_now() { calls "backup $1 hold=$backup_hold"; backup_failed=${FAIL_BACKUP:-0} resume_failed=0; ((backup_failed)) && return 0; echo "stopped=audit api" >"$(quiesced_file)"',
-  `  printf 'run=${RUN}\\nstarted=2026-12-26T01:00:00Z\\ncompleted=2026-12-26T01:02:00Z\\n' >"$(backup_status_file)"; }`,
+  `  printf 'run=${RUN}\\nstarted=2026-12-26T01:00:00Z\\ncompleted=2026-12-26T01:02:00Z\\nlast-success=${RUN} 2026-12-26T01:02:00Z\\n' >"$(backup_status_file)"; }`,
   'start_quiesced_writers() { calls writers; rm -f -- "$(quiesced_file)"; }',
   'backup_check_now() { calls "check $([[ ! -f $(quiesced_file) ]] || echo stopped)"; check_failed=${FAIL_CHECK:-0}',
   `  printf 'run=${RUN}\\nstarted=2026-12-26T01:02:00Z\\ncompleted=2026-12-26T01:05:30Z\\nlast-pass=x\\n' >"$(backup_check_status_file)"; }`,
@@ -45,9 +47,36 @@ const CLAIMS_TICK = `${STUBS}\ncommand_maintenance_claims`;
 /** What the 15 minutes' tick does first. */
 const TICK = `${STUBS}\nresume_interrupted; echo "failed=$resume_failed"`;
 
-/** A server in charge, its backups checked once, and the server it is to move to. */
+const ID = "5e".repeat(32);
+/** What an installation from before the kit keeps of its two recovery records. */
+const RECORDS = [
+  "made=2026-12-24",
+  ...["data-key", "anchors-key", "keys-repository", "keys-key", "snapshot"].map(
+    (name) => `${name}=${ID}`,
+  ),
+  `signing-key=sha256:${ID}`,
+];
+const KIT_RECORD = "ekklesia-recovery-kit=1\n";
+/** And one with a kit, which was typed back, and has its own record on the share. */
+const KIT = [
+  ...RECORDS,
+  "kit=2",
+  `kit-record=sha256:${createHash("sha256").update(KIT_RECORD).digest("hex")}`,
+  `kit-check=${ID}`,
+];
+const recovery = (server: Server, lines: readonly string[]) =>
+  writeFile(
+    path.join(server.installation.work, "etc", "backup", "recovery"),
+    `${lines.join("\n")}\n`,
+  );
+
+/** A server in charge, its backups checked once, with its kit, and the server it is to move to. */
 async function ready(): Promise<{ old: Server; new: Server; share: string }> {
   const both = await inCharge();
+  const kits = (await both.old.run("kit_records_directory")).output.trim();
+  await mkdir(kits, { recursive: true });
+  await writeFile(path.join(kits, "kit-2"), KIT_RECORD);
+  await recovery(both.old, KIT);
   await writeFile(
     path.join(both.old.installation.work, "state", "backup-check-status"),
     "last-pass=20261225 x\nstarted=2026-12-25T01:00:00Z\ncompleted=2026-12-25T01:04:00Z\n",
@@ -130,6 +159,8 @@ describe("a move", () => {
       ["step_recorded_inputs() { :; }", "install has not finished"],
       ["backups_set_up() { return 1; }", "has no backups set up"],
       ['rm -f "$(backup_check_status_file)"', "no backup of instance main was checked"],
+      ['rm "$(kit_records_directory)/kit-2"', "recovery kit 2's record is missing"],
+      ['echo >>"$(kit_records_directory)/kit-2"', "recovery kit 2's record is missing"],
       ["UNHEALTHY=1", "not all running and healthy"],
       ["backup_transport() { printf not-mounted; }", "the backup share cannot be reached"],
       ["FREE=4096", "the backup share has"],
@@ -153,6 +184,38 @@ describe("a move", () => {
       expect(await calls(old), says).not.toContain("backup quiesced hold=1");
       expect(await old.installation.exists("state/fenced"), says).toBe(false);
     }
+  });
+
+  it("does not begin without a recovery kit that was confirmed, as an installation from before it has none", async () => {
+    const { old, share } = await ready();
+    for (const [lines, whole] of [
+      [RECORDS, "0"],
+      // Cut off before the kit was in use.
+      [[...RECORDS, "kit=2"], "1"],
+      [[...RECORDS, `kit-check=${ID}`], "1"],
+      [[], "1"],
+    ] as const) {
+      await recovery(old, lines);
+      expect(
+        (await old.run('recovery_record_whole "$(backup_recovery_file)" && echo 0 || echo 1'))
+          .output,
+      ).toBe(`${whole}\n`);
+      for (const how of ["confirm_name=main", 'move_plan=1; move_facts_file="$WORK/facts"']) {
+        const refused = await old.run(`${STUBS}\n${how}\ncommand_move`);
+        expect(refused.code, how).toBe(1);
+        expect(refused.output).toContain(
+          "instance main has no recovery kit, which is what opens its backups on the new server: make one with ekklesia-install maintenance kit first",
+        );
+      }
+    }
+    // Nothing was looked at, stopped or claimed.
+    expect(await calls(old)).toEqual([]);
+    expect(await claimFiles(share)).toEqual(["00000001.claim"]);
+    expect(await old.installation.exists("facts")).toBe(false);
+    // With the kit that takes their place, it moves.
+    await recovery(old, KIT);
+    const result = await old.run(MOVE);
+    expect(result.code, result.output).toBe(0);
   });
 
   it("copies an audit checkpoint now when the first is not there yet", async () => {
@@ -462,27 +525,135 @@ describe("a move cancelled", () => {
 });
 
 describe("the copy that stayed, started again with its own data", () => {
-  const BACK = `${STUBS}\nconfirm_name=main; move_cancel=1; move_back=1; command_move`;
-  const alive = async (share: string, server: Server) =>
-    path.join(share, CLAIMS, `${await server.id()}.alive`);
+  const REPOSITORY = "ekklesia-backups/church-server/ekklesia";
+  const IDENTIFIER = "d".repeat(64);
+  const NAMES = "app.gracechurch.example files.gracechurch.example";
+  /** The share's repository, which this server's own key opens; and who answers on the network. */
+  const SEES = [
+    STUBS,
+    "restore_restic() {",
+    '  [[ "$1" == host-key ]] || return 12',
+    '  local at; at="$(restore_repository_directory "$2")"; shift 2',
+    '  case "$1" in',
+    '  snapshots) printf "[%s]" "$(cat -- "$at"/snapshots/* | paste -sd, -)" ;;',
+    '  cat) cat -- "$at/config" ;;',
+    '  dump) cat -- "$at/manifests/$2" ;;',
+    "  esac",
+    "}",
+    'restore_runs() { node "$checkout/deploy/scripts/backup-runs.mjs" "$@" 2>/dev/null; }',
+    `recorded_network() { case "$1" in hostnames) echo "${NAMES}" ;; listen-address) echo 192.0.2.10 ;; announce) echo "\${ANNOUNCE-}" ;; tunnel) echo "\${TUNNEL-}" ;; esac; }`,
+    'curl() { [[ -z "${ANSWERS-}" || "$*" != *$ANSWERS* ]] || printf 200; }',
+    'pinned_node_image() { :; }; names_on_network() { [[ -z "${UNASKED-}" ]] || return 1; printf "%s" "${FOUND-}"; }',
+  ].join("\n");
+  const BACK = `${SEES}\nconfirm_name=main; move_cancel=1; move_back=1; command_move`;
+  const OFF = `claims_old_off=1\n${BACK}`;
+  const RESTORE_INSTEAD =
+    "Restore the newest backup here instead, as an instance with another name. Nothing was changed.";
 
-  it("claims it from a server that is gone, which stops if it ever comes back", async () => {
-    const { old, new: next, share } = await away();
-    await next.claim("in-charge", "restore");
-    await old.run(CANCEL);
-    const running = await old.run(BACK);
-    expect(running.code).toBe(1);
-    expect(running.output).toMatch(
-      /server new-server, in charge since \S+Z, is still running\. Move the installation away from it there, then restore it here/u,
+  /** A run on the share, as a backup leaves it there: its snapshots, and its manifest. */
+  async function backedUp(share: string, run: string, parts = ["database", "files", "manifest"]) {
+    const id = (part: string) => createHash("sha256").update(`${run} ${part}`).digest("hex");
+    await mkdir(path.join(share, REPOSITORY, "snapshots"), { recursive: true });
+    await mkdir(path.join(share, REPOSITORY, "manifests"), { recursive: true });
+    for (const part of parts) {
+      await writeFile(
+        path.join(share, REPOSITORY, "snapshots", id(part)),
+        `${JSON.stringify({
+          time: "2026-12-26T01:01:00Z",
+          tree: "8".repeat(64),
+          paths: ["/staging"],
+          hostname: "church-server",
+          tags: [`ekklesia-run=${run}`, "ekklesia-kind=online", `ekklesia-part=${part}`],
+          id: id(part),
+        })}\n`,
+      );
+    }
+    await writeFile(
+      path.join(share, REPOSITORY, "manifests", id("manifest")),
+      `${JSON.stringify({
+        format: 1,
+        run,
+        kind: "online",
+        installation: INSTALLATION,
+        instance: "main",
+        composition: { kind: "development", version: "", revision: "a".repeat(40) },
+        startedAt: "2026-12-26T01:00:00Z",
+        completedAt: "2026-12-26T01:02:00Z",
+        parts: [
+          {
+            part: "database",
+            snapshot: id("database"),
+            holds: ["database.dump"],
+            checks: [{ check: "pg_restore --list", entries: 12 }],
+          },
+          {
+            part: "files",
+            snapshot: id("files"),
+            holds: ["objects", "configuration", "modules"],
+            checks: [{ check: "files staged and backed up", files: 3 }],
+            mail: "none",
+          },
+        ],
+      })}\n`,
     );
-    expect(await claimFiles(share)).toHaveLength(3);
+    return path.join(share, REPOSITORY, "manifests", id("manifest"));
+  }
 
+  const long = async (share: string, server: Server) => {
     const before = new Date(Date.now() - 10 * 60_000);
-    await utimes(await alive(share, next), before, before);
-    const unsure = await old.run(BACK.replace("confirm_name=main;", "confirm_name=other;"));
-    expect(unsure.output).toContain("the name typed does not match; nothing was changed.");
-    expect(await calls(old)).not.toContain("answers");
-    const result = await old.run(BACK);
+    await utimes(path.join(share, CLAIMS, `${await server.id()}.alive`), before, before);
+  };
+
+  /** One that moved to a server that is gone by now: no sign of life for ten minutes. */
+  async function gone(): Promise<{ old: Server; new: Server; share: string }> {
+    const both = await away();
+    const { old, new: next, share } = both;
+    const backup = path.join(old.installation.work, "etc", "backup");
+    await mkdir(path.join(backup, "credentials", "data"), { recursive: true });
+    await writeFile(path.join(backup, "credentials", "data", "key"), "host-key");
+    await writeFile(
+      path.join(backup, "repositories"),
+      `computer=church-server\ndata=${IDENTIFIER}\n`,
+    );
+    await backedUp(share, RUN);
+    await writeFile(path.join(share, REPOSITORY, "config"), `{\n  "id": "${IDENTIFIER}"\n}\n`);
+    const before = new Date(Date.now() - 20 * 60_000);
+    const snapshots = path.join(share, REPOSITORY, "snapshots");
+    for (const name of await readdir(snapshots))
+      await utimes(path.join(snapshots, name), before, before);
+    await next.claim("in-charge", "restore");
+    await long(share, next);
+    return both;
+  }
+
+  /** It refuses with these words, and nothing was started or claimed. */
+  async function refuses(old: Server, share: string, words: string | RegExp, script = OFF) {
+    const before = await claimFiles(share);
+    const result = await old.run(script);
+    expect(result.code, result.output).toBe(1);
+    expect(result.output).toMatch(words);
+    expect(await claimFiles(share)).toEqual(before);
+    expect((await calls(old)) ?? []).not.toContain("answers");
+    expect(await old.installation.read("state/fenced")).toMatch(/^state=stopped\n/u);
+  }
+
+  it("claims it from a server that is gone, once a person says that it is off", async () => {
+    const { old, new: next, share } = await gone();
+    await refuses(
+      old,
+      share,
+      /server new-server gives no sign of life, which does not show that it is off\. Switch it off, and leave it off\. Then run this again with --old-server-off\./u,
+      BACK,
+    );
+    await refuses(
+      old,
+      share,
+      "the name typed does not match; nothing was changed.",
+      OFF.replace("confirm_name=main;", "confirm_name=other;"),
+    );
+    // One that was cut off is no backup.
+    await backedUp(share, "20261226T030000Z-0b0b0b0b", ["database", "files"]);
+    const result = await old.run(OFF);
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain("with the data it had here.");
     expect((await calls(old)).slice(-2)).toEqual(["answers", "install fence= move=cancelling"]);
@@ -495,28 +666,131 @@ describe("the copy that stayed, started again with its own data", () => {
     expect(await next.installation.read("state/fenced")).toContain("\nname=old-server\n");
   });
 
-  it("is refused where a backup of the other server has more, or its tunnel is needed", async () => {
-    const { old, new: next, share } = await away();
-    await next.claim("in-charge", "restore");
-    const before = new Date(Date.now() - 10 * 60_000);
-    await utimes(await alive(share, next), before, before);
-    const tunnel = await old.run(
-      BACK.replace(
-        "confirm_name=main;",
-        "confirm_name=main; recorded_network() { echo managed; };",
-      ),
+  it("is refused while that server runs, or an installation still answers", async () => {
+    const { old, new: next, share } = await gone();
+    // Silent on the share, and there all the same.
+    for (const [given, where] of [
+      ["ANSWERS=https://app.gracechurch.example/", "app\\.gracechurch\\.example"],
+      [
+        "ANSWERS=files.gracechurch.example:443:192.0.2.10",
+        "files\\.gracechurch\\.example at 192\\.0\\.2\\.10",
+      ],
+      ["ANNOUNCE=yes; FOUND='church.local 192.0.2.20'", "church\\.local at 192\\.0\\.2\\.20"],
+    ]) {
+      await refuses(
+        old,
+        share,
+        new RegExp(`the installation still answers: ${where}\\. Switch that server off`, "u"),
+        `${given}\n${OFF}`,
+      );
+    }
+    await refuses(
+      old,
+      share,
+      "this server's network could not be asked whether another one answers",
+      `ANNOUNCE=yes; UNASKED=1\n${OFF}`,
     );
-    expect(tunnel.output).toContain(
+    const alive = await next.run('claims_root="$(backup_mount_point)"; claims_alive');
+    expect(alive.code, alive.output).toBe(0);
+    await refuses(
+      old,
+      share,
+      /server new-server, in charge since \S+Z, is still running\. Move the installation away from it there, then restore it here/u,
+    );
+  });
+
+  it("is refused where the other server made a backup, whatever its clock says", async () => {
+    const { old, share } = await gone();
+    const newest = await backedUp(share, "20261227T010000Z-0c0c0c0c");
+    await refuses(
+      old,
+      share,
+      `there is a newer backup than this copy, run 20261227T010000Z-0c0c0c0c. ${RESTORE_INSTEAD}`,
+    );
+    // Its manifest is damaged: it may be a whole one.
+    await writeFile(newest, "{}\n");
+    await refuses(
+      old,
+      share,
+      "there is a newer backup than this copy, run 20261227T010000Z-0c0c0c0c.",
+    );
+
+    const behind = await gone();
+    await backedUp(behind.share, "20261225T010000Z-0c0c0c0c");
+    await refuses(
+      behind.old,
+      behind.share,
+      "there is a newer backup than this copy, run 20261225T010000Z-0c0c0c0c.",
+    );
+  });
+
+  it("is refused where the share can't say what that server made", async () => {
+    const { old, share } = await gone();
+    const unread =
+      "the backups on the share could not be read, so nothing shows that server new-server made none.";
+    const config = path.join(share, REPOSITORY, "config");
+    for (const other of [`{\n  "id": "${"e".repeat(64)}"\n}\n`, undefined]) {
+      await (other === undefined ? rm(config) : writeFile(config, other));
+      await refuses(old, share, `${unread} ${RESTORE_INSTEAD}`);
+    }
+    await writeFile(config, `{\n  "id": "${IDENTIFIER}"\n}\n`);
+    // The other server took this one's key away.
+    await refuses(old, share, unread, OFF.replace("== host-key", "== none"));
+
+    // A server took over in between, and what it wrote can't be read.
+    const between = await gone();
+    await between.new.claim("in-charge", "restore");
+    await long(between.share, between.new);
+    await writeFile(path.join(between.share, CLAIMS, "00000003.claim"), "damaged\n");
+    await refuses(
+      between.old,
+      between.share,
+      "of which servers ran the installation since can't all be read, so nothing shows what those made.",
+    );
+    // Somebody took the claims away.
+    await rm(path.join(between.share, CLAIMS), { recursive: true });
+    await mkdir(path.join(between.share, CLAIMS));
+    await refuses(
+      between.old,
+      between.share,
+      "the backup share no longer holds the notes that show which server took over",
+    );
+  });
+
+  it("is refused where a server since keeps its backups somewhere else, also when another followed it", async () => {
+    const { old, new: next, share } = await gone();
+    await next.claim("in-charge", "left");
+    await long(share, next);
+    const words =
+      /server new-server keeps its backups in another place since \S+Z, so nothing here shows how new they are\. Restore the newest one from there instead/u;
+    await refuses(old, share, words);
+    await next.claim("in-charge", "restore");
+    await long(share, next);
+    await refuses(old, share, words);
+  });
+
+  it("is refused where that server let go with everything, or its tunnel is needed", async () => {
+    const { old, new: next, share } = await gone();
+    await refuses(
+      old,
+      share,
       "the tunnel of this copy was replaced by the server that took over",
+      `TUNNEL=managed\n${OFF}`,
     );
     await next.claim("released", "move");
-    const released = await old.run(BACK);
-    expect(released.code).toBe(1);
-    expect(released.output).toMatch(
+    await refuses(
+      old,
+      share,
       /was moved away from server new-server on \S+Z, and its last backup \(run \S+\) has everything\. Restore the newest backup here instead/u,
     );
-    expect(await claimFiles(share)).toHaveLength(4);
-    expect(await old.installation.read("state/fenced")).toMatch(/^state=stopped\n/u);
+  });
+
+  it("alone takes the word that the other server is off", async () => {
+    const { old } = await ready();
+    for (const given of ["", "--cancel "]) {
+      const result = await old.run(`main move ${given}--old-server-off --instance main`);
+      expect(result.code, result.output).toBe(64);
+    }
   });
 });
 

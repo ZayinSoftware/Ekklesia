@@ -255,6 +255,24 @@ describe("what the server says", () => {
     });
   });
 
+  it("is whether each of the church's own names leads here, and nothing when one can't be read", () => {
+    const names = [
+      { name: "app.gracechurch.example", state: "certificate" },
+      { name: "files.app.gracechurch.example", state: "ready" },
+    ];
+    const own = { add: [{ lines: ["app.gracechurch.example"], what: "name" }], names };
+    expect(readSetupAnswer({ ok: true, own })).toEqual({ ok: true, own });
+    for (const wrong of [
+      undefined,
+      [],
+      [names[1]],
+      [names[1], { name: "files.app.gracechurch.example", state: "open" }],
+      [names[1], names[1], null],
+    ]) {
+      expect(readSetupAnswer({ ok: true, own: { ...own, names: wrong } })).toEqual({ ok: true });
+    }
+  });
+
   it("is how far setup is, without anything that is not known", () => {
     expect(
       arrives({
