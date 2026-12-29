@@ -939,7 +939,7 @@ describe("a request", () => {
       expect(await names()).toEqual(["ready", "elsewhere"]);
       await says("files-say", ...files, from);
       // On the church's network only its own devices can say. It isn't called good.
-      await says("public-names", "");
+      await says("public-names", "zone gracechurch.example");
       await ask(CHURCH);
       await state("stage=start");
       await ask(SERVER);
