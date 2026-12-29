@@ -82,6 +82,10 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Nothing was lost.",
     title: "The database isn't ready",
   },
+  disk: {
+    advice: "Nothing was lost. Make some room on it, then try again.",
+    title: "This server's disk is full",
+  },
   download: {
     advice: "Check that the server has internet, and enough free space.",
     title: "The download didn't finish",
@@ -115,13 +119,17 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Make one first: the new server opens the backups with it.",
     title: "There is no recovery kit yet",
   },
+  "old-place": {
+    advice: "Turn it on, so it can be told that backups go elsewhere.",
+    title: "The old backup place doesn't answer",
+  },
   place: {
     advice: "Check that it's on, or choose another place.",
     title: "The backup place isn't ready",
   },
   reach: {
-    advice: "The people who set it up know how it was opened, and can restore it the same way.",
-    title: "This backup's web address was set up by hand",
+    advice: "What was tried there can't be brought back.",
+    title: "This backup is from a trial",
   },
   restore: {
     advice: "Nothing was lost.",
@@ -130,6 +138,11 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
   router: {
     advice: "Check the two names, and the two ports on your router.",
     title: "The web address doesn't lead here yet",
+  },
+  running: {
+    action: "Look for its newest backup",
+    advice: "So this one didn't take over. Nothing was lost.",
+    title: "The other server is running again",
   },
   server: {
     advice: "Nothing was lost.",
@@ -152,6 +165,9 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     title: "Another version made this backup",
   },
 };
+
+/** One of the server's own tasks is first: a backup, or a look for modules. */
+export const WAITS = "The server is still busy with something else. This goes on after it.";
 
 /** The one line for a server (ADR 0135 §2), as `setup` at the top of this repository says it. */
 export const SETUP_LINE =
@@ -187,6 +203,10 @@ export const PLACE_PROBLEM: Readonly<
     >
   >
 > = {
+  already: (at) => ({
+    advice: "With this user name and password. There's nothing to change.",
+    title: `Backups go to ${at} already`,
+  }),
   empty: () => ({
     advice: "Look in another folder, or on other storage.",
     title: "There are no backups in this folder",

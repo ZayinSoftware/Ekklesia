@@ -93,6 +93,11 @@ describe("a server that has its installation", () => {
     expect(window.history.state?.setup).toBeUndefined();
     await show({ ...HERE, job: "plan", stage: "working" });
     expect(text()).toContain("Checking this server");
+    // Right after setup, the first backup comes before it.
+    await show({ ...HERE, job: "plan", stage: "working", waits: true });
+    expect(text()).toContain("still busy with something else.");
+    await show({ ...HERE, job: "move", stage: "working", waits: true });
+    expect(text()).toContain("still busy with something else.");
     await show(SERVER);
     expect(heading()).toBe("This server");
   });
@@ -134,6 +139,7 @@ describe("a server that has its installation", () => {
 describe("a new recovery kit", () => {
   const KIT_STAGE = {
     ...HERE,
+    home: true,
     installed: true,
     job: "renew",
     place: "10.0.0.9/backups",
@@ -162,6 +168,25 @@ describe("a new recovery kit", () => {
     expect(text()).toContain("The new kit works. Destroy the old one.");
   });
 
+  it("takes the old one when setup was opened from the Dashboard, or the line on the server", async () => {
+    await show({ ...SERVER, dashboard: true });
+    await press("Make a new recovery kit");
+    expect(heading()).toBe("Your recovery kit");
+    expect(text()).toContain(SETUP_LINE);
+    expect(container.querySelector('input[type="password"]')).toBeNull();
+    await press("Type it from paper");
+    expect(text()).toContain(SETUP_LINE);
+    await typeCode();
+    expect(asked).toEqual([{ ask: "owner-kit", code: KIT.code, what: "kit" }]);
+
+    // The rest is an owner's as before.
+    await goBack();
+    await goBack();
+    await press("Move to a new server");
+    expect(heading()).toBe("Confirm it's you");
+    expect(text()).not.toContain(SETUP_LINE);
+  });
+
   it("can be left alone, since the old one works", async () => {
     await show(KIT_STAGE);
     await press("Cancel");
@@ -179,6 +204,98 @@ describe("a new recovery kit", () => {
     expect(steps()).toEqual([]);
     await press("Cancel");
     expect(asked).toEqual([{ ask: "home" }]);
+  });
+});
+
+describe("another backup place", () => {
+  /** Halfway from one place to the other, and whenever it can still be left as it is. */
+  const HALFWAY = { ...HERE, installed: true, job: "place", place: "church-disk" } as const;
+  const PLACE_STAGE = { ...HALFWAY, home: true } as const;
+  const CHANGE = "Change the backup placeOr its user name and password";
+
+  it("or another login for it, is an owner's to choose, and tried like the first one", async () => {
+    await show(SERVER);
+    await press(CHANGE);
+    await signIn();
+    expect(asked).toEqual([expect.objectContaining({ ask: "owner", what: "place" })]);
+
+    server.answers.storage = { ok: true, storage: [{ address: "10.0.0.9", name: "church-nas" }] };
+    server.answers.backups = { ok: false, problem: "already" };
+    await show({ ...PLACE_STAGE, stage: "backups" });
+    expect(heading()).toBe("Where should backups go?");
+    expect(steps()).toEqual([]);
+    expect(button("Skip for now")).toBeUndefined();
+    await type("User name", "keeper");
+    await type("Password", "maple");
+    await press("Continue");
+    expect(alerts()).toContain("Backups go to church-nas already");
+    await press("Cancel");
+    expect(asked.at(-1)).toEqual({ ask: "home" });
+  });
+
+  it("takes the old kit when setup was opened from the Dashboard", async () => {
+    await show({ ...SERVER, dashboard: true });
+    await press(CHANGE);
+    expect(heading()).toBe("Your recovery kit");
+    expect(text()).toContain(SETUP_LINE);
+  });
+
+  it("gets a new kit first, and says which one opens what", async () => {
+    server.answers.kit = { kit: { byHand: [], number: 2, pdf: btoa("%PDF-") }, ok: true };
+    await show({ ...PLACE_STAGE, change: "another", stage: "kit" });
+    expect(heading()).toBe("Save your new recovery kit");
+    expect(text()).toContain("Kit 2. Your backups are kept on church\u2011disk.");
+    expect(text()).toContain("Keep your old kit too.");
+    expect(button("Cancel")).toBeDefined();
+
+    await show({ ...HALFWAY, change: "another", stage: "working", step: "backup-destination" });
+    expect(heading()).toBe("Changing the backup place");
+    expect(container.querySelector("li[aria-current=step]")?.textContent).toBe("Backups");
+    const earlier = [
+      { kit: 1, place: "church-nas/backups", until: "2026-12-26T18:00:00Z" },
+      { place: "old-nas/backups", until: "2026-10-02T18:00:00Z" },
+    ];
+    await show({ ...SERVER, change: "another", earlier, job: "place" });
+    expect(text()).toContain("Backups go to the new place");
+    expect(text()).toContain(
+      "Kit 1 opens the backups on church-nas/backups, made until December 26, 2026.",
+    );
+    expect(text()).toContain("Your two recovery records open the backups on old-nas/backups");
+  });
+
+  it("where only its login is new, takes the old kit's place", async () => {
+    server.answers.kit = { kit: { byHand: [], number: 2, pdf: btoa("%PDF-") }, ok: true };
+    await show({ ...PLACE_STAGE, change: "same", stage: "kit" });
+    expect(text()).toContain("Your old kit works until you finish.");
+    await show({ ...PLACE_STAGE, change: "same", stage: "working" });
+    expect(text()).toContain("About a minute.");
+    await show({ ...PLACE_STAGE, change: "same", stage: "working", waits: true });
+    expect(text()).toContain("still busy with something else.");
+    await show({ ...SERVER, change: "same", job: "place" });
+    expect(text()).toContain("The new kit works. Destroy the old one.");
+  });
+
+  it("is told first by the one before, unless a person says that it is gone", async () => {
+    await show({ ...PLACE_STAGE, change: "another", problem: "old-place", stage: "stopped" });
+    expect(text()).toContain("The old backup place doesn't answer");
+    await press("Try again");
+    await press("It's gone for good");
+    expect(asked).toEqual([{ ask: "again" }, { ask: "place-gone" }]);
+    // Only for that: one that answers and takes no word has to be put right.
+    await show({ ...PLACE_STAGE, change: "another", problem: "backups", stage: "stopped" });
+    expect(button("It's gone for good")).toBeUndefined();
+  });
+
+  it("that isn't ready can be another one, and be left for later only when nothing is halfway", async () => {
+    server.answers.storage = { ok: true, storage: [] };
+    await show({ ...PLACE_STAGE, change: "another", problem: "place", stage: "stopped" });
+    await press("Cancel");
+    expect(asked.at(-1)).toEqual({ ask: "home" });
+    await press("Choose another place");
+    expect(heading()).toBe("Where should backups go?");
+    await show({ ...HALFWAY, change: "another", problem: "backups", stage: "stopped" });
+    expect(button("Try again")).toBeDefined();
+    expect(button("Cancel")).toBeUndefined();
   });
 });
 

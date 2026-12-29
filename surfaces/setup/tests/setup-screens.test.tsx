@@ -312,6 +312,7 @@ describe("the recovery kit", () => {
     server.answer = undefined;
     await show(state);
     expect(alerts()).toContain("Try again.");
+    expect(container.textContent).toContain("Recovery kitYour backups are kept on");
     expect(button("Finish")?.disabled).toBe(true);
     server.answers.kit = { kit: { ...kit, byHand: ["username", "password"] }, ok: true };
     await press("Download");
@@ -374,6 +375,20 @@ describe("setting up", () => {
     expect(Number(bar?.getAttribute("aria-valuenow"))).toBeGreaterThan(50);
     expect(container.querySelector("[aria-live=polite]")?.textContent).toBe("Database and files");
     expect(container.textContent).toContain("You can close this page and come back.");
+  });
+
+  it("stays where it was while the installer goes over its steps a second time", async () => {
+    const now = () =>
+      container.querySelector("[role=progressbar]")?.getAttribute("aria-valuenow") ?? "";
+    await show({ job: "install", stage: "working", step: "ingress" });
+    const before = now();
+    await show({ job: "install", stage: "working", step: "tls" });
+    expect(now()).toBe(before);
+    await show({ job: "install", stage: "working", step: "publish" });
+    expect(Number(now())).toBeGreaterThan(Number(before));
+    // Other work begins at its own beginning.
+    await show({ job: "restore", stage: "working", step: "directories" });
+    expect(Number(now())).toBeLessThan(5);
   });
 
   it("only ever goes forward, whatever the installer calls its steps", () => {

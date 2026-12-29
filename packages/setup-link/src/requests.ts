@@ -31,33 +31,24 @@ export interface BackupPlace {
 }
 
 /** What an installed server does for its owner alone (ADR 0135 §8). */
-const OWNERS_WORK = ["backups", "cancel", "kit", "move"] as const;
+const OWNERS_WORK = ["backups", "cancel", "kit", "move", "place"] as const;
 export type OwnersWork = (typeof OWNERS_WORK)[number];
 
-export type SetupRequest =
-  /** Who can open it (ADR 0135 §6), and what that choice asks. A trial has no more: it starts with it. */
-  | { readonly ask: "reach"; readonly reach: "church"; readonly name: string }
+/** Who can open it (ADR 0135 §6), and what that choice asks. */
+export type SetupAddress =
+  | { readonly reach: "church"; readonly name: string }
+  | { readonly reach: "cloudflare"; readonly name: string; readonly zone: string }
+  | { readonly reach: "network" | "router"; readonly address: string }
   | {
-      readonly ask: "reach";
-      readonly reach: "cloudflare";
-      readonly name: string;
-      readonly zone: string;
-    }
-  | { readonly ask: "reach"; readonly reach: "router"; readonly address: string }
-  | { readonly ask: "reach"; readonly reach: "trial" }
-  | { readonly ask: "reach"; readonly reach: "network"; readonly address: string }
-  | {
-      readonly ask: "reach";
       readonly reach: "server";
       readonly address: string;
       readonly open: "anywhere" | "church";
     }
-  | {
-      readonly ask: "reach";
-      readonly reach: "tunnel";
-      readonly address: string;
-      readonly token: string;
-    }
+  | { readonly reach: "tunnel"; readonly address: string; readonly token: string };
+
+export type SetupRequest =
+  /** A new installation's. A trial has no more: it starts with it. */
+  | ({ readonly ask: "reach" } & (SetupAddress | { readonly reach: "trial" }))
   /** Whether an address leads here on the church's own network, and what to add for it. */
   | { readonly ask: "network"; readonly address: string }
   /** What is left to add to the church's own web server or tunnel, and whether it leads here by now. */
@@ -102,6 +93,9 @@ export type SetupRequest =
   | { readonly ask: "switched-off" }
   /** It does, and may: it stops once this one takes over. */
   | { readonly ask: "anyway" }
+  /** Another web address for the backup that was found, or the one it had after all (ADR 0135 §10). */
+  | ({ readonly ask: "address" } & SetupAddress)
+  | { readonly ask: "same-address" }
   /** Brings back the backup that was found. */
   | { readonly ask: "restore" }
   /** Begins what only an owner may: with an owner's address and password, or with the recovery kit. */
@@ -114,6 +108,8 @@ export type SetupRequest =
   | { readonly ask: "owner-kit"; readonly what: OwnersWork; readonly code: string }
   /** The move that was looked at: the last backup, and offline (ADR 0136 §3). */
   | { readonly ask: "move" }
+  /** The backup place that is left doesn't answer, and the person says that it is gone for good. */
+  | { readonly ask: "place-gone" }
   /** Not now: back to what this server can do. */
   | { readonly ask: "home" };
 
@@ -192,6 +188,7 @@ const isOwnersWork: Check = (value) => (OWNERS_WORK as readonly unknown[]).inclu
 /** Every request there is, and all of its fields but those of the way of being reached. */
 const REQUESTS: Readonly<Record<SetupRequest["ask"], Fields>> = {
   account: { email: line(254), password: line(1024) },
+  address: { reach: (value) => isReach(value) && value !== "trial" },
   again: {},
   anyway: {},
   backups: PLACE,
@@ -211,11 +208,13 @@ const REQUESTS: Readonly<Record<SetupRequest["ask"], Fields>> = {
   own: {},
   owner: { email: line(254), password: line(1024), what: isOwnersWork },
   "owner-kit": { code: isCode, what: isOwnersWork },
+  "place-gone": {},
   ports: { address: isWebAddress },
   reach: { reach: isReach },
   restore: {},
   router: { address: isWebAddress },
   run: { run: isRun },
+  "same-address": {},
   storage: {},
   "switched-off": {},
   token: { token: isTunnelToken },
@@ -234,7 +233,9 @@ export function readSetupRequest(value: unknown): SetupRequest | undefined {
   }
   const checks = {
     ...REQUESTS[ask as SetupRequest["ask"]],
-    ...(ask === "reach" && isReach(fields.reach) ? REACHES[fields.reach] : {}),
+    ...((ask === "reach" || ask === "address") && isReach(fields.reach)
+      ? REACHES[fields.reach]
+      : {}),
   };
   const names = Object.keys(checks);
   return Object.keys(fields).length === names.length &&
@@ -276,6 +277,7 @@ const PROBLEMS = [
   "tunnel",
   "web",
   // About a backup place that was tried.
+  "already",
   "encryption",
   "folder",
   "login",
@@ -302,9 +304,11 @@ const PROBLEMS = [
   "backups",
   "checks",
   "database",
+  "disk",
   "download",
   "health",
   "interrupted",
+  "old-place",
   "password",
   "place",
   "router",
@@ -570,6 +574,7 @@ const JOBS = [
   "move",
   "cancel",
   "renew",
+  "place",
 ] as const;
 export type SetupJob = (typeof JOBS)[number];
 
@@ -586,6 +591,8 @@ export interface SetupState {
   readonly reach?: SetupReach;
   /** Where the installation is, or will be. */
   readonly address?: string;
+  /** Where it was before, when it gets another address as it is brought back. */
+  readonly was?: string;
   /** Where backups go, as the person knows it. An installation without backups has none. */
   readonly place?: string;
   /** When the backup was made that is brought back. */
@@ -593,6 +600,16 @@ export interface SetupState {
   readonly old?: OldServer;
   /** Since when a silent one gives no sign of life, when that is known. */
   readonly heard?: string;
+  /** Where that server's backups go by now, when it left this place for another: there are newer ones. */
+  readonly newer?: string;
+  /** What is new about where backups go: the place, or how this server signs in to the same one. */
+  readonly change?: "another" | "same";
+  /** Where backups were before, the last one first. */
+  readonly earlier?: readonly EarlierPlace[];
+  /** That one thing can be left as it is. */
+  readonly home?: true;
+  /** One of the server's own tasks, such as a backup, has to finish before this goes on. */
+  readonly waits?: true;
   /** About how long nobody can use the installation while it moves. */
   readonly minutes?: number;
   /** Since when another server has been in charge of it. */
@@ -601,8 +618,43 @@ export interface SetupState {
   readonly installed?: true;
   /** Whether that installation has backups, and a kit that opens them. */
   readonly backups?: true;
+  /** An owner had this opened from the Dashboard: a new kit then takes the old one, not a password. */
+  readonly dashboard?: true;
   /** Whether an address that opens from anywhere can be chosen (ADR 0160 §3). */
   readonly anywhere?: true;
+}
+
+/** Backups that stayed where they were when the next ones went elsewhere, and what opens them. */
+export interface EarlierPlace {
+  /** An installation from before there were kits has two recovery records instead. */
+  readonly kit?: number;
+  readonly place: string;
+  readonly until: string;
+}
+
+/** The server writes them as `<kit> <until> <place>`, comma separated. */
+function readEarlier(value: unknown): EarlierPlace[] {
+  const all =
+    typeof value === "string"
+      ? value.split(",").map((one) => {
+          const [kit, until, place, ...rest] = one.split(" ");
+          return rest.length === 0 ? { kit, place, until } : undefined;
+        })
+      : Array.isArray(value)
+        ? value
+        : [];
+  return all.flatMap((one) => {
+    const { kit, place, until } = record(one) ?? {};
+    return isMoment(until) && line(400)(place)
+      ? [
+          {
+            place: String(place),
+            until,
+            ...(/^[1-9]\d{0,3}$/.test(String(kit)) ? { kit: Number(kit) } : {}),
+          },
+        ]
+      : [];
+  });
 }
 
 const OLD_SERVERS = ["off", "running", "stops", "agreed", "silent", "switched-off"] as const;
@@ -614,6 +666,10 @@ const OLD_SERVERS = ["off", "running", "stops", "agreed", "silent", "switched-of
  */
 export type OldServer = (typeof OLD_SERVERS)[number];
 
+/** It becomes a link, so nothing but the address of a site. */
+const isSite = (value: unknown): value is string =>
+  typeof value === "string" && /^https:\/\/[a-z0-9.-]{1,253}(?::\d{1,5})?$/.test(value);
+
 const isYes = (value: unknown): boolean => value === "yes" || value === true;
 
 /**
@@ -624,7 +680,9 @@ export function readSetupState(value: unknown): SetupState | undefined {
   const given = record(value) ?? {};
   const { address, backup, details, heard, job, minutes, old, place, problem, reach, since } =
     given;
-  const { anywhere, backups, installed, stage, step } = given;
+  const { anywhere, backups, change, dashboard, home, installed, newer, stage, step, waits, was } =
+    given;
+  const earlier = readEarlier(given.earlier);
   if (!(STAGES as readonly unknown[]).includes(stage)) {
     return undefined;
   }
@@ -635,18 +693,22 @@ export function readSetupState(value: unknown): SetupState | undefined {
     ...(isProblem(problem) ? { problem } : {}),
     ...(typeof details === "string" ? { details: details.slice(0, 600) } : {}),
     ...(isReach(reach) ? { reach } : {}),
-    // It becomes a link, so nothing but the address of a site.
-    ...(typeof address === "string" && /^https:\/\/[a-z0-9.-]{1,253}(?::\d{1,5})?$/.test(address)
-      ? { address }
-      : {}),
+    ...(isSite(address) ? { address } : {}),
+    ...(isSite(was) ? { was } : {}),
     ...(line(120)(place) ? { place: String(place) } : {}),
     ...(isMoment(backup) ? { backup } : {}),
     ...((OLD_SERVERS as readonly unknown[]).includes(old) ? { old: old as OldServer } : {}),
     ...(isMoment(heard) ? { heard } : {}),
+    ...(line(400)(newer) ? { newer: String(newer) } : {}),
+    ...(typeof change === "string" ? { change: change === "same" ? "same" : "another" } : {}),
+    ...(earlier.length > 0 ? { earlier } : {}),
+    ...(isYes(home) ? { home: true } : {}),
+    ...(isYes(waits) ? { waits: true } : {}),
     ...(/^[1-9]\d{0,3}$/.test(String(minutes)) ? { minutes: Number(minutes) } : {}),
     ...(isMoment(since) ? { since } : {}),
     ...(isYes(installed) ? { installed: true } : {}),
     ...(isYes(backups) ? { backups: true } : {}),
+    ...(isYes(dashboard) ? { dashboard: true } : {}),
     ...(anywhere === true ? { anywhere } : {}),
   };
 }

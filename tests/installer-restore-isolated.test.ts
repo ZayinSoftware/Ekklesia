@@ -69,7 +69,7 @@ describe("restore: the isolation overlay", () => {
     const installation = await Installation.create();
     const STUBS = [
       "compose_env_content() { echo settings; }; resources_content() { echo resources; }",
-      "ensure_installation_report() { :; }; answers[PROXY]=none",
+      "ensure_installation_report() { :; }; ensure_setup_directory() { :; }; answers[PROXY]=none",
       'mkdir -p "$etc_directory/compose/postgres"',
     ].join("\n");
     let result = await installation.run(

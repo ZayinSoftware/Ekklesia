@@ -44,6 +44,8 @@ export function PlaceScreen(props: {
   readonly request: (place: BackupPlace) => SetupRequest;
   /** What else there is than a place: to go on without one, or to leave it for later. */
   readonly otherwise?: keyof typeof OTHERWISE;
+  /** To another recovery kit, when the one given opens nothing there. */
+  readonly otherKit?: () => void;
   readonly steps: readonly string[];
   readonly taken?: () => void;
   readonly title: string;
@@ -239,6 +241,17 @@ export function PlaceScreen(props: {
           >
             {other ? "Try again" : "Continue"}
           </Button>
+          {props.otherKit && problem === "kit" && (
+            <Button
+              disabled={asking}
+              onClick={props.otherKit}
+              size="lg"
+              type="button"
+              variant="quiet"
+            >
+              Use another kit
+            </Button>
+          )}
           {otherwise && (
             <Button
               disabled={asking}

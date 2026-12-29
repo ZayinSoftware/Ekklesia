@@ -43,6 +43,8 @@ const PLACE = {
   server: "192.168.1.40",
   username: "CHURCH\\keeper",
 };
+/** Another kit, made later or before. */
+const OTHER_CODE = "OO47WRQL3JXOVMSOIQTHXY3QGF3UW272";
 const file = (content: string) => new File([content], "kit.pdf", { type: "application/pdf" });
 const page = (kit = KIT) => file(`%PDF-1.4\n${recoveryKitLine(kit)}\n%%EOF\n`);
 
@@ -118,9 +120,22 @@ describe("the kit that is given", () => {
     server.answers.find = { ok: false, problem: "empty" };
     await drop(page());
     expect(alerts()).toContain("There are no backups in this folder");
+    expect(button("Use another kit")).toBeUndefined();
     server.answers.find = { ok: false, problem: "kit" };
     await press("Try again");
     expect(alerts()).toContain("This kit doesn't open the backups there");
+  });
+
+  it("takes another kit when the one given opens nothing there, as an old one doesn't", async () => {
+    await restore();
+    server.answers.find = { ok: false, problem: "kit" };
+    await drop(page());
+    await press("Use another kit");
+    expect(heading()).toBe("Your recovery kit");
+    server.answers.find = { ok: true };
+    await drop(page({ ...KIT, code: OTHER_CODE }));
+    expect(asked.at(-1)).toMatchObject({ ...PLACE, ask: "find", code: OTHER_CODE });
+    expect(alerts()).toBe("");
   });
 
   it("asks where the backups are when its file says something this server can't use", async () => {
@@ -196,6 +211,21 @@ describe("the kit that is given", () => {
 });
 
 describe("the backup that was found", () => {
+  it("is not the last one when its server has gone on somewhere else, and says where", async () => {
+    await show({ ...FOUND, newer: "//192.168.1.41/backups" });
+    expect(alerts()).toContain("There are newer backups");
+    expect(alerts()).toContain("They are on 192.168.1.41/backups, and open with a newer kit.");
+    await press("Use another kit");
+    expect(heading()).toBe("Your recovery kit");
+    await goBack();
+    await press("Restore");
+    expect(asked.at(-1)).toEqual({ ask: "restore" });
+    await show({ ...FOUND, newer: "-" });
+    expect(alerts()).toContain("They are in another place");
+    await show(FOUND);
+    expect(alerts()).toBe("");
+  });
+
   it("is brought back once the old server is known to be off", async () => {
     await show(FOUND);
     expect(steps()).toEqual(["Recovery kit", "Backup", "Restoring"]);
@@ -327,6 +357,26 @@ describe("the backup that was found", () => {
     ]);
   });
 
+  it("is shown again when a later one was looked for, wherever this browser was", async () => {
+    const before: SetupState = { ...FOUND, reach: "cloudflare" };
+    await show(before);
+    await press("Continue");
+    expect(heading()).toBe("Web address");
+    await show({ ...before, job: "find", stage: "working" });
+    expect(heading()).toBe("Looking for your backup");
+    await show({ ...before, backup: at(25).replace(":30:", ":45:") });
+    expect(heading()).toBe("Found your backup");
+    expect(text()).toContain("Today, 2:45 AM");
+  });
+
+  it("knows by itself that a key is for other addresses", async () => {
+    await show({ ...FOUND, address: "https://app.gracechurch.example", reach: "cloudflare" });
+    await press("Continue");
+    server.answers.cloudflare = { ok: true, zones: ["church.example"] };
+    await type("Key from Cloudflare", "TEST-ONLY-key-0123456789abcdef");
+    expect(alerts()).toContain("Get a new one.");
+  });
+
   it("can be an older one, with what that costs", async () => {
     const [newest = "", older = ""] = ["20261225T083000Z-4d4d4d4d", "20261224T083000Z-3c3c3c3c"];
     server.answers.older = {
@@ -372,6 +422,139 @@ describe("the backup that was found", () => {
   });
 });
 
+describe("another web address", () => {
+  const NEW = "This is a new address. Everyone signs in again, and screens are paired again.";
+  const key = "TEST-ONLY-key-0123456789abcdef";
+  async function pick(choice: string): Promise<void> {
+    await choose(choice);
+    await press("Continue");
+  }
+
+  it("is chosen as for a new installation, and then it is brought back there", async () => {
+    const its = { address: "https://app.gracechurch.example", reach: "cloudflare" } as const;
+    await show({ ...FOUND, ...its, anywhere: true });
+    await press("Continue");
+    await press("Use a different address");
+    expect(heading()).toBe("Who can open it?");
+    expect(step()).toBe("Web address");
+    expect(text()).not.toContain("Just trying it out");
+    await pick("cloudflare");
+    server.answers.cloudflare = { ok: true, zones: ["gracechurch.example"] };
+    await type("Key from Cloudflare", key);
+    // The one it has is nothing new.
+    expect(input("Address")?.value).toBe("app");
+    expect(text()).not.toContain(NEW);
+    await type("Address", "hope");
+    expect(text()).toContain(NEW);
+    server.answers.address = { ok: false, problem: "name" };
+    await press("Restore");
+    expect(alerts()).not.toBe("");
+    expect(asked.at(-1)).toMatchObject({ ask: "address" });
+    server.answers.address = { ok: true };
+    await press("Restore");
+    expect(asked.slice(-2)).toEqual([
+      { ask: "address", name: "hope", reach: "cloudflare", zone: "gracechurch.example" },
+      { ask: "restore" },
+    ]);
+  });
+
+  it("opens at church alone, until the release that has anywhere (ADR 0160 §3)", async () => {
+    await show({ ...FOUND, address: "https://app.gracechurch.example", reach: "router" });
+    // The one it always had is its own still.
+    await press("Continue");
+    expect(heading()).toBe("Web address");
+    await press("Use a different address");
+    const anywhere = container.querySelector<HTMLInputElement>('input[value="cloudflare"]');
+    expect(anywhere?.disabled).toBe(true);
+    expect(anywhere?.closest("label")?.textContent).toBe("AnywhereComes later");
+  });
+
+  it("can be asked for where nothing else is asked", async () => {
+    await show(FOUND);
+    await press("Use a different address");
+    await pick("church");
+    expect(input("Name")?.value).toBe("church");
+    expect(text()).toContain(NEW);
+    await type("Name", "grace");
+    expect(text()).not.toContain(NEW);
+    await type("Name", "hope");
+    await press("Restore");
+    expect(asked).toEqual([{ ask: "address", name: "hope", reach: "church" }, { ask: "restore" }]);
+    // The old server is on again: that comes first, and what was chosen stays.
+    const chosen = { ...FOUND, address: "https://hope.local", was: "https://grace.local" };
+    await show({ ...chosen, old: "running" });
+    expect(heading()).toBe("The old server is still running");
+    expect(text()).toContain("grace.local");
+    await goBack("found");
+    await show(chosen);
+    expect(steps()).toEqual(["Recovery kit", "Backup", "Web address", "Restoring"]);
+    expect(text()).toContain("hope.local");
+    expect(text()).toContain(NEW);
+    await press("Undo");
+    expect(asked.at(-1)).toEqual({ ask: "same-address" });
+    await press("Restore");
+    expect(asked.at(-1)).toEqual({ ask: "restore" });
+  });
+
+  it.each([
+    "off",
+    "agreed",
+    "switched-off",
+  ] as const)("can be chosen once the old server is no danger (%s), also from the one it had", async (old) => {
+    const its = { address: "https://app.gracechurch.example", reach: "network" } as const;
+    await show({ ...FOUND, ...its, old });
+    await press("Continue");
+    expect(heading()).toBe("Web address");
+    await press("Use a different address");
+    expect(heading()).toBe("Who can open it?");
+    await pick("church");
+    await type("Name", "hope");
+    await press("Restore");
+    expect(asked.slice(-2)).toEqual([
+      { ask: "address", name: "hope", reach: "church" },
+      { ask: "restore" },
+    ]);
+  });
+
+  it("is what the church has itself, too", async () => {
+    await show({ ...FOUND, anywhere: true });
+    await press("Use a different address");
+    await pick("cloudflare");
+    await press("I don't use Cloudflare");
+    await pick("anywhere-own");
+    await pick("anywhere-server");
+    await type("Address", "app.gracechurch.example");
+    expect(text()).toContain(NEW);
+    await press("Restore");
+    expect(asked[0]).toEqual({
+      address: "app.gracechurch.example",
+      ask: "address",
+      open: "anywhere",
+      reach: "server",
+    });
+  });
+
+  it("is what one gets that was opened in a way this page doesn't know", async () => {
+    const { reach: _, ...unknown } = FOUND;
+    await show(unknown);
+    expect(alerts()).toContain("Its web address was set up by hand");
+    expect(button("Restore")).toBeUndefined();
+    await press("Choose an address");
+    expect(heading()).toBe("Who can open it?");
+  });
+
+  it("needs its certificate on every device at the end, where it has one of its own", async () => {
+    const done = { ...FOUND, stage: "ready", was: "https://grace.local" } as const;
+    await show({ ...done, address: "https://hope.local" });
+    expect(text()).toContain("Everyone signs in again, and screens are paired again.");
+    expect(container.querySelector("a")).toBeNull();
+    await press("Trust it on this computer");
+    expect(container.querySelector("a[target]")?.getAttribute("href")).toBe("https://hope.local");
+    await show({ ...done, address: "https://hope.example", reach: "router" });
+    expect(container.querySelector("a")?.getAttribute("href")).toBe("https://hope.example");
+  });
+});
+
 describe("the end of a restore", () => {
   it("says from when everything is, and that the kit is still the one", async () => {
     await show({ ...FOUND, stage: "ready" });
@@ -392,7 +575,24 @@ describe("the end of a restore", () => {
     expect(alerts()).toContain("Your backup is fine. The old server can also go back on.");
     await press("Try again");
     expect(asked).toEqual([{ ask: "again" }]);
-    // One that failed its check would fail it again.
+    // The other one is in charge again, and has newer backups by now.
+    await show({ ...FOUND, job: "restore", problem: "running", stage: "stopped" });
+    expect(alerts()).toContain("The other server is running again");
+    expect(alerts()).toContain("So this one didn't take over. Nothing was lost.");
+    await press("Look for its newest backup");
+    expect(asked.at(-1)).toEqual({ ask: "again" });
+    await show({ ...FOUND, job: "restore", problem: "disk", stage: "stopped" });
+    expect(alerts()).toContain("This server's disk is full");
+    expect(alerts()).toContain("Make some room on it, then try again.");
+    expect(button("Try again")).toBeDefined();
+    // A damaged one never comes back, however often it is tried.
+    await show({ ...FOUND, job: "restore", problem: "backup", stage: "stopped" });
+    expect(alerts()).toContain("This backup can't be brought back");
+    expect(alerts()).toContain("Choose an older one.");
+    expect(alerts()).not.toContain("Your backup is fine");
+    expect(button("Try again")).toBeUndefined();
+    expect(button("Choose another backup")).toBeDefined();
+    // Nor does one that failed its check.
     await show({ ...FOUND, job: "restore", problem: "history", stage: "stopped" });
     expect(alerts()).toContain("Choose an older one.");
     expect(button("Try again")).toBeUndefined();

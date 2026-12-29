@@ -242,6 +242,19 @@ version it was begun with. After a restart of the server, setup comes back by it
 computer that was paired. It closes when it is finished, after a day without use, or with
 `sudo /opt/ekklesia/<version>/deploy/ekklesia-setup close`, which never touches an installation.
 
+**From the Dashboard,** a platform owner can open setup on an installation that is there: *Set up
+backups* on the Overview, or *Open setup* on **Settings → System**, with their password again. The
+Dashboard then shows the link and its code. A systemd path unit of its own,
+`ekklesia-<instance>-<id>-setup`, waits for that request, in `/var/lib/ekklesia/<instance>/setup`. The
+installer's step `module-requests` makes it, so an installation made or upgraded in the terminal has it
+too, and `discard` removes it. No person is at the server then, so it only runs what nobody but root can
+have changed: the installer's own copy, which opens the release's setup from `/opt/ekklesia/<version>`
+once it is verified, or for a development build its checkout, when that is root's alone. An installation
+under other roots than `/etc/ekklesia` and `/var/lib/ekklesia` has none: setup doesn't look there. The
+Dashboard asks for nothing else of the server, and setup still asks for the
+password or the kit for what it does. Opened this way, it makes a new recovery kit with the old one
+only: without that, run the line on the server.
+
 **A web server, a tunnel or names you already have** stay yours. *We already have something* on the page
 makes the installation's own side, shows what to add on yours, and goes on once this very installation
 answers at both names, with certificates that devices trust. Where only the church's network reaches it,
@@ -266,10 +279,11 @@ offers *Bring it back here* instead: [back from its newest backup](#bringing-it-
 **On the new server, or after one is lost,** begin the same way as the first time. On the page,
 choose *Restore a backup* and give it the recovery kit: the file, or the code typed from paper. The
 page finds the backups where the kit says they are, shows from when the newest one is, and brings it
-back, with the version that made it. An older one is a tap away. It goes no further while the old
-server still answers at the installation's address: turn that one off first. The kit is never kept on
-the server, so the page asks for it again when the server restarts before the backup is in place. What
-runs is a [takeover restore](#taking-over) and then `install`.
+back, with the version that made it. An older one is a tap away, and so is another web address, chosen
+as for a new installation: then everyone signs in again and every screen is paired again. While the old
+server still runs, the page asks to turn it off first, or to agree that it stops once this one takes
+over. The kit is never kept on the server, so the page asks for it again when the server restarts
+before the backup is in place. What runs is a [takeover restore](#taking-over) and then `install`.
 
 With `| sudo bash -s -- --development` it installs `main` itself, as a
 [development build](#development-builds).
@@ -534,7 +548,7 @@ secret.
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `backup-job` | With a share: what the backup job needs. Object storage's read-only backup identity (`Read` and `List`), made once and given to object storage in a file of its own, restic's binary copied out of its pinned image, and the Compose overlay that starts object storage with the identity and defines the export. With `later`, nothing, and object storage is left as it is | [The backup job](#the-backup-job) |
 | `backup-schedule` | With a share: the nightly backup's systemd timer and service, and the off-host anchors' own pair ([Off-host anchors](#off-host-anchors)), each written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS`, `BACKUP_CHECK` and the retention (`BACKUP_KEEP_*`) recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
-| `module-requests` | What adds, updates and removes modules when the owner asks in the Dashboard: a systemd path unit, a timer and their service, written once this installation's claim names them, enabled, and checked to load from its files alone. A unit by those names that this installation did not write is never changed. On a host without systemd, nothing, and the Dashboard says modules can't be added there | [Modules from the Dashboard](#modules-from-the-dashboard) |
+| `module-requests` | What adds, updates and removes modules when the owner asks in the Dashboard: a systemd path unit, a timer and their service, written once this installation's claim names them, enabled, and checked to load from its files alone. A unit by those names that this installation did not write is never changed. On a host without systemd, nothing, and the Dashboard says modules can't be added there. With them, the pair that opens [the guided setup](#setup-in-the-browser) for an owner | [Modules from the Dashboard](#modules-from-the-dashboard) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 | `backup-recovery` | With a share, at a terminal: the recovery kit, shown on the terminal alone and its code typed back, the recovery keys it gives, and the keys repository holding the audit signing key. Pending, with exit status 3, without a terminal; with `later`, nothing | [The recovery kit](#the-recovery-kit) |
@@ -776,8 +790,9 @@ With a share, the host needs systemd and cifs-utils (`mount.cifs`). The installe
   small file fits does it wait, with everything restored kept, before it adds this server's keys to the
   repositories there: free some room on the share, and run the installer again;
 - **then records the destination** in `<ETC_ROOT>/<instance>/backup/destination`. From then on an
-  install run never changes it: an answers file may repeat `BACKUP_SHARE` or leave it out. Until
-  then, a corrected answer simply replaces a share that failed, and `later` removes what it left.
+  install run never changes it: an answers file may repeat `BACKUP_SHARE` or leave it out
+  ([Changing the backup place](#changing-the-backup-place) does). Until then, a corrected answer simply
+  replaces a share that failed, and `later` removes what it left.
 
 **It takes over nothing it did not make.** Before it writes the unit, it records the unit's name in
 `<ETC_ROOT>/<instance>/backup/mount-unit`, and the unit's first line names the instance and the
@@ -910,8 +925,8 @@ reaches the share can read everything the installation holds.**
 - **the keys repository's REST password and its key K.** That repository,
   `/<computer>-keys/ekklesia` on the share, with a REST user of its own, `<computer>-keys`, holds the
   audit signing key alone, backed up into it once. The server keeps only a bcrypt hash of the password,
-  and nothing runs as that user unattended. A later kit has a keys repository of its own beside it,
-  `/<computer>-keys/ekklesia-<the kit's number>`.
+  and nothing runs as that user unattended. A kit made in place of one there has a keys repository of its own
+  beside it, `/<computer>-keys/ekklesia-<the kit's number>`.
 
 **The kit's record** is a small file on the share, `ekklesia-backups/<computer>-keys/kits/kit-<number>`.
 It names the installation, the repositories the kit opens, where its keys repository is and the audit
@@ -991,8 +1006,9 @@ restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>/ekklesia snapshots 
 restic --no-lock -r /mnt/backups/ekklesia-backups/<computer>-keys/ekklesia snapshots      # K
 ```
 
-With a later kit than the first, the last one is `<computer>-keys/ekklesia-<the kit's number>`, as the
-`keys-place` line of `<computer>-keys/kits/kit-<number>` says.
+With a kit made in place of another there, the last one is
+`<computer>-keys/ekklesia-<the kit's number>`, as the `keys-place` line of
+`<computer>-keys/kits/kit-<number>` says.
 
 #### Making a new recovery kit
 
@@ -1028,6 +1044,52 @@ it again: it goes on with the new kit's code. If you no longer have that, press 
 another kit is made that replaces it too. Its progress is `<ETC_ROOT>/<instance>/backup/recovery.new-kit`,
 which holds a check code, never the code, and `status` says when one is unfinished.
 
+#### Changing the backup place
+
+On the setup page this is *Change the backup place*, for another place and for another login alike: it
+finds out which of the two it is, and makes the new kit first. At a terminal they are two commands.
+
+**The same place, with another login or address.** Give the new one, or both, in an answers file:
+
+```sh
+sudo deploy/ekklesia-install maintenance share --answers new-login.env   # BACKUP_SHARE, BACKUP_SHARE_CREDENTIALS
+sudo deploy/ekklesia-install maintenance kit --instance main
+```
+
+The first tries them beside the mount in use, and changes nothing unless all of this installation's place
+is there: each of its repositories, by its identity and with this host's keys, its newest backup, what its
+recovery kit opens, its newest note of which server is in charge, and a login that can write. A share with
+only a part of it, or an older copy, is refused by name, and the backups go on where they are. Then it
+mounts the share with them and starts the backup service again. Backups go on in the same repositories, and
+the recovery kit opens them as before. Its page still says the old login, so make a new kit.
+
+**Another place, or this one is gone:**
+
+```sh
+sudo deploy/ekklesia-install maintenance leave-share --instance main     # asks for the instance's name
+sudo deploy/ekklesia-install install --answers answers.env               # with the new BACKUP_SHARE and BACKUP_COMPUTER
+```
+
+- **Nothing on the old share is removed.** Its recovery kit keeps opening what is there: keep the kit for
+  as long as you want those backups. Which kit opens which place is in
+  `<ETC_ROOT>/<instance>/backup-places`, `status` shows it, and every later backup holds it.
+- **What this host had for it goes:** its timers, the backup service, the mount, the share's login and
+  the keys. Until the install run is through, nothing is backed up.
+- **The next place starts anew,** with its own repositories, a new recovery kit with the next number, a
+  first backup and its check. The protections recorded for the old storage are not the new one's: record
+  them again (`confirm backup-storage`).
+- **The old share is told first,** by a last claim there
+  ([Which server is in charge](#which-server-is-in-charge)), so a restore from it later knows that there
+  are newer backups elsewhere. Until that claim is known to count, nothing on this host changes: the share
+  stays mounted, and this server keeps looking there for who is in charge. A share that answers but can't be
+  told, because its claims can't be read, it is full or its login may not write, refuses the command until
+  that is put right. If its claims say another server is in charge, this one stops for it.
+- **A share that is gone for good can't be told.** While it doesn't answer, the command refuses too, since
+  it may only be switched off. Add `--share-gone` when it is not coming back; on the setup page that is
+  *It's gone for good*. The option changes nothing for a share that answers.
+
+Either command runs under the instance's lock. Interrupted, run the same one again.
+
 #### The backup job
 
 `ekklesia-install backup` makes one **online backup run** into the data repository (ADR 0102 §11),
@@ -1061,7 +1123,8 @@ successful run carried forward. **A failed run never stops the installation.**
 `audit`, `backup`, `migrations`, `postgres`, `object-storage`), `compose.env`, `resources.yaml`,
 the Compose files under `compose/`, the TLS material under `tls/` (the installation CA and the
 certificates: trust state is backed up), the proxy's and routing's files (`ingress.yaml`,
-`routing.yaml`, `routes/`, `routing/`), `network`, `composition`, `modules`, `first-use`,
+`routing.yaml`, `routes/`, `routing/`), `network`, `composition`, `modules`, `first-use`, `claims.key`,
+`backup-places`,
 `storage-encryption.verifications` and the overlay; with a tunnel the installer made, its journal and
 Cloudflare ledger (`tunnel/journal`, `tunnel/cloudflare/ledger`: neither holds a credential, ADR 0123),
 the staged ledger proved one a takeover can work from, or the run stops with no manifest: a damaged
@@ -1427,6 +1490,9 @@ One server at a time runs an installation. With a share, which one is written th
 - **What installs, removes and updates modules** starts with the host too, so it waits as `api` and
   `audit` do. It looks again before each run, and changes nothing while another server is in charge, or
   while a move or its cancel is not finished.
+- **A server whose backups go to another place** from now on says so in its last claim here. It doesn't
+  look here any more, so it would not stop by itself: a restore from here says that newer backups are
+  elsewhere, and needs `--even-if-running`.
 
 What it does not do: a server that cannot reach the share cannot know, and keeps running. So no sign of
 life for a while does not show that a server is off: before another one takes over, you make sure. An
@@ -1619,8 +1685,18 @@ differences, and then `install` takes it over.
   the old server is off: it may only be cut off from the share, and then it goes on running. One that
   falls silent before it has said that it stopped keeps the takeover isolated, until you have turned it
   off and run `install` with `--old-server-off`.
-- **The installation's own names.** `HOSTNAME` and `STORAGE_HOSTNAME` must be the run's: a takeover
-  becomes the installation. A new name is a change of its own, once the takeover is done.
+- **The installation's own names,** or new ones. `HOSTNAME` and `STORAGE_HOSTNAME` must be the run's: a
+  takeover becomes the installation. `--new-address` restores it at others instead, for a church whose
+  old address is gone or is to change (ADR 0135 §10). Everything in it comes back, but what belongs to
+  the address does not: everyone signs in again, and every screen is paired again. The restore's record
+  keeps the choice, so a restore continued later gives it again. At a new address:
+  - **the site CA** of a run with `CERTIFICATES=private-ca` is not brought back, since it vouches for the
+    old names alone. A takeover with `private-ca` makes a new one, which every device trusts once;
+  - **a tunnel the installer made** comes back as below when `CLOUDFLARE_ACCOUNT_ID` and
+    `CLOUDFLARE_ZONE_ID` are the ledger's, or left out. With others, or another `PROXY` or `TUNNEL`, it
+    is left at Cloudflare: the install run writes down what is there in
+    `<ETC_ROOT>/.cloudflare-cleanup/<instance>-<installation id>-old-address` (root's, mode 600, no
+    credential), to delete in your account, and then forgets it here.
 - **The live signing key.** Proved by its fingerprint as in a proof, then restored into
   `<ETC_ROOT>/<instance>/audit-key` in the form the audit worker reads, with its public half beside it
   as `create-audit-key.sh` leaves one (the anchors tick binds each copy to it). The instance runs isolated

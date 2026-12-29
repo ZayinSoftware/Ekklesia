@@ -51,6 +51,7 @@ import { type IdTokenClaims, OidcIssuer } from "./oidc.ts";
 import {
   handleApi,
   handleDownload,
+  handlePage,
   handleUpload,
   type Origins,
   type Reply,
@@ -953,7 +954,7 @@ export class FakeGitHub {
       case "uploads":
         return handleUpload(state, request);
       case "web": {
-        const reply = handleDownload(state, request);
+        const reply = handlePage(state, request) ?? handleDownload(state, request);
         if (reply === undefined) throw notFound();
         return reply;
       }

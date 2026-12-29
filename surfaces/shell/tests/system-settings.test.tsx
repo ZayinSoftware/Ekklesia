@@ -49,6 +49,7 @@ const RELEASE: InstallationSystem = {
     { id: "signage", name: "Signage", restartRequired: true, state: "running", version: "0.3.0" },
     { id: "stream", name: "Stream", restartRequired: false, state: "blocked", version: "0.1.0" },
   ],
+  setup: false,
   version: "0.2.11",
 };
 
@@ -110,6 +111,21 @@ function query(testId: string): HTMLElement | null {
 }
 
 describe("Settings → System", () => {
+  it("opens the guided setup for what is done with the server itself, where it can", async () => {
+    await render(() => Response.json(RELEASE));
+    expect(query("system-server")).toBeNull();
+    await act(() => root.render(null));
+    await render(() => Response.json({ ...RELEASE, setup: true }));
+    expect(said("system-server")).toContain("Move to a new server, or make a new recovery kit.");
+    await act(async () => required("system-server-setup").click());
+    expect(query("setup-password")).not.toBeNull();
+    await act(() => root.render(null));
+    await render(() =>
+      Response.json({ ...RELEASE, backups: { state: "not-set-up" }, setup: true }),
+    );
+    expect(said("system-server")).toContain("Set up backups.");
+  });
+
   it("shows the version, backups, certificates and modules, and changes nothing", async () => {
     const { calls } = await render(() => Response.json(RELEASE));
     expect(calls).toEqual(["/api/v1/installation/system"]);

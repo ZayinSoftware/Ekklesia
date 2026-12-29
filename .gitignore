@@ -34,6 +34,8 @@ packages/module-pack/.fixtures/
 # The release workflow's working directory (scripts/release.ts): the plan, the release commit's bundle,
 # the proven package train, and the sealed state, handed from its prepare job to its publish job.
 /release-prepared/
+# What a run of the guided setup's laboratory keeps (scripts/test-setup-servers.sh).
+/.setup-servers/
 
 # Python's compiled files (scripts/module-release and its tests): local only.
 __pycache__/
