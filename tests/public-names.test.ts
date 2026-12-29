@@ -25,8 +25,8 @@ const WHO: readonly WhoAsks[] = [
   { name: "me.two.example", server: "192.0.2.62", type: "TXT" },
 ];
 
-/** What a DNS server knows, `<type> <name>`. One that is not among them answers nothing. */
-type World = Record<string, Record<string, string[]>>;
+/** What a DNS server knows, `<type> <name>`. One that is not among them, and a `null`, never answers. */
+type World = Record<string, Record<string, string[] | null>>;
 
 const world = (changes: World = {}): World => ({
   "192.0.2.61": { "A me.one.example": [HERE] },
@@ -44,8 +44,9 @@ const dnsOf =
   (addresses) => {
     const known = addresses.map((address) => servers[address]).find(Boolean);
     const answer = async (type: string, name: string): Promise<string[]> => {
-      if (!known) throw Object.assign(new Error("no answer"), { code: "ETIMEOUT" });
-      const found = known[`${type} ${name}`];
+      const found = known?.[`${type} ${name}`];
+      if (!known || found === null)
+        throw Object.assign(new Error("no answer"), { code: "ETIMEOUT" });
       if (!found) throw Object.assign(new Error("nothing"), { code: "ENOTFOUND" });
       return found;
     };
@@ -108,26 +109,49 @@ describe("names that lead here from the internet", () => {
     ]);
   });
 
-  it("isn't misled by a provider that answers DNS itself", async () => {
-    const { address, names } = await lookIn(
-      world({ "192.0.2.61": {}, "192.0.2.62": { "TXT me.two.example": ["198.51.100.9"] } }),
-    );
-    expect(address).toBeUndefined();
-    expect(names).toEqual(HOSTS.map((name) => ({ name, state: "ready" })));
+  it("does not say that a name leads here when it can't know this network's address", async () => {
+    // A provider that answers DNS itself, one service that is away, and both.
+    for (const who of [
+      { "192.0.2.61": {}, "192.0.2.62": { "TXT me.two.example": ["198.51.100.9"] } },
+      { "192.0.2.62": { "TXT me.two.example": ["198.51.100.9"] } },
+      { "192.0.2.61": {} },
+      { "192.0.2.61": {}, "192.0.2.62": {} },
+    ] as World[]) {
+      const { address, names } = await lookIn(world(who));
+      expect(address).toBeUndefined();
+      expect(names).toEqual(HOSTS.map((name) => ({ name, state: "unknown" })));
+    }
+    // A private address is wrong whatever this network's is, and no address is none.
+    const home = { [OWN]: { [`A ${HOSTS[0]}`]: ["192.168.1.20"] } };
+    const { names } = await lookIn(world({ ...home, "192.0.2.61": {}, "192.0.2.62": {} }));
+    expect(names).toEqual([
+      { at: "192.168.1.20", name: HOSTS[0], state: "elsewhere" },
+      { name: HOSTS[1], state: "missing" },
+    ]);
   });
 
-  it("does without this network's address, and never takes a private one for it", async () => {
-    const servers = world({ "192.0.2.61": {}, "192.0.2.62": {} });
-    expect(await lookIn(servers)).toMatchObject({
-      address: undefined,
-      names: [{ state: "ready" }, { state: "ready" }],
-    });
-    const home = world({ [OWN]: { [`A ${HOSTS[0]}`]: ["192.168.1.20"] } });
-    expect((await lookIn({ ...home, "192.0.2.61": {}, "192.0.2.62": {} })).names[0]).toEqual({
-      at: "192.168.1.20",
-      name: HOSTS[0],
-      state: "elsewhere",
-    });
+  it("does not take a question without an answer for none", async () => {
+    const [first = "", second = ""] = HOSTS;
+    const base = world()[PUBLIC];
+    const own = { [`A ${first}`]: [HERE], [`A ${second}`]: [HERE], [`AAAA ${second}`]: null };
+    const states = async (changes: World) =>
+      (await lookIn(world(changes))).names.map(({ at, state }) => (at ? `${state} ${at}` : state));
+    // The domain's own server doesn't say whether there is an IPv6 address. A public one does, or not.
+    expect(await states({ [OWN]: own })).toEqual(["ready", "ready"]);
+    const silent = { ...base, [`AAAA ${second}`]: null };
+    expect(await states({ [OWN]: own, [PUBLIC]: silent })).toEqual(["ready", "unknown"]);
+    const wrong = { ...base, [`AAAA ${second}`]: ["2001:db8::1"] };
+    expect(await states({ [OWN]: own, [PUBLIC]: wrong })).toEqual([
+      "ready",
+      "elsewhere 2001:db8::1",
+    ]);
+    // Nothing at its own server: it may lead on to another domain, and only a public one would know.
+    const leads = { ...base, [`A ${first}`]: null, [`A ${second}`]: [HERE] };
+    expect(await states({ [OWN]: {}, [PUBLIC]: leads })).toEqual(["unknown", "ready"]);
+    expect(await states({ [OWN]: { [`A ${first}`]: null }, [PUBLIC]: leads })).toEqual([
+      "unknown",
+      "ready",
+    ]);
   });
 
   it("does not call a name missing when nobody answers", async () => {
