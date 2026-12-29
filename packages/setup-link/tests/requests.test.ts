@@ -249,7 +249,7 @@ describe("what the server says", () => {
   it("is whether each of the church's own names leads here, and nothing when one can't be read", () => {
     const names = [
       { name: "app.gracechurch.example", state: "certificate" },
-      { name: "files.app.gracechurch.example", state: "ready" },
+      { name: "files.app.gracechurch.example", state: "unseen" },
     ];
     const own = { add: [{ lines: ["app.gracechurch.example"], what: "name" }], names };
     expect(readSetupAnswer({ ok: true, own })).toEqual({ ok: true, own });
