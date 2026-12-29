@@ -1,6 +1,8 @@
 # 0083: Key destruction is two-phase, and workflows that need encryption wait for its activation
 
 - Status: Accepted
+- Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
+  activation also needs the entries' copy off the server, and a drill that recovered entries from it.
 - Date: 2026-11-12
 - Amends:
   - [0081](0081-encryption-keys-deletion-and-retention.md) §9, *Ordering*: key destruction is two-phase
