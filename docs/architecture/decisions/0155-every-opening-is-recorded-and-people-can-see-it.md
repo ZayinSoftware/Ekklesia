@@ -861,8 +861,8 @@ made for it and accountable, and not a general way around:
      warning mail.
    - **If that doesn't settle it, both are kept as evidence,** and everything after the last entry they agree on is marked as disputed, in the audit
      and on everyone's page. **Until it is settled, no protected information is opened, and nobody gets access or a role in agreeing from
-     either of them.** Somebody independent settles it, never the one who restored alone, by the rules for recovery (0160, being
-     written). That is an entry too, and the disputed ones stay marked for good.
+     either of them.** Somebody independent settles it, never the one who restored alone, by the rules for recovery
+     ([0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) §4). That is an entry too, and the disputed ones stay marked for good.
    - A place that couldn't be read is named, and compared as soon as it can be. If it contradicts then, the same holds from that moment.
 2. The newest directories are taken over, 0157 repeats the erasures that came after the backup, and whatever had ended ends
    again.

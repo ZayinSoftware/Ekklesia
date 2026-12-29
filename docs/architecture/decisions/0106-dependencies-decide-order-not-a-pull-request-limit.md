@@ -11,6 +11,8 @@
   - **Amended by [0143](0143-modules-are-installed-from-the-dashboard.md) (2026-12-26):** in rule
     9, Stage 1's completion milestone, the Dashboard module installer, comes next in Track A and
     doesn't wait for Stage 2.5a.
+  - **Amended by [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) (2026-12-28):** in rule 9,
+    the rest of Track A, Stage 2 from M4 on, no longer waits for Stage 2.5a.
 - Date: 2026-12-04
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md), *Implementation slices*,
   *Order*: its last sentence, "At most two of these are open at once, for the CI runner," is
