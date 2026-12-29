@@ -288,8 +288,9 @@ to change, and that the people should learn of it first.
 - **A module that has held information about people can't become silent again.** Once Core's mark for its first record is set (0154 §5), Core
   doesn't start a version of it with an older manifest, whether as an update or by going back. Until then a church can go back to such a
   version. For this rule only:
-  - **the mark counts once the change that set it is decided.** An upgrade step can store the first record, and the start can fail after it.
-    The undo then brings back the old tables, which hold nothing new, and the old version has to start;
+  - **the mark counts once the change during which it was set is decided.** A module may write its own tables as it starts (0143 §6), so it
+    can store its first record there, and then its start or another module's fails. The undo brings back the old tables, which hold
+    nothing new, and the old version has to start. An upgrade step begins only after the decision (0155 §7);
   - **after a restore, the module's own mark in the restored database counts.** That a restored installation is never new (0154 §5) ends the
     exceptions for setup, and says nothing about one module. Otherwise Signage couldn't start after any restore.
 
@@ -320,8 +321,8 @@ example: a record with one encrypted field, one task, and an answer with its cov
 - A module is removed, and Core finds every record of an invented person by the map alone, as many as the module found itself.
 - A module with a table that it doesn't name, and an update that leaves one out, are refused before they are offered. If such a version gets
   as far as its start, it is undone.
-- **Whatever fails, the version before starts again:** after an update that changed only the map, after one whose upgrade step stored the
-  first record, and after a restore with modules that declare nothing.
+- **Whatever fails, the version before starts again:** after an update that changed only the map, after one whose start stored the first
+  record, and after a restore with modules that declare nothing.
 - An update that only changes a kind's permission shows that, with who could read it from then on.
 - A dump of the whole database, with a `sensitive` link in it, shows nowhere whom it is about: not in the module's tables, the keys' records,
   the directory or the entries, and not by putting them together.
