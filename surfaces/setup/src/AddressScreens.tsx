@@ -27,7 +27,7 @@ export const ADDRESS_SCREENS = [
 export type AddressScreen = (typeof ADDRESS_SCREENS)[number];
 
 /** Who can open it, and the screen that asks the rest. Through Cloudflare is the least to do. */
-const REACHES: readonly Choice<AddressScreen | "trial">[] = [
+const reaches = (anywhere: boolean): readonly Choice<AddressScreen | "trial">[] => [
   {
     hint: "The church's network or VPN",
     icon: "atChurch",
@@ -35,8 +35,9 @@ const REACHES: readonly Choice<AddressScreen | "trial">[] = [
     value: "church",
   },
   {
-    hint: "At home and on phones too",
+    hint: anywhere ? "At home and on phones too" : "Comes later",
     icon: "anywhere",
+    later: !anywhere,
     title: "Anywhere",
     value: "cloudflare",
   },
@@ -190,6 +191,8 @@ export function useTyped() {
 export function AddressScreens(props: {
   /** The one that was chosen already. */
   readonly address: string | undefined;
+  /** Whether one that opens from anywhere can be chosen. */
+  readonly anywhere: boolean;
   readonly ask: Ask;
   readonly at: AddressScreen;
   /** It is chosen, and free. */
@@ -206,7 +209,7 @@ export function AddressScreens(props: {
         <ChooseScreen
           {...step}
           about="Who can open it"
-          choices={props.trial ? REACHES : REACHES.filter(({ value }) => value !== "trial")}
+          choices={reaches(props.anywhere).filter(({ value }) => props.trial || value !== "trial")}
           key={at}
           open={open}
           title="Who can open it?"

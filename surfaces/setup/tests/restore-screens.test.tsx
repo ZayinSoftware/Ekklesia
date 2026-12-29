@@ -431,7 +431,8 @@ describe("another web address", () => {
   }
 
   it("is chosen as for a new installation, and then it is brought back there", async () => {
-    await show({ ...FOUND, address: "https://app.gracechurch.example", reach: "cloudflare" });
+    const its = { address: "https://app.gracechurch.example", reach: "cloudflare" } as const;
+    await show({ ...FOUND, ...its, anywhere: true });
     await press("Continue");
     await press("Use a different address");
     expect(heading()).toBe("Who can open it?");
@@ -455,6 +456,17 @@ describe("another web address", () => {
       { ask: "address", name: "hope", reach: "cloudflare", zone: "gracechurch.example" },
       { ask: "restore" },
     ]);
+  });
+
+  it("opens at church alone, until the release that has anywhere (ADR 0160 §3)", async () => {
+    await show({ ...FOUND, address: "https://app.gracechurch.example", reach: "router" });
+    // The one it always had is its own still.
+    await press("Continue");
+    expect(heading()).toBe("Web address");
+    await press("Use a different address");
+    const anywhere = container.querySelector<HTMLInputElement>('input[value="cloudflare"]');
+    expect(anywhere?.disabled).toBe(true);
+    expect(anywhere?.closest("label")?.textContent).toBe("AnywhereComes later");
   });
 
   it("can be asked for where nothing else is asked", async () => {
@@ -485,7 +497,7 @@ describe("another web address", () => {
   });
 
   it("is what the church has itself, too", async () => {
-    await show(FOUND);
+    await show({ ...FOUND, anywhere: true });
     await press("Use a different address");
     await pick("cloudflare");
     await press("I don't use Cloudflare");
