@@ -324,9 +324,18 @@ describe("a move", () => {
         expect((await calls(old)).at(-1)).toBe("writers");
         expect(await old.installation.exists("state/move")).toBe(false);
       } else {
-        const sure = await old.run(
-          `${INSTALL.replace("command_install", "claims_old_off=1; command_install")}`,
+        const told = INSTALL.replace("command_install", "claims_old_off=1; command_install");
+        // One that shows that it runs is not off, whatever a person says.
+        const alive = path.join(share, CLAIMS, `${"d".repeat(32)}.alive`);
+        await writeFile(alive, "");
+        const wrong = await old.run(told);
+        expect(wrong.code).toBe(1);
+        expect(wrong.output).toContain(
+          "another server still gives signs of life on the backup share",
         );
+        expect((await calls(old)).join()).not.toContain("install");
+        await rm(alive);
+        const sure = await old.run(told);
         expect(sure.code, sure.output).toBe(0);
         expect((await calls(old)).at(-1)).toBe("install fence= move=");
       }
