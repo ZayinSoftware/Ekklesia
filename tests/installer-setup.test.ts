@@ -1569,6 +1569,38 @@ describe("bringing an installation back", () => {
     expect(await kept()).not.toContain("cloudflare.key");
   });
 
+  it("looks at the router for the address it had, and in a release for no other", async () => {
+    await backups();
+    await ask(FIND);
+    const its = { hostname: "app.grace.example", "storage-hostname": "files.app.grace.example" };
+    const router = { "network-announce": "no", "network-certificates": "http-01" };
+    expect(await finds({ ...its, ...router })).toMatchObject({ reach: "router", stage: "found" });
+    await writeFile(path.join(work, "public-names"), "name app.grace.example missing\n");
+    expect(await ask({ address: "app.grace.example", ask: "router" })).toMatchObject({
+      names: { names: [{ name: "app.grace.example", state: "missing" }] },
+      ok: true,
+    });
+    const got = (name: string) =>
+      `${JSON.stringify({ identifier: name, level: "info", logger: "tls.obtain", msg: "certificate obtained successfully", ts: 1797300000.5 })}\n`;
+    await writeFile(
+      path.join(work, "caddy-log"),
+      got("app.grace.example") + got("files.app.grace.example"),
+    );
+    expect(await ask({ address: "app.grace.example", ask: "ports" })).toEqual({
+      ok: true,
+      ports: { "443": "ready", "80": "ready" },
+    });
+    for (const request of [
+      { address: "app.other.example", ask: "router" },
+      { address: "app.other.example", ask: "ports" },
+      { address: "app.grace.example", ask: "reach", reach: "router" },
+    ]) {
+      expect(await ask(request)).toEqual({ ok: false, problem: "request" });
+    }
+    expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+    expect(await read("home/answers")).toContain("\nPUBLIC_HOSTNAMES=app.grace.example files.");
+  });
+
   it("gets the release that made the backup, verified, and works with that one's installer", async () => {
     await backups();
     await ask(FIND);

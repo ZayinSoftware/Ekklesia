@@ -137,11 +137,17 @@ setup_show() {
 # information (ADR 0160 §3). The installer refuses one too.
 setup_anywhere() { [[ ! -f "$setup_home/release" ]]; }
 
-# setup_asks_anywhere: whether the request is about such an address, as a new one. The key for the address an
-# installation has, here or in a backup, is not.
+# setup_asks_anywhere: whether the request is about such an address, as a new one. What the address of an
+# installation needs, here or in a backup, is not.
 setup_asks_anywhere() {
-  [[ "${asked[ask]} ${asked[reach]-}" =~ ^((cloudflare|router|ports)\ |reach\ (cloudflare|router)$) ]] &&
-    [[ "${asked[ask]} $(setup_fact stage) $(setup_fact reach)" != "cloudflare "@(found|stopped)" cloudflare" ]]
+  local at
+  at="$(setup_fact stage) $(setup_fact reach)"
+  case "${asked[ask]} ${asked[reach]-}" in
+  "reach cloudflare" | "reach router") return 0 ;;
+  "cloudflare "*) [[ ! "$at" =~ ^(found|stopped)\ cloudflare$ ]] ;;
+  "router "* | "ports "*) [[ "$at" != "found router" || "${asked[address]}" != "$(setup_backup_fact hostname)" ]] ;;
+  *) return 1 ;;
+  esac
 }
 
 # setup_json_text <text>: as JSON, on one line, with anything that is not printable taken out.
