@@ -158,9 +158,11 @@ may look, not what for.
     one would give away the sealed one in the other. **This too stays so for good,** from the first value stored.
   - **Every value in it also says that the link exists.** The phone number that somebody left for the recovery group is no ordinary phone
     number. So in such a record class
+    - all its links have **one kind,** and Core refuses a second one. A kind has exactly one record class, so Core knows from the manifest
+      alone which link comes with it, also where only kinds are named and no table: in a task, a `gives`, a cover and `disclose`. Whoever wants
+      two links apart, with a permission each, makes two record classes;
     - Core refuses every kind of a lower class than the link's, whether on a field, a column or a file;
-    - opening a value or a file takes the permission for the link's kind as well as for its own, and the entry names both. The link's
-      kinds are those of `about` at its table and at the tables that one is part of. Core knows them from the map. A task, a `gives`
+    - opening a value or a file takes the permission for the link's kind as well as for its own, and the entry names both. A task, a `gives`
       or a cover that names only the value's kind is refused;
     - the same goes for a row that the module finds itself, with a token: its `disclose` (0155 §1) names both;
     - Core's search finds nothing there (§4).
@@ -340,6 +342,10 @@ to change, and that the people should learn of it first.
   is only added to: a new row whenever the words differ, written before any of the module's code runs, an upgrade step included. So a
   history can be read when the module is gone. The table goes along in the history's copy off the server (0155 §11), or a restored
   history would hold ids that nobody can read.
+- **Each kind's permission and class stand beside its name,** and a change of either makes a new row too. An audit record has room for one permission (0080 §2). Where an opening
+  took two, for a value and its link (§3) or for a search (§4), the entry names every role or grant that gave them, and the least
+  ordinary way among them, but no permission. Otherwise it would look as if one had been enough. Which ones were asked for is then found
+  in this table, by the kinds and the version.
 - **Beside it Core writes which version of each module really ran,** and whether it named a kind, once a change is decided (0143 §6). It does this for
   modules that declare nothing too. A version that was tried and undone has names, but never ran.
 - **A person reads the words that were valid when it happened.** Renaming "See health notes" to "See profile" changes later entries only.
@@ -350,7 +356,7 @@ to change, and that the people should learn of it first.
 
 | | What |
 | --- | --- |
-| **Refused by Core** | A release without a declared task, kind or permission. An answer whose cover names a person or a kind without a saved entry. A file whose cover leaves out somebody whom its record names. A route that doesn't say what it gives. A table that is neither in the map nor said to be about nobody. A record class with sealed and readable links, or with a kind of a lower class than its sealed link. An opening or a search without the permission for what the record's existence says. A manifest that contradicts itself. Search over what may not be searched, or in a record class with a sealed link |
+| **Refused by Core** | A release without a declared task, kind or permission. An answer whose cover names a person or a kind without a saved entry. A file whose cover leaves out somebody whom its record names. A route that doesn't say what it gives. A table that is neither in the map nor said to be about nobody. A record class with sealed and readable links, with two kinds of sealed links, or with a kind of a lower class than its sealed link. An opening or a search without the permission for what the record's existence says. A manifest that contradicts itself. Search over what may not be searched, or in a record class with a sealed link |
 | **Tested by the test kit** | An answer that holds somebody its cover leaves out. A grant or an audit record that leads to a sealed link. A value in a log, an error, a live update or a temporary file. A record that the map doesn't find, or that is left after erasing. An answer without `no-store` |
 | **Shown as the module's word** | That a kind's class fits what it says, and what a record's existence says. Purposes, what a service learns and keeps, whether people appear in content, whether records are about children, that a table or a readable column says nothing about anybody |
 | **Not promised** | That whoever has the whole database can't work out something sensitive about anybody from words, times and numbers (§3) |
@@ -405,7 +411,7 @@ to change, and that the people should learn of it first.
 | 53a | The manifest version, every check of §1 to §4, §6 and §7, and the review of §8 |
 | 51 or 53b | What waits to be destroyed is sealed |
 | 53b | Sealed links: the token as the key's subject, written with the value |
-| 53c | The table of names, which version ran, and the entries' own request number. The marks and the maps go into the copy with them, and one function brings together what survived a restore. The copy itself comes with Stage 2.5b |
+| 53c | The table of names with permissions and classes, which version ran, entries for openings that took two permissions, and the entries' own request number. The marks and the maps go into the copy with them, and one function brings together what survived a restore. The copy itself comes with Stage 2.5b |
 | 53d | §2 and §5 in the calls, both kinds where a record's existence is sensitive (§3), the refusal until the door is open, the refusal of grants, and the test kit. The first release with any call has 53c too |
 | 53e | §4 in the search: what a hit says, and its permissions |
 | 54 | Files: `files`, the comparison before delivery, and the test with a removed module |
@@ -445,11 +451,13 @@ example: a record with one encrypted field, one task, and an answer with its cov
   - Then times, order, numbers and sizes are used too, and it is counted for how many people the attempt finds that something sensitive is kept,
     and for how many what kind. **Zero isn't expected.** The method and the numbers stand in the guide for authors, and are made again
     whenever the list changes.
-- A record class with one sealed and one readable link is refused, and so is making one sealed that has stored something.
+- A record class with one sealed and one readable link is refused, and so is one with two kinds of sealed links, and making one sealed that
+  has stored something.
 - **A harmless field beside a sensitive link.** A recovery group's record class has a phone number, in the table with the link and in one that is part
   of it. Declared `personal` it is refused, and so is `search` on it with any class. Declared `sensitive`, somebody who may read it, but not
   who is in the group, gets it by no way: not by opening, by a token, by a file or by a capability. With both permissions the entry names both
-  kinds, and an answer whose cover names only the phone number doesn't leave.
+  kinds, and an answer whose cover names only the phone number doesn't leave. From the entry and the table of names it can be told later which
+  two permissions were asked for, also after an update that changed one.
 - **A search in an ordinary record class whose link has a permission of its own:** without that permission the search is refused, in the same way
   whether the number exists or not. With it, the entry names both kinds for everybody found.
 - Erasing that person with the module gone destroys exactly their keys, and nobody else's.
@@ -490,6 +498,8 @@ example: a record with one encrypted field, one task, and an answer with its cov
   little. The class has to stay readable for the periods. The module's own row from the same moment stands in a table whose name says what it
   is, and that name can't be sealed. A group's name is often on the church's website. So the limit is stated instead (§3). It comes back if the
   attempt above, the review from outside or the lawyer shows that it is needed.
+- **Several kinds of sealed links in one record class,** all of which an opening would then take. Rejected: the entry would say about Anna what is
+  only true of whoever wrote the note.
 - **Decide about search by the field's class alone.** An earlier draft. Rejected: in a recovery group's records a hit on a harmless field says the
   sensitive thing.
 - **Let a module store protected information while it starts, and forget the mark if the update fails.** An earlier draft. Rejected: then an entry
