@@ -3774,25 +3774,85 @@ git() { [[ "$*" != *rev-parse* ]] || echo 0123456789abcdef; }
     expect(await readdir(told)).toEqual(["ready"]);
   });
 
-  it("builds its program anew when this server went off while it was built", async () => {
-    const asked = `${SERVER}
-docker() { printf 'docker %s\\n' "$*" >>"$WORK/did"; [[ "$1 $2" != "image inspect" || -f "$WORK/built" ]]; }
+  it("builds its program in a builder of its own, and leaves nothing of that", async () => {
+    const own = `${SERVER}
+docker() {
+  case "$1 \${2-}" in
+  "image inspect") grep -qxF -- "$3" "$WORK/images" 2>/dev/null; return ;;
+  "version "*) return 0 ;;
+  esac
+  printf 'docker %s\\n' "$*" >>"$WORK/did"
+  # The name is written down by then, for whoever comes after a power cut.
+  [[ "$1 $2" != "buildx create" ]] || cp "$WORK/home/builder" "$WORK/written"
+  [[ "$1 $2" != "buildx build" ]] || { cat >/dev/null; [[ ! -f "$WORK/no-build" ]]; }
+}
 etc_root="$WORK/etc" image_tag=""
 command_open --development`;
-    const cleared = async () =>
-      (await did()).filter((line) => /^docker (?:image rm|builder)/u.test(line));
-    await run(asked);
-    expect(await cleared()).toEqual([]);
-    expect(await readdir(path.join(work, "home"))).not.toContain("docker-work");
-    await writeFile(path.join(work, "home", "docker-work"), "the-start-before 1800000000\n");
-    await writeFile(path.join(work, "built"), "");
-    const { code, err, out } = await run(asked);
+    const images = (...names: string[]) =>
+      writeFile(path.join(work, "images"), names.map((name) => `${name}\n`).join(""));
+    const builds = async () => {
+      const lines = (await did()).filter((line) =>
+        /^docker (?:buildx|rm|volume|image|builder)/u.test(line),
+      );
+      await rm(path.join(work, "did"), { force: true });
+      return lines.filter((line) => !line.startsWith("docker rm --force ekklesia-setup"));
+    };
+    /** What is done with the builder that is written down. */
+    const gone = (name: string) => [
+      `docker rm --force buildx_buildkit_${name}0`,
+      `docker volume rm buildx_buildkit_${name}0_state`,
+    ];
+    const image = "ekklesia-setup:0123456789ab";
+    const { code, err, out } = await run(own);
     expect(code, err).toBe(0);
-    // Its own image goes with the rest, and what Docker keeps of its builds.
-    expect(await cleared()).toContain("docker image rm ekklesia-setup:0123456789ab");
-    expect((await cleared()).at(-1)).toBe("docker builder prune --all --force");
     expect(out).toMatch(/^Opening setup \.\.\. done\.\n/u);
-    expect(await readdir(path.join(work, "home"))).not.toContain("docker-work");
+    const name = (await read("written")).trim();
+    expect(name).toMatch(/^ekklesia-setup-[0-9a-f]{16}$/u);
+    const [create, build, ...after] = await builds();
+    expect(create).toMatch(
+      new RegExp(
+        `^docker buildx create --name ${name} --driver docker-container --driver-opt image=moby/buildkit:\\S+@sha256:[0-9a-f]{64}$`,
+        "u",
+      ),
+    );
+    expect(build).toContain(`docker buildx build --builder ${name} --load `);
+    expect(build).toContain(` --tag ${image} -`);
+    expect(after).toEqual(gone(name));
+    const home = () => readdir(path.join(work, "home"));
+    const left = /^(?:docker-work|builder|buildx)$/u;
+    expect((await home()).filter((file) => left.test(file))).toEqual([]);
+
+    // It is there already.
+    await images(image);
+    expect((await run(own)).code).toBe(0);
+    expect(await builds()).toEqual([]);
+
+    // The power failed while it was built. Its image and its builder are made again, and what others have
+    // there stays: Docker's own builder and what it keeps, and an image that nobody knows the owner of.
+    const before = "ekklesia-setup-0123456789abcdef";
+    await images(image, "somebody/website:latest", "postgres:18");
+    await writeFile(
+      path.join(work, "home", "docker-work"),
+      `the-start-before 1800000000\n${image}\n`,
+    );
+    await writeFile(path.join(work, "home", "builder"), `${before}\n`);
+    expect((await run(own)).code).toBe(0);
+    expect(await builds()).toEqual([`docker image rm ${image}`, ...gone(before)]);
+
+    // One that can't be built leaves nothing either, and a name that setup didn't make is left alone.
+    await images();
+    await writeFile(path.join(work, "no-build"), "");
+    await writeFile(path.join(work, "home", "builder"), "somebodys-builder\n");
+    expect(await run(own)).toMatchObject({
+      code: 1,
+      err: expect.stringContaining("Setup could not be built."),
+    });
+    const last = (await read("written")).trim();
+    expect(last).not.toBe(name);
+    expect((await builds()).filter((line) => !line.startsWith("docker buildx"))).toEqual(
+      gone(last),
+    );
+    expect((await home()).filter((file) => left.test(file))).toEqual([]);
   });
 
   it("is for a development build under the page of main", async () => {
