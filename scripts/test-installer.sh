@@ -404,7 +404,7 @@ nothing_left_of() {
     [[ -z "$(docker volume ls --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}")" ]] &&
     [[ -z "$(docker network ls --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}")" ]] &&
     hrun sh -c 'for path in "$1/$3" "$2/$3" "$1/.$3.installing" "$2/.$3.installing" \
-      "$1/.$3.docker-work"; do
+      "$1/.$3.docker-work" "$1/.$3.docker-images"; do
       if [ -e "$path" ]; then exit 1; fi
     done
     # The lock file stays, empty: removing it while holding its lock could let two runs both hold it.
