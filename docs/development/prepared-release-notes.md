@@ -992,8 +992,22 @@ forwarded on the router by mistake no longer opens the installation. An existing
 this with its next install or upgrade run, which restarts the proxy once.
 
 **If people reach a `PRIVATE=yes` installation from the internet on purpose, they no longer will.** It
-was never meant to be public. Reaching it that way needs `PRIVATE=no`, chosen at an installation's
-first install, or a VPN.
+was never meant to be public. Reaching it that way needs a VPN: a new installation can't be public yet
+(the next entry).
+
+No migration, and no API, permission, or module contract changes.
+
+## An address that opens from anywhere comes later
+
+**For operators:** a new installation is reached on the church's own network or VPN. The installer refuses
+one that would open from the internet (`PRIVATE=no` with any proxy, or `PROXY=tunnel`), before it makes
+anything. Public addresses come back in a later release, together with the checks that they need.
+
+**An installation that is public already stays public.** It upgrades as before, and a restore gives it the
+address it had. Don't remove its tunnel with `tunnel-remove` for now: this release doesn't make it again.
+
+The installer can't see a router that forwards a port, or your own proxy that lets the internet in. Don't
+put either in front of a private installation.
 
 No migration, and no API, permission, or module contract changes.
 

@@ -579,6 +579,8 @@ export interface SetupState {
   readonly installed?: true;
   /** Whether that installation has backups, and a kit that opens them. */
   readonly backups?: true;
+  /** Whether an address that opens from anywhere can be chosen (ADR 0160 §3). */
+  readonly anywhere?: true;
 }
 
 const OLD_SERVERS = ["off", "running", "stops", "agreed", "silent", "switched-off"] as const;
@@ -600,7 +602,7 @@ export function readSetupState(value: unknown): SetupState | undefined {
   const given = record(value) ?? {};
   const { address, backup, details, heard, job, minutes, old, place, problem, reach, since } =
     given;
-  const { backups, installed, stage, step } = given;
+  const { anywhere, backups, installed, stage, step } = given;
   if (!(STAGES as readonly unknown[]).includes(stage)) {
     return undefined;
   }
@@ -623,6 +625,7 @@ export function readSetupState(value: unknown): SetupState | undefined {
     ...(isMoment(since) ? { since } : {}),
     ...(isYes(installed) ? { installed: true } : {}),
     ...(isYes(backups) ? { backups: true } : {}),
+    ...(anywhere === true ? { anywhere } : {}),
   };
 }
 
