@@ -1715,13 +1715,20 @@ simply starts again (ADR 0136 §6). It stays there, stopped:
   backup of it was checked by restoring it. Until then `discard` refuses.
 - **When the other server is gone and made no backup of its own,** `move --back` starts the copy with the
   data it stopped with. Everything entered on the other server is lost, and it asks for the instance's
-  name first. It claims to be in charge, so the other server stops if it is ever switched on. It refuses
-  while that server still runs or has been moved away from, where the share can't be read, and with a
-  tunnel the installer made, which the other server replaced. A change of the modules that this server
-  stopped in the middle of is finished or undone first. While it can't be, nothing else starts.
+  name first. It claims to be in charge, so the other server stops if it is ever switched on. A change of
+  the modules that this server stopped in the middle of is finished or undone first. While it can't be,
+  nothing else starts.
+- **It refuses** when any of these isn't so, or can't be told:
+  - no backup on the share is newer than this copy, also by the share's own clock;
+  - no server since has taken its backups to another place, or was moved away from;
+  - no server since has given a sign of life for three minutes;
+  - nothing answers for the installation, at its host names or at the address it had;
+  - the other server didn't replace a tunnel that the installer made.
+- **None of that shows that the other server is off** (ADR 0136 §8). Switch it off, leave it off, and say
+  so with `--old-server-off`. It needs `curl` on this server.
 
 ```sh
-sudo deploy/ekklesia-install move --back --instance main
+sudo deploy/ekklesia-install move --back --old-server-off --instance main
 ```
 
 #### Fencing the old host

@@ -1523,21 +1523,14 @@ setup_old_server() {
   own="$(cat "$setup_home/address")"
   if [[ "$1" == church ]]; then
     found="$(names_on_network "$(cat "$setup_home/image")" "$own" "$name")" || return 1
-  elif setup_answers "$name"; then
+  elif installation_answers "$name"; then
     found="$name"
   fi
   at="$(setup_backup_fact network-listen-address)"
-  if [[ -z "$found" && -n "$at" && "$at" != "$own" ]] && setup_answers "$name" "$at"; then
+  if [[ -z "$found" && -n "$at" && "$at" != "$own" ]] && installation_answers "$name" "$at"; then
     found="$at"
   fi
   if [[ -n "$found" ]]; then printf running; else printf off; fi
-}
-
-# setup_answers <host name> [address]: whether an installation answers for that name, there or where the
-# name leads. Which one it is does not matter, so neither does its certificate.
-setup_answers() {
-  [[ "$(curl --silent --insecure --max-time 6 --output /dev/null --write-out '%{http_code}' \
-    ${2:+--resolve "$1:443:$2"} "https://$1/api/v1/health/live" 2>/dev/null)" == 200 ]]
 }
 
 # setup_old_look: the server the backup is from, asked again; refused when the network can't be. What the
