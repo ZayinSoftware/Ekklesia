@@ -1,5 +1,5 @@
 {
-  "id": "2d93d67b-3011-43d8-84a6-6399352e06c1",
+  "id": "5b985994-f796-48e8-bb0f-78968daacb4b",
   "prevId": "cec1d771-3a6a-4a54-b185-00263ffde63e",
   "version": "7",
   "dialect": "postgresql",
@@ -4138,50 +4138,14 @@
           "primaryKey": true,
           "notNull": true
         },
-        "deletion_id": {
-          "name": "deletion_id",
-          "type": "uuid",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "owner": {
-          "name": "owner",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "domain": {
-          "name": "domain",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "data_class": {
-          "name": "data_class",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "scope": {
-          "name": "scope",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true
-        },
-        "subject_type": {
-          "name": "subject_type",
+        "token": {
+          "name": "token",
           "type": "text",
           "primaryKey": false,
           "notNull": false
         },
-        "subject_id": {
-          "name": "subject_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false
-        },
-        "record_id": {
-          "name": "record_id",
+        "sealed_target": {
+          "name": "sealed_target",
           "type": "text",
           "primaryKey": false,
           "notNull": false
@@ -4213,97 +4177,17 @@
         }
       },
       "indexes": {
-        "ekklesia_core_key_destruction_subject_uidx": {
-          "name": "ekklesia_core_key_destruction_subject_uidx",
+        "ekklesia_core_key_destruction_token_uidx": {
+          "name": "ekklesia_core_key_destruction_token_uidx",
           "columns": [
             {
-              "expression": "owner",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "domain",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "data_class",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "subject_type",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "subject_id",
+              "expression": "token",
               "isExpression": false,
               "asc": true,
               "nulls": "last"
             }
           ],
           "isUnique": true,
-          "where": "\"ekklesia_core_key_destruction\".\"scope\" = 'subject' and \"ekklesia_core_key_destruction\".\"completed_at\" is null",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "ekklesia_core_key_destruction_record_uidx": {
-          "name": "ekklesia_core_key_destruction_record_uidx",
-          "columns": [
-            {
-              "expression": "scope",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "owner",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "domain",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "data_class",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            },
-            {
-              "expression": "record_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": true,
-          "where": "\"ekklesia_core_key_destruction\".\"scope\" in ('record', 'object') and \"ekklesia_core_key_destruction\".\"completed_at\" is null",
-          "concurrently": false,
-          "method": "btree",
-          "with": {}
-        },
-        "ekklesia_core_key_destruction_deletion_idx": {
-          "name": "ekklesia_core_key_destruction_deletion_idx",
-          "columns": [
-            {
-              "expression": "deletion_id",
-              "isExpression": false,
-              "asc": true,
-              "nulls": "last"
-            }
-          ],
-          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}
@@ -4314,9 +4198,9 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {
-        "ekklesia_core_key_destruction_reference_check": {
-          "name": "ekklesia_core_key_destruction_reference_check",
-          "value": "\"ekklesia_core_key_destruction\".\"scope\" in ('subject', 'record', 'object') and (\"ekklesia_core_key_destruction\".\"subject_type\" is not null) = (\"ekklesia_core_key_destruction\".\"scope\" = 'subject' and \"ekklesia_core_key_destruction\".\"completed_at\" is null) and (\"ekklesia_core_key_destruction\".\"subject_id\" is not null) = (\"ekklesia_core_key_destruction\".\"scope\" = 'subject' and \"ekklesia_core_key_destruction\".\"completed_at\" is null) and (\"ekklesia_core_key_destruction\".\"record_id\" is not null) = (\"ekklesia_core_key_destruction\".\"scope\" in ('record', 'object') and \"ekklesia_core_key_destruction\".\"completed_at\" is null)"
+        "ekklesia_core_key_destruction_sealed_check": {
+          "name": "ekklesia_core_key_destruction_sealed_check",
+          "value": "(\"ekklesia_core_key_destruction\".\"token\" is null) = (\"ekklesia_core_key_destruction\".\"completed_at\" is not null) and (\"ekklesia_core_key_destruction\".\"sealed_target\" is null) = (\"ekklesia_core_key_destruction\".\"completed_at\" is not null) and (\"ekklesia_core_key_destruction\".\"token\" is null or \"ekklesia_core_key_destruction\".\"token\" like 'ekt1.%') and (\"ekklesia_core_key_destruction\".\"sealed_target\" is null or \"ekklesia_core_key_destruction\".\"sealed_target\" like 'ekx1.%')"
         },
         "ekklesia_core_key_destruction_state_check": {
           "name": "ekklesia_core_key_destruction_state_check",

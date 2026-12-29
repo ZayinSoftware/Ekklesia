@@ -353,13 +353,12 @@ describe("Core's action schemas", () => {
         "dataClass:enum",
         "version:count",
       ],
-      // One whole entry of the destroyed-key ledger (ADR 0081 §9), and an opaque deletion id.
+      // One whole entry of the destroyed-key ledger (ADR 0081 §9), and nothing that joins two of them.
       "encryption.key.destroy": [
         "keyId:identifier",
         "purpose:enum",
         "domain:identifier",
         "dataClass:enum",
-        "deletionId:identifier",
         "holdCheck:enum",
         "sequence:count",
         "destroyedAt:identifier",

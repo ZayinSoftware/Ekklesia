@@ -1,4 +1,4 @@
-import { createHmac, type KeyObject } from "node:crypto";
+import { createHash, createHmac, type KeyObject } from "node:crypto";
 import { boundData } from "./cipher.js";
 import { EncryptionError } from "./errors.js";
 
@@ -29,6 +29,15 @@ export function normalizeLookupValue(value: unknown): string {
     throw new EncryptionError("ENCRYPTION_INPUT_INVALID");
   }
   return normalized;
+}
+
+/**
+ * What a token for something with several parts, or for an exact id, is made of. A lookup compares in
+ * one normalized spelling, in which two ids that differ only in case would be one, so the token is made
+ * of a digest instead, with every part in its own place. `label` names the use.
+ */
+export function exactLookupValue(label: string, parts: readonly string[]): string {
+  return createHash("sha256").update(boundData(label, parts)).digest("hex");
 }
 
 export function lookupToken(

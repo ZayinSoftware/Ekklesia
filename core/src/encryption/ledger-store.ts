@@ -153,34 +153,22 @@ export type DestructionTarget =
   | { readonly kind: "subject"; readonly subject: EncryptionSubject }
   | { readonly kind: "record" | "object"; readonly recordId: string };
 
-export interface PendingDestruction {
+/** A deletion's request as its row holds it: what it is about is sealed (`destruction-seal.ts`). */
+export interface StoredDestruction {
   readonly id: string;
-  readonly deletionId: string;
-  readonly domain: EncryptionDomain;
-  readonly target: DestructionTarget;
-  readonly held: boolean;
+  readonly token: string;
+  readonly sealed: string;
 }
 
 /** Marks a deletion's keys for destruction, in the deletion's own transaction. A second request for
  * the same data adds nothing. */
 export async function insertDestruction(
   db: EncryptionQueryable,
-  request: Omit<PendingDestruction, "held">,
+  { id, sealed, token }: StoredDestruction,
 ): Promise<void> {
-  const { domain, target } = request;
   await db.query(
-    "INSERT INTO ekklesia_core_key_destruction (id, deletion_id, owner, domain, data_class, scope, subject_type, subject_id, record_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING",
-    [
-      request.id,
-      request.deletionId,
-      domain.owner,
-      domain.id,
-      domain.dataClass,
-      target.kind,
-      target.kind === "subject" ? target.subject.type : null,
-      target.kind === "subject" ? target.subject.id : null,
-      target.kind === "subject" ? null : target.recordId,
-    ],
+    "INSERT INTO ekklesia_core_key_destruction (id, token, sealed_target) VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+    [id, token, sealed],
   );
 }
 
@@ -197,31 +185,15 @@ export async function readPendingDestructions(db: EncryptionQueryable): Promise<
 export async function lockPendingDestruction(
   db: EncryptionQueryable,
   id: string,
-): Promise<PendingDestruction | undefined> {
+): Promise<StoredDestruction | undefined> {
   const { rows } = await db.query(
-    "SELECT id, deletion_id, owner, domain, data_class, scope, subject_type, subject_id, record_id, held_at IS NOT NULL AS held FROM ekklesia_core_key_destruction WHERE id = $1 AND completed_at IS NULL FOR UPDATE",
+    "SELECT token, sealed_target FROM ekklesia_core_key_destruction WHERE id = $1 AND completed_at IS NULL FOR UPDATE",
     [id],
   );
   const row = rows[0];
-  if (row === undefined) return undefined;
-  const target: DestructionTarget =
-    row.scope === "subject"
-      ? {
-          kind: "subject",
-          subject: { id: row.subject_id as string, type: row.subject_type as string },
-        }
-      : { kind: row.scope as "record" | "object", recordId: row.record_id as string };
-  return Object.freeze({
-    deletionId: row.deletion_id as string,
-    domain: Object.freeze({
-      dataClass: row.data_class as EncryptionDomain["dataClass"],
-      id: row.domain as string,
-      owner: row.owner as string,
-    }),
-    held: row.held === true,
-    id: row.id as string,
-    target,
-  });
+  return row === undefined
+    ? undefined
+    : Object.freeze({ id, sealed: row.sealed_target as string, token: row.token as string });
 }
 
 /** Notes that a legal hold keeps the keys. */
@@ -232,39 +204,26 @@ export async function holdDestruction(db: EncryptionQueryable, id: string): Prom
   );
 }
 
-/** Completes a destruction. Its row then no longer says whose keys they were. */
+/** Completes a destruction. Its row then holds nothing of whose keys they were, not even sealed. */
 export async function completeDestruction(
   db: EncryptionQueryable,
   id: string,
   keysDestroyed: number,
 ): Promise<void> {
   await db.query(
-    "UPDATE ekklesia_core_key_destruction SET completed_at = now(), keys_destroyed = $2, held_at = NULL, subject_type = NULL, subject_id = NULL, record_id = NULL WHERE id = $1",
+    "UPDATE ekklesia_core_key_destruction SET completed_at = now(), keys_destroyed = $2, held_at = NULL, token = NULL, sealed_target = NULL WHERE id = $1",
     [id, keysDestroyed],
   );
 }
 
-/** Whether a committed deletion covers a value's key: the subject's, the record's, or the object's. */
+/** Whether a committed deletion covers any of these, by their tokens. */
 export async function isDestructionPending(
   db: EncryptionQueryable,
-  domain: EncryptionDomain,
-  belongsTo: {
-    readonly subject: EncryptionSubject | undefined;
-    readonly record: { readonly kind: "record" | "object"; readonly id: string } | undefined;
-  },
+  tokens: readonly string[],
 ): Promise<boolean> {
-  const { record, subject } = belongsTo;
   const { rows } = await db.query(
-    "SELECT EXISTS (SELECT 1 FROM ekklesia_core_key_destruction WHERE completed_at IS NULL AND owner = $1 AND domain = $2 AND data_class = $3 AND ((scope = 'subject' AND subject_type = $4 AND subject_id = $5) OR (scope = $6 AND record_id = $7))) AS pending",
-    [
-      domain.owner,
-      domain.id,
-      domain.dataClass,
-      subject?.type ?? null,
-      subject?.id ?? null,
-      record?.kind ?? null,
-      record?.id ?? null,
-    ],
+    "SELECT EXISTS (SELECT 1 FROM ekklesia_core_key_destruction WHERE token = ANY ($1::text[])) AS pending",
+    [tokens],
   );
   return rows[0]?.pending === true;
 }
@@ -292,7 +251,7 @@ export async function countDestructions(db: EncryptionQueryable): Promise<Destru
  * of the records that belong to that subject alone. */
 export async function readKeysToDestroy(
   db: EncryptionQueryable,
-  request: Pick<PendingDestruction, "domain" | "target">,
+  request: { readonly domain: EncryptionDomain; readonly target: DestructionTarget },
 ): Promise<readonly { readonly id: string; readonly purpose: LedgerKeyEntry["purpose"] }[]> {
   const { domain, target } = request;
   const { rows } = await db.query(

@@ -7,19 +7,13 @@ CREATE TABLE "ekklesia_core_destroyed_key" (
 --> statement-breakpoint
 CREATE TABLE "ekklesia_core_key_destruction" (
 	"id" uuid PRIMARY KEY NOT NULL,
-	"deletion_id" uuid NOT NULL,
-	"owner" text NOT NULL,
-	"domain" text NOT NULL,
-	"data_class" text NOT NULL,
-	"scope" text NOT NULL,
-	"subject_type" text,
-	"subject_id" text,
-	"record_id" text,
+	"token" text,
+	"sealed_target" text,
 	"requested_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"held_at" timestamp with time zone,
 	"completed_at" timestamp with time zone,
 	"keys_destroyed" integer,
-	CONSTRAINT "ekklesia_core_key_destruction_reference_check" CHECK ("ekklesia_core_key_destruction"."scope" in ('subject', 'record', 'object') and ("ekklesia_core_key_destruction"."subject_type" is not null) = ("ekklesia_core_key_destruction"."scope" = 'subject' and "ekklesia_core_key_destruction"."completed_at" is null) and ("ekklesia_core_key_destruction"."subject_id" is not null) = ("ekklesia_core_key_destruction"."scope" = 'subject' and "ekklesia_core_key_destruction"."completed_at" is null) and ("ekklesia_core_key_destruction"."record_id" is not null) = ("ekklesia_core_key_destruction"."scope" in ('record', 'object') and "ekklesia_core_key_destruction"."completed_at" is null)),
+	CONSTRAINT "ekklesia_core_key_destruction_sealed_check" CHECK (("ekklesia_core_key_destruction"."token" is null) = ("ekklesia_core_key_destruction"."completed_at" is not null) and ("ekklesia_core_key_destruction"."sealed_target" is null) = ("ekklesia_core_key_destruction"."completed_at" is not null) and ("ekklesia_core_key_destruction"."token" is null or "ekklesia_core_key_destruction"."token" like 'ekt1.%') and ("ekklesia_core_key_destruction"."sealed_target" is null or "ekklesia_core_key_destruction"."sealed_target" like 'ekx1.%')),
 	CONSTRAINT "ekklesia_core_key_destruction_state_check" CHECK (("ekklesia_core_key_destruction"."keys_destroyed" is not null) = ("ekklesia_core_key_destruction"."completed_at" is not null) and coalesce("ekklesia_core_key_destruction"."keys_destroyed", 0) >= 0 and ("ekklesia_core_key_destruction"."completed_at" is null or "ekklesia_core_key_destruction"."held_at" is null))
 );
 --> statement-breakpoint
@@ -49,9 +43,7 @@ ALTER TABLE "ekklesia_core_key" ADD COLUMN "record_id" text;--> statement-breakp
 ALTER TABLE "ekklesia_core_key" ADD COLUMN "field_id" text;--> statement-breakpoint
 ALTER TABLE "ekklesia_core_key" ADD COLUMN "destroyed_at" timestamp with time zone;--> statement-breakpoint
 CREATE INDEX "ekklesia_core_destroyed_key_key_idx" ON "ekklesia_core_destroyed_key" USING btree ("key_id");--> statement-breakpoint
-CREATE UNIQUE INDEX "ekklesia_core_key_destruction_subject_uidx" ON "ekklesia_core_key_destruction" USING btree ("owner","domain","data_class","subject_type","subject_id") WHERE "ekklesia_core_key_destruction"."scope" = 'subject' and "ekklesia_core_key_destruction"."completed_at" is null;--> statement-breakpoint
-CREATE UNIQUE INDEX "ekklesia_core_key_destruction_record_uidx" ON "ekklesia_core_key_destruction" USING btree ("scope","owner","domain","data_class","record_id") WHERE "ekklesia_core_key_destruction"."scope" in ('record', 'object') and "ekklesia_core_key_destruction"."completed_at" is null;--> statement-breakpoint
-CREATE INDEX "ekklesia_core_key_destruction_deletion_idx" ON "ekklesia_core_key_destruction" USING btree ("deletion_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "ekklesia_core_key_destruction_token_uidx" ON "ekklesia_core_key_destruction" USING btree ("token");--> statement-breakpoint
 CREATE UNIQUE INDEX "ekklesia_core_reencryption_job_running_uidx" ON "ekklesia_core_reencryption_job" USING btree ("owner","domain","data_class","field_id") WHERE "ekklesia_core_reencryption_job"."completed_at" is null;--> statement-breakpoint
 CREATE UNIQUE INDEX "ekklesia_core_key_subject_active_uidx" ON "ekklesia_core_key" USING btree ("owner","domain","data_class","subject_type","subject_id") WHERE "ekklesia_core_key"."purpose" = 'subject' and "ekklesia_core_key"."state" = 'active';--> statement-breakpoint
 CREATE UNIQUE INDEX "ekklesia_core_key_record_active_uidx" ON "ekklesia_core_key" USING btree ("purpose","owner","domain","data_class","record_id") WHERE "ekklesia_core_key"."purpose" in ('record', 'object') and "ekklesia_core_key"."state" = 'active';--> statement-breakpoint

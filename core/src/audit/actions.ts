@@ -1527,8 +1527,8 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     },
   }),
   // A key destroyed for good, and its entry in the destroyed-key ledger, whole, so that the audit is
-  // one of the ledger's copies (ADR 0081 §9, ADR 0083 §1). Never whose key it was: the deletion's id is
-  // opaque.
+  // one of the ledger's copies (ADR 0081 §9, ADR 0083 §1). Never whose key it was, nor for which deletion:
+  // that would join the keys one deletion destroyed.
   "encryption.key.destroy": action({
     action: "encryption.key.destroy",
     category: "platform",
@@ -1545,7 +1545,6 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       },
       domain: { kind: "identifier" },
       dataClass: { kind: "enum", values: ["personal", "sensitive", "safeguarding"] },
-      deletionId: { kind: "identifier" },
       holdCheck: { kind: "enum", values: ["no-hold"] },
       sequence: { kind: "count" },
       destroyedAt: { kind: "identifier" },

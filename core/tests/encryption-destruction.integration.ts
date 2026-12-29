@@ -5,11 +5,13 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { DESTRUCTION_DOMAIN } from "../src/encryption/destruction-seal.js";
 import { diagnoseEncryption } from "../src/encryption/diagnosis.js";
 import {
   coreEncryptionDomain,
   type DestructionTarget,
   type EncryptionDomain,
+  type EncryptionService,
   type EncryptionSubject,
   type HoldCheck,
   type KeyScope,
@@ -24,6 +26,7 @@ import {
   nextKeyEntry,
 } from "../src/encryption/ledger-format.js";
 import { createLocalKeyProvider } from "../src/encryption/local-provider.js";
+import { rotateRootKey } from "../src/encryption/root-key.js";
 import { inKeyTransaction } from "../src/encryption/store.js";
 import {
   attempt,
@@ -33,10 +36,12 @@ import {
   installation,
   keyRef,
   opened,
+  operator,
   privateDirectory,
   query,
   refusal,
   removeEncryptionInstallations,
+  type ServiceChoices,
 } from "./support/encryption-installation.js";
 
 /**
@@ -78,28 +83,32 @@ async function keep(
 /** What a process that starts now reads. */
 const reads = (site: Installation, value: Kept) => opened(site.service().open(value));
 
-/** Deletes something in a transaction of its own that asks for its keys to be destroyed. */
+/** Deletes something in a transaction of its own that asks for its keys to be destroyed. A process that
+ * starts for it first finishes what already waits; `by` is one that has been running. */
 async function deletion(
   site: Installation,
   target: DestructionTarget,
-  options: { readonly domain?: EncryptionDomain; readonly holds?: HoldCheck } = {},
-): Promise<string> {
-  const deletionId = randomUUID();
+  by = site.service(),
+): Promise<void> {
   const client = await site.pool.connect();
   try {
     await inKeyTransaction(client, () =>
-      site
-        .service(options.holds === undefined ? {} : { holds: options.holds })
-        .requestDestruction(client, { deletionId, domain: options.domain ?? contact, target }),
+      by.requestDestruction(client, { deletionId: randomUUID(), domain: contact, target }),
     );
   } finally {
     client.release();
   }
-  return deletionId;
 }
 
-const deletePerson = (site: Installation, id: string) =>
-  deletion(site, { kind: "subject", subject: person(id) });
+const deletePerson = (site: Installation, id: string, by?: EncryptionService) =>
+  deletion(site, { kind: "subject", subject: person(id) }, by);
+
+/** A process that has been running for a while. */
+async function runningService(site: Installation, choices: ServiceChoices = {}) {
+  const service = site.service(choices);
+  expect(await service.status()).toEqual({ state: "available" });
+  return service;
+}
 
 const ledgerFile = (site: Installation) => path.join(site.directory, LEDGER_FILE);
 
@@ -169,7 +178,7 @@ describe.sequential("destroying the keys of what was deleted", () => {
 
     const running = site.service();
     expect(await opened(running.open(ada))).toBe("text of ada");
-    const deletionId = await deletePerson(site, "ada");
+    await deletePerson(site, "ada");
     const pass = await running.completeDestructions();
     expect(new Set(pass.destroyed)).toEqual(
       new Set([ada, adasRecord, adasFile].map((value) => keyRef(value.envelope))),
@@ -194,7 +203,6 @@ describe.sequential("destroying the keys of what was deleted", () => {
     expect(audited[0]).toEqual({
       chainHead: entries[0]?.hash,
       dataClass: "personal",
-      deletionId,
       destroyedAt: entries[0]?.at,
       domain: "module:people:person.contact",
       holdCheck: "no-hold",
@@ -396,6 +404,78 @@ describe.sequential("destroying the keys of what was deleted", () => {
     ).toBe("ENCRYPTION_INPUT_INVALID");
   });
 
+  it("shows of what waits only that something does, since when, and whether it is held", async () => {
+    const deletionId = randomUUID();
+    const targets = {
+      hal: { kind: "subject", subject: person("hal") },
+      "record-of-hal": { kind: "record", recordId: "record-of-hal" },
+    } as const;
+    const service = await runningService(site, { holds: heldForNow });
+    const asking = await runningService(site);
+    for (const [target, domain] of [
+      [targets.hal, contact],
+      [targets.hal, notes],
+      [targets["record-of-hal"], contact],
+      // The same once more, which adds nothing.
+      [targets.hal, contact],
+    ] as const) {
+      await asking.requestDestruction(site.pool, { deletionId, domain, target });
+    }
+    expect(await service.completeDestructions()).toEqual({ destroyed: [], held: 3 });
+
+    const waiting = await query<Record<string, unknown>>(
+      site.database.adminUrl,
+      "SELECT * FROM ekklesia_core_key_destruction WHERE completed_at IS NULL",
+    );
+    expect(waiting).toHaveLength(3);
+    for (const row of waiting) {
+      expect(row).toEqual({
+        completed_at: null,
+        held_at: expect.any(Date),
+        id: expect.any(String),
+        keys_destroyed: null,
+        requested_at: expect.any(Date),
+        sealed_target: expect.stringMatching(/^ekx1\./u),
+        token: expect.stringMatching(/^ekt1\./u),
+      });
+    }
+    // Neither whose nor which kind of record it is, nor that three belong together.
+    expect(new Set(waiting.map(({ token }) => token)).size).toBe(3);
+    const everything = JSON.stringify(waiting);
+    for (const told of ["hal", "person", "people", "contact", "notes", "record", deletionId]) {
+      expect(everything).not.toContain(told);
+    }
+
+    await asking.completeDestructions();
+    expect(
+      await query(
+        site.database.adminUrl,
+        "SELECT DISTINCT token, sealed_target FROM ekklesia_core_key_destruction",
+      ),
+    ).toEqual([{ sealed_target: null, token: null }]);
+  });
+
+  it("finishes what waited while every key above it was replaced", async () => {
+    const ida = await keep(site, "ida", personal("ida"));
+    const deleting = await runningService(site);
+    await deletePerson(site, "ida", deleting);
+    const keyring = site.keyring({ holds: heldForNow });
+    const replaced = await keyring.rotateDomain(DESTRUCTION_DOMAIN, {
+      operator,
+      replaceKeys: true,
+    });
+    expect(replaced.version).toBe(2);
+    const { directory, pool } = site;
+    await rotateRootKey({ directory, environment: "development", operator, pool });
+    expect(
+      await refusal(
+        site.service({ holds: heldForNow }).seal({ ...ida, scope: personal("ida"), value: "x" }),
+      ),
+    ).toBe("ENCRYPTION_KEY_DESTROYED");
+    expect((await deleting.completeDestructions()).destroyed).toEqual([keyRef(ida.envelope)]);
+    expect(await reads(site, ida)).toBe("shredded");
+  });
+
   it("is done by the API's own worker, when nobody else did it", async () => {
     const gus = await keep(site, "gus", personal("gus"));
     await deletePerson(site, "gus");
@@ -421,16 +501,20 @@ describe.sequential("destroying the keys of what was deleted", () => {
   });
 
   it("destroys nothing in production, where legal holds cannot be checked yet", async () => {
-    const production = site.service({ environment: "production" });
-    expect(
-      await refusal(
-        production.requestDestruction(site.pool, {
+    const asked = () =>
+      refusal(
+        site.service({ environment: "production" }).requestDestruction(site.pool, {
           deletionId: randomUUID(),
           domain: contact,
           target: { kind: "record", recordId: "r2" },
         }),
-      ),
-    ).toBe("ENCRYPTION_DESTRUCTION_UNAVAILABLE");
+      );
+    expect(await asked()).toBe("ENCRYPTION_UNAVAILABLE not-activated");
+    await query(
+      site.database.adminUrl,
+      "INSERT INTO ekklesia_core_encryption_setup (recovery_kit_copies, key_set_backup_recorded_at, signing_key_recorded_at, activated_at) VALUES (2, now(), now(), now())",
+    );
+    expect(await asked()).toBe("ENCRYPTION_DESTRUCTION_UNAVAILABLE");
     expect(
       await query(
         site.database.adminUrl,
@@ -458,9 +542,9 @@ describe.sequential("legal holds (ADR 0083 §1)", () => {
   it("refuses the deletion's request while a hold covers the data", async () => {
     held.add("ada");
     const ada = await keep(site, "ada", personal("ada"));
-    expect(
-      await refusal(deletion(site, { kind: "subject", subject: person("ada") }, { holds })),
-    ).toBe("ENCRYPTION_DESTRUCTION_HELD");
+    expect(await refusal(deletePerson(site, "ada", site.service({ holds })))).toBe(
+      "ENCRYPTION_DESTRUCTION_HELD",
+    );
     await site.service({ holds }).completeDestructions();
     expect(await opened(site.service({ holds }).open(ada))).toBe("text of ada");
   });
@@ -468,8 +552,9 @@ describe.sequential("legal holds (ADR 0083 §1)", () => {
   it("keeps the key when the hold comes after the deletion, says so, and destroys it when released", async () => {
     const ben = await keep(site, "ben", personal("ben"));
     const cat = await keep(site, "cat", personal("cat"));
-    await deletePerson(site, "ben");
-    await deletePerson(site, "cat");
+    const deleting = await runningService(site);
+    await deletePerson(site, "ben", deleting);
+    await deletePerson(site, "cat", deleting);
     held.add("ben");
     // A process that starts now, as after a crash, and one that is asked again.
     const service = site.service({ holds });
@@ -485,6 +570,87 @@ describe.sequential("legal holds (ADR 0083 §1)", () => {
       held: 0,
     });
     expect(await opened(service.open(ben))).toBe("shredded");
+    expect((await diagnose(site)).destructions).toEqual({ held: 0, overdue: 0, pending: 0 });
+  });
+});
+
+describe.sequential("a deletion and what finishes deletions, at the same time", () => {
+  /** As the registry will hold them (plan task 47): under one lock, until the transaction ends. */
+  const locking: HoldCheck = {
+    covers: async (db) => {
+      await db.query("SELECT pg_advisory_xact_lock(47)");
+      return false;
+    },
+  };
+
+  it("never wait for each other for ever: finishing gives way, and goes on afterwards", async () => {
+    const site = await installation();
+    let clock = Date.now();
+    const service = await runningService(site, {
+      holds: locking,
+      limits: { destructionLockMs: 500 },
+      now: () => clock,
+    });
+    const ada = await keep(site, "ada", personal("ada"));
+    const ben = await keep(site, "ben", personal("ben"));
+    const cat = await keep(site, "cat", personal("cat"));
+    await deletePerson(site, "ada", service);
+
+    const client = await site.pool.connect();
+    try {
+      const ask = (id: string) =>
+        service.requestDestruction(client, {
+          deletionId: randomUUID(),
+          domain: contact,
+          target: { kind: "subject", subject: person(id) },
+        });
+      await client.query("BEGIN");
+      await ask("ben");
+      // Ada's deletion is finished on the connection that opens keys, and waits for the lock this
+      // transaction holds. Cat's request then needs that connection, because the keys are due again.
+      const finishing = refusal(service.completeDestructions());
+      clock += 6 * 60_000;
+      await ask("cat");
+      expect(await finishing).toBe("ENCRYPTION_UNAVAILABLE database");
+      await client.query("COMMIT");
+    } finally {
+      client.release();
+    }
+    expect(new Set((await service.completeDestructions()).destroyed)).toEqual(
+      new Set([ada, ben, cat].map(({ envelope }) => keyRef(envelope))),
+    );
+  });
+});
+
+describe.sequential("a request that was changed (ADR 0081 §9)", () => {
+  it("lets nothing encrypted be read, because nobody can say whose keys must go", async () => {
+    const site = await installation();
+    const deleting = await runningService(site);
+    const cat = await keep(site, "cat", personal("cat"));
+    await deletePerson(site, "ada", deleting);
+    await deletePerson(site, "ben", deleting);
+    const { adminUrl } = site.database;
+    const rows = await query<{ id: string; token: string; sealed_target: string }>(
+      adminUrl,
+      "SELECT id, token, sealed_target FROM ekklesia_core_key_destruction ORDER BY requested_at",
+    );
+    const [ada, ben] = rows;
+    if (ada === undefined || ben === undefined) throw new Error("Two deletions wait.");
+    const change = (column: "token" | "sealed_target", value: string) =>
+      query(adminUrl, `UPDATE ekklesia_core_key_destruction SET ${column} = $2 WHERE id = $1`, [
+        ada.id,
+        value,
+      ]);
+    for (const [column, value] of [
+      // Another row's, and one of the right form that no key made.
+      ["sealed_target", ben.sealed_target],
+      ["token", `${ada.token.slice(0, -4)}AAAA`],
+    ] as const) {
+      await change(column, value);
+      expect(await refusal(site.service().open(cat))).toBe("ENCRYPTION_UNAVAILABLE key-corrupt");
+      await change(column, ada[column]);
+    }
+    expect(await reads(site, cat)).toBe("text of cat");
     expect((await diagnose(site)).destructions).toEqual({ held: 0, overdue: 0, pending: 0 });
   });
 });
@@ -543,7 +709,7 @@ describe.sequential("a process killed while it destroys a key (ADR 0083 §1)", (
 
   it("after the deletion committed, before the ledger: the key is destroyed at the next start, once", async () => {
     const ada = await keep(site, "ada", personal("ada"));
-    const deletionId = await deletePerson(site, "ada");
+    await deletePerson(site, "ada");
     await killedAt(
       "SELECT id FROM ekklesia_core_key WHERE purpose = 'domain' AND domain = 'person.contact' FOR UPDATE",
       [],
@@ -555,13 +721,13 @@ describe.sequential("a process killed while it destroys a key (ADR 0083 §1)", (
     expect(await listedKeys(site)).toEqual([keyRef(ada.envelope)]);
     await expectCopiesMatch(site);
     expect(await destroyedInAudit(site)).toMatchObject([
-      { deletionId, keyId: keyRef(ada.envelope), sequence: 1 },
+      { keyId: keyRef(ada.envelope), sequence: 1 },
     ]);
   });
 
   it("after the ledger, before the key was erased: it is erased, and entered once", async () => {
     const ben = await keep(site, "ben", personal("ben"));
-    const deletionId = await deletePerson(site, "ben");
+    await deletePerson(site, "ben");
     await killedAt(
       "SELECT id FROM ekklesia_core_key WHERE id = $1 FOR UPDATE",
       [keyRef(ben.envelope)],
@@ -581,7 +747,6 @@ describe.sequential("a process killed while it destroys a key (ADR 0083 §1)", (
     expect(listed.filter((id) => id === keyRef(ben.envelope))).toHaveLength(1);
     await expectCopiesMatch(site);
     expect((await destroyedInAudit(site)).at(-1)).toMatchObject({
-      deletionId,
       keyId: keyRef(ben.envelope),
       sequence: 2,
     });
@@ -604,7 +769,8 @@ describe.sequential("a process killed while it destroys a key (ADR 0083 §1)", (
     const people = ["dan", "eve", "fay", "gus"];
     const values = [];
     for (const id of people) values.push(await keep(site, id, personal(id)));
-    for (const id of people) await deletePerson(site, id);
+    const deleting = await runningService(site);
+    for (const id of people) await deletePerson(site, id, deleting);
     const outputs = await Promise.all(Array.from({ length: 4 }, () => child().ended));
     expect(outputs).toEqual(Array.from({ length: 4 }, () => "completed\n"));
     for (const value of values) expect(await reads(site, value)).toBe("shredded");
@@ -692,7 +858,7 @@ describe.sequential("restoring a backup (ADR 0081 §9)", () => {
     await deletePerson(site, "ben");
     await running.completeDestructions();
     await copyFile(old, ledgerFile(site));
-    await deletePerson(site, "cat");
+    await deletePerson(site, "cat", running);
     expect(await refusal(running.completeDestructions())).toBe(
       "ENCRYPTION_UNAVAILABLE ledger-behind",
     );

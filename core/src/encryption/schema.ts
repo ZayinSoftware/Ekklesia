@@ -141,8 +141,10 @@ export const ekklesiaCoreKey = pgTable(
 /**
  * The deletions whose keys must be destroyed (ADR 0083 §1). A deletion adds its row in its own
  * transaction, so a deletion that rolls back leaves nothing here. After it commits, a worker checks
- * legal holds again, enters each key in the destroyed-key ledger, erases it, and completes the row,
- * which then no longer says whose keys they were.
+ * legal holds again, enters each key in the destroyed-key ledger, erases it, and completes the row.
+ *
+ * **A row never says whose keys they are**, or of which kind of record: that is sealed
+ * (`destruction-seal.ts`), and gone once the row is complete.
  *
  * It is a row of its own, not a mark on the key's row, so that a deletion never holds a lock that
  * other key work waits for.
@@ -151,16 +153,11 @@ export const ekklesiaCoreKeyDestruction = pgTable(
   "ekklesia_core_key_destruction",
   {
     id: uuid("id").primaryKey(),
-    /** The deletion that asked: an opaque id, for the deletion's own record. */
-    deletionId: uuid("deletion_id").notNull(),
-    owner: text("owner").notNull(),
-    domain: text("domain").notNull(),
-    dataClass: text("data_class").notNull(),
-    /** What is destroyed: every key of one subject, one record, or one stored object. */
-    scope: text("scope").notNull(),
-    subjectType: text("subject_type"),
-    subjectId: text("subject_id"),
-    recordId: text("record_id"),
+    /** The same for the same data, so that it is asked for once, and gets no new key meanwhile. */
+    token: text("token"),
+    /** What is destroyed, every key of one subject, one record, or one stored object, and the id of
+     * the deletion that asked. */
+    sealedTarget: text("sealed_target"),
     requestedAt: timestamp("requested_at", { withTimezone: true }).defaultNow().notNull(),
     /** Set while a legal hold covers the data: the keys stay until it is released. */
     heldAt: timestamp("held_at", { withTimezone: true }),
@@ -168,16 +165,10 @@ export const ekklesiaCoreKeyDestruction = pgTable(
     keysDestroyed: integer("keys_destroyed"),
   },
   (table) => [
-    uniqueIndex("ekklesia_core_key_destruction_subject_uidx")
-      .on(table.owner, table.domain, table.dataClass, table.subjectType, table.subjectId)
-      .where(sql`${table.scope} = 'subject' and ${table.completedAt} is null`),
-    uniqueIndex("ekklesia_core_key_destruction_record_uidx")
-      .on(table.scope, table.owner, table.domain, table.dataClass, table.recordId)
-      .where(sql`${table.scope} in ('record', 'object') and ${table.completedAt} is null`),
-    index("ekklesia_core_key_destruction_deletion_idx").on(table.deletionId),
+    uniqueIndex("ekklesia_core_key_destruction_token_uidx").on(table.token),
     check(
-      "ekklesia_core_key_destruction_reference_check",
-      sql`${table.scope} in ('subject', 'record', 'object') and (${table.subjectType} is not null) = (${table.scope} = 'subject' and ${table.completedAt} is null) and (${table.subjectId} is not null) = (${table.scope} = 'subject' and ${table.completedAt} is null) and (${table.recordId} is not null) = (${table.scope} in ('record', 'object') and ${table.completedAt} is null)`,
+      "ekklesia_core_key_destruction_sealed_check",
+      sql`(${table.token} is null) = (${table.completedAt} is not null) and (${table.sealedTarget} is null) = (${table.completedAt} is not null) and (${table.token} is null or ${table.token} like 'ekt1.%') and (${table.sealedTarget} is null or ${table.sealedTarget} like 'ekx1.%')`,
     ),
     check(
       "ekklesia_core_key_destruction_state_check",

@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { recordEncryptionKeyDestroyed } from "./audit.js";
 import {
   assertEncryptionRecordId,
@@ -18,6 +17,7 @@ import {
   lockPendingDestruction,
   readKeysToDestroy,
   readPendingDestructions,
+  type StoredDestruction,
 } from "./ledger-store.js";
 import { type EncryptionQueryable, inKeyTransaction, readActiveDomainKey } from "./store.js";
 
@@ -25,9 +25,10 @@ import { type EncryptionQueryable, inKeyTransaction, readActiveDomainKey } from 
  * Destroying keys, in two phases (ADR 0083 §1), so that a key is never destroyed for a deletion that
  * did not happen, or for data a legal hold covers:
  *
- * 1. **In the deletion's own transaction**, the hold check passes and the destruction is asked for.
- *    Nothing is entered in the ledger and nothing is erased. If the deletion rolls back, nothing is
- *    pending, and the data stays readable.
+ * 1. **In the deletion's own transaction**, the hold check passes and the destruction is asked for, in a
+ *    row that says nothing readable of whose it is (`destruction-seal.ts`). Nothing is entered in the
+ *    ledger and nothing is erased. If the deletion rolls back, nothing is pending, and the data stays
+ *    readable.
  * 2. **After it commits**, holds are checked again, each key is entered in the ledger file, which is
  *    flushed to disk, and only then is its material erased.
  *
@@ -43,8 +44,7 @@ export interface DestructionRequest {
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
-function checkedRequest(request: DestructionRequest): DestructionRequest {
-  const { deletionId, target } = request;
+export function assertDestructionRequest({ deletionId, target }: DestructionRequest): void {
   if (typeof deletionId !== "string" || !uuidPattern.test(deletionId)) {
     throw new EncryptionError("ENCRYPTION_INPUT_INVALID");
   }
@@ -53,20 +53,20 @@ function checkedRequest(request: DestructionRequest): DestructionRequest {
   } else {
     assertEncryptionRecordId(target.recordId);
   }
-  return request;
 }
 
-/** Phase one, on the deletion's own connection, inside its transaction. */
+/** Phase one, on the deletion's own connection, inside its transaction. `stored` is the request, sealed
+ * before this: once the hold registry is locked, nothing here waits for a key. */
 export async function requestKeyDestruction(
   transaction: EncryptionQueryable,
   holds: HoldCheck,
-  request: DestructionRequest,
+  { domain, target }: DestructionRequest,
+  stored: StoredDestruction,
 ): Promise<void> {
-  const { deletionId, domain, target } = checkedRequest(request);
   if (await holds.covers(transaction, { domain, target })) {
     throw new EncryptionError("ENCRYPTION_DESTRUCTION_HELD");
   }
-  await insertDestruction(transaction, { deletionId, domain, id: randomUUID(), target });
+  await insertDestruction(transaction, stored);
 }
 
 export interface DestructionPass {
@@ -76,18 +76,33 @@ export interface DestructionPass {
   readonly held: number;
 }
 
+/** What finishing destructions needs of the keyring. */
+export interface KeyDestructionTools {
+  readonly ledger: KeyLedger;
+  readonly holds: HoldCheck;
+  /** What a stored request is about, opened on the connection it was read on. */
+  open(db: EncryptionQueryable, stored: StoredDestruction): Promise<DestructionRequest>;
+  /**
+   * How long finishing one deletion waits for a lock. A deletion that names several things holds the
+   * hold registry's lock while it waits for a key, and keys are opened on the connection this runs on.
+   * PostgreSQL cannot see that the two wait for each other, so this one gives way; the next pass goes on.
+   */
+  readonly lockTimeoutMs: number;
+}
+
 async function completeOne(
   db: EncryptionQueryable,
-  ledger: KeyLedger,
-  holds: HoldCheck,
+  tools: KeyDestructionTools,
   id: string,
 ): Promise<{ readonly destroyed: readonly string[]; readonly held: boolean }> {
+  const { holds, ledger, lockTimeoutMs } = tools;
   return inKeyTransaction(db, async () => {
+    await db.query("SELECT set_config('lock_timeout', $1, true)", [`${lockTimeoutMs}ms`]);
     // One process at a time from here on, so each key is entered in the ledger once.
     await lockLedger(db);
-    const pending = await lockPendingDestruction(db, id);
-    if (pending === undefined) return { destroyed: [], held: false };
-    const { domain, target } = pending;
+    const stored = await lockPendingDestruction(db, id);
+    if (stored === undefined) return { destroyed: [], held: false };
+    const { domain, target } = await tools.open(db, stored);
     if (await holds.covers(db, { domain, target })) {
       await holdDestruction(db, id);
       return { destroyed: [], held: true };
@@ -95,7 +110,7 @@ async function completeOne(
     // Making a key in this domain waits for this lock, and then finds the destruction and refuses. So
     // no key of this subject or record can be made after the ones read here.
     await readActiveDomainKey(db, domain, { lock: true });
-    const keys = await readKeysToDestroy(db, pending);
+    const keys = await readKeysToDestroy(db, { domain, target });
     const entries = await ledger.enter(
       db,
       keys.map((key) => ({
@@ -111,7 +126,7 @@ async function completeOne(
       keys.map((key) => key.id),
     );
     for (const entry of entries) {
-      await recordEncryptionKeyDestroyed(db, entry, pending.deletionId);
+      await recordEncryptionKeyDestroyed(db, entry);
     }
     await completeDestruction(db, id, destroyed.length);
     return { destroyed, held: false };
@@ -121,13 +136,12 @@ async function completeOne(
 /** Phase two, for every deletion that has committed. Each is completed in a transaction of its own. */
 export async function completeKeyDestructions(
   db: EncryptionQueryable,
-  ledger: KeyLedger,
-  holds: HoldCheck,
+  tools: KeyDestructionTools,
 ): Promise<DestructionPass> {
   const destroyed: string[] = [];
   let held = 0;
   for (const id of await readPendingDestructions(db)) {
-    const result = await completeOne(db, ledger, holds, id);
+    const result = await completeOne(db, tools, id);
     destroyed.push(...result.destroyed);
     if (result.held) held += 1;
   }

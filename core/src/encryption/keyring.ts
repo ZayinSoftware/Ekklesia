@@ -4,13 +4,22 @@ import { type EncryptionEnvironment, encryptionActivationFor } from "./activatio
 import { recordEncryptionKeyCreated, recordEncryptionKeyRotated } from "./audit.js";
 import { encryptionKey, generateKeyBytes } from "./cipher.js";
 import {
+  assertDestructionRequest,
   completeKeyDestructions,
   type DestructionPass,
   type DestructionRequest,
   requestKeyDestruction,
 } from "./destruction.js";
+import {
+  DESTRUCTION_DOMAIN,
+  DESTRUCTION_FIELD,
+  destructionToken,
+  openDestruction,
+  sealDestruction,
+} from "./destruction-seal.js";
 import { openStoredDomainKey } from "./domain-key.js";
 import { type EncryptionDomain, encryptionDomainName } from "./domains.js";
+import { parseEnvelope } from "./envelope.js";
 import {
   EncryptionError,
   type EncryptionUnavailableReason,
@@ -25,6 +34,7 @@ import {
   isValueKeyPurpose,
   type StoredKeyIdentity,
   type StoredKeyPurpose,
+  type UsableKey,
   unwrapKey,
   wrapKey,
   wrappingAad,
@@ -32,7 +42,12 @@ import {
 import { createKeyLedger, type LedgerEvidenceInput, type LedgerReconciliation } from "./ledger.js";
 import type { LedgerFile } from "./ledger-file.js";
 import type { LedgerFinding, LedgerProblem } from "./ledger-reconcile.js";
-import { isDestructionPending, readLedgerCopyEntry } from "./ledger-store.js";
+import {
+  type DestructionTarget,
+  isDestructionPending,
+  readLedgerCopyEntry,
+  type StoredDestruction,
+} from "./ledger-store.js";
 import { type EncryptionKeyProvider, EncryptionProviderError } from "./provider.js";
 import {
   DATA_KEY_MAX_USES,
@@ -106,23 +121,20 @@ export interface KeyringLimits extends DataKeyLimits {
   readonly cachedDataKeys: number;
   /** How many keys one transaction wraps again when a domain key is rotated. */
   readonly rewrapBatch: number;
+  /** How long finishing a deletion waits for a lock (`destruction.ts`). */
+  readonly destructionLockMs: number;
 }
 
 export const KEYRING_LIMITS: KeyringLimits = Object.freeze({
   block: 128,
   cachedDataKeys: 500,
+  destructionLockMs: 10_000,
   failureLifetimeMs: 10_000,
   keyLifetimeMs: 5 * 60_000,
   maxAgeMs: 365 * 24 * 60 * 60_000,
   maxUses: DATA_KEY_MAX_USES,
   rewrapBatch: 200,
 });
-
-/** A key ready to use for its one purpose. */
-export interface UsableKey {
-  readonly id: string;
-  readonly key: KeyObject;
-}
 
 interface CachedKey extends UsableKey {
   readonly stored: StoredKey;
@@ -246,6 +258,9 @@ function subjectOf(target: KeyTarget) {
   return target.purpose === "data" ? undefined : target.subject;
 }
 
+const lookupKeyName = (domain: EncryptionDomain, field: string): string =>
+  JSON.stringify([encryptionDomainName(domain), domain.dataClass, field]);
+
 export function createKeyring(options: KeyringOptions): Keyring {
   const { environment, holds, provider } = options;
   const now = options.now ?? (() => Date.now());
@@ -291,6 +306,9 @@ export function createKeyring(options: KeyringOptions): Keyring {
     | { readonly expiresAt: number; readonly result: StoredRootKey | EncryptionError }
     | undefined;
   let reconciled = false;
+  /** The root key while it is checked and trusted for one thing only: finishing destructions, before
+   * anything else may be read. */
+  let finishingUnder: StoredRootKey | undefined;
 
   const reportFault = (reason: EncryptionUnavailableReason): void => {
     if (!KEY_FAULTS.has(reason) || reported === reason) return;
@@ -339,11 +357,30 @@ export function createKeyring(options: KeyringOptions): Keyring {
     return ledger;
   };
 
+  const finishDestructions = async (db: EncryptionQueryable): Promise<DestructionPass> => {
+    const pass = await completeKeyDestructions(db, {
+      holds,
+      ledger: usableLedger(),
+      lockTimeoutMs: limits.destructionLockMs,
+      open: openWaiting,
+    });
+    forget(pass.destroyed);
+    return pass;
+  };
+
   /** Finishes and repeats every destruction (ADR 0081 §9, step 4; ADR 0083 §1, step 3). */
-  const applyDestructions = async (db: EncryptionQueryable): Promise<readonly string[]> => {
-    const pass = await completeKeyDestructions(db, usableLedger(), holds);
+  const applyDestructions = async (
+    db: EncryptionQueryable,
+    held: StoredRootKey,
+  ): Promise<readonly string[]> => {
+    finishingUnder = held;
+    try {
+      await finishDestructions(db);
+    } finally {
+      finishingUnder = undefined;
+    }
     const again = await usableLedger().eraseListed(db);
-    forget([...pass.destroyed, ...again]);
+    forget(again);
     return again;
   };
 
@@ -355,13 +392,14 @@ export function createKeyring(options: KeyringOptions): Keyring {
   };
 
   const root = async (db: EncryptionQueryable): Promise<StoredRootKey> => {
+    if (finishingUnder !== undefined) return finishingUnder;
     const recent = recentRoot();
     if (recent !== undefined) return recent;
     try {
       const result = await checkRoot(db);
       if (!reconciled) {
         await usableLedger().reconcile(db);
-        await applyDestructions(db);
+        await applyDestructions(db, result);
         reconciled = true;
       }
       readiness = { expiresAt: now() + limits.keyLifetimeMs, result };
@@ -382,6 +420,10 @@ export function createKeyring(options: KeyringOptions): Keyring {
   ): Promise<StoredRootKey> => {
     const held = await root(db);
     if (stored.wrappedBy === held.id) return held;
+    if (finishingUnder !== undefined) {
+      finishingUnder = await checkRoot(db);
+      return finishingUnder;
+    }
     readiness = undefined;
     return root(db);
   };
@@ -542,6 +584,51 @@ export function createKeyring(options: KeyringOptions): Keyring {
     }
   };
 
+  /** One field's lookup key, if it has one. Only reads, so it can run inside a transaction. */
+  const existingLookupKey = async (
+    db: EncryptionQueryable,
+    domain: EncryptionDomain,
+    field: string,
+  ): Promise<CachedKey | undefined> => {
+    const name = lookupKeyName(domain, field);
+    const opened = lookupKeys.get(name);
+    if (opened !== undefined) return opened;
+    const stored = await readLookupKey(db, domain, field);
+    return stored === undefined
+      ? undefined
+      : remember(lookupKeys, stored, await usableKey(db, stored), name);
+  };
+
+  /** As `existingLookupKey`, and makes it when it is first needed: never inside a transaction. */
+  const openLookupKey = async (
+    db: EncryptionQueryable,
+    domain: EncryptionDomain,
+    field: string,
+  ): Promise<CachedKey> => {
+    const existing = await existingLookupKey(db, domain, field);
+    if (existing !== undefined) return existing;
+    const stored = await underDomainKey(db, domain, async (domainKey) => {
+      const already = await readLookupKey(db, domain, field);
+      if (already !== undefined) return already;
+      const identity = newKey(domain, "lookup", 1, domainKey.id, { fieldId: field });
+      const bytes = generateKeyBytes();
+      try {
+        const made: StoredKey = {
+          ...identity,
+          checkValue: undefined,
+          state: "active",
+          wrappedKey: wrapKey(domainKey.key, bytes, wrappingAad(identity)),
+        };
+        await insertKey(db, made);
+        await recordEncryptionKeyCreated(db, domain, identity);
+        return made;
+      } finally {
+        bytes.fill(0);
+      }
+    });
+    return remember(lookupKeys, stored, await usableKey(db, stored), lookupKeyName(domain, field));
+  };
+
   /** Refuses anything new for what a committed deletion covers (ADR 0083 §1). */
   const refuseIfDeleted = async (
     db: EncryptionQueryable,
@@ -549,9 +636,17 @@ export function createKeyring(options: KeyringOptions): Keyring {
     target: KeyTarget,
   ): Promise<void> => {
     if (target.purpose === "data") return;
-    const record =
-      target.purpose === "subject" ? undefined : { id: target.recordId, kind: target.purpose };
-    if (await isDestructionPending(db, domain, { record, subject: target.subject })) {
+    const { subject } = target;
+    const covered: DestructionTarget[] = [];
+    if (subject !== undefined) covered.push({ kind: "subject", subject });
+    if (target.purpose !== "subject") {
+      covered.push({ kind: target.purpose, recordId: target.recordId });
+    }
+    const key = await existingLookupKey(db, DESTRUCTION_DOMAIN, DESTRUCTION_FIELD);
+    // Without that key, nobody's deletion was ever asked for: it is saved before the first one commits.
+    if (key === undefined) return;
+    const tokens = covered.map((one) => destructionToken(key, domain, one));
+    if (await isDestructionPending(db, tokens)) {
       throw new EncryptionError("ENCRYPTION_KEY_DESTROYED");
     }
   };
@@ -646,6 +741,42 @@ export function createKeyring(options: KeyringOptions): Keyring {
     }
   };
 
+  const keyToEncrypt = (domain: EncryptionDomain, target: KeyTarget): Promise<UsableKey> =>
+    guarded(async () => {
+      const name = targetName(domain, target);
+      for (;;) {
+        // As for decrypting: a key is used only while the root key's check is recent.
+        if (recentRoot() === undefined) await connection.run(root);
+        const reservation = reservations.get(name);
+        const key = reservation === undefined ? undefined : valueKeys.get(reservation.keyId);
+        if (reservation !== undefined && reservation.remaining > 0 && key !== undefined) {
+          // Counted here, with no await between the check and the use.
+          reservation.remaining -= 1;
+          return key;
+        }
+        // One refill at a time for each target; everyone waiting then takes from what it reserved.
+        let refilling = refills.get(name);
+        if (refilling === undefined) {
+          refilling = connection
+            .run((db) => refill(db, domain, target))
+            .finally(() => refills.delete(name));
+          refills.set(name, refilling);
+        }
+        await refilling;
+      }
+    });
+
+  const ownLookupKey = (domain: EncryptionDomain, field: string): Promise<UsableKey> =>
+    guarded(async () => {
+      const hit =
+        recentRoot() === undefined ? undefined : lookupKeys.get(lookupKeyName(domain, field));
+      if (hit !== undefined) return hit;
+      return connection.run(async (db) => {
+        await root(db);
+        return openLookupKey(db, domain, field);
+      });
+    });
+
   const belongs = (
     domain: EncryptionDomain,
     stored: Pick<StoredKeyIdentity, "dataClass" | "domain" | "owner" | "purpose">,
@@ -654,6 +785,33 @@ export function createKeyring(options: KeyringOptions): Keyring {
     stored.owner === domain.owner &&
     stored.domain === domain.id &&
     stored.dataClass === domain.dataClass;
+
+  /** What a deletion's request is about. A row that was changed, or whose key is damaged, cannot say
+   * whose keys must go, and then nothing encrypted is read (ADR 0081 §9). It makes no key: this runs in
+   * the transaction that destroys some. */
+  const openWaiting = async (
+    db: EncryptionQueryable,
+    { id, sealed, token }: StoredDestruction,
+  ): Promise<DestructionRequest> => {
+    const { keyRef } = parseEnvelope(sealed);
+    const stored = valueKeys.get(keyRef)?.stored ?? (await readKey(db, keyRef));
+    if (
+      stored === undefined ||
+      stored.state === "destroyed" ||
+      !belongs(DESTRUCTION_DOMAIN, stored)
+    ) {
+      throw new EncryptionError("INTEGRITY_FAILURE");
+    }
+    const request = openDestruction(await openKey(db, stored), id, sealed);
+    const lookup = await existingLookupKey(db, DESTRUCTION_DOMAIN, DESTRUCTION_FIELD);
+    if (
+      lookup === undefined ||
+      destructionToken(lookup, request.domain, request.target) !== token
+    ) {
+      throw new EncryptionError("INTEGRITY_FAILURE");
+    }
+    return request;
+  };
 
   /** Wraps a domain's keys again under its active domain key, one batch in each transaction, until no
    * earlier version wraps any. */
@@ -690,30 +848,7 @@ export function createKeyring(options: KeyringOptions): Keyring {
         if (recentRoot() === undefined) await connection.run(root);
       }),
 
-    encryptingKey: (domain: EncryptionDomain, target: KeyTarget) =>
-      guarded(async () => {
-        const name = targetName(domain, target);
-        for (;;) {
-          // As for decrypting: a key is used only while the root key's check is recent.
-          if (recentRoot() === undefined) await connection.run(root);
-          const reservation = reservations.get(name);
-          const key = reservation === undefined ? undefined : valueKeys.get(reservation.keyId);
-          if (reservation !== undefined && reservation.remaining > 0 && key !== undefined) {
-            // Counted here, with no await between the check and the use.
-            reservation.remaining -= 1;
-            return key;
-          }
-          // One refill at a time for each target; everyone waiting then takes from what it reserved.
-          let refilling = refills.get(name);
-          if (refilling === undefined) {
-            refilling = connection
-              .run((db) => refill(db, domain, target))
-              .finally(() => refills.delete(name));
-            refills.set(name, refilling);
-          }
-          await refilling;
-        }
-      }),
+    encryptingKey: keyToEncrypt,
 
     decryptingKey: (domain: EncryptionDomain, id: string) =>
       guarded(async () => {
@@ -734,39 +869,7 @@ export function createKeyring(options: KeyringOptions): Keyring {
         });
       }),
 
-    lookupKey: (domain: EncryptionDomain, field: string) =>
-      guarded(async () => {
-        const name = JSON.stringify([encryptionDomainName(domain), domain.dataClass, field]);
-        const hit = recentRoot() === undefined ? undefined : lookupKeys.get(name);
-        if (hit !== undefined) return hit;
-        return connection.run(async (db) => {
-          await root(db);
-          const opened = lookupKeys.get(name);
-          if (opened !== undefined) return opened;
-          const stored =
-            (await readLookupKey(db, domain, field)) ??
-            (await underDomainKey(db, domain, async (domainKey) => {
-              const already = await readLookupKey(db, domain, field);
-              if (already !== undefined) return already;
-              const identity = newKey(domain, "lookup", 1, domainKey.id, { fieldId: field });
-              const bytes = generateKeyBytes();
-              try {
-                const made: StoredKey = {
-                  ...identity,
-                  checkValue: undefined,
-                  state: "active",
-                  wrappedKey: wrapKey(domainKey.key, bytes, wrappingAad(identity)),
-                };
-                await insertKey(db, made);
-                await recordEncryptionKeyCreated(db, domain, identity);
-                return made;
-              } finally {
-                bytes.fill(0);
-              }
-            }));
-          return remember(lookupKeys, stored, await usableKey(db, stored), name);
-        });
-      }),
+    lookupKey: ownLookupKey,
 
     keyStates: (ids: readonly string[]) =>
       guarded(() =>
@@ -781,9 +884,14 @@ export function createKeyring(options: KeyringOptions): Keyring {
     },
 
     requestDestruction: async (transaction: EncryptionQueryable, request: DestructionRequest) => {
-      // Not on this connection: it belongs to the deletion. Whether encryption is available is not
-      // asked either, because what is pending is finished once it is.
-      await requestKeyDestruction(transaction, holds, request);
+      assertDestructionRequest(request);
+      const id = randomUUID();
+      const lookup = await ownLookupKey(DESTRUCTION_DOMAIN, DESTRUCTION_FIELD);
+      const token = destructionToken(lookup, request.domain, request.target);
+      const key = await keyToEncrypt(DESTRUCTION_DOMAIN, { purpose: "data" });
+      const sealed = sealDestruction(key, id, request);
+      // Not on this connection: it belongs to the deletion.
+      await requestKeyDestruction(transaction, holds, request, { id, sealed, token });
     },
 
     completeDestructions: () =>
@@ -791,9 +899,7 @@ export function createKeyring(options: KeyringOptions): Keyring {
         connection.run(async (db) => {
           await root(db);
           try {
-            const pass = await completeKeyDestructions(db, usableLedger(), holds);
-            forget(pass.destroyed);
-            return pass;
+            return await finishDestructions(db);
           } catch (error) {
             // The ledger's file is not the one this process verified: its next use compares the
             // copies again before anything else.
@@ -838,9 +944,9 @@ export function createKeyring(options: KeyringOptions): Keyring {
     reconcileLedger: (input: LedgerEvidenceInput & { readonly accept?: SecurityAuditOperator }) =>
       guarded(() =>
         connection.run(async (db) => {
-          await checkRoot(db);
+          const held = await checkRoot(db);
           const result = await usableLedger().reconcile(db, input);
-          const erased = await applyDestructions(db);
+          const erased = await applyDestructions(db, held);
           reconciled = true;
           readiness = undefined;
           return Object.freeze({ ...result, keysErased: erased.length });

@@ -30,7 +30,7 @@ included, or from the host's administrator, and it is **not** end-to-end encrypt
 | Creating and rotating the root key | `core/src/encryption/root-key.ts`, `pnpm encryption:root-key` |
 | Tokens to find a value by | `core/src/encryption/lookup.ts` |
 | Moving stored values to new keys | `core/src/encryption/reencryption.ts` |
-| Destroying keys, and finishing what was interrupted | `core/src/encryption/destruction.ts`, `destruction-worker.ts` |
+| Destroying keys, and finishing what was interrupted | `core/src/encryption/destruction.ts`, `destruction-worker.ts`; how a request waits, sealed, in `destruction-seal.ts` |
 | The ledger of destroyed keys | `core/src/encryption/ledger.ts`; its format in `ledger-format.ts`, its file in `ledger-file.ts`, comparing copies in `ledger-reconcile.ts` |
 | Whether a legal hold keeps a key | `core/src/encryption/holds.ts`, a stub until plan task 47 |
 | Whether it may be used at all | `core/src/encryption/activation.ts` |
@@ -228,8 +228,9 @@ await transaction(async (tx) => {
 await encryption.completeDestructions();
 ```
 
-1. **In the deletion's own transaction** the request checks legal holds and is stored. If the deletion
-   rolls back, nothing happened and everything stays readable.
+1. **In the deletion's own transaction** the request is sealed, checks legal holds, and is stored. If the
+   deletion rolls back, nothing happened and everything stays readable. While encryption is unavailable
+   the request is refused, and the deletion with it: try it again later.
 2. **After it commits**, `completeDestructions` checks the holds again, enters each key in the ledger,
    flushes the ledger's file to disk, and only then erases the key. Its row stays as a tombstone that
    names no person and no record.
@@ -238,6 +239,13 @@ If the process stops anywhere in between, the API's worker finishes within a min
 finishes at its first use of a key, before it reads anything. From the moment the deletion commits,
 nothing new is encrypted for what was deleted. A hold placed in between keeps the key until it is
 released.
+
+**What waits says nothing of whose it is.** A hold can keep a request for years, in every backup. Its row
+shows that something waits, since when, and whether it is held; what is to be destroyed and the
+deletion's id are sealed, under a key of Core's own. A token takes the place of the target, so that the
+same thing is asked for once and gets no new key meanwhile. Once the keys are gone, both are too. If a
+row was changed, or its key is damaged, nobody can say whose keys must go: then nothing encrypted is
+read (`key-corrupt`).
 
 A subject's destruction covers that subject's keys **in one domain**: a deletion asks once for each
 domain that holds data about them. Another API process may keep a destroyed key in its memory for up to
@@ -361,7 +369,8 @@ decides so.
 
 ## Changing this
 
-The stored formats (`ekx1.`, `ekw1.`, `ekt1.`, the root key's file, and the ledger) are read for years.
+The stored formats (`ekx1.`, `ekw1.`, `ekt1.`, the root key's file, the ledger, and what waits to be
+destroyed) are read for years.
 **Never change what one of them means.** A new format gets a new prefix, and the old one stays readable.
 The unit tests write the first format out by hand, so that a change to it fails.
 

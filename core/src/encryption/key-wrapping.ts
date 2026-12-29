@@ -22,6 +22,12 @@ export function isValueKeyPurpose(purpose: StoredKeyPurpose): purpose is ValueKe
   return purpose !== "domain" && purpose !== "lookup";
 }
 
+/** A key ready to use for its one purpose. */
+export interface UsableKey {
+  readonly id: string;
+  readonly key: KeyObject;
+}
+
 export interface StoredKeyIdentity {
   readonly id: string;
   readonly purpose: StoredKeyPurpose;

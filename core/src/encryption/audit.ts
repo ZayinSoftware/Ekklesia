@@ -76,7 +76,6 @@ export async function recordEncryptionKeyRotated(
 export async function recordEncryptionKeyDestroyed(
   transaction: EncryptionQueryable,
   entry: LedgerKeyEntry,
-  deletionId: string,
 ): Promise<void> {
   await appendSecurityAuditRecordWith(transaction, {
     action: "encryption.key.destroy",
@@ -84,7 +83,6 @@ export async function recordEncryptionKeyDestroyed(
     metadata: {
       chainHead: entry.hash,
       dataClass: entry.dataClass,
-      deletionId,
       destroyedAt: entry.at,
       domain: `${entry.owner}:${entry.domain}`,
       holdCheck: "no-hold",
