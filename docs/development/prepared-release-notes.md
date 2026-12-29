@@ -80,6 +80,8 @@ taken out again by itself.
   the server looks for new releases of the modules in the catalog, and it installs or removes one when a
   platform owner asks for it ([Modules from the Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
   An installation without systemd, or one not made by the installer, has none of this.
+- The same step adds two units named `ekklesia-<instance>-<id>-setup`, with which a platform owner can
+  open the guided setup from the Dashboard, also on an installation that was made in the terminal.
 - Once an installation has its first modules, `MODULE_1` to `MODULE_9` in the answers file no longer say
   what is installed: a run keeps what is there, and says so, where it used to stop at another pin.
 - Installer commands wait for a change of modules to end, up to 15 minutes, instead of refusing at once.

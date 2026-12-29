@@ -13090,22 +13090,13 @@ report_mount_content() { # <service>
 
 # Where an owner in the Dashboard asks this server to open the guided setup, and is told how to reach it
 # (ADR 0135 §8; deploy/ekklesia-setup, `dashboard`). The API writes in `asked` alone, and only reads
-# `told`: root never reads or replaces a file where the API could have put another.
+# `told`: root never reads or replaces a file where the API could have put another. What listens there is
+# made with what listens for modules (act_module_requests).
 setup_directory() { printf '%s/setup' "$state_directory"; }
 ensure_setup_directory() {
   ensure_directory 755 root:root "$(setup_directory)"
   ensure_directory 700 1000:1000 "$(setup_directory)/asked"
   ensure_directory 750 root:1000 "$(setup_directory)/told"
-}
-
-# remove_setup_units: the pair that listens there, when it is this installation's.
-remove_setup_units() {
-  local unit="${systemd_directory:?}/ekklesia-setup-dashboard"
-  grep -qsxF "DirectoryNotEmpty=$(setup_directory)/asked" "$unit.path" || return 0
-  systemctl disable --now --quiet ekklesia-setup-dashboard.path ||
-    die "ekklesia-setup-dashboard.path could not be stopped and disabled; run this again. Nothing more was removed."
-  rm -f -- "$unit.path" "$unit.service"
-  systemctl daemon-reload || true
 }
 
 # valid_operator_text <text> <maximum>: one line of printable ASCII, without spaces at either end.
@@ -16616,6 +16607,13 @@ root_only_path() {
   done
 }
 
+# root_alone <directory>: it is reached as root_only_path wants, and everything in it is root's too and
+# nobody else's to write. A link's own permissions say nothing.
+root_alone() {
+  [[ -d "$1" ]] && root_only_path "$1" &&
+    [[ -z "$(find "$1" \( \( ! -uid 0 ! -uid "$runner_owner_uid" \) -o \( ! -type l -perm /022 \) \) -print -quit)" ]]
+}
+
 maintenance_runner_directory() { printf '%s/maintenance-runner' "$(backup_directory)"; }
 maintenance_runner_installer() { printf '%s/deploy/ekklesia-install' "$(maintenance_runner_directory)"; }
 # maintenance_runner_listing: the installed revision's `deploy`, one `<mode> <type> <id>\t<path>` line
@@ -16788,7 +16786,8 @@ backup_schedule_content() {
     "${answers[BACKUP_KEEP_WEEKLY]}" "${answers[BACKUP_KEEP_MONTHLY]}" "${answers[BACKUP_KEEP_UPGRADE_DAYS]}"
 }
 
-# units_state <base> <claim file>: whose a timer and its service are. `ours`: the claim names them,
+# units_state <base> <claim file> [<starter>...]: whose a service and what starts it are, its timer when
+# nothing else is named. `ours`: the claim names them,
 # and each that exists is a regular file starting with this installation's header, which systemd
 # loads from there alone. `absent`: neither exists, and systemd loads neither from anywhere else.
 # `foreign`: anything else, which this installation never changes, starts, stops or removes.
@@ -16797,9 +16796,10 @@ backup_schedule_content() {
 maintenance_units_state() { units_state "$(maintenance_unit_base)" "$(maintenance_claim_file)"; }
 anchors_units_state() { units_state "$(anchors_unit_base)" "$(anchors_claim_file)"; }
 units_state() {
-  local base="$1" suffix unit file first claim state=absent
+  local base="$1" suffix unit file first claim state=absent suffixes=(service "${@:3}")
+  (($# > 2)) || suffixes+=(timer)
   claim="$(cat -- "$2" 2>/dev/null)" || claim=""
-  for suffix in service timer "${@:3}"; do
+  for suffix in "${suffixes[@]}"; do
     unit="${base}.${suffix}"
     file="${systemd_directory:?}/${unit}"
     first=""
@@ -16822,10 +16822,11 @@ units_state() {
   printf '%s' "$state"
 }
 
-# units_loaded <base> [path]: systemd loads each from this installation's files alone.
+# units_loaded <base> [<starter>...]: systemd loads each from this installation's files alone.
 units_loaded() {
-  local suffix unit
-  for suffix in service timer "${@:2}"; do
+  local suffix unit suffixes=(service "${@:2}")
+  (($# > 1)) || suffixes+=(timer)
+  for suffix in "${suffixes[@]}"; do
     unit="${1}.${suffix}"
     [[ "$(systemctl show --property=FragmentPath --value -- "$unit" 2>/dev/null)" == "${systemd_directory}/${unit}" &&
       -z "$(systemctl show --property=DropInPaths --value -- "$unit" 2>/dev/null)" ]] || return 1
@@ -16842,18 +16843,19 @@ remove_maintenance_units() {
   rm -rf -- "$(maintenance_runner_directory)" "$(maintenance_runner_directory).next" "$(maintenance_runner_directory).previous"
 }
 
-# remove_units <base> <claim file> [path]: the timer (and the path unit) stopped and disabled, then every
+# remove_units <base> <claim file> [<starter>...]: the timer (or what is named) stopped and disabled, then every
 # file, then the claim, and the claim only once systemd itself answers that the timer is stopped and that it no longer has
 # it. A timer that would not stop, or that systemd still has or does not answer for, keeps the claim,
 # so a second run still finds the pair this installation's and finishes it. A removal interrupted
 # after the files went is reloaded first, so systemd no longer serves files that are gone.
 remove_units() {
-  local base="$1" claim="$2" suffix starters=(timer "${@:3}")
+  local base="$1" claim="$2" suffix starters=("${@:3}")
+  ((${#starters[@]} > 0)) || starters=(timer)
   if [[ -e "$claim" ]]; then
     for suffix in service "${starters[@]}"; do
       [[ -e "${systemd_directory:?}/${base}.${suffix}" ]] && continue
       systemctl daemon-reload ||
-        die "systemd could not reload its units, so whether ${base}.timer is gone is not known; this installation's claim on it stays, and nothing more was removed."
+        die "systemd could not reload its units, so whether ${base}.${starters[0]} is gone is not known; this installation's claim on it stays, and nothing more was removed."
       break
     done
   fi
@@ -16867,10 +16869,10 @@ remove_units() {
     done
     for suffix in "${starters[@]}" service; do rm -f -- "${systemd_directory:?}/${base}.${suffix}"; done
     systemctl daemon-reload ||
-      die "systemd could not reload its units once ${base}.timer and .service were removed; this installation's claim on them stays, so running this again finishes. Nothing more was removed."
+      die "systemd could not reload its units once ${base}.${starters[0]} and .service were removed; this installation's claim on them stays, so running this again finishes. Nothing more was removed."
     ;;
   foreign)
-    die "${base}.timer or .service is not a unit this installation wrote; it was left as it is, and nothing more was removed."
+    die "${base}.${starters[0]} or .service is not a unit this installation wrote; it was left as it is, and nothing more was removed."
     ;;
   esac
   for suffix in "${starters[@]}"; do
@@ -24851,7 +24853,6 @@ command_discard() {
   if command -v systemctl >/dev/null 2>&1; then
     remove_maintenance_units
     remove_module_units
-    remove_setup_units
   fi
   remove_backup_service
   [[ -z "$backup_unit" ]] || remove_backup_mount "$backup_unit"
@@ -27270,13 +27271,89 @@ module_timer_content() {
 
 module_unit_content() { "module_${1}_content"; }
 
+# The guided setup has a pair of its own, which runs the same copy: an owner in the Dashboard can have it
+# opened (ADR 0135 §8), however this installation was installed or upgraded.
+setup_unit_base() { printf 'ekklesia-%s-%s-setup' "$instance" "${install_id:0:8}"; }
+setup_units_claim_file() { printf '%s/setup-units' "$(module_units_directory)"; }
+setup_ready_file() { printf '%s/told/ready' "$(setup_directory)"; }
+
+# Where the guided setup looks for an installation, and nowhere else.
+setup_installations=/etc/ekklesia setup_states=/var/lib/ekklesia
+
+# setup_openable: whether it can be opened with no person at this server. What it then runs as root is a release, which it verifies itself, or this development build's own
+# checkout, and that only while it is root's alone.
+setup_openable() {
+  [[ "$etc_root" == "$setup_installations" && "$state_root" == "$setup_states" ]] &&
+    { [[ "$composition_kind" == release ]] || root_alone "$checkout"; }
+}
+
+setup_service_content() {
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=Opens the guided setup of Ekklesia instance %s for an owner in the Dashboard\n' "$instance"
+  printf 'Wants=network-online.target\nAfter=network-online.target docker.service\nStartLimitIntervalSec=0\n\n'
+  printf '[Service]\nType=oneshot\nUser=root\nExecStart=%s dashboard %s\nTimeoutStartSec=30min\n' \
+    "$(systemd_path "$(module_runner_directory)/deploy/ekklesia-setup")" "$instance"
+}
+
+setup_path_content() {
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=Whether an owner of Ekklesia instance %s wants the guided setup opened\n\n' "$instance"
+  printf '[Path]\nDirectoryNotEmpty=%s\nUnit=%s.service\n\n' "$(systemd_path "$(setup_directory)/asked")" "$(setup_unit_base)"
+  printf '[Install]\nWantedBy=multi-user.target\n'
+}
+
+setup_unit_content() { "setup_${1}_content"; }
+
+# act_setup_units: after the copy that they run is there. The Dashboard offers it from `ready` on.
+act_setup_units() {
+  local base suffix claim
+  base="$(setup_unit_base)"
+  claim="$(setup_units_claim_file)"
+  if ! setup_openable; then
+    remove_setup_units
+    return 0
+  fi
+  [[ "$(units_state "$base" "$claim" path)" != foreign ]] ||
+    die "a unit named ${base}.service or .path exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere); it was left as it is. Remove it, then run the installer again."
+  systemd_path "$(setup_directory)" >/dev/null
+  write_if_changed "$claim" 600 root:root "$base"
+  for suffix in service path; do
+    write_if_changed "${systemd_directory}/${base}.${suffix}" 644 root:root "$(setup_unit_content "$suffix")"
+  done
+  systemctl daemon-reload
+  units_loaded "$base" path ||
+    die "systemd loads ${base}.service or .path from somewhere other than this installation's files, or adds drop-ins to it; nothing was enabled. Remove the other unit or its drop-ins, then run the installer again."
+  systemctl enable --now --quiet "${base}.path" || die "${base}.path could not be started."
+  printf 'ready\n' | write_file "$(setup_ready_file)" 640 0:1000
+}
+
+verify_setup_units() {
+  local base suffix
+  base="$(setup_unit_base)"
+  if ! setup_openable; then
+    [[ ! -e "$(setup_ready_file)" && ! -e "$(setup_units_claim_file)" ]]
+    return
+  fi
+  [[ "$(units_state "$base" "$(setup_units_claim_file)" path)" == ours ]] && units_loaded "$base" path &&
+    [[ -f "$(setup_ready_file)" && "$(systemctl is-enabled -- "${base}.path" 2>/dev/null)" == enabled &&
+      "$(systemctl is-active -- "${base}.path" 2>/dev/null)" == active ]] || return 1
+  for suffix in service path; do
+    cmp -s -- "${systemd_directory}/${base}.${suffix}" <(setup_unit_content "$suffix") || return 1
+  done
+}
+
+remove_setup_units() {
+  rm -f -- "$(setup_ready_file)"
+  remove_units "$(setup_unit_base)" "$(setup_units_claim_file)" path
+}
+
 has_systemd() { command -v systemctl >/dev/null 2>&1; }
 
 module_requests_description() {
   if has_systemd; then
-    printf 'what adds and removes modules when the Dashboard asks'
+    printf 'what adds and removes modules, and opens the guided setup, when the Dashboard asks'
   else
-    printf 'none: this host has no systemd, so modules are not added in the Dashboard'
+    printf 'none: this host has no systemd, so neither modules nor the guided setup are reached from the Dashboard'
   fi
 }
 
@@ -27286,6 +27363,10 @@ inputs_module_requests() {
       module_service_content
       module_path_content
       module_timer_content
+      ! setup_openable || {
+        setup_service_content
+        setup_path_content
+      }
       maintenance_runner_revision
     } | digest_of
   else
@@ -27298,7 +27379,7 @@ act_module_requests() {
   has_systemd || return 0
   base="$(module_unit_base)"
   claim="$(module_units_claim_file)"
-  [[ "$(units_state "$base" "$claim" path)" != foreign ]] ||
+  [[ "$(units_state "$base" "$claim" timer path)" != foreign ]] ||
     die "a unit named ${base}.service, .timer or .path exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere); it was left as it is. Remove it, then run the installer again."
   # Called plainly, before anything is written: a die inside the units' $(...) would end only that.
   systemd_path "$(module_runner_directory)/deploy/ekklesia-install" >/dev/null
@@ -27313,12 +27394,13 @@ act_module_requests() {
     write_if_changed "${systemd_directory}/${base}.${suffix}" 644 root:root "$(module_unit_content "$suffix")"
   done
   systemctl daemon-reload
-  units_loaded "$base" path ||
+  units_loaded "$base" timer path ||
     die "systemd loads ${base}.service, .timer or .path from somewhere other than this installation's files, or adds drop-ins to it; nothing was enabled. Remove the other unit or its drop-ins, then run the installer again."
   systemctl enable --quiet "${base}.service" || die "${base}.service could not be enabled."
   for suffix in path timer; do
     systemctl enable --now --quiet "${base}.${suffix}" || die "${base}.${suffix} could not be started."
   done
+  act_setup_units
   printf 'ready\n' | write_file "$(module_told_directory)/ready" 640 0:1000
   # Its first look, once this run releases the instance's lock.
   systemctl start --no-block "${base}.service" || die "${base}.service could not be started."
@@ -27328,11 +27410,11 @@ verify_module_requests() {
   local base suffix
   has_systemd || return 0
   base="$(module_unit_base)"
-  [[ "$(units_state "$base" "$(module_units_claim_file)" path)" == ours ]] && units_loaded "$base" path &&
+  [[ "$(units_state "$base" "$(module_units_claim_file)" timer path)" == ours ]] && units_loaded "$base" timer path &&
     maintenance_runner_intact "$(module_runner_directory)" &&
     [[ "$(marker_get "$(module_units_revision_file)" revision)" == "$source_revision" ]] &&
     cmp -s -- "$(module_units_answers_file)" <(maintenance_answers_content) &&
-    [[ -f "$(module_told_directory)/ready" ]] || return 1
+    [[ -f "$(module_told_directory)/ready" ]] && verify_setup_units || return 1
   for suffix in service path timer; do
     cmp -s -- "${systemd_directory}/${base}.${suffix}" <(module_unit_content "$suffix") &&
       [[ "$(systemctl is-enabled -- "${base}.${suffix}" 2>/dev/null)" == enabled ]] || return 1
@@ -27342,15 +27424,17 @@ verify_module_requests() {
   done
 }
 
-# remove_module_units: the three units, each only if it is this installation's, and what they run.
+# remove_module_units: the three units, and the guided setup's two, each only if it is this
+# installation's, and what they run.
 remove_module_units() {
   local base
   base="$(module_unit_base)"
+  remove_setup_units
   rm -f -- "$(module_told_directory)/ready"
   # The service starts with the host too; its files are gone only once systemd no longer wants it.
-  [[ "$(units_state "$base" "$(module_units_claim_file)" path)" != ours ]] || systemctl disable --quiet "${base}.service" ||
+  [[ "$(units_state "$base" "$(module_units_claim_file)" timer path)" != ours ]] || systemctl disable --quiet "${base}.service" ||
     die "${base}.service could not be disabled; it, its timer and this installation's claim on them stay, so running this again removes them. Nothing more was removed."
-  remove_units "$base" "$(module_units_claim_file)" path
+  remove_units "$base" "$(module_units_claim_file)" timer path
   rm -rf -- "$(module_units_directory)"
 }
 

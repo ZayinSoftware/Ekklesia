@@ -2894,11 +2894,13 @@ compose() {
     const asked = (name: string) => path.join(work, "state", "setup", "asked", name);
     const told = (name: string) => read(`state/setup/told/${name}`);
     /** The version this server runs: its setup is a script that says how it was opened. */
-    const RELEASE = `root_only_path() { [[ ! -f "$WORK/not-roots" ]]; }
+    const RELEASE = `root_alone() { [[ ! -f "$WORK/not-roots" ]]; }
+resolve_instance() { resolve_setup_instance; state_directory="$WORK/\${answers[INSTANCE]/main/state}"; }
 mkdir -p "$setup_home"; setup_releases="$WORK/opt" setup_installations="$WORK/installations"
 printf 'kind=release\\nversion=0.2.13\\n' >"$etc_directory/composition"
 `;
-    const dashboard = () => run(`${HERE}\n${RELEASE}\ncommand_dashboard`);
+    const dashboard = (instance = "main") =>
+      run(`${HERE}\n${RELEASE}\nsetup_main dashboard ${instance}`);
     beforeEach(async () => {
       await mkdir(path.join(work, "state", "setup", "asked"), { recursive: true });
       await mkdir(path.join(work, "state", "setup", "told"));
@@ -2906,49 +2908,6 @@ printf 'kind=release\\nversion=0.2.13\\n' >"$etc_directory/composition"
         `mkdir -p "\${*: -1}/deploy"; printf '#!/bin/bash\\necho "$*" >"${work}/opened"\\n' >"\${*: -1}/deploy/ekklesia-setup"`,
         `chmod +x "\${*: -1}/deploy/ekklesia-setup"`,
       );
-    });
-
-    it("listens for that once it is done, with a checkout that is root's alone", async () => {
-      const units = () => readdir(path.join(work, "system"));
-      await writeFile(path.join(work, "not-roots"), "");
-      await opened(RELEASE);
-      expect(await units()).toEqual([]);
-      expect(await told("ready")).toBe("");
-      await rm(path.join(work, "not-roots"));
-      await opened(RELEASE);
-      expect(await units()).toEqual([
-        "ekklesia-setup-dashboard.path",
-        "ekklesia-setup-dashboard.service",
-      ]);
-      expect(await read("system/ekklesia-setup-dashboard.path")).toContain(
-        `\nDirectoryNotEmpty=${work}/state/setup/asked\n`,
-      );
-      expect(await read("system/ekklesia-setup-dashboard.service")).toContain(
-        `\nExecStart=${checkout}/deploy/ekklesia-setup dashboard\n`,
-      );
-      expect(await did()).toEqual([
-        "systemctl daemon-reload",
-        "systemctl --quiet enable --now ekklesia-setup-dashboard.path",
-      ]);
-      expect(await told("ready")).toBe("yes\n");
-    });
-
-    it("until this installation is removed, and not for another one's", async () => {
-      await opened(RELEASE);
-      const remove = 'systemd_directory="$WORK/system"';
-      const units = path.join(work, "system");
-      const others = await run(`${remove}\nstate_directory="$WORK/other"\nremove_setup_units`);
-      expect(others.code, others.err).toBe(0);
-      expect(await readdir(units)).toHaveLength(2);
-      await rm(path.join(work, "did"));
-      const result = await run(`${remove}\nremove_setup_units`);
-      expect(result.code, result.err).toBe(0);
-      expect(await readdir(units)).toEqual([]);
-      expect(await did()).toEqual([
-        "systemctl disable --now --quiet ekklesia-setup-dashboard.path",
-        "systemctl daemon-reload",
-      ]);
-      expect((await run(`${remove}\nremove_setup_units`)).code).toBe(0);
     });
 
     it("opens with the version it runs, for the last one who asked", async () => {
@@ -2960,6 +2919,53 @@ printf 'kind=release\\nversion=0.2.13\\n' >"$etc_directory/composition"
       expect(await read("opened")).toBe(`open --release 0.2.13 --tell ${ID}\n`);
       expect(await readdir(path.join(work, "state", "setup", "asked"))).toEqual([]);
       expect(await readdir(path.join(work, "state", "setup", "told"))).toEqual([]);
+    });
+
+    it("opens on one that was installed at a terminal, which setup has never seen", async () => {
+      await rm(path.join(work, "home"), { recursive: true });
+      await writeFile(asked(ID), "");
+      const result = await dashboard();
+      expect(result.code, result.err).toBe(0);
+      expect(await read("opened")).toBe(`open --release 0.2.13 --tell ${ID}\n`);
+      expect(await opened("dashboard=yes")).toMatchObject({
+        address: "https://app.gracechurch.example",
+        dashboard: "yes",
+        stage: "server",
+      });
+    });
+
+    it("runs nothing that somebody other than root could have changed", async () => {
+      await writeFile(path.join(work, "not-roots"), "");
+      await writeFile(asked(ID), "");
+      const result = await dashboard();
+      expect(result.code, result.err).toBe(0);
+      expect(await read("opened")).toBe("");
+      expect(await told(ID)).toBe('{"problem":"server"}\n');
+      const [log = ""] = await readdir(path.join(work, "home", "logs"));
+      expect(await read(`home/logs/${log}`)).toContain("isn't root's alone");
+      // With a person at the server it is theirs to run.
+      const there = await run(`${HERE}\n${RELEASE}\nsetup_log=/dev/null\nsetup_open_finished`);
+      expect(there.code, there.err).toBe(0);
+      expect(await read("opened")).toBe("open --release 0.2.13\n");
+    });
+
+    it("answers for the installation that was asked, where a server has several", async () => {
+      const others = path.join(work, "second", "setup");
+      await mkdir(path.join(others, "asked"), { recursive: true });
+      await mkdir(path.join(others, "told"));
+      for (const name of ["main", "second"]) {
+        await mkdir(path.join(work, "installations", name), { recursive: true });
+        await writeFile(path.join(work, "installations", name, ".ekklesia-installation"), "");
+      }
+      await writeFile(asked("f".repeat(32)), "");
+      await writeFile(path.join(others, "asked", ID), "");
+      const result = await dashboard("second");
+      expect(result.code, result.err).toBe(0);
+      // Taken, or its unit would start again at once, and for ever.
+      expect(await readdir(path.join(others, "asked"))).toEqual([]);
+      expect(await read(`second/setup/told/${ID}`)).toBe('{"problem":"server"}\n');
+      expect(await read("opened")).toBe("");
+      expect(await readdir(path.join(work, "state", "setup", "asked"))).toHaveLength(1);
     });
 
     it("takes nothing but a new request's name, and never follows one", async () => {
