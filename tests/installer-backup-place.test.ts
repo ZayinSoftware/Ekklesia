@@ -1,4 +1,4 @@
-import { chmod, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -26,6 +26,7 @@ const KIT = kitCode("ABCDEFGHJKLMNPQRSTUVWXYZ");
 const SECOND = kitCode("ZYXWVUTSRQPNMLKJHGFEDCBA");
 const MOVED = "//nas2.example.org/backups";
 const OTHER = "//disk.example.org/church";
+const COPY = "//new-nas.example.org/backups";
 const LOGIN = "username=backup\npassword=Share-Passw0rd-x9\n";
 const NEW_LOGIN = "username=keeper\npassword=another-Passw0rd\n";
 
@@ -135,9 +136,10 @@ class Church {
       await chmod(path.join(work, "bin", name), 0o755);
     }
     for (const [name, content] of Object.entries({
-      "fake/addresses": `${SHARE} nas\n${MOVED} nas\n${OTHER} other\n`,
+      "fake/addresses": `${SHARE} nas\n${MOVED} nas\n${OTHER} other\n${COPY} copy\n`,
       "fake/nas.login": LOGIN,
       "fake/other.login": NEW_LOGIN,
+      "fake/copy.login": NEW_LOGIN,
       "fake/mounted": "",
       "etc/answers": `INSTANCE=main\nBACKUP_COMPUTER=church-server\nBACKUP_SHARE=${SHARE}\nPROXY=caddy\n`,
       "etc/backup-storage.yaml": "services: {}\n",
@@ -169,6 +171,13 @@ class Church {
   /** The command, with an answers file's lines. */
   share(answers: Record<string, string>, before = "") {
     return this.run(`${before}\ncommand_maintenance_share`, { answers });
+  }
+  /** The same, with every file of the place on another share, as someone copied it there. */
+  async copied(): Promise<string> {
+    const copy = path.join(this.work, "shares", "copy");
+    await rm(copy, { force: true, recursive: true });
+    await cp(path.join(this.work, "state-root", ".backup", "main"), copy, { recursive: true });
+    return copy;
   }
   leave(answers: Record<string, string> = {}, before = "") {
     return this.run(`${before}\nconfirm_name=main\ncommand_maintenance_leave_share`, { answers });
@@ -304,6 +313,81 @@ describe("another login, or another address, for the same place", () => {
     expect((await place(church)).output).toContain("OPENS encrypted");
   });
 
+  it("takes another place only with all of this installation's on it, before anything is changed", async () => {
+    const church = await Church.create();
+    const { installation, work } = church;
+    const RUN = "20261226T010000Z-0123abcd";
+    const computer = "ekklesia-backups/church-server";
+    const newest = "f".repeat(64);
+    for (const [name, content] of Object.entries({
+      [`state-root/.backup/main/${computer}/ekklesia/runs/${RUN}`]: newest,
+      [`state-root/.backup/main/${computer}-anchors/ekklesia/snapshots/${newest}`]: "",
+      "state/anchors-status": `result=succeeded\nsnapshot=${newest}\n`,
+      "state/backup-status": `run=${RUN}\nresult=succeeded\nlast-success=${RUN} 2026-12-26T01:02:00Z\n`,
+    })) {
+      await mkdir(path.dirname(path.join(work, name)), { recursive: true });
+      await writeFile(path.join(work, name), content);
+    }
+    const files = ["etc/backup/destination", "etc/backup/share.credentials", "etc/answers"];
+    const before = await Promise.all(files.map((file) => installation.read(file)));
+    const running = await installation.read("fake/running-label");
+    const changing = async () =>
+      (await installation.lines("systemctl-calls")).filter((call) => !call.startsWith("show "));
+    const calls = await changing();
+    const answers = {
+      BACKUP_SHARE: COPY,
+      BACKUP_SHARE_CREDENTIALS: path.join(work, "new-login"),
+    };
+    const anchors = `${computer}-anchors/ekklesia`;
+    const keys = `${computer}-keys/ekklesia`;
+    const kit = (await installation.lines("etc/backup/recovery")).map((line) => line.split("="));
+    const kitKey = (of: string) => kit.find(([name]) => name === `${of}-key`)?.[1] ?? "";
+    // The data repository's key file is there every time.
+    for (const [gone, lacks] of [
+      [anchors, "its anchors repository"],
+      [`${anchors}/config`, "its anchors repository"],
+      [`${computer}/ekklesia/config`, "its data repository"],
+      [`${computer}/ekklesia/runs/${RUN}`, `its newest backup, run ${RUN}`],
+      [`${anchors}/snapshots/${newest}`, "the newest copy of its audit checkpoints"],
+      [`${anchors}/keys/${kitKey("anchors")}`, "the recovery kit's key of its anchors repository"],
+      [keys, "what its recovery kit opens"],
+      [`${computer}-keys/kits/kit-1`, "what its recovery kit opens"],
+      ["ekklesia-claims", "its newest note of which server is in charge"],
+    ] as const) {
+      const copy = await church.copied();
+      expect(await readdir(path.join(copy, path.dirname(gone))), gone).toContain(
+        path.basename(gone),
+      );
+      await rm(path.join(copy, gone), { recursive: true });
+      const refused = await church.share(answers);
+      expect(refused.code, `${gone}: ${refused.output}`).toBe(1);
+      expect(refused.output, gone).toContain(
+        `only a part, or an older copy, of this installation's backups: ${lacks} is not there, or could not be read. The backups go on where they are. Nothing was changed.`,
+      );
+    }
+    // Without the key by which the data repository is known, it is another place altogether.
+    const without = await church.copied();
+    await rm(path.join(without, computer, "ekklesia", "keys", kitKey("data")));
+    expect((await church.share(answers)).output).toContain(
+      "this installation's backups are not on that share. For another place, leave the one there",
+    );
+    // Another installation's repository where this one's should be.
+    const copy = await church.copied();
+    await writeFile(path.join(copy, anchors, "config"), "a".repeat(64));
+    expect((await church.share(answers)).output).toContain("its anchors repository is not there");
+    // The service, the mount, the login and the record are as they were: nothing was even stopped.
+    expect(await Promise.all(files.map((file) => installation.read(file)))).toEqual(before);
+    expect(await installation.read("fake/running-label")).toBe(running);
+    expect(await changing()).toEqual(calls);
+    expect(await installation.exists("state-root/.restore")).toBe(false);
+    expect((await place(church)).output).toContain("OPENS encrypted");
+    // One with all of it is the place.
+    await church.copied();
+    const changed = await church.share(answers);
+    expect(changed.code, changed.output).toBe(0);
+    expect((await place(church)).output).toContain("OPENS encrypted");
+  });
+
   it("is finished by the same command after an interruption", async () => {
     const church = await Church.create();
     const answers = {
@@ -379,6 +463,7 @@ describe("leaving a place for another", () => {
   });
 
   it.each([
+    "leave-told",
     "leave-noted",
     "leave-places",
     "leave-gone",
@@ -387,9 +472,14 @@ describe("leaving a place for another", () => {
     const before = await church.backups("nas");
     const cut = await church.leave({}, `EKKLESIA_INSTALL_FAULT=maintenance:${fault}`);
     expect(cut.code).not.toBe(0);
-    // Nothing else is done to an installation that is halfway out.
     const other = await church.share({ BACKUP_SHARE: MOVED });
-    expect(other.output).toContain("instance main is leaving its backup share (since ");
+    if (fault === "leave-told") {
+      // The share knows, and nothing of this installation has changed yet.
+      expect(other.code, other.output).toBe(0);
+    } else {
+      // Nothing else is done to an installation that is halfway out.
+      expect(other.output).toContain("instance main is leaving its backup share (since ");
+    }
     const again = await church.leave();
     expect(again.code, again.output).toBe(0);
     expect(await church.backups("nas")).toEqual(before);
@@ -401,17 +491,115 @@ describe("leaving a place for another", () => {
     );
   });
 
-  it("leaves a place that is gone, and says that it could not be told", async () => {
+  /** The installation is as it was, and goes on looking at who is in charge. */
+  const stays = async (church: Church, output: string) => {
+    expect(output).toContain("The backups stay where they are, and nothing was changed.");
+    expect(await church.installation.exists("state/backup-share-left")).toBe(false);
+    expect(await church.installation.exists("etc/backup/destination")).toBe(true);
+    expect(await church.installation.lines("etc/answers")).toContain(`BACKUP_SHARE=${SHARE}`);
+    expect(await readdir(path.join(church.work, "systemd"))).toEqual(
+      expect.arrayContaining([expect.stringMatching(/-claims\.timer$/u)]),
+    );
+    expect(await church.installation.read("fake/running-label")).toBeTruthy();
+  };
+  /** The claims' timer, which an install run makes with the schedule. */
+  const WATCHED = [
+    'install -d "$(maintenance_runner_directory)"; claims_unit_base >"$(claims_units_file)"',
+    'claims_service_content >"$systemd_directory/$(claims_unit_base).service"',
+    'claims_timer_content >"$systemd_directory/$(claims_unit_base).timer"',
+  ].join("\n");
+
+  it("leaves a place that doesn't answer only when a person says that it is gone", async () => {
     const church = await Church.create();
+    expect((await church.run(WATCHED)).code).toBe(0);
     await church.run('systemctl stop "$(recorded_backup unit)"');
     await church.fake("nas.gone");
-    const left = await church.leave();
+    const refused = await church.leave();
+    expect(refused.code, refused.output).toBe(1);
+    expect(refused.output).toContain("the backup share doesn't answer, so it can't be told that");
+    expect(refused.output).toContain("run this with --share-gone");
+    await stays(church, refused.output);
+    const left = await church.leave({}, "share_gone=1");
     expect(left.code, left.output).toBe(0);
     expect(left.output).toContain("the share could not be told that the backups go elsewhere");
     expect(await readdir(path.join(church.work, "etc"))).not.toContain("backup");
+    expect(await readdir(path.join(church.work, "systemd"))).toEqual([]);
     expect(await church.installation.read("etc/backup-places")).toMatch(
       /^\S+Z\t\/\/nas\.example\.org\/backups\tchurch-server\t1\n$/u,
     );
+  });
+
+  it("is mounted and says nothing any more: that one doesn't answer either", async () => {
+    const church = await Church.create();
+    expect((await church.run(WATCHED)).code).toBe(0);
+    const DEAD = `eval "real_$(declare -f timeout || echo 'timeout() { command timeout "$@"; }')"
+timeout() { [[ "$*" != *"/.backup/main"* || "$*" == *umount* ]] || return 124; real_timeout "$@"; }`;
+    const refused = await church.leave({}, DEAD);
+    expect(refused.code, refused.output).toBe(1);
+    expect(refused.output).toContain("the backup share doesn't answer");
+    await stays(church, refused.output);
+    const left = await church.leave({}, `${DEAD}\nshare_gone=1`);
+    expect(left.code, left.output).toBe(0);
+  });
+
+  it("changes nothing while one that answers is not told for certain, whatever is said of it", async () => {
+    const church = await Church.create();
+    expect((await church.run(WATCHED)).code).toBe(0);
+    const before = await church.holds("nas");
+    for (const [what, script, words] of [
+      // It takes no new file: full, or the login may only read.
+      [
+        "no claim",
+        "claims_create() { return 1; }",
+        "could not be told that the backups go elsewhere",
+      ],
+      // It took the claim, and the answer whether it counts was lost.
+      [
+        "no answer",
+        'eval "real_$(declare -f claims_read)"; claims_read() { [[ ! -e "$(claims_number_file 2 claim)" ]] && real_claims_read; }',
+        "could not be told that the backups go elsewhere",
+      ],
+      // Its claims can't be read at all.
+      [
+        "unreadable",
+        "claims_read() { return 1; }",
+        "it can't be told from the backup share whether",
+      ],
+    ] as const) {
+      const refused = await church.leave({}, `share_gone=1\n${script}`);
+      expect(refused.code, `${what}: ${refused.output}`).toBe(1);
+      expect(refused.output, what).toContain(words);
+      await stays(church, refused.output);
+    }
+    for (const [file, content] of before) {
+      expect((await church.holds("nas")).get(file), file).toBe(content);
+    }
+    // Whether the lost one counts is found out by the same command, which makes no second one.
+    const left = await church.leave({ BACKUP_SHARE: OTHER });
+    expect(left.code, left.output).toBe(0);
+    expect(field(await church.lastClaim("nas"), "reason")).toBe("left");
+    expect(field(await church.lastClaim("nas"), "number")).toBe("2");
+  });
+
+  it("changes nothing while a newer claim there can't be read, or there is none any more", async () => {
+    for (const fault of ["damaged", "none"]) {
+      const church = await Church.create();
+      expect((await church.run(WATCHED)).code).toBe(0);
+      const claims = path.join(church.work, "state-root", ".backup", "main", "ekklesia-claims");
+      const [installation = ""] = await readdir(claims);
+      if (fault === "none") {
+        await rm(claims, { recursive: true });
+      } else {
+        await writeFile(path.join(claims, installation, "00000002.claim"), "damaged");
+        await writeFile(path.join(claims, installation, "00000002.outcome"), "");
+      }
+      const refused = await church.leave({}, "share_gone=1");
+      expect(refused.code, `${fault}: ${refused.output}`).toBe(1);
+      expect(refused.output, fault).toMatch(
+        /(can't be told from the backup share whether|no longer shows that) this server is (still )?in charge/u,
+      );
+      await stays(church, refused.output);
+    }
   });
 
   it("makes the next place's kit with the next number, and coming back claims it again", async () => {

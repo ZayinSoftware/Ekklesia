@@ -120,6 +120,72 @@ describe("a claim", () => {
     expect(await verdict()).toBe("here 9 9 0");
   });
 
+  it("leaves a server in charge that ran all along when its own can't be read any more", async () => {
+    const { old, new: next, share } = await moved();
+    // It moved away and back: the claim before this server's own is another one's.
+    await next.claim("in-charge", "restore");
+    await old.claim("in-charge", "move-back");
+    expect((await old.run(TICK)).code).toBe(0);
+    expect(await old.state("claim-number")).toBe("3");
+    const own = path.join(share, CLAIMS, "00000003.claim");
+    const whole = await readFile(own, "utf8");
+    await writeFile(own, whole.slice(0, 120));
+    const verdict = `answers[BACKUP_SHARE]="$(recorded_backup share)"; claims_check; echo "$claims_verdict \${claim[name]-}"`;
+    for (let look = 0; look < 2; look += 1) {
+      const tick = await old.run(TICK);
+      expect(tick.code, tick.output).toBe(0);
+      expect(await old.installation.lines("calls")).toEqual([]);
+      expect(await old.installation.exists("etc/fenced")).toBe(false);
+      expect((await old.run(verdict)).output).toBe("damaged old-server\n");
+      expect(await old.state("claim-number")).toBe("3");
+    }
+    // Also after a time in which the share was away.
+    const away = 'timeout() { [[ "$*" != *"find ."* ]] || return 124; command timeout "$@"; }; ';
+    expect((await old.run(`${away}${verdict}`)).output).toContain("unread");
+    expect((await old.run(verdict)).output).toBe("damaged old-server\n");
+    const status = (await old.run("status_claims")).output;
+    expect(status).toMatch(/^In charge: {5}this server, since \S+Z$/mu);
+    expect(status).toContain("a newer claim on the backup share can't be read");
+    // It goes on, an installer's run too, and nothing starts or lets go by a claim that nobody can read.
+    expect((await old.run('refuse_claimed_elsewhere "x"; claims_first')).code).toBe(0);
+    expect((await claimFiles(share)).length).toBe(3);
+    expect(
+      (await old.run('claims_root="$(backup_mount_point)"; claims_read; claims_held')).code,
+    ).toBe(1);
+    // A person who knows that no other one runs has it claim above.
+    const sure = await old.run("claims_old_off=1; claims_first");
+    expect(sure.code, sure.output).toBe(0);
+    expect((await old.run(verdict)).output).toBe("here old-server\n");
+    expect(await old.state("claim-number")).toBe("4");
+  });
+
+  it("takes no earlier claim in the place of one that it has read and that can't be read any more", async () => {
+    const { old, new: next, share } = await moved();
+    await next.claim("in-charge", "restore");
+    const verdict = `answers[BACKUP_SHARE]="$(recorded_backup share)"; claims_check; echo "$claims_verdict \${claim[number]} \${claim[name]}"`;
+    expect((await old.run(verdict)).output).toBe("elsewhere 2 new-server\n");
+    await writeFile(path.join(share, CLAIMS, "00000002.claim"), "damaged");
+    expect((await old.run(verdict)).output).toBe("elsewhere 2 new-server\n");
+    expect((await old.run("claims_first")).code).toBe(1);
+    // Nor its own from before it let go.
+    await old.claim("released", "move");
+    await writeFile(path.join(share, CLAIMS, "00000003.claim"), "damaged");
+    expect((await old.run(verdict)).output).toBe("elsewhere 3 old-server\n");
+  });
+
+  it("stops a server that another one took over from, whatever can't be read after that", async () => {
+    const { old, new: next, share } = await moved();
+    expect((await old.run(TICK)).code).toBe(0);
+    await next.claim("in-charge", "restore");
+    await writeFile(path.join(share, CLAIMS, "00000003.claim"), "damaged");
+    await writeFile(path.join(share, CLAIMS, "00000003.outcome"), "");
+    const refused = await old.run('refuse_claimed_elsewhere "Nothing was changed."');
+    expect(refused.code).toBe(1);
+    expect(refused.output).toMatch(
+      /server new-server took over instance main on \S+Z, and newer notes of who is in charge of it cannot be read, so it does not run here\. Nothing was changed\./u,
+    );
+  });
+
   it("counts once its outcome is there, and not when that is that it was given up", async () => {
     const { old, new: next, share } = await moved();
     const verdict = async () =>
@@ -809,6 +875,48 @@ describe("a takeover claims before it leaves isolation", () => {
     expect(result.output).toContain("    old-server is off.\nIN-CHARGE\n");
     expect(await next.installation.lines("waits")).toEqual(["sleep 10", "sleep 10", "sleep 10"]);
     expect(await next.installation.exists("state/claims-waiting")).toBe(false);
+  });
+
+  it("stays isolated when another one took charge while it waited", async () => {
+    for (const how of ["other", "damaged", "away"] as const) {
+      const { old, new: next, share } = await moved();
+      const third = await Server.on(share, "third");
+      await third.keyFrom(old);
+      await third.claim("in-charge", "restore");
+      const directory = path.join(share, CLAIMS);
+      const [claim, outcome] = ["00000002.claim", "00000002.outcome"].map((name) =>
+        path.join(directory, name),
+      ) as [string, string];
+      const kept = await readFile(claim, "utf8");
+      await rm(claim);
+      await rm(outcome);
+      await restored(next, "1 running old-server");
+      const stopped = path.join(directory, `${await old.id()}.stopped`);
+      // While it waits, the third one claims after it, and the old one stops for that claim.
+      const later = {
+        away: `touch "$WORK/away"`,
+        damaged: `printf damaged >${JSON.stringify(path.join(directory, "00000003.claim"))}; : >${JSON.stringify(path.join(directory, "00000003.outcome"))}`,
+        other: `body="$(sed -e '/^mac=/d' -e s/^number=2$/number=3/ ${JSON.stringify(`${third.installation.work}/kept`)})"; printf '%s\nmac=%s\n' "$body" "$(printf '%s\n' "$body" | hmac_sha256 "$(claims_key)")" >${JSON.stringify(path.join(directory, "00000003.claim"))}; : >${JSON.stringify(path.join(directory, "00000003.outcome"))}`,
+      }[how];
+      await writeFile(path.join(third.installation.work, "kept"), kept);
+      const result = await next.run(
+        [
+          `timeout() { [[ ! -f "$WORK/away" || "$*" != *"find ."* ]] || return 124; command timeout "$@"; }`,
+          `without_lock() { ${later}; printf 'claim=3\nat=now\n' >${JSON.stringify(stopped)}; }`,
+          TAKE,
+        ].join("\n"),
+      );
+      expect(result.code, result.output).toBe(1);
+      expect(result.output).not.toContain("IN-CHARGE");
+      expect(result.output).toContain(
+        {
+          away: "the backup share could not be read to see whether this server is still in charge.",
+          damaged: "the notes on the backup share no longer show that this server is in charge.",
+          other: "server third-server took charge of this installation on ",
+        }[how],
+      );
+      expect(await next.installation.exists("state/claims-waiting")).toBe(true);
+    }
   });
 
   it("stays isolated when that server falls silent instead, until a person says that it is off", async () => {
