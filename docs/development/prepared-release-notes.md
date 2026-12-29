@@ -46,6 +46,25 @@ without sharp is not affected.
 
 No migration, and no API, permission, or module contract changes.
 
+## A module with a large source archive can be released
+
+**For module authors, important.** A module release with a file over 100 MiB, such as the source archive of
+a module that ships `sharp`, stopped in **finalize** after it was signed, and nothing was published. The
+release tool pushed a copy of every file to `release-authorization/v<version>`, and GitHub refuses a push
+with a file that large. It now keeps the authorization and the release manifest there, which names every
+other file by its SHA-256. A copy kept earlier still counts. Move `ci/release-tool.env` to this release
+before the module's next release.
+
+No migration, and no API, permission, or module contract changes.
+
+## A screen no longer gets stuck when it starts at the wrong moment (#402)
+
+**For platform owners:** a screen that was switched on or reloaded while the server was restarting could
+show "502 Bad Gateway" and stay there until someone reloaded it. It now shows its own page and goes on by
+itself once the server is back. A screen gets this the first time it loads its page from this release.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Modules are installed and removed in the Dashboard (ADR 0143)
 
 **For platform owners:** Settings → Discover shows the modules there are, and installs one: what it can do

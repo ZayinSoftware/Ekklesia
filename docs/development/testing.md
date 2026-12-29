@@ -69,12 +69,20 @@ the same helper. The suite's limit is 20 s per test and per hook (`surfaces/shel
 lighter than the 60 s of suites that spawn Git and bundlers; `tests/vitest-timeouts.test.ts` keeps
 both policies in place.
 
+**`verify` in CI** is three parts at once, one `verify-part` job each (#244): `code`
+(`pnpm ci:verify:code`), which is everything but the root test suite, and that suite in two halves,
+`tests-1` and `tests-2` (`pnpm ci:verify:tests -- --shard=1/2`, and `2/2`). Vitest divides the files,
+so a new one is in exactly one half without being listed anywhere. The required check is `verify`,
+which passes only when every part has. `pnpm ci:verify` runs all of it in one go. When a half comes
+near the job's limit, divide the suite into more: only the matrix in `ci.yml` names the shards, and
+`tests/ci-verify-parts.test.ts` proves that they hold every root test file once.
+
 **Test parallelism in `pnpm verify`** (issue #181). Turbo runs up to ten test tasks at once, and each
 `vitest run` starts one worker per CPU less one, unless `maxWorkers` or `VITEST_MAX_WORKERS` says
 otherwise; no configuration here does. On the previous tracker's 8-CPU CI runner that was 7 workers
 per suite, and `verify` alone held the CPUs at or near 100% for about 40 s. Every job shared that one
 machine, so `verify` ran first and alone (#183 there). On GitHub each job has a hosted runner of its
-own, a fresh virtual machine, so `verify` starts with the other jobs and none of them competes with it
+own, a fresh virtual machine, so `verify`'s parts start with the other jobs and none competes with them
 (`tests/ci-independence.test.ts`); waiting for it had added 7 to 12 minutes to every run.
 
 Capping the workers was measured on that runner (2026-11-12): a complete `pnpm verify` in a fresh
@@ -168,8 +176,9 @@ rejection that names no limit, size, or body content. The live suite uploads a r
 a real socket end to end and proves the server is healthy immediately afterwards.
 
 **Display offline fallback** (ADR 0043). The worker's caching logic is exercised directly, because it
-touches no global: first online load, offline reload after one successful visit, a missing uncached
-artifact failing honestly, contributed-renderer fallback, version upgrade with pruning that keeps
+touches no global: first online load, offline reload after one successful visit, a proxy that answers
+`502`, `503` or `504` for an API that is away (the stored copy is used, while every other answer is
+passed on), a missing uncached artifact failing honestly, contributed-renderer fallback, version upgrade with pruning that keeps
 every artifact of the current version and never touches another module's, superseded cache
 generations removed while unrelated ones survive, network-first behaviour picking up rebuilt bytes,
 and an explicit inventory proving the descriptor, principal, module API, realtime stream, pairing

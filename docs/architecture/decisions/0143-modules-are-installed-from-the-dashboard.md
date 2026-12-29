@@ -9,6 +9,8 @@
 - Amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md) (2026-12-28), once it is
   built: the platform's own update uses this ADR's requests, offers, lock, journal and closed door (§1, §3
   to §6), and the audit worker learns the door.
+- Amended by [0153](0153-a-database-user-for-each-module.md) §6 (2026-12-28): a change of modules also makes, or
+  closes, the module's own database user, and an undone change hands the tables back to it.
 - Date: 2026-12-26
 - Amends:
   - [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) rule 9 and ROADMAP §23: when

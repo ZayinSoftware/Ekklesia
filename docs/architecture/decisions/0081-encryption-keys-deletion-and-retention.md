@@ -1,6 +1,9 @@
 # 0081: Encryption, keys, deletion, retention, and legal hold
 
 - Status: Accepted
+- Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
+  §5, §9, §10 and §12: opening a value names a task and a person and is recorded, a drill brings entries back,
+  nobody disposes of `safeguarding` records alone, and Core itself may search a declared field.
 - Date: 2026-11-10
 - Tracking: issue #149 (Stage 2, decision A8)
 - Builds on:
