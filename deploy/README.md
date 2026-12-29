@@ -1499,8 +1499,9 @@ life for a while does not show that a server is off: before another one takes ov
 installation without a share has no claims. A copy of a virtual machine passes for its original: switch
 one of them off. And whoever can write to the share can remove claims, or damage them: a server that runs
 goes on, and `status` says so. While the newest claim that counts can't be read, nothing takes over or
-comes back on the one before it, until you have made sure that no other server runs and say so with
-`install --old-server-off`. It guards against accidents, not against a stolen server: that needs
+comes back on the one before it, until you have made sure that no other server runs: a restore asks for
+it, and on the server that ran all along `install --old-server-off` says so. Neither goes on while another
+server still gives signs of life there. It guards against accidents, not against a stolen server: that needs
 [recovering from a compromise](#recovering-from-a-compromise).
 
 #### Planning a restore
@@ -1526,7 +1527,8 @@ place of the installation's own data ([Restoring in place](#restoring-in-place))
   whatever its result; a mount an interrupted restore left is unmounted first. Nothing is mounted over
   files or another mount. restic, from the pinned image, reads each repository's directory there,
   read-only, with no network, lock or cache.
-- **The run.** The newest complete run of `RESTORE_COMPUTER`, or the one `--run` names. Complete, as
+- **The run.** The newest complete run of `RESTORE_COMPUTER`, or the one `--run` names. After a
+  move to a new server (ADR 0136 §4), a takeover takes the run that the move ended with. Complete, as
   the prune judges it ([Pruning](#pruning)): its manifest, exactly as a
   backup writes one, naming the run's own database and files snapshots; then the files snapshot
   holding as many files as the manifest counted, and the dump read to its end, with as many entries in

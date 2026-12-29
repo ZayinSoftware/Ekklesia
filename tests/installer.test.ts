@@ -1113,6 +1113,7 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
       'there="$(find . -mindepth 1 -maxdepth 1 -name "$name" -printf x)" || exit 1',
       `find . -mindepth 1 -maxdepth 1 "(" -name "*.claim" -o -name "*.outcome" ")" -printf "%y %f\\n"' sh "$claims_root" "$install_id" 2>/dev/null)" ||`,
       'seen="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf "%Ts")" || exit 1',
+      'find "$1" -mindepth 1 -maxdepth 1 -name "*.alive" ! -name "$2.alive" -printf "%Ts\\n"\' sh \\',
       'there="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf x)" || exit 1',
       'found="$(find "$1" -mindepth 1 -maxdepth 1 -type f -print 2>/dev/null)" || return 1',
       // keys_places: the keys repositories' places.
@@ -1121,6 +1122,8 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
       'found="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2" -print 2>/dev/null)" || return 1',
       // kit_last_number: whatever is named as a kit's record, for a number no kit has yet.
       'records="$([[ ! -d "$(kit_records_directory)" ]] || find "$(kit_records_directory)" -mindepth 1 -maxdepth 1 -printf \'%f\\n\' 2>/dev/null)" &&',
+      // share_answers: only whether the share answers at all.
+      'timeout -k 5 "$CLAIMS_READ_SECONDS" find "$(backup_mount_point)" -mindepth 1 -maxdepth 1 -print >/dev/null 2>&1',
     ]);
     expect(code).toContain('[[ -d "$storage" && ! -L "$storage" ]] || return 1');
     for (const call of code
