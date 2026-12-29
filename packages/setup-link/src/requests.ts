@@ -573,6 +573,8 @@ export interface SetupState {
   readonly minutes?: number;
   /** Since when another server has been in charge of it. */
   readonly since?: string;
+  /** Whether an address that opens from anywhere can be chosen (ADR 0160 §3). */
+  readonly anywhere?: true;
 }
 
 const OLD_SERVERS = ["off", "running", "stops", "agreed", "silent", "switched-off"] as const;
@@ -591,6 +593,7 @@ export type OldServer = (typeof OLD_SERVERS)[number];
 export function readSetupState(value: unknown): SetupState | undefined {
   const {
     address,
+    anywhere,
     backup,
     details,
     heard,
@@ -624,6 +627,7 @@ export function readSetupState(value: unknown): SetupState | undefined {
     ...(isMoment(heard) ? { heard } : {}),
     ...(/^[1-9]\d{0,3}$/.test(String(minutes)) ? { minutes: Number(minutes) } : {}),
     ...(isMoment(since) ? { since } : {}),
+    ...(anywhere === true ? { anywhere } : {}),
   };
 }
 

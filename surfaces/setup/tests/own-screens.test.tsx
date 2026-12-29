@@ -45,7 +45,7 @@ async function ownAtChurch(): Promise<void> {
   await press("We already have something for this");
 }
 async function ownAnywhere(): Promise<void> {
-  await startNew();
+  await startNew({ anywhere: true });
   await choose("cloudflare");
   await press("Continue");
   await press("I don't use Cloudflare");

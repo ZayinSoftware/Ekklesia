@@ -758,7 +758,10 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
     ] as const) {
       const installation = await Installation.create();
       if (state !== "no restore") {
-        await recorded(installation, VERIFIED.replace("result=verified", `result=${state}`));
+        await recorded(
+          installation,
+          `public-names=files.example.org www.example.org\n${VERIFIED.replace("result=verified", `result=${state}`)}`,
+        );
       }
       await mkdir(path.join(installation.work, "new/etc/restored"), { recursive: true });
       await writeFile(

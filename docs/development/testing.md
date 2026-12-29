@@ -1954,8 +1954,9 @@ These need Docker and build images locally; nothing is pushed or published.
   side played by the test: the choice, the browser's Back, progress, work that stopped and is tried
   again, a refused password, the certificate, and the end. Then through one only at church: a name
   that is taken, the storage that was found, a login and a folder that don't work, and the recovery
-  kit, downloaded and read back. And through two that can be opened from anywhere: a key from
-  Cloudflare, and a router whose names and ports become right while the page waits. The browsers are Playwright's own image, by digest. CI's `image-build` job
+  kit, downloaded and read back. And through two that can be opened from anywhere, which only a
+  development build offers for now (ADR 0160 §3): a key from Cloudflare, and a router whose names and
+  ports become right while the page waits. The browsers are Playwright's own image, by digest. CI's `image-build` job
   runs it. Real Safari, on a Mac and an iPhone, is checked by hand before a release that changes the
   pairing. The installer's real side is proved without a browser by `tests/installer-setup.test.ts`.
 
