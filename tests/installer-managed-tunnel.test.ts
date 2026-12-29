@@ -133,6 +133,8 @@ describe("the answers of TUNNEL=managed (ADR 0109 §2)", () => {
         'mkdir -p "$etc_directory"',
         recorded ? `printf '%b\\n' ${JSON.stringify(recorded)} >"$etc_directory/network"` : "",
         "answers[HOSTNAME]=ekklesia.example.org; answers[STORAGE_HOSTNAME]=storage.example.org",
+        // A tunnel is a public path, which only a development build opens (ADR 0160 §3).
+        "composition_kind=development",
         `printf '%s\\n' ${JSON.stringify(ADMIN)} >"$WORK/admin"; chmod 600 "$WORK/admin"`,
         asRoot,
         'require_local_docker() { echo "local docker checked: $*"; }',
@@ -561,11 +563,17 @@ describe("a closed managed tunnel's runs (ADR 0109 §6's table): exit 4, naming 
   });
 
   it("says in status what a closed managed tunnel left at Cloudflare, from the ledger", async () => {
-    const status = (lines: string[], exposure = "closing", bound = true) =>
+    const status = (
+      lines: string[],
+      exposure = "closing",
+      bound = true,
+      composition = "development",
+    ) =>
       withInstaller(
         [
           setup,
           'mkdir -p "$etc_directory/tunnel"; : >"$etc_directory/tunnel/journal"',
+          `echo kind=${composition} >"$etc_directory/composition"`,
           "tunnel_journal_valid() { :; }; fence_present() { :; }",
           `tunnel_binding_matches() { ${bound ? ":" : "return 1"}; }`,
           `journal_get() { case "$1" in kind) echo managed ;; generation) echo 1 ;; exposure) echo ${exposure} ;; esac; }`,
@@ -585,18 +593,21 @@ describe("a closed managed tunnel's runs (ADR 0109 §6's table): exit 4, naming 
     expect(left.output).toBe(
       `${closed}still at Cloudflare, as the tunnel's ledger records (1 of 2 host names published, ingress: closed; not re-read there): ekklesia-install tunnel-remove, with the administrative token, takes it down\n`,
     );
-    const removed = await status(
-      [
-        "tunnel 3f1c2a1b-0000-4000-8000-000000000001: removed",
-        "ingress: closed",
-        "record ekklesia.example.org: not published",
-        "record storage.example.org: not published",
-        "published: 0 of 2 host names",
-      ],
-      "removed",
-    );
+    const gone = [
+      "tunnel 3f1c2a1b-0000-4000-8000-000000000001: removed",
+      "ingress: closed",
+      "record ekklesia.example.org: not published",
+      "record storage.example.org: not published",
+      "published: 0 of 2 host names",
+    ];
+    const removed = await status(gone, "removed");
     expect(removed.output).toBe(
       "managed, generation 1: closed (removed); ekklesia-install tunnel-provision reopens it; removed at Cloudflare, as the tunnel's ledger records (not re-read there)\n",
+    );
+    // An installation of a release never makes it again (ADR 0160 §3), so nothing says that it would.
+    const forGood = await status(gone, "removed", true, "release");
+    expect(forGood.output).toBe(
+      "managed, generation 1: closed (removed); removed at Cloudflare, as the tunnel's ledger records (not re-read there)\n",
     );
     // Restored or cloned here: what the other host's generation published stays until the rebind.
     const elsewhere = await status(

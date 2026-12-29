@@ -5057,6 +5057,12 @@ for other in http://github.com/ZayinSoftware/Ekklesia https://git.example.org/Za
   release_refused r-not-github "${stage}/answers/r-not-github.env" \
     "RELEASE_REPOSITORY must be a repository on GitHub, https://github.com/<owner>/<repository>: no other release server is trusted."
 done
+# An address that opens from anywhere comes in a later release (ADR 0160 §3), whichever way it is asked for.
+r_public="PRERELEASE=yes"$'\n'"PRIVATE=no"$'\n'"PUBLIC_HOSTNAMES=${r}.installer.test storage.${r}.installer.test"$'\n'
+for public in PROXY=existing PROXY=tunnel$'\n'TUNNEL=existing; do
+  refusal public-address 0.9.0 "$r0" "an address that opens from anywhere (PRIVATE=no, or PROXY=tunnel) comes in a later release" \
+    "${r_public}${public}"$'\n'
+done
 refusal wrong-version 0.9.1 "$r0" "the checkout's files state version 0.9.0, not 0.9.1"
 refusal local-tag-only 0.9.1 "${release_commit[0.9.1]}" "the release repository has no tag v0.9.1"
 refusal tag-elsewhere 0.9.2 "${release_commit[0.9.2]}" "the release repository's tag v0.9.2 names commit ${github_base}"
@@ -5098,7 +5104,7 @@ release_answers 0.9.0 "BUILDER=${unused_builder}"$'\n' | sed 's/^COMPOSITION=rel
   put "${stage}/answers/r-development-on-release.env"
 release_refused r-development-on-release "${stage}/answers/r-development-on-release.env" \
   "this checkout is release 0.9.0, not a development line"
-pass "refused before anything is made: no prerelease opt-in, no CA, a release server other than GitHub, the files' version, a tag only on this host, a tag or branch elsewhere, no release, a draft, a manifest for another commit, a mutable release"
+pass "refused before anything is made: a public address, no prerelease opt-in, no CA, a release server other than GitHub, the files' version, a tag only on this host, a tag or branch elsewhere, no release, a draft, a manifest for another commit, a mutable release"
 pass "refused before anything is made: a manifest malformed, oversized or missing; no authorization; a bad signature; another workflow, ref or runner; a re-created repository; an authorization for another manifest; an unprotected manifest; an incomplete composition; another trigger; a partial train; a repository whose Git redirects"
 pass "refused before anything is made: a prerelease GitHub flags as a full release, a release commit whose parent is not its base, a base not in main's history, and a development build of a release commit"
 
