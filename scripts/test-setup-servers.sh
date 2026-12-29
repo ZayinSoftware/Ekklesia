@@ -358,6 +358,19 @@ cut_off() {
   lab_wait 15 "$1 stops by itself" is_off "$1"
   in_charge "$2" grace.local
   pass "$1 stopped by itself as soon as it could read the storage again"
+
+  # Its copy is older than what the other one made since, and that is seen with that one off, too.
+  backup "$2" newer
+  lab_power_off "$2"
+  sleep 200
+  ! installer "$1" move --back --old-server-off --confirm main >"${lab_evidence}/$1-back.log" 2>&1 ||
+    lab_fail "$1 took the installation back with an older copy."
+  grep -q "there is a newer backup than this copy" "${lab_evidence}/$1-back.log" ||
+    lab_fail "$1 was kept from an older copy by something else: $(tail -n 1 "${lab_evidence}/$1-back.log")"
+  is_off "$1" || lab_fail "$1 runs again."
+  lab_power_on "$2"
+  in_charge "$2" grace.local
+  pass "$1 did not come back over a newer backup"
 }
 
 # The newest release that installs in the terminal alone. Whoever has it can upgrade to every later one.
