@@ -287,6 +287,7 @@ export interface StorageServer {
   readonly address: string;
 }
 
+const NAME_STATES: readonly unknown[] = ["ready", "missing", "elsewhere", "unknown"];
 /** Where a name leads, seen from the internet. */
 export interface PublicName {
   readonly name: string;
@@ -328,11 +329,15 @@ export interface OwnPart {
   readonly what: (typeof OWN_PARTS)[number];
   readonly lines: readonly string[];
 }
-/** What a visitor finds at a name of the church's own. `certificate`: this installation, with one that is not good everywhere. */
+/**
+ * What a visitor finds at a name of the church's own. `certificate`: this installation, with one that is not
+ * good everywhere. `unseen`: all is right here, and this server can't tell whether it is from the internet.
+ */
 export interface OwnName {
   readonly name: string;
-  readonly state: PublicName["state"] | "certificate";
+  readonly state: PublicName["state"] | "certificate" | "unseen";
 }
+const OWN_STATES: readonly unknown[] = [...NAME_STATES, "certificate", "unseen"];
 export interface OwnSide {
   readonly add: readonly OwnPart[];
   /** The page's, then its files'. `unknown`: it leads here, with a certificate that this server can't judge. */
@@ -400,7 +405,6 @@ const readStorage = (value: unknown): StorageServer[] | undefined =>
 
 const isAddress = (value: unknown): value is string =>
   typeof value === "string" && /^[0-9a-f.:]{3,45}$/.test(value);
-const NAME_STATES: readonly unknown[] = ["ready", "missing", "elsewhere", "unknown"];
 
 function readNames(value: unknown): PublicNames | undefined {
   const { names, public: own, server, zone } = record(value) ?? {};
@@ -435,7 +439,7 @@ function readOwn(value: unknown): OwnSide | undefined {
   }
   const read = names.flatMap((one): OwnName[] => {
     const { name, state } = record(one) ?? {};
-    return isWebAddress(name) && (state === "certificate" || NAME_STATES.includes(state))
+    return isWebAddress(name) && OWN_STATES.includes(state)
       ? [{ name, state: state as OwnName["state"] }]
       : [];
   });
