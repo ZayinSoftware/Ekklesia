@@ -28,5 +28,6 @@ jobs:
           apt_sources=(-o "Dir::Etc::sourcelist=/dev/null" -o "Dir::Etc::sourceparts=${ubuntu_only}")
           sudo apt-get "${apt_sources[@]}" update -qq
           sudo apt-get "${apt_sources[@]}" install -y -qq --no-install-recommends cryptsetup-bin dmsetup btrfs-progs cifs-utils
-      - run: python3 try/race.py ${{ matrix.how }}
+      # The installer builds from a commit alone.
+      - run: python3 try/race.py ${{ matrix.how }} && git -c user.name=try -c user.email=try@example.org commit --quiet --all --message try
       - run: sudo --preserve-env=EKKLESIA_BACKUP_SHARE_PART,EKKLESIA_TEST_REGISTRY_MIRROR bash scripts/test-backup-share-host.sh
