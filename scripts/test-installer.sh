@@ -279,10 +279,10 @@ trap cleanup EXIT INT TERM
 # `fault`, when set, and any further variables from `caller_environment` (`-e NAME=value` pairs). On
 # the Docker host's network, the view an installer on the host has (buildx fetches registry tokens on
 # the client's side of the build); while the release and module tests run, on the test GitHub's
-# network instead, where GitHub's names are that GitHub's (ADR 0108 §15). `harness_mounts`, when set,
-# adds mounts of the Docker host's own files.
+# network instead, where GitHub's names are that GitHub's (ADR 0108 §15). With the Docker host's own
+# machine id, as an installer on that host reads it.
 caller_environment=()
-harness_mounts=()
+harness_mounts=(--mount type=bind,source=/etc/machine-id,target=/etc/machine-id,readonly)
 harness_network=host
 # The checkout the installer runs from: the commit under test, or the release section's own clone.
 harness_checkout="${stage}/src"
@@ -1120,6 +1120,22 @@ for check in edge session; do
 done
 pass "through Caddy on this host, as a member of the group, over the socket and verified HTTPS: the deploy smoke's edge and sign-in checks pass"
 
+# server_said <address> <CA file>: which server each of H's two names says it came from, as a visitor of the
+# proxy on this host hears it. The guided setup asks the same way, and takes no other server for this one.
+h_server="$(hrun sed -n 's/^\theader Ekklesia-Server \([0-9a-f]\{32\}\)$/\1/p' "${etc_root}/${h}/routing/Caddyfile" | sort -u)"
+[[ "$h_server" =~ ^[0-9a-f]{32}$ ]] || fail "H's routing service does not say which server it is on."
+server_said() {
+  local name
+  for name in "${h}.installer.test" "storage.${h}.installer.test"; do
+    hrun curl -s --noproxy '*' --max-time 10 --cacert "$2" --resolve "${name}:443:$1" -o /dev/null -D - "https://${name}/" |
+      tr -d '\r' | sed -n 's/^ekklesia-server: //Ip'
+  done
+}
+caddy_address="$(docker inspect --format "{{(index .NetworkSettings.Networks \"${host_proxies}\").IPAddress}}" "${project}-caddy-h")" ||
+  fail "the stand-in Caddy's address could not be read."
+[[ "$(server_said "$caddy_address" "${stage}/host-caddy-client-ca.pem")" == "$h_server"$'\n'"$h_server" ]] ||
+  fail "through Caddy on this host, H's names do not both say which server answers."
+
 # nginx, as the README's example has it: its workers' user in the group, through /etc/group.
 docker run --rm --entrypoint cat "$nginx_image" /etc/group |
   { cat; printf 'ekklesia-proxy:x:%s:nginx\n' "$h_group"; } | hrun sh -c 'cat >"$1" && chmod 644 "$1"' put "${stage}/nginx.group" ||
@@ -1155,8 +1171,10 @@ nginx_output="$(docker run --rm --network "$host_proxies" --read-only --cap-drop
   docker logs --tail 20 "${project}-nginx-h" >&2
   fail "the readiness checks failed through nginx on this host."
 }
+[[ "$(server_said "$nginx_address" "${stage}/nginx.crt")" == "$h_server"$'\n'"$h_server" ]] ||
+  fail "through nginx on this host, H's names do not both say which server answers."
 docker rm --force "${project}-nginx-h" >/dev/null
-pass "through nginx on this host, its workers in the group: the Dashboard names the API's origin and the API is ready, over verified HTTPS on the socket"
+pass "through nginx on this host, its workers in the group: the Dashboard names the API's origin and the API is ready, over verified HTTPS on the socket, and as through Caddy, both names say which server answers"
 
 # Restarts: when its process dies, Docker restarts the routing service (unless-stopped) over its stale
 # socket, which it makes again with the same owner, group and mode; the next run finds nothing to do.
@@ -1448,7 +1466,6 @@ cloudflared_image="$(sed -n 's/^[[:space:]]*image: \(cloudflare\/cloudflared:[^[
 [[ "$nginx_image" == nginx:*@sha256:* ]] || fail "the stand-in's pinned nginx image is not set."
 # The guard binds a tunnel to its host's machine id (ADR 0109 §7): the installer, in the harness,
 # reads the Docker host's, as on a host it reads its own.
-harness_mounts=(--mount type=bind,source=/etc/machine-id,target=/etc/machine-id,readonly)
 t_files="${stage}/tunnel"
 hrun install -d -m 700 "$t_files" "${stage}/t-saved"
 # TEST-ONLY tokens. Each answers file names its path; the installer reads the content alone, once.
@@ -2228,7 +2245,6 @@ hrun test -f "${t_files}/token-2" || fail "U's discard deleted the operator's to
 t_ready || fail "discarding U disturbed T."
 [[ "$(socket_get "$h" "1000:${h_group}" /api/v1/health/ready)" == 200 ]] || fail "discarding U disturbed H."
 docker rm --force "${project}-t-connector" >/dev/null
-harness_mounts=()
 pass "a tunnel installation's discard closes its path first and leaves nothing of it, never touching Cloudflare or the operator's token file; the other installations are as they were"
 
 fi # tunnel
@@ -2245,7 +2261,6 @@ step "A tunnel the installer makes (ADR 0109): provisioned, published, removed a
 # (ADR 0109 §10). The connector token the fake gives is random bytes, not a connector token's JSON:
 # the pinned cloudflared refuses it at once and never leaves this host, and Docker starts it again,
 # harmlessly, as for T.
-harness_mounts=(--mount type=bind,source=/etc/machine-id,target=/etc/machine-id,readonly)
 n_files="${stage}/managed"
 hrun install -d -m 700 "$n_files" "${n_files}/tls"
 n_admin="TEST-ONLY-cloudflare-administrative-token-$(openssl rand -hex 8)"
@@ -2874,7 +2889,6 @@ n_wait_open "bound to its host again"
 pass "bound to another host, the guard gives the connector no token and the gate refuses, also after Docker restarted; bound to its own again, the path opens"
 docker rm --force "${project}-cloudflare" >/dev/null
 harness_checkout="${stage}/src"
-harness_mounts=()
 
 fi # managed
 if runs_part remote; then

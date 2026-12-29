@@ -115,6 +115,10 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "They bring everything to the new server.",
     title: "There are no backups yet",
   },
+  "no-kit": {
+    advice: "Make one first: the new server opens the backups with it.",
+    title: "There is no recovery kit yet",
+  },
   place: {
     advice: "Check that it's on, or choose another place.",
     title: "The backup place isn't ready",
@@ -139,6 +143,10 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
   server: {
     advice: "Nothing was lost.",
     title: "Something went wrong on the server",
+  },
+  terminal: {
+    advice: "Restore it in the server's terminal.",
+    title: "This backup is from before this page",
   },
   tunnel: {
     advice: "Nothing was lost.",
@@ -262,6 +270,7 @@ export const REFUSED: Readonly<Partial<Record<SetupProblem, string>>> &
   busy: "The server is still busy. Try again in a moment.",
   login: "The email or password isn't right.",
   name: "The names don't lead here yet.",
+  owner: "It has been a while. Confirm it's you again.",
   public: "Your web server is open to the internet. Let it listen on the church's network only.",
   running: "The old server is still running.",
   server: "The server couldn't do that. Try again.",
@@ -281,6 +290,15 @@ export const OWN_PART: Readonly<Record<OwnPart["what"], string>> = {
   restart: "Restart it",
   service: "Service",
   socket: "Send both names here",
+};
+
+/** What is still missing at a name of the church's own. */
+export const OWN_WAITS: Readonly<
+  Record<"certificate" | "elsewhere" | "missing", (name: string) => string>
+> = {
+  certificate: (name) => `Devices don't trust the certificate of ${name} yet`,
+  elsewhere: (name) => `Something else answers at ${name}`,
+  missing: (name) => `Waiting for ${name}`,
 };
 
 export const PASSWORD_HINT = {

@@ -184,7 +184,8 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install fence   [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install move    [--answers FILE] [--instance NAME] [--confirm NAME | --plan [--facts FILE]]
-       ekklesia-install move    --cancel | --back [--answers FILE] [--instance NAME] [--confirm NAME]
+       ekklesia-install move    --cancel [--answers FILE] [--instance NAME] [--confirm NAME]
+       ekklesia-install move    --back [--old-server-off] [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install rotate  [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install configure [--answers FILE] [--instance NAME] --password-breach-check VALUE
        ekklesia-install confirm storage-encryption [--answers FILE] [--instance NAME] --location ID
@@ -1625,6 +1626,16 @@ routing_example() {
   fi
 }
 
+# routing_server: which server an answer comes from. The routing service says it with each one, so that
+# setup, asking at the church's own names, can tell this installation from any other: a server that was
+# restored from the same backup has the same names, secrets and data. It is a digest that stands for this
+# server and nothing else; without a stable identity there is none.
+routing_server() {
+  local host
+  host="$(host_identity)"
+  [[ "$host" == unstable ]] || printf 'routing:%s:%s' "$instance" "$host" | digest_of | cut -c 8-39
+}
+
 # routing_caddyfile_content: the routing service's whole configuration. Its own global options, a
 # health listener inside its container, and the example's routes, each site served on the socket with
 # the routing certificate.
@@ -1662,12 +1673,13 @@ http://127.0.0.1:2020 {
 
 GLOBAL
   caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt |
-    SOCKET="unix/${ROUTING_CONTAINER_ENDPOINT}/${ROUTING_SOCKET_NAME}|0220" awk '
+    SERVER="$(routing_server)" SOCKET="unix/${ROUTING_CONTAINER_ENDPOINT}/${ROUTING_SOCKET_NAME}|0220" awk '
     # Every site block (not the snippet) is served on the socket, with the routing certificate.
     /^[^[:space:](#][^[:space:]]* \{$/ {
       print
       print "\tbind " ENVIRON["SOCKET"]
       print "\ttls /etc/caddy/routing/routing.crt /etc/caddy/routing/routing.key"
+      if (ENVIRON["SERVER"]) print "\theader Ekklesia-Server " ENVIRON["SERVER"]
       next
     }
     { print }'
@@ -4939,12 +4951,13 @@ http://127.0.0.1:2020 {
 
 HEALTH
   caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt |
-    ADDRESS="$(routing_origin_address)" PORT="$TUNNEL_GATE_PORT" awk '
+    ADDRESS="$(routing_origin_address)" PORT="$TUNNEL_GATE_PORT" SERVER="$(routing_server)" awk '
     # Every site block (not the snippet) is served on the tunnel listener, with the routing certificate.
     /^[^[:space:](#][^[:space:]]* \{$/ {
       print "https://" $1 ":" ENVIRON["PORT"] " {"
       print "\tbind " ENVIRON["ADDRESS"]
       print "\ttls /etc/caddy/routing/routing.crt /etc/caddy/routing/routing.key"
+      if (ENVIRON["SERVER"]) print "\theader Ekklesia-Server " ENVIRON["SERVER"]
       next
     }
     { print }'
@@ -16036,6 +16049,8 @@ move_ready() {
     die "instance ${instance}'s install has not finished: finish it with ekklesia-install install first. Nothing was changed."
   backup_configured && backups_set_up ||
     die "instance ${instance} has no backups set up, and a move goes through the backup share: set them up with ekklesia-install install first. Nothing was changed."
+  recovery_kit_recorded ||
+    die "instance ${instance} has no recovery kit, which is what opens its backups on the new server: make one with ekklesia-install maintenance kit first, at a terminal. Nothing was changed."
   [[ -n "$(marker_get "$(backup_check_status_file)" last-pass)" ]] ||
     die "no backup of instance ${instance} was checked by restoring it yet, and a move is one more backup and check. The first check follows the first backup by itself: try again once it has passed (ekklesia-install status shows it). Nothing was changed."
   healthy api audit postgres object-storage ||
@@ -16043,6 +16058,8 @@ move_ready() {
   answers[BACKUP_SHARE]="$(recorded_backup share)"
   [[ "$(check_backup_transport)" == encrypted ]] && claims_check && [[ "$claims_verdict" != unread ]] ||
     die "the backup share cannot be reached, and a move goes through it. Nothing was changed."
+  kit_record_there ||
+    die "recovery kit $(recorded_recovery kit)'s record is missing from the backup share, or was changed there, and the new server needs it: run ekklesia-install install at a terminal, with the kit, then move. Nothing was changed."
   case "$claims_verdict" in
   elsewhere) die "$(claims_elsewhere_words) Nothing was changed." ;;
   none) die "the backup share does not say yet that this server is in charge: run ekklesia-install install once, then move. Nothing was changed." ;;
@@ -16157,22 +16174,115 @@ say_move_next() {
   say "On the new server, restore the newest backup${run:+ (run ${run})}. Until it has taken over, this brings the installation back here: ekklesia-install move --cancel --instance ${instance}"
 }
 
-# move_back_ready: refuses what would lose something for nothing: the server in charge has let go, still
-# runs, or can't be told to be off. Another one that takes no part in the claims is the person's to know.
+# move_back_ready: refuses what would lose something for nothing, or could make two servers of one
+# installation (ADR 0136 §6 and §8). The copy that stayed starts only when nothing on the share is newer, no
+# server since has left that share for another, none gives a sign of life or answers for this installation, and
+# a person says that the old one is off. What can't be told refuses, as what is so does.
 move_back_ready() {
   local newest="Restore the newest backup here instead, as an instance with another name. Nothing was changed."
-  [[ "${claim[state]-}" != released ]] ||
+  local highest others number server reason at name first=0 age found
+  highest="$(recorded_claims highest)"
+  [[ -n "${claim[number]-}" ]] && ((claim_highest >= ${highest:-0})) ||
+    die "the backup share no longer holds the notes that show which server took over, so nothing shows what that one made. Nothing was changed."
+  [[ "${claim[state]}" != released ]] ||
     die "the installation was moved away from server ${claim[name]} on ${claim[at]}, and its last backup (run ${claim[run]}) has everything. ${newest}"
-  case "$(claims_old_server)" in
-  off | none) ;;
-  running)
-    die "server ${claim[name]}, in charge since ${claim[at]}, is still running. Move the installation away from it there, then restore it here, so that nothing is lost. Nothing was changed."
-    ;;
-  *) die "whether server ${claim[name]}, in charge since ${claim[at]}, still runs could not be told. Nothing was changed." ;;
-  esac
+  others="$(move_others)" ||
+    die "the notes on the backup share of which servers ran the installation since can't all be read, so nothing shows what those made. ${newest}"
+  while read -r number server reason at name; do
+    first="$number"
+    [[ "$reason" != left ]] ||
+      die "server ${name} keeps its backups in another place since ${at}, so nothing here shows how new they are. Restore the newest one from there instead, as an instance with another name. Nothing was changed."
+    age="$(claims_age "$server")" ||
+      die "whether server ${name}, in charge since ${at}, still runs could not be told. Nothing was changed."
+    [[ -z "$age" ]] || ((age >= CLAIMS_RUNNING_SECONDS)) ||
+      die "server ${name}, in charge since ${at}, is still running. Move the installation away from it there, then restore it here, so that nothing is lost. Nothing was changed."
+  done <<<"$others"
+  found="$(move_newer_run "$first")" ||
+    die "the backups on the share could not be read, so nothing shows that server ${claim[name]} made none. ${newest}"
+  [[ -z "$found" ]] ||
+    die "there is a newer backup than this copy, run ${found}. ${newest}"
   # Its tunnel was taken down when the other server made one of its own, and only that one's ledger names it.
   [[ "$(recorded_network tunnel)" != managed ]] ||
     die "the tunnel of this copy was replaced by the server that took over. ${newest}"
+  command -v curl >/dev/null 2>&1 ||
+    die "curl is required on this host, to see that no other server answers for the installation. Nothing was changed."
+  found="$(move_answering)" ||
+    die "this server's network could not be asked whether another one answers for the installation. Nothing was changed."
+  [[ -z "$found" ]] ||
+    die "the installation still answers: ${found}. Switch that server off, and leave it off. Nothing was changed."
+  ((claims_old_off)) ||
+    die "server ${claim[name]} gives no sign of life, which does not show that it is off. Switch it off, and leave it off. Then run this again with --old-server-off. Nothing was changed."
+}
+
+# move_others: who claimed since this server's own last claim, the newest first, as `<number> <server>
+# <reason> <at> <name>` lines. Fails when one of them can't be read.
+move_others() {
+  local number content own
+  own="$(claims_server)"
+  for ((number = claim[number]; number > 0; number--)); do
+    [[ ! -d "$(claims_number_file "$number" outcome)" ]] || continue
+    [[ -f "$(claims_number_file "$number" outcome)" ]] &&
+      content="$(timeout -k 5 "$CLAIMS_READ_SECONDS" head -c 4096 -- "$(claims_number_file "$number" claim)" 2>/dev/null | tr -d '\0')" &&
+      claims_checked "$number" "$content" || return 1
+    [[ "${claim_read[server]}" != "$own" ]] || return 0
+    printf '%s %s %s %s %s\n' "$number" "${claim_read[server]}" "${claim_read[reason]}" "${claim_read[at]}" "${claim_read[name]}"
+  done
+}
+
+# move_newer_run <number>: the newest finished backup that this copy doesn't have; nothing when there is
+# none. It is any but this copy's own last that is newer by its name, or that reached the share after the
+# claim with that number did, by the share's own clock: two servers' clocks may differ. Fails when the
+# share's backups can't be read whole, or aren't the ones this installation made.
+move_newer_run() (
+  local own="" after run
+  restore_mount_point() { printf '%s' "$claims_root"; }
+  answers[RESTORE_COMPUTER]="$(backup_computer)"
+  restore_r="$(cat -- "$(backup_credentials data)/key")" || exit 1
+  read -r own _ <<<"$(marker_get "$(backup_status_file)" last-success)" || true
+  restore_snapshots_listed >/dev/null 2>&1
+  [[ "${restore_identities[data]}" == "$(recorded_repository data)" ]] || exit 1
+  after="$(find "$(restore_repository_directory "$(restore_computer)")/snapshots" -type f \
+    -newer "$(claims_number_file "$1" claim)" -printf '%f\n')" || exit 1
+  for run in "${!restore_found[@]}"; do
+    # One that lacks a part was cut off, and is no backup.
+    [[ "$run" != "$own" && "${restore_incomplete[$run]-}" != "a part is missing" ]] || continue
+    if [[ "$run" > "$own" ]] || { [[ "${restore_complete[$run]-}" =~ \ database=([0-9a-f]{64})\  ]] &&
+      grep -qxF -- "${BASH_REMATCH[1]}" <<<"$after"; }; then
+      printf '%s\n' "$run"
+    fi
+  done | sort | tail -n 1
+)
+
+# move_answering: where an installation answers for this one's names, or at the address it had. Fails when
+# the network can't be asked.
+move_answering() {
+  local name address found
+  address="$(recorded_network listen-address)"
+  if [[ "$(recorded_network announce)" == yes ]]; then
+    # shellcheck disable=SC2046 # one argument per host name
+    found="$(names_on_network "$(pinned_node_image)" "$address" $(announced_names))" || return 1
+    if [[ -n "$found" ]]; then
+      announce_words <<<"$found"
+      return 0
+    fi
+  fi
+  for name in $(announced_names); do
+    if installation_answers "$name"; then
+      printf '%s' "$name"
+    elif [[ -n "$address" ]] && installation_answers "$name" "$address"; then
+      printf '%s at %s' "$name" "$address"
+    else
+      continue
+    fi
+    return 0
+  done
+}
+
+# installation_answers <host name> [address]: whether an installation answers for that name, there or where
+# the name leads. Which one it is does not matter, so neither does its certificate.
+installation_answers() {
+  [[ "$(curl --silent --insecure --max-time 6 --output /dev/null --write-out '%{http_code}' \
+    ${2:+--resolve "$1:443:$2"} "https://$1/api/v1/health/live" 2>/dev/null)" == 200 ]]
 }
 
 # move_claims_read: the claims, read from the share under their own lock, before anything may start here.
@@ -16247,7 +16357,7 @@ move_cancelled() {
         claims_make in-charge "$reason" || status=$?
       elif ((move_back)); then
         move_back_ready
-        confirm_instance "This starts instance ${instance} again with the data it stopped with here on $(recorded_fence at). Everything entered on server ${claim[name]:-that took over} since is lost, unless a backup of it is restored here instead. That it gives no sign of life does not show that it is off: make sure that it is, and stays off"
+        confirm_instance "This starts instance ${instance} again with the data it stopped with here on $(recorded_fence at). Everything entered on server ${claim[name]:-that took over} since is lost. That server is to stay off"
         claims_make in-charge "$reason" || status=$?
       fi
       ((status != 1)) ||
@@ -18330,6 +18440,12 @@ kit_record_there() {
   [[ -n "$number" ]] || return 0
   file="$(kit_records_directory)/kit-${number}"
   [[ -f "$file" && ! -L "$file" && "$(file_digest "$file")" == "$(recorded_recovery kit-record)" ]]
+}
+
+# recovery_kit_recorded: whether a recovery kit is what opens the backups: it was typed back before its
+# record was written. An installation from before the kit has two recovery records instead, until it makes one.
+recovery_kit_recorded() {
+  [[ -n "$(recorded_recovery kit)" ]] && recovery_record_whole "$(backup_recovery_file)"
 }
 
 # kit_record_again: the kit's record, gone from the share or changed there, written again with the kit's
@@ -28850,7 +28966,7 @@ main() {
       restore_new_address=1
       ;;
     --old-server-off)
-      [[ "$command" == install || "$command" == upgrade ]] || usage
+      [[ "$command" == install || "$command" == upgrade || "$command" == move ]] || usage
       claims_old_off=1
       ;;
     --compromised-from)
@@ -28912,6 +29028,7 @@ main() {
   if [[ "$command" == move ]]; then
     ((move_plan == 0)) || { [[ -z "$confirm_name" ]] && ((move_cancel == 0)); } || usage
     [[ -z "$move_facts_file" ]] || ((move_plan)) || usage
+    ((!claims_old_off || move_back)) || usage
     # A cancelled move starts the installation with the answers it was last installed with, and these.
     upgrade_answers_file="$answers_file"
   fi

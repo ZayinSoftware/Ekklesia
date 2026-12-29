@@ -1576,7 +1576,9 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
 
   it("serves every site of the routes on the group-only socket, with the routing certificate, and nothing else", async () => {
     for (const origins of ["same", "split"] as const) {
-      const result = await withInstaller(`${otherSetup(origins)}\nrouting_caddyfile_content`);
+      const result = await withInstaller(
+        `${otherSetup(origins)}\nhost_identity() { echo sha256:this-server; }\nrouting_caddyfile_content`,
+      );
       expect(result.code, result.output).toBe(0);
       const config = result.output;
       const sites = [...config.matchAll(/^(\S+) \{$/gmu)].map((match) => match[1]);
@@ -1590,7 +1592,7 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
         const block = config.slice(config.indexOf(`${site} {\n`));
         expect(block).toMatch(
           new RegExp(
-            `^${site.replaceAll(".", "\\.")} \\{\\n\\tbind unix//run/ekklesia-routing/routing\\.sock\\|0220\\n\\ttls /etc/caddy/routing/routing\\.crt /etc/caddy/routing/routing\\.key\\n`,
+            `^${site.replaceAll(".", "\\.")} \\{\\n\\tbind unix//run/ekklesia-routing/routing\\.sock\\|0220\\n\\ttls /etc/caddy/routing/routing\\.crt /etc/caddy/routing/routing\\.key\\n\\theader Ekklesia-Server [0-9a-f]{32}\\n`,
             "u",
           ),
         );
@@ -1607,6 +1609,28 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
       expect(config).toContain("header_up X-Forwarded-For {client_ip}");
       expect(config).toContain("tls_trust_pool file /etc/caddy/ekklesia-ca.crt");
     }
+  });
+
+  it("says with each answer which server it came from, the same on every run, and nothing that tells more", async () => {
+    const said = async (host: string, instance = "main") => {
+      const result = await withInstaller(
+        `${otherSetup("same")}\nhost_identity() { echo ${host}; }\ninstance=${instance}\nrouting_caddyfile_content`,
+      );
+      expect(result.code, result.output).toBe(0);
+      return [...result.output.matchAll(/^\theader Ekklesia-Server (\S+)$/gmu)].map(
+        (one) => one[1],
+      );
+    };
+    const here = await said("sha256:one");
+    expect(here).toHaveLength(2);
+    expect(new Set(here).size).toBe(1);
+    expect(await said("sha256:one")).toEqual(here);
+    expect("sha256:one").not.toContain(here[0]);
+    // Another server, also one with everything of this one restored, and another installation on this one.
+    expect((await said("sha256:two"))[0]).not.toBe(here[0]);
+    expect((await said("sha256:one", "chapel"))[0]).not.toBe(here[0]);
+    // No answer claims a server that can't be told from others.
+    expect(await said("unstable")).toEqual([]);
   });
 
   it("records the group only for PROXY=other, and resolves PROXY_GROUP to its number", async () => {
