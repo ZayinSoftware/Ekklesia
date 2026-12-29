@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -290,6 +290,60 @@ describe("the recovery kit", () => {
     // No key was added for it, and no kit made.
     expect(await keyHashes(installation, "church-server")).toHaveLength(2);
     expect(await installation.read("kits-made")).toBe("made\n");
+  });
+
+  it("takes a kit that was kept and confirmed on the setup page, in place of one shown here", async () => {
+    const installation = await prepared();
+    const given = path.join(installation.work, "values");
+    const enroll = `kit_file=${JSON.stringify(given)}\n${RECOVERY}`;
+    const give = async (code: string, mode = 0o600, made = "made=2026-12-24\n") => {
+      await rm(given, { force: true });
+      await writeFile(given, `code=${code}\n${made}`, { mode });
+      await chmod(given, mode);
+    };
+    // A file others may read, a link, and a code with a slip in it: nothing is made of any.
+    await give(kitGrouped(KIT), 0o644);
+    expect((await installation.run(enroll)).output).toContain("a file of root's alone");
+    await give(kitGrouped(KIT));
+    const link = path.join(installation.work, "typed");
+    await symlink(given, link);
+    expect(
+      (await installation.run(`kit_file=${JSON.stringify(link)}\n${RECOVERY}`)).output,
+    ).toContain("not a link");
+    await rm(link);
+    for (const code of ["", KIT.slice(1), kitGrouped(KIT).replace(/.$/u, "?"), `${KIT}AAAA`]) {
+      await give(code);
+      expect((await installation.run(enroll)).output, code).toContain(
+        "holds no recovery kit's code",
+      );
+    }
+    await give(kitGrouped(KIT), 0o600, "");
+    expect((await installation.run(enroll)).output).toContain("without the day the kit was made");
+    expect(await installation.exists("etc/backup/recovery.pending")).toBe(false);
+
+    // Stopped halfway, it goes on with the same kit alone.
+    await give(kitGrouped(KIT));
+    await installation.run(`${killAfter("keys_repository_write")}\n${enroll}`);
+    expect(await installation.exists("etc/backup/recovery")).toBe(false);
+    await give(kitGrouped(OTHER_KIT));
+    expect((await installation.run(enroll)).output).toContain(
+      "not the one an interrupted run confirmed",
+    );
+    await give(kitGrouped(KIT));
+    const done = await installation.run(enroll);
+    expect(done.code, done.output).toBe(0);
+    expect(done.output).toContain("RECOVERY-VERIFIED");
+    expect(done.output).not.toContain(kitGroups(KIT)[0]);
+    expect(await installation.read(KIT_RECORD)).toBe(await expectedRecord(installation));
+    // The day on the page the person has, not the day it was confirmed.
+    expect(await recorded(installation, "made")).toBe("2026-12-24");
+    expect(await keyHashes(installation, "church-server")).toContain(sha256(KEYS.data));
+    // No kit was made here, and nothing was shown on a terminal.
+    expect(await installation.exists("kits-made")).toBe(false);
+    expect((await installation.read("terminal")) ?? "").toBe("");
+    const files = await everyFile(installation);
+    expect(files).not.toContain(KIT);
+    expect(files).not.toContain(kitGrouped(KIT));
   });
 
   it("adds nothing until the code typed is the one shown, and asks again only for the groups that aren't", async () => {

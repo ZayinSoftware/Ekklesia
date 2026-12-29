@@ -747,6 +747,40 @@ describe("restore: the run's own composition, modules and first use", () => {
     }
   });
 
+  it("keeps where a public installation was opened from, for the run that takes it over (ADR 0160 §3)", async () => {
+    const LIVE = { HOSTNAME: "ekklesia.example.org", STORAGE_HOSTNAME: "storage.example.org" };
+    const NAMES = "ekklesia.example.org storage.example.org";
+    for (const [mode, proxy, isPrivate, kept] of [
+      ["takeover", "tunnel", "no", NAMES],
+      ["takeover", "caddy", "no", NAMES],
+      ["takeover", "caddy", "yes", ""],
+      ["takeover", "none", "no", ""],
+      // It never leaves isolation.
+      ["proof", "tunnel", "no", ""],
+    ] as const) {
+      const installation = await Installation.create();
+      await staged(installation);
+      await writeFile(
+        path.join(installation.work, STAGED, "configuration", "etc", "network"),
+        `proxy=${proxy}\nprivate=${isPrivate}\nhostnames=${NAMES}\n`,
+      );
+      const result = await installation.run(
+        [
+          TARGET,
+          `restore_mode=${mode}`,
+          PREPARE,
+          "write_restore_record in-progress",
+          // Kept by every later record, as the one of the install run that takes it over.
+          "restore_public_names=; write_restore_record verified",
+          'echo "KEPT $(recorded_restore public-names)."',
+        ].join("\n"),
+        { answers: { ...HOST_ANSWERS, ...(mode === "proof" ? {} : LIVE) } },
+      );
+      expect(result.code, result.output).toBe(0);
+      expect(result.output).toContain(`KEPT ${kept}.\n`);
+    }
+  });
+
   it("refuses a run without a record of its modules", async () => {
     const installation = await Installation.create();
     await staged(installation);
@@ -820,7 +854,13 @@ describe("restore: the run's files (step 1)", () => {
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain("STAGED");
     expect(result.output).toContain("an interrupted restore left");
-    const [call] = await installation.lines("docker-calls");
+    // Its image is on the disk before.
+    const [looks, pulls, call] = (await installation.lines("docker-calls")).filter(
+      (line) => !line.startsWith("info "),
+    );
+    expect(`${looks} ${pulls}`).toMatch(
+      /^image inspect restic\/restic:\S+ pull restic\/restic:\S+$/u,
+    );
     expect(call).toMatch(
       /^run --rm -i --pull missing --network none --read-only --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE --volume \S+\/state-root\/\.restore\/restored\.files:\/target --security-opt no-new-privileges /u,
     );

@@ -175,7 +175,7 @@ die() {
 usage() {
   cat >&2 <<'EOF'
 Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--answers FILE]
-       ekklesia-install install [--answers FILE] [--instance NAME]
+       ekklesia-install install [--answers FILE] [--instance NAME] [--kit FILE]
        ekklesia-install status  [--answers FILE] [--instance NAME]
        ekklesia-install discard [--answers FILE] [--instance NAME] [--confirm NAME]
        ekklesia-install fence   [--answers FILE] [--instance NAME] [--confirm NAME]
@@ -360,7 +360,7 @@ answer_known() {
   PROXY | ORIGINS | DASHBOARD_HOSTNAME | PRIVATE | PUBLIC_HOSTNAMES | PROXY_CA_FILE | PROXY_GROUP | PROXY_PORTS) return 0 ;;
   PROXY_LISTEN | PROXY_CLIENTS) return 0 ;;
   CERTIFICATES | LISTEN_ADDRESS | DNS_PROVIDER | "$DNS_TOKEN_ANSWER" | DNS_CHALLENGE_DOMAIN) return 0 ;;
-  ADDRESS_ONLY | STORAGE_PORT) return 0 ;;
+  ADDRESS_ONLY | STORAGE_PORT | ANNOUNCE) return 0 ;;
   TUNNEL | "$TUNNEL_TOKEN_ANSWER" | CLOUDFLARE_ACCOUNT_ID | CLOUDFLARE_ZONE_ID | "$CLOUDFLARE_TOKEN_ANSWER") return 0 ;;
   LEAVE_CLOUDFLARE_RESOURCES) return 0 ;;
   MODULE_[1-9]) return 0 ;;
@@ -459,7 +459,9 @@ valid_answer() {
     }
     ;;
   OWNER_EMAIL | RECOVERY_OWNER_EMAIL)
-    ((${#value} <= 254)) && [[ "$value" =~ ^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]] || {
+    # The setup page asks for the first account last (deploy/ekklesia-setup).
+    [[ "$key" == OWNER_EMAIL && "$value" == later ]] ||
+      { ((${#value} <= 254)) && [[ "$value" =~ ^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$ ]]; } || {
       echo "${key} must be an email address, such as owner@example.org."
       return 1
     }
@@ -471,7 +473,7 @@ valid_answer() {
       return 1
     }
     ;;
-  CONFIRM_MIGRATIONS | PRERELEASE | PRIVATE | ADDRESS_ONLY)
+  CONFIRM_MIGRATIONS | PRERELEASE | PRIVATE | ADDRESS_ONLY | ANNOUNCE)
     [[ "$value" == yes || "$value" == no ]] || {
       echo "${key} must be yes or no."
       return 1
@@ -1066,6 +1068,23 @@ installation_hostnames() {
 # A public path: a proxy, and not private. PROXY=none serves nothing outside Docker's networks.
 public_path() { [[ "${answers[PROXY]}" != none && "${answers[PRIVATE]}" == no ]]; }
 
+# refuse_new_public_path: a Dashboard that opens from anywhere comes with the release that has the checks
+# for it (ADR 0160 §3), so an installation of a release never becomes a public one, whichever way: a
+# proxy of its own, one on this host or on another machine, or a tunnel. One that is public stays so,
+# through every upgrade, and is again after a restore, at the address it had. A development build may
+# open one, to try it with invented information. What can't be seen from here, a router or somebody's
+# own proxy in front of a private one, can't be refused either.
+refuse_new_public_path() {
+  local names
+  public_path || [[ "${answers[PROXY]}" == tunnel ]] || return 0
+  [[ "${composition_kind:-}" != development ]] || return 0
+  [[ -z "$(recorded_network proxy)" || "$(recorded_network proxy)" == none || "$(recorded_network private)" != no ]] ||
+    return 0
+  names="$(installation_hostnames | tr '\n' ' ' | sed 's/ $//')"
+  [[ ! -f "$(restore_record_file)" || "$(recorded_restore public-names)" != "$names" ]] || return 0
+  die "an address that opens from anywhere (PRIVATE=no, or PROXY=tunnel) comes in a later release (ADR 0160 §3). Install this one for the church's own network or VPN: PRIVATE=yes, and a PROXY that isn't a tunnel. Nothing was changed."
+}
+
 resolve_network_answers() {
   local recorded_hostnames given
   network_answer PROXY proxy none
@@ -1084,6 +1103,7 @@ resolve_network_answers() {
       die "DASHBOARD_HOSTNAME is only for ORIGINS=split; with ORIGINS=same the Dashboard is served on HOSTNAME."
   fi
   network_answer PRIVATE private yes
+  refuse_new_public_path
   if [[ "${answers[PROXY]}" == tunnel ]]; then
     resolve_tunnel_answer
   else
@@ -1144,6 +1164,7 @@ resolve_network_answers() {
   if [[ "${answers[PROXY]}" != caddy ]]; then
     [[ -z "${answers[CERTIFICATES]+set}" ]] || die "CERTIFICATES is only for PROXY=caddy, the managed proxy (ADR 0112 §1)."
     [[ -z "${answers[LISTEN_ADDRESS]+set}" ]] || die "LISTEN_ADDRESS is only for PROXY=caddy, the managed proxy (ADR 0112 §2)."
+    [[ -z "${answers[ANNOUNCE]+set}" ]] || die "ANNOUNCE is only for PROXY=caddy, the managed proxy (ADR 0135 §6)."
   fi
   if [[ "${answers[PROXY]}" != caddy ]]; then
     local key
@@ -1348,6 +1369,8 @@ write_network() {
   # Only one reached by its address alone that, and object storage's port (ADR 0125 §1).
   [[ "${answers[ADDRESS_ONLY]:-no}" != yes ]] ||
     content+=$'\n'"address-only=yes"$'\n'"storage-port=${answers[STORAGE_PORT]}"
+  # Only one whose names this server answers for that (ADR 0135 §6).
+  [[ "${answers[ANNOUNCE]:-no}" != yes ]] || content+=$'\n'"announce=yes"
   # With DNS-01, its provider and the zone its challenges are delegated to, if any (ADR 0112 §5).
   [[ "${answers[PROXY]}" != caddy || "${answers[CERTIFICATES]}" != dns-01 ]] ||
     content+=$'\n'"dns-provider=${answers[DNS_PROVIDER]}"$'\n'"dns-challenge-domain=${answers[DNS_CHALLENGE_DOMAIN]:-}"
@@ -1918,7 +1941,7 @@ refuse_public_host_listeners() {
     done
   fi
   [[ -z "$public" ]] ||
-    die "PRIVATE=yes, but this host listens on a public address:${public} (TCP or UDP, on 80, 443 or PROXY_PORTS). Bind your proxy to private addresses only, or install with PRIVATE=no and PUBLIC_HOSTNAMES. The installation itself is unchanged."
+    die "PRIVATE=yes, but this host listens on a public address:${public} (TCP or UDP, on 80, 443 or PROXY_PORTS). Bind your proxy to private addresses only. The installation itself is unchanged."
 }
 
 # --- PROXY=other, and a proxy on another machine (ADR 0104 §13, as ADR 0114 amends it; slice S3a part 2c)
@@ -2311,6 +2334,7 @@ remote_sites_caddyfile() {
 remote_adapted_json=""
 remote_adapted() {
   if [[ -z "$remote_adapted_json" ]]; then
+    docker_on_disk "$(routing_image)" || true
     remote_adapted_json="$(remote_sites_caddyfile |
       docker run --rm -i --network none --read-only --cap-drop ALL --cap-add NET_BIND_SERVICE \
         --security-opt no-new-privileges:true --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
@@ -3835,9 +3859,10 @@ refuse_another_token() {
   check_connector_token "$fd"
   stored="$(tunnel_token_file)"
   if [[ ! -f "$stored" ]]; then
-    [[ ! -e "$(tunnel_journal)" ]] ||
-      die "instance ${instance}'s tunnel holds no token (it was removed, or its removal was begun), and an install run never connects one: reconnect it with ekklesia-install tunnel-provision, and take ${TUNNEL_TOKEN_ANSWER} out of the answers for install. Nothing was changed."
-    return 0
+    [[ -e "$(tunnel_journal)" ]] || return 0
+    [[ "$(journal_get exposure)" != removed ]] || ! tunnel_removed_for_good ||
+      die "instance ${instance}'s tunnel was removed, and an address that opens from anywhere comes in a later release (ADR 0160 §3): take ${TUNNEL_TOKEN_ANSWER} out of the answers. Nothing was changed."
+    die "instance ${instance}'s tunnel holds no token (it was removed, or its removal was begun), and an install run never connects one: reconnect it with ekklesia-install tunnel-provision, and take ${TUNNEL_TOKEN_ANSWER} out of the answers for install. Nothing was changed."
   fi
   cmp -s -- "/proc/self/fd/${fd}" "$stored" ||
     die "${TUNNEL_TOKEN_ANSWER} names another token than the one instance ${instance} was installed with. An install run never replaces it: replace it with ekklesia-install tunnel-provision, which closes the tunnel's path first (deploy/README.md, \"An existing Cloudflare Tunnel\"). Nothing was changed."
@@ -4417,7 +4442,7 @@ remove_managed_tunnel() {
   require_admin_token tunnel-remove
   say "At Cloudflare, the tunnel's ledger records (account, zone, the tunnel's name, then what is deleted):"
   say_managed_inventory
-  confirm_managed "This closes instance ${instance}'s tunnel here, ending every connection through it, then deletes at Cloudflare everything listed above"
+  confirm_managed "This closes instance ${instance}'s tunnel here, ending every connection through it, then deletes at Cloudflare everything listed above$(tunnel_removal_warning)"
   say "Removing instance ${instance}'s tunnel, here and at Cloudflare:"
   close_tunnel
   with_credential_file "${answers[$CLOUDFLARE_TOKEN_ANSWER]}" "$CLOUDFLARE_TOKEN_ANSWER" take_down_managed || status=$?
@@ -4429,9 +4454,15 @@ remove_managed_tunnel() {
   fi
   write_journal "$(journal_get generation)" removed "$(journal_get cleared-at)" "$(journal_get fenced-at)"
   say "Removed: everything the installation made at Cloudflare is confirmed removed, its connector and token are gone"
-  say "here, and the fence stays, so the path stays closed until ekklesia-install tunnel-provision makes a new"
-  say "generation. Deleting a DNS record does not prove traffic has stopped: resolvers may keep it for its time to"
-  say "live, and other routing to this host may exist."
+  if tunnel_removed_for_good; then
+    say "here, and the fence stays, so the path stays closed: an address that opens from anywhere comes in a later"
+    say "release."
+  else
+    say "here, and the fence stays, so the path stays closed until ekklesia-install tunnel-provision makes a new"
+    say "generation."
+  fi
+  say "Deleting a DNS record does not prove traffic has stopped: resolvers may keep it for its time to live, and"
+  say "other routing to this host may exist."
 }
 
 # reprovision_managed_tunnel: tunnel-provision for a managed tunnel (ADR 0109 §8, Joey's C2-1): every
@@ -5334,6 +5365,7 @@ restart_connector() {
   local ids id
   ids="$(tunnel_service_ids tunnel)" || die "Docker could not list the tunnel's connector."
   if [[ -z "$ids" ]]; then
+    images_on_disk compose tunnel
     compose up --detach --no-deps tunnel >>"$state_directory/logs/services.log" 2>&1 ||
       die "the tunnel's connector could not be started."
     return 0
@@ -5439,6 +5471,7 @@ act_tunnel_services() {
   if [[ -n "$tunnel_closed" ]]; then
     stop_connector
   else
+    images_on_disk compose tunnel
     compose up --detach --no-deps tunnel >>"$state_directory/logs/services.log" 2>&1 ||
       die "the tunnel's connector could not be created."
   fi
@@ -5495,7 +5528,11 @@ report_tunnel_readiness() {
     else
       say "Its tunnel is closed (its fence was present, or its removal was begun): no connector runs, nothing is published,"
     fi
-    say "and the exposure gate refuses every connection. Reconnect it with ekklesia-install tunnel-provision."
+    if [[ "$tunnel_closed" == removed ]] && tunnel_removed_for_good; then
+      say "and the exposure gate refuses every connection. An address that opens from anywhere comes in a later release."
+    else
+      say "and the exposure gate refuses every connection. Reconnect it with ekklesia-install tunnel-provision."
+    fi
     say_cloudflare_untouched
     return 0
   fi
@@ -5663,7 +5700,7 @@ command_tunnel_remove() {
     say_cloudflare_untouched
     return 0
   fi
-  confirm_instance "This closes instance ${instance}'s tunnel here, ending every connection through it, and deletes its stored token"
+  confirm_instance "This closes instance ${instance}'s tunnel here, ending every connection through it, and deletes its stored token$(tunnel_removal_warning)"
   say "Removing instance ${instance}'s tunnel, on this host only:"
   close_tunnel
   if [[ -e "$(tunnel_token_file)" ]]; then
@@ -5672,9 +5709,26 @@ command_tunnel_remove() {
   fi
   fault_point tunnel-remove token
   write_journal "$(journal_get generation)" removed "$(journal_get cleared-at)" "$(journal_get fenced-at)"
-  say "Removed: the stored token is deleted, and the fence stays, so the path stays closed until"
-  say "ekklesia-install tunnel-provision reconnects it."
+  if tunnel_removed_for_good; then
+    say "Removed: the stored token is deleted, and the fence stays, so the path stays closed: an address that opens"
+    say "from anywhere comes in a later release."
+  else
+    say "Removed: the stored token is deleted, and the fence stays, so the path stays closed until"
+    say "ekklesia-install tunnel-provision reconnects it."
+  fi
   say_cloudflare_untouched
+}
+
+# tunnel_removed_for_good: a tunnel that tunnel-remove takes away from an installation of a release is not
+# made again: that would make it public anew, which comes in a later one (ADR 0160 §3). One that is open,
+# or was closed by a check or a run that was cut off, still gets a token and opens again, and so does one
+# that a takeover brought here.
+tunnel_removed_for_good() { [[ "$(recorded_composition kind)" != development ]] && ! restored_managed_here; }
+
+# tunnel_removal_warning: said where the removal is confirmed.
+tunnel_removal_warning() {
+  ! tunnel_removed_for_good ||
+    printf '. This release never opens it again: an address that opens from anywhere comes in a later one'
 }
 
 # tunnel-provision: the only way to replace the token, or reopen a removed or closed tunnel (ADR 0113 §4).
@@ -5688,6 +5742,9 @@ command_tunnel_provision() {
   refuse_fenced_instance
   refuse_upgrading_instance
   refuse_rotating_instance
+  if tunnel_journal_valid && [[ "$(journal_get exposure)" == removed ]] && tunnel_removed_for_good; then
+    die "instance ${instance}'s tunnel was removed, and an address that opens from anywhere comes in a later release (ADR 0160 §3): this one doesn't make a tunnel again. Nothing was changed."
+  fi
   if managed_tunnel; then
     reprovision_managed_tunnel
     return 0
@@ -5777,8 +5834,10 @@ tunnel_status_words() {
       managed_tunnel_status_words elsewhere
     }
   elif fence_present || [[ "$(journal_get exposure)" == closing || "$(journal_get exposure)" == removed ]]; then
-    printf '%s, generation %s: closed (%s); ekklesia-install tunnel-provision reopens it' "$(journal_get kind)" \
-      "$(journal_get generation)" "$(journal_get exposure)"
+    printf '%s, generation %s: closed (%s)' "$(journal_get kind)" "$(journal_get generation)" "$(journal_get exposure)"
+    if [[ "$(journal_get exposure)" != removed ]] || ! tunnel_removed_for_good; then
+      printf '; ekklesia-install tunnel-provision reopens it'
+    fi
     # A managed tunnel's records at Cloudflare outlive a local close until tunnel-remove takes them down.
     [[ "$(journal_get kind)" != managed ]] || {
       printf '; '
@@ -6065,6 +6124,7 @@ managed_caddyfile_content() {
     printf '\t}\n'
     [[ -z "$(acme_endpoint renew-interval)" ]] || printf '\trenew_interval %s\n' "$(acme_endpoint renew-interval)"
   fi
+  ! managed_private || printf '\t# Refused before anything else is looked at.\n\torder abort first\n'
   printf '\n\tservers {\n'
   printf '\t\t# No forwarding header is trusted from any peer (ADR 0112 §2): the client address is the\n'
   printf "\t\t# TCP peer's. HTTP/1.1 and HTTP/2 over TLS: no HTTP/3 (UDP) listener.\n"
@@ -6080,15 +6140,52 @@ http://127.0.0.1:2020 {
 }
 
 HEALTH
+  ! managed_private || own_network_content
   if managed_dns; then
-    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | dns_site_issuers
+    managed_sites | dns_site_issuers
   elif managed_private_ca && address_only; then
-    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | site_certificate_lines | address_storage_lines
+    managed_sites | site_certificate_lines | address_storage_lines
   elif managed_private_ca; then
-    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt | site_certificate_lines
+    managed_sites | site_certificate_lines
   else
-    caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt
+    managed_sites
   fi
+}
+managed_sites() {
+  caddyfile_sites "$(routing_example)" api object-storage /etc/caddy/ekklesia-ca.crt | own_network_lines
+}
+
+# PRIVATE=yes, enforced by the managed proxy itself (ADR 0135 §6): a visitor whose address is not one of
+# a private network's (private_address: RFC 1918, 100.64.0.0/10, which VPNs use, link-local and the
+# host's own) has the connection closed, whatever it asks for. So a port forwarded on the router by
+# mistake opens nothing. A router that hides where a visitor comes from hides it from this too.
+readonly OWN_NETWORK_RANGES="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8 fc00::/7 fe80::/10 ::1/128"
+managed_private() { [[ "${answers[PRIVATE]:-$(recorded_network private)}" == yes ]]; }
+own_network_content() {
+  cat <<CADDY
+# PRIVATE=yes: only visitors on a private network are answered (ADR 0135 §6), on port 80 too, which
+# otherwise only sends them to HTTPS.
+(own_network) {
+	@elsewhere not remote_ip ${OWN_NETWORK_RANGES}
+	abort @elsewhere
+}
+http:// {
+	import own_network
+}
+
+CADDY
+}
+# own_network_lines: standard input, with that in every site, when PRIVATE=yes.
+own_network_lines() {
+  local line
+  if ! managed_private; then
+    cat
+    return 0
+  fi
+  while IFS= read -r line; do
+    printf '%s\n' "$line"
+    [[ ! "$line" =~ ^[a-z0-9][a-z0-9.-]*(:[0-9]{1,5})?\ \{$ ]] || printf '\timport own_network\n'
+  done
 }
 
 # managed_start: the routing service's command. The marker, read when it starts, chooses the
@@ -6232,7 +6329,7 @@ $(managed_port_lines)
         limits:
           cpus: "0.5"
           memory: 256M
-          pids: 128
+          pids: 128$(! announced || printf '\n%s' "$(announce_content)")
 volumes:
   acme-data:
     labels:
@@ -6271,6 +6368,7 @@ act_managed_compose() {
   fi
   write_if_changed "$(managed_directory)/challenge.json" 644 root:root "$(managed_challenge_content)"
   write_if_changed "$(managed_directory)/Caddyfile" 644 root:root "$(managed_caddyfile_content)"
+  ! announced || copy_if_changed "$scripts_directory/announce-names.mjs" "$(announce_script)" 644 root:root
   if [[ -n "$(acme_endpoint directory-roots)" ]]; then
     copy_if_changed "$checkout/$(acme_endpoint directory-roots)" "$(managed_directory)/directory-roots.pem" 644 root:root
   else
@@ -6285,6 +6383,7 @@ verify_managed_compose() {
     [[ -d "$(managed_directory)" && ! -L "$(managed_directory)" ]] &&
     [[ "$(cat -- "$(managed_directory)/challenge.json" 2>/dev/null)" == "$(managed_challenge_content)" ]] &&
     [[ "$(cat -- "$(managed_directory)/Caddyfile" 2>/dev/null)" == "$(managed_caddyfile_content)" ]] &&
+    { ! announced || cmp -s -- "$scripts_directory/announce-names.mjs" "$(announce_script)"; } &&
     { if [[ -n "$(acme_endpoint directory-roots)" ]]; then
       cmp -s -- "$checkout/$(acme_endpoint directory-roots)" "$(managed_directory)/directory-roots.pem"
     else
@@ -6360,6 +6459,166 @@ resolve_managed_answers() {
   problem="$(listen_address_problem "$hosts" "$networks")"
   [[ -z "$problem" ]] || die "${problem} (ADR 0112 §2). Nothing was changed."
   ((first == 0)) || refuse_taken_listen_address
+  resolve_announce "$first"
+}
+
+# --- Names on the local network (ADR 0135 §6) -----------------------------------------------------
+# ANNOUNCE=yes: this server itself answers for the installation's names, which end in `.local`, on the
+# network LISTEN_ADDRESS is on: phones and computers ask their own network for such a name, so it needs
+# no DNS server, no router's setting and nothing on the internet. deploy/scripts/announce-names.mjs
+# answers, as the service `announce`, only while the installation is published, and never for a name
+# another device answers for.
+#
+# Multicast DNS does not pass a container's own network, so this one service uses the host's (amending
+# ADR 0104 §9). It has nothing else: no root, no capability, no writable directory and no secret.
+
+readonly ANNOUNCE_USER=65534
+readonly ANNOUNCE_CONTAINER_DIRECTORY=/run/ekklesia-announce
+readonly ANNOUNCE_WAIT_SECONDS=20
+
+announced() { [[ "${answers[ANNOUNCE]:-$(recorded_network announce)}" == yes ]]; }
+
+# resolve_announce <1 at a first install>: ANNOUNCE, as given, else as recorded, else no. An install run
+# never changes it. At a first install, the names must be free.
+resolve_announce() {
+  local own recorded="" taken
+  if ((!$1)); then
+    recorded="$(recorded_network announce)"
+    recorded="${recorded:-no}"
+  fi
+  if [[ -n "${answers[ANNOUNCE]+set}" ]]; then
+    answer ANNOUNCE ""
+    [[ -z "$recorded" || "$recorded" == "${answers[ANNOUNCE]}" ]] ||
+      die "ANNOUNCE differs from what instance ${instance} was installed with (${recorded}); an install run never changes how it is reached. Nothing was changed."
+  else
+    answers[ANNOUNCE]="${recorded:-no}"
+  fi
+  [[ "${answers[ANNOUNCE]}" == yes ]] || return 0
+  ! address_only ||
+    die "ANNOUNCE=yes is refused with ADDRESS_ONLY=yes, which is reached by its address alone, with no name to answer for. Nothing was changed."
+  managed_private_ca ||
+    die "ANNOUNCE=yes is for names on your own network alone, which no public authority gives a certificate for: it needs CERTIFICATES=private-ca. Nothing was changed."
+  while IFS= read -r own; do
+    # More than one label before it, and many devices would not ask their network for it.
+    [[ "$own" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.local$ ]] ||
+      die "with ANNOUNCE=yes every host name is one word and .local, such as church.local and church-files.local: ${own} is not. Nothing was changed."
+  done < <(installation_hostnames)
+  (($1)) || return 0
+  # shellcheck disable=SC2046 # one argument per host name
+  taken="$(names_on_network "$(pinned_node_image)" "${answers[LISTEN_ADDRESS]}" $(installation_hostnames))" ||
+    die "this server's network could not be asked whether its names are free (see above). Nothing was changed."
+  [[ -z "$taken" ]] ||
+    die "another device on your network already answers for a name: $(announce_words <<<"$taken"). Choose another. Nothing was changed."
+}
+
+# names_on_network <image> <address> <name...>: `<name> <address>` for each device on that address'
+# network that answers for one of them.
+names_on_network() { ask_network "$1" ask "${@:2}"; }
+
+# storage_on_network <image> <address>: the network storage that says it is there on the network <address>
+# is on, as one line of JSON (ADR 0135 §9).
+storage_on_network() { ask_network "$1" storage "$2"; }
+
+# ask_network <image> <arguments of announce-names.mjs...>: one question, from a container that is gone
+# once it is answered.
+ask_network() {
+  local image="$1"
+  shift
+  docker run --rm --network host --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --user "$ANNOUNCE_USER:$ANNOUNCE_USER" --memory 128m --pids-limit 64 --label "${INSTANCE_LABEL}=${instance}" \
+    -v "$scripts_directory/announce-names.mjs:/run/announce-names.mjs:ro" --entrypoint node "$image" \
+    /run/announce-names.mjs "$@"
+}
+# announce_words: `<name> <address>` lines as a sentence's part.
+announce_words() { sed 's/ / at /' | paste -sd, - | sed 's/,/, /g'; }
+
+# announce_problem: why the installation's names are not all found on the network, as leading here
+# alone; empty when they are.
+announced_names() { recorded_network hostnames | tr ' ' '\n'; } # as installed, which status needs no answer for
+announce_problem() {
+  local found own
+  # shellcheck disable=SC2046 # one argument per host name
+  found="$(names_on_network "$image_tag" "$(listen_address)" $(announced_names) 2>/dev/null)" || {
+    echo "the network could not be asked"
+    return 0
+  }
+  while IFS= read -r own; do
+    if grep "^${own} " <<<"$found" | grep -vxq "${own} $(listen_address)"; then
+      printf 'another device answers for %s\n' "$(grep "^${own} " <<<"$found" | grep -vx "${own} $(listen_address)" | announce_words)"
+    elif ! grep -xq "${own} $(listen_address)" <<<"$found"; then
+      printf '%s is not found\n' "$own"
+    fi
+  done < <(announced_names)
+}
+# announce_status: the same, as status and an install run say it.
+announce_status() {
+  local problem
+  if ! managed_published; then
+    printf 'Names on your network: %s, answered for from publish on' "$(announced_names | paste -sd, - | sed 's/,/, /g')"
+    return 0
+  fi
+  problem="$(announce_problem | paste -sd';' - | sed 's/;/; /g')"
+  if [[ -z "$problem" ]]; then
+    printf 'Names on your network: %s, found, and leading here' "$(announced_names | paste -sd, - | sed 's/,/, /g')"
+  else
+    printf 'Names on your network: NOT all found: %s' "$problem"
+  fi
+}
+announce_wait() {
+  local deadline
+  deadline="$(deadline_now "$ANNOUNCE_WAIT_SECONDS")"
+  while [[ -n "$(announce_problem)" ]]; do
+    deadline_left "$deadline" 2 || return 1
+    without_lock sleep 2
+  done
+}
+
+announce_script() { printf '%s/announce-names.mjs' "$(managed_directory)"; }
+# announce_content: the service, in the managed proxy's overlay. The marker publish writes tells it when
+# to answer.
+announce_content() {
+  cat <<YAML
+  # Answers for the installation's names on the network of $(listen_address) (ADR 0135 §6), which only
+  # the host's own network reaches. No root, no capability, nothing writable, and no secret.
+  announce:
+    image: \${EKKLESIA_IMAGE}
+    restart: unless-stopped
+    user: "${ANNOUNCE_USER}:${ANNOUNCE_USER}"
+    read_only: true
+    network_mode: host
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    labels:
+      ${ID_LABEL}: "${install_id}"
+      ${INSTANCE_LABEL}: "${instance}"
+      org.ekklesia.install.announce: "$(file_digest "$scripts_directory/announce-names.mjs")"
+    entrypoint: ["node", "${ANNOUNCE_CONTAINER_DIRECTORY}/announce-names.mjs", "serve", "$(listen_address)", "${ANNOUNCE_CONTAINER_DIRECTORY}/published"$(installation_hostnames | sed 's/.*/, "&"/' | tr -d '\n')]
+    volumes:
+$(tunnel_bind "$(managed_directory)" "$ANNOUNCE_CONTAINER_DIRECTORY")
+    # That it listens to 224.0.0.251, port 5353. Whether the names are found is asked of the network
+    # (announce_problem).
+    healthcheck:
+      test: ["CMD", "grep", "-q", "FB0000E0:14E9", "/proc/net/udp"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 10s
+    pids_limit: 64
+    deploy:
+      resources:
+        limits:
+          cpus: "0.1"
+          memory: 96M
+          pids: 64
+YAML
+}
+# announce_container_as_made <container id>: whether the one container that may use the host's network
+# has only that.
+announce_container_as_made() {
+  [[ "$(docker inspect --format '{{.Config.User}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.Privileged}} {{json .HostConfig.CapDrop}} {{json .HostConfig.CapAdd}} {{range .Mounts}}{{.RW}} {{end}}' "$1" 2>/dev/null)" == \
+    "${ANNOUNCE_USER}:${ANNOUNCE_USER} true false [\"ALL\"] null false " ]]
 }
 
 # listen_address_problem <host addresses> <Docker networks>: why LISTEN_ADDRESS cannot be used, or nothing.
@@ -6571,48 +6830,54 @@ managed_stored_certificates() {
   done
 }
 
-# managed_events [since]: the routing service's certificate events since a moment (seconds since the
-# epoch, with a fraction), one line each: `<seconds> <host name> <obtained|renewed|failed> [reason]`,
-# oldest first. The reason is a fixed word, from the ACME problem's type, never Caddy's message.
-managed_events() {
-  local since="${1:-0}"
-  volume_exists "$(managed_volume)" || return 0
-  # The current file and those rolled beside it (certificate-events-<time>.log), in any order: sorted below.
-  managed_volume_read sh -c 'cat /data/ekklesia/certificate-events*.log 2>/dev/null || true' |
-    SINCE="$since" awk '
-      function field(name,   pattern, value) {
-        pattern = "\"" name "\":\"[^\"]*\""
-        if (!match($0, pattern)) return ""
-        value = substr($0, RSTART + length(name) + 4, RLENGTH - length(name) - 5)
-        return value
+# certificate_events [since]: Caddy's log on standard input, as its certificate events since a moment
+# (seconds since the epoch, with a fraction), one line each: `<seconds> <host name>
+# <obtained|renewed|failed> [reason]`, oldest first. The reason is a fixed word, from the ACME problem's
+# type, never Caddy's message.
+certificate_events() {
+  SINCE="${1:-0}" awk '
+    function field(name,   pattern, value) {
+      pattern = "\"" name "\":\"[^\"]*\""
+      if (!match($0, pattern)) return ""
+      value = substr($0, RSTART + length(name) + 4, RLENGTH - length(name) - 5)
+      return value
+    }
+    {
+      if (!match($0, /"ts":[0-9.]+/)) next
+      ts = substr($0, RSTART + 5, RLENGTH - 5)
+      if (ts + 0 <= ENVIRON["SINCE"] + 0) next
+      host = field("identifier")
+      if (host !~ /^[a-z0-9.-]+$/) next
+      message = field("msg")
+      if (message == "certificate obtained successfully") print ts, host, "obtained"
+      else if (message == "certificate renewed successfully") print ts, host, "renewed"
+      else if (message == "could not get certificate from issuer" || message == "renewing certificate failed" ||
+        message == "could not renew certificate" || message == "obtaining certificate failed") {
+        reason = "other"
+        if ($0 ~ /acme:error:connection/) reason = "connection"
+        else if ($0 ~ /acme:error:dns/) reason = "dns"
+        else if ($0 ~ /acme:error:unauthorized/) reason = "unauthorized"
+        else if ($0 ~ /acme:error:rateLimited/) reason = "rate-limited"
+        else if ($0 ~ /acme:error:rejectedIdentifier/) reason = "rejected"
+        else if ($0 ~ /acme:error:caa/) reason = "caa"
+        # DNS-01 (S3b-3): the provider refused or could not be reached, the zone of the name was not
+        # found, or the record never appeared at the servers of the zone.
+        else if ($0 ~ /adding temporary record for zone/) reason = "dns-provider"
+        else if ($0 ~ /could not determine zone for domain/) reason = "dns-zone"
+        else if ($0 ~ /(waiting for record to fully propagate|propagation)/) reason = "dns-propagation"
+        # What the CA itself says about this host can hold the same words: then it was reached.
+        else if ($0 !~ /acme:error:/ && $0 ~ /(timeout|deadline exceeded|no such host|connection refused)/) reason = "ca-unreachable"
+        print ts, host, "failed", reason
       }
-      {
-        if (!match($0, /"ts":[0-9.]+/)) next
-        ts = substr($0, RSTART + 5, RLENGTH - 5)
-        if (ts + 0 <= ENVIRON["SINCE"] + 0) next
-        host = field("identifier")
-        if (host !~ /^[a-z0-9.-]+$/) next
-        message = field("msg")
-        if (message == "certificate obtained successfully") print ts, host, "obtained"
-        else if (message == "certificate renewed successfully") print ts, host, "renewed"
-        else if (message == "could not get certificate from issuer" || message == "renewing certificate failed" ||
-          message == "could not renew certificate" || message == "obtaining certificate failed") {
-          reason = "other"
-          if ($0 ~ /acme:error:connection/) reason = "connection"
-          else if ($0 ~ /acme:error:dns/) reason = "dns"
-          else if ($0 ~ /acme:error:unauthorized/) reason = "unauthorized"
-          else if ($0 ~ /acme:error:rateLimited/) reason = "rate-limited"
-          else if ($0 ~ /acme:error:rejectedIdentifier/) reason = "rejected"
-          else if ($0 ~ /acme:error:caa/) reason = "caa"
-          # DNS-01 (S3b-3): the provider refused or could not be reached, the zone of the name was not
-          # found, or the record never appeared at the servers of the zone.
-          else if ($0 ~ /adding temporary record for zone/) reason = "dns-provider"
-          else if ($0 ~ /could not determine zone for domain/) reason = "dns-zone"
-          else if ($0 ~ /(waiting for record to fully propagate|propagation)/) reason = "dns-propagation"
-          else if ($0 ~ /(timeout|deadline exceeded|no such host|connection refused)/) reason = "ca-unreachable"
-          print ts, host, "failed", reason
-        }
-      }' | sort -n -k1,1
+    }' | sort -n -k1,1
+}
+
+# managed_events [since]: the routing service's certificate events.
+managed_events() {
+  volume_exists "$(managed_volume)" || return 0
+  # The current file and those rolled beside it (certificate-events-<time>.log), in any order.
+  managed_volume_read sh -c 'cat /data/ekklesia/certificate-events*.log 2>/dev/null || true' |
+    certificate_events "${1:-0}"
 }
 
 # managed_failure_words <reason>: what a failed obtain or renewal means, in plain words.
@@ -6759,6 +7024,10 @@ act_managed_publish() {
     printf 'published-at=%s\n' "$(now_moment)" | write_file "$(managed_published_file)" 644 root:root
   fault_point publish marked
   restart_managed_routing
+  if announced && ! announce_wait; then
+    announce_problem | sed 's/^/      /' >&2
+    die "the installation's names are not all found on your network as leading here (see above). Nothing was closed again; run the installer again, which looks again."
+  fi
   managed_check_served ||
     die "the listener did not serve the installation's certificates, or the installation, as it must (see above). Nothing was closed again; run the installer again, which checks again."
   managed_published_now=1
@@ -6834,7 +7103,7 @@ managed_ingress_check() { ingress_check host "$(listen_address)" "$(managed_test
 
 verify_managed_publish() {
   managed_published && healthy routing && managed_served "$(managed_served_lines)" &&
-    managed_ingress_check >/dev/null
+    managed_ingress_check >/dev/null && { ! announced || announce_wait; }
 }
 
 # --- Readiness and status ---------------------------------------------------------------------------
@@ -6882,6 +7151,7 @@ report_managed_readiness() {
   say_failures "  "
   ! managed_dns || say "$(dns_words)"
   ! managed_private_ca || say "$(site_words)"
+  ! announced || say "$(announce_status)."
   say "Client addresses: $(managed_client_address_words)."
   managed_record_events || true
   refresh_managed_report "$output"
@@ -6893,6 +7163,13 @@ report_managed_readiness() {
       say "Local readiness: NOT verified through the listener:"
     fi
     sed 's/^/  /' <<<"$output"
+  fi
+  if announced; then
+    # A server need not find .local names itself, so what it says of them proves nothing.
+    output="${answers[HOSTNAME]}"
+    [[ "${answers[ORIGINS]}" != split ]] || output="${answers[DASHBOARD_HOSTNAME]}"
+    say "Not verified from another device: open https://${output} on one, on this server's network."
+    return 0
   fi
   if output="$(ingress_check host "" "$(managed_test_roots)")"; then
     say "Externally verified, from this host by the installation's host names."
@@ -6955,6 +7232,7 @@ status_managed() {
   say_failures "               "
   ! managed_dns || say "               $(dns_words)"
   ! managed_private_ca || say "               $(site_words)"
+  ! announced || say "               $(announce_status)."
   say "               $(managed_client_address_words)."
 }
 
@@ -7998,6 +8276,7 @@ ensure_dns_image() {
     install -d -m 700 -o root -g root -- "$context"
     without_lock git -c safe.directory="$checkout" -C "$checkout" archive --format=tar "${source_revision}:${DNS_BUILD_DIRECTORY}" |
       tar -x -C "$context" || die "${DNS_BUILD_DIRECTORY} could not be archived for the build; nothing was built."
+    docker_base_on_disk "$context/Dockerfile"
     oom_before="$(builder_oom_kills)"
     if ! docker buildx build --builder "$builder_name" --load --progress plain --file "$context/Dockerfile" \
       --label "${ID_LABEL}=${install_id}" --label "${INSTANCE_LABEL}=${instance}" \
@@ -8131,12 +8410,14 @@ managed_private_ca() { managed_proxy && [[ "${answers[CERTIFICATES]:-$(recorded_
 site_ca_directory() { printf '%s/site-ca' "$(routing_directory)"; }
 site_directory() { printf '%s/site' "$(routing_directory)"; }
 # The site CA's name, as a member's device shows it among its trusted certificates: the installation's
-# first host name, never the product's (ADR 0046). A CA's name is made with fitted_common_name, which a
-# long host name needs.
+# own host name (HOSTNAME), else the first of those it is recorded with, never the product's (ADR
+# 0046). A CA's name is made with fitted_common_name, which a long host name needs.
 site_ca_common_name() {
-  local names
+  local names name
   mapfile -t names < <(leaf_hostnames)
-  printf 'Site CA for %s' "${names[0]}"
+  name="${names[0]}"
+  [[ " ${names[*]} " != *" ${answers[HOSTNAME]:-} "* ]] || name="${answers[HOSTNAME]:-$name}"
+  printf 'Site CA for %s' "$name"
 }
 
 # fitted_common_name <name> [<suffix>]: the name, then the suffix, within the 64 characters a
@@ -8402,7 +8683,8 @@ publication_problems() {
     }
     IFS='|' read -r name mode bindings ports service configured published <<<"$line"
     name="${name#/}"
-    [[ "$mode" != host ]] || echo "${name} uses the host's network"
+    [[ "$mode" != host ]] || { [[ "$service" == announce ]] && announced && announce_container_as_made "$id"; } ||
+      echo "${name} uses the host's network"
     expected=""
     if [[ "$service" == routing-remote ]] && remote_enabled; then
       expected="$(remote_expected_binding) "
@@ -8614,7 +8896,7 @@ refuse_public_proxy() {
     done
   fi
   [[ -z "$public" ]] ||
-    die "PRIVATE=yes, but your proxy ${name} listens on a public address of this host:${public}. Bind it to private addresses only, or install with PRIVATE=no and PUBLIC_HOSTNAMES. The installation itself is unchanged."
+    die "PRIVATE=yes, but your proxy ${name} listens on a public address of this host:${public}. Bind it to private addresses only. The installation itself is unchanged."
 }
 
 report_readiness() {
@@ -8684,6 +8966,262 @@ take_lock() {
 readonly MODULES_RUN="maintenance modules"
 readonly MODULES_RUN_WAIT_SECONDS=900
 note_lock_holder() { printf '%s' "${1:+$1$'\n'}" >"$lock_file"; }
+
+# --- What Docker was at when this server's power failed -------------------------------------------
+# Docker doesn't wait for the disk. An image it was downloading or building when the power failed can be
+# there in name alone, or with empty files in it, and Docker never looks again: it says the image is there,
+# and nothing starts from it. What it had of an unfinished download it keeps for eight hours, and builds
+# the next one on that. So a run says that Docker is at work until everything is on the disk, and which
+# images it was without when it began. The next one that finds this said by an earlier start of the server
+# has Docker make those again, and nothing else: Docker may be other people's too, and what was there
+# before, or is of nobody that is known, stays as it is. All of this is said of one Docker by its name, and
+# only of this server's own (docker_known): nothing is undone in another.
+boot_id_file=/proc/sys/kernel/random/boot_id
+docker_at_work=0
+# Each download under way is said in a file of its own, with the server's start in its name (docker_on_disk).
+docker_downloads=/var/lib/ekklesia-docker-download
+
+# docker_work_file: where this installation's runs say it, with its lock held: beside that lock's file,
+# which says who holds it (note_lock_holder) and is written by whoever takes it next.
+docker_work_file() { printf '%s.docker-work' "${lock_file%.lock}"; }
+
+# docker_known: which Docker answers, in docker_id, once it is shown to be this server's own; and in docker_ctr,
+# how the containerd that has its images is asked, with that one's name in docker_containerd. DOCKER_HOST and
+# DOCKER_CONTEXT may name a Docker anywhere, and another one the next time, and two servers made from one image
+# have the same names in them. So Docker makes an empty volume, whose name nobody can guess, and it is this
+# server's when that is among its files. There may be no image yet that a container could be made from
+# (probe_docker_locality).
+docker_id="" docker_containerd="" docker_ctr=()
+docker_known() {
+  local said root address namespace volume here=""
+  [[ -z "$docker_id" ]] || return 0
+  said="$(docker info --format '{{.ID}} {{.DockerRootDir}} {{with .Containerd}}{{.Address}} {{.Namespaces.Containers}}{{end}}' 2>/dev/null)" ||
+    said="$(docker info --format '{{.ID}} {{.DockerRootDir}}' 2>/dev/null)" || return 0
+  read -r said root address namespace <<<"$said"
+  [[ "$said" =~ ^[A-Za-z0-9:-]+$ && "$root" == /* ]] || return 0
+  volume="ekklesia-here-$(openssl rand -hex 16)"
+  docker volume create "$volume" >/dev/null 2>&1 || return 0
+  [[ ! -d "$root/volumes/$volume" ]] || here=1
+  docker volume rm "$volume" >/dev/null 2>&1 || true
+  [[ -n "$here" ]] || return 0
+  docker_id="$said"
+  [[ "$address" == /* && -n "$namespace" ]] && type -P ctr >/dev/null || return 0
+  said="$(ctr --address "$address" version 2>/dev/null | sed -n 's/^ *UUID: *//p')"
+  [[ "$said" =~ ^[0-9a-f-]{36}$ ]] || return 0
+  docker_containerd="$said"
+  docker_ctr=(ctr --address "$address" --namespace "$namespace")
+}
+
+# docker_work_begins <file> [image...]: said in the file, for its caller alone: the server's start, the
+# time and Docker's name, then every image that the work may make and that is missing now, one a line. The
+# images given are the caller's own, beside those of the installation. Work that was killed, in the same
+# start of the server, had begun it already: what is missing now is added.
+docker_work_begins() {
+  local file="$1" boot said="" since="" by=""
+  docker_at_work=1
+  docker_known
+  docker_lets_go
+  # Of another server's Docker nothing is said, and what was said of this one's stays for when it answers again.
+  [[ -n "$docker_id" ]] || return 0
+  boot="$(cat -- "$boot_id_file")"
+  [[ ! -s "$file" ]] || read -r said since by <"$file" || true
+  if [[ "$said" != "$boot" || "$by" != "$docker_id" ]]; then
+    [[ -z "$said" || "$said" == "$boot" || "$by" != "$docker_id" ]] || docker_after_power_cut "$file" "$since"
+    printf '%s %s %s\n' "$boot" "$(date +%s)" "$docker_id" >"$file"
+  fi
+  images_missing "${@:2}" >>"$file"
+  sync -- "$file"
+}
+
+docker_work_done() {
+  sync
+  docker_known
+  [[ -z "$docker_id" ]] || rm -f -- "$1"
+  docker_at_work=0
+}
+
+# images_missing [image...]: those of these and of the installation's that Docker doesn't have. None while
+# Docker doesn't answer: what is there can't be told apart then.
+images_missing() {
+  local image
+  docker version >/dev/null 2>&1 || return 0
+  while IFS= read -r image; do
+    [[ -z "$image" ]] || docker image inspect "$image" >/dev/null 2>&1 || printf '%s\n' "$image"
+  done < <(printf '%s\n' "$@" && installation_images)
+}
+
+# docker_after_power_cut <file> <when the work began>: what that work may have left half saved goes: its builder,
+# and the images it was without.
+docker_after_power_cut() {
+  local file="$1" since="$2" image made builder_name="${builder_name:-ekklesia-install}"
+  say "This server went off while Docker was at work: what may be half saved is made again."
+  # The installer's builder with its cache, unless another installation is building with it now.
+  if [[ -d "$etc_root" ]] && try_builder_lock; then
+    case "$(builder_state 2>/dev/null)" in
+    ours) docker rm --force "$(builder_container)" >/dev/null 2>&1 && docker volume rm "$(builder_volume)" >/dev/null 2>&1 || true ;;
+    # One that the work was only beginning to make. An older one is not this work's.
+    orphaned-cache)
+      made="$(docker volume inspect --format '{{.CreatedAt}}' "$(builder_volume)" 2>/dev/null)" || made=""
+      if [[ -n "$made" && "$since" =~ ^[0-9]+$ ]] && (($(date -d "$made" +%s) >= since)); then
+        docker volume rm "$(builder_volume)" >/dev/null 2>&1 || true
+      fi
+      ;;
+    esac
+    release_builder_lock
+  fi
+  while IFS= read -r image; do
+    # The installation's own was on the disk before its step was recorded.
+    [[ "$image" != "${image_tag:-}" || -z "$(step_recorded_inputs image 2>/dev/null)" ]] || continue
+    docker_image_again "$image"
+  done < <(sed 1d "$file")
+}
+
+# docker_image_again <image>: one that was not there when an earlier start of the server had it made goes, as it
+# may be half saved. What a container uses stays (Docker refuses to remove it): it was on the disk before the
+# container was made (images_on_disk, run_step). So does an image that came since the server's start: it is whole,
+# and somebody else may be about to use it. And so does one that Docker can't say the time of.
+docker_image_again() {
+  local made
+  made="$(docker image inspect --format '{{.Metadata.LastTagTime.Unix}}' "$1" 2>/dev/null)" || return 0
+  [[ "$made" =~ ^[0-9]{1,12}$ ]] || return 0
+  ((made == 0 || made >= $(server_started))) || docker image rm "$1" >/dev/null 2>&1 || true
+}
+
+# installation_images: every image that an installation downloads, and its own.
+installation_images() {
+  sed -n 's/^[[:space:]]*image: \([^$[:space:]][^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout"/deploy/compose*.yaml | sort -u
+  printf '%s\n' "$BUILDKIT_IMAGE" "${image_tag:-}"
+  dns_image_tag 2>/dev/null || true
+}
+
+# server_started: when this server was started, in seconds since 1970.
+server_started() { sed -n 's/^btime //p' /proc/stat; }
+
+# docker_on_disk <image>: one that is downloaded, on the disk before anything is made from it. Docker holds what
+# it is downloading, and when the power fails it keeps that hold for hours: the next download would be built on
+# its half saved layers. So this download says, for the next start, which hold is its own (docker_lets_go), and
+# in which Docker and containerd.
+docker_on_disk() {
+  local said="" holds
+  docker_lets_go
+  ! docker image inspect "$1" >/dev/null 2>&1 || return 0
+  docker_known
+  holds="$(docker_holds)" || holds="?"
+  if [[ -n "$docker_id" ]] && said="$(mktemp -- "${docker_downloads}.$(cat -- "$boot_id_file").XXXXXXXX" 2>/dev/null)"; then
+    printf '%s %s %s\n' "$1" "$docker_id" "${docker_containerd:--}" >"$said"
+    sync -- "$said"
+  fi
+  docker pull "$1" 2>/dev/null </dev/null | docker_hold_of_download "$said" "$holds" || {
+    [[ -z "$said" ]] || rm -f -- "$said"
+    return 1
+  }
+  sync
+  [[ -z "$said" ]] || rm -f -- "$said"
+}
+
+# docker_hold_of_download <file> <the holds from before>: reads what Docker says of a download, and writes into the
+# file which hold is that download's. No hold says whose it is. This one's begins before Docker says anything of
+# it, and ends with it. So when Docker says of this download that it has just finished a part, which was not there
+# yet when its holds were listed, then the download was under way while they were, and its hold is among them. If
+# just one of them is new, that is it. A new one alone proves nothing: this download may have failed by then, and
+# somebody else's begun. Where it can't be told, `?` stands for it.
+docker_hold_of_download() {
+  local line now parts="" hold="" told=""
+  local -a new=()
+  if [[ -n "$1" ]] && ((${#docker_ctr[@]} > 0)) && IFS= read -r line; then
+    if [[ "$2" == "?" ]] || ! now="$(docker_holds)" || ! parts="$(docker_parts)"; then
+      hold="?"
+    else
+      mapfile -t new < <(comm -13 <(sort <<<"$2") <(sort <<<"$now") | sed '/^$/d')
+      # Without a new one it had ended by then, or it needs none.
+      ((${#new[@]} == 0)) || hold="?"
+      ((${#new[@]} != 1)) || hold="${new[0]}"
+    fi
+    while [[ -n "$hold" ]] && IFS= read -r line; do
+      [[ "$line" =~ ^([0-9a-f]{12}):\ (Download|Pull)\ complete$ ]] || continue
+      line="sha256:${BASH_REMATCH[1]}"
+      if [[ "$hold" != "?" && "${BASH_REMATCH[2]}" == Download ]] &&
+        ! grep -q "^$line" <<<"$parts" && grep -q "^$line" <<<"$(docker_parts)"; then
+        printf '%s\n' "$hold" >>"$1"
+        hold=""
+      elif [[ -z "$told" ]]; then
+        printf '?\n' >>"$1"
+        told=1
+        [[ "$hold" != "?" ]] || hold=""
+      fi
+      sync -- "$1"
+    done
+  fi
+  cat >/dev/null
+}
+
+# docker_lets_go: of the downloads that were cut off when an earlier start of the server ended. One whose image is
+# there had let go by itself, and only its image may be half saved. containerd removes, itself and in one go, what
+# nothing holds any more. Whoever takes one of those layers in this moment holds it, and it stays: no layer is ever
+# removed from here, and nobody else's hold is let go. What was said in another Docker waits until that one is
+# asked again.
+docker_lets_go() {
+  local said image hold about boot by containerd word
+  boot="$(cat -- "$boot_id_file")"
+  for said in "$docker_downloads".*; do
+    [[ -f "$said" && "$said" != "$docker_downloads.$boot".* ]] || continue
+    docker_known
+    [[ -n "$docker_id" ]] || return 0
+    image="" by="" containerd="" hold=""
+    # A line that was cut off says nothing.
+    { IFS=" " read -r image by containerd && while IFS= read -r word; do hold="$word"; done; } <"$said" || image=""
+    if [[ "$image" != *@sha256:* ]]; then
+      # It had not begun.
+      :
+    elif [[ "$by" != "$docker_id" ]]; then
+      continue
+    elif about="$(docker image inspect "$image" 2>&1 >/dev/null)"; then
+      docker_image_again "$image"
+    elif [[ "$about" != *[Nn]"o such image"* ]]; then
+      # Docker doesn't answer.
+      continue
+    elif [[ "$hold" == "?" ]]; then
+      say "A download that was cut off was left as it is: something else used Docker at that moment, and it can't be told whose it is. Docker lets go of it by itself some hours later. If this can't go on until then, run \`docker image prune\` while nothing else is downloading, and try again." >&2
+    elif [[ -n "$hold" ]]; then
+      [[ -n "$docker_containerd" && "$containerd" == "$docker_containerd" ]] || continue
+      "${docker_ctr[@]}" leases delete --sync "$hold" >/dev/null 2>&1 || true
+    fi
+    rm -f -- "$said"
+  done
+}
+
+# docker_holds: what Docker holds for a while, by name. A container's own hold has no end, and isn't one of them.
+# None where it keeps its images another way.
+docker_holds() {
+  ((${#docker_ctr[@]} > 0)) || return 0
+  "${docker_ctr[@]}" leases ls 2>/dev/null | awk '/containerd[.]io\/gc[.]expire=/ { print $1 }'
+}
+
+# docker_parts: the parts of images that containerd has whole, by their digests.
+docker_parts() { "${docker_ctr[@]}" content ls --quiet 2>/dev/null; }
+
+# docker_base_on_disk <Dockerfile>: the image that what it builds stands on, before the build is loaded into Docker.
+# When the power fails while it is, those are the layers that the next build has too. Those above them are each
+# build's own, since the first of them is what was made in it.
+docker_base_on_disk() {
+  docker_on_disk "$(awk '$1 == "FROM" { from = $2 in stage ? stage[$2] : $2; stage[$4] = from } END { print from }' "$1")" || true
+}
+
+# images_on_disk <compose command> [service or option of `up`...]: what those services start from,
+# downloaded and on the disk before a container is made from it. What can't be downloaded, starting them
+# says. Once nothing is left to download, no start waits for the disk.
+images_on_disk() {
+  local word images
+  local -a services=()
+  ((docker_at_work)) || return 0
+  for word in "${@:2}"; do
+    [[ "$word" == --* ]] || services+=("$word")
+  done
+  images="$("$1" config --images "${services[@]}" 2>/dev/null)" || return 0
+  while IFS= read -r word; do
+    [[ "$word" != *@sha256:* ]] || docker_on_disk "$word" || return 0
+  done < <(sort -u <<<"$images")
+}
 
 # The installation's identity: the id in its configuration directory's marker, or in a directory an
 # interrupted run was creating, or in its state directory's marker. Empty for a new instance.
@@ -9014,6 +9552,8 @@ run_step() {
   fi
   fault_point "$step" after
   "verify_${step//-/_}" || die "${step}: the result could not be verified (see above)."
+  # Docker's work is on the disk too before it is recorded as done.
+  sync
   mark_step "$step" "$inputs"
   write_record
 }
@@ -9021,7 +9561,7 @@ run_step() {
 # --- Preflight -----------------------------------------------------------------------------------
 
 compose_version_supported() {
-  [[ "$1" =~ ^v?([0-9]+)\.([0-9]+)(\.[0-9]+)?([-+.][0-9A-Za-z.+-]*)?$ ]] || return 1
+  [[ "$1" =~ ^v?([0-9]+)\.([0-9]+)(\.[0-9]+)?([-+.~][0-9A-Za-z.+~-]*)?$ ]] || return 1
   local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}"
   ((10#$major > 2 || (10#$major == 2 && 10#$minor >= 24)))
 }
@@ -9048,7 +9588,8 @@ probe_container() {
 
 # probe_docker_locality <pull policy> <group id, or -> [directory...]: whether the Docker daemon runs on
 # this host and sees this host's files. DOCKER_HOST and DOCKER_CONTEXT may name a daemon anywhere, so
-# it is shown by probe containers, never assumed, and the one way the installer finds it out:
+# it is shown by probe containers, never assumed. What a power cut left half saved is undone before there
+# is an image for one, and only in the Docker that has shown itself another way (docker_known). This one:
 #   - the kernel: its boot id is the same in every container on one kernel, and another kernel has
 #     its own;
 #   - on this kernel, a container that mounts, read-only, each directory given, and, with a group, a
@@ -9064,6 +9605,7 @@ probe_docker_locality() {
   docker_kernel=unknown
   docker_view=unknown
   image="$(pinned_postgres_image)" || return 0
+  [[ "$pull" == never ]] || docker_on_disk "$image" || return 0
   here="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)" || return 0
   daemon="$(probe_container "$pull" --entrypoint cat "$image" /proc/sys/kernel/random/boot_id)" || return 0
   [[ "$here" =~ ^[0-9a-f-]{36}$ && "$daemon" =~ ^[0-9a-f-]{36}$ ]] || return 0
@@ -9376,6 +9918,9 @@ remove_run_files() {
   local status=$?
   if [[ -n "$release_work" && -d "$release_work" ]]; then rm -rf -- "$release_work"; fi
   if [[ -n "$verify_incoming" && -d "$verify_incoming" ]]; then rm -rf -- "$verify_incoming"; fi
+  # A run that stopped by itself has nothing under way with Docker any more. Of one that was ended
+  # (status 0 here, or above 128) that can't be said.
+  if ((docker_at_work && status > 0 && status <= 128)); then docker_work_done "$(docker_work_file)"; fi
   # An upgrade's target installer that stopped says what goes on with it, whatever stopped it.
   if ((upgrading && status != 0)); then upgrade_stopped_note; fi
   if ((rolling_back && status != 0)) && rollback_begun; then rollback_stopped_note; fi
@@ -9402,6 +9947,7 @@ release_helper() {
     shift
   done
   shift
+  docker_on_disk "$node_image" || true
   docker run --rm --network "$RELEASE_HELPER_NETWORK" --read-only --cap-drop ALL \
     --security-opt no-new-privileges --user 65534:65534 --memory 512m --pids-limit 128 \
     --tmpfs /tmp:rw,nosuid,nodev,exec,size=192m -v "${scripts_directory}:/run/release/scripts:ro" \
@@ -9936,7 +10482,7 @@ builder_effective_limits_hold() {
 
 # ensure_builder: under the builder's lock (take_builder_lock), from creation to the end of the build.
 ensure_builder() {
-  local state
+  local state said
   [[ -n "$builder_lock_fd" ]] || die "the builder's lock is not held."
   # Without it, Docker records a swap limit and the kernel ignores it (#68).
   [[ "$(docker info --format '{{.SwapLimit}}' 2>/dev/null)" == true ]] ||
@@ -9959,12 +10505,17 @@ ensure_builder() {
   fi
   # Creates it, or (with the container already there) registers it with this configuration.
   if [[ "$state" == absent ]] || ! docker buildx inspect "$builder_name" >/dev/null 2>&1; then
-    docker buildx create --name "$builder_name" --driver docker-container \
+    # buildx can neither replace nor remove a record that a power cut left empty: it is made anew.
+    rm -f -- "${BUILDX_CONFIG:?}/instances/${builder_name}" "${BUILDX_CONFIG:?}/activity/${builder_name}"
+    docker_on_disk "$BUILDKIT_IMAGE" || true
+    said="$(docker buildx create --name "$builder_name" --driver docker-container \
       --driver-opt "image=${BUILDKIT_IMAGE}" --driver-opt "memory=${answers[BUILD_MEMORY],,}" \
       --driver-opt "memory-swap=${answers[BUILD_MEMORY],,}" \
       --driver-opt "cpu-quota=$(builder_cpu_quota)" --driver-opt cpu-period=100000 \
-      --driver-opt "env.EKKLESIA_INSTALL_BUILDER=${etc_root}" --bootstrap >/dev/null 2>&1 ||
+      --driver-opt "env.EKKLESIA_INSTALL_BUILDER=${etc_root}" --bootstrap 2>&1)" || {
+      tail -n 5 <<<"$said" >&2
       die "the builder could not be created."
+    }
   fi
   [[ "$(builder_state)" == ours ]] && builder_limits_hold ||
     die "the builder's container does not carry the limits it was given; nothing was built."
@@ -10020,6 +10571,7 @@ build_composition_image() {
   install -d -m 700 -o root -g root -- "$context"
   without_lock git -c safe.directory="$from" -C "$from" archive --format=tar "$source_revision" |
     tar -x -C "$context" || die "the commit could not be archived for the build."
+  docker_base_on_disk "$context/deploy/Dockerfile"
   oom_before="$(builder_oom_kills)"
   if ! docker buildx build --builder "$builder_name" --load --progress plain \
     --file "$context/deploy/Dockerfile" --build-arg "REVISION=${source_revision}" "${version_args[@]}" \
@@ -12261,6 +12813,7 @@ compose_up() {
   local log="$state_directory/logs/$1.log"
   shift
   require_data_volumes
+  images_on_disk compose "$@"
   if compose up --detach --wait --wait-timeout 300 "$@" >"$log" 2>&1; then
     return 0
   fi
@@ -12452,6 +13005,7 @@ verify_services() {
   healthy api audit postgres object-storage &&
     { [[ "${answers[PROXY]}" != other && "${answers[PROXY]}" != caddy ]] || healthy routing; } &&
     { ! managed_dns || dns_token_running; } &&
+    { ! announced || healthy announce; } &&
     { ! remote_enabled || healthy routing-remote; } &&
     { [[ "${answers[PROXY]}" != tunnel ]] || verify_tunnel_services; }
 }
@@ -12944,16 +13498,20 @@ check_share_credentials() {
     die "${key} must hold username= and password= once each, and domain= at most once; nothing of it is shown."
 }
 
-# backup_unit_content: the mount. SMB 3 (`vers=3`, any SMB 3 dialect) with `seal`, so the client
+# backup_mount_options <credentials file>: SMB 3 (`vers=3`, any SMB 3 dialect) with `seal`, so the client
 # refuses a server that will not encrypt; the share's files are root's alone, and nothing on it runs.
-# It waits for the network, and mounts at boot with the remote file systems.
+backup_mount_options() {
+  printf 'credentials=%s,vers=3,seal,uid=0,gid=0,forceuid,forcegid,file_mode=0600,dir_mode=0700,nosuid,nodev,noexec' "$1"
+}
+
+# backup_unit_content: the mount. It waits for the network, and mounts at boot with the remote file
+# systems.
 backup_unit_content() {
   printf '%s\n' "$(backup_unit_header)"
   printf '[Unit]\nDescription=Backup destination of Ekklesia instance %s\n' "$instance"
   printf 'Wants=network-online.target\nAfter=network-online.target\n\n'
   printf '[Mount]\nWhat=%s\nWhere=%s\nType=cifs\n' "${answers[BACKUP_SHARE]}" "$(backup_mount_point)"
-  printf 'Options=credentials=%s,vers=3,seal,uid=0,gid=0,forceuid,forcegid,file_mode=0600,dir_mode=0700,nosuid,nodev,noexec,_netdev\n' \
-    "$(backup_credentials_file)"
+  printf 'Options=%s,_netdev\n' "$(backup_mount_options "$(backup_credentials_file)")"
   printf 'TimeoutSec=%s\n\n[Install]\nWantedBy=remote-fs.target\n' "$BACKUP_MOUNT_SECONDS"
 }
 
@@ -13240,7 +13798,7 @@ refuse_backup_share() {
 # §3). A recovery is never refused for a full share, not even one that has no room for the check's own
 # file: a takeover's old backups are what filled it.
 check_backup_share() {
-  local unit="$1" problem total free need measured=1 least short
+  local unit="$1" problem free need measured=1 least short
   problem="$(backup_share_write_check)" || problem=write
   case "$problem" in
   "") ;;
@@ -13260,10 +13818,8 @@ check_backup_share() {
       "Give the share's account permission to change files there, name another share, or set backups up later."
     ;;
   esac
-  read -r total free <<<"$(timeout "$BACKUP_MOUNT_SECONDS" df -Pk -- "$(backup_mount_point)" 2>/dev/null |
-    awk 'NR == 2 { print $2, $4 }')" || true
-  # A server that gives no sizes says nothing about its room; it is not a full share.
-  if [[ ! "${total-}" =~ ^[1-9][0-9]*$ || ! "${free-}" =~ ^[0-9]+$ ]]; then
+  free="$(backup_share_free)"
+  if [[ -z "$free" ]]; then
     note "the backup share can be written to. It does not say how much room it has, so that is not known: check it on the storage."
     return 0
   fi
@@ -13281,6 +13837,15 @@ check_backup_share() {
   else
     note "the backup share can be written to, and has $(size_words "$free") free."
   fi
+}
+
+# backup_share_free: the room on what is mounted at the mount point, in KiB; nothing when it can't be
+# known. A server that gives no sizes says nothing about its room; it is not a full share.
+backup_share_free() {
+  local total free
+  read -r total free <<<"$(timeout "$BACKUP_MOUNT_SECONDS" df -Pk -- "$(backup_mount_point)" 2>/dev/null |
+    awk 'NR == 2 { print $2, $4 }')" || true
+  [[ ! "${total-}" =~ ^[1-9][0-9]*$ || ! "${free-}" =~ ^[0-9]+$ ]] || printf '%s' "$free"
 }
 
 # backup_share_write_check: a file of its own, under a name made up for it, written at the mount point,
@@ -13981,6 +14546,7 @@ ensure_backup_htpasswd() {
   file="$(backup_directory)/service/htpasswd"
   image="$(sed -n 's/^[[:space:]]*image: \(restic\/rest-server:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$(backup_directory)/compose/compose.backup.yaml")"
   [[ -n "$image" ]] || die "compose.backup.yaml names no pinned rest-server image."
+  docker_on_disk "$image" || true
   [[ ! -f "$file" ]] || content="$(cat -- "$file")"
   for repository in "${BACKUP_REPOSITORIES[@]}"; do
     user="$(backup_rest_user "$repository")"
@@ -14032,6 +14598,7 @@ act_backup_service() {
   # After them: its label carries their digest, so a run that changed them (or an interrupted one
   # that did) starts the server again.
   write_if_changed "$(backup_directory)/resources.yaml" 644 root:root "$(backup_resources_content)"
+  images_on_disk backup_compose rest-server
   backup_compose up --detach --wait --wait-timeout "$BACKUP_SERVICE_SECONDS" rest-server ||
     die "the backup service did not start."
 }
@@ -14497,6 +15064,7 @@ ensure_restic_binary() {
     return 0
   fi
   ensure_directory 700 root:root "${binary%/*}"
+  docker_on_disk "$image" || true
   container="$(docker create --pull missing --label "${INSTANCE_LABEL}=${instance}" "$image" 2>/dev/null)" ||
     die "the pinned restic image could not be prepared for the backup job."
   source="$(docker cp "${container}:/usr/bin/restic" - 2>/dev/null | tar -xOf - restic | {
@@ -15058,10 +15626,12 @@ maintenance_due() {
     die "no installation named ${instance} under ${etc_root}."
   exec {lock_fd}>>"$lock_file"
   # The first backup starts when the install run says so, not at the next quarter hour: the anchors' tick
-  # may hold the lock just then, for the moment it writes the report (#394). Any other work waits for the
-  # next tick, so that none gets in between an operator's commands.
+  # may hold the lock just then, for the moment it writes the report (#394), and the first look for modules,
+  # which starts then too, for minutes. Any other work waits for the next tick, so that none gets in between
+  # an operator's commands.
   ! first_backup_due || wait="$FIRST_BACKUP_LOCK_SECONDS"
   until flock -n "$lock_fd"; do
+    ((wait == 0)) || [[ "$(cat -- "$lock_file")" != "$MODULES_RUN" ]] || wait="$MODULES_RUN_WAIT_SECONDS"
     if ((waited >= wait)); then
       say "Instance ${instance} is busy (another run of the installer holds its lock); the next tick tries again."
       return 0
@@ -15892,11 +16462,36 @@ confirm_kit() {
   die "the code typed is not the one shown; nothing was added, and the kit was thrown away. Destroy what you wrote down, then run this again at a terminal."
 }
 
+# The recovery kit the setup page's visitor kept a copy of and confirmed there (`install --kit FILE`,
+# deploy/ekklesia-setup, ADR 0135 §7), in place of one shown and typed back at the terminal; empty
+# otherwise. Its code is in a file of root's in memory only, never an argument.
+kit_file=""
+kit_given() {
+  local place typed
+  [[ -f "$kit_file" && ! -L "$kit_file" && -O "$kit_file" && "$(stat -c %a -- "$kit_file")" == 600 ]] ||
+    die "--kit must name a file of root's alone (mode 600), not a link. Nothing was added."
+  typed="$(marker_get "$kit_file" code)"
+  kit_split "$typed"
+  kit_code=""
+  for ((place = 0; place < KIT_GROUPS; place++)); do
+    [[ "${#kit_typed[@]}" == "$KIT_GROUPS" && "${kit_typed[place]}" =~ ^[A-Z2-7]{4}$ &&
+      "$(kit_group_check "${kit_typed[place]:0:3}" "$place")" == "${kit_typed[place]:3:1}" ]] ||
+      die "--kit names a file that holds no recovery kit's code. Nothing was added."
+  done
+  kit_code="$(printf '%s' "${kit_typed[@]}")"
+}
+
 # kit_again <check code>: the kit an interrupted run confirmed, or a takeover's repositories were opened
 # with: its code in this run's memory already, or typed.
 kit_again() {
   local attempt
   kit_expected=1
+  if [[ -n "$kit_file" ]]; then
+    kit_given
+    [[ "$(recovery_check "$kit_code")" == "$1" ]] ||
+      die "the recovery kit given is not the one an interrupted run confirmed; nothing more was added."
+    return 0
+  fi
   for attempt in 1 2 3; do
     recovery_key_ask data ""
     recovery_value=""
@@ -16198,6 +16793,7 @@ set_keys_rest_user() {
   file="$(backup_directory)/service/htpasswd"
   user="$(backup_computer)-keys"
   image="$(sed -n 's/^[[:space:]]*image: \(restic\/rest-server:[^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$(backup_directory)/compose/compose.backup.yaml")"
+  docker_on_disk "$image" || true
   entry="$(printf '%s' "$1" | docker run --rm -i --pull missing --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges --label "${INSTANCE_LABEL}=${instance}" --entrypoint htpasswd "$image" \
     -niBC "$BACKUP_BCRYPT_COST" "$user" 2>/dev/null)" && [[ "$entry" == "${user}:"* ]] ||
@@ -16322,7 +16918,7 @@ act_backup_recovery() {
     die "the recovery keys recorded for this installation are not all in their repositories (see status). A key is never replaced here; see deploy/README.md (The recovery kit)."
   fi
   [[ -f "$(signing_key_file)" ]] || die "the audit signing key is missing, so it cannot be backed up."
-  if ! recovery_attended; then
+  if [[ -z "$kit_file" ]] && ! recovery_attended; then
     backup_recovery_pending=1
     say "    The recovery kit needs an operator at a terminal: this step stays pending, and nothing was made."
     return 0
@@ -16330,6 +16926,7 @@ act_backup_recovery() {
   # Shell tracing would write every value to its trace: never with it on.
   [[ "$-" != *x* ]] ||
     die "the recovery keys are never made with shell tracing on (it would write them to its trace); run the installer again without it."
+  [[ -z "$kit_file" ]] || recovery_terminal_path=/dev/null
   exec {recovery_terminal}>>"$recovery_terminal_path"
   # A first enrollment's, alone: a takeover's records are made again with the R, R′ and K its repositories
   # already hold, from what backup_adopt kept; new ones would never open them.
@@ -16338,8 +16935,15 @@ act_backup_recovery() {
   if [[ ! -f "$(backup_recovery_progress_file)" ]]; then
     made="$(date -u +%Y-%m-%d)"
     number=1
-    kit_code="$(new_kit_code)" || die "the recovery kit's code could not be made; nothing was added."
-    confirm_kit "$number" "$made"
+    if [[ -n "$kit_file" ]]; then
+      kit_given
+      # The day that its page, which a person has by now, says.
+      made="$(marker_get "$kit_file" made)"
+      [[ "$made" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "--kit names a file without the day the kit was made. Nothing was added."
+    else
+      kit_code="$(new_kit_code)" || die "the recovery kit's code could not be made; nothing was added."
+      confirm_kit "$number" "$made"
+    fi
     # Only a check code: what lets an interrupted run accept the code typed again, never the code.
     printf 'made=%s\nkit=%s\nkit-check=%s\n' "$made" "$number" "$(recovery_check "$kit_code")" |
       write_file "$(backup_recovery_progress_file)" 600 root:root
@@ -18595,6 +19199,9 @@ restore_compromised_from=""
 # What a takeover's record says of the site CA (site-ca=, restore_site_kind, restore_site_made): kept by
 # every later record of the restore, the install run's included, unless set again.
 restore_site_ca=""
+# The host names a takeover's run opened from anywhere, when it did (public-names= in its record, kept by
+# every later one): the install run that takes it over may open them again (refuse_new_public_path).
+restore_public_names=""
 restore_problem=""
 restore_passed_over=()
 # 1 from the moment this run mounts the share where nothing was mounted, until it has unmounted it:
@@ -18851,6 +19458,7 @@ restore_restic_into() {
   local target="$1" key="$2" repository="$3" image writable=()
   shift 3
   image="$(pinned_restic_image)" || die "compose.backup.yaml names no single pinned restic image."
+  docker_on_disk "$image" || true
   [[ -z "$target" ]] || writable=(--cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE --volume "${target}:/target")
   printf '%s' "$key" | docker run --rm -i --pull missing --network none --read-only --cap-drop ALL "${writable[@]}" \
     --security-opt no-new-privileges --init --cpus 1 --memory 1g --label "${INSTANCE_LABEL}=${instance}" \
@@ -18872,6 +19480,7 @@ restore_repository_identity() {
 restore_listing() {
   local image
   image="$(pinned_postgres_image)" || die "compose.yaml names no single pinned PostgreSQL image."
+  docker_on_disk "$image" || true
   docker run --rm -i --pull missing --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
     --init --label "${INSTANCE_LABEL}=${instance}" --entrypoint sh "$image" -c 'pg_restore --list && cat >/dev/null'
 }
@@ -18997,6 +19606,7 @@ restore_before_compromise() {
 restore_runs() {
   local image
   image="$(pinned_node_image)" || return 1
+  docker_on_disk "$image" || true
   docker run --rm -i --pull missing --network none --read-only --cap-drop ALL --security-opt no-new-privileges \
     --init --user 65534:65534 --memory 512m --label "${INSTANCE_LABEL}=${instance}" \
     --volume "${scripts_directory}/backup-runs.mjs:/check/backup-runs.mjs:ro" \
@@ -19345,12 +19955,14 @@ restore_staged_etc() { printf '%s/etc' "$(restore_staged configuration)"; }
 write_restore_record() {
   local computer="${answers[RESTORE_COMPUTER]:-}" repository identity repositories="" record key line carried=""
   local compromised="$restore_compromised_from" site="$restore_site_ca" place="$restore_keys_place"
+  local public="$restore_public_names"
   record="$(restore_own_record)"
   [[ -n "$computer" || ! -f "$record" ]] || computer="$(marker_get "$record" computer)"
   # A compromise recovery's T, kept by every later record of the restore, the install run's included.
   [[ -n "$compromised" || ! -f "$record" ]] || compromised="$(marker_get "$record" compromised-from)"
   # So is what it says of the site CA, until the install run taking it over makes one (restore_site_made).
   [[ -n "$site" || ! -f "$record" ]] || site="$(marker_get "$record" site-ca)"
+  [[ -n "$public" || ! -f "$record" ]] || public="$(marker_get "$record" public-names)"
   for repository in "${RESTORE_REPOSITORIES[@]}"; do
     identity="${restore_identities[$repository]-}"
     [[ -n "$identity" || ! -f "$record" ]] || identity="$(marker_get "$record" "${repository}-repository")"
@@ -19373,6 +19985,7 @@ write_restore_record() {
       "$install_id" "$computer" "$repositories"
     [[ -z "$compromised" ]] || printf 'compromised-from=%s\n' "$compromised"
     [[ -z "$site" ]] || printf 'site-ca=%s\n' "$site"
+    [[ -z "$public" ]] || printf 'public-names=%s\n' "$public"
     printf 'result=%s\nat=%s\n%s' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$carried"
     shift
     (($# == 0)) || printf '%s\n' "$@"
@@ -19607,6 +20220,9 @@ restore_prepare() {
   [[ "$(marker_get "$etc/network" address-only)" != yes ]] ||
     die "run ${restore_chosen[run]} is a trial installation's, reached by its address alone: a trial is not moved or restored onto another installation (ADR 0125 §6). Install a new one instead. Nothing was changed."
   restore_host_names "$etc"
+  # Where it could be opened from anywhere, for the install run that takes it over (refuse_new_public_path).
+  [[ "$restore_mode" != takeover || "$(marker_get "$etc/network" proxy)" == none || "$(marker_get "$etc/network" private)" != no ]] ||
+    restore_public_names="$(marker_get "$etc/network" hostnames)"
   preflight
   resolve_composition
   set_installation_id "${restore_chosen[installation]}"
@@ -21841,7 +22457,10 @@ command_restore() {
     die "a restore never runs with shell tracing on (it would write R to its trace); run it again without it. Nothing was read."
   restore_compromise_moment
   take_lock
+  set_installation_id "$(installation_id)"
+  docker_work_begins "$(docker_work_file)"
   restore_attended
+  docker_work_done "$(docker_work_file)"
 }
 
 # restore_attended: the restore, the instance's lock held: its own command's, or a rollback's restore of
@@ -21893,7 +22512,7 @@ restore_attended() {
   restore_end || status=1
   trap - EXIT INT TERM HUP
   # A rollback's restore: whatever stops the rest says what goes on with it.
-  ((!rolling_back)) || trap remove_run_files EXIT
+  trap remove_run_files EXIT
   exec {recovery_terminal}>&-
   ((status == 0)) || exit 1
   # In place, verified isolated: it leaves isolation by an install run with its own answers.
@@ -21953,7 +22572,9 @@ resolve_first_use() {
   fi
   # As the initial-owner command stores it.
   answers[OWNER_EMAIL]="${answers[OWNER_EMAIL],,}"
-  [[ -z "$recorded" || "$recorded" == "${answers[OWNER_EMAIL]}" ]] ||
+  # `later` waits for an address, and never takes the place of one.
+  [[ "${answers[OWNER_EMAIL]}" != later || -z "$recorded" ]] || answers[OWNER_EMAIL]="$recorded"
+  [[ -z "$recorded" || "$recorded" == later || "$recorded" == "${answers[OWNER_EMAIL]}" ]] ||
     die "OWNER_EMAIL differs from the address this installation's initial owner was bootstrapped with, which is kept as a record of the bootstrap. Omit OWNER_EMAIL, or give that address; the owner's Account email may still change in the Dashboard. Nothing was changed."
   recorded="$(recorded_first_use password-breach-check)"
   if [[ -n "${answers[PASSWORD_BREACH_CHECK]+set}" ]]; then
@@ -21974,7 +22595,7 @@ resolve_first_use() {
 }
 
 write_first_use() {
-  [[ -f "$(first_use_file)" ]] && return 0
+  [[ -f "$(first_use_file)" && "${1-}" != owner ]] && return 0
   printf 'owner-email=%s\npassword-breach-check=%s\n' "${answers[OWNER_EMAIL]}" "${answers[PASSWORD_BREACH_CHECK]}" |
     write_file "$(first_use_file)" 600 root:root
 }
@@ -22029,6 +22650,12 @@ inputs_owner() { printf 'owner %s' "${answers[OWNER_EMAIL]}" | digest_of; }
 
 verify_owner() { [[ "$(database_state owner-bootstrap)" == completed ]] && ! compromise_owner_due; }
 
+# record_owner_email: the address that was still to come (OWNER_EMAIL=later), once its account exists.
+# Until then it is not recorded, so an address mistyped beside a refused password can be corrected.
+record_owner_email() {
+  [[ "$(recorded_first_use owner-email)" != later || "${answers[OWNER_EMAIL]}" == later ]] || write_first_use owner
+}
+
 act_owner() {
   local bootstrap status=0 terminal=(-T)
   bootstrap="$(database_state owner-bootstrap)"
@@ -22039,18 +22666,24 @@ act_owner() {
       return 0
     fi
     say "    The initial owner's bootstrap has already completed; nothing is asked for."
+    record_owner_email
     return 0
     ;;
   none) ;;
   *) die "whether this installation has an initial owner cannot be established; nothing was changed." ;;
   esac
+  if [[ "${answers[OWNER_EMAIL]}" == later ]]; then
+    owner_pending=1
+    say "    OWNER_EMAIL=later: the owner step stays pending, and nothing was created."
+    return 0
+  fi
   breach_check_notice
   [[ ! -t "$operator_input" ]] || terminal=()
   command docker compose "${compose_args[@]}" run --rm --no-deps "${terminal[@]}" migrate \
     node core/dist/cli/create-initial-owner.js --email "${answers[OWNER_EMAIL]}" \
     <&"$operator_input" {operator_input}<&- {lock_fd}>&- || status=$?
   case "$status" in
-  0) ;;
+  0) record_owner_email ;;
   3)
     owner_pending=1
     say "    No password was given: the owner step stays pending, and nothing was created."
@@ -22124,7 +22757,10 @@ command_install() {
   refuse_fenced_instance
   refuse_upgrading_instance
   refuse_rotating_instance
+  trap remove_run_files EXIT
+  docker_work_begins "$(docker_work_file)"
   install_run
+  docker_work_done "$(docker_work_file)"
   install_finish
 }
 
@@ -22502,6 +23138,9 @@ command_discard() {
       rm -rf -- "$started"
       note "removed ${started}, left by an install interrupted before it began."
     done
+    # An install that was ended before it had anything may have said that Docker is at work.
+    docker_work_begins "$(docker_work_file)"
+    docker_work_done "$(docker_work_file)"
     note "there is no installation named ${instance}; nothing else to discard."
     return 0
   fi
@@ -22520,6 +23159,8 @@ command_discard() {
   fi
   [[ "$typed" == "$instance" ]] || die "the name typed does not match; nothing was removed."
   refuse_discard_with_backups
+  trap remove_run_files EXIT
+  docker_work_begins "$(docker_work_file)"
 
   # Whether an owner or any Account exists (ADR 0102 §5). The database answers through the account
   # fence, which from then on keeps anything from adding an Account or an owner, or starting a
@@ -22601,7 +23242,8 @@ command_discard() {
       die "${directory} no longer carries this installation's marker; it was not removed."
     rm -rf -- "$directory"
   done
-  # The lock file stays: removing it while holding its lock would let a run that opened it before the
+  docker_work_done "$(docker_work_file)"
+  # The lock file stays, empty: removing it while holding its lock would let a run that opened it before the
   # removal and one that creates it again afterwards both believe they hold the instance's lock.
   say "Discarded. The image ${image_tag} is kept; remove it with \`docker image rm ${image_tag}\` when nothing uses it."
   # An upgrade's images, beside it, are kept too.
@@ -23814,11 +24456,13 @@ upgrade_image_is_target() {
 upgrade_image() {
   local tag owner
   tag="$(upgrade_image_tag)"
+  docker_work_begins "$(docker_work_file)" "$tag"
   if docker image inspect "$tag" >/dev/null 2>&1; then
     owner="$(docker image inspect --format "{{index .Config.Labels \"${ID_LABEL}\"}}" "$tag" 2>/dev/null)" || owner=""
     [[ "$owner" == "$install_id" ]] ||
       die "the image ${tag} was not built by this installation; nothing was built, and it was left as it is. Find out where it came from, remove it (docker image rm ${tag}), and plan again."
     if upgrade_image_is_target; then
+      docker_work_done "$(docker_work_file)"
       upgrade_image_words="built by an earlier plan, as ${tag}"
       return 0
     fi
@@ -23828,6 +24472,7 @@ upgrade_image() {
   build_composition_image "$release_work/target" "$tag" "$release_work/context" "$state_directory/logs/upgrade-image.log"
   upgrade_image_is_target ||
     die "the image built for release ${release_version} is not labelled as that release's; it is not used."
+  docker_work_done "$(docker_work_file)"
   upgrade_image_words="built, as ${tag}"
 }
 
@@ -26358,6 +27003,11 @@ main() {
       esac
       shift
       ;;
+    --kit)
+      [[ "$command" == install && $# -ge 2 && -n "$2" ]] || usage
+      kit_file="$2"
+      shift
+      ;;
     --instance)
       [[ "$command" != verify-release && $# -ge 2 ]] || usage
       instance_option="$2"
@@ -26562,4 +27212,6 @@ main() {
   esac
 }
 
+# The setup's own side (deploy/ekklesia-setup) reads this file for its functions, and runs none of it.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 main "$@"

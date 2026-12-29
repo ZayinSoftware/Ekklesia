@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Sets up a server, guided in the browser (ADR 0135 §2). On the server:
+#
+#   curl -fsSL https://raw.githubusercontent.com/ZayinSoftware/Ekklesia/main/setup | sudo bash
+#
+# This is only the first step: it fetches `main` from GitHub, over verified HTTPS and following no
+# redirect, and hands over to `deploy/ekklesia-setup start` there, which checks the server and verifies
+# the newest release. Everything is in one function that the last line calls, so a download that was cut
+# off runs nothing.
+set -euo pipefail
+
+setup() {
+  local from=https://github.com/ZayinSoftware/Ekklesia.git home=/opt/ekklesia missing=() package
+  if [[ "$(id -u)" != 0 ]]; then
+    echo "Run this as root: put sudo before bash." >&2
+    return 1
+  fi
+  if ! command -v apt-get >/dev/null; then
+    echo "This needs a server with Ubuntu 22.04 or later, or Debian 12 or later." >&2
+    return 1
+  fi
+  for package in ca-certificates git; do
+    dpkg-query --show --showformat '${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed || missing+=("$package")
+  done
+  if ((${#missing[@]} > 0)); then
+    export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+    { apt-get --option DPkg::Lock::Timeout=600 update &&
+      apt-get --option DPkg::Lock::Timeout=600 install --yes --no-remove "${missing[@]}"; } </dev/null >/dev/null || {
+      echo "What this server is missing could not be installed: ${missing[*]}." >&2
+      return 1
+    }
+  fi
+
+  umask 022
+  mkdir -p "$home"
+  main="$(mktemp -d "$home/.main.XXXXXXXX")"
+  trap 'rm -rf -- "${main:?}"' EXIT
+  # This server's own Git configuration has no say in where it comes from.
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.followRedirects=false \
+    -c protocol.allow=never -c protocol.https.allow=always \
+    clone --quiet --depth 1 --branch main "$from" "$main" </dev/null || {
+    echo "Setup could not be downloaded from GitHub. Check this server's internet connection, and its date and time." >&2
+    return 1
+  }
+  "$main/deploy/ekklesia-setup" start "$@" </dev/null
+}
+
+setup "$@"

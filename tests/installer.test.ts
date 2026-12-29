@@ -1911,6 +1911,53 @@ describe("the image builder's memory: BUILD_MEMORY, with no swap, as the kernel 
     }
   });
 
+  it.each([
+    "instances",
+    "activity",
+  ])("makes a builder again after a power cut left buildx's record of it empty (%s)", async (record) => {
+    // As buildx does: with an empty record, nothing about that builder works, its removal included.
+    const run = (made: string) =>
+      withInstaller(
+        [
+          BUILDER,
+          `etc_root="$WORK/etc" made=${made}; mkdir -p "$etc_root/.buildx/${record}"`,
+          `: >"$etc_root/.buildx/${record}/b"; echo '{}' >"$etc_root/.buildx/${record}/another"`,
+          'builder_lock_fd=9; builder_state() { [[ -f "$WORK/made" ]] && echo ours || echo "$made"; }',
+          "builder_limits_hold() { :; }; builder_effective_limits_match() { :; }; builder_effective_limits_hold() { :; }",
+          'docker() { case "$1 ${2-}" in',
+          '  "info "*) echo true ;;',
+          '  "buildx "*)',
+          `    [[ ! -e "$BUILDX_CONFIG/${record}/b" || -s "$BUILDX_CONFIG/${record}/b" ]] || { echo "ERROR: unexpected end of JSON input"; return 1; }`,
+          '    case "$2" in',
+          '    create) echo "{}" >"$BUILDX_CONFIG/instances/b" || return 1; : >"$WORK/made" ;;',
+          '    inspect) [[ -f "$BUILDX_CONFIG/instances/b" ]] ;;',
+          "    esac ;;",
+          "  *) return 1 ;;",
+          "esac; }",
+          'mkdir -p "$etc_root/.buildx/instances"',
+          `ensure_builder && echo built; cat "$etc_root/.buildx/${record}/another"`,
+        ].join("\n"),
+      );
+    for (const container of ["absent", "ours"]) {
+      expect(await run(container), container).toEqual({ code: 0, output: "built\n{}\n" });
+    }
+  });
+
+  it("says why Docker made no builder", async () => {
+    const result = await withInstaller(
+      [
+        BUILDER,
+        'builder_lock_fd=9; etc_root="$WORK/etc"; mkdir -p "$etc_root/.buildx"; builder_state() { echo absent; }',
+        'docker() { [[ "$1" != info ]] || { echo true; return; }; echo "ERROR: no space left on device" >&2; return 1; }',
+        "ensure_builder",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toBe(
+      "ERROR: no space left on device\nekklesia-install: the builder could not be created.\n",
+    );
+  });
+
   it("builds only when the kernel applies exactly BUILD_MEMORY, no swap and BUILD_CPUS", async () => {
     // docker exec answers with what the probe would print; anything else Docker is asked fails.
     const judge = (effective: string) =>

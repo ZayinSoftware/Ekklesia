@@ -272,7 +272,14 @@ describe("who can start a release, and from where", () => {
     const files = await import("node:fs/promises").then((fs) =>
       fs.readdir(path.join(repositoryRoot, ".github/workflows")),
     );
-    expect(files.sort()).toEqual(["ci.yml", "release.yml"]);
+    expect(files.sort()).toEqual(["ci.yml", "release.yml", "setup-page.yml"]);
+    // The setup page's workflow can identify itself to GitHub Pages, and must stay unable to release:
+    // no environment but Pages' own, no secret, no attestation and no registry (ADR 0135 §4).
+    const page = await read(".github/workflows/setup-page.yml");
+    const { jobs } = parse(page) as { jobs: Record<string, { environment?: { name: string } }> };
+    const environments = Object.values(jobs).flatMap((job) => job.environment?.name ?? []);
+    expect(environments).toEqual(["github-pages"]);
+    expect(page.replace(/^\s*#.*$/gmu, "")).not.toMatch(/secrets\.|attest|npm publish|npmjs/u);
   });
 });
 

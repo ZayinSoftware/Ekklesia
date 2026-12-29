@@ -90,6 +90,9 @@ export interface Zone {
   name: string;
   account: string;
 }
+export interface ListedZone extends Zone {
+  status: string;
+}
 export interface DnsRecord {
   id: string;
   name: string;
@@ -109,6 +112,7 @@ export interface Configuration {
 }
 
 export interface Client {
+  listZones(): Promise<ListedZone[]>;
   getZone(zone: string): Promise<Zone>;
   listTunnels(account: string, name: string): Promise<Tunnel[]>;
   getTunnel(account: string, id: string): Promise<Tunnel>;
