@@ -38,7 +38,9 @@ and after it both need the App's key. So one approval means that the key no long
 3. **What is published is what was shown.** Every later job takes the files, the title and the notes only by
    the SHA-256s `prepare` reported. `prepare` cannot read a draft, so it cannot show one's text: a draft with
    a title or notes of its own is refused before anything is written, unless the maintainer typed what
-   replaces it. `finalize` publishes the approved title and notes, whatever the draft says by then.
+   replaces it. `finalize` publishes the approved title and notes. If the draft's were changed after the
+   approval, it publishes nothing, leaves the draft as it is, and does not repeat the text in the run, which
+   more people can read than a draft.
 4. **The App's key has an environment of its own, `release-app`.** It admits only `main` and has no required
    reviewer. `record`, `finalize` and `abandon` run in it, and no other job may. `authorize` runs in no
    environment: it needs no secret.

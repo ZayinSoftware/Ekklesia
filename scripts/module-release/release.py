@@ -2314,11 +2314,14 @@ def finalize(env: Environment, out: Path, actors: Actors, settle: Settle, sealed
     ready = ensure_assets(env, release["id"], state, out, renew_manifest=True, files=published_files,
                           held={**files, AUTHORIZATION_BUNDLE: bundle})
 
-    # Publish it with the approved title and notes, whatever the draft was changed to since, moving
-    # GitHub's latest release forward only.
-    replaced: dict = {}
+    # Publish it with the approved title and notes, moving GitHub's latest release forward only. A draft
+    # whose text was changed since the approval is left as it is: the change is neither published nor
+    # lost. Nor is it repeated here, because more people read a run than a draft.
     if ready.get("draft"):
-        replaced = other_text(state, ready)
+        if other_text(state, ready):
+            raise Refused([f"The title or notes of {state['tag']}'s draft release on GitHub were changed after the approval, "
+                           "so nothing was published and the draft was left as it is. Put back the approved ones, which "
+                           "this run's summary shows, or clear them, then re-run this run's failed jobs."])
         latest = github.api(env.github, "GET", "/releases/latest", accept_404=True)
         github.api(env.github, "PATCH", f"/releases/{release['id']}", draft_edit(state, {
             **approved_text(state),
@@ -2367,8 +2370,6 @@ def finalize(env: Environment, out: Path, actors: Actors, settle: Settle, sealed
         "authorizationSha256": sha256_bytes(bundle),
         "keptCopy": f"{authorization_ref(state['version'])}@{kept}",
         "releaseUrl": f"{env.server}/{env.repository}/releases/tag/{state['tag']}",
-        # A title or notes somebody gave the draft after the approval: not published, and not lost.
-        "replacedDraftText": replaced,
     }
 
 
@@ -2583,9 +2584,6 @@ def main(argv: list[str]) -> int:
             report = finalize(env, out, Actors.from_process(), Settle.from_process(12, 5000), sealed, authorized)
             (out / "release-report.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
             print(f"Released {report['tag']} at {report['commit']}.\nRelease: {report['releaseUrl']}")
-            if report["replacedDraftText"]:
-                print("The draft's title or notes were changed after the approval. The approved ones are published; "
-                      "the others are in release-report.json. Edit the release on GitHub to use them.")
         return 0
     except Refused as refusal:
         print(str(refusal), file=sys.stderr)

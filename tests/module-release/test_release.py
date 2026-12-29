@@ -1030,20 +1030,30 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual((release["id"], release["name"], release["body"], release["draft"]),
                          (hand["id"], "Typed title", "Typed notes.", False))
 
-    def test_a_draft_edited_after_the_approval_is_published_as_approved(self) -> None:
+    def test_a_draft_edited_after_the_approval_is_neither_published_nor_lost_nor_repeated(self) -> None:
         prepared, _ = self.prepare("0.3.0", RELEASE_TITLE="A calmer screen", RELEASE_NOTES="Slides fade.")
         publish = self.publish(prepared, finalize=False)
         self.verify(prepared, publish)
         self.authorize(prepared, publish)
-        self.release_for("v0.3.0").update(name="Another title", body="Something nobody approved.")
-        said = self.phase(publish, "finalize").stdout
-        self.assertIn("The draft's title or notes were changed after the approval. The approved ones are published", said)
+        release = self.release_for("v0.3.0")
+        for name, body in (("Another title", "Something unseen."), ("Something unseen", "Slides fade."),
+                           ("A calmer screen", "Something unseen.")):
+            with self.subTest(name=name, body=body):
+                release.update(name=name, body=body)
+                refused = self.phase(publish, "finalize", ok=False)
+                self.assertIn("The title or notes of v0.3.0's draft release on GitHub were changed after the approval, "
+                              "so nothing was published and the draft was left as it is.", refused.stderr)
+                self.assertEqual((release["name"], release["body"], release["draft"]), (name, body, True))
+                # A run's log and files are read by more people than a draft.
+                self.assertNotIn("unseen", refused.stdout + refused.stderr)
+                self.assertFalse((publish / "build/release-prepared/release-report.json").exists())
+
+        # Put back, or cleared: the same run's failed job publishes what was approved.
+        release.update(name="A calmer screen", body="")
+        self.phase(publish, "finalize")
         release = self.release_for("v0.3.0")
         self.assertEqual((release["name"], release["body"], release["draft"]), ("A calmer screen", "Slides fade.", False))
-        # What it replaced is kept, not lost, and never printed: anyone with Write can edit a draft.
-        report = json.loads((publish / "build/release-prepared/release-report.json").read_text())
-        self.assertEqual(report["replacedDraftText"], {"name": "Another title", "body": "Something nobody approved."})
-        self.assertNotIn("nobody approved", said)
+        self.assertNotIn("unseen", "".join(self.outputs))
 
         # Published, its notes are the maintainer's to edit: a re-run leaves them.
         release["body"] = "Slides fade, and more."

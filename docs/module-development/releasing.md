@@ -176,9 +176,8 @@ on only once its release manifest has the SHA-256 `prepare` reported and every o
 agree with it.
 
 The **title and notes are the approved ones**. They are not in the manifest, so `prepare` reports their
-SHA-256 beside its own, and every later job refuses others. `finalize` publishes them, whatever the
-draft's text was changed to since the approval. It names what it replaced in the run's
-`release-report.json`.
+SHA-256 beside its own, and every later job refuses others. `finalize` publishes them. If the draft's
+text was changed since the approval, it publishes nothing and leaves the draft as it is.
 
 A new run of a recorded release seals its own manifest, naming its own run. While the release is a
 draft, `record` replaces the earlier run's manifest only when both describe the same release: the same
@@ -375,6 +374,7 @@ reads what exists and finishes the release. The run's log says where it stopped.
 | **Plan** or **Check-abandon**: "The environment ... does not exist", "does not admit only the branch main", "has no required reviewer", or "could not be read" | nothing new | Correct the environment ([Settings the release needs](#settings-the-release-needs)), run again |
 | **Approve**: refused, or never answered | nothing new | Nothing to undo. Run again when you want the release |
 | **Record**: "The draft release of v<version> on GitHub has ... of its own" | a draft with a title or notes the approval did not show | Run again with that text typed into **Title** and **Notes**, or remove it from the draft first. The title an earlier run was given is typed again too |
+| **Finalize**: "The title or notes of v<version>'s draft release on GitHub were changed after the approval" | an authorized draft and its kept copy; nothing published | Copy the new text if you want it. On the draft, put back the title and notes the run's summary shows, or clear them, then re-run this run's failed jobs. Once it is published, edit its notes there |
 | Any later job: "The title and notes in release-state.json are not the ones `prepare` showed" | nothing new | Run the workflow again; do not re-run only the later job with an artifact from another run |
 | **Record**, minting the App's token: no private key | nothing | The `release-app` environment has no `MODULE_RELEASE_APP_PRIVATE_KEY` ([Settings the release needs](#settings-the-release-needs)): add it, then re-run the failed jobs |
 | **Record**: "Ruleset ... restricts creating ..." | nothing | Make the release App a bypass actor of that ruleset ([Settings the release needs](#settings-the-release-needs)), run again |
