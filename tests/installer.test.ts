@@ -1113,7 +1113,7 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
       'there="$(find . -mindepth 1 -maxdepth 1 -name "$name" -printf x)" || exit 1',
       `find . -mindepth 1 -maxdepth 1 "(" -name "*.claim" -o -name "*.outcome" ")" -printf "%y %f\\n"' sh "$claims_root" "$install_id" 2>/dev/null)" ||`,
       'seen="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf "%Ts")" || exit 1',
-      'find "$1" -mindepth 1 -maxdepth 1 -name "*.alive" ! -name "$2.alive" -printf "%Ts\\n"\' sh \\',
+      'find "$1" -mindepth 1 -maxdepth 1 -name "*.alive" ! -name "$2.alive" -printf "%Ts\\n" || exit 1',
       'there="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf x)" || exit 1',
       'found="$(find "$1" -mindepth 1 -maxdepth 1 -type f -print 2>/dev/null)" || return 1',
       // keys_places: the keys repositories' places.

@@ -15,6 +15,8 @@
 //   name <host name> elsewhere <address>  it leads to another server
 //   name <host name> unknown              not everything that would show it was answered
 //   leads <host name> <address>,...       every address that it has on the internet
+//   doubt <host name>                     those may not be all: nobody answered for one kind of address, or
+//                                         it also has one that is no address on the internet
 //
 // Each name is looked up at its own domain's servers first. A public one remembers for up to hours that
 // a name was not there, which is what it was before the person added it.
@@ -127,10 +129,12 @@ export async function look({ hosts, resolvers, whoAsks }, at = dnsAt) {
   const dns = at(resolvers);
   const [address, zone] = await Promise.all([publicAddress(whoAsks, at), zoneOf(hosts[0], dns)]);
   const leads = {};
+  const doubts = new Set();
   const names = await Promise.all(
     hosts.map(async (name) => {
       const { four, six } = await leadsTo(name, zone, dns, at);
       leads[name] = [...(four ?? []).filter(isPublicAddress), ...(six ?? []).filter(isPublicSix)];
+      if (!four || !six || leads[name].length < four.length + six.length) doubts.add(name);
       // The installation answers on IPv4 alone, and a browser would try the other first.
       const wrong =
         six?.[0] ?? four?.find((own) => (address ? own !== address : !isPublicAddress(own)));
@@ -140,7 +144,13 @@ export async function look({ hosts, resolvers, whoAsks }, at = dnsAt) {
       return { name, state: four && six && address ? "ready" : "unknown" };
     }),
   );
-  return { address, leads, names, zone: zone?.zone };
+  return {
+    address,
+    doubts: hosts.filter((name) => doubts.has(name)),
+    leads,
+    names,
+    zone: zone?.zone,
+  };
 }
 
 /** readWhoAsks <text>: the third form of the usage above, or nothing when it is not that. */
@@ -168,6 +178,7 @@ async function main([resolvers = "", whoAsks = "", ...hosts]) {
     const all = addresses.map((one) => (one.includes(":") ? `[${one}]` : one));
     if (all.length > 0) console.log(`leads ${name} ${all.join(",")}`);
   }
+  for (const name of found.doubts) console.log(`doubt ${name}`);
   return 0;
 }
 
