@@ -1990,9 +1990,10 @@ activation command:
    installation.
 5. Separate database roles for the API, migrations, and the audit sealer.
 6. The storage-encryption check run, with its result recorded, whatever it is.
-7. *(Added 2026-12-28 at the maintainer's direction; ADR 0155 §11, Proposed.)* An encrypted copy of the audit's
-   entries, kept up to date in a place off this server that it can add to and not delete from, tested by trying,
-   and a restore drill that brought back entries which weren't in the backup.
+7. *(Added 2026-12-28 at the maintainer's direction; ADR 0155 §11.)* An encrypted copy of the audit's
+   entries, kept up to date in at least one place off this server that it can add to and not delete from, tested by
+   trying, and a restore drill that brought back entries which weren't in the backup. Several places are supported, each
+   tested on its own. One in the building and one outside it are recommended.
 
 What else has to be true before real people's information goes in, outside this command, is in the
 [privacy plan](../architecture/privacy/implementation-plan.md#when-real-information-may-go-in).
@@ -2397,7 +2398,7 @@ See §9.
 9. **ADR 0078's eligible approvers and custodians:** distinct from keyholders, or related?
    *(The maintainer, 2026-12-28: whoever agrees to an administrator's own access to people's information
    needn't be an administrator, and for `sensitive` and `safeguarding` information somebody independent
-   always agrees. ADR 0154 §5, Proposed, uses keyholders for it, and would change tasks 38 and 39: no
+   always agrees. ADR 0154 §5 uses keyholders for it, and changes tasks 38 and 39: no
    emergency access or appointment by one person alone.)*
 10. **Step-up:** user verification as a step-up method beside ADR 0078 §5's password re-entry.
 11. **Before activation (D5):** governance justifications take structured reasons, as recovery does.
