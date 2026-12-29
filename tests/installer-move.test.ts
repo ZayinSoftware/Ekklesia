@@ -639,7 +639,7 @@ describe("a move cancelled", () => {
     const refused = await old.run(CANCEL);
     expect(refused.code).toBe(1);
     expect(refused.output).toContain(
-      "holds a newer note of who is in charge that can't be read, so nothing shows that no other server has taken over. Nothing was changed.",
+      "newest note of who is in charge is gone or can't be read, so nothing shows that no other server has taken over. Nothing was changed.",
     );
     expect(await calls(old)).not.toContain("answers");
     expect((await claimFiles(share)).length).toBe(3);
@@ -964,7 +964,7 @@ describe("the copy that stayed, started again with its own data", () => {
     await refuses(
       between.old,
       between.share,
-      "the backup share no longer holds the notes that show which server took over",
+      "newest note of who is in charge is gone or can't be read, so nothing shows that no other server has taken over.",
     );
   });
 
