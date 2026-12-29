@@ -472,7 +472,7 @@ secret.
 | `LEAVE_CLOUDFLARE_RESOURCES` | For `discard` alone, with `TUNNEL=managed`: the tunnel's name, as discard lists it, to discard the installation while what it made at Cloudflare stays there, recorded in a cleanup record first ([A tunnel the installer makes](#a-tunnel-the-installer-makes)). Refused by every other command. Never kept | none |
 | `ORIGINS` | `same`, or `split`: the Dashboard on an origin of its own, `DASHBOARD_HOSTNAME` ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). Recorded | `same` |
 | `DASHBOARD_HOSTNAME` | The Dashboard's own host name, with `ORIGINS=split` only. Recorded | asked with `split` |
-| `PRIVATE` | `yes`: served on private networks only, and verified to be. `no`: public, which `PUBLIC_HOSTNAMES` must authorize. A tunnel is always public: `PROXY=tunnel` needs `no`. Recorded | `yes` |
+| `PRIVATE` | `yes`: served on private networks only, and verified to be. `no`: public, which `PUBLIC_HOSTNAMES` must authorize. A tunnel is always public: `PROXY=tunnel` needs `no`. A new installation of a release has to be `yes` for now ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). Recorded | `yes` |
 | `PUBLIC_HOSTNAMES` | For a public path only: exactly the installation's host names, separated by spaces. Checked on every run | none |
 | `PROXY_CA_FILE` | With `PROXY=existing`: a PEM file of the CA your proxy's certificate chains to, only if that is a private CA, for the readiness check. Verification stays on | the system's CAs |
 | `PROXY_GROUP` | With `PROXY=other`: the group, by name or number, whose members may open the installation's routing socket. Every member is trusted to name the client ([Behind a proxy on this host](#behind-a-proxy-on-this-host)). Recorded as its number; not root's group | asked with `other` |
@@ -2769,6 +2769,16 @@ installations started at once cannot both take one, and discarding an installati
   address in the place of a visitor's hides them from this check.
 - **`PRIVATE=no`** makes a proxy path public, which needs `PUBLIC_HOSTNAMES` naming exactly the
   installation's host names. It is checked on every run, and refused when nothing is public.
+- **A new installation can't be public yet (ADR 0160 §3).** An address that opens from anywhere comes in
+  a later release, with checks of its own. Until then an installation of a release is refused with
+  `PRIVATE=no` and any proxy, or with `PROXY=tunnel`, before anything is made, and setup in the browser
+  says that *Anywhere* comes later. What is written below about public installations is for these:
+  - one that is public already stays so. It is upgraded as before, and after a restore it opens at the
+    address it had. A tunnel that `tunnel-remove` took away is not made again;
+  - a [development build](#development-builds) can open one, to try it with invented information.
+
+  The installer can't see a router that forwards a port, or your own proxy that lets the internet in.
+  Don't put either in front of a private installation.
 - A database port, or an infrastructure or administrative endpoint, is never published, in any mode.
 
 **Readiness, reported at the end of every install run:**
@@ -4147,7 +4157,8 @@ ensures, as `compose.proxy.yaml` does for its own proxy.
 ### An existing Cloudflare Tunnel
 
 `PROXY=tunnel` with `TUNNEL=existing` connects a tunnel you made in Cloudflare's dashboard, by its
-connector token alone (ADR 0104 §7, §12; ADR 0109 §7–§8; ADR 0113). The installer never calls
+connector token alone (ADR 0104 §7, §12; ADR 0109 §7–§8; ADR 0113). A new one needs a development build
+for now ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). The installer never calls
 Cloudflare and never needs an administrative credential: the tunnel, its public host names and their
 origin settings are yours, in your dashboard. A tunnel is public, so it needs `PRIVATE=no` and
 `PUBLIC_HOSTNAMES` naming exactly the installation's host names.
@@ -4228,7 +4239,7 @@ fence stays. Your tunnel and its routes remain in your Cloudflare account: delet
 rotate its token, when it is no longer needed. Run again, it finishes an interrupted removal.
 
 **A new token, or reopening: `tunnel-provision`.** The only way to replace the token, or to reopen a
-removed or closed tunnel. Its answers file holds `TUNNEL_TOKEN_FILE` and `PUBLIC_HOSTNAMES`, and it
+removed or closed tunnel; a removed one only in a development build, for now. Its answers file holds `TUNNEL_TOKEN_FILE` and `PUBLIC_HOSTNAMES`, and it
 asks you to type the instance's name. In order, it closes the path first, ending every connection;
 starts a new generation; stores the new token; verifies the new configuration (the journal and the
 gate agree, the stored token is the one given, the routing service's tunnel listener answers the
@@ -4243,7 +4254,8 @@ does not match its host binding, so it stays closed until a later slice rebinds 
 ### A tunnel the installer makes
 
 `PROXY=tunnel` with `TUNNEL=managed` has the installer make a tunnel of the installation's own through
-Cloudflare's API (ADR 0109). It needs your Cloudflare account's and zone's ids and, for each run that
+Cloudflare's API (ADR 0109). A new one needs a development build for now
+([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). It needs your Cloudflare account's and zone's ids and, for each run that
 changes something at Cloudflare, an administrative token that Ekklesia never keeps. A tunnel is
 public, so it needs `PRIVATE=no` and `PUBLIC_HOSTNAMES` naming exactly the installation's host names.
 Everything of [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) about how it is reached,
@@ -4389,7 +4401,7 @@ does not prove traffic has stopped: resolvers may keep it for its time to live. 
 refused on a host the tunnel is not bound to (a restored or cloned installation): the installation it
 came from may still be served by it.
 
-**A new tunnel: `tunnel-provision`.** It needs `PUBLIC_HOSTNAMES`, `CLOUDFLARE_API_TOKEN_FILE` and the
+**A new tunnel: `tunnel-provision`.** After `tunnel-remove`, only in a development build, for now. It needs `PUBLIC_HOSTNAMES`, `CLOUDFLARE_API_TOKEN_FILE` and the
 tunnel's name typed, and never `TUNNEL_TOKEN_FILE`. It closes the path here, takes every earlier
 generation down at Cloudflare in removal's order (steps 2 to 7 above), then makes a new generation: a
 new tunnel, its routes closed, its connector's token stored, the gate's configuration verified, and,

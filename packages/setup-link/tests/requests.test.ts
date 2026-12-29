@@ -299,6 +299,14 @@ describe("what the server says", () => {
       stage: "kit",
     });
     expect(arrives({ place: "", stage: "ready" })).toEqual({ stage: "ready" });
+    // Only a plain yes is one.
+    expect(arrives({ anywhere: true, stage: "start" })).toEqual({
+      anywhere: true,
+      stage: "start",
+    });
+    for (const anywhere of [false, "true", 1, null]) {
+      expect(arrives({ anywhere, stage: "start" })).toEqual({ stage: "start" });
+    }
   });
 
   it("holds no link but to a site", () => {
