@@ -132,7 +132,7 @@ describe("the setup page's screens", () => {
   it("moves a screen reader to each new screen's heading", () => {
     show({ again: false, kind: "connecting", server: SERVER });
     show({ kind: "paired", server: SERVER, state: { stage: "start" } });
-    expect(heading()).toBe("Who can open it?");
+    expect(heading()).toBe("Set up this server");
     expect(document.activeElement).toBe(container.querySelector("h1"));
   });
 

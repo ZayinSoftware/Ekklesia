@@ -4,8 +4,9 @@ import { type FormEvent, type ReactElement, useRef, useState } from "react";
 import { type Ask, Refused, useAsk } from "./asking.js";
 import { KEY_FOR_ONE, KEY_PROBLEM, NAME_PROBLEM } from "./copy.js";
 import { Icon } from "./icons.js";
-import { Actions, Step } from "./layout.js";
-import { type SetupStep, STEPS } from "./steps.js";
+import { Actions, Panel, Step } from "./layout.js";
+import { type AddressStep, NewAddress, OtherAddress } from "./NewAddress.js";
+import type { SetupStep } from "./steps.js";
 
 /**
  * Where Cloudflare keeps the keys of one account. It asks which one where a person has several, so a key
@@ -100,13 +101,15 @@ function KeyField(props: {
 }
 
 /** A web address at Cloudflare, which brings visitors here: nothing changes on the church's router. */
-export function CloudflareScreen(props: {
-  readonly ask: Ask;
-  readonly chosen: CloudflareChoice;
-  readonly change: (chosen: CloudflareChoice) => void;
-  readonly named: () => void;
-  readonly without: () => void;
-}): ReactElement {
+export function CloudflareScreen(
+  props: AddressStep & {
+    readonly ask: Ask;
+    readonly chosen: CloudflareChoice;
+    readonly change: (chosen: CloudflareChoice) => void;
+    readonly named: () => void;
+    readonly without: () => void;
+  },
+): ReactElement {
   const { change, chosen } = props;
   const { key, name, zone, zones } = chosen;
   const [tried, setTried] = useState(false);
@@ -149,7 +152,7 @@ export function CloudflareScreen(props: {
   }
 
   return (
-    <Step current="Address" steps={STEPS} title="Web address">
+    <Step current={props.current} steps={props.steps} title="Web address">
       <form className="setup-form" noValidate onSubmit={(event) => void submit(event)}>
         <KeyField
           change={(typed) => void tryKey(typed)}
@@ -192,12 +195,16 @@ export function CloudflareScreen(props: {
             )}
           </Field>
         )}
+        <NewAddress
+          address={works && isNetworkName(name) ? `${name}.${zone}` : ""}
+          was={props.was}
+        />
         <Refused
           refusal={problem === "name" || (problem && problem in KEY_PROBLEM) ? undefined : refused}
         />
         <Actions>
           <Button disabled={asking} size="lg" type="submit" variant="primary">
-            Continue
+            {props.label}
           </Button>
           <Button disabled={asking} onClick={props.without} size="lg" type="button" variant="quiet">
             I don't use Cloudflare
@@ -243,6 +250,72 @@ export function AnotherKeyScreen(props: {
           <Button disabled={asking} size="lg" type="submit" variant="primary">
             Continue
           </Button>
+        </Actions>
+      </form>
+    </Step>
+  );
+}
+
+/** A key for the address of an installation that is brought back, which stays the one it had. */
+export function RestoreKeyScreen(props: {
+  readonly address: string;
+  readonly ask: Ask;
+  readonly current: string;
+  /** To another address instead. */
+  readonly other: () => void;
+  readonly steps: readonly string[];
+}): ReactElement {
+  const [key, setKey] = useState("");
+  const [zone, setZone] = useState<string>();
+  const [others, setOthers] = useState(false);
+  const [tried, setTried] = useState(false);
+  const { asking, forget, refused, send } = useAsk(props.ask);
+  const latest = useRef(key);
+  const problem = others ? "permission" : refused?.problem;
+
+  async function tryKey(typed: string): Promise<void> {
+    latest.current = typed;
+    setKey(typed);
+    setZone(undefined);
+    setOthers(false);
+    setTried(false);
+    forget();
+    if (isCloudflareKey(typed)) {
+      const answer = await send({ ask: "cloudflare", key: typed });
+      if (latest.current === typed && answer?.ok) {
+        const its = answer.zones?.find((one) => props.address.endsWith(`.${one}`));
+        setZone(its);
+        setOthers(its === undefined);
+      }
+    }
+  }
+  async function submit(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault();
+    if (zone === undefined) {
+      await tryKey(key);
+      setTried(true);
+    } else {
+      await send({ ask: "restore" });
+    }
+  }
+  return (
+    <Step current={props.current} steps={props.steps} title="Web address">
+      <Panel icon="anywhere" title={props.address} />
+      <form className="setup-form" noValidate onSubmit={(event) => void submit(event)}>
+        <KeyField
+          change={(typed) => void tryKey(typed)}
+          checking={asking && zone === undefined}
+          problem={problem}
+          tried={tried}
+          value={key}
+          works={zone}
+        />
+        <Refused refusal={problem && problem in KEY_PROBLEM ? undefined : refused} />
+        <Actions>
+          <Button disabled={asking} size="lg" type="submit" variant="primary">
+            Restore
+          </Button>
+          <OtherAddress disabled={asking} open={props.other} />
         </Actions>
       </form>
     </Step>

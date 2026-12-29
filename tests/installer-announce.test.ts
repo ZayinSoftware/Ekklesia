@@ -116,6 +116,32 @@ describe("ANNOUNCE", () => {
     expect(output).toContain("Nothing was changed.");
   });
 
+  it("leaves a takeover's names to the server it is from, until that one has stopped", async () => {
+    const taking = (claim: string, then: string) =>
+      withInstaller(
+        `${base({ found: "church.local 192.168.1.44\\n" })}
+printf 'mode=takeover\\nclaim=%s\\nresult=verified\\n' '${claim}' >"$state_directory/restore"
+answers[ANNOUNCE]=yes\n${then}`,
+      );
+    const runs = "2 running old-server 2026-12-26T00:00:00Z -";
+    const before = await taking(runs, RESOLVE);
+    expect(before.code, before.output).toBe(0);
+    expect(before.output).toContain("ANNOUNCE=yes");
+    // Not for one that had stopped when the restore began: whoever answers now is another device.
+    const off = await taking(runs.replace("running", "off"), RESOLVE);
+    expect(off.code).not.toBe(0);
+    expect(off.output).toContain("Choose another. Nothing was changed.");
+    // Nor for a device that still answers once that server has stopped.
+    const after = await taking(
+      runs,
+      `${RESOLVE}\nrefuse_taken_names "Turn it off." "The instance is still isolated."`,
+    );
+    expect(after.code).not.toBe(0);
+    expect(after.output).toContain(
+      "already answers for a name: church.local at 192.168.1.44. Turn it off. The instance is still isolated.",
+    );
+  });
+
   it("is for names of one word and .local, with the site CA, and no other way to be reached", async () => {
     const refused = async (change: string) => {
       const { code, output } = await withInstaller(

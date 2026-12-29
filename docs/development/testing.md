@@ -1977,6 +1977,23 @@ These need Docker and build images locally; nothing is pushed or published.
   `deploy/scripts/cloudflare-endpoint.mjs` name `scripts/lib/cloudflare-fake-server.mjs`, and
   `deploy/acme-endpoint.conf` and `deploy/public-check.conf` a Pebble and a DNS server of your own, as
   `scripts/test-installer.sh` does for its managed parts.
+- `sudo bash scripts/test-setup-servers.sh replace` and `… move` are the guided setup's acceptance runs
+  (ADR 0135, ADR 0136): virtual servers with Ubuntu's own image, a storage machine, and a phone-sized
+  browser that answers the real pages as a person would. `replace` sets a church up, cuts its power
+  twice, destroys it, brings it back on a new server from the kit, and switches the old server on again.
+  `move` sets backups up later, from the Dashboard, makes a new kit, changes the backup place, moves,
+  cancels, moves again, and restores at another web address. What a page says is then compared with
+  every row of the database, what runs, and what the network answers.
+
+  They need a computer that can run virtual machines (KVM), root, and about half an hour, so no other
+  pull request waits for them: `.github/workflows/setup-servers.yml` runs them on `main` every night, by hand
+  on any branch, and when they change themselves, and keeps the screenshots and the servers' journals. Build the page first
+  (`pnpm --filter "@ekklesia/setup..." run build`). The servers build the commit that is checked out, so
+  what is not committed is not tested. They reach setup in its development mode, and an installation
+  from anywhere is not in them yet.
+- `sudo bash scripts/test-setup-release.sh` runs what the one line does against GitHub itself: it finds the
+  newest release that is published and verifies it. It changes the server it runs on, so it needs one that
+  is thrown away; the same workflow runs it.
 - `pnpm deploy:smoke` (`scripts/smoke-deploy.sh`) runs the reference deployment end to end on the
   generic image with empty module storage. With `EKKLESIA_SMOKE_TOPOLOGY=split`, the same image also
   runs the installed-module lifecycle:

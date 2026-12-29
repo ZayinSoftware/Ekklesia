@@ -1,4 +1,5 @@
-import { type ReactElement, type ReactNode, useEffect, useRef } from "react";
+import { Button } from "@ekklesia/ui";
+import { type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "./icons.js";
 
 /** A screen's title. Screens replace each other without loading a page, so it says so to a screen reader. */
@@ -21,11 +22,18 @@ export function Title(props: { readonly children: string }): ReactElement {
 /** A screen of its own: a card in the middle, or the whole page on a phone. */
 export function Card(props: {
   readonly title: string;
+  /** Something that took a while, and is done. */
+  readonly done?: boolean;
   readonly children?: ReactNode;
 }): ReactElement {
   return (
     <main className="setup-page">
       <section className="setup-card">
+        {props.done && (
+          <span className="setup-seal">
+            <Icon name="done" size={28} />
+          </span>
+        )}
         <Title>{props.title}</Title>
         {props.children}
       </section>
@@ -33,7 +41,7 @@ export function Card(props: {
   );
 }
 
-/** One of the numbered steps: beside them on a computer, under a bar on a phone. */
+/** One of the numbered steps: beside them on a computer, under a bar on a phone. A card without any. */
 export function Step(props: {
   readonly steps: readonly string[];
   readonly current: string;
@@ -41,6 +49,9 @@ export function Step(props: {
   readonly children?: ReactNode;
 }): ReactElement {
   const { steps } = props;
+  if (steps.length === 0) {
+    return <Card title={props.title}>{props.children}</Card>;
+  }
   const at = steps.indexOf(props.current);
   return (
     <div className="setup-steps">
@@ -100,10 +111,7 @@ export function Choices<Value extends string>(props: {
       {props.choices.map(({ hint, icon, later, title, value }) => (
         <label className="setup-choice" key={value}>
           <Icon name={icon} size={24} />
-          <span className="setup-choice__words">
-            <span className="setup-choice__title">{title}</span>
-            {hint === undefined ? undefined : <span className="setup-choice__hint">{hint}</span>}
-          </span>
+          <Words hint={hint} title={title} />
           <input
             checked={props.value === value}
             className="ek-radio__input ek-focusable"
@@ -119,10 +127,89 @@ export function Choices<Value extends string>(props: {
   );
 }
 
+/** Where somebody can go, each a card. */
+export function Doors<Value extends string>(props: {
+  readonly doors: readonly Choice<Value>[];
+  readonly open: (value: Value) => void;
+}): ReactElement {
+  return (
+    <div className="setup-choices">
+      {props.doors.map(({ hint, icon, title, value }) => (
+        <button
+          className="setup-choice setup-choice--door ek-focusable"
+          key={value}
+          onClick={() => props.open(value)}
+          type="button"
+        >
+          <Icon name={icon} size={24} />
+          <Words hint={hint} title={title} />
+          <Icon name="goes" />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function Words(props: {
+  readonly hint?: string | undefined;
+  readonly title: string;
+}): ReactElement {
+  return (
+    <span className="setup-choice__words">
+      <span className="setup-choice__title">{props.title}</span>
+      {props.hint === undefined ? undefined : (
+        <span className="setup-choice__hint">{props.hint}</span>
+      )}
+    </span>
+  );
+}
+
+/** One thing there is: a backup, a server, an address. */
+export function Panel(props: {
+  readonly children?: ReactNode;
+  readonly hint?: string | undefined;
+  readonly icon: IconName;
+  readonly title: string;
+}): ReactElement {
+  return (
+    <div className="setup-panel setup-thing">
+      <Icon name={props.icon} size={24} />
+      <Words hint={props.hint} title={props.title} />
+      {props.children}
+    </div>
+  );
+}
+
+/** Lines to copy: into a file of the church's, or a server's terminal. */
+export function Copy(props: {
+  readonly label: string;
+  readonly text: string;
+  readonly big?: boolean;
+}): ReactElement {
+  const { big, label, text } = props;
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      aria-label={`${copied ? "Copied" : "Copy"}: ${label}`}
+      onClick={() =>
+        void navigator.clipboard.writeText(text).then(
+          () => setCopied(true),
+          () => setCopied(false),
+        )
+      }
+      {...(big ? { size: "lg" } : {})}
+      variant={big ? "secondary" : "quiet"}
+    >
+      {big && <Icon name={copied ? "done" : "copy"} size={18} />}
+      {copied ? "Copied" : "Copy"}
+    </Button>
+  );
+}
+
 /** Something that went wrong: what, what now, and the installer's own words for whoever helps. */
 export function Problem(props: {
   readonly title: string;
-  readonly advice: string;
+  readonly advice: ReactNode;
   readonly details?: string | undefined;
 }): ReactElement {
   return (

@@ -65,6 +65,8 @@ describe("names that lead here from the internet", () => {
   it("finds them, this network's address, and the domain they belong in", async () => {
     expect(await lookIn(world())).toEqual({
       address: HERE,
+      doubts: [],
+      leads: Object.fromEntries(HOSTS.map((name) => [name, [HERE]])),
       names: HOSTS.map((name) => ({ name, state: "ready" })),
       zone: "gracechurch.example",
     });
@@ -154,9 +156,40 @@ describe("names that lead here from the internet", () => {
     ]);
   });
 
+  it("says every address that visitors can come to, and whether that is all there is to it", async () => {
+    const [first, second] = HOSTS as [string, string];
+    const six = "2606:4700::6810:84e5";
+    const looked = async (changes: World) => {
+      const { doubts, leads } = await lookIn(world(changes));
+      return { doubts, first: leads[first] };
+    };
+    const has = (four: string[], sixes: string[]) => ({
+      [OWN]: { [`A ${first}`]: four, [`AAAA ${first}`]: sixes, [`A ${second}`]: [HERE] },
+    });
+    expect(await looked(has([HERE], [six]))).toEqual({ doubts: [], first: [HERE, six] });
+    // An address of a network's own is none, and somebody may be sent to it.
+    for (const [four, sixes] of [
+      [[HERE, "192.168.1.20"], [six]],
+      [[HERE], [six, "fd00::20"]],
+    ] as const) {
+      expect(await looked(has([...four], [...sixes]))).toEqual({
+        doubts: [first],
+        first: [HERE, six],
+      });
+    }
+    // Nobody says whether there are others of the other kind.
+    const silent = { ...world()[PUBLIC], [`AAAA ${first}`]: null };
+    const own = {
+      [OWN]: { [`A ${first}`]: [HERE], [`AAAA ${first}`]: null, [`A ${second}`]: [HERE] },
+    };
+    expect(await looked({ ...own, [PUBLIC]: silent })).toEqual({ doubts: [first], first: [HERE] });
+  });
+
   it("does not call a name missing when nobody answers", async () => {
     expect(await lookIn({})).toEqual({
       address: undefined,
+      doubts: HOSTS,
+      leads: Object.fromEntries(HOSTS.map((name) => [name, []])),
       names: HOSTS.map((name) => ({ name, state: "unknown" })),
       zone: undefined,
     });

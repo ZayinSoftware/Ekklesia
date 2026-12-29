@@ -6,7 +6,16 @@ import {
   readSetupAnswer,
   readSetupRequest,
   readSetupState,
+  type SetupState,
 } from "../src/index.js";
+
+/** How far setup is, as the page gets it: read by the connector, sent, and read once more. */
+function arrives(written: unknown): SetupState | undefined {
+  const state = readSetupState(written);
+  const sent = readServerMessage(JSON.parse(JSON.stringify({ kind: "state", state })));
+  expect(sent).toEqual(state && { kind: "state", state });
+  return state;
+}
 
 const BACKUPS = {
   ask: "backups",
@@ -17,9 +26,11 @@ const BACKUPS = {
   username: "CHURCH\\backups",
 };
 const CODE = "ABCADEFDGHI3JKL2MNOGPQR7STUJVWXH";
+const RUN = "20261225T083000Z-4d4d4d4d";
 const ACCOUNT = { ask: "account", email: "pat@example.org", password: "seven quiet lanterns" };
 
 const KEY = "TEST-ONLY-key-0123456789abcdef";
+const TOKEN = `eyJhIjoiVEVTVC1PTkxZIiwidCI6${"a1B2".repeat(12)}`;
 
 describe("what the page may ask", () => {
   it("is one of a fixed list, with exactly its own fields", () => {
@@ -44,6 +55,29 @@ describe("what the page may ask", () => {
       { address: "gracechurch.example", ask: "router" },
       { address: "app.xn--gracekirche-abc.xn--p1ai", ask: "ports" },
       { ask: "leave" },
+      { ...BACKUPS, ask: "find", code: CODE },
+      { ask: "older" },
+      { ask: "run", run: RUN },
+      { ask: "old" },
+      { ask: "switched-off" },
+      { ask: "place-gone" },
+      { ask: "anyway" },
+      { ask: "restore" },
+      { ask: "address", name: "hope", reach: "church" },
+      { ask: "address", name: "app", reach: "cloudflare", zone: "gracechurch.example" },
+      { address: "app.gracechurch.example", ask: "address", reach: "tunnel", token: TOKEN },
+      { ask: "same-address" },
+      { address: "app.grace.lan", ask: "network" },
+      { address: "app.grace.lan", ask: "reach", reach: "network" },
+      { address: "app.grace.lan", ask: "reach", open: "church", reach: "server" },
+      { address: "app.gracechurch.example", ask: "reach", open: "anywhere", reach: "server" },
+      { address: "app.gracechurch.example", ask: "reach", reach: "tunnel", token: TOKEN },
+      { ask: "own" },
+      { ask: "token", token: TOKEN },
+      { ...ACCOUNT, ask: "owner", what: "move" },
+      { ask: "owner-kit", code: CODE, what: "cancel" },
+      { ask: "move" },
+      { ask: "home" },
     ]) {
       expect(readSetupRequest(request)).toEqual(request);
     }
@@ -65,11 +99,20 @@ describe("what the page may ask", () => {
       { ask: "reach", reach: ["trial"] },
       { ask: "reach", reach: "toString" },
       { ask: "reach", reach: "church" },
+      // A trial's address is the server's own.
+      { ask: "address", reach: "trial" },
+      { ask: "address", reach: "church" },
+      { ask: "address", name: "church", reach: "church", run: RUN },
+      { ask: "same-address", name: "church" },
       { ask: "reach", name: "church", reach: "trial" },
       { ask: "again", name: "church" },
       { ask: "reach", name: "app", reach: "cloudflare" },
       { ask: "reach", name: "app.church", reach: "cloudflare", zone: "gracechurch.example" },
       { address: "app.gracechurch.example", ask: "reach", name: "app", reach: "router" },
+      { address: "app.grace.lan", ask: "reach", open: "everybody", reach: "server" },
+      { address: "app.grace.lan", ask: "reach", reach: "server" },
+      { address: "app.grace.lan", ask: "reach", reach: "tunnel", token: `sudo ${TOKEN}` },
+      { address: "192.168.1.20", ask: "network" },
       ...[
         "",
         "church",
@@ -114,6 +157,21 @@ describe("what the page may ask", () => {
       { ask: "kept", last: "MN231" },
       { ask: "code", code: "A".repeat(32) },
       { ask: "code", code: "MN23" },
+      { ...BACKUPS, ask: "find" },
+      { ...BACKUPS, ask: "find", code: "A".repeat(32) },
+      { ...BACKUPS, code: CODE },
+      { ask: "find", code: CODE },
+      ...["", "latest", `${RUN}\n`, `${RUN} --force`, "../20261225T083000Z-4d4d4d4d"].map(
+        (run) => ({
+          ask: "run",
+          run,
+        }),
+      ),
+      { ask: "restore", run: RUN },
+      { ...ACCOUNT, ask: "owner" },
+      { ...ACCOUNT, ask: "owner", what: "discard" },
+      { ask: "owner-kit", code: "A".repeat(32), what: "move" },
+      { ask: "move", what: "move" },
     ]) {
       expect(readSetupRequest(value), JSON.stringify(value)).toBeUndefined();
     }
@@ -198,9 +256,27 @@ describe("what the server says", () => {
     });
   });
 
+  it("is whether each of the church's own names leads here, and nothing when one can't be read", () => {
+    const names = [
+      { name: "app.gracechurch.example", state: "certificate" },
+      { name: "files.app.gracechurch.example", state: "unseen" },
+    ];
+    const own = { add: [{ lines: ["app.gracechurch.example"], what: "name" }], names };
+    expect(readSetupAnswer({ ok: true, own })).toEqual({ ok: true, own });
+    for (const wrong of [
+      undefined,
+      [],
+      [names[1]],
+      [names[1], { name: "files.app.gracechurch.example", state: "open" }],
+      [names[1], names[1], null],
+    ]) {
+      expect(readSetupAnswer({ ok: true, own: { ...own, names: wrong } })).toEqual({ ok: true });
+    }
+  });
+
   it("is how far setup is, without anything that is not known", () => {
     expect(
-      readSetupState({
+      arrives({
         address: "https://192.168.1.20",
         details: "x".repeat(700),
         job: "install",
@@ -219,27 +295,80 @@ describe("what the server says", () => {
       stage: "stopped",
       step: "backup-destination",
     });
-    expect(
-      readSetupState({ job: "x", problem: "x", reach: "x", stage: "start", step: "<b>" }),
-    ).toEqual({ stage: "start" });
+    expect(arrives({ job: "x", problem: "x", reach: "x", stage: "start", step: "<b>" })).toEqual({
+      stage: "start",
+    });
     for (const value of [undefined, "start", [], {}, { stage: "over" }]) {
-      expect(readSetupState(value)).toBeUndefined();
+      expect(arrives(value)).toBeUndefined();
+    }
+  });
+
+  it("is the address a backup had, where it gets another", () => {
+    const found = { address: "https://hope.local", stage: "found" };
+    expect(arrives({ ...found, was: "https://grace.local" })).toEqual({
+      ...found,
+      was: "https://grace.local",
+    });
+    expect(arrives({ ...found, was: "javascript:alert(1)" })).toEqual(found);
+  });
+
+  it("is what a server with its installation is, and how long a move of it takes", () => {
+    const since = "2026-12-26T16:10:00Z";
+    expect(arrives({ minutes: "20", since, stage: "plan" })).toEqual({
+      minutes: 20,
+      since,
+      stage: "plan",
+    });
+    expect(arrives({ minutes: "0x20", since: "today", stage: "moved" })).toEqual({
+      stage: "moved",
+    });
+    expect(arrives({ backups: "yes", dashboard: "yes", stage: "server" })).toEqual({
+      backups: true,
+      dashboard: true,
+      stage: "server",
+    });
+    expect(arrives({ dashboard: "no", stage: "server" })).toEqual({ stage: "server" });
+    expect(arrives({ stage: "working", waits: "yes" })).toEqual({
+      stage: "working",
+      waits: true,
+    });
+  });
+
+  it("is what is new about its backup place, and what opens the places before it", () => {
+    const until = "2026-12-26T08:00:00Z";
+    const earlier = `2 ${until} disk.example.org/church,records ${until} 192.168.1.40/backups`;
+    expect(arrives({ change: "left", earlier, home: "yes", stage: "stopped" })).toEqual({
+      change: "another",
+      earlier: [
+        { kit: 2, place: "disk.example.org/church", until },
+        { place: "192.168.1.40/backups", until },
+      ],
+      home: true,
+      stage: "stopped",
+    });
+    expect(arrives({ change: "same", newer: "//disk/church", stage: "found" })).toEqual({
+      change: "same",
+      newer: "//disk/church",
+      stage: "found",
+    });
+    for (const wrong of ["", "1", `1 today disk/church`, `1 ${until}`, `1 ${until} a b`]) {
+      expect(arrives({ earlier: wrong, stage: "server" })).toEqual({ stage: "server" });
     }
   });
 
   it("names the backup place, when there is one", () => {
-    expect(readSetupState({ place: "church-nas", stage: "kit" })).toEqual({
+    expect(arrives({ place: "church-nas", stage: "kit" })).toEqual({
       place: "church-nas",
       stage: "kit",
     });
-    expect(readSetupState({ place: "", stage: "ready" })).toEqual({ stage: "ready" });
+    expect(arrives({ place: "", stage: "ready" })).toEqual({ stage: "ready" });
     // Only a plain yes is one.
-    expect(readSetupState({ anywhere: true, stage: "start" })).toEqual({
+    expect(arrives({ anywhere: true, stage: "start" })).toEqual({
       anywhere: true,
       stage: "start",
     });
     for (const anywhere of [false, "true", 1, null]) {
-      expect(readSetupState({ anywhere, stage: "start" })).toEqual({ stage: "start" });
+      expect(arrives({ anywhere, stage: "start" })).toEqual({ stage: "start" });
     }
   });
 
@@ -251,7 +380,7 @@ describe("what the server says", () => {
       "https://example.org/path",
       "https://example.org#x",
     ]) {
-      expect(readSetupState({ address, stage: "ready" })).toEqual({ stage: "ready" });
+      expect(arrives({ address, stage: "ready" })).toEqual({ stage: "ready" });
     }
   });
 
