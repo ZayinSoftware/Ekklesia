@@ -173,10 +173,17 @@ describe("a move", () => {
         "no audit checkpoint of this server beside its backups yet",
       ],
       ["act_doctor() { die Doctor; }", "Doctor"],
-      ['rm -r "$(backup_mount_point)"/ekklesia-claims/*', "does not say yet"],
+      [
+        'rm -r "$(backup_mount_point)"/ekklesia-claims/* "$(claims_state_file)"',
+        "does not say yet that this server is in charge",
+      ],
+      [
+        'rm -r "$(backup_mount_point)"/ekklesia-claims/*',
+        "a newer claim on the backup share is gone or can't be read",
+      ],
       [
         'touch "$(backup_mount_point)/ekklesia-claims/$install_id/00000002.outcome"',
-        "a newer claim on the backup share can't be read",
+        "a newer claim on the backup share is gone or can't be read",
       ],
       ["confirm_name=other", "the name typed does not match"],
     ];
@@ -283,6 +290,9 @@ describe("a move", () => {
       ["damaged", "FAIL_BACKUP=1"],
       ["damaged", "FAIL_CHECK=1"],
       ["away", ""],
+      // What failed may be the share itself.
+      ["away", "FAIL_BACKUP=1"],
+      ["away", "FAIL_CHECK=1"],
     ] as const) {
       const { old, share } = await ready();
       const newer = path.join(share, CLAIMS, "00000002");
@@ -335,6 +345,14 @@ describe("a move", () => {
         );
         expect((await calls(old)).join()).not.toContain("install");
         await rm(alive);
+        const unsaid = await old.run(
+          `timeout() { [[ "$*" != *"*.alive"* ]] || return 124; command timeout "$@"; }\n${told}`,
+        );
+        expect(unsaid.code).toBe(1);
+        expect(unsaid.output).toContain(
+          "did not say whether another server still gives signs of life",
+        );
+        expect((await calls(old)).join()).not.toContain("install");
         const sure = await old.run(told);
         expect(sure.code, sure.output).toBe(0);
         expect((await calls(old)).at(-1)).toBe("install fence= move=");
@@ -342,18 +360,24 @@ describe("a move", () => {
     }
   });
 
-  it("says that it runs as before when a newer claim can't be read and nothing was stopped yet", async () => {
-    const { old, share } = await ready();
-    const newer = path.join(share, CLAIMS, "00000002");
-    const result = await old.run(
-      MOVE.replace(
-        "confirm_name=main;",
-        `confirm_name=main; FAIL_BACKUP=1\nmeanwhile() { rm "$(quiesced_file)"; : >${JSON.stringify(`${newer}.claim`)}; : >${JSON.stringify(`${newer}.outcome`)}; }\n`,
-      ),
-    );
-    expect(result.code).toBe(1);
-    expect(result.output).toContain("and the installation runs here as before.");
-    expect(await old.installation.exists("state/move")).toBe(false);
+  it("says that it runs as before when the claims can't be read and nothing was stopped yet", async () => {
+    for (const how of ["damaged", "away"]) {
+      const { old, share } = await ready();
+      const newer = path.join(share, CLAIMS, "00000002");
+      const meanwhile =
+        how === "away"
+          ? 'touch "$WORK/away"'
+          : `: >${JSON.stringify(`${newer}.claim`)}; : >${JSON.stringify(`${newer}.outcome`)}`;
+      const result = await old.run(
+        MOVE.replace(
+          "confirm_name=main;",
+          `confirm_name=main; FAIL_BACKUP=1\nmeanwhile() { rm "$(quiesced_file)"; ${meanwhile}; }\nbackup_transport() { if [[ -f "$WORK/away" ]]; then printf not-mounted; else printf encrypted; fi; }\n`,
+        ),
+      );
+      expect(result.code, how).toBe(1);
+      expect(result.output, how).toContain("and the installation runs here as before.");
+      expect(await old.installation.exists("state/move"), how).toBe(false);
+    }
   });
 
   it("starts nothing that the minute's look has begun to stop for another server", async () => {

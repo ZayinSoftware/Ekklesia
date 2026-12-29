@@ -1,6 +1,16 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
@@ -159,10 +169,106 @@ describe("a claim", () => {
     expect((await claimFiles(share)).length).toBe(3);
     const past = new Date(Date.now() - 200_000);
     await utimes(path.join(share, CLAIMS, `${await next.id()}.alive`), past, past);
+    // Nor when the share doesn't say it, at once or in the middle, or takes nothing: that isn't "none".
+    const scan = '[[ "$*" == *"*.alive"* ]]';
+    const failing = async (program: string, when: string) => {
+      const file = path.join(old.installation.work, "bin", program);
+      await writeFile(
+        file,
+        `#!/bin/bash\n[[ "$*" != ${when} ]] || exit 1\nexec /usr/bin/${program} "$@"\n`,
+      );
+      await chmod(file, 0o755);
+      return file;
+    };
+    const unsaid = async (fault = "") => {
+      const result = await old.run(`${fault}\nclaims_old_off=1; claims_first`);
+      expect(result.code, `${fault}\n${result.output}`).toBe(1);
+      expect(result.output).toContain(
+        "the backup share did not say whether another server still gives signs of life",
+      );
+      expect((await claimFiles(share)).length).toBe(3);
+    };
+    await unsaid(`timeout() { ! ${scan} || return 124; command timeout "$@"; }`);
+    await unsaid(
+      `timeout() { ! ${scan} || { command timeout "$@" | sed -n 1p; return 0; }; command timeout "$@"; }`,
+    );
+    for (const [program, when] of [
+      ["find", '*"*.alive"*'],
+      ["mkdir", '*"/.clock-"*'],
+    ] as const) {
+      const file = await failing(program, when);
+      await unsaid();
+      await rm(file);
+    }
     const sure = await old.run("claims_old_off=1; claims_first");
     expect(sure.code, sure.output).toBe(0);
     expect((await old.run(verdict)).output).toBe("here old-server\n");
     expect(await old.state("claim-number")).toBe("4");
+  });
+
+  it("leaves it in charge too when its newest claim is gone from the share, and stops for one from after it", async () => {
+    const { old, new: next, share } = await moved();
+    await next.claim("in-charge", "restore");
+    await old.claim("in-charge", "move-back");
+    expect((await old.run(TICK)).code).toBe(0);
+    for (const file of ["claim", "outcome"]) {
+      await rm(path.join(share, CLAIMS, `00000003.${file}`));
+    }
+    const verdict = `answers[BACKUP_SHARE]="$(recorded_backup share)"; claims_check; echo "$claims_verdict \${claim[number]} \${claim[name]}"`;
+    // What is left is the other's, from before. It ended, and gives no sign of life.
+    const past = new Date(Date.now() - 200_000);
+    const alive = path.join(share, CLAIMS, `${await next.id()}.alive`);
+    await utimes(alive, past, past);
+    for (let look = 0; look < 2; look += 1) {
+      const tick = await old.run(TICK);
+      expect(tick.code, tick.output).toBe(0);
+      expect(await old.installation.lines("calls")).toEqual([]);
+      expect(await old.installation.exists("etc/fenced")).toBe(false);
+      expect((await old.run(verdict)).output).toBe("damaged 3 old-server\n");
+    }
+    const status = (await old.run("status_claims")).output;
+    expect(status).toMatch(/^In charge: {5}this server, since \S+Z$/mu);
+    expect(status).toContain("claims are missing on the backup share");
+    // Nothing new begins by it, until a person knows that no other one runs. That claim is above the lost one.
+    const held = 'claims_root="$(backup_mount_point)"; claims_read; claims_held';
+    expect((await old.run(held)).code).toBe(1);
+    expect((await old.run("claims_first")).code).toBe(0);
+    expect((await claimFiles(share)).length).toBe(2);
+    expect((await old.run(`${held} || claims_old_off=1 claims_first`)).code).toBe(0);
+    expect((await old.run(verdict)).output).toBe("here 4 old-server\n");
+    expect(await claimFiles(share)).toContain("00000004.claim");
+    // With all of them gone it is the same.
+    const claims = path.join(share, CLAIMS);
+    await rename(claims, `${claims}-kept`);
+    expect((await old.run(verdict)).output).toBe("damaged 4 old-server\n");
+    await rm(claims, { force: true, recursive: true });
+    await rename(`${claims}-kept`, claims);
+    expect((await old.run(verdict)).output).toBe("here 4 old-server\n");
+
+    // Another server that took over since, from a share that had lost it, has the lower number. By its time,
+    // or by its signs of life when its clock is behind, it is the later one: never two.
+    await rm(path.join(share, CLAIMS, "00000004.claim"));
+    await rm(path.join(share, CLAIMS, "00000004.outcome"));
+    expect((await old.run(verdict)).output).toBe("damaged 4 old-server\n");
+    const kept = (await old.installation.read("state/claims")) ?? "";
+    const stops = async () => {
+      expect((await old.run(verdict)).output).toBe("elsewhere 3 new-server\n");
+      await writeFile(path.join(old.installation.work, "state/claims"), kept);
+    };
+    // It is a new one, which remembers nothing.
+    await rm(path.join(next.installation.work, "state/claims"));
+    await next.claim("in-charge", "restore", "2099-01-01T00:00:00Z");
+    await utimes(alive, past, past);
+    await stops();
+    for (const file of ["claim", "outcome"]) {
+      await rm(path.join(share, CLAIMS, `00000003.${file}`));
+    }
+    await rm(path.join(next.installation.work, "state/claims"));
+    await next.claim("in-charge", "restore", "2020-01-01T00:00:00Z");
+    await utimes(alive, new Date(), new Date());
+    await stops();
+    await utimes(alive, past, past);
+    expect((await old.run(verdict)).output).toBe("damaged 4 old-server\n");
   });
 
   it("takes no earlier claim in the place of one that it has read and that can't be read any more", async () => {
@@ -227,7 +333,7 @@ describe("a claim", () => {
     const gone = await old.run(
       'answers[BACKUP_SHARE]="$(recorded_backup share)"; claims_check; echo "$claims_verdict"; status_claims',
     );
-    expect(gone.output).toContain("here\n");
+    expect(gone.output).toContain("damaged\n");
     expect(gone.output).toContain("claims are missing on the backup share");
     expect(await old.state("highest")).toBe("2");
   });
