@@ -444,6 +444,37 @@ def api_tree_of(github: GitHub, commit: str) -> str | None:
 
 
 # ---------------------------------------------------------------------------------------------------
+# Environments: does one still wait for the maintainer, and does only main reach the App's key (0159)?
+# ---------------------------------------------------------------------------------------------------
+
+
+def environment_problems(github: GitHub, name: str, *, approval: bool) -> list[str]:
+    """Why the environment `name` does not protect a release: every environment of the release workflow
+    admits only the branch main, and with `approval` it waits for a required reviewer. GitHub makes an
+    environment a job names and nobody made, with no protection at all, so one that is missing or that
+    cannot be read is a problem, never a pass."""
+    named = f'The environment "{name}"'
+    try:
+        environment = api(github, "GET", f"/environments/{name}", accept_404=True)
+        if not isinstance(environment, dict):
+            return [f"{named} does not exist."]
+        # Null admits every branch, and "protected branches" admits release branches too.
+        policy = _mapping(environment.get("deployment_branch_policy"))
+        admitted = pages(github, f"/environments/{name}/deployment-branch-policies", key="branch_policies") \
+            if policy.get("custom_branch_policies") is True else None
+    except ServerError:
+        return [f"{named} could not be read."]
+    problems = []
+    if admitted is None or [(_mapping(entry).get("name"), _mapping(entry).get("type", "branch")) for entry in admitted] \
+            != [("main", "branch")]:
+        problems.append(f"{named} does not admit only the branch main.")
+    if approval and not any(_mapping(rule).get("type") == "required_reviewers" and _mapping(rule).get("reviewers")
+                            for rule in environment.get("protection_rules") or []):
+        problems.append(f"{named} has no required reviewer, so nobody would be asked to approve the release.")
+    return problems
+
+
+# ---------------------------------------------------------------------------------------------------
 # Rulesets: would one stop the release App before anything is written (0108 §4)?
 # ---------------------------------------------------------------------------------------------------
 
