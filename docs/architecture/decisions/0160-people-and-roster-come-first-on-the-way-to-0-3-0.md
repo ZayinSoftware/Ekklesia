@@ -3,6 +3,9 @@
 - Status: Accepted on the maintainer's approval of the pull request that adds it. It records the
   maintainer's decisions of 2026-12-28: the order of the releases up to 0.3.0, and four corrections to
   it. It accepts none of the decisions that §8 lists.
+- Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md) (2026-12-29): how the conditions of
+  §3 are checked, and up to 72 hours to update, in one case, before the public address closes. The refusal
+  and the exception in §3 end with the release that has it.
 - Date: 2026-12-28
 - Amends:
   - [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md), rule 9, and

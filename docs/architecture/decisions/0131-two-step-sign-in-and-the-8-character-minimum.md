@@ -1,6 +1,8 @@
 # 0131: Two-step sign-in with passkeys and authenticator-app codes, and an 8-character password minimum while it is on
 
-- Status: **Proposed** (2026-12-20). It records the maintainer's decisions of 2026-12-20:
+- Status: Accepted on the maintainer's approval of the pull request that adds 0161 and 0165, which also
+  brought this text up to date (§1, §3 to §5, §9, §10, §13). Nothing built on it merges before that.
+  Proposed 2026-12-20. It records the maintainer's decisions of 2026-12-20:
   - **19:59 UTC:** plan a lower password minimum of 8 characters for Accounts protected by two-step
     sign-in. Email and text-message delivery are becoming provider modules
     ([#301](https://github.com/ZayinSoftware/Ekklesia/issues/301),
@@ -105,6 +107,11 @@ made for.
 ### 1. Two-step sign-in, and what counts as a second step
 
 - **Optional, per Account.** The person turns it on and off in **Your account → Security**.
+- **Not optional for the platform owner while the Dashboard has a public address**
+  ([0161](0161-when-the-dashboard-may-have-a-public-address.md) §3). The address can't open before the
+  owner has a confirmed second step, and Core refuses to end two-step while it is open.
+- **App codes and recovery codes are built first** (§13). Until passkeys exist, "second step" below means
+  an app code.
 - **The second steps** are an **authenticator-app code** (TOTP) and a **passkey**. Recovery codes (§5)
   are a fallback, never a second step on their own.
 - **Never an email or text-message code,** and nothing else that needs a delivery provider module.
@@ -158,7 +165,9 @@ made for.
 complete without a second step.** Every path that ends two-step keeps this:
 
 - **The person turns two-step off, or removes their last second step.** They give their password and
-  a second step, in a fresh session (0078 §5's step-up). The server measures the password it has just
+  a second step, both in that request, each time. An answer that
+  [0165](0165-the-sign-in-is-asked-for-again-before-critical-changes.md) still counts doesn't replace it.
+  The server measures the password it has just
   been given. If it is shorter than 15, the person chooses a new password that meets the 15 rule in the
   same operation, and two-step ends only when it is set. No password length is ever stored.
 - **Someone else removes it:** an administrator (§8), the host operator (§9), or compromise recovery
@@ -170,8 +179,11 @@ complete without a second step.** Every path that ends two-step keeps this:
 
 ### 4. App codes
 
-- **Setting up:** Better Auth makes the secret. It is shown once, as a QR code and as text, and two-step
-  is on only after the person enters a code from their app.
+- **Setting up:** the person gives their password. Better Auth makes the secret. It is shown once, as a QR
+  code and as text, and two-step is on only after the person enters a code from their app.
+- **Another app,** for a new phone, replaces the one before. 0165 asks for a code of the old one first. A
+  person who has lost it and signed in with a recovery code may use another recovery code for this, and for
+  nothing else (0165 §3).
 - **Stored** encrypted with the identity secret, as Better Auth does (§11 for rotation and compromise).
 - **Each code is accepted once.** Core refuses a code already accepted for that Account while it is
   still valid. The mechanism, for example a short-lived record of accepted codes checked before Better
@@ -184,7 +196,7 @@ complete without a second step.** Every path that ends two-step keeps this:
 ### 5. Recovery codes
 
 - **Ten codes, each usable once,** made when two-step is turned on and shown once. The person can make
-  a new set at any time, in a fresh session, and a new set voids the old one.
+  a new set at any time, once 0165 has asked for the sign-in again, and a new set voids the old one.
 - **Stored only as salted hashes,** as NIST asks for look-up secrets: never in a form that gives the
   codes back. The implementation chooses the hash, at least NIST's (a salt of 32 bits or more), and how
   it plugs into Better Auth (its `storeBackupCodes` encode option, with the presented code hashed the
@@ -289,9 +301,13 @@ complete without a second step.** Every path that ends two-step keeps this:
   password, sessions and reset tokens. The new password follows §2: 8 or more if two-step is on.
 - **A separate, explicit option** (indicatively `--remove-two-step`), with its own confirmation, also
   removes every second step and recovery code of that owner. The new password entered at the terminal
-  must then meet the 15 rule. It is audited as the operator's action. A reset never implies it.
+  must then meet the 15 rule. It is audited as the operator's action. A reset never implies it. While the
+  Dashboard has a public address, the option closes that first, and says so (0161 §3).
 
 ### 10. Step-up (0078 §5)
+
+This is the strict form, for emergency access and approvals. Ordinary critical changes, such as installing a
+module, ask as 0165 decides: for an app code alone where two-step is on.
 
 - **For an Account with two-step on,** step-up also asks for one of its second steps: an app code or a
   passkey, never a recovery code.
@@ -334,13 +350,16 @@ complete without a second step.** Every path that ends two-step keeps this:
 
 ### 13. When it is built
 
-- **Stage 2, Track A, after 0.2.11.** A new task, 26d, in M4: after task 21a (the WebAuthn library)
-  and task 26a (step-up), and before M5's invitations and registration (tasks 29–34), so they can offer
-  two-step from their first version, and before People (Stage 4) stores member data.
-- **Not in 0.2.11.** Nothing is built until then.
+- **Stage 2, Track A, task 26d, in three parts** ([0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md)):
+  1. **App codes, recovery codes, the minimum and §3,** and the terminal's option (§9). They need neither
+     task 21a nor recovery (task 25). They come in 0.2.16, with the first part of step-up (0165), because the
+     owner needs them before the Dashboard can have a public address.
+  2. **The administrator's removal** (§8), with recovery, in 0.2.18, before staff get Accounts.
+  3. **Passkeys** (§6), after task 21a has chosen the WebAuthn library, in 0.2.19.
+- **Invitations and registration** (tasks 29–34) need the first two parts, not passkeys, so they can offer
+  two-step from their first version. People (Stage 4) stores no real member's data before them.
 - **It joins Stage 2's exit criteria,** and so the 0.3.0 gates.
-- **Several pull requests,** for example: app codes, recovery codes, the minimum and §3; passkeys; the
-  administrator's removal and the terminal option.
+- **Each part is a pull request of its own,** or several.
 
 ### 14. Tests
 
@@ -348,6 +367,9 @@ Through the paths that really run:
 - with two-step on, 8 code points accepted and 7 refused; without it, 14 refused; on reset, change, and
   creation;
 - a failure to read the two-step state fails closed;
+- while the Dashboard has a public address, the owner can't end two-step, on any path, and the terminal's
+  option closes the address first;
+- a recovery code sets up a new app after a sign-in with another one, and does nothing else;
 - turning two-step off with a password shorter than 15 needs a new password of 15 or more in the same
   operation, and with one of 15 or more does not; removing the last second step does the same;
 - turning two-step off and setting a password concurrently never leaves a short password alone;
@@ -404,5 +426,6 @@ Through the paths that really run:
 
 ## Left to later decisions
 
-- Requiring two-step for administrators, for a role, or for everyone.
+- Requiring two-step for administrators once there is no platform owner, for a role, for everybody who can open
+  people's information, or for everyone. For the platform owner 0161 decides it.
 - What an Account that signs in to another app through Ekklesia needs (#312).

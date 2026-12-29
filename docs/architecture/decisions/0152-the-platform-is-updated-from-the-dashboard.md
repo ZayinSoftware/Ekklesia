@@ -11,6 +11,8 @@
     working get two minutes' notice (§10); a night on which the update couldn't run isn't repeated by
     itself (§11); 0147's unsaved work stays with 0.2.16 (§10); and an update doesn't ask for the
     password again (§2).
+- Amended by [0165](0165-the-sign-in-is-asked-for-again-before-critical-changes.md) (2026-12-29), once it
+  is built: an update asks for the sign-in again (§2).
 - Date: 2026-12-28
 - Amends (each keeps its text and has a cross-reference to this ADR):
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) §5: who confirms an upgrade, which

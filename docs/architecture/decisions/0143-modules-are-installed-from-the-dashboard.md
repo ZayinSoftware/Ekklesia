@@ -11,6 +11,8 @@
   to §6), and the audit worker learns the door.
 - Amended by [0153](0153-a-database-user-for-each-module.md) §6 (2026-12-28): a change of modules also makes, or
   closes, the module's own database user, and an undone change hands the tables back to it.
+- Amended by [0165](0165-the-sign-in-is-asked-for-again-before-critical-changes.md) (2026-12-29), once it
+  is built: installing, updating, taking back or removing a module asks for the sign-in again (§3, §4).
 - Date: 2026-12-26
 - Amends:
   - [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) rule 9 and ROADMAP §23: when

@@ -16,6 +16,9 @@
   - **Amended by [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) (2026-12-28):**
     until ADR 0161 is built, setup doesn't offer *Anywhere* to a new installation (§6). One that is
     public already keeps its address until then (0160 §3).
+  - **Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md)
+    (2026-12-29; §6), once it is built:** *Anywhere* adds a public address to the inside one, in three ways, and a church's
+    own web server isn't one of them for now.
 - Date: 2026-12-25
 - **Amends:**
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) **§3** (a terminal or an answers
