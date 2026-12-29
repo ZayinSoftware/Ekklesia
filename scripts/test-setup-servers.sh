@@ -497,8 +497,15 @@ ANSWERS
   lab_code "$1"
   lab_run "$1" 'set -e; source /root/ekklesia/deploy/ekklesia-setup; exec {operator_input}<&0; setup_log=/root/packages.log; setup_packages; setup_docker' </dev/null
   lab_run "$1" 'git clone --quiet --depth 1 --branch main https://github.com/ZayinSoftware/Ekklesia.git /root/main' </dev/null
-  lab_run "$1" "/root/main/deploy/ekklesia-install verify-release --release ${published} --into /root/ekklesia-${published} \
-    --answers /root/answers.env" </dev/null >"$log" 2>&1 || lab_fail "release ${published} was not verified: $(tail -n 5 "$log")"
+  # GitHub answers a stranger sixty times in an hour, and hosted runners share their addresses.
+  for _ in {1..15}; do
+    status=0
+    lab_run "$1" "/root/main/deploy/ekklesia-install verify-release --release ${published} --into /root/ekklesia-${published} \
+      --answers /root/answers.env" </dev/null >"$log" 2>&1 || status=$?
+    ((status != 0)) && grep -qF RATE_LIMITED "$log" || break
+    sleep 240
+  done
+  ((status == 0)) || lab_fail "release ${published} was not verified: $(tail -n 5 "$log")"
   # What the registry doesn't give at once is asked for again, as whoever sits there would.
   lab_run "$1" "image=\$(sed -n 's/^ *image: \(postgres:.*@sha256:[0-9a-f]*\)\$/\1/p' /root/ekklesia-${published}/deploy/compose.yaml)
     for try in 1 2 3; do docker pull --quiet \"\$image\" && exit; sleep 15; done; exit 1" </dev/null >>"$log" 2>&1 ||
