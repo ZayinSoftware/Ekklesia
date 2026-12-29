@@ -436,17 +436,41 @@ ${readFileSync(file, "utf8")}`,
     mode(store, 0o700);
     // Root's group is root alone only while nobody else is in it.
     mode(store, 0o750);
-    program("getent", '[[ "$1" != group ]] || echo "root:x:0:"');
+    const group = `group) echo "root:x:$(id -g):" ;;`;
+    const people = `passwd) echo "root:x:$(id -u):$(id -g):::"; echo "somebody:x:4711:4711:::" ;;`;
+    const getent = (...answers: string[]): void =>
+      program("getent", ['case "$1" in', ...answers, "*) exit 2 ;;", "esac"].join("\n"));
+    getent(group, people);
     expect(look().status).toBe(0);
-    program("getent", '[[ "$1" != group ]] || echo "root:x:0:somebody"');
+    getent(`group) echo "root:x:$(id -g):somebody" ;;`, people);
     expect(look()).toEqual(open(store));
-    program(
-      "getent",
-      '[[ "$1" != group ]] || { echo "root:x:0:"; exit; }; echo "somebody:x:4711:$(id -g):::"',
-    );
+    getent(group, people.replace("4711:4711", "4711:$(id -g)"));
     expect(look()).toEqual(open(store));
-    program("getent", "exit 2");
-    expect(look().output).toContain("it can't be told who is in root's group");
+    // Neither answers for the other, and what isn't the answer is none.
+    for (const answers of [
+      [people],
+      [group.replace(" ;;", "; exit 2 ;;"), people],
+      ["group) ;;", people],
+      [`group) echo "another:x:4711:" ;;`, people],
+    ]) {
+      getent(...answers);
+      expect(look()).toEqual({
+        output: "FAIL: what first keeps: it can't be told who is in root's group\n",
+        status: 1,
+      });
+    }
+    for (const answers of [
+      [group],
+      [group, people.replace(" ;;", "; exit 2 ;;")],
+      [group, "passwd) ;;"],
+      [group, `passwd) echo "somebody:x:4711:4711:::" ;;`],
+    ]) {
+      getent(...answers);
+      expect(look()).toEqual({
+        output: "FAIL: what first keeps: it can't be told whose first group is root's\n",
+        status: 1,
+      });
+    }
     rmSync(path.join(server, "bin/getent"));
     mode(store, 0o700);
     expect(look().status).toBe(0);

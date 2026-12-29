@@ -468,6 +468,20 @@ upgrade() {
   no_secrets second
 }
 
+# patiently <log> <command ...>: what asks GitHub itself, and is asked again while GitHub answers no more strangers
+# from this address: it does sixty times in an hour, and hosted runners share theirs. The log has all that was said.
+patiently() {
+  local log="$1" said="${lab}/said-to-a-stranger" status
+  shift
+  for _ in {1..16}; do
+    status=0
+    "$@" 2>&1 | tee -- "$said" >>"$log" || status=$?
+    ((status != 0)) && grep -qF RATE_LIMITED "$said" || break
+    sleep 240
+  done
+  return "$status"
+}
+
 # install_published <server>: as that release's README says, from the checkout that `main` verified, by an
 # administrator who writes its two recovery records down.
 install_published() {
@@ -497,16 +511,18 @@ ANSWERS
   lab_code "$1"
   lab_run "$1" 'set -e; source /root/ekklesia/deploy/ekklesia-setup; exec {operator_input}<&0; setup_log=/root/packages.log; setup_packages; setup_docker' </dev/null
   lab_run "$1" 'git clone --quiet --depth 1 --branch main https://github.com/ZayinSoftware/Ekklesia.git /root/main' </dev/null
-  lab_run "$1" "/root/main/deploy/ekklesia-install verify-release --release ${published} --into /root/ekklesia-${published} \
-    --answers /root/answers.env" </dev/null >"$log" 2>&1 || lab_fail "release ${published} was not verified: $(tail -n 5 "$log")"
+  patiently "$log" lab_run "$1" "/root/main/deploy/ekklesia-install verify-release --release ${published} --into /root/ekklesia-${published} \
+    --answers /root/answers.env" </dev/null || lab_fail "release ${published} was not verified: $(tail -n 5 "$log")"
   # What the registry doesn't give at once is asked for again, as whoever sits there would.
   lab_run "$1" "image=\$(sed -n 's/^ *image: \(postgres:.*@sha256:[0-9a-f]*\)\$/\1/p' /root/ekklesia-${published}/deploy/compose.yaml)
     for try in 1 2 3; do docker pull --quiet \"\$image\" && exit; sleep 15; done; exit 1" </dev/null >>"$log" 2>&1 ||
     lab_fail "the database's image was not fetched: $(tail -n 5 "$log")"
   # The owner's password comes first. The recovery records wait for a terminal.
-  printf '%s' "$lab_owner_password" | lab_run "$1" "$run install --answers /root/answers.env" >>"$log" 2>&1 || status=$?
+  with_its_password() { printf '%s' "$lab_owner_password" | lab_run "$@"; }
+  patiently "$log" with_its_password "$1" "$run install --answers /root/answers.env" || status=$?
   ((status == 3)) || lab_fail "release ${published} was not installed: $(tail -n 20 "$log")"
-  lab_records "$1" "$run install --answers /root/answers.env" || lab_fail "the recovery records were not taken."
+  patiently "$log" lab_records "$1" "$run install --answers /root/answers.env" ||
+    lab_fail "the recovery records were not taken: $(tail -n 5 "$log")"
   pass "release ${published} is installed on $1, at its published commit"
 }
 
