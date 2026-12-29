@@ -1496,9 +1496,12 @@ git() { [[ "$*" != *rev-parse* ]] || echo 0123456789abcdef; }
     const own = `${SERVER}
 docker() {
   case "$1 \${2-}" in
-  "image inspect") grep -qxF -- "$3" "$WORK/images" 2>/dev/null; return ;;
+  # Each came a day before this server started.
+  "image inspect")
+    grep -qxF -- "\${!#}" "$WORK/images" 2>/dev/null || return 1
+    [[ "$*" != *LastTagTime* ]] || echo "$(($(server_started) - 86400))"
+    return ;;
   "version "*) return 0 ;;
-  "image ls") return 1 ;;
   # Looking is no work.
   "volume ls") return 0 ;;
   esac
@@ -1538,8 +1541,6 @@ command_open --development`;
     );
     expect(build).toContain(`docker buildx build --builder ${name} --load `);
     expect(build).toContain(` --tag ${image} -`);
-    // By which its layers are known again after a power cut.
-    expect(build).toContain(" --label org.ekklesia.build=setup ");
     expect(after).toEqual(gone(name));
     const home = () => readdir(path.join(work, "home"));
     const left = /^(?:docker-work|builder|buildx)$/u;

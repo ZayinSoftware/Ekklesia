@@ -128,8 +128,11 @@ ENV NODE_ENV=production \
 # The repository layout, preserved: the API finds the repository root three directories above
 # `apps/api/dist/`, and every CLI uses its working directory as the root. Installed modules are not
 # under it: they are read from EKKLESIA_MODULES_DIR.
+#
+# What this build made itself comes first: every layer from there on is its own, so Docker never takes one
+# that an earlier build had half saved when the power failed (docker_base_on_disk).
+COPY --from=prod-deps /opt/ekklesia/ /opt/ekklesia/
 WORKDIR /opt/ekklesia
-COPY --from=prod-deps /opt/ekklesia/ ./
 COPY --from=build /runtime/ ./
 # The mount point for installation-owned module storage (ADR 0048), empty in the image. An image run
 # with nothing mounted there has zero modules; the reference deployment mounts host storage
