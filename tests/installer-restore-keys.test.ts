@@ -466,7 +466,7 @@ describe("restore: K and the line, asked only where a restore proves the key", (
     "fault_point() { :; }; pinned_restic_image() { echo restic; }",
     'restore_key() { echo "ASKED $1 record $3"; restore_key_value="KEY-$1"; }',
     'restore_key_line() { echo "ASKED the line"; }; restore_confirm_fenced() { echo "ASKED fencing"; }',
-    "restore_choose_run() { :; }; restore_read_anchors() { :; }; restore_show_plan() { echo PLAN; }",
+    "restore_choose_run() { :; }; restore_moved_run() { :; }; restore_read_anchors() { :; }; restore_show_plan() { echo PLAN; }",
     "restore_now() { :; }; in_place_now() { :; }; restore_cleanup() { :; }; restore_release() { :; }; restore_isolated() { :; }",
     'instance=restored; state_directory="$WORK/new/state/restored"',
   ].join("\n");
@@ -515,7 +515,7 @@ describe("restore: K and the line, asked only where a restore proves the key", (
           STUBS.replace(/^restore_key\(\).*$/mu, ""),
           'answers[RESTORE_COMPUTER]=church-server; exec {recovery_terminal}>>"$WORK/terminal"',
           'restore_confirm_compromise() { echo "ASKED the compromise"; }',
-          "restore_choose_run() { restore_identities=([data]=" +
+          "restore_moved_run() { :; }; restore_choose_run() { restore_identities=([data]=" +
             `${"1".repeat(64)} [anchors]=${"2".repeat(64)}); }`,
           `restore_now() { ${now}; }; in_place_now() { ${now}; }`,
           `restore_isolated() { echo "AFTER [$restore_r$restore_r_prime$restore_k$kit_code]"; }`,
