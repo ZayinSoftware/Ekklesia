@@ -300,7 +300,7 @@ Keeping a child safe comes before an adult's wish to see an entry or remove a re
 
 Its description answers five questions: which information, why it is needed, who can then open it, where the entry is made, and when it ends. "None" is a good answer to the first. **Convenience, speed, cost, or a deadline is not enough reason to weaken a promise here.** Weakening one takes a new decision by the maintainer that says what people lose.
 
-ADR 0154 holds the rules behind this and who is responsible for each. ADR 0155 holds the record of openings. Both are proposed. Until they are accepted and built, this section says where Ekklesia is going, not what it already does.
+ADR 0154 holds the rules behind this and who is responsible for each. ADR 0155 holds the record of openings. Until both are built, this section says where Ekklesia is going, not what it already does.
 
 ## 18. Apply the principles without expanding the roadmap
 

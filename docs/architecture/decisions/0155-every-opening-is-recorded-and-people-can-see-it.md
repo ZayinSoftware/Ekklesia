@@ -1,8 +1,8 @@
 # 0155: Every opening of protected information is recorded, and people can see theirs
 
-- Status: **Proposed.** It becomes Accepted only on the maintainer's approval, after an independent review.
-  Nothing is built on it before then.
-- Date: 2026-12-28. Third version, after the maintainer's review and the first independent review.
+- Status: Accepted on the maintainer's approval of the pull request that accepts it, after two rounds of independent review of
+  its text (#413) and a third of what that pull request adds. Not built.
+- Date: 2026-12-28. Fourth version.
 - Records the maintainer's directions of 2026-12-28 (UTC):
   - **00:54:** access to sensitive information is recorded every time it is used;
   - **01:40**, the privacy brief: every person can see how their protected information was opened, no entry
@@ -10,10 +10,15 @@
   - **02:18**, the review of the first version: what counts is what is disclosed, not how it is stored.
     The history names who it was. A restore must bring the history back **before** real people's information
     goes in;
-  - **02:42 and 02:43:** openings stop when no copy could be made for 72 hours, with the rules in §11. Entries are kept 3
-    years, about `sensitive` information 10 (§10).
+  - **02:42 and 02:43:** openings stop when no copy could be made for some time, with the conditions in §11. Entries are
+    kept 3 years, about `sensitive` information 10 (§10);
+  - **21:34:** how long that time is needs a justification and a decision of its own (§11);
+  - **21:40:** the direction is approved. Emergency access never gets around the entry on the spot (§2, §7), setup's exceptions
+    can't be had again by a restore (§11, 0154 §5), and a faster search weakens nothing (§1);
+  - **21:43:** the time is **72 hours** for `personal` and `sensitive` information. Several places for the copy, and one
+    takes over from another only by what it verifiably has (§11).
 - Carries out [0154](0154-privacy-is-a-property-of-the-platform.md) §4 to §7 and §11.
-- **Would amend, once accepted:**
+- **Amends,** each once the part of §14 that it belongs to is built:
 
   | Decision | What changes |
   | --- | --- |
@@ -153,6 +158,18 @@ The exact form of a cover is settled with 0156 and task 53. This rule isn't open
     Opening all of them takes 0.14 seconds of arithmetic, but **4.7 seconds with the key service as it is built**,
     which fetches one key at a time. Fetching them all in one query took 0.06. So the key service has to learn that
     first, and until then "well under a second" is an estimate;
+  - **making it faster takes nothing of this away** *(the maintainer, 2026-12-28, 21:40 UTC)*. Whatever speeds it up:
+    - nothing made from a name is stored or leaves the process: no index, hash, first letters or sorted list, not in the
+      database, in a file, in a log, or with another service. A name gets no lookup token (0081 §5) either;
+    - only `personal` fields can be searched this way. `sensitive` and `safeguarding` values never enter that memory;
+    - nothing stays in memory longer, and nothing is opened in advance because somebody might search. The memory is emptied at
+      once when the module stops, when the keys can't be had, and when openings stop (§11);
+    - each person keeps a key of their own, so that erasing one still works. Fetching many keys at once is allowed. One key for
+      many people isn't;
+    - keys fetched for a search serve only that, go when the values go, and never reach a module;
+    - every hit is recorded with its person before the module has it. Not later, not gathered, not left out.
+
+    A change that needs one of these isn't an improvement but a decision of its own;
   - if it doesn't hold up, an exception for readable names comes back to the maintainer as its own question, with the
     reason and the risk.
 - **Links between records by id** may stay readable in the database (0081 §1: "Identifiers, foreign keys, and
@@ -183,6 +200,8 @@ The exact form of a cover is settled with 0156 and task 53. This rule isn't open
   transaction, as `destroy` does, and says whether it creates or changes. A module's login may run that function, so
   it is held to this:
   - it writes only "created", "changed" and "destroyed", and refuses every other word of §3;
+  - a change to something that isn't sealed, such as adding a person to a team, has a call of its own through the same
+    function. `seal` doesn't see it, and `disclose` is only for giving out;
   - it takes the module from the session, never from an argument;
   - the entry says that it came over the module's own connection. Who acted, about whom and for which task are
     what Core's code passed. The database can't prove them.
@@ -202,6 +221,10 @@ The exact form of a cover is settled with 0156 and task 53. This rule isn't open
 in which the information could be read but no entry written is rare, and is itself a sign that something is
 wrong. There is no way around it, for anyone. What a church needs when Ekklesia is down altogether, such as a
 printed list for the children's rooms, is a matter of its own planning.
+
+**Emergency access is no exception** *(the maintainer, 2026-12-28, 21:40 UTC)*. Being given it is refused when its own record can't
+be written (0078 §5), and each opening under it saves its entry here first, like any other. No emergency, task, station or
+mode opens something whose entry couldn't be saved.
 
 ### 3. What an entry holds, and what it claims
 
@@ -249,18 +272,24 @@ points to the first:
 - **Ordinary pages get no second entry when all is well.** It would double the record and say little.
 - A module that catches its own failure and answers with an error of its own isn't noticed. Then "Opened for" stays, which
   says too much and not too little.
-- An entry without an outcome means "not known". The page never turns that into "delivered" or "not delivered".
+- An entry without an outcome means "not known". The page never turns that into "delivered" or "not delivered". It keeps
+  "prepared for Example Mail" apart from "Example Mail confirmed it", and "sent over the network" from "received", which
+  Ekklesia never knows.
 
 ### 4. About whom, without knowing who
 
 - Core gives each person a random reference the first time an entry is about them, and keeps in one table, the
   directory, which reference belongs to which module's id. **Entries hold only the reference.**
+- **In the directory that id is sealed,** and Core finds the row by a token that nobody can make without the installation's keys. Otherwise a
+  stolen database would show, by the directory and the entries together, that something `sensitive` is kept about a certain id.
 - **A new reference is always saved first, on the connection of its own,** and only then used, also for a change. If a
   module's transaction made it, every opening about that person would have to wait for that transaction, and everyone
   else's with it, for ever if the transaction waits for one of them. (Tried.) If the transaction then fails, an unused
   reference is left, which says nothing. The same holds for §5's directory.
 - **Where the id comes from:**
-  - for a value under a person's own key, Core reads it from the key's record. The module isn't asked;
+  - for a value under a person's own key, Core reads it from the key's record. The module isn't asked. Where already the link to a
+    person is protected (0156), that record holds a token instead of the id. Then the module says who it is, and **Core checks it** against
+    the key;
   - for everything else, the module says whom it is about, several people if so. Without that, Core refuses,
     unless the kind of record is declared as about nobody. Such a kind can't hold `personal` information.
     Core can't check that the module says the truth;
@@ -288,7 +317,7 @@ Neither an Account nor a record in People is ever a condition for an entry.
 
 **When a person is erased, the evidence stays and the way to them goes:**
 
-- the directory's row loses the person's id, and keeps the reference with "erased on …". All entries about them
+- the directory's row loses the person's id and its token, and keeps the reference with "erased on …". All entries about them
   still belong together, and still say who opened them. So nobody can make their own looking around disappear by
   having the other person erased;
 - before that, the person is offered their history. With the confirmation they get a **history code**. Whoever
@@ -391,13 +420,15 @@ account" at once. Someone could look through a hundred records, leave, delete th
 - **Having had the set is never presented as having looked at it.** Both are shown, apart.
 - **Lost, stolen, reset, or broken before it reported:** the record that it had the information stays, with "never
   reported". The church can end the set. If the device never comes back online, only its end time does that.
-- **The one conflict:** the journal can't be written, and a child has an allergic reaction. **Proposed exception,**
-  for an emergency card only, with the allergy and whom to call: it opens after a tap on "Emergency", the station says
-  that it couldn't be recorded, and as soon as it can, it reports how many. Nothing else opens without the journal.
-  There is no mode that records nothing.
+- **If the journal can't be written, nothing opens there,** in an emergency either *(the maintainer, 2026-12-28, 21:40 UTC)*.
+  Earlier versions proposed an exception for an emergency card. It is gone. So that nobody stands in front of a closed tablet
+  when a child has an allergic reaction:
+  - the station tries its journal when it is given the set, and again before the service. If that fails, it gets no set and says
+    so, while there is still time;
+  - a **printed emergency list** in the room belongs to preparing a service without a connection. Printing it is recorded for
+    everyone on it, before it is printed.
 
-The rest is Check-In's own design (ROADMAP Stage 10A). No task uses this before that design, and the exception needs the
-maintainer's yes there.
+The rest is Check-In's own design (ROADMAP Stage 10A). No task uses this before that design.
 
 ### 8. What a person sees
 
@@ -562,7 +593,7 @@ So the evidence is made early, while everything is still there and nobody knows 
 | A group that has ended | None is there but the held ones, each under a hold that is still in force. Ended and held together make the number of the first statement |
 | Cleared links | As many as ended, by the second statements. Not one more |
 | When a group ended | The signed checkpoint that covers it is later than the month's end plus the period |
-| A hold | It says how many entries of each group it covers, when it is placed and again when a month closes. They are all there until it is released |
+| A hold | It says how many entries of each group it covers, when it is placed and again when a month closes. They are all there until it is released, also when it covers several groups that end at different times |
 
 An entry that is still there says itself which rule it has, and can't lie about it, because its hash is in the chain. So
 whoever takes out one `sensitive` entry early, and hides it among ordinary ones that have ended, leaves the `sensitive`
@@ -581,15 +612,28 @@ pass, and the hold registry exists (task 47), no entry ends and no link is clear
 every 5. A server that dies takes the entries since the last nightly backup with it. Ekklesia could prove that they are
 missing, not what they said. And with 0102's setup, whoever is `root` on the server can delete the copies too (0102 §13).
 
-**Three ways to close it,** and one that is a mixture:
+**Five things that are easily taken for one:**
+
+| | When | What it guarantees | While copying is interrupted |
+| --- | --- | --- | --- |
+| **1. Recorded** (§2) | On the server's disk before anything is given out | No opening without an entry | Unchanged. If it fails, nothing is opened from that moment |
+| **2. Sealed** (0080 §6) | Within seconds, in the chain. Signed every 15 minutes | That an entry was changed or removed is noticed. It keeps nothing from being lost | Goes on. It needs nothing outside the server |
+| **3. Kept elsewhere** | Normally within a minute, where the server can't delete it | The entry outlasts the server, and whoever controls it | **Stops. This is the gap** |
+| **4. An interruption is noticed** | Every minute, from the last copy that was read back and compared | It can't stay unknown inside Ekklesia | Told in steps, below |
+| **5. Recovered** | When copying works again, or after the server was lost | What was kept elsewhere comes back. What is missing is named, from when to when | Everything that waited is copied and checked before it counts as over |
+
+Only the third keeps an entry from being lost. The others show that it existed, show that it is missing, or bring back what the
+third has kept.
+
+**Three ways to close the gap,** and one that is a mixture:
 
 | | **1. Elsewhere first** | **2. Here first, elsewhere soon** | **3. Two places here, then elsewhere** |
 | --- | --- | --- | --- |
-| How | The entry is stored on another machine before anything is given out | The entry is on the server's disk before. Within a minute an encrypted copy is where the server can't delete it. **After 72 hours without one, openings stop** | As 2, and each entry is also written at once to a second device in the building |
+| How | The entry is stored on another machine before anything is given out | The entry is on the server's disk before. Within a minute an encrypted copy is where the server can't delete it. **After some time without one, openings stop** | As 2, and each entry is also written at once to a second device in the building |
 | Guarantees | Nothing is given out whose entry could die with the server | The loss is limited, measured, and shown | A broken disk loses nothing |
 | Doesn't | Say anything about what is opened around Ekklesia | Save the last minute. Or more, if copying was already failing | Survive a fire or a thief before the copy has left |
-| Most that can be lost | Nothing, if the other place survives | **Normally about a minute. At worst the limit** | The same as 2 for the building, nothing for one disk |
-| When it fails | Every opening stops with the internet, or with the other machine | Warnings from 15 minutes, a stop at 72 hours (below) | The same, and one more thing that can break |
+| Most that can be lost | Nothing, if the other place survives | **Normally about a minute. If copying was interrupted: up to 72 hours of ordinary openings, and what else was recorded, for as long as it lasted** | The same as 2 for the building, nothing for one disk |
+| When it fails | Every opening stops with the internet, or with the other machine | Warnings from 15 minutes, then a stop (below) | The same, and one more thing that can break |
 | Costs | A second server that is always on. A wait at each opening | Some space elsewhere, many small uploads | A second device and new software for it |
 | Fits | Hosting, later (0158) | **A church with one computer** | A church that wants more. Can be added to 2 |
 
@@ -598,21 +642,22 @@ if that one is gone. For a church whose internet fails on a Sunday, that would c
 
 **The second,** built so that the first and third can be added without changing an entry.
 
-**When copying fails** *(decided by the maintainer, 2026-12-28)*
+**When copying fails** *(decided by the maintainer on 2026-12-28: the steps and conditions at 02:42 UTC, the
+[number of hours](#how-long-the-limit-is) at 21:43 UTC)*
 
 | Age of the oldest entry without a checked copy | What happens |
 | --- | --- |
 | 15 minutes | A warning to administrators, in the Overview and in Doctor |
 | 24 hours | A stronger one, also by mail, and to those who may agree to access (0154 §5) |
 | 48 hours | Critical. Everyone who works with people's information sees when it will stop |
-| **72 hours** | **No new disclosure of protected information.** Everything else in Ekklesia goes on |
+| **72 hours, the limit** | **No new disclosure of protected information.** Everything else in Ekklesia goes on |
 | Everything that waited is copied and checked | It goes on by itself |
 
-- **Recording here never stops,** before the 72 hours and after. If the entry can't be saved here, nothing is opened from
+- **Recording here never stops,** before the limit and after. If the entry can't be saved here, nothing is opened from
   that moment, however short the time (§2).
 - **The time runs from the oldest entry** that has no checked copy, also if it isn't sealed yet. So a stopped audit worker
   doesn't hide anything. **Nothing starts it again:** not a restart, an update, a new place, or time when the server was
-  off. After a restore, nothing is opened until the place has been checked. How the time is known is below.
+  off. After a restore, nothing is opened until a place has been checked. How the time is known is below.
 - **It is looked at for every release,** not now and then: when the release is asked for, and again once its entry is
   saved, directly before the information is handed on, and for each piece of an answer. It isn't a mark that a job sets. If
   that job has stopped, the time still runs. If the time can't be read, nothing is given.
@@ -625,6 +670,28 @@ if that one is gone. For a church whose internet fails on a Sunday, that would c
   way to lengthen the time.
 - If the place is gone for good, another one can be set up. It gets everything again and counts once that is checked.
 
+**Several places** *(the maintainer, 2026-12-28, 21:43 UTC)*. A church can have more than one, each protected on its own:
+
+- **What a place verifiably has is what counts, not whether it answers.** For each place Core knows up to which entry it has
+  everything, without a gap, read back and compared. **The time runs from the first entry after the furthest such point.**
+- **One takes over from another** in the same way. If the first fails and the second lacks some older entries, those are copied to it
+  first. Until it has all of them, checked, the time goes on running, however well it can be reached.
+- **No place starts the time again.** Adding one doesn't. When one is removed or declared lost, what only it had counts as not
+  copied, from the moment it was recorded.
+- **Independent** means: another device, and accesses and an administrator password of its own. What opens one place opens no other.
+  Two folders on one storage are one place. Ekklesia can't see all of that, and shows it as *confirmed by you*.
+- **Each is tried and watched on its own:** that it refuses to delete, that everything is there, and in the restore drill.
+- **Adding, changing or removing one** is an entry, and those who may agree to access are told (0154 §5).
+- **One place out while another is complete** stops nothing. It is shown at once, and administrators are told after 24 hours that only
+  one is left.
+- **Two places that contradict each other,** or the chain, are a finding like any rewritten history (0080 §6). Nothing after the last
+  entry on which they agree counts as copied.
+- **After a restore** every place that can be reached is read. A place that only lags behind contradicts nobody. **The history that is taken is
+  the furthest one that agrees with every other place and with every anchor that is known,** not simply the longest. If they contradict each
+  other, "After a restore" below says what happens.
+- **Recommended: one in the building and one outside it.** Neither has to be a cloud. Outside can be a storage at another church, or
+  at somebody's home, as well as online storage with a lock. With one place Ekklesia works too, and says that there is only one.
+
 **How Ekklesia knows how long it has been.** The server's clock alone isn't enough. It can be set back, and after a
 restart nobody knows from it how long the server was off.
 
@@ -633,17 +700,79 @@ restart nobody knows from it how long the server was off.
 | While the server runs | By the kernel's own count since it started, which setting the clock doesn't touch and which goes on while the machine sleeps. The remote access already uses it (`/proc/uptime`, 0104). The age is saved every minute, and only a checked copy makes it smaller |
 | After a restart | The time it was off is added. For that, the server's clock counts only if **something outside agrees with it**, the copy's storage or the time service that the server is synchronised with, and if it isn't earlier than the last minute that was saved |
 | When two clocks disagree, for example after a virtual machine was paused | The longer time counts |
-| **When entries are waiting, and nothing outside can confirm the time after a restart** | **How long it has been isn't known, and then nothing protected is opened.** It goes on when the time is confirmed and is under 72 hours, or when everything that waited is copied and checked |
+| **When entries are waiting, and nothing outside can confirm the time after a restart** | **How long it has been isn't known, and then nothing protected is opened.** It goes on when the time is confirmed and is under the limit, or when everything that waited is copied and checked |
 | When nothing is waiting | There is nothing to count. It begins with the next entry |
 
 - In practice: the power comes back, the server reaches its storage, copies what waited, and goes on. Only when entries wait
-  and the storage **and** the time service are both out of reach after a restart does it stop at once instead of after 72
-  hours. The page and Doctor say which of the two is missing.
+  and the storage **and** the time service are both out of reach after a restart does it stop at once instead of at the
+  limit. The page and Doctor say which of the two is missing.
 - A clock that is wrong in the other direction can only stop too early. And it never ends an entry early: §10 asks for
   a confirmed time too.
 - Which services count as "outside", and how far two clocks may be apart, is settled with Stage 2.5b, after a trial.
 
-**What stops after 72 hours, and what doesn't**
+**What can be lost while copying is interrupted**
+
+| What happens meanwhile | Entries lost | What shows it |
+| --- | --- | --- |
+| The place comes back | None | An entry that says how long it was, and how many waited |
+| Somebody tries to remove one inside Ekklesia, an administrator too | None. There is no such function | — |
+| The server or its disk is lost | **All since the last checked copy.** Ordinary openings among them come from 72 hours at most. **What is recorded after the limit has no such bound** (below) | The gap, from when to when, however long it is, and how many up to the newest seal that left. How many after that isn't known, and that is said. Never who, or about whom |
+| Somebody who can write to the database deletes some | Any of the same ones | The verifier: sealed entries are missing (0080 §6) |
+| Somebody with full control of the server deletes some, and seals the rest again with the server's key | Any of the same ones, as long as Ekklesia itself is unchanged | The interruption. That entries are missing shows only up to **the newest seal that has left the server** |
+| The same person changes Ekklesia itself | Whatever they open from then on. **No limit helps against that** (§13) | Nothing by itself. What was copied before stays |
+
+**The limit stops openings, not the recording.** While copying is still interrupted after 72 hours, Ekklesia goes on recording what goes on:
+forms that come in, changes, refusals, who gets which permission, the journals that stations hand in, and one day what is opened for
+somebody's safety. If the server is lost on the tenth day, ten days of these entries are lost with it. So Ekklesia never says that at most
+three days are missing. It says from when to when.
+
+**What makes that smaller, whatever the limit is** *(approved by the maintainer, 2026-12-28, 21:43 UTC)*
+
+- **The newest seal leaves by another way too:** every warning mail carries it, as the reference that 0080 §6 already accepts as an
+  anchor (a number, a hash and a signature, nobody's id). So does the copying of checkpoints every five minutes (0102 §14),
+  where it goes to another place. Entries up to there can't be taken away without a trace.
+- **After 24 hours somebody besides the administrators knows,** namely whoever may agree to access.
+- **An entry that isn't copied yet says so,** in the audit and on a person's own page.
+- **What waits is saved first,** before a restore, before an update is undone, and before a new setup on the same server. By hand,
+  if the place can't be reached. If that isn't possible either, whoever does it confirms it, and the gap is recorded.
+- **With several places, the time runs only while none of them has everything** (above).
+
+#### How long the limit is
+
+**72 hours, for `personal` and `sensitive` information** *(decided by the maintainer, 2026-12-28, 21:43 UTC)*. `safeguarding` isn't
+covered: its own design sets its limit, and no such module runs before.
+
+The first answer, at 02:42, had named 72 hours too. It took them from this text's own proposal, whose only reason was a weekend
+without internet. With a storage in the building that doesn't hold, so these are the reasons:
+
+- **Why there is a limit at all.** Warnings can be ignored for months. The history would then be on one computer only, and
+  nobody would have decided that. A limit doesn't make a loss impossible. It bounds the ordinary openings that can be lost.
+- **It comes from no law, and the number doesn't change what is guaranteed,** only how many hours of ordinary openings are at risk.
+- **What the number has to allow for** is a repair: a storage that broke, is full, or refuses its password, while the one person who
+  looks after it is away.
+
+| Limit | Working time inside it, at least (Monday to Friday, 9 to 5) | If nobody repairs it, Sunday at 9 is closed by a failure | Ordinary openings at risk |
+| --- | --- | --- | --- |
+| None: copied first, then opened | None | At any time, also during the service | Nothing, while the other place survives |
+| 24 hours | None | Before Saturday at 9 | Those of a day |
+| 48 hours | None | Before Friday at 9 | Of two days |
+| **72 hours** | **8 hours** | **Before Thursday at 9** | **Of three days** |
+| 96 hours | 16 hours | Before Wednesday at 9 | Of four days |
+
+- **72 hours is the shortest limit, in whole days, that always contains a working day.** For a long holiday weekend a second place
+  helps more than a longer limit.
+- **Why not less for `sensitive` information,** though its entries matter more: children's allergies are `sensitive`, and with 24
+  hours a failure on Friday evening would close them on Sunday.
+- **Why not "copied first, then opened":** each restart of the storage, for an update for example, would stop every opening while
+  it lasts.
+
+**What the 72 hours are, and what they aren't.** They bound how long Ekklesia ordinarily **opens** protected information while
+entries exist on the server only. They don't bound how much of the history can be lost: recording goes on after them (above).
+**They are no guarantee** against the destruction of the server, or against somebody hostile with full control of it. Such a person
+can destroy what wasn't copied yet, or change Ekklesia so that it neither records nor stops (§13). What was copied before stays, and
+the interruption shows.
+
+**What stops at the limit, and what doesn't**
 
 | Stops | Goes on |
 | --- | --- |
@@ -652,18 +781,18 @@ restart nobody knows from it how long the server was off.
 | A person's own history and copy | Taking in what somebody sends, such as a form. It shows nothing, and its entry is saved here |
 | | Signing in, one's own Account, repairing the copy, and locking an Account whose address one types in |
 
-**When somebody's safety depends on it.** A child has an allergic reaction in the 73rd hour. Ekklesia needs a way for that,
+**When somebody's safety depends on it.** A child has an allergic reaction an hour after the limit. Ekklesia needs a way for that,
 made for it and accountable, and not a general way around:
 
 - **What:** a few tasks that a module declares as needed for somebody's safety, such as the emergency card with allergies and
   whom to call, who may collect a child, or the one safeguarding matter where somebody is in danger now. One person at a time. Never a list, a search or an export.
 - **Who:** only somebody who has that permission anyway. It gives nobody more access than before. They confirm that it is an
   emergency.
-- **Recorded as always,** here and before it opens. Where that fails, it doesn't open either, and what is left is the
-  station's card (§7) and paper.
+- **Recorded as always,** here and before it opens. Where that fails, it doesn't open either, and what is left is
+  the printed list (§7).
 - **Visible at once:** it is marked "opened while copying had failed", those who oversee are told, and somebody
   independent looks at each one afterwards. Until then it is listed as open.
-- It doesn't touch the 72 hours, and opens nothing else.
+- It doesn't touch the limit, and opens nothing else.
 - The tasks, the limits and the wording are settled with Check-In and the safeguarding design (#202). **Until then there is no
   such way, and no module that needs one runs.** A printed list for the children's rooms is a good idea in any case, and
   printing it is recorded like any other.
@@ -726,11 +855,24 @@ made for it and accountable, and not a general way around:
    kept beside the restored history as **"kept from before the restore"**. The history shows them. They are never
    inserted into the chain as if nothing had happened. They stay in their groups and end with them, and the restore's own
    entry says how many there are of each, so that the verifier can count them too.
+   - **If two places contradict each other,** each of them whole and valid by itself, neither wins by being longer. The restored database counts as
+     one of them. Where there is at least one anchor from after the point where they part, and every known one fits the same history, that one
+     is taken, and the other is kept as a finding. An anchor is a checkpoint that was kept somewhere else than these places, or the seal in a
+     warning mail.
+   - **If that doesn't settle it, both are kept as evidence,** and everything after the last entry they agree on is marked as disputed, in the audit
+     and on everyone's page. **Until it is settled, no protected information is opened, and nobody gets access or a role in agreeing from
+     either of them.** Somebody independent settles it, never the one who restored alone, by the rules for recovery (0160, being
+     written). That is an entry too, and the disputed ones stay marked for good.
+   - A place that couldn't be read is named, and compared as soon as it can be. If it contradicts then, the same holds from that moment.
 2. The newest directories are taken over, 0157 repeats the erasures that came after the backup, and whatever had ended ends
    again.
-3. If something doesn't fit, or is missing, Ekklesia says from when to when, in the audit and on everyone's page: "The
+3. **What was taken back since the backup stays taken back.** An older database would bring back access to people's information that
+   had ended, a yes to keeping a field readable that had been withdrawn, and a person who may agree and was replaced. All of these
+   are entries, so the copy shows what ended later, and it ends again. **What the copy can't show waits:** no such access and no
+   such yes counts until it is confirmed anew, by the rules for giving it (0154 §5).
+4. If something doesn't fit, or is missing, Ekklesia says from when to when, in the audit and on everyone's page: "The
    server was lost on 3 March. Openings between 14:03 and 14:04 may be missing."
-4. After a break-in, entries from the time somebody else had control are kept and marked as untrustworthy (0102 §15).
+5. After a break-in, entries from the time somebody else had control are kept and marked as untrustworthy (0102 §15).
 
 An older history never becomes the current one without a word: 0102's and 0122's checks stay as they are.
 
@@ -782,7 +924,7 @@ longer to save than a single entry (PostgreSQL 16).
 
 ### 14. Order
 
-Each part is a pull request or more, after this is accepted:
+Each part is a pull request or more:
 
 1. **With the protection API for modules** (Stage 2 task 53): the task and "about whom" in `open`, `disclose`, the
    transaction in `seal`, the guard and the covers it checks, the protection for a module that is asked, both directories
@@ -808,9 +950,9 @@ released.
 
 ## For the maintainer
 
-The [decision table](../privacy/maintainer-decisions.md) has what was decided and what is left. In this text nothing is open
-now. Later, each with its own design: the emergency card without a journal (§7), what may be opened for somebody's safety
-after 72 hours (§11), and who must be named for oversight (§9).
+The [decision table](../privacy/maintainer-decisions.md) has what was decided and what is left. In this text nothing is
+open now. Later, each with its own design: what may be opened for somebody's safety after
+the limit (§11), and who must be named for oversight (§9).
 
 ## Consequences
 
@@ -818,8 +960,8 @@ after 72 hours (§11), and who must be named for oversight (§9).
 - **Staff's work becomes visible** to the people it is about. A church must tell its staff and volunteers before
   they start. In Switzerland the rules on monitoring employees apply to how the church uses it. The audit isn't a
   tool to rate how somebody works, and Ekklesia offers no report by staff member for that.
-- Opening protected information needs a working audit, **and a place off the server that has everything up to three days
-  ago at least.** A church needs such a place before it uses People. That is new, and costs something.
+- Opening protected information needs a working audit, **and a place off the server that has everything, or had it less than 72
+  hours ago** (§11). A church needs such a place before it uses People. That is new, and costs something.
 - A module author names a task and a person with each release, and says for each route what it gives out. The kit does
   the rest.
 - The audit grows with use, not only with administration.
@@ -854,6 +996,8 @@ after 72 hours (§11), and who must be named for oversight (§9).
   is the history's end.
 - **Open only what has been copied already.** Rejected: safest for the history, but one broken cable would stop Check-In on a
   Sunday morning.
+- **Count another place as soon as it can be reached.** Rejected by the maintainer: it may lack what only the failed one had.
+- **Require a place outside the building, or a cloud.** Rejected by the maintainer: recommended, never required.
 - **Let the church choose how long.** Rejected: whoever chooses can choose what is forgotten.
 - **Keep class and month of each ended entry in the chain,** to prove that it was due. Rejected: counts prove the same and
   say less.
