@@ -14,6 +14,7 @@
 //   name <host name> missing              it leads nowhere
 //   name <host name> elsewhere <address>  it leads to another server
 //   name <host name> unknown              not everything that would show it was answered
+//   leads <host name> <address>,...       every address that it has on the internet
 //
 // Each name is looked up at its own domain's servers first. A public one remembers for up to hours that
 // a name was not there, which is what it was before the person added it.
@@ -50,6 +51,9 @@ export function isPublicAddress(address) {
     (a === 192 && b === 168)
   );
 }
+
+/** isPublicSix <address>: an IPv6 address of the internet's own range. */
+export const isPublicSix = (address) => /^[23][0-9a-f]{3}:/iu.test(address);
 
 /** records <ask>: what was found, none, or `undefined` when nobody answered. */
 async function records(ask) {
@@ -122,9 +126,11 @@ async function leadsTo(host, zone, dns, at) {
 export async function look({ hosts, resolvers, whoAsks }, at = dnsAt) {
   const dns = at(resolvers);
   const [address, zone] = await Promise.all([publicAddress(whoAsks, at), zoneOf(hosts[0], dns)]);
+  const leads = {};
   const names = await Promise.all(
     hosts.map(async (name) => {
       const { four, six } = await leadsTo(name, zone, dns, at);
+      leads[name] = [...(four ?? []).filter(isPublicAddress), ...(six ?? []).filter(isPublicSix)];
       // The installation answers on IPv4 alone, and a browser would try the other first.
       const wrong =
         six?.[0] ?? four?.find((own) => (address ? own !== address : !isPublicAddress(own)));
@@ -134,7 +140,7 @@ export async function look({ hosts, resolvers, whoAsks }, at = dnsAt) {
       return { name, state: four && six && address ? "ready" : "unknown" };
     }),
   );
-  return { address, names, zone: zone?.zone };
+  return { address, leads, names, zone: zone?.zone };
 }
 
 /** readWhoAsks <text>: the third form of the usage above, or nothing when it is not that. */
@@ -157,6 +163,10 @@ async function main([resolvers = "", whoAsks = "", ...hosts]) {
   if (found.zone) console.log(`zone ${found.zone}`);
   for (const { at, name, state } of found.names) {
     console.log(["name", name, state, at].filter(Boolean).join(" "));
+  }
+  for (const [name, addresses] of Object.entries(found.leads)) {
+    const all = addresses.map((one) => (one.includes(":") ? `[${one}]` : one));
+    if (all.length > 0) console.log(`leads ${name} ${all.join(",")}`);
   }
   return 0;
 }

@@ -204,6 +204,7 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install maintenance kit [--answers FILE] [--instance NAME] [--kit FILE]
        ekklesia-install maintenance share --answers FILE [--instance NAME]
        ekklesia-install maintenance leave-share [--answers FILE] [--instance NAME] [--confirm NAME]
+                        [--share-gone]
        ekklesia-install maintenance modules [--answers FILE] [--instance NAME]
        ekklesia-install restore --answers FILE --mode proof|takeover [--run RUN] [--plan]
                         [--even-if-running] [--new-address]
@@ -12533,7 +12534,7 @@ command_maintenance_certificates() {
   set_installation_id "$(installation_id)"
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
     die "no installation named ${instance} under ${etc_root}."
-  refuse_fenced_instance
+  refuse_fenced_instance moving
   refuse_upgrading_instance
   refuse_rotating_instance
   [[ -n "$(step_recorded_inputs tls)" ]] || die "instance ${instance} has no TLS material yet: run the installer first."
@@ -13128,22 +13129,13 @@ report_mount_content() { # <service>
 
 # Where an owner in the Dashboard asks this server to open the guided setup, and is told how to reach it
 # (ADR 0135 §8; deploy/ekklesia-setup, `dashboard`). The API writes in `asked` alone, and only reads
-# `told`: root never reads or replaces a file where the API could have put another.
+# `told`: root never reads or replaces a file where the API could have put another. What listens there is
+# made with what listens for modules (act_module_requests).
 setup_directory() { printf '%s/setup' "$state_directory"; }
 ensure_setup_directory() {
   ensure_directory 755 root:root "$(setup_directory)"
   ensure_directory 700 1000:1000 "$(setup_directory)/asked"
   ensure_directory 750 root:1000 "$(setup_directory)/told"
-}
-
-# remove_setup_units: the pair that listens there, when it is this installation's.
-remove_setup_units() {
-  local unit="${systemd_directory:?}/ekklesia-setup-dashboard"
-  grep -qsxF "DirectoryNotEmpty=$(setup_directory)/asked" "$unit.path" || return 0
-  systemctl disable --now --quiet ekklesia-setup-dashboard.path ||
-    die "ekklesia-setup-dashboard.path could not be stopped and disabled; run this again. Nothing more was removed."
-  rm -f -- "$unit.path" "$unit.service"
-  systemctl daemon-reload || true
 }
 
 # valid_operator_text <text> <maximum>: one line of printable ASCII, without spaces at either end.
@@ -15261,14 +15253,25 @@ claims_server_file() { printf '%s/claims-server' "$state_directory"; }
 claims_lock_file() { printf '%s/claims.lock' "$state_directory"; }
 # claims_lock: this run's turn at the claims, waited for: a look at them ends within two minutes. Without
 # flock -w, which BusyBox lacks.
+claims_lock_fd=""
 claims_lock() {
   local waited=0
+  [[ -z "$claims_lock_fd" ]] || return 0
   exec {claims_lock_fd}>>"$(claims_lock_file)"
   until flock -n "$claims_lock_fd"; do
-    ((waited < 120)) || return 1
+    if ((waited >= 120)); then
+      claims_unlock
+      return 1
+    fi
     sleep 1
     waited=$((waited + 1))
   done
+}
+claims_unlock() {
+  [[ -n "$claims_lock_fd" ]] || return 0
+  flock -u "$claims_lock_fd"
+  exec {claims_lock_fd}>&-
+  claims_lock_fd=""
 }
 claims_gate_directory() { printf '%s/start' "$state_directory"; }
 claims_unit_base() { printf 'ekklesia-%s-%s-claims' "$instance" "${install_id:0:8}"; }
@@ -15489,7 +15492,7 @@ claims_done() {
   fi
 }
 
-# claims_record <here|elsewhere|none|unread>: what the claims said, for status and the next run, written
+# claims_record <here|elsewhere|none|unread|damaged>: what the claims said, for status and the next run, written
 # when it changes. The highest number ever seen stays: a share whose claims went down since has lost
 # some, or somebody removed them, and status says so.
 claims_record() {
@@ -15627,17 +15630,32 @@ claims_share_mounted() {
   [[ "$(backup_transport)" == encrypted ]]
 }
 
+# claims_remembered: with newer claims there that can't be read, the last one that this server did read,
+# when that is above the highest that can be read now. A claim that counts never changes, so what it said
+# still holds, and no earlier one is taken in its place (ADR 0136 §1).
+claims_remembered() {
+  local number line
+  ((claim_unchecked)) || return 1
+  number="$(recorded_claims claim-number)"
+  [[ "$number" =~ ^[0-9]{1,8}$ ]] && ((number > ${claim[number]:-0})) || return 1
+  claim=() claim_digest=""
+  for line in number state server name at reason; do claim[$line]="$(recorded_claims "claim-${line}")"; done
+}
+
 # claims_check: who is in charge, by this installation's own share: claims_verdict is `here`,
-# `elsewhere`, `none` (no claim there) or `unread`.
+# `elsewhere`, `none` (no claim there) or `unread`; or `damaged`: this server's own can't be read any more,
+# so nothing says that another one is in charge, nor that this one still is. One that ran all along goes on.
 claims_verdict=""
 claims_check() {
+  local here=here
   claims_verdict=unread
   claims_root="$(backup_mount_point)"
   if claims_share_mounted && claims_read; then
+    ! claims_remembered || here=damaged
     if [[ -z "${claim[number]-}" ]]; then
       claims_verdict=none
     elif claims_ours; then
-      claims_verdict=here
+      claims_verdict="$here"
     else
       claims_verdict=elsewhere
     fi
@@ -15658,7 +15676,9 @@ refuse_claimed_elsewhere() {
     die "$(claims_elsewhere_words) ${1}"
 }
 claims_elsewhere_words() {
-  if [[ "${claim[state]}" == released ]]; then
+  if ((claim_unchecked)); then
+    printf 'server %s took over instance %s on %s, and newer notes of who is in charge of it cannot be read, so it does not run here.' "${claim[name]}" "$instance" "${claim[at]}"
+  elif [[ "${claim[state]}" == released ]]; then
     printf 'instance %s was moved away from server %s on %s, so it does not run here.' "$instance" "${claim[name]}" "${claim[at]}"
   else
     printf 'server %s has been in charge of instance %s since %s, so it does not run here.' "${claim[name]}" "$instance" "${claim[at]}"
@@ -15677,6 +15697,7 @@ claims_begun() {
 # (upgrade_finish). Nothing once there is one, unless a newer one can't be read and a person has said that
 # no other server runs (--old-server-off): then the next one, above it.
 claims_first() {
+  local here=here
   ! claims_too_early || return 0
   claims_root="$(backup_mount_point)"
   if [[ ! -s "$(claims_key_file)" ]]; then
@@ -15684,16 +15705,18 @@ claims_first() {
   fi
   claims_read ||
     die "the backup share could not be read to see which server is in charge of this installation. Check the share, then run the installer again."
+  ! claims_remembered || here=damaged
   # One that says it left this share is followed by another, once its backups come back to it.
   if claims_ours && [[ "${claim[reason]}" != left ]] && ((!claim_unchecked || !claims_old_off)); then
-    claims_record here
+    claims_record "$here"
   elif ! claims_ours && [[ -n "${claim[number]-}" ]]; then
     die "$(claims_elsewhere_words) Nothing more was changed."
   elif ((claim_unchecked && !claims_old_off)); then
     # As a copy of this server's makes them, when each was set up before there were claims.
     die "the backup share holds notes of who is in charge of this installation that can't be read here, so another server may run it. Make sure that none does, then run this again with --old-server-off. Nothing more was changed."
   else
-    claims_make in-charge backups ||
+    # The next one follows the highest that can be read.
+    claims_read && claims_make in-charge backups ||
       die "the note that this server is in charge could not be written on the backup share. Check the share, then run the installer again."
   fi
   claims_alive || die "the backup share could not be written to. Check the share, then run the installer again."
@@ -15766,7 +15789,7 @@ command_maintenance_claims() {
   claims_check
   case "$claims_verdict" in
   elsewhere) claims_stop ;;
-  here)
+  here | damaged)
     claims_gate_open
     claims_alive || true
     ;;
@@ -16035,6 +16058,14 @@ claims_take_over() (
       waited=$((waited + 10))
       claims_alive || true
     done
+    # Another server may have taken charge while this one waited: the old one then stopped for that one.
+    claims_read ||
+      die "the backup share could not be read to see whether this server is still in charge. Check it, then run the installer again; the instance is still isolated."
+    if ! claims_held; then
+      claims_ours || [[ -z "${claim[number]-}" ]] || ((claim_unchecked)) ||
+        die "server ${claim[name]} took charge of this installation on ${claim[at]}, while this one waited. This one stays isolated. Restore the newest backup instead."
+      die "the notes on the backup share no longer show that this server is in charge. It stays isolated. Check the share, then run the installer again."
+    fi
     say "    ${name} is off."
     rm -f -- "$waiting"
   fi
@@ -16138,7 +16169,7 @@ move_unknown() {
   claims_check
   [[ "$claims_verdict" == here ]] || return 0
   ! { claims_lock && claims_read && claims_settle && claims_held; } || known=1
-  exec {claims_lock_fd}>&-
+  claims_unlock
   ((known)) || return 0
   rm -f -- "$(move_file)"
   return 1
@@ -16160,7 +16191,7 @@ command_move() {
     say_move_next
     return 0
   fi
-  refuse_fenced_instance
+  refuse_fenced_instance moving
   refuse_upgrading_instance
   refuse_rotating_instance
   refuse_restored_instance
@@ -16182,25 +16213,16 @@ command_move() {
   move_step 1 move-backup "one last backup, with nothing running that could add to it"
   backup_hold=1
   backup_now quiesced
-  ((backup_failed == 0 && resume_failed == 0)) ||
-    die "the move's backup did not succeed$( ((resume_failed)) || printf ', and the installation runs here as before'). Nothing was changed."
   run="$(marker_get "$(backup_status_file)" run)"
+  ((backup_failed == 0)) || move_back "the move's backup did not succeed" "$run"
   fault_point move backup
   move_step 2 move-check "run ${run}, restored once to check it"
   backup_check_now
-  if ((check_failed)) || [[ "$(marker_get "$(backup_check_status_file)" run)" != "$run" ]]; then
-    resume_writers
-    die "the move's backup, run ${run}, did not pass its check$( ((resume_failed)) || printf ', and the installation runs here as before'). Nothing was changed."
-  fi
+  ((!check_failed)) && [[ "$(marker_get "$(backup_check_status_file)" run)" == "$run" ]] ||
+    move_back "the move's backup, run ${run}, did not pass its check" "$run"
   fault_point move checked
-  # From here to the end, the minute's tick does nothing: this run stops the server itself.
-  claims_lock || status=1
-  claims_root="$(backup_mount_point)"
-  ((status)) || claims_read || status=1
-  if ((status)) || ! claims_held; then
-    resume_writers
-    die "the backup share could not be read to note there that this server lets go, so the installation runs here as before. Nothing was changed."
-  fi
+  move_look
+  [[ "$claims_verdict" == here ]] && claims_held || move_halted "$run"
   move_step 3 move-offline "this server lets go of the installation, and stops"
   printf 'state=releasing\nrun=%s\nat=%s\n' "$run" "$(now_moment)" | write_file "$(move_file)" 600 root:root
   fault_point move releasing
@@ -16213,6 +16235,102 @@ command_move() {
   # Another server took over while this one's last backup was made, as one may that was told to.
   ((status == 0)) || die "$(claims_elsewhere_words) It is offline now, and nothing on it was deleted."
   say_move_next
+}
+
+# move_back <what failed> <run>: a move that ends before its claim. The installation runs here as before,
+# unless the claims name another server by now, or hold a newer one that can't be read.
+move_back() {
+  move_look
+  if [[ "$claims_verdict" == elsewhere ]] || { ((claim_unchecked)) && [[ -f "$(quiesced_file)" ]]; }; then
+    move_halted "$2"
+  fi
+  claims_unlock
+  resume_writers
+  die "${1}$( ((resume_failed)) || printf ', and the installation runs here as before'). Nothing was changed."
+}
+
+# move_look: who is in charge by the claims as they are now, in claims_verdict. From here to the end the
+# minute's tick does nothing: this run stops the server itself. That tick may be at it already, and wait for
+# this run to end.
+move_look() {
+  claims_verdict=unread
+  if [[ -n "$(recorded_fence state)" ]]; then
+    claims_verdict=elsewhere
+  elif claims_lock; then
+    claims_check
+  fi
+}
+
+# move_halted <run>: a move that ends before its claim, when the claims don't show that this server is in
+# charge (move_look). Nothing that it stopped starts by an earlier claim (ADR 0136 §1): with another server
+# in charge, this one is stopped for it; and while it can't be told, it stays as a move that was cut off in
+# its claim does, until the claims say (move_unknown).
+move_halted() {
+  move_step 3 move-offline "this server stays stopped"
+  [[ "$claims_verdict" != elsewhere ]] || move_taken_over
+  printf 'state=releasing\nrun=%s\nat=%s\n' "$1" "$(now_moment)" | write_file "$(move_file)" 600 root:root
+  die "it can't be told from the backup share whether this server is still in charge, so the installation stays stopped here until it can; it is looked at every 15 minutes, or run ekklesia-install move again. Nothing was deleted."
+}
+
+# move_taken_over: another server is in charge, so this one stops, by this run or by the minute's tick that is
+# at it already.
+move_taken_over() {
+  case "$(recorded_fence state)" in
+  "") ! claims_lock || claims_stop ;;
+  stopped)
+    claims_stopped_follow
+    rm -f -- "$(move_file)"
+    ;;
+  esac
+  [[ -n "$(recorded_fence state)" ]] || die "$(claims_elsewhere_words) It stays stopped, and nothing on it was deleted."
+  die "instance ${instance} is offline here, because $(claims_stopped_words). Nothing on it was deleted."
+}
+
+# move_claims_read: the claims, read from the share under their own lock, before anything may start here.
+move_claims_read() {
+  claims_lock || die "the claims' own task did not end. Try again; nothing was changed."
+  trap 'claims_close || true' EXIT
+  claims_open "$(recorded_backup share)" "$(backup_credentials_file)" && claims_read && claims_settle ||
+    die "the backup share cannot be reached, so nothing shows that no other server has taken over. Check the share, then try again. Nothing was changed."
+  ((claim_unchecked == 0)) ||
+    die "the backup share holds a newer note of who is in charge that can't be read, so nothing shows that no other server has taken over. Nothing was changed."
+}
+
+move_claims_done() {
+  claims_close || true
+  trap - EXIT
+  claims_unlock
+}
+
+# move_goes_on: coming back here was cut off after this server's claim. It may have been off since, and
+# another server have taken over: then this one stops again, whatever it had started.
+move_goes_on() {
+  move_claims_read
+  if ! claims_held; then
+    [[ -n "${claim[number]-}" ]] && ! claims_ours ||
+      die "the backup share does not show any more that this server is in charge, so nothing shows that no other server has taken over. Check the share, then try again. Nothing was changed."
+    move_taken_over
+  fi
+  move_claims_done
+}
+
+# refuse_unfinished_move: an install run goes on with what a move, or its cancel, left stopped here only when
+# the claims, as they are now, show that this server is in charge (ADR 0136 §1). When they can't be read, a
+# person who knows that no other server runs says so (--old-server-off).
+refuse_unfinished_move() {
+  case "$(recorded_move state)" in
+  "") return 0 ;;
+  cancelling)
+    if ((claims_old_off)) && ! (move_claims_read) >/dev/null 2>&1; then return 0; fi
+    move_goes_on
+    return 0
+    ;;
+  esac
+  move_unknown || return 0
+  [[ "$claims_verdict" != elsewhere ]] || move_taken_over
+  ((claims_old_off)) ||
+    die "it can't be told from the backup share whether this server is still in charge, so what a move left stopped here stays stopped. Check the share, then try again; when no other server runs instance ${instance}, run ekklesia-install install --old-server-off. Nothing was changed."
+  rm -f -- "$(move_file)"
 }
 
 # move_step <number> <name> <words>: how far a move is, as an install run says it (run_step).
@@ -16281,10 +16399,12 @@ move_others() {
 
 # move_newer_run <number>: the newest finished backup that this copy doesn't have; nothing when there is
 # none. It is any but this copy's own last that is newer by its name, or that reached the share after the
-# claim with that number did, by the share's own clock: two servers' clocks may differ. Fails when the
-# share's backups can't be read whole, or aren't the ones this installation made.
+# claim with that number did, by the share's own clock: two servers' clocks may differ. One whose manifest
+# can't be read may be a whole one, and is known by its other parts. Fails when the share's backups can't be
+# read whole, or aren't the ones this installation made.
 move_newer_run() (
-  local own="" after run
+  local own="" after run id
+  local -A arrived=()
   restore_mount_point() { printf '%s' "$claims_root"; }
   answers[RESTORE_COMPUTER]="$(backup_computer)"
   restore_r="$(cat -- "$(backup_credentials data)/key")" || exit 1
@@ -16293,13 +16413,17 @@ move_newer_run() (
   [[ "${restore_identities[data]}" == "$(recorded_repository data)" ]] || exit 1
   after="$(find "$(restore_repository_directory "$(restore_computer)")/snapshots" -type f \
     -newer "$(claims_number_file "$1" claim)" -printf '%f\n')" || exit 1
+  while IFS= read -r id; do
+    [[ "$id" =~ ^[0-9a-f]{64}$ ]] || continue
+    # One that is damaged is not in the list, and may be anything's.
+    run="${restore_snapshot_run[$id]-}"
+    [[ -n "$run" ]] || exit 1
+    arrived[$run]=1
+  done <<<"$after"
   for run in "${!restore_found[@]}"; do
     # One that lacks a part was cut off, and is no backup.
     [[ "$run" != "$own" && "${restore_incomplete[$run]-}" != "a part is missing" ]] || continue
-    if [[ "$run" > "$own" ]] || { [[ "${restore_complete[$run]-}" =~ \ database=([0-9a-f]{64})\  ]] &&
-      grep -qxF -- "${BASH_REMATCH[1]}" <<<"$after"; }; then
-      printf '%s\n' "$run"
-    fi
+    if [[ "$run" > "$own" || -n "${arrived[$run]-}" ]]; then printf '%s\n' "$run"; fi
   done | sort | tail -n 1
 )
 
@@ -16333,35 +16457,6 @@ move_answering() {
 installation_answers() {
   [[ "$(curl --silent --insecure --max-time 6 --output /dev/null --write-out '%{http_code}' \
     ${2:+--resolve "$1:443:$2"} "https://$1/api/v1/health/live" 2>/dev/null)" == 200 ]]
-}
-
-# move_claims_read: the claims, read from the share under their own lock, before anything may start here.
-move_claims_read() {
-  claims_lock || die "the claims' own task did not end. Try again; nothing was changed."
-  trap 'claims_close || true' EXIT
-  claims_open "$(recorded_backup share)" "$(backup_credentials_file)" && claims_read && claims_settle ||
-    die "the backup share cannot be reached, so nothing shows that no other server has taken over. Check the share, then try again. Nothing was changed."
-  ((claim_unchecked == 0)) ||
-    die "the backup share holds a newer note of who is in charge that can't be read, so nothing shows that no other server has taken over. Nothing was changed."
-}
-
-move_claims_done() {
-  claims_close || true
-  trap - EXIT
-  flock -u "$claims_lock_fd"
-  exec {claims_lock_fd}>&-
-}
-
-# move_goes_on: coming back here was cut off after this server's claim. It may have been off since, and
-# another server have taken over: then this one stops again, whatever it had started.
-move_goes_on() {
-  move_claims_read
-  claims_held || {
-    rm -f -- "$(move_file)"
-    if [[ -n "$(recorded_fence state)" ]]; then claims_stopped_follow; else claims_stop; fi
-    die "$(claims_elsewhere_words) It is offline here, and nothing on it was deleted."
-  }
-  move_claims_done
 }
 
 # move_finish_modules: a server that stopped in the middle of a change of its modules finishes or undoes it
@@ -16568,6 +16663,13 @@ root_only_path() {
   done
 }
 
+# root_alone <directory>: it is reached as root_only_path wants, and everything in it is root's too and
+# nobody else's to write. A link's own permissions say nothing.
+root_alone() {
+  [[ -d "$1" ]] && root_only_path "$1" &&
+    [[ -z "$(find "$1" \( \( ! -uid 0 ! -uid "$runner_owner_uid" \) -o \( ! -type l -perm /022 \) \) -print -quit)" ]]
+}
+
 maintenance_runner_directory() { printf '%s/maintenance-runner' "$(backup_directory)"; }
 maintenance_runner_installer() { printf '%s/deploy/ekklesia-install' "$(maintenance_runner_directory)"; }
 # maintenance_runner_listing: the installed revision's `deploy`, one `<mode> <type> <id>\t<path>` line
@@ -16740,7 +16842,8 @@ backup_schedule_content() {
     "${answers[BACKUP_KEEP_WEEKLY]}" "${answers[BACKUP_KEEP_MONTHLY]}" "${answers[BACKUP_KEEP_UPGRADE_DAYS]}"
 }
 
-# units_state <base> <claim file>: whose a timer and its service are. `ours`: the claim names them,
+# units_state <base> <claim file> [<starter>...]: whose a service and what starts it are, its timer when
+# nothing else is named. `ours`: the claim names them,
 # and each that exists is a regular file starting with this installation's header, which systemd
 # loads from there alone. `absent`: neither exists, and systemd loads neither from anywhere else.
 # `foreign`: anything else, which this installation never changes, starts, stops or removes.
@@ -16749,9 +16852,10 @@ backup_schedule_content() {
 maintenance_units_state() { units_state "$(maintenance_unit_base)" "$(maintenance_claim_file)"; }
 anchors_units_state() { units_state "$(anchors_unit_base)" "$(anchors_claim_file)"; }
 units_state() {
-  local base="$1" suffix unit file first claim state=absent
+  local base="$1" suffix unit file first claim state=absent suffixes=(service "${@:3}")
+  (($# > 2)) || suffixes+=(timer)
   claim="$(cat -- "$2" 2>/dev/null)" || claim=""
-  for suffix in service timer "${@:3}"; do
+  for suffix in "${suffixes[@]}"; do
     unit="${base}.${suffix}"
     file="${systemd_directory:?}/${unit}"
     first=""
@@ -16774,10 +16878,11 @@ units_state() {
   printf '%s' "$state"
 }
 
-# units_loaded <base> [path]: systemd loads each from this installation's files alone.
+# units_loaded <base> [<starter>...]: systemd loads each from this installation's files alone.
 units_loaded() {
-  local suffix unit
-  for suffix in service timer "${@:2}"; do
+  local suffix unit suffixes=(service "${@:2}")
+  (($# > 1)) || suffixes+=(timer)
+  for suffix in "${suffixes[@]}"; do
     unit="${1}.${suffix}"
     [[ "$(systemctl show --property=FragmentPath --value -- "$unit" 2>/dev/null)" == "${systemd_directory}/${unit}" &&
       -z "$(systemctl show --property=DropInPaths --value -- "$unit" 2>/dev/null)" ]] || return 1
@@ -16794,18 +16899,19 @@ remove_maintenance_units() {
   rm -rf -- "$(maintenance_runner_directory)" "$(maintenance_runner_directory).next" "$(maintenance_runner_directory).previous"
 }
 
-# remove_units <base> <claim file> [path]: the timer (and the path unit) stopped and disabled, then every
+# remove_units <base> <claim file> [<starter>...]: the timer (or what is named) stopped and disabled, then every
 # file, then the claim, and the claim only once systemd itself answers that the timer is stopped and that it no longer has
 # it. A timer that would not stop, or that systemd still has or does not answer for, keeps the claim,
 # so a second run still finds the pair this installation's and finishes it. A removal interrupted
 # after the files went is reloaded first, so systemd no longer serves files that are gone.
 remove_units() {
-  local base="$1" claim="$2" suffix starters=(timer "${@:3}")
+  local base="$1" claim="$2" suffix starters=("${@:3}")
+  ((${#starters[@]} > 0)) || starters=(timer)
   if [[ -e "$claim" ]]; then
     for suffix in service "${starters[@]}"; do
       [[ -e "${systemd_directory:?}/${base}.${suffix}" ]] && continue
       systemctl daemon-reload ||
-        die "systemd could not reload its units, so whether ${base}.timer is gone is not known; this installation's claim on it stays, and nothing more was removed."
+        die "systemd could not reload its units, so whether ${base}.${starters[0]} is gone is not known; this installation's claim on it stays, and nothing more was removed."
       break
     done
   fi
@@ -16819,10 +16925,10 @@ remove_units() {
     done
     for suffix in "${starters[@]}" service; do rm -f -- "${systemd_directory:?}/${base}.${suffix}"; done
     systemctl daemon-reload ||
-      die "systemd could not reload its units once ${base}.timer and .service were removed; this installation's claim on them stays, so running this again finishes. Nothing more was removed."
+      die "systemd could not reload its units once ${base}.${starters[0]} and .service were removed; this installation's claim on them stays, so running this again finishes. Nothing more was removed."
     ;;
   foreign)
-    die "${base}.timer or .service is not a unit this installation wrote; it was left as it is, and nothing more was removed."
+    die "${base}.${starters[0]} or .service is not a unit this installation wrote; it was left as it is, and nothing more was removed."
     ;;
   esac
   for suffix in "${starters[@]}"; do
@@ -17012,7 +17118,7 @@ maintenance_due() {
     waited=$((waited + 1))
   done
   note_lock_holder ""
-  refuse_fenced_instance
+  refuse_fenced_instance moving
   refuse_upgrading_instance
   refuse_rotating_instance
   backup_configured && [[ -f "$(backup_schedule_file)" ]] || return 0
@@ -18941,7 +19047,7 @@ command_backup() {
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}."
   take_lock
-  refuse_fenced_instance
+  refuse_fenced_instance moving
   refuse_upgrading_instance
   refuse_rotating_instance
   # Called plainly: a quiesced run that was interrupted left the writers it stopped for this run.
@@ -19391,6 +19497,11 @@ resume_failed=0
 resume_writers() {
   resume_failed=0
   [[ -f "$(quiesced_file)" ]] || return 0
+  # Stopped for another server meanwhile, by the minute's look at the claims.
+  if [[ -n "$(recorded_fence state)" ]]; then
+    resume_failed=1
+    return 0
+  fi
   add_ingress_overlay
   add_backup_overlay
   set +e
@@ -19413,6 +19524,15 @@ resume_interrupted() {
     resume_failed=1
     return 0
   fi
+  if claims_expected; then
+    answers[BACKUP_SHARE]="$(recorded_backup share)"
+    claims_check
+    if [[ "$claims_verdict" == elsewhere ]]; then
+      note "$(claims_elsewhere_words) What the interrupted backup $(marker_get "$(quiesced_file)" run) stopped stays stopped."
+      resume_failed=1
+      return 0
+    fi
+  fi
   note "the quiesced backup $(marker_get "$(quiesced_file)" run) was interrupted while it had the installation's writers stopped; starting them again."
   resume_writers
 }
@@ -19423,8 +19543,9 @@ resume_interrupted() {
 # starts what it stopped again as soon as its parts are written, before anything else, and
 # resume_failed says whether that failed. An upgrade's restore point (ADR 0102 §5 steps 4 and 5) is a
 # quiesced run that, once it has succeeded, leaves what it stopped stopped, and its record of them in
-# place, for the upgrade; so does a move's last backup (backup_hold), which is what the next server
-# restores. One that failed starts them again as any quiesced run does. Call it plainly,
+# place, for the upgrade; one that failed starts them again as any quiesced run does. So does a move's last
+# backup (backup_hold), which is what the next server restores, also when it failed: whether they may start
+# again is the move's to find out (move_back). Call it plainly,
 # never in an `if`, `&&` or `||`: there bash ignores errexit for everything it calls, the run's own
 # subshell included.
 backup_failed=0
@@ -19478,7 +19599,7 @@ backup_now() {
   [[ ! -f "$result" ]] || read -r manifest database files <"$result" || true
   [[ "$manifest" =~ ^[0-9a-f]{64}$ ]] || ((status != 0)) || status=1
   # Called plainly; it does nothing unless this run recorded what it stopped.
-  if [[ "$backup_kind" != upgrade ]] && ((!backup_hold)) || ((status != 0)); then
+  if ((!backup_hold)) && { [[ "$backup_kind" != upgrade ]] || ((status != 0)); }; then
     resume_writers
   fi
   rm -rf -- "${staging_root:?}/${run:?}"
@@ -20298,8 +20419,10 @@ remove_other_kit_records() {
 #   - `maintenance leave-share`: the backups go to another place from now on, or this one is gone. The
 #     installation then has no backup share, as one installed with BACKUP_SHARE=later, and an install run
 #     sets up the next, with new repositories and a new kit. Nothing on the share is removed, and its kit
-#     keeps opening it. What this host had for it goes: its timers, the backup service, the mount, and the
-#     keys and the login it was opened with.
+#     keeps opening it. The share holds this server's last claim first, and until that counts nothing is
+#     changed; only one that is gone for good, which a person has to say (--share-gone), gets none. Then
+#     what this host had for it goes: its timers, the backup service, the mount, and the keys and the login
+#     it was opened with.
 # <ETC_ROOT>/<instance>/backup-places has one line for each share that was left, `<at> <share> <computer>
 # <kit>`, tab separated, and is in every backup, so what is still there is not forgotten.
 
@@ -20341,8 +20464,54 @@ take_claims_lock() {
 place_is_ours() {
   backups_set_up && [[ -f "$1/ekklesia-backups$(backup_repository_path data)/keys/$(recorded_recovery data-key)" ]]
 }
-# share_is_ours <share> <credentials file>: so is that one, the client requires encryption, and the login
-# may write. Tried on a mount of its own, beside the one in use.
+# place_lacks: what is not where the share is mounted now (claims_root), of all this installation has on its
+# backup place, or nothing when it is the place: each repository, opened with this host's key and known by
+# its own identifier; the newest backup and the newest copy of the checkpoints in them; what the recovery kit
+# opens; and no fewer claims than were read here before. A copy that is older, or not all there, is not it.
+place_lacks() {
+  local repository id run snapshot field highest directory
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    id="$(restore_repository_identity "$(cat -- "$(backup_credentials "$repository")/key")" "$(backup_rest_user "$repository")")" || id=""
+    if [[ ! "$id" =~ ^[0-9a-f]{64}$ || "$id" != "$(recorded_repository "$repository")" ]]; then
+      printf 'its %s repository' "$repository"
+      return 0
+    fi
+  done
+  read -r run _ <<<"$(marker_get "$(backup_status_file)" last-success)" || true
+  if [[ -n "$run" ]]; then
+    id="$(restore_restic "$(cat -- "$(backup_credentials data)/key")" "$(backup_computer)" \
+      snapshots --json --tag "ekklesia-run=${run}" 2>/dev/null)" || id=""
+    if [[ "$id" != *'"id"'* ]]; then
+      printf 'its newest backup, run %s' "$run"
+      return 0
+    fi
+  fi
+  snapshot="$(marker_get "$(anchors_status_file)" snapshot)"
+  if [[ -n "$snapshot" && ! -f "$(share_repository_directory anchors)/snapshots/${snapshot}" ]]; then
+    printf 'the newest copy of its audit checkpoints'
+    return 0
+  fi
+  for field in data-key anchors-key; do
+    if [[ ! -f "$(share_repository_directory "${field%-key}")/keys/$(recorded_recovery "$field")" ]]; then
+      printf "the recovery kit's key of its %s repository" "${field%-key}"
+      return 0
+    fi
+  done
+  directory="$(keys_repository_directory)"
+  if [[ ! -f "$directory/config" || ! -f "$directory/keys/$(recorded_recovery keys-key)" ||
+    ! -f "$directory/snapshots/$(recorded_recovery snapshot)" ]] || ! kit_record_there; then
+    printf 'what its recovery kit opens'
+    return 0
+  fi
+  highest="$(recorded_claims highest)"
+  if claims_expected && { ! claims_read || ((claim_highest < ${highest:-0})); }; then
+    printf 'its newest note of which server is in charge'
+  fi
+}
+
+# share_is_ours <share> <credentials file>: that one is this installation's own place, whole, the client
+# requires encryption, and the login may write. Tried on a mount of its own, beside the one in use, which
+# nothing of this touches.
 share_is_ours() (
   trap 'claims_close || true' EXIT
   claims_mount "$1" "$2" ||
@@ -20350,6 +20519,10 @@ share_is_ours() (
   place_is_ours "$claims_root" ||
     die "this installation's backups are not on that share. For another place, leave the one there is first (ekklesia-install maintenance leave-share); nothing was changed."
   backup_mount_point() { claims_mount_point; }
+  restore_mount_point() { claims_mount_point; }
+  lacks="$(place_lacks)" || lacks="everything of it"
+  [[ -z "$lacks" ]] ||
+    die "that share holds only a part, or an older copy, of this installation's backups: ${lacks} is not there, or could not be read. The backups go on where they are. Nothing was changed."
   # A full one is still this installation's: its login can be changed before there is room again.
   said="$(backup_share_write_check)" && [[ -z "$said" || "$said" == full ]] ||
     die "a file could not be written to the backup share and removed again. Give its account permission to change files there; nothing was changed."
@@ -20415,8 +20588,51 @@ command_maintenance_share() {
 # saved_answers_set <key> <value>: one of the answers the installation was last installed with.
 saved_answers_set() { env_set "$1" "$2" <"$(saved_answers_file)" | write_file "$(saved_answers_file)" 600 root:root; }
 
+# share_answers: the backup share is mounted, and its server says now what is there.
+share_answers() {
+  claims_share_mounted &&
+    timeout -k 5 "$CLAIMS_READ_SECONDS" find "$(backup_mount_point)" -mindepth 1 -maxdepth 1 -print >/dev/null 2>&1
+}
+
+# leave_stop: another server is in charge, so this one stops for it, and leaves nothing.
+leave_stop() {
+  release_anchors_lock
+  claims_stop
+  die "$(claims_elsewhere_words) It is offline now, and nothing on it was deleted."
+}
+
+# leave_told <the next share>: the share holds this server's last claim there, `left`. Whoever restores from
+# it later is told by that, and nothing here looks at it any more, so nothing is detached before that claim
+# counts and nothing above it is open (ADR 0136 §1). Fails when there is no telling it: claims are not kept
+# yet, or a person who knows says that the share is gone for good (--share-gone). One that answers is told,
+# whatever was said of it. Dies, with nothing changed, when neither is so.
+share_gone=0
+leave_told() {
+  local status=0 stays="The backups stay where they are, and nothing was changed."
+  claims_expected || return 1
+  if ! share_answers; then
+    ((share_gone)) ||
+      die "the backup share doesn't answer, so it can't be told that the backups go elsewhere, and it can't be told from it whether this server is still in charge. Turn the share on, then run this again; when it is gone for good, run this with --share-gone. ${stays}"
+    return 1
+  fi
+  claims_check
+  case "$claims_verdict" in
+  elsewhere) leave_stop ;;
+  none | damaged)
+    die "the backup share no longer shows that this server is in charge. Run ekklesia-install install first, which looks into it. ${stays}"
+    ;;
+  esac
+  [[ "$claims_verdict" == here ]] && claims_held ||
+    die "it can't be told from the backup share whether this server is still in charge. Check the share, then run this again. ${stays}"
+  [[ "${claim[reason]}" != left ]] || return 0
+  claims_make in-charge left - "$1" || status=$?
+  ((status != 3)) || leave_stop
+  ((status == 0)) ||
+    die "the backup share could not be told that the backups go elsewhere. It may be full, or its login may not change files there. Put that right, then run this again. ${stays}"
+}
+
 command_maintenance_leave_share() {
-  local typed="${confirm_name:-}" at share computer kit unit status next="${answers[BACKUP_SHARE]-}"
+  local typed="${confirm_name:-}" at share computer kit unit told=yes next="${answers[BACKUP_SHARE]-}"
   place_ready leaving
   if ! backup_configured && [[ "$(recorded_leaving state)" != leaving ]]; then
     say "Instance ${instance} has no backup share. Nothing was changed."
@@ -20441,37 +20657,32 @@ command_maintenance_leave_share() {
       kit="$(recorded_recovery kit)"
       kit="${kit:-records}"
     fi
-    printf 'state=leaving\nat=%s\nshare=%s\ncomputer=%s\nkit=%s\nnext-kit=%s\nnext=%s\n' "$(now_moment)" "$share" \
-      "$(backup_computer)" "$kit" "$(($(kit_number_here) + 1))" "$next" |
+    take_anchors_lock
+    take_claims_lock
+    answers[BACKUP_SHARE]="$share"
+    leave_told "$next" || told=no
+    fault_point maintenance leave-told
+    printf 'state=leaving\nat=%s\nshare=%s\ncomputer=%s\nkit=%s\nnext-kit=%s\ntold=%s\n' "$(now_moment)" "$share" \
+      "$(backup_computer)" "$kit" "$(($(kit_number_here) + 1))" "$told" |
       write_file "$(leaving_file)" 600 root:root
+  else
+    take_anchors_lock
+    take_claims_lock
   fi
   at="$(recorded_leaving at)" share="$(recorded_leaving share)" computer="$(recorded_leaving computer)" kit="$(recorded_leaving kit)"
-  remove_maintenance_units
-  take_anchors_lock
-  take_claims_lock
   if backup_configured; then
     answers[BACKUP_SHARE]="$share"
-    # Word for a restore from there: newer backups are elsewhere. A share that is gone gets none.
-    claims_root="$(backup_mount_point)"
-    status=0
-    if ! claims_expected || ! claims_share_mounted || ! claims_read || [[ -z "${claim[number]-}" ]]; then
-      status=1
-    elif ! claims_ours; then
-      status=3
-    elif ! claims_held; then
-      status=1
-    elif [[ "${claim[reason]}" != left ]]; then
-      claims_make in-charge left - "$(recorded_leaving next)" || status=$?
+    # Another server may have taken over since that claim, when this was cut off in between.
+    if claims_expected && share_answers; then
+      claims_check
+      if [[ "$claims_verdict" == elsewhere ]]; then
+        rm -f -- "$(leaving_file)"
+        leave_stop
+      fi
     fi
-    if ((status == 3)); then
-      # Another server took over just now, and nothing would look at the claims any more once this is done.
-      rm -f -- "$(leaving_file)"
-      release_anchors_lock
-      claims_stop
-      die "$(claims_elsewhere_words) It is offline now, and nothing on it was deleted."
-    fi
-    ((status == 0)) ||
+    [[ "$(recorded_leaving told)" == yes ]] ||
       note "the share could not be told that the backups go elsewhere from now on. Whoever restores from it later is not warned that there are newer ones."
+    remove_maintenance_units
     fault_point maintenance leave-noted
     remove_backup_service
     unit="$(recorded_backup unit)"
@@ -20744,7 +20955,7 @@ command_maintenance_anchors() {
     say "The off-host anchors are being copied by another run; the next tick tries again."
     return 0
   fi
-  refuse_fenced_instance
+  refuse_fenced_instance moving
   refuse_upgrading_instance
   refuse_rotating_instance
   # Nothing to do until the anchors repository is made (the backup-repositories step).
@@ -20876,8 +21087,9 @@ restore_passed_over=()
 # 1 from the moment this run mounts the share where nothing was mounted, until it has unmounted it:
 # what is mounted at the mount point then is this run's own, and only that is ever unmounted at exit.
 restore_mount_owned=0
-# Each run of the computer; why each incomplete one is; what each complete one's manifest says.
-declare -A restore_found=() restore_incomplete=() restore_complete=()
+# Each run of the computer; why each incomplete one is; what each complete one's manifest says; and which
+# run each snapshot belongs to (`-` for none).
+declare -A restore_found=() restore_incomplete=() restore_complete=() restore_snapshot_run=()
 # What step 0 read from the chosen run's manifest, and from the anchors repository.
 declare -A restore_chosen=()
 # The repositories this restore reads, by the restic identifier each one's config holds, read with its
@@ -21284,7 +21496,8 @@ restore_runs() {
 # restore_snapshots_listed: the data repository's runs of RESTORE_COMPUTER, read with R and judged as
 # the prune judges them: restic's listing and each run's manifest go to backup-runs.mjs byte for byte
 # (base64), and are decoded and checked whole there. Each run is in restore_found; why an incomplete
-# one is, in restore_incomplete; a complete one's kind and what its manifest says, in restore_complete.
+# one is, in restore_incomplete; a complete one's kind and what its manifest says, in restore_complete;
+# and which run each snapshot belongs to, in restore_snapshot_run.
 restore_snapshots_listed() {
   local listing lines input judged status=0 id run kind part encoded answer rest
   local -A listed=()
@@ -21313,8 +21526,9 @@ restore_snapshots_listed() {
       else
         input+=$'\n'"unreadable ${run}"
       fi
-    elif [[ "$run" != - ]]; then
-      listed[$run]=1
+    else
+      restore_snapshot_run[$id]="$run"
+      [[ "$run" == - ]] || listed[$run]=1
     fi
   done <<<"$lines"
   judged="$(printf '%s\n' "$input" | restore_runs describe "$(restore_computer)")" ||
@@ -24531,11 +24745,10 @@ command_install() {
   take_lock
   set_installation_id "$(installation_id)"
   refuse_restored_instance install
-  refuse_fenced_instance
+  refuse_fenced_instance moving
   refuse_upgrading_instance
   refuse_rotating_instance
-  # What a move's cancel left to do, a step at a terminal say, is finished by an install run too.
-  [[ "$(recorded_move state)" != cancelling ]] || move_goes_on
+  refuse_unfinished_move
   trap remove_run_files EXIT
   docker_work_begins "$(docker_work_file)"
   install_run
@@ -24826,7 +25039,7 @@ command_status() {
 # status_claims: which server is in charge, as this one last read it (claims_record).
 status_claims() {
   case "$(recorded_claims result)" in
-  here) say "In charge:     this server, since $(recorded_claims claim-at)" ;;
+  here | damaged) say "In charge:     this server, since $(recorded_claims claim-at)" ;;
   elsewhere) say "In charge:     server $(recorded_claims claim-name), since $(recorded_claims claim-at): this one is about to stop" ;;
   unread) say "In charge:     the backup share has not been readable since $(recorded_claims unread-since), so another server's claim would not be seen" ;;
   none) say "In charge:     the backup share holds no claim of this server's any more: run the installer again to make one" ;;
@@ -25060,7 +25273,6 @@ command_discard() {
   if command -v systemctl >/dev/null 2>&1; then
     remove_maintenance_units
     remove_module_units
-    remove_setup_units
   fi
   remove_backup_service
   [[ -z "$backup_unit" ]] || remove_backup_mount "$backup_unit"
@@ -25148,10 +25360,15 @@ came_back_as() {
 
 # refuse_fenced_instance: what would start, change or back up a fenced instance refuses it, before
 # anything is done. Called with the instance's lock (or the anchors' lock) held, so a fence under way is
-# seen. So is an instance whose in-place restore has not ended (refuse_in_place_instance).
+# seen. So is an instance whose in-place restore has not ended (refuse_in_place_instance). So is one whose
+# move, or its cancel, has not ended, but for the commands that go on with that, or leave it be (`moving`).
 refuse_fenced_instance() {
   refuse_in_place_instance
-  [[ -f "$(fenced_file)" ]] || return 0
+  if [[ ! -f "$(fenced_file)" ]]; then
+    [[ "${1-}" == moving || ! -f "$(move_file)" ]] ||
+      die "instance ${instance} is being moved, or brought back here, and that has not finished: run ekklesia-install move$([[ "$(recorded_move state)" != cancelling ]] || printf ' --cancel') --instance ${instance} again. Nothing was changed."
+    return 0
+  fi
   if [[ "$(recorded_fence state)" == stop* ]]; then
     die "instance ${instance} stopped here on $(recorded_fence at), because $(claims_stopped_words). This command would start or change it; nothing was changed.$([[ "$(recorded_fence moved)" != yes ]] || printf ' Until another server has taken over, this brings it back here: ekklesia-install move --cancel --instance %s' "$instance")"
   fi
@@ -27477,13 +27694,89 @@ module_timer_content() {
 
 module_unit_content() { "module_${1}_content"; }
 
+# The guided setup has a pair of its own, which runs the same copy: an owner in the Dashboard can have it
+# opened (ADR 0135 §8), however this installation was installed or upgraded.
+setup_unit_base() { printf 'ekklesia-%s-%s-setup' "$instance" "${install_id:0:8}"; }
+setup_units_claim_file() { printf '%s/setup-units' "$(module_units_directory)"; }
+setup_ready_file() { printf '%s/told/ready' "$(setup_directory)"; }
+
+# Where the guided setup looks for an installation, and nowhere else.
+setup_installations=/etc/ekklesia setup_states=/var/lib/ekklesia
+
+# setup_openable: whether it can be opened with no person at this server. What it then runs as root is a release, which it verifies itself, or this development build's own
+# checkout, and that only while it is root's alone.
+setup_openable() {
+  [[ "$etc_root" == "$setup_installations" && "$state_root" == "$setup_states" ]] &&
+    { [[ "$composition_kind" == release ]] || root_alone "$checkout"; }
+}
+
+setup_service_content() {
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=Opens the guided setup of Ekklesia instance %s for an owner in the Dashboard\n' "$instance"
+  printf 'Wants=network-online.target\nAfter=network-online.target docker.service\nStartLimitIntervalSec=0\n\n'
+  printf '[Service]\nType=oneshot\nUser=root\nExecStart=%s dashboard %s\nTimeoutStartSec=30min\n' \
+    "$(systemd_path "$(module_runner_directory)/deploy/ekklesia-setup")" "$instance"
+}
+
+setup_path_content() {
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=Whether an owner of Ekklesia instance %s wants the guided setup opened\n\n' "$instance"
+  printf '[Path]\nDirectoryNotEmpty=%s\nUnit=%s.service\n\n' "$(systemd_path "$(setup_directory)/asked")" "$(setup_unit_base)"
+  printf '[Install]\nWantedBy=multi-user.target\n'
+}
+
+setup_unit_content() { "setup_${1}_content"; }
+
+# act_setup_units: after the copy that they run is there. The Dashboard offers it from `ready` on.
+act_setup_units() {
+  local base suffix claim
+  base="$(setup_unit_base)"
+  claim="$(setup_units_claim_file)"
+  if ! setup_openable; then
+    remove_setup_units
+    return 0
+  fi
+  [[ "$(units_state "$base" "$claim" path)" != foreign ]] ||
+    die "a unit named ${base}.service or .path exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere); it was left as it is. Remove it, then run the installer again."
+  systemd_path "$(setup_directory)" >/dev/null
+  write_if_changed "$claim" 600 root:root "$base"
+  for suffix in service path; do
+    write_if_changed "${systemd_directory}/${base}.${suffix}" 644 root:root "$(setup_unit_content "$suffix")"
+  done
+  systemctl daemon-reload
+  units_loaded "$base" path ||
+    die "systemd loads ${base}.service or .path from somewhere other than this installation's files, or adds drop-ins to it; nothing was enabled. Remove the other unit or its drop-ins, then run the installer again."
+  systemctl enable --now --quiet "${base}.path" || die "${base}.path could not be started."
+  printf 'ready\n' | write_file "$(setup_ready_file)" 640 0:1000
+}
+
+verify_setup_units() {
+  local base suffix
+  base="$(setup_unit_base)"
+  if ! setup_openable; then
+    [[ ! -e "$(setup_ready_file)" && ! -e "$(setup_units_claim_file)" ]]
+    return
+  fi
+  [[ "$(units_state "$base" "$(setup_units_claim_file)" path)" == ours ]] && units_loaded "$base" path &&
+    [[ -f "$(setup_ready_file)" && "$(systemctl is-enabled -- "${base}.path" 2>/dev/null)" == enabled &&
+      "$(systemctl is-active -- "${base}.path" 2>/dev/null)" == active ]] || return 1
+  for suffix in service path; do
+    cmp -s -- "${systemd_directory}/${base}.${suffix}" <(setup_unit_content "$suffix") || return 1
+  done
+}
+
+remove_setup_units() {
+  rm -f -- "$(setup_ready_file)"
+  remove_units "$(setup_unit_base)" "$(setup_units_claim_file)" path
+}
+
 has_systemd() { command -v systemctl >/dev/null 2>&1; }
 
 module_requests_description() {
   if has_systemd; then
-    printf 'what adds and removes modules when the Dashboard asks'
+    printf 'what adds and removes modules, and opens the guided setup, when the Dashboard asks'
   else
-    printf 'none: this host has no systemd, so modules are not added in the Dashboard'
+    printf 'none: this host has no systemd, so neither modules nor the guided setup are reached from the Dashboard'
   fi
 }
 
@@ -27493,6 +27786,10 @@ inputs_module_requests() {
       module_service_content
       module_path_content
       module_timer_content
+      ! setup_openable || {
+        setup_service_content
+        setup_path_content
+      }
       maintenance_runner_revision
     } | digest_of
   else
@@ -27505,7 +27802,7 @@ act_module_requests() {
   has_systemd || return 0
   base="$(module_unit_base)"
   claim="$(module_units_claim_file)"
-  [[ "$(units_state "$base" "$claim" path)" != foreign ]] ||
+  [[ "$(units_state "$base" "$claim" timer path)" != foreign ]] ||
     die "a unit named ${base}.service, .timer or .path exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere); it was left as it is. Remove it, then run the installer again."
   # Called plainly, before anything is written: a die inside the units' $(...) would end only that.
   systemd_path "$(module_runner_directory)/deploy/ekklesia-install" >/dev/null
@@ -27520,12 +27817,13 @@ act_module_requests() {
     write_if_changed "${systemd_directory}/${base}.${suffix}" 644 root:root "$(module_unit_content "$suffix")"
   done
   systemctl daemon-reload
-  units_loaded "$base" path ||
+  units_loaded "$base" timer path ||
     die "systemd loads ${base}.service, .timer or .path from somewhere other than this installation's files, or adds drop-ins to it; nothing was enabled. Remove the other unit or its drop-ins, then run the installer again."
   systemctl enable --quiet "${base}.service" || die "${base}.service could not be enabled."
   for suffix in path timer; do
     systemctl enable --now --quiet "${base}.${suffix}" || die "${base}.${suffix} could not be started."
   done
+  act_setup_units
   printf 'ready\n' | write_file "$(module_told_directory)/ready" 640 0:1000
   # Its first look, once this run releases the instance's lock.
   systemctl start --no-block "${base}.service" || die "${base}.service could not be started."
@@ -27535,11 +27833,11 @@ verify_module_requests() {
   local base suffix
   has_systemd || return 0
   base="$(module_unit_base)"
-  [[ "$(units_state "$base" "$(module_units_claim_file)" path)" == ours ]] && units_loaded "$base" path &&
+  [[ "$(units_state "$base" "$(module_units_claim_file)" timer path)" == ours ]] && units_loaded "$base" timer path &&
     maintenance_runner_intact "$(module_runner_directory)" &&
     [[ "$(marker_get "$(module_units_revision_file)" revision)" == "$source_revision" ]] &&
     cmp -s -- "$(module_units_answers_file)" <(maintenance_answers_content) &&
-    [[ -f "$(module_told_directory)/ready" ]] || return 1
+    [[ -f "$(module_told_directory)/ready" ]] && verify_setup_units || return 1
   for suffix in service path timer; do
     cmp -s -- "${systemd_directory}/${base}.${suffix}" <(module_unit_content "$suffix") &&
       [[ "$(systemctl is-enabled -- "${base}.${suffix}" 2>/dev/null)" == enabled ]] || return 1
@@ -27549,15 +27847,17 @@ verify_module_requests() {
   done
 }
 
-# remove_module_units: the three units, each only if it is this installation's, and what they run.
+# remove_module_units: the three units, and the guided setup's two, each only if it is this
+# installation's, and what they run.
 remove_module_units() {
   local base
   base="$(module_unit_base)"
+  remove_setup_units
   rm -f -- "$(module_told_directory)/ready"
   # The service starts with the host too; its files are gone only once systemd no longer wants it.
-  [[ "$(units_state "$base" "$(module_units_claim_file)" path)" != ours ]] || systemctl disable --quiet "${base}.service" ||
+  [[ "$(units_state "$base" "$(module_units_claim_file)" timer path)" != ours ]] || systemctl disable --quiet "${base}.service" ||
     die "${base}.service could not be disabled; it, its timer and this installation's claim on them stay, so running this again removes them. Nothing more was removed."
-  remove_units "$base" "$(module_units_claim_file)" path
+  remove_units "$base" "$(module_units_claim_file)" timer path
   rm -rf -- "$(module_units_directory)"
 }
 
@@ -28046,7 +28346,7 @@ refuse_changing_modules() {
 # refuse_unfit_for_modules: the instance's own reasons to change no module now, each told as busy.
 refuse_unfit_for_modules() {
   refuse_restored_instance
-  refuse_fenced_instance
+  refuse_fenced_instance moving
   refuse_upgrading_instance
   refuse_rotating_instance
 }
@@ -29015,6 +29315,10 @@ main() {
     --new-address)
       [[ "$command" == restore ]] || usage
       restore_new_address=1
+      ;;
+    --share-gone)
+      [[ "$command $subject" == "maintenance leave-share" ]] || usage
+      share_gone=1
       ;;
     --old-server-off)
       [[ "$command" == install || "$command" == upgrade || "$command" == move ]] || usage

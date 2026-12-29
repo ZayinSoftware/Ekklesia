@@ -31,5 +31,10 @@ export declare function zoneOf(
 export declare function look(
   asked: { hosts: readonly string[]; resolvers: readonly string[]; whoAsks: readonly WhoAsks[] },
   at?: DnsAt,
-): Promise<{ address: string | undefined; names: NameState[]; zone: string | undefined }>;
+): Promise<{
+  address: string | undefined;
+  leads: Record<string, string[]>;
+  names: NameState[];
+  zone: string | undefined;
+}>;
 export declare function readWhoAsks(text: string): WhoAsks[] | undefined;
