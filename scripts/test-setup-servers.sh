@@ -198,7 +198,7 @@ replace() {
   rows first "$lab/rows-early"
   backup first early
   # The Overview has nothing to say about these backups, so there is no way to setup from there.
-  from_dashboard --settings
+  from_dashboard hope.local /devices/phone/hope.crt --settings
   lab_person phone kit --link "$lab_link" --code "$lab_shown_code" --old-kit /kits/kit.pdf --kit /kits/kit-2.pdf
   lab_person phone add late --name hope.local --certificate /devices/phone/hope.crt
   rows first "$lab/rows-late"
@@ -269,7 +269,7 @@ move() {
   closed first
 
   lab_say "Backups, later, from the Dashboard"
-  from_dashboard
+  from_dashboard hope.local /devices/phone/hope.crt
   lab_person phone backups --link "$lab_link" --code "$lab_shown_code" --storage church-nas --kit /kits/kit-1.pdf
   lab_say "A new kit, then another folder"
   lab_person phone kit --link "$lab_link" --old-kit /kits/kit-1.pdf --kit /kits/kit-2.pdf
@@ -445,8 +445,8 @@ upgrade() {
   lab_wait 45 "the nightly backup, and the weekly check of it" had_its_night first "$slot"
   pass "the nightly backup came by itself, and the weekly check restored it"
 
-  lab_say "It gets its first recovery kit"
-  lab_setup first line
+  lab_say "It gets its first recovery kit, in the setup that an owner opens from the Dashboard"
+  from_dashboard hope.example.org /devices/hope.crt --settings
   lab_person phone kit --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit.pdf
   lab_person phone add late --name hope.example.org --certificate /devices/hope.crt
   rows first "$lab/rows-late"
@@ -585,8 +585,8 @@ had_its_night() {
 }
 
 # from_dashboard: setup is opened by an owner in the Dashboard, which says the link and the code.
-from_dashboard() { # [--settings]: from Settings, instead of what the Overview offers
-  lab_person phone open-setup /kits/opened --name hope.local --certificate /devices/phone/hope.crt "$@"
+from_dashboard() { # <name> <certificate> [--settings]: from Settings, instead of what the Overview offers
+  lab_person phone open-setup /kits/opened --name "$1" --certificate "$2" "${@:3}"
   { read -r lab_link && read -r lab_shown_code; } <"$lab/kits/opened"
 }
 
