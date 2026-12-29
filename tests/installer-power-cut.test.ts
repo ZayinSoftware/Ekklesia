@@ -1,6 +1,15 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFile, chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import {
+  appendFile,
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -27,7 +36,6 @@ beforeEach(async () => {
     ["bin", "etc", "state/main/steps"].map((at) => mkdir(path.join(work, at), { recursive: true })),
   );
   await writeFile(path.join(work, "boot"), "this-start\n");
-  await writeFile(path.join(work, "layers"), "");
   await writeFile(
     path.join(work, "bin", "ctr"),
     [
@@ -35,15 +43,17 @@ beforeEach(async () => {
       `cd "${work}/containerd" 2>/dev/null || exit 1`,
       '[[ "$1 $2" == "--namespace moby" ]] || exit 1',
       'case "$3 $4" in',
-      '"content ls") cat content ;;',
+      '"leases ls") echo "ID CREATED AT LABELS"; cat leases ;;',
+      // What begins once everything was looked at, before anything is let go.
+      '"content ls") echo "DIGEST SIZE AGE LABELS"; cat content 2>/dev/null; [[ ! -f afterwards ]] || cat afterwards >>leases ;;',
       '"content get") cat "blobs/$5" ;;',
-      '"snapshots --snapshotter") [[ "$5" == overlayfs ]] || exit 1',
-      '  case "$6" in',
-      '  ls) echo "KEY PARENT KIND"; cat snapshots/*/line 2>/dev/null ;;',
-      '  info) cat "snapshots/$7/info" ;;',
-      // What something else stands on is not removed.
-      `  rm) grep -qxF -- "$7" snapshots/*/parent && exit 1; rm -r "snapshots/$7"; printf 'layer %s\\n' "$7" >>"${work}/did" ;;`,
-      "  esac ;;",
+      // containerd removes every layer that no hold, no image and no other layer needs, and no other.
+      '"leases delete") [[ "$5" == --sync ]] || exit 1',
+      `  printf 'ctr %s\\n' "\${*:3}" >>"${work}/did"`,
+      '  for hold in "${@:6}"; do grep -v "^$hold " leases >left; mv left leases; done',
+      '  while read -r hold rest; do cat "holds/$hold" 2>/dev/null; done <leases >needed',
+      '  while more="$(while read -r name; do cat "layers/$name" 2>/dev/null; done <needed | grep -vxF -f needed)"; do echo "$more" >>needed; done',
+      '  for name in $(ls layers); do grep -qxF "$name" needed || rm "layers/$name"; done ;;',
       `*) printf 'ctr %s\\n' "$*" >>"${work}/did"; exit 1 ;;`,
       "esac",
       "",
@@ -64,16 +74,26 @@ sed() { if [[ "\${*: -1}" == /proc/stat ]]; then echo ${BOOT}; else command sed 
 sync() { printf 'sync %s\\n' "$*" >>"$WORK/did"; }
 builder_state() { echo absent; }
 dns_image_tag() { return 1; }
-# Docker has the images that are named in a file. Looking for one is no work.
+# Docker has the images that are named in a file, each with when it came, and those of them that are labelled
+# as this installation's or its setup's in another. A container has its two labels and its image. Looking for
+# one is no work.
 docker() {
+  local found
   case "$1 \${2-}" in
   "image inspect")
-    if [[ "$3" == --format ]]; then command sed -n "\${!#}p" "$WORK/layers"; else grep -qxF -- "$3" "$WORK/images" 2>/dev/null; fi
+    found="$(NAME="\${!#}" awk '$1 == ENVIRON["NAME"] { print; found = 1 } END { exit !found }' "$WORK/images" 2>/dev/null)" || return 1
+    case "$*" in *LastTagTime*) echo "\${found#* }" ;; *RepoTags*) echo "\${found%% *} " ;; esac
     return ;;
   "version "*) return 0 ;;
-  "info "*) echo overlayfs; return ;;
-  # Every image by its number, whose line in that file has its layers.
-  "image ls") awk '{ print NR }' "$WORK/layers"; return ;;
+  "image ls")
+    [[ "$*" != *--filter* ]] || { cat "$WORK/labelled" 2>/dev/null; return 0; }
+    awk '{ print $1 }' "$WORK/images"; return ;;
+  "ps --all") [[ ! -f "$WORK/containers" ]] || awk '{ print $1 }' "$WORK/containers"; return ;;
+  "container inspect")
+    found="$(grep -- "^\${!#} " "$WORK/containers")" || return 1
+    read -r _ installation build image <<<"$found"
+    if [[ "$*" == *Config.Image* ]]; then echo "$image"; else echo "\${installation#-} \${build#-}"; fi
+    return ;;
   esac
   printf 'docker %s\\n' "$*" >>"$WORK/did"
 }
@@ -105,8 +125,15 @@ const FILE = ".main.docker-work";
 /** An earlier start of the server had this work under way, and was without these images when it began. */
 const cutOff = (...missing: string[]) =>
   writeFile(path.join(work, FILE), [`the-start-before ${BOOT - 600}`, ...missing, ""].join("\n"));
-const has = (...images: string[]) =>
-  writeFile(path.join(work, "images"), images.map((image) => `${image}\n`).join(""));
+/** Docker's images, as they came at that second, or a minute before the power failed. */
+const has = (...images: (string | [string, number])[]) =>
+  writeFile(
+    path.join(work, "images"),
+    images
+      .map((image) => (typeof image === "string" ? [image, -120] : image) as [string, number])
+      .map(([image, made]) => `${image} ${at(made)}\n`)
+      .join(""),
+  );
 /** Every image that the installation is made of. */
 async function pinned(): Promise<string[]> {
   const compose = await Promise.all(
@@ -121,45 +148,60 @@ async function pinned(): Promise<string[]> {
   );
   return [...new Set([...images, BUILDKIT.exec(installer)?.[1] as string])].sort();
 }
-/** One layer in containerd: when it was made, for which image as Docker wrote it, and on which layer. */
-async function layer(
-  name: string,
-  { made = -60, image, on }: { made?: number; image?: string; on?: string } = {},
-): Promise<string> {
-  const folder = path.join(work, "containerd", "snapshots", name);
-  await mkdir(folder, { recursive: true });
-  const kind = name.startsWith("extract-") ? "Active" : "Committed";
-  await writeFile(path.join(folder, "line"), `${name}  ${on ?? ""}  ${kind}    \n`);
-  await writeFile(path.join(folder, "parent"), `${on ?? "none"}\n`);
-  await writeFile(
-    path.join(folder, "info"),
-    JSON.stringify(
-      {
-        Kind: kind,
-        Name: name,
-        Labels: image && {
-          "containerd.io/snapshot.ref": name,
-          "containerd.io/snapshot/cri.image-ref": image,
-        },
-        Created: at(made).replace("Z", ".474556262Z"),
-        Updated: at(made),
-      },
-      null,
-      4,
-    ),
+/** What containerd has under Docker: each content with what it names, the layers, and who holds which. */
+async function containerd({
+  content = {},
+  layers = {},
+  holds,
+  afterwards,
+}: {
+  content?: Record<string, { from?: string; labels?: Record<string, string>; names?: string[] }>;
+  /** Each layer, and the one it stands on. */
+  layers?: Record<string, string>;
+  /** Each hold: when it began, whether it ends by itself, and the layers it holds. */
+  holds: Record<string, { made?: number; ends?: boolean; layers?: string[] }>;
+  /** One that begins once the installer has looked at everything. */
+  afterwards?: { layers: string[] };
+}): Promise<void> {
+  const folder = path.join(work, "containerd");
+  await Promise.all(
+    ["blobs", "holds", "layers"].map((name) => mkdir(path.join(folder, name), { recursive: true })),
   );
-  return name;
-}
-/** The description of an image that was built or loaded: its labels, and its layers' own digests. */
-async function described(digest: string, labels: Record<string, string>, ...diffs: string[]) {
-  const folder = path.join(work, "containerd", "blobs");
-  await mkdir(folder, { recursive: true });
+  const line = (name: string, { made = -60, ends = true }) =>
+    `${name} ${at(made)} ${ends ? `containerd.io/gc.expire=${at(made + 28_800)},moby/prune.images=true` : "-"}\n`;
   await writeFile(
-    path.join(folder, digest),
-    JSON.stringify({ config: { Labels: labels }, rootfs: { diff_ids: diffs, type: "layers" } }),
+    path.join(folder, "leases"),
+    Object.entries(holds)
+      .map(([name, hold]) => line(name, hold))
+      .join(""),
   );
-  await appendFile(path.join(work, "containerd", "content"), `${digest}\t1.229kB\t39 seconds\t-\n`);
+  if (afterwards !== undefined)
+    await writeFile(path.join(folder, "afterwards"), line("afterwards", { made: 60 }));
+  for (const [name, { layers: held = [] }] of Object.entries({
+    ...holds,
+    ...(afterwards && { afterwards }),
+  }))
+    await writeFile(path.join(folder, "holds", name), held.map((layer) => `${layer}\n`).join(""));
+  for (const [name, on] of Object.entries(layers))
+    await writeFile(path.join(folder, "layers", name), on === "" ? "" : `${on}\n`);
+  for (const [name, { from, labels, names = [] }] of Object.entries(content)) {
+    const about = [
+      ...(from === undefined ? [] : [`containerd.io/distribution.source.docker.io=${from}`]),
+      ...names.map((of, at) => `containerd.io/gc.ref.content.${at}=${of}`),
+    ];
+    await appendFile(
+      path.join(folder, "content"),
+      `${name}\t${labels ? "1.229kB" : "12.5MB"}\t39 seconds\t${about.join(",") || "-"}\n`,
+    );
+    if (labels)
+      await writeFile(
+        path.join(folder, "blobs", name),
+        JSON.stringify({ config: { Labels: labels } }),
+      );
+  }
 }
+/** The layers that containerd still has. */
+const layersLeft = async () => (await readdir(path.join(work, "containerd", "layers"))).sort();
 const digest = (of: string) => `sha256:${createHash("sha256").update(of).digest("hex")}`;
 /** What is said there, or nothing once that file is gone. */
 const said = () => readFile(path.join(work, FILE), "utf8").catch(() => undefined);
@@ -213,83 +255,172 @@ describe("Docker's work when the power failed", () => {
     expect((await removed()).sort()).toEqual([half, OWN, "ekklesia-setup:1"].sort());
     // Never by force: what a container uses was on the disk before the container was made.
     expect((await did()).join("\n")).not.toContain("image rm -");
-    // Nothing that is Docker's as a whole: its own builder's cache, and all images without a container.
+    // Nothing that is everybody's: Docker's own builder's cache, and all images without a container.
     expect((await did()).join("\n")).not.toContain("prune");
     // This work begins with what is there now.
     expect(await said()).toMatch(/^this-start \d+\n/u);
     expect(await missing()).toEqual([...others, OWN, "ekklesia-setup:1"].sort());
   });
 
-  /** The layers that are taken away, and anything else that containerd is asked to change. */
-  const taken = async () => (await did()).filter((line) => /^(?:layer|ctr) /u.test(line));
-
-  it("takes away the layers of its own downloads, and none of one that was cut off beside them", async () => {
-    const [half, whole] = (await pinned()) as [string, string];
-    await cutOff(half, whole);
-    const image = `docker.io/library/half@${half.split("@")[1]}`;
-    const lowest = await layer(digest("half 1"), { image });
-    const upper = await layer(digest("half 2"), { image, on: lowest });
-    const cut = await layer(`extract-24992511-5o1e ${digest("half 3")}`, { image, on: upper });
-    // Somebody's, in the same seconds: by its name, and one with a digest of its own.
-    const theirs = await layer(digest("theirs"), { image: "docker.io/library/node:22-alpine" });
-    await layer(`extract-94664126-HCCr ${digest("theirs 2")}`, {
-      image: "docker.io/library/node:22-alpine",
-      on: theirs,
-    });
-    await layer(digest("other"), { image: `docker.io/library/half@${digest("another half")}` });
-    // One that nobody can say the image of.
-    await layer(digest("unknown"));
-    // Its own, but whole: from before that work, begun since this start, of an image that Docker has, and
-    // under a container.
-    await layer(digest("before"), { image, made: -660 });
-    await layer(digest("since"), { image, made: 60 });
-    await layer(digest("there"), { image });
-    await writeFile(path.join(work, "layers"), `${digest("there")} \n`);
-    await layer("0a1b2c-init", { on: await layer(digest("used"), { image }) });
-    const { code, out } = await run(BEGIN);
-    expect(code, out).toBe(0);
-    // The highest first. No download is ended, whoever began it, and nothing else is asked of containerd.
-    const order = await taken();
-    expect(order.toSorted()).toEqual([cut, upper, lowest].map((name) => `layer ${name}`).sort());
-    expect(order.at(-1)).toBe(`layer ${lowest}`);
-  });
-
-  it("takes away the layers of what it built, which name no image", async () => {
-    await cutOff(OWN);
-    const chain = (...diffs: string[]) =>
-      diffs.reduce((below, diff) => (below === "" ? diff : digest(`${below} ${diff}`)), "");
-    const [base, own, page, site] = ["base", "own", "page", "site"].map(digest) as [
-      string,
-      string,
-      string,
-      string,
-    ];
-    await described(digest("a"), { "org.ekklesia.install.id": INSTALLATION }, base, own);
-    await described(digest("b"), { "org.ekklesia.build": "setup" }, base, page);
-    await described(digest("c"), { "org.ekklesia.install.id": "f".repeat(32) }, site);
-    await described(digest("d"), {}, site, own);
-    await layer(base);
-    await layer(chain(base, own), { on: base });
-    await layer(chain(base, page), { on: base });
-    await layer(chain(site), {});
-    await layer(chain(site, own), { on: site });
-    const { code, out } = await run(BEGIN);
-    expect(code, out).toBe(0);
-    const order = await taken();
-    expect(order.toSorted()).toEqual(
-      [base, chain(base, own), chain(base, page)].map((name) => `layer ${name}`).sort(),
-    );
-    expect(order.at(-1)).toBe(`layer ${base}`);
-  });
-
-  it("takes no layer away while Docker can't say which its images have", async () => {
-    const [half] = (await pinned()) as [string];
-    await cutOff(half);
-    await layer(digest("half"), { image: `docker.io/library/half@${half.split("@")[1]}` });
-    await rm(path.join(work, "layers"));
-    expect((await run(BEGIN)).code).toBe(0);
+  it("leaves an image that came since the server's start", async () => {
+    const [half, since] = (await pinned()) as [string, string];
+    await cutOff(half, since);
+    // Somebody else had the very same one downloaded: whole, and for a container that is still to come.
+    await has([half, -60], [since, 60]);
+    await run(BEGIN);
     expect(await removed()).toEqual([half]);
-    expect(await taken()).toEqual([]);
+  });
+
+  describe("and a download was cut off", () => {
+    const by = (image: string) => image.replace(/:[^:@]*@/u, "@");
+    const of = (image: string) => image.split("@")[1] as string;
+    const LETS_GO = "ctr leases delete --sync cut";
+    const ALONE = "Something else uses Docker on this server too";
+    /** One of ours was being downloaded and one built when the power failed; Docker has another of ours. */
+    async function ours(more: Partial<Parameters<typeof containerd>[0]> = {}) {
+      const [half, whole] = (await pinned()) as [string, string];
+      await cutOff(half, OWN);
+      await has(by(whole), OWN);
+      await writeFile(path.join(work, "labelled"), `${OWN}\n`);
+      await writeFile(
+        path.join(work, "containers"),
+        `api ${INSTALLATION} release ${OWN}\nsetup - setup ekklesia-setup:1\n`,
+      );
+      await containerd({
+        layers: { low: "", middle: "low", high: "middle", before: "", running: "" },
+        ...more,
+        holds: {
+          before: { layers: ["before"], made: -660 },
+          cut: { layers: ["high"] },
+          // A container's, which doesn't end.
+          api: { ends: false, layers: ["running"] },
+          ...more.holds,
+        },
+        content: {
+          [of(whole)]: { from: "library/whole", names: [digest("whole 1"), digest("not fetched")] },
+          [digest("whole 1")]: { from: "library/whole", names: [digest("shared")] },
+          [digest("shared")]: { from: "library/whole,library/half" },
+          [of(half)]: { from: "library/half", names: [digest("half 1")] },
+          [digest("half 1")]: { from: "library/half", names: [digest("shared")] },
+          // What was built names nothing it came from, only whose it is.
+          [digest("list")]: { names: [digest("built")] },
+          [digest("built")]: { names: [digest("described"), digest("own layer")] },
+          [digest("described")]: { labels: { "org.ekklesia.install.id": INSTALLATION } },
+          [digest("own layer")]: {},
+          [digest("page")]: { names: [digest("page described"), digest("own layer")] },
+          [digest("page described")]: { labels: { "org.ekklesia.build": "setup" } },
+          ...more.content,
+        },
+      });
+      return { half, whole };
+    }
+    const add = (file: string, line: string) => appendFile(path.join(work, file), `${line}\n`);
+    const asked = async () => (await did()).filter((line) => line.startsWith("ctr "));
+
+    it("has Docker let go of it, where everything in Docker is ours", async () => {
+      await ours();
+      const { code, out } = await run(BEGIN);
+      expect(code, out).toBe(0);
+      expect(out).not.toContain(ALONE);
+      expect(await asked()).toEqual([LETS_GO]);
+      expect(await layersLeft()).toEqual(["before", "running"]);
+    });
+
+    it("leaves the same layer to somebody who takes it between the look and that", async () => {
+      // Another program begins to download the very same image, and has its first layers already.
+      await ours({ afterwards: { layers: ["middle"] } });
+      const { code, out } = await run(BEGIN);
+      expect(code, out).toBe(0);
+      expect(await asked()).toEqual([LETS_GO]);
+      // What it stands on too. No layer is taken away from here: containerd alone knows who has it.
+      expect(await layersLeft()).toEqual(["before", "low", "middle", "running"]);
+    });
+
+    it("leaves it where somebody is downloading the same by now", async () => {
+      await ours({ holds: { theirs: { layers: ["middle"], made: 5 } } });
+      const { code, out } = await run(BEGIN);
+      expect(code, out).toBe(0);
+      expect(out).toContain(ALONE);
+      expect(await asked()).toEqual([]);
+    });
+
+    it.each<[string, (images: { half: string; whole: string }) => Promise<void>]>([
+      ["a container", () => add("containers", "web - - nginx:1")],
+      [
+        "another installation's container",
+        () => add("containers", `api2 ${"f".repeat(32)} release x`),
+      ],
+      ["an image", () => add("images", `node:22-alpine ${at(-9000)}`)],
+      [
+        "one of ours by a name of their own",
+        ({ whole }) => add("images", `mine/${whole.split(/[:@]/u)[0]}:1 ${at(-9000)}`),
+      ],
+    ])("leaves it where Docker has something of somebody else's: %s", async (_what, more) => {
+      await more(await ours());
+      const { code, out } = await run(BEGIN);
+      expect(code, out).toBe(0);
+      expect(out).toContain(ALONE);
+      expect(await asked()).toEqual([]);
+    });
+
+    it.each<[string, NonNullable<Parameters<typeof containerd>[0]["content"]>]>([
+      // Cut off in the very same seconds, so Docker has neither an image nor a container of it.
+      ["another image's download", { [digest("theirs")]: { from: "library/node" } }],
+      [
+        "another one of the same name",
+        { [digest("theirs")]: { from: "library/half", names: [digest("shared")] } },
+      ],
+      [
+        "a build that shares a layer with ours",
+        {
+          [digest("theirs")]: { names: [digest("theirs described"), digest("own layer")] },
+          [digest("theirs described")]: { labels: { "org.ekklesia.install.id": "f".repeat(32) } },
+        },
+      ],
+      ["one that nobody can say anything of", { [digest("unknown")]: {} }],
+    ])("leaves it where it can't be told from somebody else's: %s", async (_what, content) => {
+      await ours({ content });
+      const { code, out } = await run(BEGIN);
+      expect(code, out).toBe(0);
+      expect(out).toContain(ALONE);
+      expect(await asked()).toEqual([]);
+    });
+
+    it.each([
+      "ps",
+      "container",
+      "image",
+    ])("leaves it while Docker can't say what it has (%s)", async (what) => {
+      await ours();
+      const { code, out } = await run(
+        `eval "real_$(declare -f docker)"; docker() { [[ "$1" != ${what} || "$*" == *LastTagTime* ]] || return 1; real_docker "$@"; }; ${BEGIN}`,
+      );
+      expect(code, out).toBe(0);
+      expect(await asked()).toEqual([]);
+    });
+
+    it("knows the images of the releases before, which Docker keeps", async () => {
+      const { whole } = await ours();
+      const old = `caddy:2.0-alpine@${digest("old")}`;
+      const older = `postgres:17@${digest("older")}`;
+      // One that a container had when work began, and one that this installer had downloaded.
+      await writeFile(path.join(work, FILE), `this-start ${BOOT + 60}\n${older}\n`);
+      await add("containers", `routing ${INSTALLATION} - ${old}`);
+      await run(BEGIN);
+      const record = path.join(work, ".main.docker-images");
+      expect((await readFile(record, "utf8")).split("\n")).toEqual(
+        expect.arrayContaining([old, older]),
+      );
+      expect(await readFile(record, "utf8")).not.toContain(OWN);
+      await has(by(whole), OWN, by(old), by(older));
+      await writeFile(path.join(work, "containers"), "");
+      const [half] = (await pinned()) as [string];
+      await cutOff(half);
+      const { code, out } = await run(BEGIN);
+      expect(code, out).toBe(0);
+      expect(out).not.toContain(ALONE);
+      expect(await asked()).toEqual([LETS_GO]);
+    });
   });
 
   it("is still known after another run had the lock, which the server starts by itself", async () => {

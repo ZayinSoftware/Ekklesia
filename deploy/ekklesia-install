@@ -8994,6 +8994,7 @@ docker_work_begins() {
     printf '%s %s\n' "$boot" "$(date +%s)" >"$file"
   fi
   images_missing "${@:2}" >>"$file"
+  docker_images_recorded "$file"
   sync -- "$file"
 }
 
@@ -9015,9 +9016,10 @@ images_missing() {
 
 # docker_after_power_cut <file> <when the work began>: what that work may have left half saved goes: the
 # images it was without. Whatever a container uses stays (Docker refuses to remove it): it was on the disk
-# before the container was made (images_on_disk, run_step).
+# before the container was made (images_on_disk, run_step). So does an image that came since the server's
+# start: it is whole, and somebody else may be about to use it.
 docker_after_power_cut() {
-  local file="$1" since="$2" image made builder_name="${builder_name:-ekklesia-install}"
+  local file="$1" since="$2" image made started builder_name="${builder_name:-ekklesia-install}"
   say "This server went off while Docker was at work: what may be half saved is made again."
   # The installer's builder with its cache, unless another installation is building with it now.
   if [[ -d "$etc_root" ]] && try_builder_lock; then
@@ -9033,12 +9035,15 @@ docker_after_power_cut() {
     esac
     release_builder_lock
   fi
+  started="$(server_started)"
   while IFS= read -r image; do
     # The installation's own was on the disk before its step was recorded.
-    [[ "$image" == "${image_tag:-}" && -n "$(step_recorded_inputs image 2>/dev/null)" ]] ||
-      docker image rm "$image" >/dev/null 2>&1 || true
+    [[ "$image" != "${image_tag:-}" || -z "$(step_recorded_inputs image 2>/dev/null)" ]] || continue
+    made="$(docker image inspect --format '{{.Metadata.LastTagTime}}' "$image" 2>/dev/null)" || made=""
+    made="$(date -d "${made:-@0}" +%s 2>/dev/null)" || made=0
+    ((made >= started)) || docker image rm "$image" >/dev/null 2>&1 || true
   done < <(sed 1d "$file")
-  docker_forget_layers "$file" "$since"
+  docker_forget_downloads "$since"
 }
 
 # installation_images: every image that an installation downloads, and its own.
@@ -9048,77 +9053,122 @@ installation_images() {
   dns_image_tag 2>/dev/null || true
 }
 
-# docker_forget_layers <file> <when the work began>: the layers of this work's own images that the power cut
-# off while they were unpacked. containerd keeps them with their download for hours, and the next download of
-# that image would build on them. Docker writes on each layer it downloads which image it is for, and an image
-# that was built here names its own. A layer that is anybody else's, that can't be told, or that an image in
-# Docker has, stays. An unfinished download is left alone: Docker lets go of it by itself, hours later.
-docker_forget_layers() {
-  local file="$1" began started store name key info made ref removed=yes
-  local -A ours=() kept=()
-  local -a keys=() left=()
-  [[ "$2" =~ ^[0-9]+$ ]] && type -P ctr >/dev/null || return 0
-  began="$(date -u -d "@$2" +%Y-%m-%dT%H:%M:%S)" || return 0
-  started="$(date -u -d "@$(sed -n 's/^btime //p' /proc/stat)" +%Y-%m-%dT%H:%M:%S)" || return 0
-  store="$(docker info --format '{{.Driver}}' 2>/dev/null)" || return 0
-  name="$(layers_in_docker)" || return 0
-  while read -r name; do [[ -z "$name" ]] || kept["$name"]=1; done <<<"$name"
-  # An image that is downloaded by its digest, and each layer of one that was built.
-  while read -r name; do ours["$name"]=1; done < <(sed -n '1d; s/.*@\(sha256:[0-9a-f]*\)$/\1/p' "$file" && layers_built_here)
-  while read -r key; do
-    name="${key##* }"
-    [[ -z "${kept[$name]-}" ]] || continue
-    info="$(ctr --namespace moby snapshots --snapshotter "$store" info "$key" 2>/dev/null)" || continue
-    made="$(sed -n 's/^ *"Created": "\([^".Z]*\).*/\1/p' <<<"$info")"
-    ref="$(sed -n 's/^ *"containerd.io\/snapshot\/cri.image-ref": "\([^"]*\)".*/\1/p' <<<"$info")"
-    ref="${ref:-"$name"}"
-    [[ -z "${ours[${ref##*@}]-}" || "$made" < "$began" || ! "$made" < "$started" ]] || left+=("$key")
-  done < <(ctr --namespace moby snapshots --snapshotter "$store" ls 2>/dev/null |
-    sed -n 's/^\(sha256:[0-9a-f]*\|extract-[^ ]* sha256:[0-9a-f]*\)[[:space:]].*/\1/p')
-  # From the highest down: containerd refuses to remove what a container or another layer stands on.
-  while [[ -n "$removed" ]]; do
-    removed="" keys=(${left[@]+"${left[@]}"}) left=()
-    for key in ${keys[@]+"${keys[@]}"}; do
-      if ctr --namespace moby snapshots --snapshotter "$store" rm "$key" >/dev/null 2>&1; then removed=yes; else left+=("$key"); fi
-    done
-  done
+# docker_forget_downloads <when the work began>: Docker's holds on what it was downloading or loading when the
+# power failed. It keeps them for hours, and the next download would be built on their half saved layers. A
+# hold doesn't say whose it is, so it is let go only where everything in Docker is this installation's or its
+# setup's, and nobody is downloading now. containerd then removes, itself and in one go, what nothing holds
+# any more. Whoever takes one of those layers in this moment holds it, and it stays: no layer is ever removed
+# from here, as that would not look who has it.
+docker_forget_downloads() {
+  local since="$1" started hold made labels holds now=""
+  local -a left=()
+  [[ "$since" =~ ^[0-9]+$ ]] && type -P ctr >/dev/null || return 0
+  started="$(server_started)"
+  holds="$(ctr --namespace moby leases ls 2>/dev/null)" || return 0
+  while read -r hold made labels; do
+    # A container's own has no end.
+    [[ "$labels" == *containerd.io/gc.expire=* ]] || continue
+    made="$(date -d "$made" +%s 2>/dev/null)" || made="$started"
+    if ((made >= started)); then now=yes; elif ((made >= since)); then left+=("$hold"); fi
+  done <<<"$holds"
+  ((${#left[@]})) || return 0
+  if [[ -z "$now" ]] && docker_is_ours_alone; then
+    ctr --namespace moby leases delete --sync "${left[@]}" >/dev/null 2>&1 || true
+  else
+    say "Something else uses Docker on this server too, so a download that was cut off there was left as it is. Docker lets go of it by itself some hours later. If this can't go on until then, run \`docker image prune\` while nothing else is downloading, and try again." >&2
+  fi
 }
 
-# layers_in_docker: the layers of every image that Docker has. It fails when Docker doesn't say.
-layers_in_docker() {
-  local images image
-  local -a layers=()
-  images="$(docker image ls --quiet --no-trunc 2>/dev/null | sort -u)" || return 1
-  for image in $images; do
-    image="$(docker image inspect --format '{{range .RootFS.Layers}}{{.}} {{end}}' "$image" 2>/dev/null)" || return 1
-    read -ra layers <<<"$image"
-    layer_names ${layers[@]+"${layers[@]}"}
+# server_started: when this server was started, in seconds since 1970.
+server_started() { sed -n 's/^btime //p' /proc/stat; }
+
+# docker_is_ours_alone: whether Docker has nothing but this installation's and its setup's: every container
+# and every image, by its label or by the installer's own record of what it downloaded, and everything that
+# containerd keeps, as part of one of those. A digest says what an image is, and not whose: so one thing that
+# can't be told is enough for a no, and so is a Docker that doesn't say.
+docker_is_ours_alone() {
+  local ids id name about labelled
+  local -A ours=()
+  while read -r id; do ours["$id"]=1; done < <(images_of_ours)
+  ids="$(docker ps --all --quiet --no-trunc 2>/dev/null)" || return 1
+  for id in $ids; do
+    about="$(docker container inspect --format "{{index .Config.Labels \"${ID_LABEL}\"}} {{index .Config.Labels \"org.ekklesia.build\"}}" "$id" 2>/dev/null)" || return 1
+    [[ -n "${install_id:-}" && "$about" == "$install_id "* || "$about" == *" setup" ]] || return 1
   done
+  labelled="$(docker image ls --quiet --no-trunc --filter label=org.ekklesia.build=setup 2>/dev/null &&
+    docker image ls --quiet --no-trunc --filter "label=${ID_LABEL}=${install_id:-none}" 2>/dev/null)" || return 1
+  ids="$(docker image ls --quiet --no-trunc 2>/dev/null)" || return 1
+  for id in $ids; do
+    [[ $'\n'"$labelled"$'\n' != *$'\n'"$id"$'\n'* ]] || continue
+    about="$(docker image inspect --format '{{range .RepoTags}}{{.}} {{end}}{{range .RepoDigests}}{{.}} {{end}}' "$id" 2>/dev/null)" || return 1
+    for name in ${about:-unnamed}; do [[ -n "${ours[$name]-}" ]] || return 1; done
+  done
+  about="$(ctr --namespace moby content ls 2>/dev/null)" || return 1
+  { images_of_ours | sed 's/.*@/part /' && descriptions_of_ours "$about" && printf '%s\n' "$about"; } | awk '
+    $1 == "part" { part[$2] = 1; next }
+    $1 == "description" { whole[$2] = 1; next }
+    $1 !~ /^sha256:/ { next }
+    {
+      there[$1] = 1
+      for (rest = $0; match(rest, /gc\.ref\.content[^=]*=sha256:[0-9a-f]+/); rest = substr(rest, RSTART + RLENGTH)) {
+        name = substr(rest, RSTART, RLENGTH)
+        sub(/.*=/, "", name)
+        of[++refs] = $1
+        has[refs] = name
+      }
+    }
+    END {
+      # An image is ours by its description, and so is a list of images that names it. All that ours are
+      # made of is too.
+      do {
+        more = 0
+        for (i = 1; i <= refs; i++) if (whole[has[i]] && !whole[of[i]]) more = whole[of[i]] = 1
+      } while (more)
+      do {
+        more = 0
+        for (i = 1; i <= refs; i++) if ((whole[of[i]] || part[of[i]]) && !part[has[i]]) more = part[has[i]] = 1
+      } while (more)
+      for (name in there) if (!whole[name] && !part[name]) exit 1
+    }'
 }
 
-# layers_built_here: the layers of the images that this installation or its setup built, from the
-# descriptions that containerd has: small, and not downloaded from anywhere.
-layers_built_here() {
+# descriptions_of_ours <containerd's list of contents>: the descriptions among them of the images that this
+# installation or its setup built. They are small, and were not downloaded from anywhere.
+descriptions_of_ours() {
   local digest size rest description
-  local -a layers=()
   while read -r digest size rest; do
-    [[ "$digest" == sha256:* && "$size" =~ ^[0-9.]+k?B$ && "$rest" != *distribution.source* ]] || continue
+    [[ "$digest" == sha256:* && "$size" =~ ^[0-9.]+(k|Ki)?B$ && "$rest" != *distribution.source* ]] || continue
     description="$(ctr --namespace moby content get "$digest" 2>/dev/null | tr -d ' \n\000')" || continue
     [[ "$description" == *"\"${ID_LABEL}\":\"${install_id:-none}\""* || "$description" == *'"org.ekklesia.build":"setup"'* ]] || continue
-    read -ra layers < <(sed -n 's/.*"diff_ids":\[\([^]]*\)\].*/\1/p' <<<"$description" | tr -d '"' | tr , ' ') || true
-    layer_names ${layers[@]+"${layers[@]}"}
-  done < <(ctr --namespace moby content ls 2>/dev/null)
+    printf 'description %s\n' "$digest"
+  done <<<"$1"
 }
 
-# layer_names [diff ID...]: containerd's names of an image's layers, the lowest first. Each stands for all
-# below it too.
-layer_names() {
-  local diff name=""
-  for diff in "$@"; do
-    [[ -z "$name" ]] || diff="sha256:$(printf '%s %s' "$name" "$diff" | sha256sum | cut -d ' ' -f 1)"
-    name="$diff"
-    printf '%s\n' "$name"
-  done
+# docker_images_file: the installer's own record of the images it had downloaded for this installation, each
+# as Docker names it. Kept from one release to the next: Docker keeps the older ones too.
+docker_images_file() { printf '%s.docker-images' "${lock_file%.lock}"; }
+
+# images_of_ours: that record, with what this release downloads.
+images_of_ours() {
+  { cat -- "$(docker_images_file)" 2>/dev/null || true; installation_images; } |
+    sed -n 's/^\([^@]*[^@:/]\):[^@:/]*@\(sha256:[0-9a-f]\{64\}\)$/\1@\2/; /^[^@]*@sha256:[0-9a-f]\{64\}$/p' | sort -u
+}
+
+# docker_images_recorded <docker_work_begins's file>: what that work may download, and what this installation's
+# containers and its builder were made from, are in the record.
+docker_images_recorded() {
+  local file id builder_name="${builder_name:-ekklesia-install}"
+  file="$(docker_images_file)"
+  [[ -d "${file%/*}" ]] || return 0
+  {
+    cat -- "$file" 2>/dev/null || true
+    sed 1d "$1"
+    {
+      [[ -z "${install_id:-}" ]] || docker ps --all --quiet --no-trunc --filter "label=${ID_LABEL}=${install_id}" 2>/dev/null || true
+      [[ "$(builder_state 2>/dev/null)" != ours ]] || builder_container
+    } | while read -r id; do docker container inspect --format '{{.Config.Image}}' "$id" 2>/dev/null || true; done
+  } | sed -n '/@sha256:[0-9a-f]\{64\}$/p' | sort -u >"${file}.next"
+  mv -fT "${file}.next" "$file"
 }
 
 # images_on_disk <compose command> [service or option of `up`...]: what those services start from,
@@ -23144,6 +23194,7 @@ command_discard() {
     rm -rf -- "$directory"
   done
   docker_work_done "$(docker_work_file)"
+  rm -f -- "$(docker_images_file)"
   # The lock file stays, empty: removing it while holding its lock would let a run that opened it before the
   # removal and one that creates it again afterwards both believe they hold the instance's lock.
   say "Discarded. The image ${image_tag} is kept; remove it with \`docker image rm ${image_tag}\` when nothing uses it."
