@@ -103,9 +103,9 @@ isn't in the building, and would be a reason to put off updates.
 
 | | |
 | --- | --- |
-| **Which** | An installation that its own record already shows as public when it is updated to the first release with this refusal. It keeps that one way in, at exactly the host names it has |
-| **What it keeps** | Updates never close it, and a run that was cut off is finished. After a restore or a move it comes back at exactly the names that the backup had while it was public |
-| **What is new, and refused** | Another name, another way in, a private installation that becomes public, a backup from a private one that is restored as public, and a tunnel that was removed on purpose |
+| **Which** | An installation that its own record already shows as public when it is updated to the first release with this refusal. It keeps its way in, at exactly the host names it has |
+| **What it keeps** | Updates never close it, and a run that was cut off is finished. After a restore or a move it comes back at exactly the names that the backup had while it was public. Only then may the way in be another one, because the new server may need it |
+| **What is new, and refused** | Another name, another way in on the same server, a private installation that becomes public, a backup from a private one that is restored as public, and a tunnel that was removed on purpose |
 | **What it may be used for** | What such an installation can do today: one owner's Account, and no module with people's information. No release opens more there before 0161 is built. What the installer and Doctor check for a public path (0104 §6, 0109) stays required. The conditions below aren't checked there yet, and open findings apply to it as they did before. The guide and the release notes say so |
 | **When it ends** | With the release that has 0161. From then on it is held to the same conditions as a new one. If one isn't met, the public address closes, its settings are kept, and the Dashboard goes on working inside the building. 0161 can't make this exception longer |
 | **What proves it** | For each way in: an update from the release before, a restore and a move bring it back at its own names, each refusal above holds, and with 0161 it closes where a condition isn't met |
