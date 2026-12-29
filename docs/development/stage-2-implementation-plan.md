@@ -501,13 +501,16 @@ security fixes from the maintainer's private register.
   limits), and it ends with 0.2.16: from then on it meets the same conditions, or closes. Until 27b, an
   installation has either a public Dashboard with the owner's Account alone, or staff Accounts and a
   private one. What is tested:
-  - **With 0.2.14, the exception:** on real virtual servers, a published 0.2.13 that is public through the
-    church's own proxy is updated, moved and restored, and comes back at its own names each time. Another name, a
-    private installation that becomes public, a private one's backup restored as public, and a removed tunnel
-    are refused. The other ways in are tested with stand-ins for Cloudflare and for the certificate authority.
+  - **With 0.2.14,** the installer's own tests, with stand-ins for Cloudflare and for the certificate
+    authority: an installation that is recorded as public goes on through every way in, and a restore opens at
+    exactly its names. Another name, a private installation that becomes public, a private one's backup restored
+    as public, and a removed tunnel are refused. On virtual servers, a published 0.2.13 for the church's own
+    network is updated and restored.
   - **With 0.2.16, before a new address can open:** each way in for real, with a Cloudflare account and a
-    publicly trusted certificate. An installation that was public before closes where a condition isn't met,
-    keeps its settings and works inside the building, and stays open where all are met.
+    publicly trusted certificate. An installation that has been public since 0.2.13 is updated, moved and
+    restored on virtual servers and comes back at its own names each time. It closes where a condition isn't
+    met, keeps its settings and works inside the building, and stays open where all are met. The maintainer
+    says that no such installation exists today (2026-12-29), so 0.2.14 doesn't wait for this.
 - **Four tasks come before something they need by their own entries.** Two are only cut into independent
   parts. Two need a decision first, and nothing of them is built before it is accepted:
 
