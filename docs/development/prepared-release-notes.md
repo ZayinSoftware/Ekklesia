@@ -1067,9 +1067,10 @@ server again, and a page that was closed goes on where it was.
 
 - **Only at church** needs no domain, no Cloudflare and nothing on the internet: phones and computers on
   the church's network open `church.local`, and each has to trust the installation's certificate once.
-- **Anywhere** goes through Cloudflare or through the church's router.
-- **What the church already runs,** a web server, a tunnel or names of its own, stays the church's: the
-  page shows what to add there, and changes nothing.
+- **Anywhere** comes later (*An address that opens from anywhere comes later*, above). A church that is
+  public already gets its own address back when it is restored or moved.
+- **What the church already runs** for its own network, a web server or names of its own, stays the
+  church's: the page shows what to add there, and changes nothing.
 - **Just trying it out** asks nothing.
 
 **Restoring** asks for the kit, finds the newest backup, and brings everything back on an empty server.
@@ -1097,3 +1098,15 @@ it, and only while setup is open.
 
 No migration. The API gains the setup page's own routes for a platform owner; no permission or module
 contract changes.
+
+## A module release asks for one approval
+
+**For module maintainers:** the shared release workflow asked three times for each release. It now asks
+once, after every check has passed and before anything is written, and the run's summary shows what you
+approve. The title and notes are published exactly as shown there: a draft release written on GitHub no
+longer supplies them, so type them when you run the workflow, or edit the notes once it is published. A
+module gets this when it moves its pin in `ci/release-tool.env` to this release. Before that,
+make its `release-app` environment and put the release App's key there: *Moving from three approvals to
+one* in `docs/module-development/releasing.md`. Without it, a release stops before anything is built.
+
+No migration, and no API, permission, or module contract changes.
