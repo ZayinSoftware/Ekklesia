@@ -15987,6 +15987,30 @@ claims_look() (
   fi
 )
 
+# claims_moved_run: the last run of the server that let go of the installation, when that is what the share's
+# newest claim says. Read from the restore's own mount.
+claims_moved_run() (
+  claims_key_value="$(restore_chosen_file etc/claims.key)" || exit 1
+  install_id="${restore_chosen[installation]}"
+  claims_root="$(restore_mount_point)"
+  claims_read && ((claim_unchecked == 0)) && [[ "${claim[state]-}" == released ]] || exit 1
+  printf '%s' "${claim[run]}"
+)
+
+# restore_moved_run: a takeover that was given no run goes on with the one that a move ended with
+# (ADR 0136 §4). It is the newest, also when the clock of a server before it was ahead, by which a run is
+# named. One that isn't whole on the share any more is passed over, with why.
+restore_moved_run() {
+  local run newest
+  [[ "$restore_mode" == takeover && -z "$restore_run$restore_compromised_from" ]] || return 0
+  newest="${restore_chosen[run]}"
+  run="$(claims_moved_run)" || return 0
+  [[ "$run" != "$newest" && -n "${restore_found[$run]-}" ]] || return 0
+  ! restore_examine "$run" || return 0
+  restore_passed_over+=("${run}: ${restore_problem}")
+  restore_examine "$newest" || die "run ${newest} is not a restore source any more: ${restore_problem}. Nothing was changed."
+}
+
 # restore_claims_check: a takeover's look before anything is made. A server that still runs keeps taking
 # what people enter, which this run does not hold: refused, unless --even-if-running says to go on.
 restore_claims_check() {
@@ -24448,6 +24472,7 @@ restore_mounted() {
   restore_key_value=""
   say "Step 0: choosing the run, read directly from the share with R."
   restore_choose_run
+  restore_moved_run
   restore_read_anchors
   restore_kit_repositories
   if ((!restore_plan)) && [[ "$restore_mode" == takeover && -z "$restore_compromised_from" ]]; then
