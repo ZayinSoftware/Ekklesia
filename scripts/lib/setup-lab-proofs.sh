@@ -29,8 +29,10 @@ no_secrets() {
 # what seals it. It adds; a row that was there is still there as it was.
 own_rows='^ekklesia_core_security_audit(_link|_checkpoint)? '
 
-# same_data <what> <rows before> <rows after> [more]: the same rows are there, and with `more`, which is for
-# a server that went on, others besides. It says which rows aren't, never what is in them.
+# same_data <what> <rows before> <rows after> [<plan>]: the same rows are there, and no others but the audit's.
+# After an upgrade, whose plan that is (`upgrade --plan`), so is the record of each migration that the plan named,
+# by its checksum, and nothing else: what a migration may add besides has to be said here first. It says which rows
+# aren't as they should be, never what is in them.
 same_data() {
   local work="$2.compared" others="and no others"
   [[ -s "$2" && -s "$3" ]] || lab_fail "$1: there are no rows to compare."
@@ -38,17 +40,31 @@ same_data() {
   LC_ALL=C comm -23 "$2" "$3" >"$work/missing"
   LC_ALL=C comm -13 "$2" "$3" >"$work/new"
   grep -vE "$own_rows" "$work/new" >"$work/extra" || true
-  if [[ "${4-}" == more ]]; then
-    others="$(wc -l <"$work/new") new ones beside them"
-    : >"$work/extra"
-  elif [[ -s "$work/new" ]]; then
-    others="$(wc -l <"$work/new") that the audit wrote about it, and no others"
+  [[ ! -s "$work/new" ]] || others="$(wc -l <"$work/new") that the audit wrote about it, and no others"
+  if [[ -n "${4-}" ]]; then
+    planned_migrations "$4" >"$work/planned" || lab_fail "$1: its plan doesn't say which migrations it has."
+    sed -n 's/^ekklesia_core_migrations //p' "$work/extra" | jq -r '"\(.identity) \(.checksum)"' | LC_ALL=C sort >"$work/recorded"
+    diff "$work/planned" "$work/recorded" >&2 || lab_fail "$1: the migrations it recorded are not the ones of its plan."
+    sed -i '/^ekklesia_core_migrations /d' "$work/extra"
+    others="$(grep -cE "$own_rows" "$work/new" || true) that the audit wrote about it, $(wc -l <"$work/planned") planned migrations, and no others"
   fi
   [[ ! -s "$work/missing" && ! -s "$work/extra" ]] || {
     rows_told "$work/missing" "$work/new" >&2
     lab_fail "$1: $(wc -l <"$work/missing") rows are missing or not as they were, and $(wc -l <"$work/extra") are there that were not."
   }
   pass "$1: all $(wc -l <"$2") rows are there, ${others}"
+}
+
+# planned_migrations <plan>: name and checksum of each one that is pending, as the installer's plan says them
+# (upgrade_checks), and as many as it says there are. Fails when it says neither them nor that there are none.
+planned_migrations() {
+  local said count planned
+  said="$(sed -nE "s/^.*'s migration plan for the database: (nothing to apply\.|([0-9]+) migration\(s\) to apply,.*)\$/\2./p" "$1")"
+  [[ "$said" =~ ^([0-9]*)\.$ ]] || return 1
+  count="${BASH_REMATCH[1]:-0}"
+  planned="$(sed -nE 's/^ *- \[pending\] ([^ ]+) sha256=([0-9a-f]+)$/\1 \2/p' "$1" | LC_ALL=C sort)"
+  (($(grep -c . <<<"$planned") == count)) || return 1
+  [[ -z "$planned" ]] || printf '%s\n' "$planned"
 }
 
 # rows_told <missing> <new>: the first of them by table and id. Of one that is on both sides, the columns

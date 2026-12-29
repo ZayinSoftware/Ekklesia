@@ -73,8 +73,17 @@ stores=(
 # elsewhere is left out: a share is not this server's.
 places=(/etc /home /opt/ekklesia /root /run /tmp /usr/local /var)
 
+# open_in <file or directory>: what in it others than root can read or change. Where they can't pass, there is
+# nothing for them behind it; a directory that they can pass, and not list, is as closed as each thing in it.
+# Fails when that can't be told of all of it. mine is root's own group, or `none`.
+open_in() {
+  local closed=(! -perm /077)
+  [[ "$mine" == none ]] || closed=("(" ! -perm /077 -o -group "$mine" ! -perm /007 ")")
+  find "$1" -user "$(id -u)" "${closed[@]}" -prune -o -type d -user "$(id -u)" ! -perm /066 -o -print 2>/dev/null
+}
+
 secrets() {
-  local one name status=0 store allowed=() found="" looked=0
+  local one name keeps said mine others open status=0 store allowed=() found="" looked=0
   work="$(mktemp -d "$root/run/lab-secrets.XXXXXXXX")"
   trap 'rm -rf -- "${work:?}"' EXIT
   umask 077
@@ -109,29 +118,39 @@ secrets() {
   }
   look "the journal" journalctl --no-pager
   look "the arguments of a program" ps -eo args
-  # its_log <container>: its log, in "$work/log". Fails when the container is gone, as one that ended
-  # meanwhile is, such as a backup's. While Docker removes it, it is still there and says nothing any more.
-  its_log() {
+  # Each container's log, of those that keep one. One that ended meanwhile, as a backup's does, goes with its log.
+  # Only Docker's list says so: whatever else can't be told of a container is nothing that was looked at.
+  docker ps --all --quiet --no-trunc >"$work/containers" || no "Docker doesn't say what is there"
+  while IFS= read -r one; do
+    name="container ${one:0:12}" said=""
     for _ in {1..60}; do
-      ! docker logs "$1" >"$work/log" 2>&1 || return 0
-      docker inspect "$1" >/dev/null 2>&1 || return 1
+      if keeps="$(docker inspect --format '{{.HostConfig.LogConfig.Type}} {{.Name}}' "$one" 2>/dev/null)" && [[ "$keeps" == ?*" /"?* ]]; then
+        name="${keeps#* }"
+        [[ "$keeps" != "none "* ]] || said=nothing
+        [[ -n "$said" ]] || ! docker logs "$one" >"$work/log" 2>&1 || said=log
+      fi
+      [[ -z "$said" ]] || break
+      docker ps --all --quiet --no-trunc >"$work/there" || no "Docker doesn't say what is there"
+      grep -qxF -- "$one" "$work/there" || { said=gone && break; }
       sleep 1
     done
-    no "it can't be read: the log of ${name#* }"
-  }
-  docker ps --all --quiet >"$work/containers" || no "Docker doesn't say what is there"
-  while IFS= read -r one; do
-    # Some keep none.
-    name="$(docker inspect --format '{{.HostConfig.LogConfig.Type}} {{.Name}}' "$one" 2>/dev/null)" || continue
-    [[ "$name" != "none "* ]] || continue
-    ! its_log "$one" || look "the log of ${name#* }" cat "$work/log"
+    [[ -n "$said" ]] || no "it can't be read: the log of ${name}"
+    [[ "$said" != log ]] || look "the log of ${name}" cat "$work/log"
   done <"$work/containers"
 
+  # Root's own group is root alone, as long as nobody else is in it.
+  mine="$(id -g)"
+  others="$(getent group "$mine" | cut -d : -f 4)$(getent passwd | awk -F : -v group="$mine" -v me="$(id -u)" '$4 == group && $3 != me')" ||
+    no "it can't be told who is in root's group"
+  [[ -z "$others" ]] || mine=none
   for store in "${stores[@]}" "$@"; do
     # Unquoted, for its pattern.
     for one in "$root"$store; do
       [[ -e "$one" ]] || continue
-      [[ -z "$(find "$one" -maxdepth 0 \( ! -user "$(id -un)" -o -perm /066 \))" ]] || no "others than root can read ${one}"
+      # Again, when something in it was removed meanwhile.
+      open="$(open_in "$one" || { sleep 1 && open_in "$one"; } || { sleep 1 && open_in "$one"; })" ||
+        no "it can't be told who can read ${one}"
+      [[ -z "$open" ]] || no "others than root can read ${open%%$'\n'*}"
       allowed+=(-path "$one" -prune -o)
     done
   done

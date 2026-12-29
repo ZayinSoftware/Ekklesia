@@ -164,7 +164,7 @@ describe("what the runs take for proven", () => {
       "docker",
       [
         'case "$*" in',
-        `"ps --all --quiet") echo 1 ;;`,
+        `"ps --all --quiet --no-trunc") echo 1 ;;`,
         `"ps --all --format {{.Names}}") ${fails.includes("containers") ? "exit 1" : `sed "s/ .*//" "${server}/said/containers"`} ;;`,
         `"ps "*) ${answer("containers")} ;;`,
         `"inspect --format {{range"*) printf "com.docker.compose.project.%s\\n" "config_files /a.yaml,/b.yaml" "working_dir /" "environment_file /compose.env" ;;`,
@@ -342,26 +342,123 @@ describe("what the runs take for proven", () => {
         status: 1,
       });
     }
-    // One that Docker is removing says nothing any more, and is gone a moment later, with its log.
-    says();
-    const docker = path.join(server, "bin", "docker");
-    writeFileSync(
-      docker,
-      `#!/usr/bin/env bash
-case "$*" in
-"logs "*) echo >>"${server}/said/tried"; exit 1 ;;
-"inspect 1") (($(wc -l <"${server}/said/tried") < 3)); exit ;;
-esac
-${readFileSync(docker, "utf8")}`,
-    );
-    expect(prove("no_secrets first").status).toBe(0);
-    expect(readFileSync(path.join(server, "said/tried"), "utf8")).toBe("\n\n\n");
     says();
     rmSync(path.join(server, "etc/ekklesia/main/env/ekklesia.env"));
     expect(prove("no_secrets first").output).toContain("the installation's settings can't be read");
     expect(prove("lab_known() { return 1; }; no_secrets first").output).toBe(
       "FAIL: it can't be said what first must not keep.\n",
     );
+  });
+
+  it("leaves a container out only when Docker lists it no more, or says that it keeps no log", () => {
+    /** Docker with these answers first, counting how often its list was asked for. */
+    const docker = (
+      ...first: string[]
+    ): { output: string; status: number | null; lists: number } => {
+      says();
+      rmSync(path.join(server, "said/lists"), { force: true });
+      const file = path.join(server, "bin/docker");
+      const lists = `"${server}/said/lists"`;
+      writeFileSync(
+        file,
+        `#!/usr/bin/env bash
+[[ "$*" != "ps --all --quiet --no-trunc" ]] || echo >>${lists}
+asked() { [[ ! -f ${lists} ]] && echo 0 || wc -l <${lists}; }
+case "$*" in
+${first.join("\n")}
+esac
+${readFileSync(file, "utf8")}`,
+      );
+      const { output, status } = prove("no_secrets first");
+      return {
+        lists: readFileSync(path.join(server, "said/lists"), "utf8").length,
+        output,
+        status,
+      };
+    };
+    const inspect = '"inspect --format {{.HostConfig"*)';
+    const list = '"ps --all --quiet --no-trunc")';
+    const failed = (what: string) => ({
+      output: `FAIL: what first keeps: it can't be read: the log of ${what}\n`,
+      status: 1,
+    });
+    // One that Docker is removing says nothing any more, and is gone a moment later, with its log.
+    const gone = `${list} (($(asked) >= 4)) || echo 1; exit ;;`;
+    expect(docker('"logs "*) exit 1 ;;', gone)).toMatchObject({ lists: 4, status: 0 });
+    expect(docker(`${inspect} exit 1 ;;`, gone)).toMatchObject({ lists: 4, status: 0 });
+    // While it is listed, whatever can't be told of it isn't known.
+    expect(docker(`${inspect} exit 1 ;;`)).toMatchObject(failed("container 1"));
+    expect(docker(`${inspect} exit ;;`)).toMatchObject(failed("container 1"));
+    expect(docker('"logs "*) exit 1 ;;')).toMatchObject(failed("/ekklesia-main-api-1"));
+    // Nor when the list itself doesn't come the second time.
+    expect(
+      docker(`${inspect} exit 1 ;;`, `${list} (($(asked) >= 2)) && exit 1; echo 1; exit ;;`),
+    ).toMatchObject({
+      output: "FAIL: what first keeps: Docker doesn't say what is there\n",
+      status: 1,
+    });
+    // One that keeps no log says so, and isn't asked for it.
+    expect(
+      docker(`${inspect} echo "none /somebody"; exit ;;`, '"logs "*) exit 1 ;;'),
+    ).toMatchObject({ lists: 1, status: 0 });
+  });
+
+  it("leaves a place out only when nobody but root can reach what is in it", () => {
+    const store = "etc/ekklesia/main/env";
+    const kept = `${store}/ekklesia.env`;
+    const mode = (file: string, bits: number): void => chmodSync(path.join(server, file), bits);
+    const look = (): { output: string; status: number | null } => prove("no_secrets first");
+    const open = (file: string) => ({
+      output: `FAIL: what first keeps: others than root can read ${path.join(server, file)}\n`,
+      status: 1,
+    });
+    mode(kept, 0o600);
+    expect(look().status).toBe(0);
+    // Whoever can't pass the directory finds nothing in it.
+    mode(kept, 0o644);
+    expect(look().status).toBe(0);
+    // Whoever can pass it, finds what they know the name of.
+    mode(store, 0o711);
+    expect(look()).toEqual(open(kept));
+    mode(kept, 0o600);
+    expect(look().status).toBe(0);
+    put(`${store}/more/deep/key`, "the-other-long-password");
+    mode(`${store}/more/deep/key`, 0o604);
+    mode(`${store}/more/deep`, 0o711);
+    mode(`${store}/more`, 0o711);
+    expect(look()).toEqual(open(`${store}/more/deep/key`));
+    mode(`${store}/more`, 0o700);
+    expect(look().status).toBe(0);
+    for (const bits of [0o755, 0o704, 0o702]) {
+      mode(store, bits);
+      expect(look(), bits.toString(8)).toEqual(open(store));
+    }
+    mode(store, 0o700);
+    // Root's group is root alone only while nobody else is in it.
+    mode(store, 0o750);
+    program("getent", '[[ "$1" != group ]] || echo "root:x:0:"');
+    expect(look().status).toBe(0);
+    program("getent", '[[ "$1" != group ]] || echo "root:x:0:somebody"');
+    expect(look()).toEqual(open(store));
+    program(
+      "getent",
+      '[[ "$1" != group ]] || { echo "root:x:0:"; exit; }; echo "somebody:x:4711:$(id -g):::"',
+    );
+    expect(look()).toEqual(open(store));
+    program("getent", "exit 2");
+    expect(look().output).toContain("it can't be told who is in root's group");
+    rmSync(path.join(server, "bin/getent"));
+    mode(store, 0o700);
+    expect(look().status).toBe(0);
+    // A look that fails is no closed door, whatever it said before.
+    program(
+      "find",
+      `[[ "$1" != */${store} ]] || exit 1\nexec "$(PATH="\${PATH#*:}" type -P find)" "$@"`,
+    );
+    expect(look()).toEqual({
+      output: `FAIL: what first keeps: it can't be told who can read ${path.join(server, store)}\n`,
+      status: 1,
+    });
   });
 
   it("has data back only when it is the same, both ways", () => {
@@ -383,9 +480,8 @@ ${readFileSync(docker, "utf8")}`,
     expect(extra).toMatchObject({ status: 1 });
     expect(extra.output).toContain('new: a_role "3"');
     expect(extra.output).not.toContain("secret words");
-    expect(compare([...before, row("a_role", "3", "Choir")], "more").status).toBe(0);
-    expect(compare([before[0] ?? ""], "more").status).toBe(1);
-    const changed = compare([before[0] ?? "", row("a_role", "2", "secret words")], "more");
+    expect(compare([before[0] ?? ""]).status).toBe(1);
+    const changed = compare([before[0] ?? "", row("a_role", "2", "secret words")]);
     expect(changed.status).toBe(1);
     expect(changed.output).toContain("missing: a_role 2, not alike in name");
     expect(changed.output).not.toContain("secret words");
@@ -395,6 +491,89 @@ ${readFileSync(docker, "utf8")}`,
     expect(prove('same_objects it "$LAB_ROOT/before" "$LAB_ROOT/before"').status).toBe(0);
     put("after", `${before.join("\n")}\nanother\n`);
     expect(prove('same_objects it "$LAB_ROOT/before" "$LAB_ROOT/after"').status).toBe(1);
+  });
+
+  it("takes nothing new after an upgrade but the audit's rows and the migrations of its plan", async () => {
+    const row = (table: string, more: object): string => `${table} ${JSON.stringify(more)}`;
+    const role = row("a_role", { id: "1", name: "Ushers" });
+    const audit = row("ekklesia_core_security_audit_checkpoint", { number: 7 });
+    const migration = (identity: string, checksum: string): string =>
+      row("ekklesia_core_migrations", { applied_order: 25, identity, checksum });
+    const next = migration("core:0024-next", "bb");
+    const other = migration("calendar:0002-more", "cc");
+    // As the installer says it (upgrade_checks).
+    const says = (words: string): string =>
+      `  ✓ Release 0.2.14's migration plan for the database: ${words}`;
+    const one = `${says("1 migration(s) to apply, which you confirm with the upgrade:")}
+      Migration plan (24 applied, 1 pending, 0 approval-blocked):
+      - [pending] core:0024-next sha256=bb
+`;
+    const none = `${says("nothing to apply.")}\n`;
+    const upgraded = (
+      plan: string,
+      ...added: string[]
+    ): { output: string; status: number | null } => {
+      put("before", `${role}\n`);
+      put("after", `${[role, ...added].sort().join("\n")}\n`);
+      put("plan", `Upgrade plan for instance main\n${plan}Ready to upgrade.\n`);
+      return prove('same_data it "$LAB_ROOT/before" "$LAB_ROOT/after" "$LAB_ROOT/plan"');
+    };
+    expect(upgraded(none, audit)).toEqual({
+      output:
+        "PASS: it: all 1 rows are there, 1 that the audit wrote about it, 0 planned migrations, and no others\n",
+      status: 0,
+    });
+    expect(upgraded(one, audit, next).output).toBe(
+      "PASS: it: all 1 rows are there, 1 that the audit wrote about it, 1 planned migrations, and no others\n",
+    );
+    // Something new that nobody planned, wherever it is.
+    for (const plan of [none, one]) {
+      const planned = plan === one ? [next] : [];
+      const extra = upgraded(plan, ...planned, row("a_role", { id: "3", name: "secret words" }));
+      expect(extra).toMatchObject({ status: 1 });
+      expect(extra.output).toContain('new: a_role "3"');
+      expect(extra.output).toContain("0 rows are missing or not as they were, and 1 are there");
+      expect(extra.output).not.toContain("secret words");
+      expect(upgraded(plan, ...planned, other).status).toBe(1);
+    }
+    // A migration that wasn't planned, that is another one by then, or that isn't there.
+    for (const [plan, ...added] of [
+      [none, next],
+      [one, migration("core:0024-next", "dd")],
+      [one, audit],
+      [one, next, migration("core:0024-next", "bb").replace("25", "26")],
+    ] as const) {
+      const { output, status } = upgraded(plan, ...added);
+      expect(status).toBe(1);
+      expect(output).toContain(
+        "FAIL: it: the migrations it recorded are not the ones of its plan.",
+      );
+    }
+    // A plan that doesn't say it, or not all of it.
+    for (const plan of [
+      "",
+      `${says("2 migration(s) to apply, which you confirm with the upgrade:")}
+      - [pending] core:0024-next sha256=bb
+`,
+      "  ✗ Release 0.2.14's migration plan for the database could not be made\n",
+    ]) {
+      expect(upgraded(plan, next)).toEqual({
+        output: "FAIL: it: its plan doesn't say which migrations it has.\n",
+        status: 1,
+      });
+    }
+    // The words are the installer's own.
+    const installer = await read("deploy/ekklesia-install");
+    for (const words of [
+      "'s migration plan for the database: ${pending} migration(s) to apply,",
+      "'s migration plan for the database: nothing to apply.",
+      "/^Migration plan \\(|^- \\[(pending|approval-blocked)\\] /",
+    ]) {
+      expect(installer).toContain(words);
+    }
+    expect(await read("core/src/cli/migration-report.ts")).toContain(
+      "`- [${entry.status}] ${entry.identity} sha256=${entry.checksum}`",
+    );
   });
 
   it("knows which release the setup line has to choose, from GitHub's list alone", () => {

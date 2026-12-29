@@ -313,29 +313,138 @@ describe("a claim", () => {
     expect((await running.run(verdict)).output).toBe("here 4 new-server\n");
   });
 
-  it("goes on by its own when it can't say which claims were there beside it", async () => {
+  /** Both files of a claim, away from the share, or there again. */
+  const pairs = (share: string) => {
+    const there = path.join(share, CLAIMS);
+    const move = async (from: string, to: string, numbers: number[]) => {
+      await mkdir(to, { recursive: true });
+      for (const number of numbers)
+        for (const one of ["claim", "outcome"])
+          await rename(
+            path.join(from, `0000000${number}.${one}`),
+            path.join(to, `0000000${number}.${one}`),
+          );
+    };
+    return {
+      lose: (...numbers: number[]) => move(there, `${there}-lost`, numbers),
+      back: (...numbers: number[]) => move(`${there}-lost`, there, numbers),
+    };
+  };
+  const VERDICT = `answers[BACKUP_SHARE]="$(recorded_backup share)"; claims_check; echo "$claims_verdict \${claim[number]} \${claim[name]}"`;
+
+  it("gives way to no claim that was gone already when it made its own, and is there again", async () => {
+    const { old, new: next, share } = await moved();
+    await old.claim("in-charge", "backups");
+    await old.claim("in-charge", "backups");
+    const { lose, back } = pairs(share);
+    // The share had lost the second one. What took over since knows only that a number is missing.
+    await lose(2);
+    await next.claim("in-charge", "restore");
+    expect((await next.run(VERDICT)).output).toBe("here 4 new-server\n");
+    expect(await next.state("known")).toMatch(
+      /^4:1-sha256:[0-9a-f]{64},3-sha256:[0-9a-f]{64},4-sha256:[0-9a-f]{64}$/u,
+    );
+    // An older copy of the share is put back, which had it.
+    await lose(3, 4);
+    await back(2);
+    for (let look = 0; look < 2; look += 1) {
+      const tick = await next.run(TICK);
+      expect(tick.code, tick.output).toBe(0);
+      expect(await next.installation.lines("calls")).toEqual([]);
+      expect(await next.installation.exists("etc/fenced")).toBe(false);
+      expect((await next.run(VERDICT)).output).toBe("damaged 4 new-server\n");
+    }
+    expect((await next.run("status_claims")).output).toContain(
+      "claims are missing on the backup share",
+    );
+    // Nor can it tell of one that was made since: a person has to say who runs.
+    await lose(2);
+    await rm(path.join(old.installation.work, "state/claims"));
+    await old.claim("in-charge", "restore");
+    expect((await next.run(VERDICT)).output).toBe("damaged 4 new-server\n");
+
+    // Beside its own claim it was there before, so then nothing is missing any more.
+    await rm(path.join(share, CLAIMS, "00000002.claim"));
+    await rm(path.join(share, CLAIMS, "00000002.outcome"));
+    await back(2, 3, 4);
+    expect((await next.run(VERDICT)).output).toBe("here 4 new-server\n");
+    expect(await next.state("known")).toMatch(
+      /^4:1-sha256:.{64},2-sha256:.{64},3-sha256:.{64},4-/u,
+    );
+    await lose(3, 4);
+    expect((await next.run(VERDICT)).output).toBe("damaged 4 new-server\n");
+    await lose(2);
+    await rm(path.join(old.installation.work, "state/claims"));
+    await old.claim("in-charge", "restore");
+    expect((await next.run(VERDICT)).output).toBe("elsewhere 2 old-server\n");
+  });
+
+  it("knows a claim that it can't read or check now as little as one that is gone", async () => {
+    const { old, new: next, share } = await moved();
+    await old.claim("in-charge", "backups");
+    const second = path.join(share, CLAIMS, "00000002.claim");
+    const whole = await readFile(second);
+    await writeFile(second, "half of it");
+    await next.run(
+      'claims_root="$(backup_mount_point)"; claims_read; claims_make in-charge restore',
+    );
+    expect((await next.run(VERDICT)).output).toBe("here 3 new-server\n");
+    expect(await next.state("known")).toMatch(/^3:1-sha256:.{64},3-sha256:.{64}$/u);
+    const { lose } = pairs(share);
+    await lose(3);
+    await writeFile(second, whole);
+    expect((await next.run(VERDICT)).output).toBe("damaged 3 new-server\n");
+  });
+
+  it("still knows what the share lost before it claimed once more, and what was given up", async () => {
+    const { old, new: next, share } = await moved();
+    // Given up, before the next one was taken.
+    await writeFile(path.join(share, CLAIMS, "00000002.claim"), "");
+    await mkdir(path.join(share, CLAIMS, "00000002.outcome"));
+    await old.claim("in-charge", "backups");
+    await next.claim("in-charge", "restore");
+    expect((await next.run(VERDICT)).output).toBe("here 4 new-server\n");
+    const { lose, back } = pairs(share);
+    await lose(3, 4);
+    const past = new Date(Date.now() - 200_000);
+    await utimes(path.join(share, CLAIMS, `${await old.id()}.alive`), past, past);
+    const sure = await next.run("claims_old_off=1; claims_first");
+    expect(sure.code, sure.output).toBe(0);
+    expect((await next.run(VERDICT)).output).toBe("here 5 new-server\n");
+    expect(await next.state("known")).toMatch(
+      /^5:1-sha256:.{64},2-void,3-sha256:.{64},4-sha256:.{64},5-sha256:.{64}$/u,
+    );
+    // The one before its own, from the copy that had it.
+    await lose(5);
+    await back(3);
+    expect((await next.run(VERDICT)).output).toBe("damaged 5 new-server\n");
+    // Another one under that number is later.
+    await lose(3);
+    await rm(path.join(old.installation.work, "state/claims"));
+    await old.claim("in-charge", "restore");
+    expect((await next.run(VERDICT)).output).toBe("elsewhere 3 old-server\n");
+  });
+
+  it("asks the share again for what it didn't say of the claims there", async () => {
     const { old, new: next, share } = await moved();
     await next.claim("in-charge", "restore");
     const file = path.join(next.installation.work, "state/claims");
-    const verdict = `answers[BACKUP_SHARE]="$(recorded_backup share)"; claims_check; echo "$claims_verdict \${claim[number]} \${claim[name]}"`;
-    // The share didn't say all of them when this server looked: it asks again at its next look.
     const forget = async () =>
       writeFile(file, (await readFile(file, "utf8")).replace(/^known=.*\n/mu, ""));
     await forget();
+    // The first one's content doesn't come.
     await next.run(
-      `timeout() { [[ "$*" != *sha256sum* ]] || return 124; command timeout "$@"; }; ${verdict}`,
+      `timeout() { [[ "$*" != *head*00000001.claim ]] || return 124; command timeout "$@"; }; ${VERDICT}`,
     );
     expect(await next.state("known")).toBeUndefined();
-    expect((await next.run(verdict)).output).toBe("here 2 new-server\n");
-    expect(await next.state("known")).toMatch(/^2:sha256:[0-9a-f]{64},sha256:[0-9a-f]{64}$/u);
+    expect((await next.run(VERDICT)).output).toBe("here 2 new-server\n");
+    expect(await next.state("known")).toMatch(/^2:1-sha256:[0-9a-f]{64},2-sha256:[0-9a-f]{64}$/u);
     await forget();
-    for (const number of [1, 2])
-      for (const one of ["claim", "outcome"])
-        await rm(path.join(share, CLAIMS, `0000000${number}.${one}`));
+    await pairs(share).lose(1, 2);
     await rm(path.join(old.installation.work, "state/claims"));
     await old.claim("in-charge", "restore", "2099-01-01T00:00:00Z");
     // That one is later. But nothing here shows it, so a person has to say who runs.
-    expect((await next.run(verdict)).output).toBe("damaged 2 new-server\n");
+    expect((await next.run(VERDICT)).output).toBe("damaged 2 new-server\n");
     expect(await next.state("known")).toBeUndefined();
   });
 
@@ -377,10 +486,33 @@ describe("a claim", () => {
     await next.claim("in-charge", "restore");
     expect(await verdict()).toBe("elsewhere 2 2 f");
     const outcome = path.join(share, CLAIMS, "00000002.outcome");
+    const state = path.join(old.installation.work, "state/claims");
+    // As a server finds it that never saw it count.
     await rm(outcome);
+    await rm(state);
     expect(await verdict()).toBe("here 1 2");
     await mkdir(outcome);
     expect(await verdict()).toBe("here 1 2 d");
+  });
+
+  it("is still what counts when its number is there again, taken but not decided, or given up", async () => {
+    const { old, new: next, share } = await moved();
+    await next.claim("in-charge", "restore");
+    const verdict = `answers[BACKUP_SHARE]="$(recorded_backup share)"; claims_check; echo "$claims_verdict \${claim[number]} \${claim[name]}"`;
+    expect((await next.run(verdict)).output).toBe("here 2 new-server\n");
+    // The share lost it. Somebody else took the number since, and was cut off before its claim counted.
+    const number = path.join(share, CLAIMS, "00000002");
+    await rm(`${number}.outcome`);
+    await writeFile(`${number}.claim`, "");
+    expect((await next.run(verdict)).output).toBe("damaged 2 new-server\n");
+    await mkdir(`${number}.outcome`);
+    expect((await next.run(verdict)).output).toBe("damaged 2 new-server\n");
+    expect((await next.run(TICK)).code).toBe(0);
+    expect(await next.installation.exists("etc/fenced")).toBe(false);
+    // Once another one counts, it does.
+    await rm(path.join(old.installation.work, "state/claims"));
+    await old.claim("in-charge", "restore");
+    expect((await next.run(verdict)).output).toBe("elsewhere 3 old-server\n");
   });
 
   it("is never taken for missing when the share cannot be read, and one that is gone is reported", async () => {
