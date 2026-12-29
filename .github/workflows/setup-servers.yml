@@ -16,8 +16,8 @@ on:
 permissions: {}
 
 concurrency:
-  group: setup-servers-${{ github.ref }}
-  cancel-in-progress: true
+  group: setup-servers-${{ github.sha }}
+  cancel-in-progress: false
 
 jobs:
   servers:
