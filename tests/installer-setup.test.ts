@@ -3715,8 +3715,11 @@ docker() {
     [[ "$*" != *LastTagTime* ]] || echo "$(($(server_started) - 86400))"
     return ;;
   "version "*) return 0 ;;
-  # Looking is no work.
+  # Looking is no work, nor is finding out that this is the server's own.
   "volume ls") return 0 ;;
+  "info "*) echo "the-docker-here $WORK/docker"; return ;;
+  "volume create") mkdir -p "$WORK/docker/volumes/$3"; return ;;
+  "volume rm") [[ "$3" != ekklesia-here-* ]] || { rmdir "$WORK/docker/volumes/$3"; return; } ;;
   esac
   printf 'docker %s\\n' "$*" >>"$WORK/did"
   # The name is written down by then, for whoever comes after a power cut.
@@ -3770,7 +3773,7 @@ command_open --development`;
     await images(image, "somebody/website:latest", "postgres:18");
     await writeFile(
       path.join(work, "home", "docker-work"),
-      `the-start-before 1800000000\n${image}\n`,
+      `the-start-before 1800000000 the-docker-here\n${image}\n`,
     );
     await writeFile(path.join(work, "home", "builder"), `${before}\n`);
     expect((await run(own)).code).toBe(0);
