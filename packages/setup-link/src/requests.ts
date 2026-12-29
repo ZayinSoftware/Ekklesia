@@ -528,6 +528,8 @@ export interface SetupState {
   readonly old?: OldServer;
   /** Since when a silent one gives no sign of life, when that is known. */
   readonly heard?: string;
+  /** Whether an address that opens from anywhere can be chosen (ADR 0160 §3). */
+  readonly anywhere?: true;
 }
 
 const OLD_SERVERS = ["off", "running", "stops", "agreed", "silent", "switched-off"] as const;
@@ -540,8 +542,20 @@ const OLD_SERVERS = ["off", "running", "stops", "agreed", "silent", "switched-of
 export type OldServer = (typeof OLD_SERVERS)[number];
 
 export function readSetupState(value: unknown): SetupState | undefined {
-  const { address, backup, details, heard, job, old, place, problem, reach, stage, step } =
-    record(value) ?? {};
+  const {
+    address,
+    anywhere,
+    backup,
+    details,
+    heard,
+    job,
+    old,
+    place,
+    problem,
+    reach,
+    stage,
+    step,
+  } = record(value) ?? {};
   if (!(STAGES as readonly unknown[]).includes(stage)) {
     return undefined;
   }
@@ -560,6 +574,7 @@ export function readSetupState(value: unknown): SetupState | undefined {
     ...(isMoment(backup) ? { backup } : {}),
     ...((OLD_SERVERS as readonly unknown[]).includes(old) ? { old: old as OldServer } : {}),
     ...(isMoment(heard) ? { heard } : {}),
+    ...(anywhere === true ? { anywhere } : {}),
   };
 }
 

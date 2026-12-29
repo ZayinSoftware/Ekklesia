@@ -264,6 +264,14 @@ describe("what the server says", () => {
       stage: "kit",
     });
     expect(readSetupState({ place: "", stage: "ready" })).toEqual({ stage: "ready" });
+    // Only a plain yes is one.
+    expect(readSetupState({ anywhere: true, stage: "start" })).toEqual({
+      anywhere: true,
+      stage: "start",
+    });
+    for (const anywhere of [false, "true", 1, null]) {
+      expect(readSetupState({ anywhere, stage: "start" })).toEqual({ stage: "start" });
+    }
   });
 
   it("holds no link but to a site", () => {

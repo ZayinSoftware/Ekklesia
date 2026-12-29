@@ -33,10 +33,33 @@ afterEach(() => {
 const wait = (ms: number) => act(async () => vi.advanceTimersByTimeAsync(ms));
 
 async function anywhere(): Promise<void> {
-  await startNew();
+  await startNew({ anywhere: true });
   await choose("cloudflare");
   await press("Continue");
 }
+
+describe("in a release that can't be opened from anywhere yet (ADR 0160 §3)", () => {
+  const anywhereChoice = () =>
+    container.querySelector<HTMLInputElement>('input[value="cloudflare"]') ?? undefined;
+
+  it("says that it comes later, and can't be chosen", async () => {
+    await startNew();
+    expect(anywhereChoice()?.disabled).toBe(true);
+    expect(anywhereChoice()?.closest("label")?.textContent).toBe("AnywhereComes later");
+    await choose("cloudflare");
+    expect(button("Continue")?.disabled).toBe(true);
+    // The other two are as they were.
+    await choose("church");
+    await press("Continue");
+    expect(heading()).toBe("Name at church");
+  });
+
+  it("is a choice like the others in a development build", async () => {
+    await startNew({ anywhere: true });
+    expect(anywhereChoice()?.disabled).toBe(false);
+    expect(text()).not.toContain("later");
+  });
+});
 
 describe("through Cloudflare", () => {
   it("asks for a key, shows the web address it opens, and takes a name there", async () => {
