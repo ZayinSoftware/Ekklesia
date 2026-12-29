@@ -170,7 +170,7 @@ backup() {
   local log="${lab_evidence}/$1-backup-$2.log" end=$((SECONDS + 15 * 60 * lab_patience))
   until installer "$1" backup >"$log" 2>&1; do
     if ((SECONDS >= end)) || ! grep -q " holds instance main's lock" "$log"; then
-      lab_fail "the backup of $1 failed."
+      lab_fail "the backup of $1 failed: $(tail -n 5 "$log")"
     fi
     sleep 5
   done
@@ -359,8 +359,10 @@ cut_off() {
   in_charge "$2" grace.local
   pass "$1 stopped by itself as soon as it could read the storage again"
 
-  # Its copy is older than what the other one made since, and that is seen with that one off, too.
-  backup "$2" newer
+  # Its copy is older than what the other one made since, and that is seen with that one off, too. What came
+  # back there is beside that server's own older copy, so it has another name.
+  lab_wait 15 "$2 has a backup of its own" \
+    lab_run "$2" 'grep -q "^last-success=" /var/lib/ekklesia/main-2/backup-status' </dev/null
   lab_power_off "$2"
   sleep 200
   ! installer "$1" move --back --old-server-off --confirm main >"${lab_evidence}/$1-back.log" 2>&1 ||
