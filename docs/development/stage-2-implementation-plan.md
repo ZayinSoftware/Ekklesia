@@ -35,7 +35,8 @@
   The maintainer approved an order that brings People and Roster into use first. Which release carries
   which task is in [the releases up to 0.3.0](#the-releases-up-to-030). No requirement of this plan is
   removed or weakened. The privacy work of ADRs 0154 to 0157 is part of this plan: task 53 has five
-  slices, and task 48a is new. A note here that follows one of those ADRs applies once it is accepted.
+  slices, and task 48a is new. 0156 and 0157 aren't written yet: what follows them here applies once each
+  is accepted.
 - **Task 24a complete, 2026-11-30.** ADR 0101 and its three implementation pull requests (#308,
   #312, #316) are merged, each with post-merge CI on `main` passing, and #271 is closed
   ([24a](#24a-password-security-policy)). The rest of Stage 2.5a, the installer and operational
@@ -462,8 +463,8 @@ the publication of Core 0.2.12 (2026-12-01; ADR 0137, 2026-12-25; ADR 0140, 2026
 50, 51 and 53 start then too (ADR 0140).
 
 Milestones M5, M6, and M7 depend on M4 but not on each other except where a task says so, and may
-overlap. M8's tasks 49–52 run early, during M3 and M4 (see M8). M8's tasks 47 and 48 need M6's task 38, because deactivation and deletion are
-gap-opening paths.
+overlap. M8's tasks 49–52 run early, during M3 and M4 (see M8). M8's task 48 needs M6's task 38, because deletion is a gap-opening path.
+*(Corrected 2026-12-28: task 47 was named here too. It opens no gap, and its own entry never listed 38.)*
 
 ### The releases up to 0.3.0
 
@@ -474,7 +475,7 @@ security fixes from the maintainer's private register.
 
 | Release | Tasks of this plan | Beside them, in Core | What modules can do from it |
 | --- | --- | --- | --- |
-| **0.2.14** | — | Setup in the browser; the Dashboard module installer (ADR 0143) | — |
+| **0.2.14** | — | Setup in the browser; the Dashboard module installer (ADR 0143); a public path to the Dashboard is refused until 0161 is built (ADR 0160 §3) | — |
 | **0.2.15** | 50, 51, 56a | The platform's update from the Dashboard (ADR 0152); manifest 11; a database user for each module (ADR 0153) | — |
 | **0.2.16** | First parts of 26a and 26d | The new look (ADRs 0145 to 0147); the conditions for a public address (ADR 0161); signed-in devices (#310) | — |
 | **0.2.17** | 20–24, 46, 52, 53a–53d | Public events for a church's website | **People** is built, with invented people only |
@@ -498,9 +499,19 @@ security fixes from the maintainer's private register.
 - **The Dashboard's public address** stays closed until ADR 0161's conditions are met there. Until 27b, an
   installation has either a public Dashboard with the owner's Account alone, or staff Accounts and a
   private one.
-- **37 and 38 are built before 27b and refused until after it and activation.** Building them first changes
-  the order in ADR 0078, and the one-time link changes parts of ADRs 0079 and 0083. Each gets a decision
-  of its own before the release that needs it.
+- **Four tasks come before something they need by their own entries.** Two are only cut into independent
+  parts. Two need a decision first, and nothing of them is built before it is accepted:
+
+  | Task | What it needs | How it is met |
+  | --- | --- | --- |
+  | **56b**, first part, 0.2.22 | 34, for the addresses that enrollment stores | Its first part covers the columns that exist then, and needs only 51. Its test fails when any task, 31 and 34 included, adds a plaintext personal column that isn't in the register |
+  | **35**, first part, 0.2.23 | 34 | Its first part offers the steps to an Account from an accepted invitation (32), as ADRs 0075 §6 and 0079 §5 already say. After public registration they come with 34 |
+  | **29 and 30**, 0.2.18, and all of enrollment after them | 26d | They need 26d's first part and the administrator's removal, not passkeys. ADR 0131 is still Proposed, and says so in §13 before it is accepted. The one-time link for staff changes ADRs 0079 and 0083 §2: a decision of its own |
+  | **37 and 38**, 0.2.20 | 27b | Built before it, and refused in production until 27b and activation. That changes ADR 0078's order: a decision of its own |
+
+- **What stays refused in production, whatever the numbers say:** invitations and public registration until
+  activation (D5); a module's `sensitive` and `safeguarding` permissions until activation, and until
+  their use is audited and shown (41, 42); encrypted files until 54. Each has a test that calls the server directly.
 - **Production and 0.3.0** don't wait for each other.
 
 ## 4. Tasks
@@ -1707,8 +1718,9 @@ enrollable through `admin:enroll-initial`.
   §8): mail, or the reset that works without a delivery provider, and is refused without one.
 - **Database:** additive Core identity tables and columns for the second steps, by migration.
 - **Tests:** ADR 0131 §14.
-- **Ships separately:** yes, each pull request. Tasks 29–34 (enrollment) come after it, so they can
-  offer two-step from their first version.
+- **Ships separately:** yes, each pull request. Tasks 29–34 (enrollment) come after its first part and the
+  administrator's removal, so they offer two-step from their first version. Passkeys add to it
+  (ADR 0160; ADR 0131 §13, still Proposed, says so before it is accepted).
 
 #### 27. The cutover, in two pull requests
 
@@ -1825,7 +1837,9 @@ references to "task 28" still resolve.
 #### 35. Post-registration steps and module context
 
 - **Objective:** ADR 0075 slice 5 and ADR 0079 step 6: the extension point People will use.
-- **Needs:** tasks 11 and 34.
+- **In two parts (ADR 0160):** first for an Account from an accepted invitation, with the module's context;
+  then the same after public registration. Neither changes ADR 0075's or 0079's contract.
+- **Needs:** tasks 11 and 32 for the first part, and 34 for the second.
 - **Tests:** ADR 0079 step 6's list; the template module demonstrates a step.
 - **Ships separately:** yes. It satisfies the exit criterion "a stable extension/linking contract
   exists for People".
@@ -2020,7 +2034,10 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
   - **56b**: the register of Core's plaintext personal fields in Settings → Data and `pnpm doctor`, and
     the test that every plaintext personal column in Core's schema is in it. Invitation and
     registration addresses are already sealed by tasks 31 and 34.
-- **Needs:** 56a: nothing. 56b: tasks 34 and 51.
+- **56b in two parts (ADR 0160):** first the register, its page and check, and the test, for every column
+  there is then; after task 34, what enrollment stores. The test runs in CI from the first part on, so no
+  task adds a plaintext personal column outside the register.
+- **Needs:** 56a: nothing. 56b: task 51 for the first part, and 34 for the second.
 - **Ships separately:** yes.
 
 #### 57. Settings → Data

@@ -8,7 +8,11 @@
   - [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md), rule 9, and
     [0140](0140-module-work-and-encryption-tasks-start-once-0-2-12-is-published.md) §4: when the rest of
     Track A, Core's Stage 2 work from milestone M4 on, may begin;
-  - [0137](0137-module-work-starts-once-0-2-11-is-published.md) §4: Track B's priority order.
+  - [0137](0137-module-work-starts-once-0-2-11-is-published.md) §4: Track B's priority order;
+  - [0104](0104-installer-networking-proxy-paths-and-exposure.md) §6,
+    [0109](0109-api-managed-cloudflare-tunnel.md) and
+    [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md) §6, until 0161 is built only: a supported
+    installation gets no public path to the Dashboard (§3).
 - Leaves unchanged:
   - 0137 §2 and §3: Stage 2.5a's open checks are due before the first real church installation goes into
     use, and until then no installation holds a church's real data or runs its services;
@@ -20,8 +24,6 @@
     [0152](0152-the-platform-is-updated-from-the-dashboard.md)), until 0163 changes a part of it;
   - every requirement of Stages 1, 2 and 2.5, and of 0.3.0. This moves work. It drops none.
 - Related: [0084](0084-database-roles-migration-authority-and-module-trust.md) (what a module can reach),
-  [0104](0104-installer-networking-proxy-paths-and-exposure.md) and
-  [0109](0109-api-managed-cloudflare-tunnel.md) (public addresses),
   [0154](0154-privacy-is-a-property-of-the-platform.md) and
   [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (privacy).
 
@@ -82,8 +84,24 @@ way around, no permission that is only for now, and no incomplete record.
 
 ### 3. Before the Dashboard has a public address
 
-It stays private until 0161 is accepted and built. 0161 decides how Ekklesia checks the conditions. It has
-to keep at least these:
+**Until 0161 is accepted and built, no supported installation can give its Dashboard a public address.**
+That is refused, not advised against. Setup in the browser ships before 0161 does, so it doesn't offer
+*Anywhere* yet and says that it comes later, and the installer refuses to open a public path in every way
+it has:
+
+- its own proxy, a proxy on this server, and one on another machine, with `PRIVATE=no`;
+- a tunnel that Ekklesia makes, and one that the church made.
+
+- **Test installations** can still open these paths, so that they are proved to work. They are the ones made
+  as development installations (`COMPOSITION=development`), which is recorded when they are made, never
+  comes from a normal setup, and can't be turned into a release's. They hold invented information only.
+- **An installation that already has a public path** keeps it for now: it can be upgraded, and comes back at
+  its address after a restore or a move. For each of the ways above, 0161 says what is checked first there,
+  and what happens when a condition isn't met.
+- **What Ekklesia can't see,** it can't refuse: a router, or a church's own proxy on another machine that is
+  open to the internet. It refuses what it opens itself, and checks what this server shows.
+
+0161 decides how Ekklesia checks the conditions. It has to keep at least these:
 
 - **No open security finding that applies to a public address.** The maintainer's private register says
   which ones do, whichever release brings the fix. A new finding counts as one until somebody has checked
@@ -116,10 +134,14 @@ sign-in, such as a list of published events, get their own rule in their own dec
   going back to an older release. A release that doesn't know these rules is refused, and where it can't be
   shown that no keyholder was ever named, one counts as named. After a restore, neither the backup nor the
   copy off the server shows it, because just that entry may be missing (0155 §11).
-- **Two copies of the history that contradict each other after a restore** (0155 §11) are settled by the same
-  rule: by two different keyholders whom neither copy disputes, never by whoever restored, and by no wait.
-  Until then nobody gets access or a keyholder's part from either copy. 0162 says how keyholders are named
-  where there are none, or none beyond dispute, also after a restore.
+- **Two copies of the history that contradict each other after a restore** (0155 §11) are settled by two
+  different keyholders, never by whoever restored, and by no wait. Both have to be shown to be keyholders by
+  evidence that is trusted: an anchor, or the part before the copies differ. That neither copy contradicts
+  them isn't enough. The same holds for every keyholder after a restore. **Where it can't be shown, no
+  permanent administration and no access to protected content comes back.**
+- **Naming keyholders again is a ceremony of its own,** which 0162 defines, with an authority that doesn't
+  come from the recovery. Temporary administration can't start it alone, can't choose who takes part, and
+  can't bring in anyone who then approves its permanence.
 - Whoever controls the host can still change the program or the database (0084, 0077 §6). The design says so.
 
 ### 5. Code is judged by what it can reach
@@ -132,8 +154,10 @@ owner, has to keep:
 - **One rule for everything that brings in code or an older state:** installing, updating and enabling a
   module, updating the platform, going back, restoring, and the installer's commands at the terminal.
   Signage counts the same as People.
-- **Once an installation may hold real people's information, nobody alone can bring in code that isn't a
-  verified, published release,** or go below the oldest release that the installation allows.
+- **A supported production installation only ever takes verified, published releases,** and none below the
+  oldest that it allows. No number of people can agree to anything else. Their agreement is asked for on top
+  of that check, and never takes its place. Development with invented information, apart from any church's
+  installation, is separate.
 - **None of these is a way to change who the keyholders are, what needs two people, the audit, or who may
   open what.** 0163 says how that is compared and refused, also after a restore.
 - **Agreement, where it is asked for, is checked outside the API's process,** which an installed module
@@ -163,7 +187,7 @@ nothing, and it changes no accepted decision beyond the parts named at the top.
 | 0164 | Asking separately whether encryption, the installation, a module, a workflow and protected files are ready, instead of one activation that opens all (amends 0083 §2) | Activation |
 | 0165 | Asking for the sign-in again before critical changes (task 26a) | 0.2.16 |
 
-Smaller ones get their number when they are written: how sessions are stored and ended, before 0.2.15; the
+Smaller ones get their number when they are written, and come before the code: how sessions are stored and ended, before 0.2.15; the
 ledger of destroyed keys, before task 51; the list of public events, before it ships; the one-time link for a staff
 Account, and building access requests and emergency access before the owner's path is gone while they stay
 refused, before the releases that bring them.
