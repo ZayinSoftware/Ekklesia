@@ -158,8 +158,9 @@ async function plan(
   return target.run([SETUP, SNAPSHOT, before, script].join("\n"), { answers: {} });
 }
 
+/** What was asked of anyone, but for which Docker it is that answers (docker_known). */
 async function contacted(target: Installation): Promise<string[]> {
-  return target.lines("contacted");
+  return (await target.lines("contacted")).filter((line) => !line.startsWith("docker info "));
 }
 
 async function leftovers(target: Installation): Promise<string[]> {
