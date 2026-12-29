@@ -147,9 +147,21 @@ setup_asks_anywhere() {
   case "${asked[ask]} ${asked[reach]-} ${asked[open]-}" in
   "reach cloudflare "* | "reach router "* | "reach tunnel "* | "reach server anywhere") return 0 ;;
   "cloudflare "*) [[ ! "$at" =~ ^(found|stopped)\ cloudflare$ ]] ;;
-  "router "* | "ports "*) [[ "$at" != "found router" || "${asked[address]}" != "$(setup_backup_fact hostname)" ]] ;;
+  "router "* | "ports "*) ! setup_asks_recorded_route ;;
   *) return 1 ;;
   esac
+}
+
+# setup_asks_recorded_route: whether a look at the router or the ports is for the address the backup had, by
+# the way it was reached.
+setup_asks_recorded_route() {
+  [[ "$(setup_fact stage) $(setup_fact reach)" == "found router" && "${asked[address]}" == "$(setup_backup_fact hostname)" ]]
+}
+
+# setup_router_files: the second name to look at, for files and pictures. A backup records its own, which
+# the restore uses whatever it is.
+setup_router_files() {
+  if setup_asks_recorded_route; then setup_backup_fact storage-hostname; else printf 'files.%s\n' "${asked[address]}"; fi
 }
 
 # setup_json_text <text>: as JSON, on one line, with anything that is not printable taken out.
@@ -411,7 +423,7 @@ request_router() {
     setup_refuse stage
     return 0
   }
-  found="$(setup_public_names "${asked[address]}" "files.${asked[address]}")" || {
+  found="$(setup_public_names "${asked[address]}" "$(setup_router_files)")" || {
     setup_refuse server
     return 0
   }
@@ -447,12 +459,13 @@ setup_trial_again() { setup_lock_take && setup_start_open && setup_trial_mine "$
 # certificate of each name, one through port 80 and the other through port 443, by the web server that
 # will be the installation's. What it gives is thrown away.
 request_ports() {
-  local image mine container trial="$setup_run/trial" files="files.${asked[address]}" until events="" port name reason
+  local image mine container trial="$setup_run/trial" files until events="" port name reason
   local -a said=()
   setup_start_open || {
     setup_refuse stage
     return 0
   }
+  files="$(setup_router_files)"
   setup_trial_end
   mine="$(openssl rand -hex 16)"
   printf '%s\n' "$mine" | write_file "$setup_run/trial.now" 600 root:root
