@@ -79,7 +79,8 @@ export type ModulesState =
 
 export interface ModuleInstallerTiming {
   readonly pollMs: number;
-  /** When to read again after a change: the server looks at what there is now once it is done. */
+  /** When to read again after a change, and after the page opens, which may be right after one: the
+   * server looks at what there is now once a change is done. */
   readonly rereadMs: readonly number[];
   readonly busyAfterMs: number;
   readonly longAfterMs: number;
@@ -407,7 +408,7 @@ export function useModuleInstaller(options: {
       }
     };
 
-    return { begin, load, lookAgain };
+    return { begin, load, loadLater, lookAgain };
   }, [config, onModulesChanged, timing]);
 
   useEffect(() => {
@@ -421,6 +422,7 @@ export function useModuleInstaller(options: {
   useEffect(() => {
     void [revision, view];
     void work.load();
+    work.loadLater();
   }, [revision, view, work]);
 
   return {
