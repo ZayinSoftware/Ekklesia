@@ -358,6 +358,19 @@ cut_off() {
   lab_wait 15 "$1 stops by itself" is_off "$1"
   in_charge "$2" grace.local
   pass "$1 stopped by itself as soon as it could read the storage again"
+
+  # Its copy is older than what the other one made since, and that is seen with that one off, too.
+  backup "$2" newer
+  lab_power_off "$2"
+  sleep 200
+  ! installer "$1" move --back --old-server-off --confirm main >"${lab_evidence}/$1-back.log" 2>&1 ||
+    lab_fail "$1 took the installation back with an older copy."
+  grep -q "there is a newer backup than this copy" "${lab_evidence}/$1-back.log" ||
+    lab_fail "$1 was kept from an older copy by something else: $(tail -n 1 "${lab_evidence}/$1-back.log")"
+  is_off "$1" || lab_fail "$1 runs again."
+  lab_power_on "$2"
+  in_charge "$2" grace.local
+  pass "$1 did not come back over a newer backup"
 }
 
 # The newest release that installs in the terminal alone. Whoever has it can upgrade to every later one.
@@ -486,6 +499,10 @@ ANSWERS
   lab_run "$1" 'git clone --quiet --depth 1 --branch main https://github.com/ZayinSoftware/Ekklesia.git /root/main' </dev/null
   lab_run "$1" "/root/main/deploy/ekklesia-install verify-release --release ${published} --into /root/ekklesia-${published} \
     --answers /root/answers.env" </dev/null >"$log" 2>&1 || lab_fail "release ${published} was not verified: $(tail -n 5 "$log")"
+  # What the registry doesn't give at once is asked for again, as whoever sits there would.
+  lab_run "$1" "image=\$(sed -n 's/^ *image: \(postgres:.*@sha256:[0-9a-f]*\)\$/\1/p' /root/ekklesia-${published}/deploy/compose.yaml)
+    for try in 1 2 3; do docker pull --quiet \"\$image\" && exit; sleep 15; done; exit 1" </dev/null >>"$log" 2>&1 ||
+    lab_fail "the database's image was not fetched: $(tail -n 5 "$log")"
   # The owner's password comes first. The recovery records wait for a terminal.
   printf '%s' 'seven quiet lanterns' | lab_run "$1" "$run install --answers /root/answers.env" >>"$log" 2>&1 || status=$?
   ((status == 3)) || lab_fail "release ${published} was not installed: $(tail -n 20 "$log")"

@@ -84,7 +84,7 @@ export function firstBackup(backups: InstallationSystem["backups"]): string | un
   }
 }
 
-/** What the Overview says while something is wrong with the backups (ADR 0135 §9). */
+/** What the Overview says while something is wrong with the backups, or nothing is known of them (ADR 0135 §9). */
 export interface BackupsNotice {
   readonly title: string;
   readonly text: string;
@@ -93,10 +93,17 @@ export interface BackupsNotice {
 }
 
 export function backupsNotice(
-  backups: InstallationSystem["backups"],
+  backups: InstallationSystem["backups"] | "unknown",
   now: Date,
   locale?: string,
 ): BackupsNotice | undefined {
+  if (backups === "unknown") {
+    return {
+      kit: false,
+      text: "The server didn't say how they are. This page keeps asking.",
+      title: "Backups not known",
+    };
+  }
   if (backups.state === "not-set-up") {
     return {
       kit: false,
@@ -105,6 +112,13 @@ export function backupsNotice(
     };
   }
   const { attention, badge, detail } = backupsFact(backups, now, locale);
+  if (backups.state === "not-reported") {
+    return {
+      kit: false,
+      text: `${detail} Check them on the server itself.`,
+      title: "Backups not reported",
+    };
+  }
   if (attention === undefined) {
     return undefined;
   }
