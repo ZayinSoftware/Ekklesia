@@ -314,6 +314,13 @@ describe("what the runs take for proven", () => {
 
   it("never takes a look that ended early for a clean one", () => {
     expect(prove("no_secrets first", false).output).toBe("FAIL: first can't be asked.\n");
+    // A code that nobody read is one that nobody looks for.
+    expect(
+      prove(`lab_known() { printf '%s\\n\\n%s\\n' ${secret} ${code}; }; no_secrets first`),
+    ).toEqual({
+      output: "FAIL: what first keeps: one of what to look for is empty\n",
+      status: 1,
+    });
     for (const [name, what] of [
       ["journal", "the journal"],
       ["args", "the arguments of a program"],

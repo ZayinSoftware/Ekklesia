@@ -489,10 +489,13 @@ function dashboard({ context, page, shot }, name) {
       await page.getByTestId("setup-continue").click();
       const link = page.getByTestId("setup-open");
       await link.waitFor({ timeout: 900_000 });
-      const [code] = /[A-Z2-9]{4}-[A-Z2-9]{4}/u.exec(
-        await page.getByTestId("setup-dialog").innerText(),
-      ) ?? [""];
-      await writeFile(file, `${await link.getAttribute("href")}\n${code}\n`);
+      // The dialog shows no code: its link carries it, as the one in a QR code does.
+      const href = (await link.getAttribute("href")) ?? "";
+      const [, first, second] = /\/([A-Z0-9]{4})-?([A-Z0-9]{4})$/u.exec(href) ?? [];
+      if (second === undefined) {
+        throw new Stopped("the Dashboard's link opens setup without its code");
+      }
+      await writeFile(file, `${href}\n${first}-${second}\n`);
     },
   };
 }
