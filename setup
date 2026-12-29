@@ -5,9 +5,25 @@
 #
 # This is only the first step: it fetches `main` from GitHub, over verified HTTPS and following no
 # redirect, and hands over to `deploy/ekklesia-setup start` there, which checks the server and verifies
-# the newest release. Everything is in one function that the last line calls, so a download that was cut
-# off runs nothing.
+# the newest release. Everything is in functions, and only the last line calls one, so a download that was
+# cut off runs nothing.
 set -euo pipefail
+
+# setup_apt <argument> ...: a new server updates itself soon after its first start. Apt's own timeout waits
+# for only one of its locks, so for the others it is tried again, as `deploy/ekklesia-setup` does.
+setup_apt() {
+  local said end=$((SECONDS + 600)) waits=""
+  until said="$(LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 \
+    apt-get --option DPkg::Lock::Timeout=600 "$@" 2>&1 >/dev/null </dev/null)"; do
+    if [[ $'\n'"$said" != *$'\n'"E: Could not get lock"* ]] || ((SECONDS >= end)); then
+      printf '%s\n' "$said" >&2
+      return 1
+    fi
+    [[ -n "$waits" ]] || echo "This server is updating itself. Setup goes on after that."
+    waits=yes
+    sleep 5
+  done
+}
 
 setup() {
   local from=https://github.com/ZayinSoftware/Ekklesia.git home=/opt/ekklesia missing=() package
@@ -23,9 +39,7 @@ setup() {
     dpkg-query --show --showformat '${db:Status-Status}' "$package" 2>/dev/null | grep -qx installed || missing+=("$package")
   done
   if ((${#missing[@]} > 0)); then
-    export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
-    { apt-get --option DPkg::Lock::Timeout=600 update &&
-      apt-get --option DPkg::Lock::Timeout=600 install --yes --no-remove "${missing[@]}"; } </dev/null >/dev/null || {
+    setup_apt update && setup_apt install --yes --no-remove "${missing[@]}" || {
       echo "What this server is missing could not be installed: ${missing[*]}." >&2
       return 1
     }

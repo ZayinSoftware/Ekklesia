@@ -3958,8 +3958,23 @@ curl() {
     }
     await writeFile(
       path.join(work, "bin", "apt-get"),
-      `#!/bin/bash\nprintf 'apt %s\\n' "\${*:3}" >>"${work}/did"\n[[ ! -f "${work}/no-apt" ]] || { echo "E: no network"; exit 100; }\n`,
+      `#!/bin/bash
+printf 'apt %s\\n' "\${*:3}" >>"${work}/did"
+[[ ! -f "${work}/no-apt" ]] || { echo "E: no network" >&2; exit 100; }
+# As a new server's own updates have it, for as many tries as the file has lines.
+[[ -s "${work}/updating" ]] || exit 0
+sed -i 1d "${work}/updating"
+echo "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 864 (apt-get)" >&2
+exit 100
+`,
       { mode: 0o755 },
+    );
+    await writeFile(
+      path.join(work, "bin", "sleep"),
+      `#!/bin/bash\necho "sleep $*" >>"${work}/did"\n`,
+      {
+        mode: 0o755,
+      },
     );
     await installer(
       `mkdir -p "\${*: -1}/deploy"; printf '#!/bin/bash\\necho "opened $*"\\n' >"\${*: -1}/deploy/ekklesia-setup"`,
@@ -4070,6 +4085,27 @@ curl() {
     await writeFile(path.join(work, "apt", "sources.list.d", "docker.list"), list);
     await start();
     expect(await readdir(path.join(work, "apt", "sources.list.d"))).toEqual(["docker.list"]);
+  });
+
+  it("waits while a new server updates itself", async () => {
+    await writeFile(path.join(work, "updating"), "1\n2\n");
+    const { err, out } = await start();
+    expect(err).toBe("");
+    expect(out).toContain("Checking this server ... it is updating itself ... ready.\n");
+    expect(await did()).toEqual([
+      "apt update",
+      "sleep 5",
+      "apt update",
+      "sleep 5",
+      "apt update",
+      `apt install --yes --no-remove ${DOCKER_PACKAGES}`,
+    ]);
+    // Not for ever.
+    await writeFile(path.join(work, "updating"), "1\n".repeat(9));
+    const late = await run(`${SERVER}\nsleep() { SECONDS=$((SECONDS + 300)); }\ncommand_start`);
+    expect(late.code).toBe(1);
+    expect(late.err).toMatch(/Docker could not be installed\. .*-start\.log says why/);
+    expect((await did()).slice(6)).toEqual(["apt update", "apt update", "apt update"]);
   });
 
   it.each([
@@ -4227,6 +4263,53 @@ curl() {
     expect(line).toContain("-c protocol.allow=never -c protocol.https.allow=always");
     expect(line).toContain("from=https://github.com/ZayinSoftware/Ekklesia.git ");
     expect(await did()).toEqual([]);
+  });
+
+  it("gets Git first, and waits for that too while a new server updates itself", async () => {
+    const line = (await readFile(path.join(checkout, "setup"), "utf8")).replace(
+      "home=/opt/ekklesia ",
+      `home=${work}/opt `,
+    );
+    for (const [name, does] of [
+      ["id", "echo 0"],
+      ["dpkg-query", `[[ "\${*: -1}" != git ]] && echo installed`],
+      ["git", `mkdir "\${*: -1}/deploy"; cp "${work}/bin/start" "\${*: -1}/deploy/ekklesia-setup"`],
+      ["start", 'echo "started: $*"'],
+    ] as const) {
+      await writeFile(path.join(work, "bin", name), `#!/bin/bash\n${does}\n`, { mode: 0o755 });
+    }
+    const paste = () =>
+      new Promise<{ code: number; err: string; out: string }>((resolve) => {
+        const child = execFile(
+          "/bin/bash",
+          ["-s", "--", "--development"],
+          { env: { PATH: `${path.join(work, "bin")}:${process.env.PATH}` } },
+          (error, out, err) => resolve({ code: error ? 1 : 0, err, out }),
+        );
+        child.stdin?.end(line);
+      });
+    await writeFile(path.join(work, "updating"), "1\n2\n");
+    expect(await paste()).toEqual({
+      code: 0,
+      err: "",
+      out: "This server is updating itself. Setup goes on after that.\nstarted: start --development\n",
+    });
+    expect(await did()).toEqual([
+      "apt update",
+      "sleep 5",
+      "apt update",
+      "sleep 5",
+      "apt update",
+      "apt install --yes --no-remove git",
+    ]);
+    // What waiting doesn't help with is said at once.
+    await writeFile(path.join(work, "no-apt"), "");
+    expect(await paste()).toEqual({
+      code: 1,
+      err: "E: no network\nWhat this server is missing could not be installed: git.\n",
+      out: "",
+    });
+    expect(await did()).toHaveLength(7);
   });
 });
 
