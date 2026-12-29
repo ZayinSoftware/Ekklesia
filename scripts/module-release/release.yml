@@ -9,9 +9,12 @@
 # What keeps it safe, in the order it is checked:
 #   * Only workflow_dispatch starts it. Who started the run, and who triggered this attempt, must both be
 #     listed in .github/release-maintainers.txt, on main (a dry run may be rehearsed on any branch).
+#   * The maintainer approves once, in `approve`, after `prepare` has proven the release and before
+#     anything is written: every job that writes or signs needs it. It runs in the `release` environment,
+#     which admits only main and waits for the maintainer, and holds nothing (nor does `approve-abandon`).
 #   * No job can write with its own token. The release App's token is minted only in `record`,
-#     `finalize` and `abandon`, and only `authorize` can sign. Those four run in the `release`
-#     environment, which admits only main and waits for the maintainer's approval.
+#     `finalize` and `abandon`, and only `authorize` can sign. The App's key is a secret of the
+#     `release-app` environment, which admits only main and which no other job or workflow may name.
 #   * The release tool, the release authorization code and the verifier come only from the pinned
 #     Ekklesia release, fetched before the job is given a credential, by `ci/fetch-platform.sh`: the
 #     module keeps that file unchanged too, and `plan` checks it like this one.
@@ -78,6 +81,8 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       # The release manifest `seal` wrote: every later job trusts what it was handed only at this digest.
       release_manifest_sha256: ${{ steps.seal.outputs.release_manifest_sha256 }}
+      # The title and notes the summary shows, which are what is approved and what is published.
+      release_notes_sha256: ${{ steps.seal.outputs.release_notes_sha256 }}
     env:
       DOCKER_BUILDKIT: "1"
       # Names the Docker stacks this job starts, so its cleanup removes exactly these.
@@ -218,12 +223,29 @@ jobs:
           echo "Dry run complete: this release is allowed, and its commit and its files are proven."
           echo "Nothing was pushed, tagged, published, or released. Run again without Dry run to release."
 
-  record:
+  # The release's one approval (ADR 0159). The `release` environment waits for the maintainer before this
+  # job starts, and `prepare`'s summary says what is approved, title and notes included. Refused, this run
+  # wrote nothing, and a version that no earlier run began is not spent.
+  approve:
     needs: prepare
     if: needs.prepare.outputs.mode == 'release' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 5
     environment: release
+    permissions: {}
+    steps:
+      - name: Say what was approved
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          RELEASE_NOTES_SHA256: ${{ needs.prepare.outputs.release_notes_sha256 }}
+        run: echo "Version $RELEASE_VERSION is approved, with the release manifest $RELEASE_MANIFEST_SHA256 and the title and notes $RELEASE_NOTES_SHA256."
+
+  record:
+    needs: [prepare, approve]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release-app
     permissions:
       contents: read
     steps:
@@ -276,6 +298,7 @@ jobs:
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          RELEASE_NOTES_SHA256: ${{ needs.prepare.outputs.release_notes_sha256 }}
           RELEASE_VERIFIER_ARCHIVE: ${{ runner.temp }}/verifier.tar.gz
           RELEASE_TRUST_STATE: ${{ runner.temp }}/sigstore-trust
         run: python3 "$TOOL/release.py" record
@@ -298,7 +321,7 @@ jobs:
   # Read-only, with no environment, no App token and no secret: the draft, through what `record` read
   # back, and again whatever it can prove for itself.
   verify:
-    needs: [prepare, record]
+    needs: [prepare, approve, record]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -334,6 +357,7 @@ jobs:
         env:
           RELEASE_TOKEN: ${{ github.token }}
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          RELEASE_NOTES_SHA256: ${{ needs.prepare.outputs.release_notes_sha256 }}
         run: python3 "$TOOL/release.py" verify
 
       # The redistribution gate again, on the files the draft served, with the tools the release commit
@@ -369,12 +393,11 @@ jobs:
           echo "Read the refusal: if the draft holds other files than the release manifest names, delete them from the draft and run this workflow again."
 
   # Signs the release authorization every installer verifies, with the job's own ID token through
-  # Sigstore. It holds no App token and no secret, and writes no contents.
+  # Sigstore. It has no environment, holds no App token and no secret, and writes no contents.
   authorize:
-    needs: [prepare, record, verify]
+    needs: [prepare, approve, record, verify]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    environment: release
     permissions:
       contents: read
       # Sigstore signs with the job's own ID token, and actions/attest stores the bundle on GitHub.
@@ -418,6 +441,7 @@ jobs:
         env:
           RELEASE_TOKEN: ${{ github.token }}
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          RELEASE_NOTES_SHA256: ${{ needs.prepare.outputs.release_notes_sha256 }}
         run: >-
           python3 "$TOOL/release.py" authorization find
           --bundle build/release-authorized/ekklesia-release-authorization.sigstore.json
@@ -450,6 +474,7 @@ jobs:
         id: authorized
         env:
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          RELEASE_NOTES_SHA256: ${{ needs.prepare.outputs.release_notes_sha256 }}
           RELEASE_VERIFIER_ARCHIVE: ${{ runner.temp }}/verifier.tar.gz
           RELEASE_TRUST_STATE: ${{ runner.temp }}/sigstore-trust
         run: >-
@@ -473,10 +498,10 @@ jobs:
           echo "Once one is signed, it is the version's only one: a new run is refused until finalize has kept it."
 
   finalize:
-    needs: [prepare, record, verify, authorize]
+    needs: [prepare, approve, record, verify, authorize]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    environment: release
+    environment: release-app
     permissions:
       contents: read
     steps:
@@ -532,6 +557,7 @@ jobs:
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           RELEASE_MANIFEST_SHA256: ${{ needs.prepare.outputs.release_manifest_sha256 }}
+          RELEASE_NOTES_SHA256: ${{ needs.prepare.outputs.release_notes_sha256 }}
           AUTHORIZATION_SHA256: ${{ needs.authorize.outputs.authorization_sha256 }}
           AUTHORIZED_MANIFEST_SHA256: ${{ needs.authorize.outputs.authorized_manifest_sha256 }}
           RELEASE_AUTHORIZATION_RULESETS: ${{ vars.MODULE_RELEASE_AUTHORIZATION_RULESETS }}
@@ -553,23 +579,59 @@ jobs:
           echo "The release did not finish. Nothing was overwritten or deleted."
           echo "Its authorization is signed: re-run this run's failed jobs, not a new run, to finish it."
 
-  # Instead of a release: deletes the drafts of a version main's record resolves, and nothing else. Its
-  # tag and release branch stay, so the version stays spent.
-  abandon:
+  # Instead of a release: `abandon` deletes a draft. This is read-only: it refuses a dry run, a version
+  # main's record does not list, and settings under which GitHub would not ask the maintainer. The two
+  # jobs below need it, so nobody is asked, and no credential exists, before it has passed.
+  check-abandon:
     if: ${{ inputs.abandon && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
+    # The environments are read with `actions`, as `prepare` reads them.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the pinned release tool
+        run: bash ci/fetch-platform.sh ci/release-tool.env build/release-tool
+
+      - name: Check the version may be abandoned
+        env:
+          RELEASE_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_DRY_RUN: ${{ inputs.dry_run }}
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: python3 "$TOOL/release.py" check-abandon
+
+  # An abandon's own approval, as `approve` is a release's.
+  approve-abandon:
+    needs: check-abandon
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     environment: release
+    permissions: {}
+    steps:
+      - name: Say what was approved
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        run: echo "Deleting the draft of version $RELEASE_VERSION is approved."
+
+  # Deletes the drafts of a version main's record resolves, and nothing else. Its tag and release branch
+  # stay, so the version stays spent.
+  abandon:
+    needs: approve-abandon
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: release-app
     permissions:
       contents: read
     steps:
-      # Refused before anything else, so no credential exists (`release.py abandon` refuses it too).
-      - name: Refuse a dry run
-        if: ${{ inputs.dry_run }}
-        run: |
-          echo "::error::Abandon deletes the version's draft release, and a dry run changes nothing: run Abandon without Dry run."
-          exit 1
-
       - name: Check out repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
