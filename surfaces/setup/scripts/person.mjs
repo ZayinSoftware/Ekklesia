@@ -382,7 +382,10 @@ function setupPage({ page, shot }) {
           refusedAt = 0;
         } else if (at.includes("The server was interrupted") && interruptions > 0) {
           interruptions -= 1;
-          await press("Continue");
+          // A server that started again goes on by itself, maybe before anybody presses.
+          await press("Continue").catch(async (error) => {
+            if ((await words()).includes("The server was interrupted")) throw error;
+          });
           // Once is enough: the screen stays until the server has answered.
           await page.getByText("The server was interrupted").waitFor({ state: "detached" });
         } else if (

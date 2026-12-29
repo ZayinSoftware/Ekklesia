@@ -233,7 +233,7 @@ no_later() {
 }
 
 move() {
-  local person="" old later_password='harbor 7, "geese"'
+  local person="" old later_password="harbor 7, \"geese\" $(openssl rand -hex 4)"
   lab_reads[hope.local]=yes
   lab_server first
   lab_code first
@@ -503,7 +503,7 @@ ANSWERS
     for try in 1 2 3; do docker pull --quiet \"\$image\" && exit; sleep 15; done; exit 1" </dev/null >>"$log" 2>&1 ||
     lab_fail "the database's image was not fetched: $(tail -n 5 "$log")"
   # The owner's password comes first. The recovery records wait for a terminal.
-  printf '%s' 'seven quiet lanterns' | lab_run "$1" "$run install --answers /root/answers.env" >>"$log" 2>&1 || status=$?
+  printf '%s' "$lab_owner_password" | lab_run "$1" "$run install --answers /root/answers.env" >>"$log" 2>&1 || status=$?
   ((status == 3)) || lab_fail "release ${published} was not installed: $(tail -n 20 "$log")"
   lab_records "$1" "$run install --answers /root/answers.env" || lab_fail "the recovery records were not taken."
   pass "release ${published} is installed on $1, at its published commit"
