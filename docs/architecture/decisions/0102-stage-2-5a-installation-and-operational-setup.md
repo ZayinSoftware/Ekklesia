@@ -244,6 +244,9 @@
     (2026-12-28), once it is built:** the owner's approval in Settings → System confirms an upgrade,
     too; a failed one is undone from a local copy, without the recovery codes, until it is decided;
     and nothing is anchored before that. The off-host restore point before every upgrade stays.
+- Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
+  §13 to §15: the audit's entries are copied to a place the server can't delete from, and a restore brings
+  them back.
 - Date: 2026-11-30
 - Implements:
   - the workspace ROADMAP's Stage 2.5a, and the Stage 2 implementation plan's 2.5a rows (§5);
