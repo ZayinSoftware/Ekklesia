@@ -1,0 +1,88 @@
+name: The real line, from GitHub's main and the published page
+# Only on this branch, which never merges: what the maintainer does by hand before a release, on virtual servers.
+on:
+  push:
+    branches: [claude/project-thread-0x91xb-try-real]
+
+permissions: {}
+
+jobs:
+  servers:
+    name: the real line (${{ matrix.run }})
+    strategy:
+      fail-fast: false
+      matrix:
+        run:
+          - first_look
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    env:
+      EKKLESIA_CI_JOB_KEY: real-line-${{ matrix.run }}
+      LAB_LOCAL: ${{ github.workspace }}/try/real.sh
+    steps:
+      # With its history and its tags: an upgrade begins at a published release's own commit.
+      - name: Check out repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Two servers' disks, each with its own images and one build of the platform.
+      - name: Free disk space on the hosted runner, if it is short
+        run: |
+          df -h / | tail -n 1
+          if (($(df --output=avail -k / | tail -n 1) < 40 * 1024 * 1024)); then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup \
+              /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/local/share/powershell
+            docker image prune --all --force >/dev/null
+            df -h / | tail -n 1
+          fi
+
+      # From Ubuntu's own archive alone, as ci.yml installs its tools (#204).
+      - name: Install what runs the virtual servers
+        run: |
+          ubuntu_only="$(mktemp -d)"
+          test -f /etc/apt/sources.list.d/ubuntu.sources ||
+            { echo "::error::The runner has no /etc/apt/sources.list.d/ubuntu.sources to install from."; exit 1; }
+          cp /etc/apt/sources.list.d/ubuntu.sources "$ubuntu_only/"
+          apt_sources=(-o "Dir::Etc::sourcelist=/dev/null" -o "Dir::Etc::sourceparts=${ubuntu_only}")
+          sudo apt-get "${apt_sources[@]}" update -qq
+          sudo apt-get "${apt_sources[@]}" install -y -qq --no-install-recommends genisoimage qemu-system-x86 qemu-utils
+
+      - name: Set up Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+
+      - name: Activate pinned pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.12.0 --activate
+
+      - name: Build the setup page
+        run: |
+          pnpm install --frozen-lockfile --filter "@ekklesia/setup..."
+          pnpm --filter "@ekklesia/setup..." run build
+
+      - name: Nothing of this checkout reaches a server or stands in for the page
+        run: python3 try/patch.py
+
+      # As root on this disposable runner, for the virtual machines and their network.
+      - name: Set up, lose, move and bring back a church's server (${{ matrix.run }})
+        run: sudo --preserve-env=LAB_LOCAL,GITHUB_RUN_ID,GITHUB_RUN_ATTEMPT,EKKLESIA_CI_JOB_KEY bash scripts/test-setup-servers.sh ${{ matrix.run }}
+
+      - name: Keep the screenshots and the servers' records
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: real-line-${{ matrix.run }}
+          path: .setup-servers/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Remove this job's CI stacks
+        if: always()
+        run: bash scripts/ci-sweep.sh --job
