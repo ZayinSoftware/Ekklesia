@@ -629,9 +629,13 @@ describe("the steps (ADR 0109 §12, ADR 0113 §1)", () => {
     ].map((marker) => managed.indexOf(marker));
     expect(managedOrder.every((index) => index > 0)).toBe(true);
     expect([...managedOrder].sort((a, b) => a - b)).toEqual(managedOrder);
-    // Nothing but tunnel-provision removes a fence: C1's, and a managed tunnel's.
+    // Nothing but tunnel-provision removes a fence: C1's, and a managed tunnel's. And a cancelled move
+    // the one it made (ADR 0136 §5, tests/installer-move.test.ts).
     const fences = [...code.matchAll(/rm -f -- "\$\(tunnel_state_directory\)\/fence"/gu)];
-    expect(fences).toHaveLength(2);
+    expect(fences).toHaveLength(3);
+    expect(code.slice(code.indexOf("\nmove_lift_tunnel_fence() {")).split("\n}\n")[0]).toContain(
+      'rm -f -- "$(tunnel_state_directory)/fence"',
+    );
     expect(provision).toContain('rm -f -- "$(tunnel_state_directory)/fence"');
     expect(managed).toContain('rm -f -- "$(tunnel_state_directory)/fence"');
   });

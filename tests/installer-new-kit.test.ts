@@ -14,7 +14,7 @@ import {
 import { kitCode, kitGrouped, kitKeys, recoveryCheck } from "./recovery-kit-support.js";
 
 /**
- * A new recovery kit in place of the one there is, or of release 0.2.11's two recovery records,
+ * A new recovery kit in place of the one there is, or of the two recovery records before it,
  * `maintenance kit` (ADR 0135 §7), with Docker and restic faked (tests/fixtures/backup-service). What
  * there was is never asked for; it keeps working until the new kit has opened every repository on the
  * share; then its keys, its keys repository and its record are removed, and nothing else is. A run
@@ -310,6 +310,70 @@ describe("a new recovery kit", () => {
     await expectReplaced(installation, THIRD, 3, [kitKeys(OLD), kitKeys(NEW)]);
   });
 
+  describe("given in a file, as setup's page does", () => {
+    const given = (kit: string, made = "2026-12-20") =>
+      [
+        `( umask 077; printf 'code=%s\\nmade=%s\\n' ${kit} ${made} >"$WORK/kit" )`,
+        'kit_file="$WORK/kit"',
+        NEW_KIT,
+      ].join("\n");
+
+    it("asks nothing, and says nothing of its code", async () => {
+      const installation = await withKit();
+      const before = await installation.read("terminal");
+      const number = await installation.run("new_kit_number");
+      expect(number.output).toBe("2");
+      const result = await installation.run(given(NEW));
+      expect(result.code, result.output).toBe(0);
+      expect(result.output).toContain("Recovery kit 1 opens nothing any more: destroy its copies.");
+      await expectReplaced(installation, NEW, 2, [kitKeys(OLD)]);
+      expect(await installation.lines("etc/backup/recovery")).toContain("made=2026-12-20");
+      expect(await installation.read("terminal")).toBe(before);
+      for (const secret of [NEW, kitGrouped(NEW), ...Object.values(kitKeys(NEW))]) {
+        expect(result.output).not.toContain(secret);
+      }
+      // Asked for once more, because nobody was told that it was done: nothing is left to do.
+      const recovery = await installation.read("etc/backup/recovery");
+      const again = await installation.run(given(NEW));
+      expect(again.code, again.output).toBe(0);
+      expect(again.output).toContain("Recovery kit 2 is in place already.");
+      expect(await installation.read("etc/backup/recovery")).toBe(recovery);
+      expect((await installation.run("new_kit_number")).output).toBe("3");
+    });
+
+    it("goes on with the kit a stopped run was given, or replaces that with another", async () => {
+      for (const [kit, number] of [
+        [NEW, 2],
+        [THIRD, 3],
+      ] as const) {
+        const installation = await withKit();
+        const stopped = await installation.run(
+          `${killAfter("kit_opens_everything")}\n${given(NEW)}`,
+        );
+        expect(stopped.code, stopped.output).not.toBe(0);
+        expect(await installation.exists(NEXT)).toBe(true);
+        const result = await installation.run(given(kit));
+        expect(result.code, result.output).toBe(0);
+        const replaced = kit === NEW ? [kitKeys(OLD)] : [kitKeys(OLD), kitKeys(NEW)];
+        await expectReplaced(installation, kit, number, replaced);
+      }
+    });
+
+    it("changes nothing with a file that is no kit's", async () => {
+      const installation = await withKit();
+      for (const [script, text] of [
+        [given(NEW, "today"), "--kit names a file without the day the kit was made."],
+        [given("AAAA"), "--kit names a file that holds no recovery kit's code."],
+      ] as const) {
+        const result = await installation.run(script);
+        expect(result.code).toBe(1);
+        expect(result.output).toContain(text);
+      }
+      expect(await installation.exists(NEXT)).toBe(false);
+      expect(await opened(installation, kitKeys(OLD))).toEqual(ALL);
+    });
+  });
+
   it("removes nothing while another computer holds a lock, and finishes later", async () => {
     const installation = await withKit();
     const locks = path.join(directory(installation, "church-server"), "locks");
@@ -384,6 +448,10 @@ describe("a new recovery kit", () => {
         `command_maintenance() { printf 'given: %s' "$maintenance_subject"; }\nmain maintenance ${subject} --instance main`,
       );
       expect(result.output).toBe(`given: ${subject}`);
+      const kit = await installation.run(
+        `command_maintenance() { printf 'given: %s' "$kit_file"; }\nmain maintenance ${subject} --instance main --kit K`,
+      );
+      expect(kit.output.startsWith("given: K")).toBe(subject === "kit");
     }
   });
 

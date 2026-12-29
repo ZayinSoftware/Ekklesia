@@ -12,6 +12,7 @@ import { type Ask, Refused, useAsk } from "./asking.js";
 import { KIT_PROBLEM, writeByHand } from "./copy.js";
 import { Icon } from "./icons.js";
 import { Actions, Step } from "./layout.js";
+import { Home } from "./ServerScreens.js";
 import { stepsOf } from "./steps.js";
 
 interface KitProps {
@@ -27,6 +28,7 @@ const LINK = "ek-button ek-button--lg ek-button--secondary ek-focusable";
  */
 export function KitScreen(props: KitProps): ReactElement {
   const { ask, state } = props;
+  const renews = state.job === "renew";
   const [kit, setKit] = useState<KitPage>();
   const [fetching, setFetching] = useState(true);
   const [last, setLast] = useState("");
@@ -61,10 +63,14 @@ export function KitScreen(props: KitProps): ReactElement {
     }
   }
   return (
-    <Step current="Recovery kit" steps={stepsOf(state)} title="Save your recovery kit">
+    <Step
+      current="Recovery kit"
+      steps={state.installed ? [] : stepsOf(state)}
+      title={renews ? "Save your new recovery kit" : "Save your recovery kit"}
+    >
       <p>
         This kit unlocks your encrypted backups. Keep two copies in secure locations away from this
-        server.
+        server.{renews && " Your old kit works until you finish."}
       </p>
       <form className="setup-form" noValidate onSubmit={submit}>
         <div className="setup-panel setup-kit">
@@ -135,6 +141,7 @@ export function KitScreen(props: KitProps): ReactElement {
           <Button disabled={asking || file === undefined} size="lg" type="submit" variant="primary">
             Finish
           </Button>
+          {renews && <Home ask={ask} />}
         </Actions>
       </form>
     </Step>

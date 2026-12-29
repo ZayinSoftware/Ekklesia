@@ -234,7 +234,7 @@ async function startInstaller(anywhere) {
   await chmod(socketPath, 0o666);
   cleanups.push(() => server.close());
   await say({ stage: "start" });
-  return { asked, directory };
+  return { asked, directory, say };
 }
 
 const KIT = "ABCADEFDGHI3JKL2MNOGPQR7STUJVWXH";
@@ -310,7 +310,7 @@ async function startConnector({ anywhere = false, page = "main" } = {}) {
   };
   cleanups.push(stop);
   await until(() => events.includes("listening") || child.exitCode !== null);
-  return { asked: installer.asked, at: `${address}:${port}`, events, stop };
+  return { asked: installer.asked, at: `${address}:${port}`, events, say: installer.say, stop };
 }
 
 async function until(check, ms = 30_000) {
@@ -721,6 +721,30 @@ try {
     );
     await shoot(visit, "18-ready-anywhere");
     expect("nothing went wrong on it", visit.problems.length === 0, visit.problems.join(" "));
+    await visit.context.close();
+    await connector.stop();
+  }
+
+  {
+    const connector = await startConnector();
+    const visit = await open(`${site}/Ekklesia/#${connector.at}/${CODE}`, phone);
+    await pass(visit);
+    await shows(visit, PAIRED);
+    const there = { address: "https://grace.local", backups: "yes", reach: "church" };
+    await connector.say({ ...there, stage: "server" });
+    expect(
+      "a server that has its installation says what can be done with it",
+      (await shows(visit, "This server")) &&
+        (await said(visit)).includes("Make a new recovery kit"),
+      await said(visit),
+    );
+    await connector.say({ ...there, minutes: "35", stage: "plan" });
+    expect(
+      "and how long a move takes",
+      (await shows(visit, "Move to a new server")) &&
+        (await said(visit)).includes("about 35 minutes"),
+      await said(visit),
+    );
     await visit.context.close();
     await connector.stop();
   }

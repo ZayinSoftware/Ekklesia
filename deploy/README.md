@@ -236,8 +236,8 @@ Everything the page does goes through the installer below, with the answers the 
 (`/var/lib/ekklesia-setup/answers`, root's alone). What each run said is in
 `/var/lib/ekklesia-setup/logs`.
 
-**Run the line again** at any time to get a new code, for another phone or computer. The one before
-loses its access, and an installation under way goes on. A setup that was begun goes on with the
+**Run the line again** before it is finished to get a new code, for another phone or computer. The one
+before loses its access, and an installation under way goes on. A setup that was begun goes on with the
 version it was begun with. After a restart of the server, setup comes back by itself for the phone or
 computer that was paired. It closes when it is finished, after a day without use, or with
 `sudo /opt/ekklesia/<version>/deploy/ekklesia-setup close`, which never touches an installation.
@@ -256,7 +256,14 @@ it shows. It changes nothing of yours and asks for no key that could:
   address, with certificates from
   [the installation's own site CA](#certificates-from-the-installations-own-site-ca).
 
-**A lost server, or a move to a new one,** begins the same way, on the new server. On the page,
+**To move to a new server,** run the line again on the old one. On a server that has its installation,
+the page offers *Move to a new server*, to a platform owner only: it asks for an owner's email and
+password, or the recovery kit, each time. After five wrong tries it waits 15 minutes. It then
+[takes the installation off that server](#moving-to-another-server), says when to go on with the new
+one, and brings it back there if the move is cancelled. Once another server has taken over, the page
+offers *Bring it back here* instead: [back from its newest backup](#bringing-it-back-to-a-server-it-left).
+
+**On the new server, or after one is lost,** begin the same way as the first time. On the page,
 choose *Restore a backup* and give it the recovery kit: the file, or the code typed from paper. The
 page finds the backups where the kit says they are, shows from when the newest one is, and brings it
 back, with the version that made it. An older one is a tap away. It goes no further while the old
@@ -912,8 +919,8 @@ signing key's fingerprint, and only the kit can make or check one. It holds no s
 all of that there, so you never type the signing key's line. If it is lost or changed, `status` says so, and the next
 install run at a terminal asks for the code and writes it again.
 
-**Two recovery records in place of a kit.** An installation whose backups were set up by release
-0.2.11 has two records on paper instead: record 1 with R and R′, record 2 with the keys repository's
+**Two recovery records in place of a kit.** An installation whose backups were set up before there was
+a kit has two records on paper instead: record 1 with R and R′, record 2 with the keys repository's
 REST password and K, each value 40 characters in groups of five. They go on working. Wherever a
 command asks for the kit's code or a key by its name, it takes either: the code, once a run, or each
 key as the record shows it.
@@ -990,7 +997,8 @@ With a later kit than the first, the last one is `<computer>-keys/ekklesia-<the 
 #### Making a new recovery kit
 
 While the server works, it can always make a new kit: when a copy was lost or seen by someone, or in
-place of the two recovery records of release 0.2.11. The old kit is not asked for.
+place of the two recovery records from before there was a kit. The old kit is not asked for. On the setup page it
+is *Make a new recovery kit*. At a terminal:
 
 ```sh
 sudo deploy/ekklesia-install maintenance kit --instance main
@@ -1014,8 +1022,9 @@ undo what was read with it:** someone who had the old kit and still reaches the 
 the backups. If that may be so, change the share account's password on its server too, and give it to
 `rotate` ([Replacing credentials](#replacing-credentials)).
 
-It runs at a terminal alone, under the instance's lock, and refuses shell tracing. Interrupted at any
-point, run it again: it goes on with the new kit's code. If you no longer have that, press Enter, and
+It runs under the instance's lock and refuses shell tracing. It is attended, unless `--kit FILE` names a
+kit that was confirmed elsewhere, which is how the setup page has it done. Interrupted at any point, run
+it again: it goes on with the new kit's code. If you no longer have that, press Enter, and
 another kit is made that replaces it too. Its progress is `<ETC_ROOT>/<instance>/backup/recovery.new-kit`,
 which holds a check code, never the code, and `status` says when one is unfinished.
 
@@ -1383,6 +1392,53 @@ systemctl list-timers 'ekklesia-*-anchors.timer'          # when the next copy i
 sudo deploy/ekklesia-install maintenance anchors --instance main   # copy now, if the file changed
 ```
 
+#### Which server is in charge
+
+One server at a time runs an installation. With a share, which one is written there, as **claims**
+(ADR 0136), so an old server that is switched on after another took over stops by itself:
+
+- **In `ekklesia-claims/<installation id>/` on the share,** beside the repositories and outside them.
+  Each claim is one small file with a number (`00000001.claim`), and says which server is in charge, or
+  has let go, since when and why. Beside it is what became of it (`00000001.outcome`): a **file** when it
+  counts, a **directory** when it was given up. The share's server makes that name once, as one or the
+  other, so of the servers that claim at once one succeeds, one that was held up or cut off halfway finds
+  out there, and every server that looks reads the same. A server that wants the next number gives up one
+  without an outcome first. The highest claim that counts says who is in charge, and nothing there is
+  ever changed or removed. Each is authenticated with the installation's own key
+  (`<ETC_ROOT>/<instance>/claims.key`), which every backup holds. Claims hold no secret.
+- **The first claim** is made with the nightly backup's schedule, by the first install run of an
+  installer that knows them. After an upgrade from a release without claims it is made once the upgrade
+  is done and can't be rolled back any more. When the share already holds claims that this installation's
+  key does not open, a copy of this server made them: the run stops there, until you have made sure that
+  no other server runs it and give `--old-server-off`.
+- **Every minute,** `ekklesia-<instance>-<installation>-claims.timer` runs `ekklesia-install
+  maintenance claims`. While this server is in charge, it leaves a sign of life beside the claims, and
+  mounts the share again if it was away when the host started.
+- **Once another server is in charge, this one stops,** as `fence` stops one, but not for good: its
+  services, tunnel, timers and backup service stop, the share is unmounted, and nothing is deleted. It
+  leaves word on the share that it has stopped. `status` says which server is in charge, and from then
+  on `install`, `backup` and every other command that would start or change it refuses.
+- **At a start, `api` and `audit` wait** until the claims were read since this host started, so a
+  server that was off finds out before it does anything. With the share away they start after five
+  minutes: a storage that is down never keeps the installation offline. A running server goes on
+  without the share, and stops when it is back and says that another is in charge.
+- **A backup and a copy of the anchors** look at the claims first, so an old server never adds to the
+  repositories of the one in charge.
+- **What installs, removes and updates modules** starts with the host too, so it waits as `api` and
+  `audit` do. It looks again before each run, and changes nothing while another server is in charge, or
+  while a move or its cancel is not finished.
+
+What it does not do: a server that cannot reach the share cannot know, and keeps running. So no sign of
+life for a while does not show that a server is off: before another one takes over, you make sure. An
+installation without a share has no claims. A copy of a virtual machine passes for its original: switch
+one of them off. And whoever can write to the share can remove claims, or damage them: a server that runs
+goes on, and `status` says so. It stops only for a claim that wasn't there beside its own, so an earlier
+server's never stops it. While the newest claim that counts can't be read, nothing takes over or
+comes back on the one before it, until you have made sure that no other server runs: a restore asks for
+it, and on the server that ran all along `install --old-server-off` says so. Neither goes on while another
+server still gives signs of life there. It guards against accidents, not against a stolen server: that needs
+[recovering from a compromise](#recovering-from-a-compromise).
+
 #### Planning a restore
 
 A restore rebuilds an installation from a complete backup run, isolated, and lets it out of isolation
@@ -1406,7 +1462,8 @@ place of the installation's own data ([Restoring in place](#restoring-in-place))
   whatever its result; a mount an interrupted restore left is unmounted first. Nothing is mounted over
   files or another mount. restic, from the pinned image, reads each repository's directory there,
   read-only, with no network, lock or cache.
-- **The run.** The newest complete run of `RESTORE_COMPUTER`, or the one `--run` names. Complete, as
+- **The run.** The newest complete run of `RESTORE_COMPUTER`, or the one `--run` names. After a
+  move to a new server (ADR 0136 §4), a takeover takes the run that the move ended with. Complete, as
   the prune judges it ([Pruning](#pruning)): its manifest, exactly as a
   backup writes one, naming the run's own database and files snapshots; then the files snapshot
   holding as many files as the manifest counted, and the dump read to its end, with as many entries in
@@ -1553,6 +1610,15 @@ differences, and then `install` takes it over.
   the share ended there, the old host cut off from the network or stopped, and nothing of the
   installation served by it (its DNS name, tunnel connector or ingress gone or moved). The installer
   cannot see the storage server: this is your confirmation, and the restore stops without it.
+- **An old server that still runs is seen** by its claim on the share ([Which server is in
+  charge](#which-server-is-in-charge)): it gave a sign of life in the last three minutes. The restore
+  then stops before anything is made, since what was added there since the run would be lost. Fence it,
+  or turn it off and wait three minutes, or give `--even-if-running`: it then stops by itself once this
+  one takes over. An account that can only read the share works too, and takes three minutes longer to
+  tell. A run from before there were claims says nothing of it. Nor does a missing sign of life show that
+  the old server is off: it may only be cut off from the share, and then it goes on running. One that
+  falls silent before it has said that it stopped keeps the takeover isolated, until you have turned it
+  off and run `install` with `--old-server-off`.
 - **The installation's own names.** `HOSTNAME` and `STORAGE_HOSTNAME` must be the run's: a takeover
   becomes the installation. A new name is a change of its own, once the takeover is done.
 - **The live signing key.** Proved by its fingerprint as in a proof, then restored into
@@ -1563,11 +1629,12 @@ differences, and then `install` takes it over.
   installation's own answers: its `PROXY`, `PRIVATE` and ingress, and its `BACKUP_SHARE` with
   `BACKUP_SHARE_CREDENTIALS` holding the share's new password. The run makes every check that can
   refuse it first (the tunnel and proxy checks, and the host names claimed under the host name lock),
-  and records how the installation is reached (its `PROXY` replaces the restore's `none`, and its
+  claims the installation on the share, waits for an old server that still ran to say that it has
+  stopped, and records how the installation is reached (its `PROXY` replaces the restore's `none`, and its
   `PRIVATE` the one recorded with it, which decided nothing there). Only then does it stop the
   isolated services and remove the isolation overlay, and it brings the instance onto the network
   through its normal steps, under their normal authorization. A refused run leaves it isolated and
-  `verified`. Until every step has run, `status` shows it as being taken over, not yet the live
+  `verified`, and so does one that finds that another server took charge since the restore began. Until every step has run, `status` shows it as being taken over, not yet the live
   installation, and only `install` continues it, held to the `PROXY` and `PRIVATE` it began with; then
   it is recorded `taken-over`.
 - **Its backups continue in the run's repositories, and only in them.** The restore records each
@@ -1607,6 +1674,66 @@ sudo deploy/ekklesia-install restore --mode takeover --answers restore.env
 sudo deploy/ekklesia-install install --answers answers.env
 ```
 
+#### Moving to another server
+
+`move` takes an installation that runs off its server, to be restored on another (ADR 0136 §3). Unlike
+`fence`, it can be undone until another server has taken over:
+
+```sh
+sudo deploy/ekklesia-install move --plan --instance main      # checks, and says for how long; changes nothing
+sudo deploy/ekklesia-install move --instance main             # asks for the instance's name
+sudo deploy/ekklesia-install move --cancel --instance main    # brings it back here
+```
+
+- **Before anything stops,** it checks that the installation has a share with claims ([Which server is
+  in charge](#which-server-is-in-charge)), a recovery kit with its record there, that a backup of it was
+  checked by restoring it, and that the share has room for another one. One from before the kit, with two
+  recovery records, [makes a kit first](#making-a-new-recovery-kit).
+- **One last backup,** with nothing running that could add to it, then checked by restoring it once, as
+  [the weekly check](#the-weekly-restore-check) does. From here on nobody can use the installation. When
+  the backup or its check fails, it runs again as before.
+- **Then this server lets go:** its next claim says so and names that backup. The installation stops
+  here as it does once another server is in charge, and stays stopped after a restart. Nothing is deleted.
+- **On the new server,** a [takeover restore](#taking-over) brings that backup back. The old server needs
+  no fence for it. Change the share account's password afterwards if the old server leaves your hands.
+- **`--cancel`** claims to be in charge again, with the number a takeover would need, so only one of the
+  two gets it. It then opens the tunnel path that the move closed, and runs `install` with the answers
+  this server was last installed with. Once another server has taken over, it refuses.
+- **Interrupted, it leaves one server that can go on.** Before the claim, the installation starts again
+  by itself. After it, the server finishes stopping. While the share can't say whether the claim was
+  written, nothing starts until it answers. A `--cancel` that was cut off goes on when it is run again,
+  or by `install`, once the share says that no other server has taken over since.
+
+#### Bringing it back to a server it left
+
+Once another server has taken over, its data is newer, so the copy that stayed on the old server never
+simply starts again (ADR 0136 §6). It stays there, stopped:
+
+- **The installation comes back as it is by now:** move it away from the other server, then restore its
+  newest backup here, or only restore it when that server is gone. It is a [takeover
+  restore](#taking-over) as on any server, with `INSTANCE` a name that nothing here has: the setup page
+  takes `main-2` after `main`. The copy's host names and address are free for it. The copy itself is not
+  read or changed.
+- **The copy can be discarded** (`discard --instance main`) once the installation runs here again and a
+  backup of it was checked by restoring it. Until then `discard` refuses.
+- **When the other server is gone and made no backup of its own,** `move --back` starts the copy with the
+  data it stopped with. Everything entered on the other server is lost, and it asks for the instance's
+  name first. It claims to be in charge, so the other server stops if it is ever switched on. A change of
+  the modules that this server stopped in the middle of is finished or undone first. While it can't be,
+  nothing else starts.
+- **It refuses** when any of these isn't so, or can't be told:
+  - no backup on the share is newer than this copy, also by the share's own clock;
+  - no server since has taken its backups to another place, or was moved away from;
+  - no server since has given a sign of life for three minutes;
+  - nothing answers for the installation, at its host names or at the address it had;
+  - the other server didn't replace a tunnel that the installer made.
+- **None of that shows that the other server is off** (ADR 0136 §8). Switch it off, leave it off, and say
+  so with `--old-server-off`. It needs `curl` on this server.
+
+```sh
+sudo deploy/ekklesia-install move --back --old-server-off --instance main
+```
+
 #### Fencing the old host
 
 `fence` stops an installation on its old host for good, once another host is, or is about to become,
@@ -1621,8 +1748,8 @@ sudo deploy/ekklesia-install fence --answers answers.env
   `tunnel-provision`, `ca-rotate` and `proxy-client` (all but `list`) refuse the instance, so nothing
   starts again what the fence stops.
 - **Then, in order,** it closes the tunnel's path (for `PROXY=tunnel`), removes the nightly
-  maintenance's, the anchors' and the modules' timers, stops every container of the installation and of its backup
-  service, and unmounts the backup share and removes its unit.
+  maintenance's, the anchors', the claims' and the modules' timers, stops every container of the
+  installation and of its backup service, and unmounts the backup share and removes its unit.
 - **It reports only what it confirmed.** A timer counts as removed once systemd answers that it is
   stopped and no longer loaded, and the share as unmounted once the kernel's mount table, read whole,
   shows nothing at its mount point. Until then the fence stays unfinished, and this installation's

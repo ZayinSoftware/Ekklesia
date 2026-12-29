@@ -2,7 +2,7 @@ import type { OlderBackup, SetupState } from "@ekklesia/setup-link";
 import { Button } from "@ekklesia/ui";
 import { type ReactElement, useEffect, useState } from "react";
 import { type Ask, Refused, useAsk } from "./asking.js";
-import { PROBLEM } from "./copy.js";
+import { PROBLEM, whichServer } from "./copy.js";
 import { Icon } from "./icons.js";
 import { Actions, Choices, Panel, Problem, Step } from "./layout.js";
 import { restoreSteps } from "./steps.js";
@@ -15,17 +15,61 @@ interface RestoreProps {
 
 const nameIn = (state: SetupState): string => (state.address ?? "").replace("https://", "");
 
-/** The old server still answers. Two of them must never be the same church's at once (ADR 0136). */
-function OldServerScreen(props: RestoreProps): ReactElement {
+/**
+ * The old server still answers. Two of them must never be the same church's at once (ADR 0136): it is
+ * moved from, so nothing is lost, or it stops by itself once this one takes over. One that can't know
+ * about this one has to be turned off.
+ */
+function OldServerScreen(props: RestoreProps & { readonly go: () => void }): ReactElement {
   const { state } = props;
   const { asking, refused, send } = useAsk(props.ask);
+  const [anyway, setAnyway] = useState(false);
+  const [checked, setChecked] = useState(false);
+  const stops = state.old === "stops";
+  const which = whichServer(state);
+  if (anyway && stops) {
+    return (
+      <Step current="Backup" steps={restoreSteps(state.reach)} title="Restore anyway?">
+        <p>
+          The {which} server will stop. Anything added since{" "}
+          <strong>{when(state.backup ?? "")}</strong> will be lost.
+        </p>
+        <Refused refusal={refused} />
+        <Actions>
+          <Button
+            disabled={asking}
+            onClick={() =>
+              void send({ ask: "anyway" }).then((answer) => {
+                if (answer?.ok) {
+                  props.go();
+                }
+              })
+            }
+            size="lg"
+            variant="danger"
+          >
+            Stop it and restore
+          </Button>
+          <Button disabled={asking} onClick={() => setAnyway(false)} size="lg" variant="quiet">
+            Back
+          </Button>
+        </Actions>
+      </Step>
+    );
+  }
   return (
     <Step
       current="Backup"
       steps={restoreSteps(state.reach)}
-      title="The old server is still running"
+      title={`The ${which} server is still running`}
     >
-      <p>Turn it off first, so nothing is lost.</p>
+      {stops ? (
+        <p>
+          Choose <strong>Move to a new server</strong> there, so nothing is lost.
+        </p>
+      ) : (
+        <p>Turn it off first, so nothing is lost.</p>
+      )}
       <Panel icon="server" title={nameIn(state)} />
       {asking && (
         <p aria-live="polite" className="setup-waiting">
@@ -33,15 +77,57 @@ function OldServerScreen(props: RestoreProps): ReactElement {
           Checking
         </p>
       )}
+      {checked && stops && !asking && <p>If you just turned it off, wait three minutes.</p>}
       <Refused refusal={refused} />
       <Actions>
         <Button
           disabled={asking}
-          onClick={() => void send({ ask: "old" })}
+          onClick={() => void send({ ask: "old" }).then(() => setChecked(true))}
           size="lg"
           variant="primary"
         >
           Check again
+        </Button>
+        {stops && (
+          <Button disabled={asking} onClick={() => setAnyway(true)} size="lg" variant="quiet">
+            Restore anyway
+          </Button>
+        )}
+      </Actions>
+    </Step>
+  );
+}
+
+/**
+ * Nothing is heard of the old server. That it is off, only a person can see (ADR 0136 §8): before a backup
+ * is brought back, and again when it was to stop by itself and fell silent instead.
+ */
+export function SilentServerScreen({ ask, state }: RestoreProps): ReactElement {
+  const { asking, refused, send } = useAsk(ask);
+  return (
+    <Step
+      current={state.stage === "found" ? "Backup" : "Restoring"}
+      steps={restoreSteps(state.reach)}
+      title="Is the old server switched off?"
+    >
+      {state.heard === undefined ? (
+        <p>It doesn't answer, but it may still be running.</p>
+      ) : (
+        <p>
+          No sign of it since <strong>{when(state.heard)}</strong>, but it may still be running.
+        </p>
+      )}
+      <p>Switch it off and leave it off, so nothing is lost.</p>
+      <Panel icon="server" title={nameIn(state)} />
+      <Refused refusal={refused} />
+      <Actions>
+        <Button
+          disabled={asking}
+          onClick={() => void send({ ask: "switched-off" })}
+          size="lg"
+          variant="primary"
+        >
+          It's switched off
         </Button>
       </Actions>
     </Step>
@@ -58,8 +144,12 @@ export function FoundScreen(
 ): ReactElement {
   const { next, state } = props;
   const { asking, refused, send } = useAsk(props.ask);
-  if (state.old === "running") {
-    return <OldServerScreen ask={props.ask} state={state} />;
+  const go = () => (next ? next() : void send({ ask: "restore" }));
+  if (state.old === "running" || state.old === "stops") {
+    return <OldServerScreen ask={props.ask} go={go} state={state} />;
+  }
+  if (state.old === "silent") {
+    return <SilentServerScreen ask={props.ask} state={state} />;
   }
   return (
     <Step current="Backup" steps={restoreSteps(state.reach)} title="Found your backup">
@@ -70,16 +160,11 @@ export function FoundScreen(
       </Panel>
       <span className="setup-good">
         <Icon name="done" size={18} />
-        The old server is off
+        The {whichServer(state)} server {state.old === "agreed" ? "will stop" : "is off"}
       </span>
       <Refused refusal={refused} />
       <Actions>
-        <Button
-          disabled={asking}
-          onClick={() => (next ? next() : void send({ ask: "restore" }))}
-          size="lg"
-          variant="primary"
-        >
+        <Button disabled={asking} onClick={go} size="lg" variant="primary">
           {next ? "Continue" : "Restore"}
         </Button>
       </Actions>

@@ -15,6 +15,10 @@ import { PasswordField } from "./PasswordField.js";
 import { DEFAULT_FOLDER, readFolder, readStorage } from "./storage-place.js";
 
 const ELSEWHERE = "elsewhere";
+const OTHERWISE = {
+  later: { ask: "home", label: "Cancel" },
+  without: { ask: "no-backups", label: "Skip for now" },
+} as const;
 
 /** What the network has, by address. Two that share a name are told apart by it. */
 const choices = (found: readonly StorageServer[]): readonly Choice<string>[] => [
@@ -38,8 +42,8 @@ export function PlaceScreen(props: {
   readonly known?: Omit<BackupPlace, "label"> | undefined;
   readonly refused?: Refusal | undefined;
   readonly request: (place: BackupPlace) => SetupRequest;
-  /** Whether there can be none. */
-  readonly skip?: boolean;
+  /** What else there is than a place: to go on without one, or to leave it for later. */
+  readonly otherwise?: keyof typeof OTHERWISE;
   readonly steps: readonly string[];
   readonly taken?: () => void;
   readonly title: string;
@@ -54,6 +58,7 @@ export function PlaceScreen(props: {
   const [password, setPassword] = useState(known?.password ?? "");
   const [tried, setTried] = useState(false);
   const { asking, forget, refused, send } = useAsk(ask, props.refused);
+  const otherwise = props.otherwise && OTHERWISE[props.otherwise];
 
   useEffect(() => {
     let here = true;
@@ -234,15 +239,15 @@ export function PlaceScreen(props: {
           >
             {other ? "Try again" : "Continue"}
           </Button>
-          {props.skip && (
+          {otherwise && (
             <Button
               disabled={asking}
-              onClick={() => void send({ ask: "no-backups" })}
+              onClick={() => void send({ ask: otherwise.ask })}
               size="lg"
               type="button"
               variant="quiet"
             >
-              Skip for now
+              {otherwise.label}
             </Button>
           )}
         </Actions>

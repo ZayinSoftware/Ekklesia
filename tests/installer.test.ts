@@ -1108,6 +1108,13 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
       // directory_entries: one `/` for each entry, whatever its name (the backup and restore mount
       // points, the restore's key directory).
       "find \"$1\" -mindepth 1 -maxdepth 1 -printf '%f/' 2>/dev/null",
+      // The claims (ADR 0136 §1): one claim by its name, all of them, and a server's sign of life. A
+      // look that fails says so, and is never "none".
+      'there="$(find . -mindepth 1 -maxdepth 1 -name "$name" -printf x)" || exit 1',
+      `find . -mindepth 1 -maxdepth 1 "(" -name "*.claim" -o -name "*.outcome" ")" -printf "%y %f\\n"' sh "$claims_root" "$install_id" 2>/dev/null)" ||`,
+      'seen="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf "%Ts")" || exit 1',
+      'find "$1" -mindepth 1 -maxdepth 1 -name "*.alive" ! -name "$2.alive" -printf "%Ts\\n" || exit 1',
+      'there="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf x)" || exit 1',
       'found="$(find "$1" -mindepth 1 -maxdepth 1 -type f -print 2>/dev/null)" || return 1',
       // keys_places: the keys repositories' places.
       "found=\"$(find \"$1\" -mindepth 1 -maxdepth 1 -name 'ekklesia*' -printf '%f\\n' 2>/dev/null)\" || return 1",
@@ -1473,7 +1480,7 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
 
   it("reads the host name registry under the root, and fails closed on what it cannot read", async () => {
     const setup = [
-      'etc_root="$WORK/etc"; instance=new; etc_directory="$etc_root/new"; MARKER="$MARKER_NAME"',
+      'etc_root="$WORK/etc"; instance=new; install_id=""; etc_directory="$etc_root/new"; MARKER="$MARKER_NAME"',
       'mkdir -p "$etc_root/one" "$etc_root/old/env" "$etc_root/env" "$etc_root/new"',
       'touch "$etc_root/one/$MARKER" "$etc_root/old/$MARKER" "$etc_root/new/$MARKER"',
       "printf 'hostnames=one.example.org storage.one.example.org\\n' >\"$etc_root/one/network\"",

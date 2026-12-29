@@ -94,6 +94,7 @@ export class Installation {
 
   /** The destination step's records: the share, as mounted and recorded, and its account's file. */
   async recordDestination(): Promise<void> {
+    await mkdir(path.join(this.work, "state-root", ".backup", "main"), { recursive: true });
     await mkdir(path.join(this.work, "etc", "backup"), { recursive: true });
     await writeFile(
       path.join(this.work, "etc", "backup", "destination"),

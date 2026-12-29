@@ -1,4 +1,5 @@
-import { type ReactElement, type ReactNode, useEffect, useRef } from "react";
+import { Button } from "@ekklesia/ui";
+import { type ReactElement, type ReactNode, useEffect, useRef, useState } from "react";
 import { Icon, type IconName } from "./icons.js";
 
 /** A screen's title. Screens replace each other without loading a page, so it says so to a screen reader. */
@@ -21,11 +22,18 @@ export function Title(props: { readonly children: string }): ReactElement {
 /** A screen of its own: a card in the middle, or the whole page on a phone. */
 export function Card(props: {
   readonly title: string;
+  /** Something that took a while, and is done. */
+  readonly done?: boolean;
   readonly children?: ReactNode;
 }): ReactElement {
   return (
     <main className="setup-page">
       <section className="setup-card">
+        {props.done && (
+          <span className="setup-seal">
+            <Icon name="done" size={28} />
+          </span>
+        )}
         <Title>{props.title}</Title>
         {props.children}
       </section>
@@ -33,7 +41,7 @@ export function Card(props: {
   );
 }
 
-/** One of the numbered steps: beside them on a computer, under a bar on a phone. */
+/** One of the numbered steps: beside them on a computer, under a bar on a phone. A card without any. */
 export function Step(props: {
   readonly steps: readonly string[];
   readonly current: string;
@@ -41,6 +49,9 @@ export function Step(props: {
   readonly children?: ReactNode;
 }): ReactElement {
   const { steps } = props;
+  if (steps.length === 0) {
+    return <Card title={props.title}>{props.children}</Card>;
+  }
   const at = steps.indexOf(props.current);
   return (
     <div className="setup-steps">
@@ -166,6 +177,32 @@ export function Panel(props: {
       <Words hint={props.hint} title={props.title} />
       {props.children}
     </div>
+  );
+}
+
+/** Lines to copy: into a file of the church's, or a server's terminal. */
+export function Copy(props: {
+  readonly label: string;
+  readonly text: string;
+  readonly big?: boolean;
+}): ReactElement {
+  const { big, label, text } = props;
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      aria-label={`${copied ? "Copied" : "Copy"}: ${label}`}
+      onClick={() =>
+        void navigator.clipboard.writeText(text).then(
+          () => setCopied(true),
+          () => setCopied(false),
+        )
+      }
+      {...(big ? { size: "lg" } : {})}
+      variant={big ? "secondary" : "quiet"}
+    >
+      {big && <Icon name={copied ? "done" : "copy"} size={18} />}
+      {copied ? "Copied" : "Copy"}
+    </Button>
   );
 }
 

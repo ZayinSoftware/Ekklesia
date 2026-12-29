@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { chmod, mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
@@ -34,6 +34,7 @@ const execFileAsync = promisify(execFile);
 
 const BASE = `ekklesia-main-${INSTALLATION.slice(0, 8)}-maintenance`;
 const ANCHORS = `ekklesia-main-${INSTALLATION.slice(0, 8)}-anchors`;
+const CLAIMS = `ekklesia-main-${INSTALLATION.slice(0, 8)}-claims`;
 /**
  * systemd's directory, and what an install run gives the step: the revision it installs (this
  * checkout's commit) and, since these tests are not root, the owner the maintenance runner must have.
@@ -299,6 +300,39 @@ describe("the schedule's answers", () => {
 });
 
 describe("the timer and its service", () => {
+  it("are joined by the claims' own pair, every minute, which an earlier release's runner never fails", async () => {
+    const installation = await scheduled();
+    const result = await installation.run(STEP);
+    expect(result.code, result.output).toBe(0);
+    expect(await installation.read("etc/backup/claims-units")).toBe(`${CLAIMS}\n`);
+    const service = (await installation.read(`systemd/${CLAIMS}.service`)) ?? "";
+    const timer = (await installation.read(`systemd/${CLAIMS}.timer`)) ?? "";
+    const runner = `${installation.work}/${RUNNER}/deploy/ekklesia-install`;
+    expect(service).toContain(
+      `ExecStart=${runner} maintenance claims --answers ${installation.work}/etc/backup/maintenance.answers\n`,
+    );
+    // The pair stays when a rollback puts an earlier release back, whose installer knows no claims.
+    expect(service).toContain(
+      `ExecCondition=/bin/grep -qs ^command_maintenance_claims ${runner}\n`,
+    );
+    const knows = (file: string) =>
+      execFileAsync("grep", ["-qs", "^command_maintenance_claims", file]).then(
+        () => true,
+        () => false,
+      );
+    expect(await knows(runner)).toBe(true);
+    // A line in the journal every minute would hide what it does say.
+    expect(service).toContain("SyslogLevel=notice\nLogLevelMax=notice\n");
+    expect(timer).toContain("OnBootSec=5s\nOnCalendar=*:0/1\nAccuracySec=5s\n");
+    expect(await installation.exists("etc/claims.key")).toBe(true);
+    // Without its first claim, the step is not done.
+    await rm(path.join(installation.work, "etc", "claims.key"));
+    const verified = await installation.run(
+      `${SYSTEMD}\nresolve_backup_schedule\nverify_backup_schedule && echo VERIFIED`,
+    );
+    expect(verified.output).not.toContain("VERIFIED");
+  });
+
   it("are joined by the anchors' own pair, every 5 minutes, claimed apart (slice S7)", async () => {
     const installation = await scheduled();
     const result = await installation.run(STEP);
@@ -365,10 +399,13 @@ describe("the timer and its service", () => {
       "daemon-reload",
       `enable --now --quiet ${BASE}.timer`,
       `enable --now --quiet ${ANCHORS}.timer`,
+      `enable --now --quiet ${CLAIMS}.timer`,
       `is-enabled -- ${BASE}.timer`,
       `is-active -- ${BASE}.timer`,
       `is-enabled -- ${ANCHORS}.timer`,
       `is-active -- ${ANCHORS}.timer`,
+      `is-enabled -- ${CLAIMS}.timer`,
+      `is-active -- ${CLAIMS}.timer`,
     ]);
     // A re-run with nothing changed verifies them again.
     const again = await installation.run(
@@ -537,10 +574,13 @@ describe("the timer and its service", () => {
     expect(await installation.exists("etc/backup/maintenance-units")).toBe(false);
     // The runner with them: nothing is left that only they ran.
     expect(await installation.exists(RUNNER)).toBe(false);
-    expect((await calls(installation)).slice(-2)).toEqual([
-      `disable --now --quiet ${BASE}.timer`,
-      "daemon-reload",
-    ]);
+    // The claims' pair last: until then, a stop another server's claim began is finished by its tick.
+    expect((await calls(installation)).slice(-6)).toEqual(
+      [ANCHORS, BASE, CLAIMS].flatMap((base) => [
+        `disable --now --quiet ${base}.timer`,
+        "daemon-reload",
+      ]),
+    );
     const later = await scheduled();
     const nothing = await later.run(`${STEP}`, { answers: { BACKUP_SHARE: "later" } });
     expect(nothing.code, nothing.output).toBe(0);

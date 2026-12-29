@@ -675,7 +675,7 @@ describe("a takeover's backups, from a recovery kit", () => {
 
     expect(await installation.read("etc/backup/recovery")).toMatch(
       new RegExp(
-        `^made=2026-12-05\\ndata-key=${data.keys.recovery}\\nanchors-key=${anchors.keys.recovery}\\nkeys-repository=${keys.id}\\nkeys-key=${keys.keys.k}\\nsnapshot=[0-9a-f]{64}\\nsigning-key=sha256:[0-9a-f]{64}\\nkit=3\\nkit-record=sha256:${sha256(RECORD)}\\nadopted=${RUN}\\nkeys-place=ekklesia\\n$`,
+        `^made=2026-12-05\\ndata-key=${data.keys.recovery}\\nanchors-key=${anchors.keys.recovery}\\nkeys-repository=${keys.id}\\nkeys-key=${keys.keys.k}\\nsnapshot=[0-9a-f]{64}\\nsigning-key=sha256:[0-9a-f]{64}\\nkit=3\\nkit-record=sha256:${sha256(RECORD)}\\nkit-check=${recoveryCheck(KIT)}\\nadopted=${RUN}\\nkeys-place=ekklesia\\n$`,
         "u",
       ),
     );
@@ -719,7 +719,7 @@ describe("a takeover's backups, from a recovery kit", () => {
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain("RECOVERY-VERIFIED");
     expect(await installation.read("etc/backup/recovery")).toContain(
-      `kit=3\nkit-record=sha256:${sha256(RECORD)}\nadopted=${RUN}\n`,
+      `kit=3\nkit-record=sha256:${sha256(RECORD)}\nkit-check=${recoveryCheck(KIT)}\nadopted=${RUN}\n`,
     );
     expect(await keyHashes(installation, "church-server")).toHaveLength(3);
     expect(await keyHashes(installation, "church-server-anchors")).toHaveLength(3);
