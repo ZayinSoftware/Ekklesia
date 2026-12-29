@@ -397,6 +397,7 @@ upgrade() {
   lab_say "It is upgraded to ${lab_candidate}, and its power fails twice"
   to_the_candidate first
   upgrading first --plan >"$log" 2>&1 || lab_fail "the upgrade can't begin: $(tail -n 20 "$log")"
+  cp -- "$log" "$lab/plan"
   for step in restore-point database; do
     upgrading first --confirm main >>"$log" 2>&1 &
     person=$!
@@ -418,7 +419,7 @@ upgrade() {
   in_charge first hope.example.org
   rows first "$lab/rows-upgraded"
   recordings first read >"$lab/files-upgraded"
-  same_data "the upgrade" "$lab/rows-before" "$lab/rows-upgraded" more
+  same_data "the upgrade" "$lab/rows-before" "$lab/rows-upgraded" "$lab/plan"
   same_objects "the upgrade" "$lab/files-before" "$lab/files-upgraded"
   lab_person phone module calendar "occurrences?from=2026-01-01&to=2026-01-31" --name hope.example.org --certificate /devices/hope.crt
 
