@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmod,
+  copyFile,
   mkdir,
   mkdtemp,
   readdir,
@@ -2859,6 +2860,7 @@ printf '${AT}\\t//192.168.1.40/backups\\tchurch-server\\t1\\n' >"$WORK/etc/backu
       }
       await mkdir(path.join(work, "share-keys", "kits"), { recursive: true });
       await writeFile(path.join(work, "share-keys", "kits", "kit-1"), "");
+      await proved("place");
     });
     /** This installation's own backups are in the folder that is tried. */
     const ours = async () => {
@@ -2928,6 +2930,7 @@ printf '${AT}\\t//192.168.1.40/backups\\tchurch-server\\t1\\n' >"$WORK/etc/backu
         path.join(work, "etc", "backup", "share.credentials"),
         `username=keeper\npassword=${PASSWORD}\n`,
       );
+      await proved("place");
       await state("stage=backups", ...CHANGES);
       expect(await asks(PLACE)).toEqual({ ok: false, problem: "already" });
     });
@@ -2956,6 +2959,7 @@ printf '${AT}\\t//192.168.1.40/backups\\tchurch-server\\t1\\n' >"$WORK/etc/backu
       });
       // Nothing has changed before a copy of the kit is kept.
       expect(await asks({ ask: "home" })).toEqual({ ok: true });
+      await proved("place");
       await state("stage=backups", ...CHANGES);
       expect(await asks(NEXT)).toEqual({ ok: true });
       const values = await kept();
@@ -3013,6 +3017,71 @@ printf '${AT}\\t//192.168.1.40/backups\\tchurch-server\\t1\\n' >"$WORK/etc/backu
       await installs();
       await works("place", "", "installed=yes", "change=left");
       expect((await ran()).map((line) => line.split(" ")[0])).toEqual(["install"]);
+    });
+
+    it("asks an owner again while nothing of it has begun, and nobody once it has", async () => {
+      const owner = { ok: false, problem: "owner" };
+      const STOPPED = ["stage=stopped", "problem=place", ...CHANGES];
+      const KIT_STAGE = ["stage=kit", "change=another", ...CHANGES];
+      const left = path.join(work, "state", "backup-share-left");
+      for (const [held, ask] of [
+        [["stage=backups", ...CHANGES], NEXT],
+        [KIT_STAGE, { ask: "kit" }],
+        [KIT_STAGE, { ask: "kept", last: "AAAA" }],
+        [[...STOPPED, "change=another"], NEXT],
+        [[...STOPPED, "change=another"], { ask: "again" }],
+      ] as const) {
+        for (const [proof, ago] of [
+          ["backups", 0],
+          ["place", 1801],
+        ] as const) {
+          await state(...held);
+          await proved(proof, ago);
+          expect(await asks(ask), `${held[0]} ${proof}`).toEqual(owner);
+          expect(await shown()).toMatchObject({ problem: "owner", stage: "server" });
+          expect(await everything()).not.toContain(PASSWORD);
+        }
+      }
+      // After a restart the page that comes back shows no place either.
+      await state("stage=backups", ...CHANGES);
+      expect(await opened()).toMatchObject({ stage: "server" });
+      // Out of the old place, and the next one is still to be said: that is an owner's again.
+      const old = path.join(work, "etc", "backup");
+      await writeFile(left, "state=left\n");
+      await rename(old, `${old}.away`);
+      await state(...STOPPED, "change=left");
+      expect(await asks(NEXT)).toEqual(owner);
+      await rename(`${old}.away`, old);
+
+      const goesOn = async (change: string) => {
+        await state(...STOPPED, `change=${change}`);
+        expect(await asks({ ask: "again" })).toEqual({ ok: true });
+        expect(await shown()).toMatchObject({ job: "place", stage: "kit" });
+        expect(await asks({ ask: "kit" })).toMatchObject({ ok: true });
+        await rm(path.join(work, "run", "kit"));
+      };
+      // Halfway out of the old one.
+      await writeFile(left, "state=leaving\n");
+      await goesOn("another");
+      expect(await opened()).toMatchObject({ job: "place", stage: "kit" });
+      await rm(left);
+      // With its new login, which the kit doesn't say yet.
+      await ours();
+      await proved("place");
+      await state("stage=backups", ...CHANGES);
+      expect(await asks(PLACE)).toEqual({ ok: true });
+      await rm(path.join(work, "run", "proof"));
+      await state(...STOPPED, "change=same");
+      expect(await asks({ ask: "again" })).toEqual(owner);
+      await proved("place");
+      await state("stage=backups", ...CHANGES);
+      expect(await asks(PLACE)).toEqual({ ok: true });
+      await rm(path.join(work, "run", "proof"));
+      await copyFile(
+        path.join(work, "home", "share.credentials"),
+        path.join(work, "etc", "backup", "share.credentials"),
+      );
+      await goesOn("same");
     });
 
     it("asks for the kit's code once this server forgot it, when it had begun with it", async () => {

@@ -924,6 +924,10 @@ request_backups() {
   setup_start install
 }
 
+# setup_place_same <share>: the backups go there already, with the login that was given.
+setup_place_same() {
+  [[ "$1" == "$(recorded_backup share)" ]] && cmp -s -- "$(setup_credentials)" "$(backup_credentials_file)"
+}
 # setup_change_place <share> [ours <number>]: where the backups of a server that has them go from now on: to
 # another place; or `ours`, where they are, with another login or address. A new kit says so. It comes
 # first, and nothing is changed before a copy of it is kept. Its number is what was found with the new login:
@@ -934,7 +938,7 @@ setup_change_place() {
   rm -f -- "$(setup_next_kit)"
   if [[ "$2" == ours ]]; then
     change=same computer="$(backup_computer)"
-    if [[ "$1" == "$(recorded_backup share)" ]] && cmp -s -- "$(setup_credentials)" "$(backup_credentials_file)"; then
+    if setup_place_same "$1"; then
       rm -f -- "$(setup_credentials)"
       setup_refuse already
       return 0
@@ -1916,8 +1920,8 @@ setup_answers_again() {
   } | write_file "$(setup_answers_file)" 600 root:root
 }
 
-# setup_owed: what an owner has to have asked for before it goes on from here: `move`, `cancel`, `kit` or
-# `backups`. Nothing once it was cut off, or has changed something: that goes on.
+# setup_owed: what an owner has to have asked for before it goes on from here: `move`, `cancel`, `kit`,
+# `backups` or `place`. Nothing once it was cut off, or has changed something: that goes on.
 setup_owed() {
   local job
   job="$(setup_fact job)"
@@ -1929,8 +1933,15 @@ setup_owed() {
     ;;
   "kit renew") printf kit ;;
   "stopped renew") [[ -f "$(new_kit_file)" ]] || printf kit ;;
+  "backups place" | "kit place" | "stopped place") setup_place_begun || printf place ;;
   "backups "* | "stopped install") [[ "$(setup_fact installed)" != yes ]] || backup_configured || printf backups ;;
   esac
+}
+# setup_place_begun: whether the change of its backup place has something behind it that has to go on: the
+# old place half left, the next half set up, or its own with the new login and no new kit yet.
+setup_place_begun() {
+  ! setup_home_open || [[ -f "$(new_kit_file)" ]] ||
+    { [[ "$(setup_fact change)" == same ]] && setup_place_same "$(marker_get "$(setup_place_answers)" BACKUP_SHARE)"; }
 }
 # setup_proved: whether an owner is still known to have asked for it.
 setup_proved() {
