@@ -8,7 +8,7 @@ import {
 import { Button, Field, TextInput } from "@ekklesia/ui";
 import { type FormEvent, type ReactElement, useEffect, useState } from "react";
 import { type Ask, Refused, useAsk } from "./asking.js";
-import { NAME_PROBLEM, OWN_PART } from "./copy.js";
+import { NAME_PROBLEM, OWN_PART, OWN_WAITS } from "./copy.js";
 import { Icon } from "./icons.js";
 import { Actions, Card, Step } from "./layout.js";
 import { readAddress } from "./RouterScreen.js";
@@ -300,13 +300,41 @@ function TunnelParts(props: { readonly add: readonly OwnPart[] }): ReactElement 
   );
 }
 
+/** Whether both names lead here: found so, but for a certificate the server can't judge, or not looked for any more. */
+export type Led = "ready" | "unknown" | "later";
+
+/** What a person has to know at the end, when not all of it was found to be right. */
+export function LedNote(props: {
+  readonly again: () => void;
+  readonly device: string;
+  readonly led: Led | undefined;
+  readonly name: string;
+}): ReactElement | undefined {
+  if (props.led === "unknown") {
+    return (
+      <p>
+        This server can't check the certificate of {props.name}. Open it to see whether this{" "}
+        {props.device} trusts it.
+      </p>
+    );
+  }
+  return props.led === "later" ? (
+    <p>
+      {props.name} doesn't lead here yet.{" "}
+      <Button onClick={props.again} variant="quiet">
+        Look again
+      </Button>
+    </p>
+  ) : undefined;
+}
+
 /**
  * The last thing for a church with its own web server or tunnel: what to add there. It goes on by itself
  * once both names lead here.
  */
 export function OwnSideScreen(props: {
   readonly ask: Ask;
-  readonly done: () => void;
+  readonly done: (led: Led) => void;
   readonly state: SetupState;
 }): ReactElement {
   const { ask, done, state } = props;
@@ -323,8 +351,9 @@ export function OwnSideScreen(props: {
         return;
       }
       if (answer?.ok && answer.own) {
-        if (answer.own.open) {
-          done();
+        const states = answer.own.names.map(({ state: found }) => found);
+        if (states.every((found) => found === "ready" || found === "unknown")) {
+          done(states.includes("unknown") ? "unknown" : "ready");
           return;
         }
         setSide(answer.own);
@@ -350,7 +379,9 @@ export function OwnSideScreen(props: {
       />
     );
   }
-  const name = (state.address ?? "").replace("https://", "");
+  const waits = side?.names.flatMap(({ name, state: found }) =>
+    found === "ready" || found === "unknown" ? [] : [OWN_WAITS[found](name)],
+  );
   return (
     <Card title={tunnel ? "Add this to your tunnel" : "Add this to your web server"}>
       {side &&
@@ -369,10 +400,10 @@ export function OwnSideScreen(props: {
       )}
       <p aria-live="polite" className="setup-waiting">
         <Icon name="busy" />
-        {side === undefined ? "Looking" : `Waiting for ${name}`}
+        {waits?.[0] ?? "Looking"}
       </p>
       {side !== undefined && (
-        <Button onClick={done} size="lg" variant="quiet">
+        <Button onClick={() => done("later")} size="lg" variant="quiet">
           Skip
         </Button>
       )}

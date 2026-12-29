@@ -243,14 +243,17 @@ computer that was paired. It closes when it is finished, after a day without use
 `sudo /opt/ekklesia/<version>/deploy/ekklesia-setup close`, which never touches an installation.
 
 **A web server, a tunnel or names you already have** stay yours. *We already have something* on the page
-makes the installation's own side, shows what to add on yours, and goes on once the installation
-answers there. It changes nothing of yours and asks for no key that could:
+makes the installation's own side, shows what to add on yours, and goes on once this very installation
+answers at both names, with certificates that devices trust. Where only the church's network reaches it,
+a certificate from an authority of your own is one the server can't judge: the page says so, and opening
+it shows. It changes nothing of yours and asks for no key that could:
 - **Caddy or nginx on this server, or Caddy in Docker on it:** the installation is reached through
   [its own socket](#behind-a-proxy-on-this-host), by the group `ekklesia-web` that setup makes for it.
   Another kind of web server, or one on another machine, is set up in the terminal
   ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)).
 - **A Cloudflare tunnel you made:** [its token alone](#an-existing-cloudflare-tunnel).
-- **Names on your network or VPN:** two names that lead to this server, with certificates from
+- **Names on your network or VPN:** two names that lead to one address of this server, and to no other
+  address, with certificates from
   [the installation's own site CA](#certificates-from-the-installations-own-site-ca).
 
 **A lost server, or a move to a new one,** begins the same way, on the new server. On the page,
@@ -3691,6 +3694,10 @@ a proxy that runs in Docker.
     the run stops the routing service (fences it) and stops itself, saying what it found;
   - a group or mode of root's that drifted is fenced first, then set back, and the routing service
     starts again.
+- **Which server it is:** each answer carries `Ekklesia-Server`, a digest that stands for this
+  installation on this server and tells nothing else. An installation restored elsewhere has the same
+  names and certificates' CA, and another value here, so the guided setup can tell which one your proxy
+  leads to. Let the header through.
 - **Nothing published:** no port, so the Docker version and the host's firewall play no part. The
   routing service sits on the installation's internal ingress network, at the one address the API
   trusts.
