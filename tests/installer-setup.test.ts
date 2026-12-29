@@ -1572,7 +1572,9 @@ describe("bringing an installation back", () => {
   it("looks at the router for the address it had, and in a release for no other", async () => {
     await backups();
     await ask(FIND);
-    const its = { hostname: "app.grace.example", "storage-hostname": "files.app.grace.example" };
+    // Its files have the name that somebody chose for them at a terminal.
+    const files = "files.grace.example";
+    const its = { hostname: "app.grace.example", "storage-hostname": files };
     const router = { "network-announce": "no", "network-certificates": "http-01" };
     expect(await finds({ ...its, ...router })).toMatchObject({ reach: "router", stage: "found" });
     await writeFile(path.join(work, "public-names"), "name app.grace.example missing\n");
@@ -1580,25 +1582,28 @@ describe("bringing an installation back", () => {
       names: { names: [{ name: "app.grace.example", state: "missing" }] },
       ok: true,
     });
+    expect((await read("names-asked")).trim().split(" ").slice(2)).toEqual([
+      "app.grace.example",
+      files,
+    ]);
     const got = (name: string) =>
       `${JSON.stringify({ identifier: name, level: "info", logger: "tls.obtain", msg: "certificate obtained successfully", ts: 1797300000.5 })}\n`;
-    await writeFile(
-      path.join(work, "caddy-log"),
-      got("app.grace.example") + got("files.app.grace.example"),
-    );
+    await writeFile(path.join(work, "caddy-log"), got("app.grace.example") + got(files));
     expect(await ask({ address: "app.grace.example", ask: "ports" })).toEqual({
       ok: true,
       ports: { "443": "ready", "80": "ready" },
     });
+    expect(await read("trials")).toBe(`starts ${files}\nends ${files}\n`);
     for (const request of [
       { address: "app.other.example", ask: "router" },
       { address: "app.other.example", ask: "ports" },
+      { address: files, ask: "router" },
       { address: "app.grace.example", ask: "reach", reach: "router" },
     ]) {
       expect(await ask(request)).toEqual({ ok: false, problem: "request" });
     }
     expect(await ask({ ask: "restore" })).toEqual({ ok: true });
-    expect(await read("home/answers")).toContain("\nPUBLIC_HOSTNAMES=app.grace.example files.");
+    expect(await read("home/answers")).toContain(`\nPUBLIC_HOSTNAMES=app.grace.example ${files}\n`);
   });
 
   it("gets the release that made the backup, verified, and works with that one's installer", async () => {
