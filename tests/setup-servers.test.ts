@@ -86,6 +86,14 @@ describe("the guided setup's acceptance runs", () => {
       "deploy/ekklesia-install",
       /^ {4}"\$\{options\[@\]\}" --entrypoint node "\$node_image" \/run\/release\//gmu,
     );
+    // What is looked for on a server is in none of this repository's files, which a server has too.
+    const typed = [
+      ...`${lab}${await read("scripts/test-setup-servers.sh")}`.matchAll(/^.*password=.*$/gmu),
+    ]
+      .map(([line]) => line)
+      .filter((line) => /\b(?:lab|lab_owner|later)_password=/u.test(line));
+    expect(typed).toHaveLength(3);
+    for (const line of typed) expect(line).toMatch(/ \$\(openssl rand -hex 4\)"$/u);
     expect(await read("scripts/setup-lab-storage.Dockerfile")).toMatch(
       /^FROM ubuntu:24\.04@sha256:[0-9a-f]{64}$/mu,
     );

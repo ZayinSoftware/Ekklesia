@@ -22,9 +22,11 @@
 
 lab_server_image=https://cloud-images.ubuntu.com/releases/noble/release-20261213/ubuntu-24.04-server-cloudimg-amd64.img
 lab_server_digest=ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77e2
-# TEST-ONLY. What person.mjs knows of the storage, with a quote and a comma as people's have.
+# TEST-ONLY. The storage's login, with a quote and a comma as people's passwords have, and the owner's own. Each
+# laboratory has others: these are looked for everywhere on a server, which has this repository's tests too.
 lab_login=keeper
-lab_password='maple, orbit "tin"'
+lab_password="maple, orbit \"tin\" $(openssl rand -hex 4)"
+lab_owner_password="seven quiet lanterns $(openssl rand -hex 4)"
 # What was shown or typed on the way, besides: each pairing code, and a later password of the storage's.
 lab_said_aloud=()
 declare -A lab_address=() lab_pid=() lab_reads=()
@@ -376,7 +378,7 @@ lab_paper() {
 # lab_known: everything that was typed, shown or saved so far and no server may keep in the open, one a line.
 # Kits and codes are here as a page writes them, too, in their groups and without.
 lab_known() {
-  printf '%s\n' "$lab_password" 'seven quiet lanterns' "${lab_said_aloud[@]}" "${lab_said_aloud[@]//-/}"
+  printf '%s\n' "$lab_password" "$lab_owner_password" "${lab_said_aloud[@]}" "${lab_said_aloud[@]//-/}"
   # shellcheck disable=SC2016 # JavaScript's.
   lab_node --input-type=module --eval '
     import { readdirSync, readFileSync } from "node:fs";
@@ -399,7 +401,8 @@ lab_person() {
   docker run --rm --init --ipc host --network host --user 1000:1000 --workdir /tmp --env HOME=/tmp \
     --label "${EKKLESIA_CI_LABEL}=${lab_project}" "${hosts[@]}" \
     --volume "${lab_repository}:${lab_repository}:ro" --volume "$lab/devices:/devices" --volume "$lab/kits:/kits" \
-    --volume "$lab/pages:/pages:ro" "$lab_browser" node "${lab_repository}/surfaces/setup/scripts/person.mjs" "$@" \
+    --volume "$lab/pages:/pages:ro" "$lab_browser" node "${lab_repository}/surfaces/setup/scripts/person.mjs" \
+    --password "$lab_owner_password" --storage-password "$lab_password" "$@" \
     --pages /pages --device "/devices/${device}" --minutes "$((30 * lab_patience))" 2>&1 | tee -a "${lab_evidence}/${device}.log"
   return "${PIPESTATUS[0]}"
 }
