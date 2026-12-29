@@ -1432,7 +1432,8 @@ What it does not do: a server that cannot reach the share cannot know, and keeps
 life for a while does not show that a server is off: before another one takes over, you make sure. An
 installation without a share has no claims. A copy of a virtual machine passes for its original: switch
 one of them off. And whoever can write to the share can remove claims, or damage them: a server that runs
-goes on, and `status` says so. While the newest claim that counts can't be read, nothing takes over or
+goes on, and `status` says so. It stops only for a claim that wasn't there beside its own, so an earlier
+server's never stops it. While the newest claim that counts can't be read, nothing takes over or
 comes back on the one before it, until you have made sure that no other server runs: a restore asks for
 it, and on the server that ran all along `install --old-server-off` says so. Neither goes on while another
 server still gives signs of life there. It guards against accidents, not against a stolen server: that needs

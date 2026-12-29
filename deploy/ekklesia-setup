@@ -480,7 +480,7 @@ request_ports() {
   image="$(routing_image)"
   if ! docker image inspect "$image" >/dev/null 2>&1; then
     flock -u "$setup_lock"
-    docker pull --quiet "$image" >/dev/null 2>&1 || {
+    docker_on_disk "$image" || {
       setup_refuse server
       return 0
     }
@@ -2596,9 +2596,11 @@ setup_build() {
   name="${SETUP_NAME}-$(openssl rand -hex 8)"
   # Written down before it is made.
   printf '%s\n' "$name" | write_file "$setup_home/builder" 600 root:root
+  docker_on_disk "$BUILDKIT_IMAGE" || true
+  docker_base_on_disk "$checkout/deploy/setup-connector.Dockerfile"
   docker buildx create --name "$name" --driver docker-container --driver-opt "image=${BUILDKIT_IMAGE}" >/dev/null &&
     git -C "$checkout" archive HEAD |
-    docker buildx build --builder "$name" --load --quiet --label org.ekklesia.build=setup \
+    docker buildx build --builder "$name" --load --quiet \
       --file deploy/setup-connector.Dockerfile --tag "$1" - >/dev/null || status=1
   setup_builder_forget
   return "$status"
