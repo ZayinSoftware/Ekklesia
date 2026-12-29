@@ -1209,6 +1209,7 @@ request_again() {
     setup_refuse stage
     return 0
   }
+  setup_asked_for || return 0
   job="$(setup_fact job)" next="$(setup_next)"
   case "$job" in
   account)
@@ -1222,13 +1223,6 @@ request_again() {
   find | restore | takeover)
     setup_with_kit "$job"
     return 0
-    ;;
-  plan | move | cancel)
-    if ! setup_begun "$job" && ! setup_proved "$job"; then
-      setup_unproved
-      setup_refuse owner
-      return 0
-    fi
     ;;
   esac
   if [[ -z "$job" ]]; then
@@ -1736,24 +1730,38 @@ setup_begin() {
   esac
 }
 
-# setup_proved <plan | move | cancel>: whether an owner is still known to have asked for that.
+# setup_owed: what an owner has to have asked for before it goes on from here: `move` or `cancel`. Nothing once
+# it was cut off, or has changed something: that goes on.
+setup_owed() {
+  local job
+  job="$(setup_fact job)"
+  case "$(setup_fact stage) ${job}" in
+  "plan "* | "stopped plan") printf move ;;
+  "stopped move" | "stopped cancel")
+    [[ "$(setup_fact problem)" == interrupted || "${job} $(recorded_move state)" =~ ^(move\ releasing|cancel\ cancelling)$ ]] ||
+      printf '%s' "$job"
+    ;;
+  esac
+}
+# setup_proved: whether an owner is still known to have asked for it.
 setup_proved() {
-  local what="$1" at
-  [[ "$what" != plan ]] || what=move
+  local what at
+  what="$(setup_owed)"
+  [[ -n "$what" ]] || return 0
   at="$(marker_get "$setup_run/proof" at)"
   [[ "$(marker_get "$setup_run/proof" what)" == "$what" && -n "$at" ]] && (($(date +%s) - at < SETUP_PROOF_SECONDS))
 }
-
-# setup_begun <plan | move | cancel>: whether that was cut off, or has changed something, so that it goes on.
-setup_begun() {
-  [[ "$1 $(setup_fact problem)" =~ ^(move|cancel)\ interrupted$ ||
-    "$1 $(recorded_move state)" =~ ^(move\ releasing|cancel\ cancelling)$ ]]
-}
-
 # setup_unproved: nothing was begun, and whoever wants it says again who they are.
 setup_unproved() {
   setup_here
   setup_facts_set problem owner
+}
+# setup_asked_for: whether it may go on from here; refused when nobody is known to have asked for it.
+setup_asked_for() {
+  ! setup_proved || return 0
+  setup_unproved
+  setup_refuse owner
+  return 1
 }
 
 request_owner() {
@@ -1810,11 +1818,8 @@ setup_plan_facts() { printf '%s/plan' "$setup_home"; }
 request_move() {
   if [[ "$(setup_fact stage)" != plan ]]; then
     setup_refuse stage
-  elif setup_proved move; then
+  elif setup_asked_for; then
     setup_start move
-  else
-    setup_unproved
-    setup_refuse owner
   fi
 }
 
@@ -2582,7 +2587,7 @@ setup_opening() {
     printf 'stage=start\n' | write_file "$setup_home/state" 600 root:root
   elif [[ "$(setup_fact stage)" == working ]] && ! setup_working; then
     setup_facts_set stage stopped problem interrupted details ""
-  elif [[ "$(setup_fact stage)" == plan ]] && ! setup_proved move; then
+  elif [[ "$(setup_fact stage)" != stopped ]] && ! setup_proved; then
     setup_unproved
   fi
   if [[ -n "${1-}" && "$(recorded_move state)" != cancelling ]] && ! setup_working && setup_finished; then
