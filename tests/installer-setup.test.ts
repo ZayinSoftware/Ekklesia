@@ -192,6 +192,8 @@ curl() {
     set -- "$*" "\${*: -1}"
     # Nobody gets to this network's own address on the internet from inside.
     [[ "$1" != *--resolve* || ! -f "$WORK/no-way-around" ]] || return 7
+    # What one address alone has: nothing at all, or a server of somebody else's.
+    ! [[ "$1" =~ ":443:"([^ ]+)" " && -f "$WORK/at-\${BASH_REMATCH[1]}" ]] || { grep . "$WORK/at-\${BASH_REMATCH[1]}" || return 7; return 0; }
     [[ "$1" == *--insecure* ]] || ! grep -qxF -- "$2" "$WORK/bad-certificate" 2>/dev/null || return 60
     [[ "$1" != *OPTIONS* ]] || { cat "$WORK/files-say" 2>/dev/null || return 7; return 0; }
     cat "$WORK/page-says" 2>/dev/null || return 7
@@ -907,7 +909,9 @@ describe("a request", () => {
       expect(await names()).toEqual(["ready", "missing"]);
       await says("files-say", ...files, from);
       expect(await names()).toEqual(["ready", "ready"]);
-      expect(await read("curl")).toContain(` --resolve ${FILES}:443:198.51.100.9,[2001:4860::9] `);
+      for (const address of ["198.51.100.9", "[2001:4860::9]"]) {
+        expect(await read("curl")).toContain(` --resolve ${FILES}:443:${address} `);
+      }
 
       // Another server of the same name, such as the one before it: it has the same names, data and keys.
       await writeFile(path.join(work, "host"), "the-old-server");
@@ -975,6 +979,24 @@ describe("a request", () => {
       await internet(`name ${APP} elsewhere 192.168.1.20`, `name ${FILES} missing`);
       expect(await names()).toEqual(["elsewhere", "missing"]);
       expect(await read("curl")).not.toContain("--dump-header");
+      // Of several addresses, a visitor can come to any. Each has to have it.
+      const both = [APP, FILES].flatMap((name) => [
+        `name ${name} elsewhere 198.51.100.9`,
+        `leads ${name} 198.51.100.9,[2001:4860::9]`,
+      ]);
+      await internet(...both);
+      expect(await names()).toEqual(["ready", "ready"]);
+      for (const address of ["198.51.100.9", "[2001:4860::9]"]) {
+        await says(`at-${address}`, "HTTP/2 200 \r", "Server: somebody-else\r");
+        expect(await names()).toEqual(["elsewhere", "elsewhere"]);
+        // Nothing at one, such as an IPv6 address on a network that has no IPv6, isn't known to be right.
+        await says(`at-${address}`, "");
+        expect(await names()).toEqual(["unseen", "unseen"]);
+        await rm(path.join(work, `at-${address}`));
+      }
+      // Nor are the ones that public DNS didn't say.
+      await internet(...both, `doubt ${FILES}`);
+      expect(await names()).toEqual(["ready", "unseen"]);
       // They lead to this network, and whether its router lets anybody in can't be told from inside.
       await internet(
         ...[APP, FILES].flatMap((name) => [`name ${name} ready`, `leads ${name} 203.0.113.7`]),
