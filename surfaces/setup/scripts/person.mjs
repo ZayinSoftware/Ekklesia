@@ -166,6 +166,14 @@ function setupPage({ page, shot }) {
   let refusedKit = false;
   /** The kit that is asked for: the old one, if there is any, until that is refused. */
   const kitAtHand = () => (refusedKit ? undefined : options["old-kit"]) ?? need("kit");
+  /** Whether the page says that the old one doesn't open the backups. Then it's the turn of the other. */
+  const oldRefused = (at) =>
+    at.includes("This kit doesn't open") && paper === undefined && kitAtHand() !== options.kit;
+  const otherKit = async () => {
+    refusedKit = true;
+    await press("Use another kit");
+    await page.getByRole("alert").waitFor({ state: "detached" });
+  };
 
   async function download(file) {
     const link = page.getByRole("link", { name: "Download" });
@@ -311,7 +319,12 @@ function setupPage({ page, shot }) {
     "Web address": () =>
       press(options["new-name"] === undefined ? "Restore" : "Use a different address"),
     "Where are the backups?": async () => {
-      // A kit's file says it by itself, so this is asked of somebody who types it all from the paper.
+      // A kit's file says it by itself, so this is asked of somebody who types it all from the paper, or
+      // when the kit doesn't open what is there.
+      if (oldRefused(await words())) {
+        await otherKit();
+        return;
+      }
       if (paper === undefined) {
         throw new Stopped("the storage is asked for, and there is no paper to read it from");
       }
@@ -388,14 +401,8 @@ function setupPage({ page, shot }) {
           });
           // Once is enough: the screen stays until the server has answered.
           await page.getByText("The server was interrupted").waitFor({ state: "detached" });
-        } else if (
-          at.includes("This kit doesn't open") &&
-          paper === undefined &&
-          kitAtHand() !== options.kit
-        ) {
-          refusedKit = true;
-          await press("Use another kit");
-          await page.getByRole("alert").waitFor({ state: "detached" });
+        } else if (oldRefused(at)) {
+          await otherKit();
         } else if (at.includes("The other server is running again")) {
           await press("Look for its newest backup");
           await page.getByRole("alert").waitFor({ state: "detached" });
