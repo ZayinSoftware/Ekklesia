@@ -964,7 +964,7 @@ describe("the copy that stayed, started again with its own data", () => {
     await refuses(
       between.old,
       between.share,
-      "the backup share no longer holds the notes that show which server took over",
+      "newest note of who is in charge is gone or can't be read, so nothing shows that no other server has taken over.",
     );
   });
 
