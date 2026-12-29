@@ -1,0 +1,379 @@
+// @vitest-environment happy-dom
+import { recoveryKitLine, type SetupState } from "@ekklesia/setup-link";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { restoreProgressAt } from "../src/progress.js";
+import { When, when } from "../src/when.js";
+import {
+  alerts,
+  asked,
+  button,
+  choose,
+  container,
+  drop,
+  goBack,
+  heading,
+  input,
+  KIT,
+  leave,
+  press,
+  server,
+  show,
+  step,
+  steps,
+  text,
+  type,
+} from "./screens.js";
+
+/** Bringing an installation back, from its recovery kit and its backups (ADR 0135 §8). */
+const NOW = new Date(2026, 11, 25, 9, 0);
+/** A backup that was made on this day, at half past two. */
+const at = (day: number): string =>
+  new Date(2026, 11, day, 2, 30).toISOString().replace(".000", "");
+const FOUND: SetupState = {
+  address: "https://grace.local",
+  backup: at(25),
+  old: "off",
+  place: "church-nas",
+  reach: "church",
+  stage: "found",
+};
+const PLACE = {
+  folder: "backups/ekklesia",
+  password: 'maple, orbit "tin"',
+  server: "192.168.1.40",
+  username: "CHURCH\\keeper",
+};
+const file = (content: string) => new File([content], "kit.pdf", { type: "application/pdf" });
+const page = (kit = KIT) => file(`%PDF-1.4\n${recoveryKitLine(kit)}\n%%EOF\n`);
+
+beforeEach(() => {
+  vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function restore(): Promise<void> {
+  await show({ stage: "start" });
+  await press("Restore a backupFor a move, or a lost server");
+}
+
+describe("the kit that is given", () => {
+  it("is its file, which has all that is asked", async () => {
+    await restore();
+    expect(heading()).toBe("Your recovery kit");
+    expect(steps()).toEqual(["Recovery kit", "Backup", "Web address", "Restoring"]);
+    await drop(page());
+    expect(asked).toEqual([{ ...PLACE, ask: "find", code: KIT.code, label: "192.168.1.40" }]);
+    await show({ job: "find", place: "192.168.1.40", stage: "working" });
+    expect(heading()).toBe("Looking for your backup");
+    expect(step()).toBe("Backup");
+    // Coming back to it, or loading the page again, is coming to what was found.
+    await show(FOUND);
+    expect(heading()).toBe("Found your backup");
+  });
+
+  it("is nothing else than a kit", async () => {
+    await restore();
+    await drop(file("%PDF-1.4\n%%EOF\n"));
+    expect(alerts()).toBe("That isn't a recovery kit. Choose the PDF, or type the code.");
+    await drop(file("x".repeat(1024 * 1024 + 1)));
+    expect(alerts()).toContain("That isn't a recovery kit.");
+    expect(asked).toEqual([]);
+    server.answer = { ok: false, problem: "busy" };
+    await drop(page());
+    expect(alerts()).toContain("still busy");
+    expect(heading()).toBe("Your recovery kit");
+  });
+
+  it("can be put right when its place has changed since, and only what has", async () => {
+    await restore();
+    server.answers = {
+      find: { ok: false, problem: "login" },
+      storage: { ok: true, storage: [{ address: "192.168.1.40", name: "church-nas" }] },
+    };
+    await drop(page());
+    expect(heading()).toBe("Where are the backups?");
+    expect(step()).toBe("Backup");
+    expect(input("Folder")?.value).toBe(PLACE.folder);
+    expect(input("User name")?.value).toBe(PLACE.username);
+    expect(alerts()).toContain("Write the new one on your kit too.");
+    expect(button("Skip for now")).toBeUndefined();
+    await type("Password", "a new one");
+    expect(alerts()).toBe("");
+    server.answers.find = { ok: false, problem: "login" };
+    await press("Continue");
+    expect(asked.at(-1)).toEqual({
+      ...PLACE,
+      ask: "find",
+      code: KIT.code,
+      label: "church-nas",
+      password: "a new one",
+    });
+    expect(alerts()).toContain("The user name or password isn't right.");
+  });
+
+  it("says that a place has no backups, or none that this kit opens", async () => {
+    await restore();
+    server.answers.find = { ok: false, problem: "empty" };
+    await drop(page());
+    expect(alerts()).toContain("There are no backups in this folder");
+    server.answers.find = { ok: false, problem: "kit" };
+    await press("Try again");
+    expect(alerts()).toContain("This kit doesn't open the backups there");
+  });
+
+  it("asks where the backups are when its file says something this server can't use", async () => {
+    await restore();
+    await drop(page({ ...KIT, share: "//[fe80::1]/backups" }));
+    expect(asked).toEqual([{ ask: "storage" }]);
+    expect(heading()).toBe("Where are the backups?");
+  });
+
+  it("can be typed from paper, a group at a time, and says which one was read wrong", async () => {
+    await restore();
+    await press("Type it from paper");
+    expect(heading()).toBe("Type the code");
+    const groups = KIT.code.match(/.{4}/gu) ?? [];
+    await type("Group 1", "abc");
+    expect(alerts()).toBe("");
+    expect(button("Continue")?.disabled).toBe(true);
+    await type("Group 1", "abca");
+    expect(document.activeElement).toBe(input("Group 2"));
+    // On into the next box, for somebody who looks at the paper and not at the page.
+    await type("Group 2", `${groups[1]}G`);
+    expect(input("Group 3")?.value).toBe("G");
+    for (const [index, group] of groups.entries()) {
+      await type(
+        `Group ${index + 1}`,
+        index === 5 || index === 1 ? `${group.slice(0, 3)}A` : group,
+      );
+    }
+    expect(alerts()).toBe("Check the 2nd and 6th groups");
+    expect(input("Group 6")?.getAttribute("aria-invalid")).toBe("true");
+    await type("Group 2", groups[1] ?? "");
+    expect(alerts()).toBe("Check the 6th group");
+    expect(button("Continue")?.disabled).toBe(true);
+    // A box that is full takes nothing from the one before it.
+    await type("Group 6", `${groups[5]}Z`);
+    expect(input("Group 7")?.value).toBe(groups[6]);
+    expect(alerts()).toBe("");
+    await press("Continue");
+    expect(heading()).toBe("Where are the backups?");
+    expect(input("User name")?.value).toBe("");
+    // Its code is nowhere but in the page's own memory.
+    expect(JSON.stringify(window.history.state)).toBe('{"setup":"place"}');
+    await type("Storage", "\\\\nas\\backups");
+    await type("User name", "keeper");
+    await type("Password", "maple");
+    await press("Continue");
+    expect(asked.at(-1)).toEqual({
+      ask: "find",
+      code: KIT.code,
+      folder: "backups",
+      label: "nas",
+      password: "maple",
+      server: "nas",
+      username: "keeper",
+    });
+    await goBack("paper");
+    expect(input("Group 8")?.value).toBe(groups[7]);
+  });
+
+  it("can be pasted whole", async () => {
+    await restore();
+    await press("Type it from paper");
+    await type("Group 1", (KIT.code.match(/.{4}/gu) ?? []).join("-").toLowerCase());
+    expect(input("Group 8")?.value).toBe(KIT.code.slice(-4));
+    expect(button("Continue")?.disabled).toBe(false);
+  });
+
+  it("is asked for again when the page was loaded again and has forgotten it", async () => {
+    window.history.replaceState({ setup: "place" }, "");
+    await show({ stage: "start" });
+    expect(heading()).toBe("Your recovery kit");
+  });
+});
+
+describe("the backup that was found", () => {
+  it("is brought back once the old server is known to be off", async () => {
+    await show(FOUND);
+    expect(steps()).toEqual(["Recovery kit", "Backup", "Restoring"]);
+    expect(text()).toContain("Today, 2:30 AM");
+    expect(text()).toContain("grace.local");
+    expect(text()).toContain("The old server is off");
+    await press("Restore");
+    expect(asked).toEqual([{ ask: "restore" }]);
+    expect(alerts()).toBe("");
+    await show({ ...FOUND, job: "restore", stage: "working", step: "restore-objects" });
+    expect(heading()).toBe("Restoring");
+    expect(step()).toBe("Restoring");
+    const parts = [...container.querySelectorAll(".setup-parts li")];
+    expect(parts.map(({ textContent }) => textContent)).toEqual([
+      "Backup opened and checked",
+      "Accounts and settings",
+      "Files",
+      "Web address",
+    ]);
+    expect(parts[2]?.hasAttribute("aria-current")).toBe(true);
+  });
+
+  it("waits while the old server still answers", async () => {
+    await show({ ...FOUND, old: "running" });
+    expect(heading()).toBe("The old server is still running");
+    expect(button("Restore")).toBeUndefined();
+    await press("Check again");
+    expect(asked).toEqual([{ ask: "old" }]);
+    await show(FOUND);
+    expect(heading()).toBe("Found your backup");
+  });
+
+  it("asks that the router lets visitors in here now, at the address it always had", async () => {
+    const address = "app.gracechurch.example";
+    const names = [address, `files.${address}`].map((name) => ({ name, state: "ready" }) as const);
+    server.answers = {
+      ports: { ok: true, ports: { "443": "ready", "80": "ready" } },
+      router: { names: { names, server: "192.168.1.20", zone: "gracechurch.example" }, ok: true },
+    };
+    vi.useFakeTimers({ now: NOW });
+    await show({ ...FOUND, address: `https://${address}`, reach: "router" });
+    await press("Continue");
+    expect(heading()).toBe("Web address");
+    expect(step()).toBe("Web address");
+    expect(input("Address")).toBeNull();
+    expect(text()).toContain(address);
+    expect(button("Restore")?.disabled).toBe(true);
+    await vi.waitFor(() => expect(text()).toContain("Both work"));
+    await press("Restore");
+    expect(asked).toEqual([
+      { address, ask: "router" },
+      { address, ask: "ports" },
+      { ask: "restore" },
+    ]);
+  });
+
+  it("asks for a key to Cloudflare, for the address it always had", async () => {
+    const key = "TEST-ONLY-key-0123456789abcdef";
+    await show({ ...FOUND, address: "https://app.gracechurch.example", reach: "cloudflare" });
+    await press("Continue");
+    expect(heading()).toBe("Web address");
+    expect(text()).toContain("app.gracechurch.example");
+    await press("Restore");
+    expect(alerts()).toBe("Paste the key from Cloudflare.");
+    server.answers.cloudflare = { ok: false, problem: "permission" };
+    await type("Key from Cloudflare", key);
+    expect(alerts()).toContain("Get a new one.");
+    server.answers.cloudflare = { ok: true, zones: ["gracechurch.example"] };
+    await type("Key from Cloudflare", `${key}-2`);
+    expect(alerts()).toBe("");
+    await press("Restore");
+    expect(asked).toEqual([
+      { ask: "cloudflare", key },
+      { ask: "cloudflare", key: `${key}-2` },
+      { ask: "restore" },
+    ]);
+  });
+
+  it("can be an older one, with what that costs", async () => {
+    const [newest = "", older = ""] = ["20261225T083000Z-4d4d4d4d", "20261224T083000Z-3c3c3c3c"];
+    server.answers.older = {
+      ok: true,
+      older: [
+        { at: at(25), run: newest },
+        { at: at(24), run: older },
+      ],
+    };
+    await show(FOUND);
+    await press("Older");
+    expect(heading()).toBe("Choose a backup");
+    expect(text()).toContain("Today, 2:30 AMNewest");
+    expect(text()).not.toContain("won't be there");
+    expect(container.querySelector<HTMLInputElement>("input:checked")?.value).toBe(newest);
+    await choose(older);
+    expect(text()).toContain("Anything added after yesterday, 2:30 AM won't be there.");
+    await press("Continue");
+    expect(asked).toEqual([{ ask: "older" }, { ask: "run", run: older }]);
+    await show({ job: "find", stage: "working" });
+    await show({ ...FOUND, backup: at(24) });
+    expect(heading()).toBe("Found your backup");
+    expect(text()).toContain("Yesterday, 2:30 AM");
+  });
+
+  it("is none: why, and what else there is", async () => {
+    const stopped: SetupState = { job: "find", problem: "place", stage: "stopped" };
+    await show(stopped);
+    expect(heading()).toBe("Looking for your backup");
+    expect(alerts()).toContain("The backup place isn't ready");
+    await press("Try again");
+    expect(asked).toEqual([{ ask: "again" }]);
+    await press("Use another kit");
+    expect(heading()).toBe("Your recovery kit");
+    // One that can't be brought back leaves the ones before it.
+    await goBack();
+    await show({ ...stopped, backup: at(25), problem: "backup" });
+    expect(alerts()).toContain("Choose an older one.");
+    server.answers.older = { ok: true, older: [{ at: at(24), run: "20261224T083000Z-3c3c3c3c" }] };
+    await press("Choose another");
+    expect(heading()).toBe("Choose a backup");
+    expect(button("Continue")?.disabled).toBe(true);
+  });
+});
+
+describe("the end of a restore", () => {
+  it("says from when everything is, and that the kit is still the one", async () => {
+    await show({ ...FOUND, stage: "ready" });
+    expect(heading()).toBe("Everything is back");
+    expect(text()).toContain("As of today, 2:30 AM. Your recovery kit still works.");
+    const open = container.querySelector("a");
+    expect(open?.href).toBe("https://grace.local/");
+    open?.addEventListener("click", (event) => event.preventDefault());
+    open?.click();
+    expect(leave).toHaveBeenCalledOnce();
+    await press("Trust it on this computer");
+    expect(heading()).toBe("Trust it on this computer");
+  });
+
+  it("says what is still safe when it stopped", async () => {
+    await show({ ...FOUND, job: "restore", problem: "restore", stage: "stopped" });
+    expect(heading()).toBe("The restore didn't finish");
+    expect(alerts()).toContain("Your backup is fine. The old server can also go back on.");
+    await press("Try again");
+    expect(asked).toEqual([{ ask: "again" }]);
+    // One that failed its check would fail it again.
+    await show({ ...FOUND, job: "restore", problem: "history", stage: "stopped" });
+    expect(alerts()).toContain("Choose an older one.");
+    expect(button("Try again")).toBeUndefined();
+    server.answers.older = { ok: true, older: [{ at: at(24), run: "20261224T083000Z-3c3c3c3c" }] };
+    await press("Choose another backup");
+    expect(heading()).toBe("Choose a backup");
+    // From here on it is this server that has the address.
+    await show({ ...FOUND, job: "takeover", problem: "address", stage: "stopped" });
+    expect(alerts()).toContain("Your backup is fine.");
+    expect(alerts()).not.toContain("old server");
+  });
+
+  it("only ever goes forward, from the first of its steps to the last", () => {
+    const shown = [
+      ...["directories", "image", "restore-database", "restore-objects", "doctor"].map((name) =>
+        restoreProgressAt(name),
+      ),
+      ...[undefined, "image", "services", "publish"].map((name) => restoreProgressAt(name, true)),
+    ];
+    for (const [index, { at: part, percent }] of shown.entries()) {
+      expect(part).toBeGreaterThanOrEqual(shown[index - 1]?.at ?? 0);
+      expect(percent).toBeGreaterThanOrEqual(shown[index - 1]?.percent ?? 0);
+      expect(percent).toBeLessThan(100);
+    }
+    expect(shown.at(-1)).toMatchObject({ at: 3, left: "About a minute." });
+  });
+});
+
+describe("when", () => {
+  it("is a moment as a person says it", () => {
+    expect(When(at(25))).toBe("Today, 2:30 AM");
+    expect(when(at(24))).toBe("yesterday, 2:30 AM");
+    expect(when(at(23))).toBe("Wednesday, 2:30 AM");
+    expect(when(at(18))).toBe("December 18, 2:30 AM");
+    expect(when("2025-12-24T12:00:00Z")).toContain("December 24, 2025, ");
+  });
+});

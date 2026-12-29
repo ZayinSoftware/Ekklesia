@@ -12,61 +12,25 @@ import { isEmail, passwordLength } from "./account.js";
 import { type Ask, Refused, useAsk } from "./asking.js";
 import { BackupsScreen } from "./BackupsScreen.js";
 import { AnotherKeyScreen, KEYS_AT_CLOUDFLARE } from "./CloudflareScreen.js";
-import { PASSWORD_HINT, PROBLEM } from "./copy.js";
+import { BACKUP_FINE, OLD_CAN_RETURN, PASSWORD_HINT, PROBLEM } from "./copy.js";
 import { deviceKind, TRUST } from "./device.js";
 import { Icon } from "./icons.js";
-import { KitCodeScreen, KitScreen } from "./KitScreen.js";
+import { KitAgainScreen } from "./KitGiven.js";
+import { KitScreen } from "./KitScreen.js";
 import { Actions, Card, Problem, Step } from "./layout.js";
+import { type Led, LedNote, OwnSideScreen } from "./OwnScreens.js";
 import { PasswordField } from "./PasswordField.js";
-import { progressAt } from "./progress.js";
+import { ProgressScreen } from "./ProgressScreen.js";
+import { progressAt, restoreProgressAt } from "./progress.js";
+import { OlderScreen } from "./RestoreScreens.js";
 import { StartScreens } from "./StartScreens.js";
-import { type SetupStep, stepsOf } from "./steps.js";
+import { type RestoreStep, restoreSteps, type SetupStep, stepsOf } from "./steps.js";
+import { when } from "./when.js";
 
 export interface SetupScreensProps {
   readonly state: SetupState;
   readonly ask: Ask;
   readonly leave: () => void;
-}
-
-function WorkingScreen(props: { readonly state: SetupState }): ReactElement {
-  const { place, step } = props.state;
-  const { at, left, parts, percent } = progressAt(step, place !== undefined);
-  return (
-    <Step current="Setting up" steps={stepsOf(props.state)} title="Setting things up">
-      <div
-        aria-label="Progress"
-        aria-valuemax={100}
-        aria-valuemin={0}
-        aria-valuenow={percent}
-        className="setup-track"
-        role="progressbar"
-      >
-        <svg aria-hidden="true" preserveAspectRatio="none" viewBox="0 0 100 1">
-          <rect height="1" width={Math.max(percent, 2)} />
-        </svg>
-      </div>
-      <ol className="setup-panel setup-parts">
-        {parts.map((part, index) => (
-          <li
-            aria-current={index === at ? "step" : undefined}
-            data-later={index > at || undefined}
-            key={part}
-          >
-            {index > at ? (
-              <span className="setup-parts__later" />
-            ) : (
-              <Icon name={index < at ? "done" : "busy"} />
-            )}
-            {part}
-          </li>
-        ))}
-      </ol>
-      <p aria-live="polite" className="ek-visually-hidden">
-        {parts[at]}
-      </p>
-      <p>{left} You can close this page and come back.</p>
-    </Step>
-  );
 }
 
 /** What else there is to do about a problem than to try again. */
@@ -80,29 +44,60 @@ function StoppedScreen(props: SetupScreensProps): ReactElement {
   const [another, setAnother] = useState(false);
   const { details, job, problem = "server" } = props.state;
   const { action = "Try again", advice, title } = PROBLEM[problem] ?? PROBLEM.server;
+  if (another && job === "restore") {
+    return (
+      <OlderScreen
+        ask={props.ask}
+        back={() => setAnother(false)}
+        state={props.state}
+        taken={() => undefined}
+      />
+    );
+  }
   if (another && problem === "place") {
     return <BackupsScreen ask={props.ask} />;
   }
   if (another && problem === "cloudflare") {
     return <AnotherKeyScreen ask={props.ask} steps={stepsOf(props.state)} />;
   }
-  const other = OTHERWISE[problem];
-  const { step, title: doing } = WORK[job ?? "install"];
+  const other = job === "restore" ? "Choose another backup" : OTHERWISE[problem];
+  // One that didn't pass its check never will.
+  const final = job === "restore" && problem === "history";
+  const { step, stopped, title: doing } = WORK[job ?? "install"];
   return (
-    <Step current={step} steps={stepsOf(props.state)} title={doing}>
-      <Problem advice={advice} details={details} title={title} />
+    <Step current={step} steps={stepsIn(props.state)} title={stopped ?? doing}>
+      <Problem
+        advice={
+          final
+            ? advice
+            : job === "restore"
+              ? `${BACKUP_FINE} ${OLD_CAN_RETURN}`
+              : job === "takeover"
+                ? BACKUP_FINE
+                : advice
+        }
+        details={details}
+        title={title}
+      />
       <Refused refusal={refused} />
       <Actions>
-        <Button
-          disabled={asking}
-          onClick={() => void send({ ask: "again" })}
-          size="lg"
-          variant="primary"
-        >
-          {action}
-        </Button>
+        {!final && (
+          <Button
+            disabled={asking}
+            onClick={() => void send({ ask: "again" })}
+            size="lg"
+            variant="primary"
+          >
+            {action}
+          </Button>
+        )}
         {other && (
-          <Button disabled={asking} onClick={() => setAnother(true)} size="lg" variant="quiet">
+          <Button
+            disabled={asking}
+            onClick={() => setAnother(true)}
+            size="lg"
+            variant={final ? "primary" : "quiet"}
+          >
             {other}
           </Button>
         )}
@@ -196,16 +191,51 @@ function AccountScreen(
 }
 
 /** What each work is called: where it is among the steps, and while it goes on. */
-const WORK: Readonly<Record<SetupJob, { readonly step: SetupStep; readonly title: string }>> = {
+const WORK: Readonly<
+  Record<
+    SetupJob,
+    { readonly step: RestoreStep | SetupStep; readonly stopped?: string; readonly title: string }
+  >
+> = {
   account: { step: "Account", title: "Creating your account" },
+  find: { step: "Backup", title: "Looking for your backup" },
   install: { step: "Setting up", title: "Setting things up" },
   kit: { step: "Recovery kit", title: "Turning on backups" },
+  restore: { step: "Restoring", stopped: "The restore didn't finish", title: "Restoring" },
+  takeover: { step: "Restoring", stopped: "The restore didn't finish", title: "Restoring" },
+  tunnel: { step: "Address", title: "Connecting your tunnel" },
 };
+
+const isRestore = (job: SetupJob | undefined): boolean =>
+  job === "find" || job === "restore" || job === "takeover";
+const stepsIn = (state: SetupState): readonly string[] =>
+  isRestore(state.job)
+    ? restoreSteps(state.job === "find" ? undefined : state.reach)
+    : stepsOf(state);
+
+function WorkingScreen(props: SetupScreensProps): ReactElement {
+  const { job = "install", place, step } = props.state;
+  if (job === "account" || job === "find" || job === "kit" || job === "tunnel") {
+    return <ShortWorkScreen {...props} job={job} />;
+  }
+  return (
+    <ProgressScreen
+      current={WORK[job].step}
+      progress={
+        job === "install"
+          ? progressAt(step, place !== undefined)
+          : restoreProgressAt(step, job === "takeover")
+      }
+      steps={stepsIn(props.state)}
+      title={WORK[job].title}
+    />
+  );
+}
 
 function ShortWorkScreen(props: SetupScreensProps & { readonly job: SetupJob }): ReactElement {
   const { step, title } = WORK[props.job];
   return (
-    <Step current={step} steps={stepsOf(props.state)} title={title}>
+    <Step current={step} steps={stepsIn(props.state)} title={title}>
       <p className="setup-waiting">
         <Icon name="busy" />
         About a minute. You can close this page and come back.
@@ -213,6 +243,8 @@ function ShortWorkScreen(props: SetupScreensProps & { readonly job: SetupJob }):
     </Step>
   );
 }
+
+const nameOf = (address: string): string => address.replace("https://", "");
 
 function Open(props: { readonly address: string; readonly leave: () => void }): ReactElement {
   return (
@@ -223,16 +255,52 @@ function Open(props: { readonly address: string; readonly leave: () => void }): 
       rel="noopener noreferrer"
       target="_blank"
     >
-      Open {props.address.replace("https://", "")}
+      Open {nameOf(props.address)}
     </a>
   );
 }
 
-/** The end, for an address that every device trusts already. */
-function PublicReadyScreen(props: SetupScreensProps): ReactElement {
-  const { address = "", reach } = props.state;
+interface EndScreenProps extends SetupScreensProps {
+  /** Looks again whether the church's own web server or tunnel leads here. */
+  readonly again: () => void;
+  readonly led: Led | undefined;
+}
+
+/** The end of a restore. Devices trust it as they did: its certificates came back with it. */
+function RestoredScreen(props: EndScreenProps): ReactElement {
+  const { address = "", backup = "", reach } = props.state;
+  const [trust, setTrust] = useState(false);
+  if (trust) {
+    return <TrustScreen {...props} />;
+  }
+  const { device } = TRUST[deviceKind(navigator.userAgent, navigator.maxTouchPoints)];
   return (
-    <Card title="It's ready">
+    <Card title="Everything is back">
+      <p>As of {when(backup)}. Your recovery kit still works.</p>
+      <LedNote again={props.again} device={device} led={props.led} name={nameOf(address)} />
+      <Open address={address} leave={props.leave} />
+      {!isPublic(reach) && (
+        <Button onClick={() => setTrust(true)} size="lg" variant="quiet">
+          Trust it on this {device}
+        </Button>
+      )}
+    </Card>
+  );
+}
+
+/** The end, for an address that every device trusts already, as far as the server could find out. */
+function PublicReadyScreen(props: EndScreenProps): ReactElement {
+  const { address = "", reach } = props.state;
+  const { device } = TRUST[deviceKind(navigator.userAgent, navigator.maxTouchPoints)];
+  const title = {
+    later: "It's installed",
+    ready: "It's ready",
+    unknown: "Try it now",
+    unseen: "Try it now",
+  };
+  return (
+    <Card title={title[props.led ?? "ready"]}>
+      <LedNote again={props.again} device={device} led={props.led} name={nameOf(address)} />
       {reach === "cloudflare" && (
         <p>
           The key from Cloudflare isn't needed any more.{" "}
@@ -257,7 +325,7 @@ function TrustScreen(props: SetupScreensProps): ReactElement {
   const [certificate, setCertificate] = useState<string>();
   const [asking, setAsking] = useState(true);
   const address = state.address ?? "";
-  const name = address.replace("https://", "");
+  const name = nameOf(address);
   const trust = TRUST[deviceKind(navigator.userAgent, navigator.maxTouchPoints)];
   const fetch = useCallback(async (): Promise<void> => {
     setAsking(true);
@@ -307,34 +375,45 @@ function TrustScreen(props: SetupScreensProps): ReactElement {
 
 /** Whether its certificate is one that everybody's devices trust. */
 const isPublic = (reach: SetupState["reach"]): boolean =>
-  reach === "cloudflare" || reach === "router";
+  reach !== "church" && reach !== "network" && reach !== "trial";
 
 /** Everything after the connection. Which screen it is, the server's state says. */
 export function SetupScreens(props: SetupScreensProps): ReactElement {
-  const { job = "install", stage } = props.state;
+  const { backup, job, reach, stage } = props.state;
   // Kept while the account is being made, so a refused password does not cost the address too.
   const [email, setEmail] = useState("");
+  // The church's own web server or tunnel leads here, or is left for later.
+  const [led, setLed] = useState<Led>();
   switch (stage) {
     case "start":
     case "backups":
+    case "found":
       return <StartScreens {...props} />;
     case "working":
-      return job === "install" ? (
-        <WorkingScreen state={props.state} />
-      ) : (
-        <ShortWorkScreen {...props} job={job} />
-      );
+      return <WorkingScreen {...props} />;
     case "stopped":
-      return <StoppedScreen {...props} />;
+      return job === "find" ? <StartScreens {...props} /> : <StoppedScreen {...props} />;
     case "account":
       return <AccountScreen {...props} email={email} setEmail={setEmail} />;
     case "kit":
       return <KitScreen ask={props.ask} state={props.state} />;
     case "code":
-      return <KitCodeScreen ask={props.ask} state={props.state} />;
+      return (
+        <KitAgainScreen
+          ask={props.ask}
+          current={isRestore(job) ? WORK[job ?? "kit"].step : "Recovery kit"}
+          steps={stepsIn(props.state)}
+        />
+      );
     case "ready":
-      return isPublic(props.state.reach) ? (
-        <PublicReadyScreen {...props} />
+      if (led === undefined && (reach === "server" || reach === "tunnel")) {
+        return <OwnSideScreen ask={props.ask} done={setLed} state={props.state} />;
+      }
+      if (backup !== undefined) {
+        return <RestoredScreen {...props} again={() => setLed(undefined)} led={led} />;
+      }
+      return isPublic(reach) ? (
+        <PublicReadyScreen {...props} again={() => setLed(undefined)} led={led} />
       ) : (
         <TrustScreen {...props} />
       );

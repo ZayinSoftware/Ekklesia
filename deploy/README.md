@@ -242,6 +242,28 @@ version it was begun with. After a restart of the server, setup comes back by it
 computer that was paired. It closes when it is finished, after a day without use, or with
 `sudo /opt/ekklesia/<version>/deploy/ekklesia-setup close`, which never touches an installation.
 
+**A web server, a tunnel or names you already have** stay yours. *We already have something* on the page
+makes the installation's own side, shows what to add on yours, and goes on once this very installation
+answers at both names, with certificates that devices trust. Where only the church's network reaches it,
+a certificate from an authority of your own is one the server can't judge: the page says so, and opening
+it shows. It changes nothing of yours and asks for no key that could:
+- **Caddy or nginx on this server, or Caddy in Docker on it:** the installation is reached through
+  [its own socket](#behind-a-proxy-on-this-host), by the group `ekklesia-web` that setup makes for it.
+  Another kind of web server, or one on another machine, is set up in the terminal
+  ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)).
+- **A Cloudflare tunnel you made:** [its token alone](#an-existing-cloudflare-tunnel).
+- **Names on your network or VPN:** two names that lead to one address of this server, and to no other
+  address, with certificates from
+  [the installation's own site CA](#certificates-from-the-installations-own-site-ca).
+
+**A lost server, or a move to a new one,** begins the same way, on the new server. On the page,
+choose *Restore a backup* and give it the recovery kit: the file, or the code typed from paper. The
+page finds the backups where the kit says they are, shows from when the newest one is, and brings it
+back, with the version that made it. An older one is a tap away. It goes no further while the old
+server still answers at the installation's address: turn that one off first. The kit is never kept on
+the server, so the page asks for it again when the server restarts before the backup is in place. What
+runs is a [takeover restore](#taking-over) and then `install`.
+
 With `| sudo bash -s -- --development` it installs `main` itself, as a
 [development build](#development-builds).
 
@@ -2004,9 +2026,10 @@ never makes new trust silently.
 `discard` removes the instance's containers, networks, volumes and directories, after you type its
 name (`--confirm <name>` in a script). It is how to start again after a failed install.
 - It refuses once the instance has an owner or any Account (ADR 0102 §5). Such an installation is
-  the one an upgrade starts from, and is never discarded. A proof restore's copy is the exception: its
-  Accounts are the copy's, and it is discarded with them once the proof is accepted, while the
-  installation it was taken from is not touched.
+  the one an upgrade starts from, and is never discarded. A restore's copy is the exception, because its
+  Accounts are the copy's: a proof's is discarded with them once the proof is accepted, and a
+  takeover's, when it stopped or is not wanted, while no `install` has begun to take it over (ADR 0135
+  §10). The installation it was taken from, and its backups, are not touched.
 - It refuses, too, once the instance has a backup (ADR 0102 §5): a snapshot in its data or anchors
   repository, or its audit signing key backed up in its keys repository. When that can't be
   established, because the share isn't mounted with encryption, the backup service doesn't answer,
@@ -3617,6 +3640,10 @@ a proxy that runs in Docker.
     the run stops the routing service (fences it) and stops itself, saying what it found;
   - a group or mode of root's that drifted is fenced first, then set back, and the routing service
     starts again.
+- **Which server it is:** each answer carries `Ekklesia-Server`, a digest that stands for this
+  installation on this server and tells nothing else. An installation restored elsewhere has the same
+  names and certificates' CA, and another value here, so the guided setup can tell which one your proxy
+  leads to. Let the header through.
 - **Nothing published:** no port, so the Docker version and the host's firewall play no part. The
   routing service sits on the installation's internal ingress network, at the one address the API
   trusts.

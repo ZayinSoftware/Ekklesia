@@ -6,6 +6,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  rename,
   rm,
   stat,
   utimes,
@@ -15,6 +16,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { kitCode, kitRecord } from "./recovery-kit-support.js";
 
 /**
  * The installer's side of the guided setup (`deploy/ekklesia-setup`, ADR 0135 §3): what a request does,
@@ -64,6 +66,7 @@ const FAKES = `
 setup_run="$WORK/run" setup_home="$WORK/home" setup_units="$WORK/units" setup_system_units="$WORK/system"
 setup_restarts="$WORK/restarts"
 setup_installer="$WORK/ekklesia-install"
+setup_restores_since=0.2.12
 require_root() { :; }
 chown() { :; }
 # Only root may give a directory to another group, and these tests need not run as root.
@@ -106,6 +109,11 @@ docker() {
   "rm --force "*ekklesia-setup-trial)
     [[ ! -f "$WORK/container" ]] || { printf 'ends %s\\n' "$(cat "$WORK/container")" >>"$WORK/trials"; rm "$WORK/container"; }
     return ;;
+  "ps --filter publish=443 "*) cat "$WORK/web-container" 2>/dev/null; return 0 ;;
+  "inspect "*compose.service*) cat "$WORK/web-service" 2>/dev/null; return 0 ;;
+  "inspect "*compose.project.working_dir*) cat "$WORK/web-folder" 2>/dev/null; return 0 ;;
+  "exec "*" caddy version") echo "v2.11.4 h1:4c5="; return 0 ;;
+  "inspect "*Config.User*) cat "$WORK/web-user" 2>/dev/null; return 0 ;;
   esac
   case "$1 \${*: -1}" in
   run*/read-request.js) node "$checkout/apps/setup/src/read-request.ts" ;;
@@ -125,7 +133,7 @@ systemctl() {
 }
 systemd-run() { printf 'systemd-run %s\\n' "$*" >>"$WORK/did"; }
 # The installation these tests have: what its records say, in one file.
-resolve_setup_instance() { etc_directory="$WORK/etc" state_directory="$WORK/state" instance=main lock_file="$WORK/lock"; }
+resolve_setup_instance() { etc_directory="$WORK/etc" state_directory="$WORK/state" instance=main lock_file="$WORK/lock" state_root=/var/lib/ekklesia; }
 recorded_network() { marker_get "$WORK/network" "$1"; }
 # What the church's network answers when it is asked for names.
 names_on_network() {
@@ -137,7 +145,27 @@ storage_on_network() { cat "$WORK/storage"; }
 # A backup place. It is a directory here, and \`mount-says\` is what the real mount says when it fails.
 unshare() { setup_command=; "command_$3" "\${@:4}"; }
 readlink() { echo "$1"; }
-getent() { [[ "$2" == *.example.org || "$2" =~ ^[0-9.]+$ ]]; }
+getent() {
+  if [[ "$1" == group ]]; then
+    grep "^$2:" "$WORK/groups"
+  elif ! [[ "$2" == *.example.org || "$2" =~ ^[0-9.]+$ ]]; then
+    # As the system does: without one of its own, a name's IPv6 address is its IPv4 address.
+    if [[ "$1" == ahostsv6 ]]; then
+      grep "^$2 .*:" "$WORK/church-dns" || sed -n "s/^$2 /&::ffff:/p" "$WORK/church-dns"
+    else
+      grep "^$2 [0-9.]*$" "$WORK/church-dns"
+    fi | sed "s/^$2 //"
+  fi
+}
+host_identity() { cat "$WORK/host" 2>/dev/null || echo this-server; }
+groupadd() { printf '%s:x:996:\\n' "\${*: -1}" >>"$WORK/groups"; }
+host_ipv4_addresses() { printf 'eth0 192.168.1.20/24 192.168.1.255\\ntailscale0 100.90.1.2/32 -\\n'; }
+# The church's own web server: what listens, whose it is, and what Docker publishes.
+ss() { cat "$WORK/listens" 2>/dev/null; }
+ps() { cat "$WORK/web-users"; }
+caddy() { cat "$WORK/caddy-version" 2>/dev/null; }
+refuse_public_proxy() { [[ ! -f "$WORK/web-public" ]] || die "it is public."; }
+tunnel_check() { cat "$WORK/connector" 2>/dev/null; }
 timeout() {
   shift
   if [[ "$1" == bash ]]; then
@@ -151,10 +179,28 @@ mount() {
   printf '%s\n' "$*" >"$WORK/mounted"
   cp "$WORK/run/share.credentials" "$WORK/login"
   [[ ! -f "$WORK/mount-says" ]] || { cat "$WORK/mount-says" >&2; return 32; }
+  [[ ! -d "$WORK/backups" ]] || cp -a "$WORK/backups" "\${*: -1}/ekklesia-backups"
   printf '1 1 0:1 / %s rw - cifs %s rw,vers=3.1.1,%s\n' "\${*: -1}" "\${*: -2:1}" \
     "$(cat "$WORK/transport" 2>/dev/null || echo seal,x)" >"$WORK/mountinfo"
 }
-umount() { rm "$WORK/mountinfo"; }
+umount() { ls -A -- "$2" >"$WORK/left"; rm -r "$WORK/mountinfo" "\${2:?}"; }
+# Which of the addresses it is asked for an installation answers at.
+curl() {
+  printf '%s\n' "$*" >>"$WORK/curl"
+  if [[ "$*" == *--dump-header* ]]; then
+    # What the church's web server says at the two names, and for which its certificate is not good.
+    set -- "$*" "\${*: -1}"
+    # Nobody gets to this network's own address on the internet from inside.
+    [[ "$1" != *--resolve* || ! -f "$WORK/no-way-around" ]] || return 7
+    # What one address alone has: nothing at all, or a server of somebody else's.
+    ! [[ "$1" =~ ":443:"([^ ]+)" " && -f "$WORK/at-\${BASH_REMATCH[1]}" ]] || { grep . "$WORK/at-\${BASH_REMATCH[1]}" || return 7; return 0; }
+    [[ "$1" == *--insecure* ]] || ! grep -qxF -- "$2" "$WORK/bad-certificate" 2>/dev/null || return 60
+    [[ "$1" != *OPTIONS* ]] || { cat "$WORK/files-say" 2>/dev/null || return 7; return 0; }
+    cat "$WORK/page-says" 2>/dev/null || return 7
+    return 0
+  fi
+  if [[ -f "$WORK/answers" ]] && grep -qxF -- "\${*: -2:1} \${*: -1}" "$WORK/answers"; then printf 200; else printf 000; fi
+}
 df() { printf 'x\nx %s x %s\n' 9000000 "$(cat "$WORK/free" 2>/dev/null || echo 5000000)"; }
 mountinfo_file="$WORK/mountinfo"
 exec {operator_input}<&0 </dev/null
@@ -630,11 +676,429 @@ describe("a request", () => {
     });
   });
 
+  describe("for what the church already has", () => {
+    const says = (file: string, ...lines: string[]) =>
+      writeFile(path.join(work, file), lines.map((line) => `${line}\n`).join(""));
+    const answers = async () => (await read("home/answers")).trim().split("\n").sort();
+    const TOKEN = `eyJhIjoiVEVTVC1PTkxZIiwidCI6${"a1B2".repeat(12)}`;
+    const APP = "app.gracechurch.example";
+    const FILES = "app-files.gracechurch.example";
+    const SERVER = { address: APP, ask: "reach", open: "church", reach: "server" };
+    const LISTENS = 'LISTEN 0 4096 *:443 *:* users:(("caddy",pid=812,fd=7))';
+    const SOCKET = "/var/lib/ekklesia/.routing/main";
+    const found = (page: string, files: string) => [
+      { name: APP, state: page },
+      { name: FILES, state: files },
+    ];
+    const SAME = [
+      "BACKUP_SHARE=later",
+      "COMPOSITION=development",
+      "CONFIRM_MIGRATIONS=yes",
+      "INSTANCE=main",
+      "OWNER_EMAIL=later",
+      "PASSWORD_BREACH_CHECK=off",
+    ];
+    beforeEach(async () => {
+      await development();
+      await says("public-names", "zone gracechurch.example", `name ${APP} missing`);
+    });
+
+    it("takes names on its own network once both lead to this server, there or over its VPN", async () => {
+      const lan = { address: "app.grace.lan", ask: "network" };
+      const reach = { ...lan, ask: "reach", reach: "network" };
+      const both = ["app.grace.lan", "files.app.grace.lan"];
+      await says("church-dns", "app.grace.lan 192.168.1.9");
+      expect(await ask(lan)).toEqual({
+        names: {
+          names: [
+            { at: "192.168.1.9", name: both[0], state: "elsewhere" },
+            { name: both[1], state: "missing" },
+          ],
+          server: "192.168.1.20",
+        },
+        ok: true,
+      });
+      // Each at an address of this server's own, and not the same.
+      await says("church-dns", `${both[0]} 192.168.1.20`, `${both[1]} 100.90.1.2`);
+      expect(await ask(reach)).toEqual({ ok: false, problem: "name" });
+      await says("church-dns", ...both.map((name) => `${name} 100.90.1.2`));
+      expect(await ask(lan)).toMatchObject({
+        names: { names: both.map((name) => ({ name, state: "ready" })) },
+      });
+      // A second address beside it, another server's or this one's: a device takes either.
+      for (const [beside, at] of [
+        ["192.168.1.9", "192.168.1.9"],
+        ["2001:db8::9", "2001:db8::9"],
+        ["192.168.1.20", "100.90.1.2"],
+      ] as const) {
+        for (const order of [
+          ["100.90.1.2", beside],
+          [beside, "100.90.1.2"],
+        ]) {
+          const two = order.map((address) => `${both[0]} ${address}`);
+          await says("church-dns", ...two, `${both[1]} 100.90.1.2`);
+          const names = [
+            { at, name: both[0], state: "elsewhere" },
+            { name: both[1], state: "ready" },
+          ];
+          expect(await ask(lan)).toMatchObject({ names: { names } });
+          expect(await ask(reach)).toEqual({ ok: false, problem: "name" });
+        }
+      }
+      await says("church-dns", `${both[0]} 2001:db8::9`, `${both[1]} 100.90.1.2`);
+      expect(await ask(lan)).toMatchObject({
+        names: { names: [{ at: "2001:db8::9", state: "elsewhere" }, { state: "ready" }] },
+      });
+      await says("church-dns", ...both.map((name) => `${name} 100.90.1.2`));
+      expect(await kept()).toEqual(["state"]);
+      expect(await ask(reach)).toEqual({ ok: true });
+      expect(await answers()).toEqual(
+        [
+          ...SAME,
+          "CERTIFICATES=private-ca",
+          "HOSTNAME=app.grace.lan",
+          "LISTEN_ADDRESS=100.90.1.2",
+          "PRIVATE=yes",
+          "PROXY=caddy",
+          "STORAGE_HOSTNAME=files.app.grace.lan",
+        ].sort(),
+      );
+      expect(await shown()).toMatchObject({ address: "https://app.grace.lan", reach: "network" });
+    });
+
+    it("gives its web server a way in of its own, for its network or for everybody", async () => {
+      await says("listens", LISTENS);
+      await says("web-users", "root", "caddy");
+      expect(await ask(SERVER)).toEqual({ ok: true });
+      const its = [
+        ...SAME,
+        `HOSTNAME=${APP}`,
+        "PROXY=other",
+        "PROXY_GROUP=ekklesia-web",
+        `STORAGE_HOSTNAME=${FILES}`,
+      ];
+      expect(await answers()).toEqual([...its, "PRIVATE=yes"].sort());
+      expect(await read("groups")).toBe("ekklesia-web:x:996:\n");
+      expect(await ask({ ...SERVER, open: "anywhere" })).toEqual({ ok: true });
+      expect(await answers()).toEqual(
+        [...its, "PRIVATE=no", `PUBLIC_HOSTNAMES=${APP} ${FILES}`].sort(),
+      );
+      expect(await read("groups")).toBe("ekklesia-web:x:996:\n");
+      expect(await shown()).toMatchObject({ address: `https://${APP}`, stage: "backups" });
+    });
+
+    it("names the files beside the address, and before a domain that has no more", async () => {
+      await says("listens", LISTENS);
+      await says("web-users", "caddy");
+      await ask({ ...SERVER, address: "gracechurch.example" });
+      expect(await answers()).toContain("STORAGE_HOSTNAME=files.gracechurch.example");
+      // One that the internet knows nothing of: what its domain is can't be told.
+      await says("public-names", "name grace.lan missing");
+      await ask({ ...SERVER, address: "grace.lan" });
+      expect(await answers()).toContain("STORAGE_HOSTNAME=files.grace.lan");
+    });
+
+    it("takes only a web server it can write for, and one that keeps to the network", async () => {
+      expect(await ask(SERVER)).toEqual({ ok: false, problem: "web" });
+      await says("listens", LISTENS.replace("caddy", "haproxy"));
+      await says("web-users", "haproxy");
+      expect(await ask(SERVER)).toEqual({ ok: false, problem: "web" });
+      expect(await ask({ ...SERVER, open: "anywhere" })).toEqual({ ok: false, problem: "web" });
+      expect(await read("groups")).toBe("");
+      await says("web-container", "proxy traefik:v3");
+      expect(await ask(SERVER)).toEqual({ ok: false, problem: "web" });
+      await says("web-container", "proxy caddy:2");
+      await says("web-public", "");
+      expect(await ask(SERVER)).toEqual({ ok: false, problem: "public" });
+      expect(await kept()).toEqual(["state"]);
+      expect(await ask({ ...SERVER, open: "anywhere" })).toEqual({ ok: true });
+    });
+
+    it("says what to add to the web server, and when both names lead here", async () => {
+      await says("listens", LISTENS);
+      await says("web-users", "root", "caddy");
+      await ask(SERVER);
+      expect(await ask({ ask: "own" })).toEqual({ ok: false, problem: "stage" });
+      await state("stage=ready", "reach=server", `address=https://${APP}`);
+      const caddyfile = [
+        `${APP}, ${FILES} {`,
+        `  reverse_proxy unix/${SOCKET}/routing.sock {`,
+        "    header_up Host {http.request.host}",
+        "    transport http {",
+        "      tls",
+        `      tls_trust_pool file ${SOCKET}/ca.crt`,
+        "      tls_server_name {http.request.host}",
+        "    }",
+        "  }",
+        "}",
+      ];
+      const add = [
+        { lines: ["sudo usermod -aG ekklesia-web caddy"], what: "allow" },
+        { lines: caddyfile, what: "caddyfile" },
+        { lines: ["sudo systemctl restart caddy"], what: "restart" },
+      ];
+      expect(await ask({ ask: "own" })).toEqual({
+        ok: true,
+        own: { add, names: found("missing", "missing") },
+      });
+
+      // Ubuntu 24.04's own Caddy is older, and says it in its own way.
+      await says("caddy-version", "2.6.2");
+      const older = caddyfile.with(5, `      tls_trusted_ca_certs ${SOCKET}/ca.crt`);
+      expect(await ask({ ask: "own" })).toMatchObject({ own: { add: [{}, { lines: older }, {}] } });
+
+      // The same in Docker, whose container is given the way in.
+      await says("web-container", "web-1 caddy:2.10");
+      await says("web-service", "web");
+      const compose = ["services:", "  web:", "    volumes:", `      - ${SOCKET}:${SOCKET}:ro`];
+      expect(await ask({ ask: "own" })).toMatchObject({
+        own: {
+          add: [
+            { lines: compose, what: "compose" },
+            { lines: caddyfile, what: "caddyfile" },
+          ],
+        },
+      });
+      await says("web-folder", "/srv/the web");
+      await says("web-user", "1000:1000");
+      const again = ["cd '/srv/the web'", "sudo docker compose up --detach --force-recreate web"];
+      expect(await ask({ ask: "own" })).toMatchObject({
+        own: {
+          add: [
+            { lines: [...compose, '    group_add: ["996"]'] },
+            {},
+            { lines: again, what: "restart" },
+          ],
+        },
+      });
+      await says("web-service", "");
+      expect(await ask({ ask: "own" })).toMatchObject({
+        own: {
+          add: [
+            { lines: [`--volume ${SOCKET}:${SOCKET}:ro --group-add 996`], what: "container" },
+            {},
+          ],
+        },
+      });
+    });
+
+    it("takes both names for ready only when this very server answers there, with certificates that are good", async () => {
+      await says("listens", LISTENS);
+      await says("web-users", "root", "caddy");
+      await ask({ ...SERVER, open: "anywhere" });
+      await state("stage=ready", "reach=server", `address=https://${APP}`);
+      const names = async (): Promise<unknown> => {
+        const answer = (await ask({ ask: "own" })) as { own: { names: { state: string }[] } };
+        return answer.own.names.map((one) => one.state);
+      };
+      const here = (await run("routing_server")).out;
+      expect(here).toMatch(/^[0-9a-f]{32}\n$/);
+      const from = `Ekklesia-Server: ${here.trim()}\r`;
+      // In public DNS both lead to whatever stands before the church's web server.
+      await says(
+        "public-names",
+        ...[APP, FILES].flatMap((name) => [
+          `name ${name} elsewhere 198.51.100.9`,
+          `leads ${name} 198.51.100.9,[2001:4860::9]`,
+        ]),
+      );
+      const files = ["HTTP/2 204\r", `Access-Control-Allow-Origin: https://${APP}\r`];
+
+      // The page is one thing, and the church's files another.
+      await says("page-says", "HTTP/2 200 \r", from);
+      expect(await names()).toEqual(["ready", "missing"]);
+      await says("files-say", ...files, from);
+      expect(await names()).toEqual(["ready", "ready"]);
+      for (const address of ["198.51.100.9", "[2001:4860::9]"]) {
+        expect(await read("curl")).toContain(` --resolve ${FILES}:443:${address} `);
+      }
+
+      // Another server of the same name, such as the one before it: it has the same names, data and keys.
+      await writeFile(path.join(work, "host"), "the-old-server");
+      const there = `Ekklesia-Server: ${(await run("routing_server")).out.trim()}\r`;
+      await rm(path.join(work, "host"));
+      expect(there).not.toBe(from);
+      await says("files-say", ...files, there);
+      expect(await names()).toEqual(["ready", "elsewhere"]);
+      await says("files-say", ...files, from);
+      await says("page-says", "HTTP/2 200 \r", there);
+      expect(await names()).toEqual(["elsewhere", "ready"]);
+      // One of a release that doesn't say it, and the web server's own page.
+      await says("page-says", "HTTP/2 200 \r");
+      expect(await names()).toEqual(["elsewhere", "ready"]);
+      // This one, whose API is away, or whose files another address may send.
+      await says("page-says", "HTTP/2 502 \r", from);
+      expect(await names()).toEqual(["missing", "ready"]);
+      await says("page-says", "HTTP/2 200 \r", from);
+      await says("files-say", ...files.slice(0, 1), `${files[1]?.trim()}.other\r`, from);
+      expect(await names()).toEqual(["ready", "missing"]);
+      await says("files-say", ...files, from);
+
+      // Its certificate is expired, for another name, or of an authority that nobody knows.
+      await says("bad-certificate", `https://${APP}/api/v1/health/live`);
+      expect(await names()).toEqual(["certificate", "ready"]);
+      await says("bad-certificate", `https://${FILES}/`);
+      expect(await names()).toEqual(["ready", "certificate"]);
+      await says("files-say", ...files, there);
+      expect(await names()).toEqual(["ready", "elsewhere"]);
+      await says("files-say", ...files, from);
+      // On the church's network only its own devices can say. It isn't called good.
+      await says("public-names", "zone gracechurch.example");
+      await ask(CHURCH);
+      await state("stage=start");
+      await ask(SERVER);
+      await state("stage=ready", "reach=server", `address=https://${APP}`);
+      expect(await names()).toEqual(["ready", "unknown"]);
+      // Without a stable identity, no answer is known to be this server's.
+      await writeFile(path.join(work, "host"), "unstable");
+      expect(await names()).toEqual(["elsewhere", "elsewhere"]);
+    });
+
+    it("goes by what the internet finds, and not by a shorter way of the church's own network", async () => {
+      await says("listens", LISTENS);
+      await says("web-users", "root", "caddy");
+      await ask({ ...SERVER, open: "anywhere" });
+      await state("stage=ready", "reach=server", `address=https://${APP}`);
+      const names = async (): Promise<unknown> => {
+        const answer = (await ask({ ask: "own" })) as { own: { names: { state: string }[] } };
+        return answer.own.names.map((one) => one.state);
+      };
+      const here = `Ekklesia-Server: ${(await run("routing_server")).out.trim()}\r`;
+      // From inside everything is right: this server's own DNS leads here, and the certificates are good.
+      await says("page-says", "HTTP/2 200 \r", here);
+      await says(
+        "files-say",
+        "HTTP/2 204\r",
+        `Access-Control-Allow-Origin: https://${APP}\r`,
+        here,
+      );
+      const internet = (...lines: string[]) => says("public-names", ...lines);
+      await internet(`name ${APP} missing`, `name ${FILES} missing`);
+      expect(await names()).toEqual(["missing", "missing"]);
+      // An address of the church's own network is none that a visitor gets to.
+      await internet(`name ${APP} elsewhere 192.168.1.20`, `name ${FILES} missing`);
+      expect(await names()).toEqual(["elsewhere", "missing"]);
+      expect(await read("curl")).not.toContain("--dump-header");
+      // Of several addresses, a visitor can come to any. Each has to have it.
+      const both = [APP, FILES].flatMap((name) => [
+        `name ${name} elsewhere 198.51.100.9`,
+        `leads ${name} 198.51.100.9,[2001:4860::9]`,
+      ]);
+      await internet(...both);
+      expect(await names()).toEqual(["ready", "ready"]);
+      for (const address of ["198.51.100.9", "[2001:4860::9]"]) {
+        await says(`at-${address}`, "HTTP/2 200 \r", "Server: somebody-else\r");
+        expect(await names()).toEqual(["elsewhere", "elsewhere"]);
+        // Nothing at one, such as an IPv6 address on a network that has no IPv6, isn't known to be right.
+        await says(`at-${address}`, "");
+        expect(await names()).toEqual(["unseen", "unseen"]);
+        await rm(path.join(work, `at-${address}`));
+      }
+      // Nor are the ones that public DNS didn't say.
+      await internet(...both, `doubt ${FILES}`);
+      expect(await names()).toEqual(["ready", "unseen"]);
+      // They lead to this network, and whether its router lets anybody in can't be told from inside.
+      await internet(
+        ...[APP, FILES].flatMap((name) => [`name ${name} ready`, `leads ${name} 203.0.113.7`]),
+      );
+      await says("no-way-around", "");
+      expect(await names()).toEqual(["unseen", "unseen"]);
+      // Nobody on the internet answered.
+      await internet(`name ${APP} unknown`, `name ${FILES} unknown`);
+      expect(await names()).toEqual(["unseen", "unseen"]);
+      // What is wrong inside is wrong everywhere.
+      await rm(path.join(work, "files-say"));
+      expect(await names()).toEqual(["unseen", "missing"]);
+    });
+
+    it("writes for nginx too, and for one it brings back says what another has to do", async () => {
+      await says("listens", LISTENS.replace("caddy", "nginx"));
+      await says("web-users", "root", "www-data");
+      await ask(SERVER);
+      await state("stage=ready", "reach=server");
+      const side = JSON.stringify(await ask({ ask: "own" }));
+      expect(side).toContain("sudo usermod -aG ekklesia-web www-data");
+      expect(side).toContain(`server unix:${SOCKET}/routing.sock;`);
+      expect(side).toContain("proxy_set_header X-Forwarded-For $remote_addr;");
+      await says("listens", LISTENS.replace("caddy", "haproxy"));
+      expect(await ask({ ask: "own" })).toMatchObject({
+        own: {
+          add: [
+            { what: "allow" },
+            { lines: [`${SOCKET}/routing.sock`], what: "socket" },
+            { lines: [`${SOCKET}/ca.crt`], what: "ca" },
+          ],
+        },
+      });
+    });
+
+    it("connects its own tunnel with its token, which is gone once the installer has it", async () => {
+      const tunnel = { address: APP, ask: "reach", reach: "tunnel", token: TOKEN };
+      expect(await ask(tunnel)).toEqual({ ok: true });
+      expect(await answers()).toEqual(
+        [
+          ...SAME,
+          `HOSTNAME=${APP}`,
+          "PRIVATE=no",
+          "PROXY=tunnel",
+          `PUBLIC_HOSTNAMES=${APP} ${FILES}`,
+          `STORAGE_HOSTNAME=${FILES}`,
+          "TUNNEL=existing",
+          `TUNNEL_TOKEN_FILE=${work}/home/tunnel.token`,
+        ].sort(),
+      );
+      expect(await read("home/tunnel.token")).toBe(`${TOKEN}\n`);
+      expect((await stat(path.join(work, "home/tunnel.token"))).mode & 0o777).toBe(0o600);
+      expect((await everything()).split(TOKEN).length - 1).toBe(1);
+      // Another choice forgets it.
+      await ask(CHURCH);
+      expect(await kept()).toEqual(["answers", "state"]);
+      await ask(tunnel);
+      await writeFile(path.join(work, "run/job"), "install\n");
+      await run("command_work");
+      expect(await everything()).not.toContain(TOKEN);
+      expect(await read("home/answers")).not.toContain("TUNNEL_TOKEN_FILE");
+    });
+
+    it("says what to add to the tunnel, and takes another token for it", async () => {
+      await ask({ address: APP, ask: "reach", reach: "tunnel", token: TOKEN });
+      await state("stage=ready", "reach=tunnel");
+      const add = [
+        { lines: [APP], what: "name" },
+        { lines: [FILES], what: "name" },
+        { lines: ["https://tunnel-gate:8443"], what: "service" },
+        { lines: ["/etc/ekklesia/ca.crt"], what: "ca" },
+      ];
+      const own = { ask: "own" };
+      expect(await ask(own)).toEqual({
+        ok: true,
+        own: { add, connected: false, names: found("missing", "missing") },
+      });
+      await says("connector", "ok 4 connections");
+      expect(await ask(own)).toMatchObject({ own: { connected: true } });
+      expect(await ask({ ask: "token", token: `${TOKEN}x` })).toEqual({ ok: true });
+      expect(await shown()).toMatchObject({ job: "tunnel", stage: "working" });
+      await installer("echo 'ekklesia-install: the tunnel did not open.' >&2", "exit 1");
+      await run("command_work");
+      expect(await read("installer-arguments")).toBe(
+        `tunnel-provision --answers ${work}/home/answers --confirm main\n`,
+      );
+      expect(await shown()).toMatchObject({ job: "tunnel", stage: "stopped" });
+      expect(await ask({ ask: "again" })).toEqual({ ok: true });
+      await installer("exit 0");
+      await writeFile(path.join(work, "network"), "certificates=\n");
+      await run("command_work");
+      expect(await everything()).not.toContain(TOKEN);
+    });
+  });
+
   it("for an address that opens from anywhere is refused in a release, whichever way it is asked", async () => {
     const all = [
       { ask: "cloudflare", key: KEY },
       { ask: "reach", name: "app", reach: "cloudflare", zone: "gracechurch.example" },
       ...[ROUTER, { ...ROUTER, ask: "ports" }, { ...ROUTER, ask: "reach", reach: "router" }],
+      { ...ROUTER, ask: "reach", open: "anywhere", reach: "server" },
+      { ...ROUTER, ask: "reach", reach: "tunnel", token: `eyJ${"a1B2".repeat(12)}` },
     ];
     await writeFile(path.join(work, "cloudflare"), `zone gracechurch.example ${ZONE} ${ACCOUNT}\n`);
     for (const stage of ["start", "backups"]) {
@@ -742,7 +1206,7 @@ describe("a request", () => {
     expect(await read("home/share.credentials")).toBe(login);
     expect((await stat(path.join(work, "home", "share.credentials"))).mode & 0o777).toBe(0o600);
     // Nothing of the try is left, on the storage or here, and the password is nowhere else.
-    expect(await readdir(path.join(work, "run", "share"))).toEqual([]);
+    expect(await read("left")).toBe("");
     expect(await read("mountinfo")).toBe("");
     await rm(path.join(work, "login"));
     expect((await everything()).split(PASSWORD)).toHaveLength(2);
@@ -1192,6 +1656,601 @@ describe("the work", () => {
     const result = await run(`setup_facts_set details '${text}'; setup_facts_set nonsense 1`);
     expect(result.code).toBe(1);
     expect((await shown()).details).toBe('a "quoted" \\ wordand a bell');
+  });
+});
+
+describe("bringing an installation back", () => {
+  const { ask: _, ...place } = PLACE;
+  const FIND = { ...place, ask: "find", code: KIT };
+  const RUN = "20261225T083000Z-4d4d4d4d";
+  const OLDER = "20261224T083000Z-3c3c3c3c";
+  const REVISION = "0123456789abcdef0123456789abcdef01234567";
+  const BACKUP = {
+    run: RUN,
+    completed: "2026-12-25T08:31:40Z",
+    composition: "release",
+    version: "0.2.12",
+    revision: REVISION,
+    installation: "0f3c2a1b-4d5e-4f60-8a7b-9c0d1e2f3a4b",
+    anchors: "whole",
+    hostname: "grace.local",
+    "storage-hostname": "grace-files.local",
+    "network-proxy": "caddy",
+    "network-origins": "same",
+    "network-private": "yes",
+    "network-certificates": "private-ca",
+    "network-listen-address": "192.168.1.10",
+    "network-announce": "yes",
+    "network-proxy-listen": "",
+    "network-tunnel": "",
+    other: `${OLDER} 2026-12-24T08:31:40Z`,
+  };
+
+  /** Backups of a computer on the storage, with a kit's record beside them. */
+  async function backups(code = KIT, computer = "grace-ab2c"): Promise<void> {
+    for (const name of [computer, `${computer}-keys`]) {
+      await mkdir(path.join(work, "backups", name, "ekklesia"), { recursive: true });
+      await writeFile(path.join(work, "backups", name, "ekklesia", "config"), "encrypted\n");
+    }
+    await mkdir(path.join(work, "backups", `${computer}-keys`, "kits"));
+    const id = "1".repeat(64);
+    const record = { anchors: id, computer, data: id, keys: id, kit: 1, made: "2026-12-05" };
+    await writeFile(
+      path.join(work, "backups", `${computer}-keys`, "kits", "kit-1"),
+      kitRecord(code, { ...record, installation: BACKUP.installation, signingKey: id }),
+    );
+  }
+
+  /** The installer looks, and writes what it found. */
+  async function finds(found: Partial<Record<keyof typeof BACKUP, string>> = {}): Promise<unknown> {
+    const facts = Object.entries({ ...BACKUP, ...found }).map(
+      ([name, value]) => `${name}=${value}`,
+    );
+    await writeFile(path.join(work, "facts"), `${facts.join("\n")}\n`);
+    await installer(
+      `while (($# > 1)); do [[ "$1" != --facts ]] || cp "${work}/facts" "$2"; shift; done`,
+    );
+    await run("command_work");
+    return await shown();
+  }
+  const FOUND = {
+    address: "https://grace.local",
+    backup: BACKUP.completed,
+    old: "off",
+    place: "Büro NAS",
+    reach: "church",
+    stage: "found",
+  };
+
+  it("tries the place with the kit, and starts to look with what the kit opens there", async () => {
+    await backups(kitCode("ZYXWVUTSRQPNMLKJHGFEDCBA"), "another-x2y3");
+    await backups();
+    // Full storage is no reason to leave the backups that are there alone.
+    await writeFile(path.join(work, "free"), "1000");
+    expect(await ask(FIND)).toEqual({ ok: true });
+    expect(await shown()).toEqual({ job: "find", place: "Büro NAS", stage: "working" });
+    expect(await did()).toContain(START);
+    expect((await read("home/restore.answers")).trim().split("\n")).toEqual([
+      "INSTANCE=main",
+      "RESTORE_SHARE=//192.168.1.40/backups",
+      `RESTORE_SHARE_CREDENTIALS=${work}/home/share.credentials`,
+      "RESTORE_COMPUTER=grace-ab2c",
+    ]);
+    expect(await read("home/share.credentials")).toBe(`username=keeper\npassword=${PASSWORD}\n`);
+    expect(await read("run/kit")).toBe(`code=${KIT}\n`);
+    expect((await stat(path.join(work, "run", "kit"))).mode & 0o777).toBe(0o600);
+    expect((await everything()).split(KIT)).toHaveLength(2);
+  });
+
+  it("looks at a place its backups filled to the brim, and at none where this login can't write", async () => {
+    await backups();
+    const tried = async (check: string): Promise<unknown> => {
+      const command = `backup_share_write_check() { ${check}; }; command_request`;
+      return JSON.parse((await run(command, `${JSON.stringify(FIND)}\n`)).out);
+    };
+    expect(await tried("return 1")).toEqual({ ok: false, problem: "readonly" });
+    expect(await tried("echo full")).toEqual({ ok: true });
+  });
+
+  it("keeps nothing of a kit or a place that doesn't fit, and says why in a word", async () => {
+    expect(await ask(FIND)).toEqual({ ok: false, problem: "empty" });
+    await backups(kitCode("ZYXWVUTSRQPNMLKJHGFEDCBA"));
+    expect(await ask(FIND)).toEqual({ ok: false, problem: "kit" });
+    // A kit's record that was put beside another computer's backups.
+    await rm(path.join(work, "backups"), { recursive: true });
+    await backups();
+    await rename(path.join(work, "backups/grace-ab2c-keys"), path.join(work, "backups/x-keys"));
+    expect(await ask(FIND)).toEqual({ ok: false, problem: "kit" });
+    await writeFile(path.join(work, "mount-says"), "mount error(13): Permission denied");
+    expect(await ask(FIND)).toEqual({ ok: false, problem: "login" });
+    expect(await read("home/state")).toBe("stage=start\n");
+    expect(await did()).toEqual([]);
+    expect(await kept()).toEqual(["state"]);
+    expect(await everything()).not.toContain(KIT);
+  });
+
+  it("looks with the installer, which changes nothing, and shows what it found", async () => {
+    await backups();
+    await ask(FIND);
+    expect(await finds()).toEqual(FOUND);
+    expect(await read("installer-arguments")).toBe(
+      `restore --mode takeover --plan --answers ${work}/home/restore.answers --kit ${work}/run/kit --facts ${work}/home/backup.found\n`,
+    );
+    // Any other of them, by its name alone.
+    expect(await ask({ ask: "older" })).toEqual({
+      ok: true,
+      older: [
+        { at: BACKUP.completed, run: RUN },
+        { at: "2026-12-24T08:31:40Z", run: OLDER },
+      ],
+    });
+    expect(await ask({ ask: "run", run: "20261223T083000Z-2b2b2b2b" })).toEqual({
+      ok: false,
+      problem: "request",
+    });
+    expect(await ask({ ask: "run", run: OLDER })).toEqual({ ok: true });
+    await finds({
+      completed: "2026-12-24T08:31:40Z",
+      other: `${RUN} ${BACKUP.completed}`,
+      run: OLDER,
+    });
+    expect(await read("installer-arguments")).toContain(` --run ${OLDER}\n`);
+    expect(await shown()).toEqual({ ...FOUND, backup: "2026-12-24T08:31:40Z" });
+  });
+
+  it("knows the installer's reasons, and looks again or elsewhere", async () => {
+    await backups();
+    await ask(FIND);
+    const source = await readFile(path.join(checkout, "deploy/ekklesia-install"), "utf8");
+    for (const [sentence, problem] of [
+      ["this recovery kit is not one for the backups of computer", "kit"],
+      ["the share holds no recovery kit's record", "kit"],
+      ["the repositories on the share are not the ones recovery kit", "kit"],
+      ["the share holds no data repository for computer", "empty"],
+      ["the data repository holds no run of computer", "empty"],
+      ["the data repository holds no complete run of computer", "empty"],
+      ["the backup share could not be mounted read-only", "place"],
+      ["the data repository's snapshots could not be listed", "backup"],
+    ]) {
+      expect(source).toContain(sentence);
+      await installer(
+        `echo "ekklesia-install: ${sentence} at //192.168.1.40/backups" >&2`,
+        "exit 1",
+      );
+      await run("command_work");
+      expect(await shown(), sentence).toEqual({
+        details: `${sentence} at the backup place`,
+        job: "find",
+        place: "Büro NAS",
+        problem,
+        stage: "stopped",
+      });
+    }
+    expect(await ask({ ask: "older" })).toEqual({ ok: false, problem: "stage" });
+    expect(await ask({ ask: "again" })).toEqual({ ok: true });
+    await finds({ anchors: "missing" });
+    expect(await shown()).toMatchObject({ problem: "backup", stage: "stopped" });
+    // One that can't be brought back is no reason to leave the others.
+    expect(await ask({ ask: "older" })).toMatchObject({ older: [{ run: RUN }, { run: OLDER }] });
+    // Another place has others.
+    expect(await ask(FIND)).toEqual({ ok: true });
+    await installer("exit 1");
+    await run("command_work");
+    expect(await ask({ ask: "older" })).toEqual({ ok: false, problem: "stage" });
+  });
+
+  it("leaves the names of what it brings back out of the details", async () => {
+    await writeFile(path.join(work, "home", "restore.answers"), "RESTORE_COMPUTER=hall-7k2q\n");
+    await writeFile(
+      path.join(work, "home", "backup"),
+      "hostname=hope.example.org\nstorage-hostname=files.example.net\n",
+    );
+    const said =
+      "the data repository holds no run of computer hall-7k2q for https://hope.example.org or files.example.net.";
+    expect((await run(`setup_sanitized '${said}'`)).out).toBe(
+      "the data repository holds no run of computer this name for https://this name or this name.\n",
+    );
+  });
+
+  it("brings back only what this setup can open again, from the release that made it", async () => {
+    await backups();
+    for (const [found, problem] of [
+      [
+        {
+          "network-certificates": "",
+          "network-proxy": "other",
+          "network-proxy-listen": "192.168.1.10:9443",
+        },
+        "reach",
+      ],
+      [{ "network-origins": "split" }, "reach"],
+      [{ "network-certificates": "dns-01" }, "reach"],
+      [{ "network-certificates": "", "network-proxy": "existing" }, "reach"],
+      // A development build comes back with its own commit alone.
+      [{ composition: "development", version: "0.2.0-development" }, "version"],
+    ] as const) {
+      await ask(FIND);
+      expect(await finds(found), JSON.stringify(found)).toMatchObject({
+        problem,
+        stage: "stopped",
+      });
+    }
+    expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "stage" });
+  });
+
+  it("does nothing while the old server still answers, by its name or at its address", async () => {
+    await backups();
+    await writeFile(path.join(work, "names"), "grace.local 192.168.1.10\n");
+    await ask(FIND);
+    expect(await finds()).toEqual({ ...FOUND, old: "running" });
+    expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "running" });
+    await rm(path.join(work, "names"));
+    await writeFile(
+      path.join(work, "answers"),
+      "grace.local:443:192.168.1.10 https://grace.local/api/v1/health/live\n",
+    );
+    expect(await ask({ ask: "old" })).toEqual({ ok: true });
+    expect(await shown()).toEqual({ ...FOUND, old: "running" });
+    await rm(path.join(work, "answers"));
+    expect(await ask({ ask: "old" })).toEqual({ ok: true });
+    expect(await shown()).toEqual(FOUND);
+    // Its address may be this server's by now.
+    await rm(path.join(work, "curl"));
+    await writeFile(path.join(work, "home", "address"), "192.168.1.10\n");
+    expect(await ask({ ask: "old" })).toEqual({ ok: true });
+    expect(await read("curl")).toBe("");
+    await writeFile(path.join(work, "no-network"), "");
+    expect(await ask({ ask: "old" })).toEqual({ ok: false, problem: "server" });
+    expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "server" });
+    expect((await did()).filter((line) => line === START)).toHaveLength(1);
+  });
+
+  /** An installer that keeps what it is asked, and records what a restore and an install run do. */
+  const restores = (...lines: string[]) =>
+    installer(
+      `printf '%s\\n' "$*" >>"${work}/asked"`,
+      ...lines,
+      `mkdir -p "${work}/state" "${work}/etc/backup"`,
+      'case "$1" in',
+      `restore) echo "==> [3/19] image: x"; echo result=verified >"${work}/state/restore" ;;`,
+      `install) echo "==> [14/24] ingress: x"; echo result=taken-over >"${work}/state/restore"`,
+      `  echo share=//192.168.1.40/backups >"${work}/etc/backup/destination"; echo kit=1 >"${work}/etc/backup/recovery"`,
+      `  echo owner-email=pat@example.org >"${work}/etc/first-use" ;;`,
+      "esac",
+    );
+  const ASKED = {
+    install: () => `install --answers ${work}/home/answers --kit ${work}/run/kit`,
+    restore: () =>
+      `restore --mode takeover --answers ${work}/home/restore.answers --kit ${work}/run/kit --run ${RUN} --confirm main`,
+  };
+
+  it("restores it, takes its address, and goes on with its backups and its kit", async () => {
+    await backups();
+    await ask(FIND);
+    await finds();
+    expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+    expect(await shown()).toEqual({ ...FOUND, job: "restore", stage: "working" });
+    const common = ["HOSTNAME=grace.local", "INSTANCE=main", "PRERELEASE=yes", "RELEASE=0.2.12"];
+    expect((await read("home/restore.answers")).trim().split("\n").sort()).toEqual(
+      [
+        ...common,
+        "COMPOSITION=release",
+        "RESTORE_COMPUTER=grace-ab2c",
+        "RESTORE_SHARE=//192.168.1.40/backups",
+        `RESTORE_SHARE_CREDENTIALS=${work}/home/share.credentials`,
+        "STORAGE_HOSTNAME=grace-files.local",
+      ].sort(),
+    );
+    // The first account and the choice about passwords come back with it.
+    expect((await read("home/answers")).trim().split("\n").sort()).toEqual(
+      [
+        ...common,
+        "ANNOUNCE=yes",
+        "BACKUP_COMPUTER=grace-ab2c",
+        "BACKUP_SHARE=//192.168.1.40/backups",
+        `BACKUP_SHARE_CREDENTIALS=${work}/home/share.credentials`,
+        "CERTIFICATES=private-ca",
+        "COMPOSITION=release",
+        "CONFIRM_MIGRATIONS=yes",
+        "LISTEN_ADDRESS=192.168.1.20",
+        "PRIVATE=yes",
+        "PROXY=caddy",
+        "STORAGE_HOSTNAME=grace-files.local",
+      ].sort(),
+    );
+    await restores();
+    await run("command_work");
+    expect((await read("asked")).trim().split("\n")).toEqual([ASKED.restore(), ASKED.install()]);
+    expect(await shown()).toEqual({ ...FOUND, stage: "ready" });
+    expect(await read("home/share.credentials")).toBe("");
+    expect(await everything()).not.toContain(KIT);
+  });
+
+  it("makes a new tunnel at Cloudflare for this server, with a key for the address it has", async () => {
+    const [ZONE, ACCOUNT, KEY] = ["1".repeat(32), "2".repeat(32), "TEST-ONLY-key-0123456789abcdef"];
+    const says = (what: string) => writeFile(path.join(work, "cloudflare"), what);
+    const names = { hostname: "app.grace.example", "storage-hostname": "app-files.grace.example" };
+    const tunnel = {
+      "network-certificates": "",
+      "network-cloudflare-account": ACCOUNT,
+      "network-cloudflare-zone": ZONE,
+      "network-listen-address": "",
+      "network-proxy": "tunnel",
+      "network-tunnel": "managed",
+    };
+    await backups();
+    await ask(FIND);
+    const found = { ...FOUND, address: "https://app.grace.example", reach: "cloudflare" };
+    expect(await finds({ ...names, ...tunnel })).toEqual(found);
+    expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "key" });
+    // Another church's address, or the same one in another account.
+    for (const line of [`other.example ${"3".repeat(32)} ${ACCOUNT}`, `grace.example ${ZONE} 4`]) {
+      await says(`zone ${line}\n`);
+      expect(await ask({ ask: "cloudflare", key: KEY })).toEqual({
+        ok: false,
+        problem: "permission",
+      });
+    }
+    expect(await kept()).not.toContain("cloudflare.key");
+    await says(
+      `zone other.example ${"3".repeat(32)} ${ACCOUNT}\nzone grace.example ${ZONE} ${ACCOUNT}\n`,
+    );
+    expect(await ask({ ask: "cloudflare", key: KEY })).toEqual({
+      ok: true,
+      zones: ["grace.example"],
+    });
+    expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+    const answers = await read("home/answers");
+    for (const line of [
+      `CLOUDFLARE_ACCOUNT_ID=${ACCOUNT}`,
+      `CLOUDFLARE_API_TOKEN_FILE=${work}/home/cloudflare.key`,
+      `CLOUDFLARE_ZONE_ID=${ZONE}`,
+      "PRIVATE=no",
+      "PROXY=tunnel",
+      "PUBLIC_HOSTNAMES=app.grace.example app-files.grace.example",
+      "TUNNEL=managed",
+    ]) {
+      expect(answers.split("\n")).toContain(line);
+    }
+    // The install run leaves the tunnel closed until it is this server's.
+    await restores(
+      `case "$1 $*" in`,
+      `tunnel-provision*--confirm*) touch "${work}/provisioned"; exit 0 ;;`,
+      `tunnel-provision*) echo "ekklesia-install: This deletes: it needs the tunnel's name ("tunnel name" above) typed: --confirm ekklesia-main-1f, or a terminal." >&2; exit 1 ;;`,
+      `install*) [[ -f "${work}/provisioned" ]] || { echo result=taking-over >"${work}/state/restore"; exit 4; } ;;`,
+      "esac",
+    );
+    await run("command_work");
+    const provision = `tunnel-provision --answers ${work}/home/answers`;
+    expect((await read("asked")).trim().split("\n")).toEqual([
+      ASKED.restore(),
+      ASKED.install(),
+      provision,
+      `${provision} --confirm ekklesia-main-1f`,
+      `install --answers ${work}/home/answers`,
+    ]);
+    expect(await shown()).toEqual({ ...found, stage: "ready" });
+    expect(await kept()).not.toContain("cloudflare.key");
+  });
+
+  it("looks at the router for the address it had, and in a release for no other", async () => {
+    await backups();
+    await ask(FIND);
+    // Its files have the name that somebody chose for them at a terminal.
+    const files = "files.grace.example";
+    const its = { hostname: "app.grace.example", "storage-hostname": files };
+    const router = { "network-announce": "no", "network-certificates": "http-01" };
+    expect(await finds({ ...its, ...router })).toMatchObject({ reach: "router", stage: "found" });
+    await writeFile(path.join(work, "public-names"), "name app.grace.example missing\n");
+    expect(await ask({ address: "app.grace.example", ask: "router" })).toMatchObject({
+      names: { names: [{ name: "app.grace.example", state: "missing" }] },
+      ok: true,
+    });
+    expect((await read("names-asked")).trim().split(" ").slice(2)).toEqual([
+      "app.grace.example",
+      files,
+    ]);
+    const got = (name: string) =>
+      `${JSON.stringify({ identifier: name, level: "info", logger: "tls.obtain", msg: "certificate obtained successfully", ts: 1797300000.5 })}\n`;
+    await writeFile(path.join(work, "caddy-log"), got("app.grace.example") + got(files));
+    expect(await ask({ address: "app.grace.example", ask: "ports" })).toEqual({
+      ok: true,
+      ports: { "443": "ready", "80": "ready" },
+    });
+    expect(await read("trials")).toBe(`starts ${files}\nends ${files}\n`);
+    for (const request of [
+      { address: "app.other.example", ask: "router" },
+      { address: "app.other.example", ask: "ports" },
+      { address: files, ask: "router" },
+      { address: "app.grace.example", ask: "reach", reach: "router" },
+    ]) {
+      expect(await ask(request)).toEqual({ ok: false, problem: "request" });
+    }
+    expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+    expect(await read("home/answers")).toContain(`\nPUBLIC_HOSTNAMES=app.grace.example ${files}\n`);
+  });
+
+  it("comes back to the names, the web server or the tunnel that the church has of its own", async () => {
+    await backups();
+    const names = { hostname: "app.grace.lan", "storage-hostname": "files.app.grace.lan" };
+    const dns = (at: string) =>
+      writeFile(path.join(work, "church-dns"), `app.grace.lan ${at}\nfiles.app.grace.lan ${at}\n`);
+    const lines = async () => (await read("home/answers")).split("\n");
+    await ask(FIND);
+    expect(await finds({ ...names, "network-announce": "no" })).toMatchObject({ reach: "network" });
+    await dns("192.168.1.10");
+    expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "name" });
+    await dns("192.168.1.20");
+    expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+    expect(await lines()).toEqual(
+      expect.arrayContaining(["LISTEN_ADDRESS=192.168.1.20", "CERTIFICATES=private-ca"]),
+    );
+
+    const other = { "network-certificates": "", "network-listen-address": "" };
+    await state("stage=start");
+    await ask(FIND);
+    expect(await finds({ ...names, ...other, "network-proxy": "other" })).toMatchObject({
+      reach: "server",
+    });
+    expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "web" });
+    await writeFile(path.join(work, "web-container"), "proxy caddy:2\n");
+    expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+    expect(await lines()).toEqual(
+      expect.arrayContaining(["PRIVATE=yes", "PROXY=other", "PROXY_GROUP=ekklesia-web"]),
+    );
+
+    await state("stage=start");
+    await ask(FIND);
+    const tunnel = {
+      "network-private": "no",
+      "network-proxy": "tunnel",
+      "network-tunnel": "existing",
+    };
+    const found = await finds({ ...names, ...other, ...tunnel });
+    expect(found).toMatchObject({ reach: "tunnel", stage: "found" });
+    expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "key" });
+    const token = `eyJhIjoiVEVTVC1PTkxZIiwidCI6${"a1B2".repeat(12)}`;
+    expect(await ask({ ask: "token", token })).toEqual({ ok: true });
+    expect(await shown()).toEqual(found);
+    expect(await ask({ ask: "restore" })).toEqual({ ok: true });
+    await restores();
+    await run("command_work");
+    // It came back closed, and the token opens it on this server.
+    expect((await read("asked")).trim().split("\n")).toEqual([
+      ASKED.restore(),
+      ASKED.install(),
+      `tunnel-provision --answers ${work}/home/answers --confirm main`,
+    ]);
+    expect(await shown()).toMatchObject({ reach: "tunnel", stage: "ready" });
+    expect(await everything()).not.toContain(token);
+  });
+
+  it("gets the release that made the backup, verified, and works with that one's installer", async () => {
+    await backups();
+    await ask(FIND);
+    await finds({ version: "0.2.13" });
+    await ask({ ask: "restore" });
+    const releases = `setup_releases="${work}/releases"; command_work`;
+    await installer("exit 1");
+    await run(releases);
+    expect(await read("installer-arguments")).toBe(
+      `verify-release --release 0.2.13 --answers ${work}/home/verify.answers --into ${work}/releases/0.2.13\n`,
+    );
+    expect(await shown()).toMatchObject({ job: "restore", problem: "download", stage: "stopped" });
+    await restores();
+    await mkdir(path.join(work, "releases/0.2.13/deploy"), { recursive: true });
+    await rename(
+      path.join(work, "ekklesia-install"),
+      path.join(work, "releases/0.2.13/deploy/ekklesia-install"),
+    );
+    expect(await ask({ ask: "again" })).toEqual({ ok: true });
+    await run(releases);
+    expect((await read("asked")).trim().split("\n")).toEqual([ASKED.restore(), ASKED.install()]);
+    expect(await shown()).toMatchObject({ stage: "ready" });
+  });
+
+  it("leaves a backup from before setup in the browser to the terminal, and offers the others", async () => {
+    await backups();
+    await ask(FIND);
+    // That release's own installer would have to bring it back, and knows none of what setup asks.
+    for (const version of ["0.2.11", "0.2.9", "0.1.20"]) {
+      expect(await finds({ version })).toMatchObject({ problem: "terminal", stage: "stopped" });
+      expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "stage" });
+      expect(await ask({ ask: "older" })).toMatchObject({ older: [{ run: RUN }, { run: OLDER }] });
+      expect(await ask({ ask: "again" })).toEqual({ ok: true });
+    }
+    // An early version of a release that can is one that can.
+    for (const version of ["0.2.12", "0.2.13-rc.1", "0.3.0", "0.10.0"]) {
+      expect(await finds({ version })).toEqual(FOUND);
+      await state("stage=working", "job=find", "place=Büro NAS");
+    }
+  });
+
+  it("goes on after this server started again, with the kit's code once more, and restores nothing twice", async () => {
+    await backups();
+    await ask(FIND);
+    await finds();
+    await ask({ ask: "restore" });
+    await restores('[[ "$1" == restore ]] || { echo "==> [2/24] image: x"; exit 1; }');
+    await run("command_work");
+    expect(await shown()).toMatchObject({ job: "takeover", problem: "download", stage: "stopped" });
+    await rm(path.join(work, "run", "kit"));
+    expect(await ask({ ask: "again" })).toEqual({ ok: true });
+    expect(await shown()).toEqual({ ...FOUND, job: "takeover", stage: "code" });
+    const other = kitCode("ZYXWVUTSRQPNMLKJHGFEDCBA");
+    expect(await ask({ ask: "code", code: other })).toEqual({ ok: false, problem: "kit" });
+    expect(await ask({ ask: "code", code: KIT })).toEqual({ ok: true });
+    expect(await shown()).toEqual({ ...FOUND, job: "takeover", stage: "working" });
+    await restores();
+    await run("command_work");
+    expect((await read("asked")).trim().split("\n")).toEqual([
+      ASKED.restore(),
+      ASKED.install(),
+      ASKED.install(),
+    ]);
+    expect(await shown()).toEqual({ ...FOUND, stage: "ready" });
+  });
+
+  it("says what stopped, and takes a restore that was cut off further", async () => {
+    await backups();
+    await ask(FIND);
+    await finds();
+    await ask({ ask: "restore" });
+    for (const [step, problem] of [
+      ["restore-objects", "restore"],
+      ["doctor", "restore"],
+      ["restore-check", "history"],
+      ["image", "download"],
+    ]) {
+      await installer(`echo "==> [5/19] ${step}: x"`, "exit 1");
+      await run("command_work");
+      expect(await shown(), step).toMatchObject({ job: "restore", problem, stage: "stopped" });
+      expect(await ask({ ask: "again" })).toEqual({ ok: true });
+    }
+    // Another backup in its place: what is here of this one goes first.
+    await run("command_work");
+    await mkdir(path.join(work, "state"), { recursive: true });
+    await writeFile(path.join(work, "state/restore"), "mode=takeover\nresult=stopped\n");
+    expect(await ask({ ask: "older" })).toMatchObject({ ok: true });
+    expect(await ask(CHURCH)).toEqual({ ok: false, problem: "stage" });
+    expect(await ask({ ask: "run", run: OLDER })).toEqual({ ok: true });
+    const looks = `printf '%s\\n' "$*" >>"${work}/asked"`;
+    await installer(looks, 'echo "ekklesia-install: it could not be removed." >&2', "exit 1");
+    await run("command_work");
+    expect(await shown()).toMatchObject({ job: "find", problem: "server", stage: "stopped" });
+    await ask({ ask: "again" });
+    await installer(
+      looks,
+      `[[ "$1" != discard ]] || { rm "${work}/state/restore"; exit 0; }`,
+      "exit 1",
+    );
+    await run("command_work");
+    expect((await read("asked")).trim().split("\n")).toEqual([
+      "discard --instance main --confirm main",
+      "discard --instance main --confirm main",
+      expect.stringMatching(new RegExp(`^restore --mode takeover --plan .* --run ${OLDER}$`, "u")),
+    ]);
+    // One that has begun to be the installation is no copy any more.
+    await writeFile(path.join(work, "state/restore"), "mode=takeover\nresult=taking-over\n");
+    await writeFile(path.join(work, "home/state"), "stage=stopped\njob=restore\n");
+    expect(await ask({ ask: "run", run: OLDER })).toEqual({ ok: false, problem: "stage" });
+    // Its backups stay where they are, whatever becomes of the place.
+    expect((await run("setup_problem backup-destination takeover")).out).toBe("backups");
+    expect((await run("setup_problem backup-destination install")).out).toBe("place");
+  });
+
+  it("is forgotten when a new installation is chosen instead", async () => {
+    await backups();
+    await ask(FIND);
+    await finds();
+    expect(await ask(CHURCH)).toEqual({ ok: true });
+    expect(await shown()).toEqual({
+      address: "https://grace.local",
+      reach: "church",
+      stage: "backups",
+    });
+    expect(await kept()).toEqual(["answers", "logs", "state"]);
+    expect(await everything()).not.toContain(KIT);
   });
 });
 
@@ -1909,7 +2968,10 @@ owner_step() { answers[OWNER_EMAIL]="$1"; resolve_first_use; write_first_use; ac
       "utf8",
     );
     const list = /^const REQUESTS[^=]*= \{\n(.*?)^\};/msu.exec(source)?.[1] ?? "";
-    const names = Array.from(list.matchAll(/^ {2}"?([a-z-]+)"?: \{/gmu), (match) => match[1]);
+    const names = Array.from(
+      list.matchAll(/^ {2}"?([a-z-]+)"?: (?:\{|[A-Z])/gmu),
+      (match) => match[1],
+    );
     expect(names).toContain("reach");
     // And one that no page can make: the connector's own.
     expect((await run('printf "%s" "$REQUESTS"')).out.split(" ").sort()).toEqual(

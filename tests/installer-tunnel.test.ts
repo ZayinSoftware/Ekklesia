@@ -375,7 +375,9 @@ describe("what PROXY=tunnel writes (ADR 0113 §5)", () => {
 
   it("serves every site on the tunnel listener alone, HTTP/1.1 and HTTP/2, trusting a client address only from the gate", async () => {
     for (const origins of ["same", "split"] as const) {
-      const result = await withInstaller(`${setup(origins)}\nrouting_caddyfile_content`);
+      const result = await withInstaller(
+        `${setup(origins)}\nhost_identity() { echo sha256:this-server; }\nrouting_caddyfile_content`,
+      );
       expect(result.code, result.output).toBe(0);
       const config = result.output;
       const sites = [...config.matchAll(/^(\S+) \{$/gmu)].map((match) => match[1]);
@@ -390,7 +392,7 @@ describe("what PROXY=tunnel writes (ADR 0113 §5)", () => {
       ]);
       for (const site of expected) {
         expect(config).toContain(
-          `https://${site}:8443 {\n\tbind 10.249.222.62\n\ttls /etc/caddy/routing/routing.crt /etc/caddy/routing/routing.key\n`,
+          `https://${site}:8443 {\n\tbind 10.249.222.62\n\ttls /etc/caddy/routing/routing.crt /etc/caddy/routing/routing.key\n\theader Ekklesia-Server ${config.match(/Ekklesia-Server ([0-9a-f]{32})\n/u)?.[1]}\n`,
         );
       }
       expect(config).toContain("\t\ttrusted_proxies static 10.249.222.61/32\n");

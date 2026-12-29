@@ -17,9 +17,11 @@ const BACKUPS = {
   username: "CHURCH\\backups",
 };
 const CODE = "ABCADEFDGHI3JKL2MNOGPQR7STUJVWXH";
+const RUN = "20261225T083000Z-4d4d4d4d";
 const ACCOUNT = { ask: "account", email: "pat@example.org", password: "seven quiet lanterns" };
 
 const KEY = "TEST-ONLY-key-0123456789abcdef";
+const TOKEN = `eyJhIjoiVEVTVC1PTkxZIiwidCI6${"a1B2".repeat(12)}`;
 
 describe("what the page may ask", () => {
   it("is one of a fixed list, with exactly its own fields", () => {
@@ -44,6 +46,18 @@ describe("what the page may ask", () => {
       { address: "gracechurch.example", ask: "router" },
       { address: "app.xn--gracekirche-abc.xn--p1ai", ask: "ports" },
       { ask: "leave" },
+      { ...BACKUPS, ask: "find", code: CODE },
+      { ask: "older" },
+      { ask: "run", run: RUN },
+      { ask: "old" },
+      { ask: "restore" },
+      { address: "app.grace.lan", ask: "network" },
+      { address: "app.grace.lan", ask: "reach", reach: "network" },
+      { address: "app.grace.lan", ask: "reach", open: "church", reach: "server" },
+      { address: "app.gracechurch.example", ask: "reach", open: "anywhere", reach: "server" },
+      { address: "app.gracechurch.example", ask: "reach", reach: "tunnel", token: TOKEN },
+      { ask: "own" },
+      { ask: "token", token: TOKEN },
     ]) {
       expect(readSetupRequest(request)).toEqual(request);
     }
@@ -70,6 +84,10 @@ describe("what the page may ask", () => {
       { ask: "reach", name: "app", reach: "cloudflare" },
       { ask: "reach", name: "app.church", reach: "cloudflare", zone: "gracechurch.example" },
       { address: "app.gracechurch.example", ask: "reach", name: "app", reach: "router" },
+      { address: "app.grace.lan", ask: "reach", open: "everybody", reach: "server" },
+      { address: "app.grace.lan", ask: "reach", reach: "server" },
+      { address: "app.grace.lan", ask: "reach", reach: "tunnel", token: `sudo ${TOKEN}` },
+      { address: "192.168.1.20", ask: "network" },
       ...[
         "",
         "church",
@@ -114,6 +132,17 @@ describe("what the page may ask", () => {
       { ask: "kept", last: "MN231" },
       { ask: "code", code: "A".repeat(32) },
       { ask: "code", code: "MN23" },
+      { ...BACKUPS, ask: "find" },
+      { ...BACKUPS, ask: "find", code: "A".repeat(32) },
+      { ...BACKUPS, code: CODE },
+      { ask: "find", code: CODE },
+      ...["", "latest", `${RUN}\n`, `${RUN} --force`, "../20261225T083000Z-4d4d4d4d"].map(
+        (run) => ({
+          ask: "run",
+          run,
+        }),
+      ),
+      { ask: "restore", run: RUN },
     ]) {
       expect(readSetupRequest(value), JSON.stringify(value)).toBeUndefined();
     }
@@ -196,6 +225,24 @@ describe("what the server says", () => {
       names: { names: [{ name: "app.example", state: "missing" }], server: "192.168.1.20" },
       ok: true,
     });
+  });
+
+  it("is whether each of the church's own names leads here, and nothing when one can't be read", () => {
+    const names = [
+      { name: "app.gracechurch.example", state: "certificate" },
+      { name: "files.app.gracechurch.example", state: "unseen" },
+    ];
+    const own = { add: [{ lines: ["app.gracechurch.example"], what: "name" }], names };
+    expect(readSetupAnswer({ ok: true, own })).toEqual({ ok: true, own });
+    for (const wrong of [
+      undefined,
+      [],
+      [names[1]],
+      [names[1], { name: "files.app.gracechurch.example", state: "open" }],
+      [names[1], names[1], null],
+    ]) {
+      expect(readSetupAnswer({ ok: true, own: { ...own, names: wrong } })).toEqual({ ok: true });
+    }
   });
 
   it("is how far setup is, without anything that is not known", () => {
