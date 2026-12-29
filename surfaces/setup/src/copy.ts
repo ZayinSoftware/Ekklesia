@@ -247,6 +247,15 @@ export const OWN_PART: Readonly<Record<OwnPart["what"], string>> = {
   socket: "Send both names here",
 };
 
+/** What is still missing at a name of the church's own. */
+export const OWN_WAITS: Readonly<
+  Record<"certificate" | "elsewhere" | "missing", (name: string) => string>
+> = {
+  certificate: (name) => `Devices don't trust the certificate of ${name} yet`,
+  elsewhere: (name) => `Something else answers at ${name}`,
+  missing: (name) => `Waiting for ${name}`,
+};
+
 export const PASSWORD_HINT = {
   good: "Long enough",
   long: "At most 128 characters.",
