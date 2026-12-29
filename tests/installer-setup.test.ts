@@ -66,6 +66,7 @@ const FAKES = `
 setup_run="$WORK/run" setup_home="$WORK/home" setup_units="$WORK/units" setup_system_units="$WORK/system"
 setup_restarts="$WORK/restarts"
 setup_installer="$WORK/ekklesia-install"
+setup_restores_since=0.2.12
 require_root() { :; }
 chown() { :; }
 # Only root may give a directory to another group, and these tests need not run as root.
@@ -1948,6 +1949,23 @@ describe("bringing an installation back", () => {
     await run(releases);
     expect((await read("asked")).trim().split("\n")).toEqual([ASKED.restore(), ASKED.install()]);
     expect(await shown()).toMatchObject({ stage: "ready" });
+  });
+
+  it("leaves a backup from before setup in the browser to the terminal, and offers the others", async () => {
+    await backups();
+    await ask(FIND);
+    // That release's own installer would have to bring it back, and knows none of what setup asks.
+    for (const version of ["0.2.11", "0.2.9", "0.1.20"]) {
+      expect(await finds({ version })).toMatchObject({ problem: "terminal", stage: "stopped" });
+      expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "stage" });
+      expect(await ask({ ask: "older" })).toMatchObject({ older: [{ run: RUN }, { run: OLDER }] });
+      expect(await ask({ ask: "again" })).toEqual({ ok: true });
+    }
+    // An early version of a release that can is one that can.
+    for (const version of ["0.2.12", "0.2.13-rc.1", "0.3.0", "0.10.0"]) {
+      expect(await finds({ version })).toEqual(FOUND);
+      await state("stage=working", "job=find", "place=Büro NAS");
+    }
   });
 
   it("goes on after this server started again, with the kit's code once more, and restores nothing twice", async () => {
