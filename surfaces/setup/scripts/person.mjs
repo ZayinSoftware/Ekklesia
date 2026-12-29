@@ -261,7 +261,8 @@ function setupPage({ page, shot }) {
       if (options.older !== undefined && !answered.has("Choose a backup")) {
         await press("Older");
       } else if (options["new-name"] !== undefined && !answered.has("Name at church")) {
-        await press("Use a different address");
+        // One that has something to check at its own address is asked there.
+        await press(/^(?:Use a different address|Continue)$/u);
       } else {
         const restore = page.getByRole("button", { exact: true, name: "Restore" });
         // Agreeing that the old server stops was the answer: this shows until the server has it.
@@ -301,6 +302,9 @@ function setupPage({ page, shot }) {
       }
       await press("Continue");
     },
+    // One that is brought back, at its own address or at another.
+    "Web address": () =>
+      press(options["new-name"] === undefined ? "Restore" : "Use a different address"),
     "Where are the backups?": async () => {
       // The paper says it too, for a storage that doesn't show itself.
       const { share } = await readKit(kitAtHand());
