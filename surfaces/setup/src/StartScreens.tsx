@@ -149,6 +149,7 @@ function RestoreStart(props: {
     return (
       <AddressScreens
         address={state.was && state.address}
+        anywhere={state.anywhere === true}
         ask={elsewhere}
         at={chosen}
         named={() => undefined}
@@ -310,6 +311,7 @@ export function StartScreens(props: {
     return (
       <AddressScreens
         address={state.address}
+        anywhere={state.anywhere === true}
         ask={ask}
         at={at}
         named={isNamed}
