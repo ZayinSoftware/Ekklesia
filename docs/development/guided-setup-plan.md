@@ -257,8 +257,9 @@ is one sitting, after every scenario above has passed.
 
 ## 4. To find out while building
 
-- Whether Cloudflare's prefilled key page can include the tunnel's permission. If it cannot, *Anywhere*
-  takes one more click there.
+- Whether Cloudflare's prefilled key page includes the tunnel's permission, on a real account. The page
+  asks for it by its number, in the form for the keys of one account (0109 §3). If it isn't there,
+  *Anywhere* takes one more click there.
 - Pairing in Firefox, in Safari and on iPhones, first on GitHub's own runners, and at the end on real
   phones. Chromium works (0135 §4).
 - Whether Chrome starts to ask before WebRTC reaches the local network, as it does for other

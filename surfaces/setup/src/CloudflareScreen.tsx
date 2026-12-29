@@ -2,26 +2,33 @@ import { isCloudflareKey, isNetworkName, type SetupProblem } from "@ekklesia/set
 import { Button, Field, SelectMenu, TextInput } from "@ekklesia/ui";
 import { type FormEvent, type ReactElement, useRef, useState } from "react";
 import { type Ask, Refused, useAsk } from "./asking.js";
-import { KEY_PROBLEM, NAME_PROBLEM } from "./copy.js";
+import { KEY_FOR_ONE, KEY_PROBLEM, NAME_PROBLEM } from "./copy.js";
 import { Icon } from "./icons.js";
 import { Actions, Panel, Step } from "./layout.js";
 import { type SetupStep, STEPS } from "./steps.js";
 
-export const KEYS_AT_CLOUDFLARE = "https://dash.cloudflare.com/profile/api-tokens";
+/**
+ * Where Cloudflare keeps the keys of one account. It asks which one where a person has several, so a key
+ * made there opens nothing in another. `:account` is Cloudflare's own word for that.
+ */
+export const KEYS_AT_CLOUDFLARE = "https://dash.cloudflare.com/?to=/:account/api-tokens";
 
 /**
- * Cloudflare's own form for a new key, with everything that is needed chosen already: the tunnel, the
- * names, and reading which web addresses there are.
+ * What a key may do, and no more (ADR 0109 §3), by Cloudflare's own numbers: its words for these forms
+ * have none for a tunnel, and it leaves out a word it doesn't know.
  */
-export const NEW_KEY = `${KEYS_AT_CLOUDFLARE}?${new URLSearchParams({
-  accountId: "*",
+const KEY_MAY = [
+  // Cloudflare Tunnel, Edit: of the account.
+  { key: "c07321b023e944ff818fec44d8203567", type: "edit" },
+  // DNS, Edit, and Zone, Read: of the web addresses that are chosen there.
+  { key: "4755a26eedb94da69e1066d98aa820be", type: "edit" },
+  { key: "c8fed203ed3043cba015a93ad1616f1f", type: "read" },
+];
+
+/** Cloudflare's own form for a new key. Which web address it is for can only be chosen there. */
+export const NEW_KEY = `${KEYS_AT_CLOUDFLARE}&${new URLSearchParams({
   name: "Church setup",
-  permissionGroupKeys: JSON.stringify([
-    { key: "argotunnel", type: "edit" },
-    { key: "dns", type: "edit" },
-    { key: "zone", type: "read" },
-  ]),
-  zoneId: "all",
+  permissionGroupKeys: JSON.stringify(KEY_MAY),
 })}`;
 
 export interface CloudflareChoice {
@@ -54,7 +61,9 @@ function KeyField(props: {
             <Icon name="busy" size={17} />
             Checking
           </span>
-        ) : works === undefined || error !== undefined ? undefined : (
+        ) : works === undefined || error !== undefined ? (
+          KEY_FOR_ONE
+        ) : (
           <span className="setup-good">
             <Icon name="done" size={17} />
             {works}
