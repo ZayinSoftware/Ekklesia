@@ -113,6 +113,8 @@ const STUBS = [
   'unexpected() { echo "UNEXPECTED $*" >>"$WORK/unexpected"; return 9; }',
   "docker() {",
   '  local args="$*" repository command key dump',
+  // Docker answers: the run asks which images it is without.
+  '  [[ "$1" != version ]] || return 0',
   '  case "$1" in ps | volume | network | image) [[ -z "${DOCKER_LISTING_FAILS-}" ]] || return 1; cat "$WORK/resources" 2>/dev/null; return 0 ;; esac',
   '  [[ "$1" == run ]] || { unexpected "$args"; return 9; }',
   '  echo "$args" >>"$WORK/docker-calls"',
