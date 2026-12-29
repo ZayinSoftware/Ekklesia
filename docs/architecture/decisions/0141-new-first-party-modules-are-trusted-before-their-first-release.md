@@ -1,6 +1,8 @@
 # 0141: New first-party modules are trusted before their first release, and share one release tool
 
 - Status: Accepted on the maintainer's approval of the pull request that adds it; Proposed until then.
+  Amended by [0159](0159-a-module-release-asks-for-one-approval.md): a module has two release
+  environments, `release` for the one approval and `release-app` for the App's key (§6).
 - Date: 2026-12-26
 - Amends [0108](0108-github-native-releases-and-npm-staged-publishing.md) §12 (the module-ranges
   gate) for one case it does not name: a listed module that has made no release yet.
