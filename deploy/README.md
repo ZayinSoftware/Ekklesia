@@ -1430,8 +1430,9 @@ life for a while does not show that a server is off: before another one takes ov
 installation without a share has no claims. A copy of a virtual machine passes for its original: switch
 one of them off. And whoever can write to the share can remove claims, or damage them: a server that runs
 goes on, and `status` says so. While the newest claim that counts can't be read, nothing takes over or
-comes back on the one before it, until you have made sure that no other server runs and say so with
-`install --old-server-off`. It guards against accidents, not against a stolen server: that needs
+comes back on the one before it, until you have made sure that no other server runs: a restore asks for
+it, and on the server that ran all along `install --old-server-off` says so. Neither goes on while another
+server still gives signs of life there. It guards against accidents, not against a stolen server: that needs
 [recovering from a compromise](#recovering-from-a-compromise).
 
 #### Planning a restore
