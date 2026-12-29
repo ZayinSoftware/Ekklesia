@@ -187,6 +187,9 @@ const read = (file: string) => readFile(path.join(work, file), "utf8").catch(() 
 const shown = async () => JSON.parse(await read("run/door/state.json"));
 const did = async () => (await read("did")).trim().split("\n").filter(Boolean);
 
+/** Setup of a development build, which alone may open an address from anywhere (ADR 0160 §3). */
+const development = () => rm(path.join(work, "home", "release"));
+
 /** What setup keeps on the disk, beside what it was opened with. */
 const kept = async () =>
   (await readdir(path.join(work, "home")))
@@ -290,6 +293,7 @@ describe("a request", () => {
     const OPENS = `zone gracechurch.example ${ZONE} ${ACCOUNT}\nzone other-church.example ${"f".repeat(32)} ${ACCOUNT}\n`;
     const APP = { ask: "reach", name: "app", reach: "cloudflare", zone: "gracechurch.example" };
     const says = (what: string, file = "cloudflare") => writeFile(path.join(work, file), what);
+    beforeEach(development);
 
     it("tries the key, and shows the web addresses it opens", async () => {
       await says(OPENS);
@@ -329,22 +333,21 @@ describe("a request", () => {
         `CLOUDFLARE_ACCOUNT_ID=${ACCOUNT}`,
         `CLOUDFLARE_API_TOKEN_FILE=${work}/home/cloudflare.key`,
         `CLOUDFLARE_ZONE_ID=${ZONE}`,
-        "COMPOSITION=release",
+        "COMPOSITION=development",
         "CONFIRM_MIGRATIONS=yes",
         "HOSTNAME=app.gracechurch.example",
         "INSTANCE=main",
         "OWNER_EMAIL=later",
         "PASSWORD_BREACH_CHECK=off",
-        "PRERELEASE=yes",
         "PRIVATE=no",
         "PROXY=tunnel",
         "PUBLIC_HOSTNAMES=app.gracechurch.example app-files.gracechurch.example",
-        "RELEASE=0.2.12",
         "STORAGE_HOSTNAME=app-files.gracechurch.example",
         "TUNNEL=managed",
       ]);
       expect(await shown()).toEqual({
         address: "https://app.gracechurch.example",
+        anywhere: true,
         reach: "cloudflare",
         stage: "backups",
       });
@@ -419,6 +422,7 @@ describe("a request", () => {
 
   describe("to be opened from anywhere through the church's router", () => {
     const PORTS = { ...ROUTER, ask: "ports" };
+    beforeEach(development);
     const event = (name: string, msg: string, rest = {}) =>
       JSON.stringify({
         level: "info",
@@ -610,25 +614,48 @@ describe("a request", () => {
       expect((await read("home/answers")).trim().split("\n").sort()).toEqual([
         "BACKUP_SHARE=later",
         "CERTIFICATES=http-01",
-        "COMPOSITION=release",
+        "COMPOSITION=development",
         "CONFIRM_MIGRATIONS=yes",
         "HOSTNAME=app.gracechurch.example",
         "INSTANCE=main",
         "LISTEN_ADDRESS=192.168.1.20",
         "OWNER_EMAIL=later",
         "PASSWORD_BREACH_CHECK=off",
-        "PRERELEASE=yes",
         "PRIVATE=no",
         "PROXY=caddy",
         `PUBLIC_HOSTNAMES=app.gracechurch.example ${FILES}`,
-        "RELEASE=0.2.12",
         `STORAGE_HOSTNAME=${FILES}`,
       ]);
       expect(await shown()).toMatchObject({ reach: "router", stage: "backups" });
     });
   });
 
+  it("for an address that opens from anywhere is refused in a release, whichever way it is asked", async () => {
+    const all = [
+      { ask: "cloudflare", key: KEY },
+      { ask: "reach", name: "app", reach: "cloudflare", zone: "gracechurch.example" },
+      ...[ROUTER, { ...ROUTER, ask: "ports" }, { ...ROUTER, ask: "reach", reach: "router" }],
+    ];
+    await writeFile(path.join(work, "cloudflare"), `zone gracechurch.example ${ZONE} ${ACCOUNT}\n`);
+    for (const stage of ["start", "backups"]) {
+      await state(`stage=${stage}`);
+      for (const request of all) {
+        expect(await ask(request), request.ask).toEqual({ ok: false, problem: "request" });
+      }
+    }
+    expect(await did()).toEqual([]);
+    expect(await kept()).toEqual(["state"]);
+    expect(await everything()).not.toContain(KEY);
+    // The page is told what it may offer, and nothing about it in a release.
+    await ask(CHURCH);
+    expect(await shown()).not.toHaveProperty("anywhere");
+    await development();
+    await ask(CHURCH);
+    expect(await shown()).toMatchObject({ anywhere: true, reach: "church" });
+  });
+
   it("is refused when it is not the time for it, and changes nothing", async () => {
+    await development();
     const account = { ask: "account", email: "pat@example.org", password: PASSWORD };
     const all = [
       ...[TRIAL, CHURCH, { ask: "storage" }, PLACE, { ask: "no-backups" }, account, { ask: "kit" }],
@@ -1487,9 +1514,12 @@ command_open --development`;
   });
 
   it("is for a development build under the page of main", async () => {
+    await open("--release", "0.2.12");
+    expect(await shown()).toEqual({ stage: "start" });
     await open("--development");
     expect(JSON.parse(await read("run/connector.json")).page).toBe("main");
     expect(await read("home/release")).toBe("");
+    expect(await shown()).toEqual({ anywhere: true, stage: "start" });
   });
 });
 

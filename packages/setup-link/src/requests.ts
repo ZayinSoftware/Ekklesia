@@ -376,10 +376,13 @@ export interface SetupState {
   readonly address?: string;
   /** Where backups go, as the person knows it. An installation without backups has none. */
   readonly place?: string;
+  /** Whether an address that opens from anywhere can be chosen (ADR 0160 §3). */
+  readonly anywhere?: true;
 }
 
 export function readSetupState(value: unknown): SetupState | undefined {
-  const { address, details, job, place, problem, reach, stage, step } = record(value) ?? {};
+  const { address, anywhere, details, job, place, problem, reach, stage, step } =
+    record(value) ?? {};
   if (!(STAGES as readonly unknown[]).includes(stage)) {
     return undefined;
   }
@@ -395,6 +398,7 @@ export function readSetupState(value: unknown): SetupState | undefined {
       ? { address }
       : {}),
     ...(line(120)(place) ? { place: String(place) } : {}),
+    ...(anywhere === true ? { anywhere } : {}),
   };
 }
 

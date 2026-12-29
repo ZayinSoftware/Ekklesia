@@ -95,15 +95,19 @@ async function servePages() {
   };
 }
 
-/** The installer's side of one connector: what it was asked, and how far it says setup is. */
-async function startInstaller() {
+/**
+ * The installer's side of one connector: what it was asked, and how far it says setup is. It has
+ * `anywhere` in a development build, which alone can be opened from anywhere yet (ADR 0160 §3).
+ */
+async function startInstaller(anywhere) {
   const directory = await mkdtemp(path.join(work, "door-"));
   // The connector's container has a user of its own, which has to get in.
   await chmod(directory, 0o755);
   const asked = [];
   const say = async (state) => {
     const file = path.join(directory, "state.json");
-    await writeFile(`${file}.next`, JSON.stringify(state), { mode: 0o644 });
+    const whole = anywhere ? { ...state, anywhere } : state;
+    await writeFile(`${file}.next`, JSON.stringify(whole), { mode: 0o644 });
     await rename(`${file}.next`, file);
   };
   // What was chosen, which every state repeats.
@@ -260,11 +264,11 @@ const kitPage = () => {
 
 let nextPort = 18_600;
 /** A connector with its own port, as a process or in its container. */
-async function startConnector({ page = "main" } = {}) {
+async function startConnector({ anywhere = false, page = "main" } = {}) {
   nextPort += 1;
   const port = nextPort;
   const name = `setup-proof-${process.pid}-${port}`;
-  const installer = await startInstaller();
+  const installer = await startInstaller(anywhere);
   const child = options.image
     ? spawn(
         "docker",
@@ -548,6 +552,12 @@ try {
     const go = () => page.getByRole("button", { name: "Continue" }).click();
     await pass(visit);
     await shows(visit, PAIRED);
+    expect(
+      "an address that opens from anywhere comes later",
+      (await page.getByRole("radio", { name: /Anywhere/ }).isDisabled()) &&
+        (await said(visit)).includes("Comes later"),
+      await said(visit),
+    );
     await shoot(visit, "3-who");
     await page.getByText("Only at church").click();
     await go();
@@ -640,7 +650,7 @@ try {
   }
 
   {
-    const connector = await startConnector();
+    const connector = await startConnector({ anywhere: true });
     const visit = await open(`${site}/Ekklesia/#${connector.at}/${CODE}`, phone);
     const { page } = visit;
     const go = () => page.getByRole("button", { name: "Continue" }).click();

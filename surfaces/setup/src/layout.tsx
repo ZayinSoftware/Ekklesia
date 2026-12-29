@@ -83,6 +83,8 @@ export interface Choice<Value extends string> {
   readonly icon: IconName;
   readonly title: string;
   readonly hint?: string;
+  /** One that is not there yet: its hint says so. */
+  readonly later?: boolean;
 }
 
 /** One of a few, each a card. */
@@ -95,7 +97,7 @@ export function Choices<Value extends string>(props: {
   return (
     <fieldset className="setup-choices">
       <legend className="ek-visually-hidden">{props.label}</legend>
-      {props.choices.map(({ hint, icon, title, value }) => (
+      {props.choices.map(({ hint, icon, later, title, value }) => (
         <label className="setup-choice" key={value}>
           <Icon name={icon} size={24} />
           <span className="setup-choice__words">
@@ -105,6 +107,7 @@ export function Choices<Value extends string>(props: {
           <input
             checked={props.value === value}
             className="ek-radio__input ek-focusable"
+            disabled={later}
             name="choice"
             onChange={() => props.choose(value)}
             type="radio"

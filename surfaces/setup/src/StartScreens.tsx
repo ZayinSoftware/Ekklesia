@@ -36,7 +36,7 @@ function useBefore(): readonly [Before | undefined, (screen: Before) => void] {
 }
 
 /** Who can open it, and the screen that asks the rest. Through Cloudflare is the least to do. */
-const REACHES: readonly Choice<Before>[] = [
+const reaches = (anywhere: boolean): readonly Choice<Before>[] => [
   {
     hint: "The church's network or VPN",
     icon: "atChurch",
@@ -44,8 +44,9 @@ const REACHES: readonly Choice<Before>[] = [
     value: "church",
   },
   {
-    hint: "At home and on phones too",
+    hint: anywhere ? "At home and on phones too" : "Comes later",
     icon: "anywhere",
+    later: !anywhere,
     title: "Anywhere",
     value: "cloudflare",
   },
@@ -241,7 +242,7 @@ export function StartScreens(props: {
         <BackupsScreen ask={ask} />
       ) : (
         <ChooseScreen
-          choices={REACHES}
+          choices={reaches(state.anywhere === true)}
           label="Who can open it"
           open={open}
           title="Who can open it?"
