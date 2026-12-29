@@ -148,7 +148,7 @@ accepted rules still allow it. An administrator may give themselves any permissi
   older release doesn't bring them back. **After a restore they are over even if no keyholder is known,** because nobody can
   tell. Where keyholders have to be named before real people's information goes in, they never apply to it.
 - **Getting back into administration is another matter,** and gives nobody access to people's information. What replaces 0077 §6
-  once keyholders are named is decided with Governance & Recovery (0160, being written, and task 21a). What is said here holds after a recovery too.
+  once keyholders are named is decided with Governance & Recovery ([0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) §4, and task 21a). What is said here holds after a recovery too.
 
 **Who counts as independent**
 

@@ -311,12 +311,7 @@ describe("Ekklesia shell — bootstrap", () => {
       apiBaseUrl,
       fetch: platformFetch({
         groups: [],
-        settings: {
-          access: NO_SETTINGS_ACCESS,
-          modules: [],
-          sections: ["branding", "discover"],
-          updates: 0,
-        },
+        settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["discover"], updates: 0 },
         ungrouped: [],
       }),
     });

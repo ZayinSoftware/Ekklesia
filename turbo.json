@@ -44,7 +44,7 @@
       "outputs": []
     },
     "//#test:root": {
-      "dependsOn": ["@ekklesia/contracts#build"],
+      "dependsOn": ["@ekklesia/contracts#build", "@ekklesia/setup-link#build"],
       "outputs": []
     },
     "//#typecheck:root": {

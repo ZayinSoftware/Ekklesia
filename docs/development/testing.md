@@ -1926,10 +1926,12 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   repository's own verifier, the pinned GitHub CLI, and the same test Sigstore instance: a clean module
   checkout that fetches the tool it pins with the workflow's own commands and runs it, a first
   release and later ones, a module Ekklesia does not list refused before anything is built, reruns,
-  one release at a time, one authorization per version, abandoning a version, and every refusal in
-  between. `tests/module-release-workflow.test.ts`, in `pnpm test`, checks the release workflow every
+  one release at a time, one authorization per version, abandoning a version, a release refused while
+  its environments would not ask the maintainer or would give the key to another branch (ADR 0159), and
+  every refusal in between. `tests/module-release-workflow.test.ts`, in `pnpm test`, checks the release workflow every
   module keeps a copy of (`scripts/module-release/release.yml`): which job holds which credential, in
-  which order, and that only the pinned release's code runs.
+  which order, that one approval stands before everything that writes or signs, and that only the pinned
+  release's code runs.
 
 ## The generic platform image and the reference deployment
 
@@ -1945,6 +1947,53 @@ These need Docker and build images locally; nothing is pushed or published.
 
   It then builds again from the same checkout with a populated `modules/` directory, and requires
   the same checks and an identical runtime file system. CI's `image-build` job runs it.
+- `bash scripts/test-setup-page.sh` proves the browser setup's page and its pairing (ADR 0135 §3, §4)
+  as a person meets them. It builds the setup connector's image, runs it as the installer does (unprivileged, read-only,
+  no capabilities, one published UDP port) and pairs the built page with it in Chromium, Firefox and
+  WebKit: the code typed and scanned, a wrong code, five wrong codes, a second browser, a second tab, a
+  reload, a lost connection, a release's own page, no server at all, and, on a computer with IPv6, a
+  page that came over it. It then goes through a trial installation on the page, with the installer's
+  side played by the test: the choice, the browser's Back, progress, work that stopped and is tried
+  again, a refused password, the certificate, and the end. Then through one only at church: a name
+  that is taken, the storage that was found, a login and a folder that don't work, and the recovery
+  kit, downloaded and read back. And through two that can be opened from anywhere, which only a
+  development build offers for now (ADR 0160 §3): a key from Cloudflare, and a router whose names and
+  ports become right while the page waits. The browsers are Playwright's own image, by digest. CI's `image-build` job
+  runs it. Real Safari, on a Mac and an iPhone, is checked by hand before a release that changes the
+  pairing. The installer's real side is proved without a browser by `tests/installer-setup.test.ts`.
+
+  `tests/installer-setup.test.ts` also covers the one line (`setup`): what it adds to a server, what it
+  refuses, the release it takes, and coming back after a restart, with `apt-get`, GitHub, Docker and
+  systemd faked. Nothing in CI installs Docker with it yet.
+
+  To go through it by hand on a server of your own, with a checkout whose changes are committed:
+  `sudo deploy/ekklesia-setup open --development` prints the server's address and the code. Build the
+  page from the same commit (`node surfaces/setup/scripts/build-page.mjs --out <directory>`), serve that
+  directory on your own computer (`python3 -m http.server --bind 127.0.0.1 --directory <directory>`),
+  and open it with `#` and the server's address at the end. `sudo deploy/ekklesia-setup close` ends it,
+  and never touches an installation.
+
+  A web address can be gone through without a real one. In a commit that is never pushed, let
+  `deploy/scripts/cloudflare-endpoint.mjs` name `scripts/lib/cloudflare-fake-server.mjs`, and
+  `deploy/acme-endpoint.conf` and `deploy/public-check.conf` a Pebble and a DNS server of your own, as
+  `scripts/test-installer.sh` does for its managed parts.
+- `sudo bash scripts/test-setup-servers.sh replace` and `… move` are the guided setup's acceptance runs
+  (ADR 0135, ADR 0136): virtual servers with Ubuntu's own image, a storage machine, and a phone-sized
+  browser that answers the real pages as a person would. `replace` sets a church up, cuts its power
+  twice, destroys it, brings it back on a new server from the kit, and switches the old server on again.
+  `move` sets backups up later, from the Dashboard, makes a new kit, changes the backup place, moves,
+  cancels, moves again, and restores at another web address. What a page says is then compared with
+  every row of the database, what runs, and what the network answers.
+
+  They need a computer that can run virtual machines (KVM), root, and about half an hour, so no other
+  pull request waits for them: `.github/workflows/setup-servers.yml` runs them on `main` every night, by hand
+  on any branch, and when they change themselves, and keeps the screenshots and the servers' journals. Build the page first
+  (`pnpm --filter "@ekklesia/setup..." run build`). The servers build the commit that is checked out, so
+  what is not committed is not tested. They reach setup in its development mode, and an installation
+  from anywhere is not in them yet.
+- `sudo bash scripts/test-setup-release.sh` runs what the one line does against GitHub itself: it finds the
+  newest release that is published and verifies it. It changes the server it runs on, so it needs one that
+  is thrown away; the same workflow runs it.
 - `pnpm deploy:smoke` (`scripts/smoke-deploy.sh`) runs the reference deployment end to end on the
   generic image with empty module storage. With `EKKLESIA_SMOKE_TOPOLOGY=split`, the same image also
   runs the installed-module lifecycle:

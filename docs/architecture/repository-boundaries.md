@@ -102,6 +102,17 @@ These rules map platform ownership to filesystem and package boundaries. The exe
   import from `@ekklesia/module-ui-sdk` to close the browser boundary. `module-sdk` re-exports the
   same barrel and is excluded for the same reason. A surface declares its own types for the wire and
   validates what arrives ([ADR 0026](decisions/0026-minimal-ekklesia-module-ui-host.md)).
+- **The browser setup stands alone** (ADR 0135 §3). It is three packages: the page (`surfaces/setup`),
+  the connector that the network reaches while a server is being set up (`apps/setup`), and what the
+  two share, the messages between them and the recovery kit as a file (`@ekklesia/setup-link`, role
+  `setup-link`). The page may use the shared design
+  packages and `setup-link`; the connector only `setup-link`; and `setup-link` nothing of this
+  repository. Nothing else may use any of the three. The connector never holds platform code, and no
+  platform process takes part in pairing. `setup-stands-alone` enforces both directions, and neither
+  the connector nor the page is in the platform image. The installer's side, `deploy/ekklesia-setup`,
+  is root's: it answers a fixed list of requests, `packages/setup-link/src/requests.ts`, read by a
+  program of the connector's image in a container without a network, and it hands every answer to
+  `deploy/ekklesia-install`, which stays the only thing that installs.
 - Dashboard navigation configuration is **Core-owned platform state**, never module-owned: Core
   stores groups and placements and resolves the view, `apps/api` exposes it, and `surfaces/shell`
   renders it. A group is presentation configuration and never module structure — it has no manifest,

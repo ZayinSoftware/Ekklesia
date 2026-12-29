@@ -170,6 +170,7 @@ const SHARED_PACKAGE_ROLES = new Set([
   "module-sdk",
   "module-ui-host",
   "module-ui-sdk",
+  "setup-link",
   "shared",
   "surface-sdk",
   "testing",
@@ -235,6 +236,27 @@ export function describeRepositoryPath(relativePath: string): Location {
   return { layer: "neutral", owner: area ?? "root", relativePath: normalized };
 }
 
+/**
+ * The browser setup's three parts (ADR 0135 §3): the page, the connector the network reaches, and the
+ * messages between them. The connector is the one process a stranger on the network can talk to, and it
+ * runs before there is an installation, so it holds nothing of the platform; and nothing of the
+ * platform takes part in pairing. What each may reach is therefore a list, and everything else is out.
+ */
+const SETUP_PARTS: ReadonlyMap<string, readonly string[]> = new Map([
+  ["app:setup", ["setup-link", "testing", "tooling"]],
+  ["shared:setup-link", ["tooling"]],
+  ["surface:setup", ["design-tokens", "setup-link", "testing", "tooling", "ui"]],
+]);
+
+/** Whether the setup's own rule decides this, and how. */
+function setupRule(from: Location, to: Location): "allowed" | "refused" | undefined {
+  const reachable = SETUP_PARTS.get(`${from.layer}:${from.owner}`);
+  if (reachable) {
+    return to.layer === "shared" && reachable.includes(to.role ?? "") ? "allowed" : "refused";
+  }
+  return SETUP_PARTS.has(`${to.layer}:${to.owner}`) ? "refused" : undefined;
+}
+
 function boundaryRule(from: Location, to: Location): string | undefined {
   if (from.layer === "neutral" || to.layer === "neutral") {
     return undefined;
@@ -242,6 +264,11 @@ function boundaryRule(from: Location, to: Location): string | undefined {
 
   if (from.layer === to.layer && from.owner === to.owner) {
     return undefined;
+  }
+
+  const setup = setupRule(from, to);
+  if (setup) {
+    return setup === "refused" ? "setup-stands-alone" : undefined;
   }
 
   if (from.layer === "core" && ["app", "builder", "module", "surface"].includes(to.layer)) {
