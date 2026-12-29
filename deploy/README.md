@@ -537,9 +537,10 @@ secret.
 - Every file is written under a temporary name, synced, and renamed.
 - **A power cut can leave Docker with half of an image,** which it takes for a whole one. The run after
   one downloads again what the one before was without when it began, unless a container uses it, and
-  builds again what wasn't recorded as done, in a new builder. Every download that began meanwhile and
-  was cut off loses its hold on what it has, 8 hours otherwise: Docker doesn't say whose it is, and it
-  begins anew. What was there before stays, and so does all that others built on this server.
+  builds again what wasn't recorded as done, in a new builder. The layers those images
+  were cut off with go first, by what Docker says each layer is for: containerd keeps them for 8 hours
+  otherwise, and the next download would build on them. What was there before stays, and so does all
+  that others download or build on this server, unfinished or not.
 - **It never makes again what it has committed.** Each of these is refused once it exists:
   - **Credentials.** They are generated once, as a set, in a staging directory. The installer records
     the set's digest, and then puts it in place with one rename. If it was interrupted before the
