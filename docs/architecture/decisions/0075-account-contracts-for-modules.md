@@ -1,6 +1,8 @@
 # 0075: Modules learn about Accounts through identifiers, gated names, a durable platform event log, and post-registration steps
 
 - Status: Accepted
+- Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
+  §1: Core keeps another owner's id as an opaque string in one more place, to say whom an entry is about.
 - Date: 2026-11-08
 - Builds on: [0074](0074-account-and-person-boundary.md) (the "account lifecycle notifications"
   and "registration extension point" it names are designed here)
