@@ -496,6 +496,25 @@ describe("another web address", () => {
     expect(asked.at(-1)).toEqual({ ask: "restore" });
   });
 
+  it.each(["off", "agreed", "switched-off"] as const)(
+    "can be chosen once the old server is no danger (%s), also from the one it had",
+    async (old) => {
+      const its = { address: "https://app.gracechurch.example", reach: "network" } as const;
+      await show({ ...FOUND, ...its, old });
+      await press("Continue");
+      expect(heading()).toBe("Web address");
+      await press("Use a different address");
+      expect(heading()).toBe("Who can open it?");
+      await pick("church");
+      await type("Name", "hope");
+      await press("Restore");
+      expect(asked.slice(-2)).toEqual([
+        { ask: "address", name: "hope", reach: "church" },
+        { ask: "restore" },
+      ]);
+    },
+  );
+
   it("is what the church has itself, too", async () => {
     await show({ ...FOUND, anywhere: true });
     await press("Use a different address");
