@@ -70,17 +70,12 @@ describe("through Cloudflare", () => {
     await anywhere();
     expect(heading()).toBe("Web address");
     expect(field("Address")).toBeNull();
-    const link = new URL(container.querySelector("a")?.href ?? "");
-    expect(link.origin + link.pathname).toBe("https://dash.cloudflare.com/profile/api-tokens");
-    expect(JSON.parse(link.searchParams.get("permissionGroupKeys") ?? "")).toEqual([
-      { key: "argotunnel", type: "edit" },
-      { key: "dns", type: "edit" },
-      { key: "zone", type: "read" },
-    ]);
+    expect(text()).toContain("choose “Specified Domains” and only your web address");
     answers.cloudflare = { ok: true, zones: ["gracechurch.example"] };
     await type("Key from Cloudflare", ` ${KEY} `);
     expect(asked).toEqual([{ ask: "cloudflare", key: KEY }]);
     expect(text()).toContain(".gracechurch.example");
+    expect(text()).not.toContain("Specified Domains");
     expect(field("Address")?.value).toBe("app");
     await type("Address", "Grace");
     await press("Continue");
@@ -94,6 +89,25 @@ describe("through Cloudflare", () => {
     expect(heading()).toBe("Web address");
     await show({ address: "https://grace.gracechurch.example", stage: "backups" });
     expect(heading()).toBe("Where should backups go?");
+  });
+
+  it("asks Cloudflare for a key of one account, for the web address that is chosen there", async () => {
+    await anywhere();
+    const [link] = container.querySelectorAll("a");
+    expect(link?.textContent).toBe("Get a key");
+    // As Cloudflare writes it: the form of an account's own keys, which asks for the account.
+    expect(link?.href).toMatch(
+      /^https:\/\/dash\.cloudflare\.com\/\?to=\/:account\/api-tokens&name=/,
+    );
+    const given = new URL(link?.href ?? "").searchParams;
+    // Neither all accounts nor all web addresses, which the form for a person's own keys would need.
+    expect([...given.keys()]).toEqual(["to", "name", "permissionGroupKeys"]);
+    // Cloudflare Tunnel, Edit; DNS, Edit; Zone, Read (ADR 0109 §3).
+    expect(JSON.parse(given.get("permissionGroupKeys") ?? "")).toEqual([
+      { key: "c07321b023e944ff818fec44d8203567", type: "edit" },
+      { key: "4755a26eedb94da69e1066d98aa820be", type: "edit" },
+      { key: "c8fed203ed3043cba015a93ad1616f1f", type: "read" },
+    ]);
   });
 
   it("has the choice of several, and says when a name is used", async () => {
@@ -153,6 +167,7 @@ describe("through Cloudflare", () => {
     await show({ job: "install", problem: "cloudflare", reach: "cloudflare", stage: "stopped" });
     expect(text()).toContain("Cloudflare didn't let it finish");
     await press("Use another key");
+    expect(text()).toContain("only your web address");
     answers.cloudflare = { ok: false, problem: "permission" };
     await type("Key from Cloudflare", KEY);
     expect(asked).toEqual([]);
@@ -162,7 +177,7 @@ describe("through Cloudflare", () => {
     await show({ address: `https://${ADDRESS}`, reach: "cloudflare", stage: "ready" });
     expect(heading()).toBe("It's ready");
     expect([...container.querySelectorAll("a")].map(({ href }) => href)).toEqual([
-      "https://dash.cloudflare.com/profile/api-tokens",
+      "https://dash.cloudflare.com/?to=/:account/api-tokens",
       `https://${ADDRESS}/`,
     ]);
     // No device has to be told to trust it.
@@ -188,6 +203,11 @@ describe("through the church's router", () => {
     },
     ok: true,
   });
+  /** What is shown as checked, by its name. */
+  const checked = () =>
+    [...container.querySelectorAll(".setup-add li")]
+      .filter((row) => row.querySelector(".setup-good"))
+      .map((row) => row.querySelector(".setup-add__name")?.textContent);
   async function router(): Promise<void> {
     await anywhere();
     await press("I don't use Cloudflare");
@@ -216,6 +236,7 @@ describe("through the church's router", () => {
     await wait(5000);
     expect(asked.at(-1)).toEqual({ address: ADDRESS, ask: "ports" });
     expect(text()).toContain("Port 443 doesn't get here yet");
+    expect(checked()).toEqual(["app", "files.app"]);
     expect(text()).toContain("Waiting for the ports");
     expect(button("Continue")?.disabled).toBe(true);
 
@@ -227,6 +248,7 @@ describe("through the church's router", () => {
     await wait(5000);
     expect(tries()).toBe(2);
     expect(text()).toContain("Both work");
+    expect(checked()).toEqual(["app", "files.app", "80 and 443"]);
     const looked = asked.length;
     await wait(60_000);
     expect(asked).toHaveLength(looked);
@@ -243,8 +265,46 @@ describe("through the church's router", () => {
     expect(button("Continue")?.disabled).toBe(false);
     expect(text()).toContain("This can't be checked from here. You can go on.");
     expect(text()).not.toContain("Both work");
+    expect(checked()).toEqual([]);
     // The address is the domain itself.
     expect(text()).toContain(`Add at ${ADDRESS}@203.0.113.7`);
+  });
+
+  it("shows as checked only what was, and lets the person go on", async () => {
+    await router();
+    const can = "This can't be checked from here. You can go on.";
+    // This network's address isn't known, and both ports are.
+    answers.router = found({ state: "unknown" }, { state: "ready" });
+    answers.ports = { ok: true, ports: { "443": "ready", "80": "ready" } };
+    await type("Address", ADDRESS);
+    await wait(1000);
+    expect(checked()).toEqual(["files.app", "80 and 443"]);
+    expect(text()).toContain(can);
+    expect(button("Continue")?.disabled).toBe(false);
+    // Nobody could say whether one of the ports gets here.
+    answers.router = found({ state: "ready" }, { state: "ready" });
+    answers.ports = { ok: true, ports: { "443": "unknown", "80": "ready" } };
+    await type("Address", "app");
+    await type("Address", ADDRESS);
+    await wait(1000);
+    expect(checked()).toEqual(["app", "files.app"]);
+    expect(text()).toContain(can);
+    expect(text()).not.toContain("Both work");
+    expect(button("Continue")?.disabled).toBe(false);
+  });
+
+  it("looks again when a look was ended by a later one, and calls that no problem", async () => {
+    await router();
+    answers.router = found({ state: "ready" }, { state: "ready" });
+    answers.ports = { ok: false, problem: "stage" };
+    await type("Address", ADDRESS);
+    await wait(1000);
+    expect(container.querySelector("[role=alert]")?.textContent).toBe("");
+    expect(text()).toContain("Waiting for the ports");
+    expect(button("Continue")?.disabled).toBe(true);
+    answers.ports = { ok: true, ports: { "443": "ready", "80": "ready" } };
+    await wait(15_000);
+    expect(text()).toContain("Both work");
   });
 
   it("looks at the last address that was typed, and leaves the look behind with the screen", async () => {
