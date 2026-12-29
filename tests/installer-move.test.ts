@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -31,8 +31,10 @@ const STUBS = [
   `anchors_upload() { printf 'result=succeeded\\nthrough=%s\\n' "$THROUGH" >"$(anchors_status_file)"; }`,
   "backup_share_free() { echo ${FREE-9999999999}; }",
   "act_doctor() { calls doctor; }; write_record() { :; }; report_readiness() { :; }",
-  'backup_now() { calls "backup $1 hold=$backup_hold"; backup_failed=${FAIL_BACKUP:-0} resume_failed=0; ((backup_failed)) && return 0; echo "stopped=audit api" >"$(quiesced_file)"',
+  'backup_now() { calls "backup $1 hold=$backup_hold"; backup_failed=${FAIL_BACKUP:-0} resume_failed=0; echo "stopped=audit api" >"$(quiesced_file)"; meanwhile',
   `  printf 'run=${RUN}\\nstarted=2026-12-26T01:00:00Z\\ncompleted=2026-12-26T01:02:00Z\\n' >"$(backup_status_file)"; }`,
+  // What happens elsewhere while it makes its backup.
+  "meanwhile() { :; }",
   'start_quiesced_writers() { calls writers; rm -f -- "$(quiesced_file)"; }',
   'backup_check_now() { calls "check $([[ ! -f $(quiesced_file) ]] || echo stopped)"; check_failed=${FAIL_CHECK:-0}',
   `  printf 'run=${RUN}\\nstarted=2026-12-26T01:02:00Z\\ncompleted=2026-12-26T01:05:30Z\\nlast-pass=x\\n' >"$(backup_check_status_file)"; }`,
@@ -42,6 +44,8 @@ const STUBS = [
 ].join("\n");
 const MOVE = `${STUBS}\nconfirm_name=main; command_move`;
 const CANCEL = `${STUBS}\nconfirm_name=main; move_cancel=1; command_move`;
+/** An installer's run, up to its checks and steps. */
+const INSTALL = `${STUBS}\nresolve_install_answers() { :; }; refuse_restored_instance() { :; }; docker_work_begins() { :; }; docker_work_done() { :; }; install_finish() { :; }; confirm_name=main; command_install`;
 const CLAIMS_TICK = `${STUBS}\ncommand_maintenance_claims`;
 /** What the 15 minutes' tick does first. */
 const TICK = `${STUBS}\nresume_interrupted; echo "failed=$resume_failed"`;
@@ -237,13 +241,125 @@ describe("a move", () => {
       expect(result.output).toContain(
         "and the installation runs here as before. Nothing was changed.",
       );
-      // A backup that fails starts the writers itself (backup_now).
-      expect((await calls(old)).at(-1)).toBe(
-        fails === "FAIL_CHECK=1" ? "writers" : "backup quiesced hold=1",
-      );
+      expect((await calls(old)).at(-1)).toBe("writers");
       expect(await claimFiles(share)).toEqual(["00000001.claim"]);
       expect(await old.installation.exists("state/fenced")).toBe(false);
     }
+  });
+
+  it("starts nothing again once another server is in charge, whatever ends it", async () => {
+    for (const fails of ["", "FAIL_BACKUP=1", "FAIL_CHECK=1"]) {
+      const { old, new: next, share } = await ready();
+      // The other one claims while the last backup is made.
+      await next.claim("in-charge", "restore");
+      const directory = path.join(share, CLAIMS);
+      const aside = path.join(share, "aside");
+      await mkdir(aside);
+      for (const part of ["claim", "outcome"]) {
+        await rename(path.join(directory, `00000002.${part}`), path.join(aside, part));
+      }
+      const claims = `meanwhile() { for part in claim outcome; do mv ${JSON.stringify(aside)}/$part ${JSON.stringify(directory)}/00000002.$part; done; }`;
+      const result = await old.run(
+        MOVE.replace("confirm_name=main;", `confirm_name=main; ${fails}\n${claims}\n`),
+      );
+      expect(result.code, fails).toBe(1);
+      expect(result.output, fails).toMatch(
+        /instance main is offline here, because server new-server has been in charge of it since \S+Z\. Nothing on it was deleted\./u,
+      );
+      expect(await calls(old), fails).not.toContain("writers");
+      expect((await calls(old)).at(-1), fails).toBe("timers stopped");
+      expect(await old.installation.read("state/fenced"), fails).toMatch(
+        /^state=stopped\n[\s\S]*\nmoved=no\n/u,
+      );
+      expect(await old.installation.exists("state/move"), fails).toBe(false);
+      expect((await claimFiles(share)).length, fails).toBe(2);
+    }
+  });
+
+  it("stays stopped while a newer claim that came meanwhile can't be read, or none can", async () => {
+    for (const [how, fails] of [
+      ["damaged", ""],
+      ["damaged", "FAIL_BACKUP=1"],
+      ["damaged", "FAIL_CHECK=1"],
+      ["away", ""],
+    ] as const) {
+      const { old, share } = await ready();
+      const newer = path.join(share, CLAIMS, "00000002");
+      const meanwhile = {
+        away: 'touch "$WORK/away"',
+        damaged: `printf damaged >${JSON.stringify(`${newer}.claim`)}; : >${JSON.stringify(`${newer}.outcome`)}`,
+      }[how];
+      const result = await old.run(
+        MOVE.replace(
+          "confirm_name=main;",
+          `confirm_name=main; ${fails}\nmeanwhile() { ${meanwhile}; }\nbackup_transport() { if [[ -f "$WORK/away" ]]; then printf not-mounted; else printf encrypted; fi; }\n`,
+        ),
+      );
+      expect(result.code, how).toBe(1);
+      expect(result.output, how).toContain("==> [3/3] move-offline: this server stays stopped");
+      expect(result.output, how).toContain(
+        "it can't be told from the backup share whether this server is still in charge, so the installation stays stopped here until it can",
+      );
+      expect(await calls(old), how).not.toContain("writers");
+      expect(await old.installation.read("state/move"), how).toMatch(/^state=releasing\n/u);
+      // An installer's run, or any other command, starts it no more than the tick does.
+      const unread = how === "away" ? "backup_transport() { printf not-mounted; }\n" : "";
+      expect((await old.run(`${unread}${TICK}`)).output, how).toContain(
+        "it stays stopped until it does",
+      );
+      const again = await old.run(`${unread}${INSTALL}`);
+      expect(again.code, how).toBe(1);
+      expect(again.output, how).toContain(
+        "it can't be told from the backup share whether this server is still in charge, so what a move left stopped here stays stopped.",
+      );
+      expect((await old.run(`${unread}${STUBS}\nrefuse_fenced_instance`)).output, how).toContain(
+        "that has not finished: run ekklesia-install move --instance main again. Nothing was changed.",
+      );
+      expect(await calls(old), how).not.toContain("writers");
+      expect((await calls(old)).join(), how).not.toContain("install");
+      // It starts once the claims say so, or a person who knows that no other server runs.
+      if (how === "away") {
+        expect((await old.run(TICK)).output).toContain("failed=0");
+        expect((await calls(old)).at(-1)).toBe("writers");
+        expect(await old.installation.exists("state/move")).toBe(false);
+      } else {
+        const sure = await old.run(
+          `${INSTALL.replace("command_install", "claims_old_off=1; command_install")}`,
+        );
+        expect(sure.code, sure.output).toBe(0);
+        expect((await calls(old)).at(-1)).toBe("install fence= move=");
+      }
+    }
+  });
+
+  it("says that it runs as before when a newer claim can't be read and nothing was stopped yet", async () => {
+    const { old, share } = await ready();
+    const newer = path.join(share, CLAIMS, "00000002");
+    const result = await old.run(
+      MOVE.replace(
+        "confirm_name=main;",
+        `confirm_name=main; FAIL_BACKUP=1\nmeanwhile() { rm "$(quiesced_file)"; : >${JSON.stringify(`${newer}.claim`)}; : >${JSON.stringify(`${newer}.outcome`)}; }\n`,
+      ),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toContain("and the installation runs here as before.");
+    expect(await old.installation.exists("state/move")).toBe(false);
+  });
+
+  it("starts nothing that the minute's look has begun to stop for another server", async () => {
+    const { old, new: next } = await ready();
+    const cut = await old.run(`EKKLESIA_INSTALL_FAULT=move:checked\n${MOVE}`);
+    expect(cut.code).not.toBe(0);
+    await next.claim("in-charge", "restore");
+    const before = await old.run(TICK);
+    expect(before.output).toContain("What the interrupted backup");
+    expect(before.output).toContain("failed=1");
+    const look = await old.run(`EKKLESIA_INSTALL_FAULT=claims-stop:containers\n${CLAIMS_TICK}`);
+    expect(look.code).not.toBe(0);
+    expect((await old.run(`${STUBS}\nresume_writers; echo "failed=$resume_failed"`)).output).toBe(
+      "failed=1\n",
+    );
+    expect(await calls(old)).not.toContain("writers");
   });
 
   it("runs here as before when it stops before the claim", async () => {
@@ -365,6 +481,74 @@ describe("a move cancelled", () => {
       expect((await claimFiles(share)).length, fault).toBe(3);
       expect(await old.installation.exists("state/move"), fault).toBe(false);
     }
+  });
+
+  it("goes on after it was cut off only while the claims still say that this server is in charge", async () => {
+    for (const fault of ["cancelling", "returning"]) {
+      const { old, new: next, share } = await away();
+      const cut = await old.run(`EKKLESIA_INSTALL_FAULT=move:${fault}\n${CANCEL}`);
+      expect(cut.code, fault).not.toBe(0);
+      const refused = async (script: string, says: string) => {
+        const result = await old.run(script);
+        expect(result.code, `${fault} ${says}`).toBe(1);
+        expect(result.output, fault).toContain(says);
+        expect((await calls(old)).join(), fault).not.toContain("install");
+      };
+      const UNKNOWN = "nothing shows that no other server has taken over";
+      const resumed = fault === "returning" ? [CANCEL, INSTALL] : [CANCEL];
+      // The share is away.
+      for (const script of resumed)
+        await refused(script.replace("main;", "main; AWAY=1;"), UNKNOWN);
+      // The fence that a cancel hasn't lifted yet refuses an installer's run.
+      if (fault === "cancelling") await refused(INSTALL, "stopped here on");
+      // A newer claim can't be read.
+      const newer = path.join(share, CLAIMS, "00000004");
+      await writeFile(`${newer}.claim`, "damaged");
+      await writeFile(`${newer}.outcome`, "");
+      for (const script of resumed) await refused(script, UNKNOWN);
+      expect(await old.installation.read("state/move"), fault).toMatch(/^state=cancelling\n/u);
+      await rm(`${newer}.claim`);
+      await rm(`${newer}.outcome`);
+      // The share holds none any more.
+      await rename(path.join(share, CLAIMS), path.join(share, "aside"));
+      for (const script of resumed) await refused(script, UNKNOWN);
+      await rename(path.join(share, "aside"), path.join(share, CLAIMS));
+      // Another server took over meanwhile: what had begun to start is stopped for it.
+      await next.claim("in-charge", "restore");
+      await refused(
+        resumed.at(-1) ?? "",
+        "because server new-server has been in charge of it since",
+      );
+      expect(await old.installation.read("state/fenced"), fault).toMatch(
+        /^state=stopped\n[\s\S]*name=new-server\n/u,
+      );
+      expect(await old.installation.exists("state/move"), fault).toBe(false);
+    }
+  });
+
+  it("reads the claims by a mount of its own until its install run has the backup share again", async () => {
+    const { old } = await ready();
+    const open = [
+      'mount() { echo "$*" >"$WORK/mounted"; }; claims_close() { :; }; claims_mount_transport() { printf encrypted; }',
+      "backup_transport() { printf %s ${OWN-not-mounted}; }; backup_unit_state() { printf absent; }",
+      'backup_mount_options() { :; }; timeout() { shift; "$@"; }',
+      'claims_open //nas/backups /unused && echo "$claims_root"',
+    ].join("\n");
+    const result = await old.run(open);
+    expect(result.output).toMatch(/\/state-root\/\.restore\/main\.claims\n$/u);
+    expect(await old.installation.read("mounted")).toContain(` ${result.output.trim()}\n`);
+    expect((await old.run(`OWN=encrypted\n${open}`)).output).toMatch(
+      /\/state-root\/\.backup\/main\n$/u,
+    );
+  });
+
+  it("is finished by an installer's run too, by the same claim", async () => {
+    const { old, share } = await away();
+    expect((await old.run(`EKKLESIA_INSTALL_FAULT=move:returning\n${CANCEL}`)).code).not.toBe(0);
+    const result = await old.run(INSTALL);
+    expect(result.code, result.output).toBe(0);
+    expect((await calls(old)).at(-1)).toBe("install fence= move=cancelling");
+    expect((await claimFiles(share)).length).toBe(3);
   });
 
   it("stays offline when it is cut off in the middle of its claim, and goes on when run again", async () => {
