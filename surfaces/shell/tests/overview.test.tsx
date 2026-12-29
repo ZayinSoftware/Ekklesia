@@ -164,6 +164,11 @@ describe("the Overview", () => {
       "Last backup 2 days ago.",
     ],
     [{ state: "unreadable" }, "Backups can't be checked", "The server's status shows why."],
+    [
+      { state: "not-reported" },
+      "Backups not reported",
+      "This server doesn't report backups. Check them on the server itself.",
+    ],
   ])("says what is wrong with them, and where to look: %o", async (backups, title, detail) => {
     await render({ backups });
     expect(query("overview-backups")?.querySelector("h2")?.textContent).toBe(title);
@@ -172,7 +177,7 @@ describe("the Overview", () => {
     expect(query("overview-finish")).toBeNull();
   });
 
-  it("looks again while the first backup is under way, and only then", async () => {
+  it("looks again until the first backup is done and checked, and no longer", async () => {
     vi.useFakeTimers();
     const { calls, has } = await render({ backups: { state: "place-set" } });
     expect(text()).toContain("Your first backup");
@@ -189,6 +194,47 @@ describe("the Overview", () => {
     expect(calls).toHaveLength(3 * once);
   });
 
+  it.each([
+    [{ state: "place-set" }, "First backup starts by itself"],
+    [{ problem: "backup", state: "failed" }, "Backup failed"],
+  ])("keeps asking when the server doesn't say how they are, after %o", async (backups, words) => {
+    vi.useFakeTimers();
+    const { answers, calls, has } = await render({ backups });
+    expect(text()).toContain(words);
+    const answer = answers["/api/v1/installation/system"] as () => Response;
+    const asks = () => calls.filter((path) => path === "/api/v1/installation/system").length;
+    const minute = () => act(() => vi.advanceTimersByTimeAsync(60_000));
+    const unknown = (): void => {
+      expect(query("overview-backups")?.querySelector("h2")?.textContent).toBe("Backups not known");
+      expect(query("overview-backups")?.textContent).toContain("This page keeps asking.");
+      expect(query("overview-backups-action")?.getAttribute("href")).toBe("/settings/system");
+      expect(text()).not.toContain("Nothing to show yet");
+      expect(text()).not.toContain(words);
+      expect(query("overview-finish")?.textContent ?? "").not.toContain("Recovery kit");
+    };
+    // A failure, an answer it doesn't know, and none at all: none of them says that all is well.
+    for (const failing of [
+      () => Response.json({ code: "UNAVAILABLE" }, { status: 503 }),
+      () => Response.json({ backups: { state: "a new one" } }),
+      () => {
+        throw new TypeError("network");
+      },
+    ]) {
+      answers["/api/v1/installation/system"] = failing;
+      await minute();
+      unknown();
+    }
+    answers["/api/v1/installation/system"] = answer;
+    has.backups = DONE.backups;
+    const before = asks();
+    await minute();
+    expect(asks()).toBe(before + 1);
+    expect(query("overview-backups")).toBeNull();
+    expect(text()).toContain("Nothing to show yet");
+    await act(() => vi.advanceTimersByTimeAsync(600_000));
+    expect(asks()).toBe(before + 1);
+  });
+
   it("asks for nothing that this person may not see, and leaves out what could not be read", async () => {
     const { calls } = await render({ ...NEW, backups: { state: "not-set-up" } }, []);
     expect(calls).toEqual([]);
@@ -200,8 +246,10 @@ describe("the Overview", () => {
       ["Modules", "/settings/discover"],
     ]);
 
+    // The backups are not left out: that would look as if they were well.
     await render({ backups: { state: "a new one" } });
     expect(query("overview-finish")).toBeNull();
-    expect(text()).toContain("Nothing to show yet");
+    expect(query("overview-backups")?.textContent).toContain("Backups not known");
+    expect(text()).not.toContain("Nothing to show yet");
   });
 });

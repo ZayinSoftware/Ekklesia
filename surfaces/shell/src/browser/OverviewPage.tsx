@@ -16,8 +16,8 @@ import { ShellIcon, type ShellIconName } from "./shell-icons.js";
 import { type BackupsNotice, backupsNotice, firstBackup } from "./system-copy.js";
 import { useSummary } from "./use-summary.js";
 
-/** How often a first backup that is under way is asked about: nothing else on this page changes by itself. */
-const FIRST_BACKUP_MS = 60_000;
+/** How often this page looks again while the backups aren't known to be well: what it says then leaves by itself. */
+const BACKUPS_MS = 60_000;
 
 interface Item {
   readonly key: "branding" | "displays" | "email" | "modules";
@@ -29,7 +29,8 @@ interface Item {
 }
 
 interface Overview {
-  readonly backups?: InstallationSystem["backups"];
+  /** `unknown` when this person may see them, and the server didn't say. */
+  readonly backups?: InstallationSystem["backups"] | "unknown";
   readonly modules?: number;
   readonly left: readonly Item[];
 }
@@ -47,7 +48,10 @@ const MODULES: Item = {
   to: settingsSectionDestination("discover"),
 };
 
-/** What this person may see of it. What could not be read is left out: its own page says why. */
+/**
+ * What this person may see of it. What could not be read is left out, and its own page says why. Only the
+ * backups are not: left out, they would look as good as those that are well.
+ */
 async function readOverview(
   config: EkklesiaHostConfig,
   sections: readonly SettingsSection[],
@@ -78,7 +82,10 @@ async function readOverview(
       to: settingsSectionDestination("displays"),
     });
   }
-  return { left, ...(system ? { backups: system.backups, modules: system.modules.length } : {}) };
+  if (system === undefined) {
+    return { left, ...(sections.includes("system") ? { backups: "unknown" as const } : {}) };
+  }
+  return { backups: system.backups, left, modules: system.modules.length };
 }
 
 function Notice(props: {
@@ -212,16 +219,17 @@ export function OverviewPage(props: {
       ? [MODULES]
       : []),
   ];
-  const running = backups && firstBackup(backups);
+  const running = backups && backups !== "unknown" ? firstBackup(backups) : undefined;
   const notice = backups && backupsNotice(backups, props.now?.() ?? new Date());
+  const unwell = running !== undefined || notice !== undefined;
   // biome-ignore lint/correctness/useExhaustiveDependencies: each answer is waited for anew
   useEffect(() => {
-    if (running === undefined) {
+    if (!unwell) {
       return;
     }
-    const timer = setTimeout(() => setRound((value) => value + 1), FIRST_BACKUP_MS);
+    const timer = setTimeout(() => setRound((value) => value + 1), BACKUPS_MS);
     return () => clearTimeout(timer);
-  }, [running, overview]);
+  }, [unwell, overview]);
   const items = overview.kind !== "loading" && left.some((item) => item.needed) ? left : [];
   const finish = items.length > 0 || running !== undefined;
   return (
@@ -232,7 +240,7 @@ export function OverviewPage(props: {
         <FinishPanel
           history={history}
           items={items}
-          kit={backups !== undefined && notice?.kit !== false && backups.state !== "not-reported"}
+          kit={backups !== undefined && notice?.kit !== false}
           running={running}
         />
       )}
