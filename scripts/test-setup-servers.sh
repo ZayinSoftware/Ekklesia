@@ -445,8 +445,12 @@ upgrade() {
   lab_wait 45 "the nightly backup, and the weekly check of it" had_its_night first "$slot"
   pass "the nightly backup came by itself, and the weekly check restored it"
 
-  lab_say "It gets its first recovery kit, in the setup that an owner opens from the Dashboard"
+  lab_say "It gets its first recovery kit"
+  # An owner can open setup from the Dashboard on it too. A kit without an older one takes the server's own line.
   from_dashboard hope.example.org /devices/hope.crt --settings
+  lab_person phone kit --link "$lab_link" --code "$lab_shown_code" --until "Run this on the server instead."
+  pass "an owner opened setup from the Dashboard, on a server that was installed in the terminal"
+  lab_setup first line
   lab_person phone kit --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit.pdf
   lab_person phone add late --name hope.example.org --certificate /devices/hope.crt
   rows first "$lab/rows-late"
