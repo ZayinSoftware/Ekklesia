@@ -343,9 +343,10 @@ to change, and that the people should learn of it first.
   history can be read when the module is gone. The table goes along in the history's copy off the server (0155 §11), or a restored
   history would hold ids that nobody can read.
 - **Each kind's permission and class stand beside its name,** and a change of either makes a new row too. An audit record has room for one permission (0080 §2). Where an opening
-  took two, for a value and its link (§3) or for a search (§4), the entry names every role or grant that gave them, and the least
-  ordinary way among them, but no permission. Otherwise it would look as if one had been enough. Which ones were asked for is then found
-  in this table, by the kinds and the version.
+  took two, for a value and its link (§3) or for a search (§4), the entry names every role that gave them, and the least ordinary
+  way among them (a role, a grant, a relationship), but no permission: it would look as if one had been enough. Which ones were asked for is
+  then found in this table, by the kinds and the version. It never says which grant, because a grant belongs to one Account, and the entry holds
+  only a reference for who acted (0155 §5).
 - **Beside it Core writes which version of each module really ran,** and whether it named a kind, once a change is decided (0143 §6). It does this for
   modules that declare nothing too. A version that was tried and undone has names, but never ran.
 - **A person reads the words that were valid when it happened.** Renaming "See health notes" to "See profile" changes later entries only.
