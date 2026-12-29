@@ -2631,7 +2631,9 @@ installations started at once cannot both take one, and discarding an installati
   `PRIVATE=no` and any proxy, or with `PROXY=tunnel`, before anything is made, and setup in the browser
   says that *Anywhere* comes later. What is written below about public installations is for these:
   - one that is public already stays so. It is upgraded as before, and after a restore it opens at the
-    address it had. A tunnel that `tunnel-remove` took away is not made again;
+    address it had. A tunnel that `tunnel-remove` took away is not made again. The checks that a new one
+    waits for aren't made for it yet, so keep its Dashboard to the owner's account, with no information
+    about people in it;
   - a [development build](#development-builds) can open one, to try it with invented information.
 
   The installer can't see a router that forwards a port, or your own proxy that lets the internet in.
