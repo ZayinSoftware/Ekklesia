@@ -229,6 +229,17 @@ describe("Discover", () => {
     expect(required("settings-discover-browse").textContent).toContain("No modules to add yet");
     expect(said("discover-look")).toBe("Check again");
   });
+
+  it("shows a module that was just removed as soon as it can be added again", async () => {
+    const server = createModuleServer({ installed: [] });
+    const { found } = server.view;
+    // The page opens in the seconds the server takes to look at what there is without it.
+    server.view = { ...server.view, found: [] };
+    await render(server);
+    expect(required("settings-discover-browse").textContent).toContain("No modules to add yet");
+    server.view = { ...server.view, found };
+    await until(() => expect(required("install-announcements")).toBeTruthy());
+  });
 });
 
 describe("installing", () => {
