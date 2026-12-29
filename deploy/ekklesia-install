@@ -8996,30 +8996,31 @@ note_lock_holder() { printf '%s' "${1:+$1$'\n'}" >"$lock_file"; }
 # Docker doesn't wait for the disk. An image it was downloading or building when the power failed can be
 # there in name alone, or with empty files in it, and Docker never looks again: it says the image is there,
 # and nothing starts from it. What it had of an unfinished download it keeps for eight hours, and builds
-# the next one on that. So a run says that Docker is at work until everything is on the disk, and the
-# next one that finds this said by an earlier start of the server has Docker make those things again.
+# the next one on that. So a run says that Docker is at work until everything is on the disk, and which
+# images it was without when it began. The next one that finds this said by an earlier start of the server
+# has Docker make those again, and nothing else: Docker may be other people's too, and what was there
+# before, or is of nobody that is known, stays as it is.
 boot_id_file=/proc/sys/kernel/random/boot_id
 docker_at_work=0
-docker_was_cut_off=0
 
 # docker_work_file: where this installation's runs say it, with its lock held: beside that lock's file,
 # which says who holds it (note_lock_holder) and is written by whoever takes it next.
 docker_work_file() { printf '%s.docker-work' "${lock_file%.lock}"; }
 
-# docker_work_begins <file> [image...]: said in the file, for its caller alone: the server's
-# start and the time. The images are what the work makes, beside those of the installation.
+# docker_work_begins <file> [image...]: said in the file, for its caller alone: the server's start and the
+# time, then every image that the work may make and that is missing now, one a line. The images given are
+# the caller's own, beside those of the installation. Work that was killed, in the same start of the
+# server, had begun it already: what is missing now is added.
 docker_work_begins() {
   local file="$1" boot said="" since=""
   docker_at_work=1
   boot="$(cat -- "$boot_id_file")"
   [[ ! -s "$file" ]] || read -r said since <"$file" || true
-  [[ "$said" != "$boot" ]] || return 0
-  if [[ -n "$said" ]]; then
-    # shellcheck disable=SC2034 # The guided setup's.
-    docker_was_cut_off=1
-    docker_after_power_cut "$since" "${@:2}"
+  if [[ "$said" != "$boot" ]]; then
+    [[ -z "$said" ]] || docker_after_power_cut "$file" "$since"
+    printf '%s %s\n' "$boot" "$(date +%s)" >"$file"
   fi
-  printf '%s %s\n' "$boot" "$(date +%s)" >"$file"
+  images_missing "${@:2}" >>"$file"
   sync -- "$file"
 }
 
@@ -9029,11 +9030,21 @@ docker_work_done() {
   docker_at_work=0
 }
 
-# docker_after_power_cut <when the work began> [image...]: what that work may have left half saved goes.
-# Whatever a container uses stays (Docker refuses to remove it): it was on the disk before the container
-# was made (images_on_disk, run_step).
+# images_missing [image...]: those of these and of the installation's that Docker doesn't have. None while
+# Docker doesn't answer: what is there can't be told apart then.
+images_missing() {
+  local image
+  docker version >/dev/null 2>&1 || return 0
+  while IFS= read -r image; do
+    [[ -z "$image" ]] || docker image inspect "$image" >/dev/null 2>&1 || printf '%s\n' "$image"
+  done < <(printf '%s\n' "$@" && installation_images)
+}
+
+# docker_after_power_cut <file> <when the work began>: what that work may have left half saved goes: the
+# images it was without. Whatever a container uses stays (Docker refuses to remove it): it was on the disk
+# before the container was made (images_on_disk, run_step).
 docker_after_power_cut() {
-  local since="$1" image made builder_name="${builder_name:-ekklesia-install}"
+  local file="$1" since="$2" image made builder_name="${builder_name:-ekklesia-install}"
   say "This server went off while Docker was at work: what may be half saved is made again."
   # The installer's builder with its cache, unless another installation is building with it now.
   if [[ -d "$etc_root" ]] && try_builder_lock; then
@@ -9050,29 +9061,33 @@ docker_after_power_cut() {
     release_builder_lock
   fi
   while IFS= read -r image; do
-    [[ -z "$image" ]] || docker image rm "$image" >/dev/null 2>&1 || true
-  done < <(printf '%s\n' "${@:2}" && installation_images)
-  docker_forget_downloads
+    # The installation's own was on the disk before its step was recorded.
+    [[ "$image" == "${image_tag:-}" && -n "$(step_recorded_inputs image 2>/dev/null)" ]] ||
+      docker image rm "$image" >/dev/null 2>&1 || true
+  done < <(sed 1d "$file")
+  docker_forget_downloads "$since"
 }
 
-# installation_images: every image that an installation downloads, and its own unless that is recorded as done.
+# installation_images: every image that an installation downloads, and its own.
 installation_images() {
   sed -n 's/^[[:space:]]*image: \([^$[:space:]][^[:space:]]*@sha256:[0-9a-f]*\)$/\1/p' "$checkout"/deploy/compose*.yaml | sort -u
-  printf '%s\n' "$BUILDKIT_IMAGE"
-  [[ -z "$image_tag" || -n "$(step_recorded_inputs image 2>/dev/null)" ]] || printf '%s\n' "$image_tag"
-  dns_image_tag 2>/dev/null
+  printf '%s\n' "$BUILDKIT_IMAGE" "${image_tag:-}"
+  dns_image_tag 2>/dev/null || true
 }
 
-# docker_forget_downloads: containerd lets go of the downloads that ended with the server's last start.
-# Those since then, someone else's among them, are left alone, and so is what containers use, whose hold
-# never expires.
+# docker_forget_downloads <when the work began>: containerd lets go of the downloads that began since then
+# and ended with the server. Docker says of none whose it is. But this holds an unfinished one alone, which
+# begins anew for whoever asks for it next, as after `docker image prune`: a finished image, and what
+# containers use, need no such hold, and those of builds are not touched.
 docker_forget_downloads() {
-  local started hold made labels
-  type -P ctr >/dev/null || return 0
+  local began started hold made labels
+  [[ "$1" =~ ^[0-9]+$ ]] && type -P ctr >/dev/null || return 0
+  began="$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ)" || return 0
   started="$(date -u -d "@$(sed -n 's/^btime //p' /proc/stat)" +%Y-%m-%dT%H:%M:%SZ)" || return 0
   while read -r hold made labels; do
-    [[ "$labels" == *containerd.io/gc.expire=* && "$made" < "$started" ]] || continue
-    ctr --namespace moby leases rm --sync "$hold" >/dev/null 2>&1 || true
+    [[ "$labels" == *containerd.io/gc.expire=* && "$labels" != *buildkit* ]] || continue
+    [[ "$made" < "$began" || ! "$made" < "$started" ]] ||
+      ctr --namespace moby leases rm --sync "$hold" >/dev/null 2>&1 || true
   done < <(ctr --namespace moby leases ls 2>/dev/null)
 }
 

@@ -49,7 +49,14 @@ sed() { if [[ "\${*: -1}" == /proc/stat ]]; then echo ${BOOT}; else command sed 
 sync() { printf 'sync %s\\n' "$*" >>"$WORK/did"; }
 builder_state() { echo absent; }
 dns_image_tag() { return 1; }
-docker() { printf 'docker %s\\n' "$*" >>"$WORK/did"; }
+# Docker has the images that are named in a file. Looking for one is no work.
+docker() {
+  case "$1 \${2-}" in
+  "image inspect") grep -qxF -- "$3" "$WORK/images" 2>/dev/null; return ;;
+  "version "*) return 0 ;;
+  esac
+  printf 'docker %s\\n' "$*" >>"$WORK/did"
+}
 `;
 
 async function run(script: string): Promise<{ code: number; out: string }> {
@@ -75,17 +82,36 @@ const did = async () =>
 const removed = async () =>
   (await did()).flatMap((line) => /^docker image rm (.*)$/u.exec(line)?.[1] ?? []);
 const FILE = ".main.docker-work";
-const says = (content: string) => writeFile(path.join(work, FILE), content);
+/** An earlier start of the server had this work under way, and was without these images when it began. */
+const cutOff = (...missing: string[]) =>
+  writeFile(path.join(work, FILE), [`the-start-before ${BOOT - 600}`, ...missing, ""].join("\n"));
+const has = (...images: string[]) =>
+  writeFile(path.join(work, "images"), images.map((image) => `${image}\n`).join(""));
+/** Every image that the installation is made of. */
+async function pinned(): Promise<string[]> {
+  const compose = await Promise.all(
+    ["compose.yaml", "compose.backup.yaml", "compose.proxy.yaml", "compose.tunnel.yaml"].map(
+      (file) => readFile(path.join(checkout, "deploy", file), "utf8"),
+    ),
+  );
+  const installer = await readFile(path.join(checkout, "deploy", "ekklesia-install"), "utf8");
+  const images = Array.from(
+    compose.join("\n").matchAll(/^\s*image: ([^$\s]\S*@sha256:[0-9a-f]{64})$/gmu),
+    ([, image]) => image as string,
+  );
+  return [...new Set([...images, BUILDKIT.exec(installer)?.[1] as string])].sort();
+}
 /** What is said there, or nothing once that file is gone. */
 const said = () => readFile(path.join(work, FILE), "utf8").catch(() => undefined);
+/** The images that are said to be missing there. */
+const missing = async () => ((await said()) ?? "").split("\n").slice(1).filter(Boolean).sort();
+const OWN = "ekklesia-main:release-1";
 const BEGIN = 'docker_work_begins "$(docker_work_file)"';
 
 describe("Docker's work when the power failed", () => {
   it("is known by the start of the server it began in, until it is done", async () => {
-    expect(await run(`${BEGIN}; cat "$WORK/${FILE}"; ${BEGIN}`)).toEqual({
-      code: 0,
-      out: expect.stringMatching(/^this-start \d+\n$/u),
-    });
+    expect((await run(`${BEGIN}; ${BEGIN}`)).code).toBe(0);
+    expect(await said()).toMatch(/^this-start \d+\n/u);
     expect(await removed()).toEqual([]);
     await run('docker_work_done "$(docker_work_file)"');
     expect(await said()).toBeUndefined();
@@ -97,67 +123,77 @@ describe("Docker's work when the power failed", () => {
     expect(await removed()).toEqual([]);
   });
 
-  it("is made again: every image it may have left half saved, and the hold on what it was downloading", async () => {
-    await says(`the-start-before ${BOOT - 600}\n`);
+  it("names the images it may make, and none that were there when it began", async () => {
+    const [another, ...ours] = await pinned();
+    expect(ours.length).toBeGreaterThan(5);
+    // Nobody knows who had that one downloaded: another project may have, for a container of later.
+    await has(another as string);
+    await run(`${BEGIN} ekklesia-setup:1`);
+    expect(await missing()).toEqual([...ours, OWN, "ekklesia-setup:1"].sort());
+    // It was killed, in the same start of the server, once it had one more. What comes next adds its own.
+    await has(another as string, ours[0] as string);
+    await run(`${BEGIN} ekklesia-main:release-1-upgrade`);
+    expect(new Set(await missing())).toEqual(
+      new Set([...ours, OWN, "ekklesia-setup:1", "ekklesia-main:release-1-upgrade"]),
+    );
+  });
+
+  it("names none while Docker can't say what it has", async () => {
+    await run(`docker() { return 1; }; ${BEGIN}`);
+    expect(await said()).toMatch(/^this-start \d+\n$/u);
+  });
+
+  it("is made again: every image it was without, and the hold on what it was downloading", async () => {
+    const [another, half, ...others] = await pinned();
+    await cutOff(half as string, OWN, "ekklesia-setup:1");
+    await has(another as string, half as string, "postgres:18", "somebody/website:latest");
     await writeFile(
       path.join(work, "leases"),
       [
         "ID CREATED AT LABELS",
         `555658268-p_nh ${at(-60)} containerd.io/gc.expire=${at(28_740)},moby/prune.images=true `,
+        // One that someone began since then goes on, and one from before this work is not its own.
         `846577424-DxpU ${at(60)} containerd.io/gc.expire=${at(28_860)},moby/prune.images=true `,
+        `112233445-old0 ${at(-660)} containerd.io/gc.expire=${at(28_140)},moby/prune.images=true `,
+        // What containers and builds use is not touched.
         `a2b5b62775b575e0404e3565d0a5bc4b ${at(-60)} - `,
         `1l2ilt5os9ygu78hlk7op4uuz ${at(-60)} containerd.io/gc.flat=${at(-60)} `,
+        `9m3nbuild0000000000000000 ${at(-60)} buildkit/lease.temporary=${at(-60)},containerd.io/gc.expire=${at(240)} `,
         "",
       ].join("\n"),
     );
-    const { code, out } = await run(`${BEGIN} ekklesia-setup:1; cat "$WORK/${FILE}"`);
+    const { code, out } = await run(`${BEGIN} ekklesia-setup:1`);
     expect(code, out).toBe(0);
-    expect(out).toMatch(/^This server went off while Docker was at work.*\nthis-start \d+\n$/u);
-    // One that someone began since then goes on, and what containers and builds use is not touched.
+    expect(out).toMatch(/^This server went off while Docker was at work.*\n$/u);
     expect((await did()).filter((line) => line.startsWith("let go"))).toEqual([
       "let go of 555658268-p_nh",
     ]);
-    const images = await removed();
-    const compose = await Promise.all(
-      ["compose.yaml", "compose.backup.yaml", "compose.proxy.yaml", "compose.tunnel.yaml"].map(
-        (file) => readFile(path.join(checkout, "deploy", file), "utf8"),
-      ),
-    );
-    const pinned = Array.from(
-      compose.join("\n").matchAll(/^\s*image: ([^$\s]\S*@sha256:[0-9a-f]{64})$/gmu),
-      ([, image]) => image,
-    );
-    expect(pinned.length).toBeGreaterThan(5);
-    const installer = await readFile(path.join(checkout, "deploy", "ekklesia-install"), "utf8");
-    expect(new Set(images)).toEqual(
-      new Set([
-        "ekklesia-setup:1",
-        "ekklesia-main:release-1",
-        BUILDKIT.exec(installer)?.[1],
-        ...pinned,
-      ]),
-    );
+    expect((await removed()).sort()).toEqual([half, OWN, "ekklesia-setup:1"].sort());
     // Never by force: what a container uses was on the disk before the container was made.
     expect((await did()).join("\n")).not.toContain("image rm -");
+    // Nothing that is Docker's as a whole: its own builder's cache, and all images without a container.
+    expect((await did()).join("\n")).not.toContain("prune");
+    // This work begins with what is there now.
+    expect(await said()).toMatch(/^this-start \d+\n/u);
+    expect(await missing()).toEqual([...others, OWN, "ekklesia-setup:1"].sort());
   });
 
   it("is still known after another run had the lock, which the server starts by itself", async () => {
-    await says(`the-start-before ${BOOT - 600}\n`);
+    await cutOff(OWN);
     const { code, out } = await run(
       `( take_lock; note_lock_holder "$MODULES_RUN" )\ntake_lock\n${BEGIN}`,
     );
     expect(code, out).toBe(0);
     expect(out).toContain("This server went off while Docker was at work");
-    expect((await removed()).length).toBeGreaterThan(5);
+    expect(await removed()).toEqual([OWN]);
   });
 
   it("keeps the installation's own image once that is recorded as done", async () => {
-    await says(`the-start-before ${BOOT - 600}\n`);
+    const [half] = await pinned();
+    await cutOff(half as string, OWN);
     await writeFile(path.join(work, "state", "main", "steps", "image"), "inputs=abc\n");
     await run(BEGIN);
-    const images = await removed();
-    expect(images).not.toContain("ekklesia-main:release-1");
-    expect(images.length).toBeGreaterThan(5);
+    expect(await removed()).toEqual([half]);
   });
 
   it.each([
@@ -167,12 +203,12 @@ describe("Docker's work when the power failed", () => {
     ["another's", "foreign", BOOT - 500, false],
     ["another installation's", "another-root", BOOT - 500, false],
   ])("starts with a new builder, but leaves what it didn't make: %s", async (_what, state, made, goes) => {
-    await says(`the-start-before ${BOOT - 600}\n`);
+    await cutOff();
     const created = new Date(made * 1000).toISOString();
     const { code, out } = await run(
       [
         `builder_state() { echo ${state}; }`,
-        `docker() { printf 'docker %s\\n' "$*" >>"$WORK/did"; [[ "$1 $2" != "volume inspect" ]] || echo ${created}; }`,
+        `docker() { printf 'docker %s\\n' "$*" >>"$WORK/did"; [[ "$1 \${2-}" != "volume inspect" ]] || echo ${created}; }`,
         BEGIN,
         // Another run may build again.
         "builder_name=ekklesia-install; try_builder_lock && echo free",
@@ -187,7 +223,7 @@ describe("Docker's work when the power failed", () => {
   });
 
   it("leaves a builder alone that another installation is building with", async () => {
-    await says(`the-start-before ${BOOT - 600}\n`);
+    await cutOff();
     await run(
       `builder_state() { echo ours; }; exec 8>>"$WORK/etc/.builder.ekklesia-install.lock"; flock 8; ${BEGIN}`,
     );
@@ -195,7 +231,7 @@ describe("Docker's work when the power failed", () => {
   });
 
   it("goes on where Docker keeps its images another way, or answers nothing", async () => {
-    await says(`the-start-before ${BOOT - 600}\n`);
+    await cutOff();
     await rm(path.join(work, "bin", "ctr"));
     expect((await run(`type() { return 1; }; docker() { return 1; }; ${BEGIN}`)).code).toBe(0);
   });
@@ -228,14 +264,14 @@ describe("a run that Docker was at work for", () => {
 
   it.each(["KILL", "TERM"])("leaves it said when it is ended (%s)", async (signal) => {
     await install(`kill -${signal} $$; sleep 1`);
-    expect(await said()).toMatch(/^this-start \d+\n$/u);
+    expect(await said()).toMatch(/^this-start \d+\n/u);
   });
 
   it.each([
     ["with nothing there yet", ""],
     ["with everything of its own", "id"],
   ])("is over once the instance is discarded, %s", async (_what, id) => {
-    await says(`this-start ${BOOT + 60}\n`);
+    await writeFile(path.join(work, FILE), `this-start ${BOOT + 60}\n`);
     const { code, out } = await run(
       [
         `state_root="$WORK/state"; etc_directory="$WORK/etc/main"; confirm_name=main; project=test`,
