@@ -201,12 +201,16 @@ command_request() {
   touch "$setup_home/used"
   # One at a time: a request sent twice finds the first one's outcome.
   exec {setup_lock}>>"$setup_run/lock"
-  flock -w "$SETUP_REQUEST_SECONDS" "$setup_lock" || {
+  setup_lock_take -w "$SETUP_REQUEST_SECONDS" || {
     setup_refuse busy >&"$setup_socket"
     return 0
   }
   "request_${asked[ask]//-/_}" >&"$setup_socket"
 }
+
+# setup_lock_take [flock's options]: the lock a request works under. It fails when the lock was not free in
+# time, and when setup was closed meanwhile: what is opened after that has a lock of its own.
+setup_lock_take() { flock "$@" "$setup_lock" && [[ "$setup_run/lock" -ef "/proc/self/fd/$setup_lock" ]]; }
 
 # setup_program <name>: one of the connector's own small programs, in a container with no network that
 # keeps nothing. What it needs comes on standard input alone.
@@ -229,6 +233,8 @@ setup_start() {
     setup_refuse busy
     return 0
   fi
+  # The installer needs the ports.
+  setup_trial_end
   printf '%s\n' "$1" | write_file "$setup_run/job" 600 root:root
   setup_facts_set stage working job "$1" step "" problem "" details "" waits ""
   systemctl reset-failed ekklesia-setup-work.service 2>/dev/null || true
@@ -258,8 +264,8 @@ request_reach() {
     return 0
   }
   address="$(cat "$setup_home/address")"
-  # Its ports may still be tried for an address that was typed before.
-  docker rm --force "$SETUP_TRIAL" >/dev/null 2>&1 || true
+  # The ports may still be tried for an address that was typed before.
+  setup_trial_end
   case "${asked[reach]}" in
   trial)
     setup_cloudflare_forget
@@ -413,56 +419,84 @@ request_router() {
   setup_answer names "{\"names\":[$names],\"server\":\"$(cat "$setup_home/address")\"${public:+,\"public\":\"$public\"}${zone:+,\"zone\":\"$zone\"}}"
 }
 
+# The try of the ports (below) takes a while, and holds the lock only while it begins and ends: the person
+# can go back, choose something else or close setup meanwhile. So each one has a word of its own in
+# `trial.now`, and whatever ends it takes that away: it then starts nothing, and leaves alone what is there.
+
+# setup_trial_end: ends the one there is, whoever began it, with the lock held. Its account stays while
+# setup is open: the certificate authority gives a new one only a few times an hour.
+setup_trial_end() {
+  rm -f -- "${setup_run:?}/trial.now"
+  docker rm --force "$SETUP_TRIAL" >/dev/null 2>&1 || true
+  # The next one asks again.
+  rm -rf -- "${setup_run:?}/trial/data/caddy/certificates"
+}
+
+setup_trial_mine() { [[ "$(cat "$setup_run/trial.now" 2>/dev/null)" == "$1" ]]; }
+
+# setup_trial_again <its word>: the lock once more, if the try is still the one there is.
+setup_trial_again() { setup_lock_take && setup_start_open && setup_trial_mine "$1"; }
+
 # Whether the two ports reach this server from outside. A certificate authority for trials is asked for a
 # certificate of each name, one through port 80 and the other through port 443, by the web server that
-# will be the installation's. What it gives is thrown away. Its account is kept while setup is open: it
-# gives a new one only a few times an hour.
+# will be the installation's. What it gives is thrown away.
 request_ports() {
-  local image trial="$setup_run/trial" files="files.${asked[address]}" until events port name reason
+  local image mine container trial="$setup_run/trial" files="files.${asked[address]}" until events="" port name reason
   local -a said=()
   setup_start_open || {
     setup_refuse stage
     return 0
   }
-  # It changes nothing, and takes a while: the person can go back meanwhile.
-  flock -u "$setup_lock"
+  setup_trial_end
+  mine="$(openssl rand -hex 16)"
+  printf '%s\n' "$mine" | write_file "$setup_run/trial.now" 600 root:root
   image="$(routing_image)"
-  docker image inspect "$image" >/dev/null 2>&1 || docker pull --quiet "$image" >/dev/null 2>&1 || {
-    setup_refuse server
-    return 0
-  }
-  docker rm --force "$SETUP_TRIAL" >/dev/null 2>&1 || true
+  if ! docker image inspect "$image" >/dev/null 2>&1; then
+    flock -u "$setup_lock"
+    docker pull --quiet "$image" >/dev/null 2>&1 || {
+      setup_refuse server
+      return 0
+    }
+    setup_trial_again "$mine" || {
+      setup_refuse stage
+      return 0
+    }
+  fi
   install -d -m 700 "$trial" "$trial/data"
   setup_trial_content "${asked[address]}" "$files" | write_file "$trial/caddy.json" 600 root:root
   [[ -z "$(setup_check directory-roots)" ]] ||
     write_file "$trial/roots.pem" 644 root:root <"$checkout/$(setup_check directory-roots)"
-  docker run --detach --pull never --name "$SETUP_TRIAL" --read-only --cap-drop ALL --cap-add NET_BIND_SERVICE \
+  container="$(docker run --detach --pull never --name "$SETUP_TRIAL" --read-only --cap-drop ALL --cap-add NET_BIND_SERVICE \
     --security-opt no-new-privileges --pids-limit 128 --memory 256m --publish "$(cat "$setup_home/address"):80:80" \
     --publish "$(cat "$setup_home/address"):443:443" --tmpfs /config --volume "$trial/data:/data" \
-    --volume "$trial:/trial:ro" "$image" caddy run --config /trial/caddy.json >/dev/null 2>&1 || {
-    docker rm --force "$SETUP_TRIAL" >/dev/null 2>&1 || true
+    --volume "$trial:/trial:ro" "$image" caddy run --config /trial/caddy.json 2>/dev/null)" || {
+    setup_trial_end
     setup_refuse address
     return 0
   }
+  flock -u "$setup_lock"
   until=$((SECONDS + SETUP_PORTS_SECONDS))
-  while ((SECONDS < until)); do
-    events="$(docker logs "$SETUP_TRIAL" 2>&1 | certificate_events)" || break
+  while ((SECONDS < until)) && setup_trial_mine "$mine"; do
+    # By its own number: the next one has the same name.
+    events="$(docker logs "$container" 2>&1 | certificate_events)" || break
     [[ "$events" != *" ${asked[address]} "* || "$events" != *" ${files} "* ]] || break
     sleep 1
   done
-  docker rm --force "$SETUP_TRIAL" >/dev/null 2>&1 || true
+  setup_trial_again "$mine" || {
+    setup_refuse stage
+    return 0
+  }
+  setup_trial_end
   for port in 80 443; do
     name="${asked[address]}"
     [[ "$port" == 80 ]] || name="$files"
-    reason="$(sed -n "s/^[0-9.]* ${name//./\\.} //p" <<<"${events-}" | tail -n 1)"
+    reason="$(sed -n "s/^[0-9.]* ${name//./\\.} //p" <<<"$events" | tail -n 1)"
     case "$reason" in
     obtained) said+=("$port" '"ready"') ;;
     "failed ca-unreachable" | "failed rate-limited") said+=("$port" '"unknown"') ;;
     *) said+=("$port" '"waiting"') ;;
     esac
   done
-  # The next try asks again.
-  rm -rf -- "${trial:?}/data/caddy/certificates"
   setup_answer ports "{\"${said[0]}\":${said[1]},\"${said[2]}\":${said[3]}}"
 }
 
@@ -2789,6 +2823,15 @@ command_close() {
   local unit
   require_root
   systemctl stop ekklesia-setup-connector.service ekklesia-setup.socket ekklesia-setup-rest.timer 2>/dev/null || true
+  # A request under way ends first, or is stopped when it takes its time. One that waits finds setup closed.
+  if [[ -d "$setup_run" ]]; then
+    exec {setup_lock}>>"$setup_run/lock"
+    flock -w "$SETUP_REQUEST_SECONDS" "$setup_lock" || {
+      systemctl stop 'ekklesia-setup@*.service' 2>/dev/null || true
+      flock -w "$SETUP_REQUEST_SECONDS" "$setup_lock" || die "a request of the setup's page is still at work."
+    }
+    setup_trial_end
+  fi
   docker rm --force "$SETUP_NAME" "$SETUP_TRIAL" >/dev/null 2>&1 || true
   systemctl --quiet disable "$SETUP_AGAIN" 2>/dev/null || true
   rm -f -- "${setup_system_units:?}/${SETUP_AGAIN:?}" "${setup_home:?}/pairing" "${setup_home:?}/used"
@@ -2799,6 +2842,7 @@ command_close() {
     rm -rf -- "${setup_run:?}"
     systemctl daemon-reload
   fi
+  [[ -z "${setup_lock-}" ]] || exec {setup_lock}>&-
   [[ -z "$(docker ps --quiet --filter "name=^${SETUP_NAME}\$")" ]] || die "setup's connector is still running."
 }
 
