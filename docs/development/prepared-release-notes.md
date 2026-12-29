@@ -1057,3 +1057,15 @@ the two records. It doesn't ask for the old one, which keeps working until the n
 backup, and then opens nothing. If the server is lost meanwhile, one of the two always restores.
 
 No migration, and no API, permission, or module contract changes.
+
+## A module release asks for one approval
+
+**For module maintainers:** the shared release workflow asked three times for each release. It now asks
+once, after every check has passed and before anything is written, and the run's summary shows what you
+approve. The title and notes are published exactly as shown there: a draft release written on GitHub no
+longer supplies them, so type them when you run the workflow, or edit the notes once it is published. A
+module gets this when it moves its pin in `ci/release-tool.env` to this release. Before that,
+make its `release-app` environment and put the release App's key there: *Moving from three approvals to
+one* in `docs/module-development/releasing.md`. Without it, a release stops before anything is built.
+
+No migration, and no API, permission, or module contract changes.
