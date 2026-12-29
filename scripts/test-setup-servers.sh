@@ -477,6 +477,7 @@ PASSWORD_BREACH_CHECK=off
 CONFIRM_MIGRATIONS=yes
 BACKUP_SHARE=//$(lab_storage_address)/backups
 BACKUP_SHARE_CREDENTIALS=/root/share.credentials
+BACKUP_COMPUTER=church-server
 MODULE_1=${module}
 ANSWERS
   # Docker and the rest of what an installation needs, as the setup line would install them.
