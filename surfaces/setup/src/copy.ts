@@ -135,6 +135,10 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Nothing was lost.",
     title: "Something went wrong on the server",
   },
+  terminal: {
+    advice: "Restore it in the server's terminal.",
+    title: "This backup is from before this page",
+  },
   tunnel: {
     advice: "Nothing was lost.",
     title: "Your tunnel didn't start",
@@ -264,6 +268,15 @@ export const OWN_PART: Readonly<Record<OwnPart["what"], string>> = {
   restart: "Restart it",
   service: "Service",
   socket: "Send both names here",
+};
+
+/** What is still missing at a name of the church's own. */
+export const OWN_WAITS: Readonly<
+  Record<"certificate" | "elsewhere" | "missing", (name: string) => string>
+> = {
+  certificate: (name) => `Devices don't trust the certificate of ${name} yet`,
+  elsewhere: (name) => `Something else answers at ${name}`,
+  missing: (name) => `Waiting for ${name}`,
 };
 
 export const PASSWORD_HINT = {

@@ -66,6 +66,7 @@ const FAKES = `
 setup_run="$WORK/run" setup_home="$WORK/home" setup_units="$WORK/units" setup_system_units="$WORK/system"
 setup_restarts="$WORK/restarts"
 setup_installer="$WORK/ekklesia-install"
+setup_restores_since=0.2.12
 require_root() { :; }
 chown() { :; }
 # Only root may give a directory to another group, and these tests need not run as root.
@@ -148,9 +149,15 @@ getent() {
   if [[ "$1" == group ]]; then
     grep "^$2:" "$WORK/groups"
   elif ! [[ "$2" == *.example.org || "$2" =~ ^[0-9.]+$ ]]; then
-    grep "^$2 " "$WORK/church-dns" | sed "s/^$2 //"
+    # As the system does: without one of its own, a name's IPv6 address is its IPv4 address.
+    if [[ "$1" == ahostsv6 ]]; then
+      grep "^$2 .*:" "$WORK/church-dns" || sed -n "s/^$2 /&::ffff:/p" "$WORK/church-dns"
+    else
+      grep "^$2 [0-9.]*$" "$WORK/church-dns"
+    fi | sed "s/^$2 //"
   fi
 }
+host_identity() { cat "$WORK/host" 2>/dev/null || echo this-server; }
 groupadd() { printf '%s:x:996:\\n' "\${*: -1}" >>"$WORK/groups"; }
 host_ipv4_addresses() { printf 'eth0 192.168.1.20/24 192.168.1.255\\ntailscale0 100.90.1.2/32 -\\n'; }
 # The church's own web server: what listens, whose it is, and what Docker publishes.
@@ -181,7 +188,14 @@ umount() { ls -A -- "$2" >"$WORK/left"; rm -r "$WORK/mountinfo" "\${2:?}"; }
 # Which of the addresses it is asked for an installation answers at.
 curl() {
   printf '%s\n' "$*" >>"$WORK/curl"
-  [[ "$*" != *OPTIONS* ]] || { cat "$WORK/files-say" 2>/dev/null; return 0; }
+  if [[ "$*" == *--dump-header* ]]; then
+    # What the church's web server says at the two names, and for which its certificate is not good.
+    set -- "$*" "\${*: -1}"
+    [[ "$1" == *--insecure* ]] || ! grep -qxF -- "$2" "$WORK/bad-certificate" 2>/dev/null || return 60
+    [[ "$1" != *OPTIONS* ]] || { cat "$WORK/files-say" 2>/dev/null || return 7; return 0; }
+    cat "$WORK/page-says" 2>/dev/null || return 7
+    return 0
+  fi
   if [[ -f "$WORK/answers" ]] && grep -qxF -- "\${*: -2:1} \${*: -1}" "$WORK/answers"; then printf 200; else printf 000; fi
 }
 # The claims on the backup place (ADR 0136), where a test has put some.
@@ -677,6 +691,10 @@ describe("a request", () => {
     const SERVER = { address: APP, ask: "reach", open: "church", reach: "server" };
     const LISTENS = 'LISTEN 0 4096 *:443 *:* users:(("caddy",pid=812,fd=7))';
     const SOCKET = "/var/lib/ekklesia/.routing/main";
+    const found = (page: string, files: string) => [
+      { name: APP, state: page },
+      { name: FILES, state: files },
+    ];
     const SAME = [
       "BACKUP_SHARE=later",
       "COMPOSITION=development",
@@ -712,6 +730,31 @@ describe("a request", () => {
       expect(await ask(lan)).toMatchObject({
         names: { names: both.map((name) => ({ name, state: "ready" })) },
       });
+      // A second address beside it, another server's or this one's: a device takes either.
+      for (const [beside, at] of [
+        ["192.168.1.9", "192.168.1.9"],
+        ["2001:db8::9", "2001:db8::9"],
+        ["192.168.1.20", "100.90.1.2"],
+      ] as const) {
+        for (const order of [
+          ["100.90.1.2", beside],
+          [beside, "100.90.1.2"],
+        ]) {
+          const two = order.map((address) => `${both[0]} ${address}`);
+          await says("church-dns", ...two, `${both[1]} 100.90.1.2`);
+          const names = [
+            { at, name: both[0], state: "elsewhere" },
+            { name: both[1], state: "ready" },
+          ];
+          expect(await ask(lan)).toMatchObject({ names: { names } });
+          expect(await ask(reach)).toEqual({ ok: false, problem: "name" });
+        }
+      }
+      await says("church-dns", `${both[0]} 2001:db8::9`, `${both[1]} 100.90.1.2`);
+      expect(await ask(lan)).toMatchObject({
+        names: { names: [{ at: "2001:db8::9", state: "elsewhere" }, { state: "ready" }] },
+      });
+      await says("church-dns", ...both.map((name) => `${name} 100.90.1.2`));
       expect(await kept()).toEqual(["state"]);
       expect(await ask(reach)).toEqual({ ok: true });
       expect(await answers()).toEqual(
@@ -762,6 +805,11 @@ describe("a request", () => {
 
     it("takes only a web server it can write for, and one that keeps to the network", async () => {
       expect(await ask(SERVER)).toEqual({ ok: false, problem: "web" });
+      await says("listens", LISTENS.replace("caddy", "haproxy"));
+      await says("web-users", "haproxy");
+      expect(await ask(SERVER)).toEqual({ ok: false, problem: "web" });
+      expect(await ask({ ...SERVER, open: "anywhere" })).toEqual({ ok: false, problem: "web" });
+      expect(await read("groups")).toBe("");
       await says("web-container", "proxy traefik:v3");
       expect(await ask(SERVER)).toEqual({ ok: false, problem: "web" });
       await says("web-container", "proxy caddy:2");
@@ -794,12 +842,10 @@ describe("a request", () => {
         { lines: caddyfile, what: "caddyfile" },
         { lines: ["sudo systemctl restart caddy"], what: "restart" },
       ];
-      expect(await ask({ ask: "own" })).toEqual({ ok: true, own: { add, open: false } });
-      // The page is one thing, and the church's files another.
-      await says("answers", `%{http_code} https://${APP}/api/v1/health/live`);
-      expect(await ask({ ask: "own" })).toMatchObject({ own: { open: false } });
-      await says("files-say", "HTTP/2 204", `Access-Control-Allow-Origin: https://${APP}\r`);
-      expect(await ask({ ask: "own" })).toMatchObject({ own: { open: true } });
+      expect(await ask({ ask: "own" })).toEqual({
+        ok: true,
+        own: { add, names: found("missing", "missing") },
+      });
 
       // Ubuntu 24.04's own Caddy is older, and says it in its own way.
       await says("caddy-version", "2.6.2");
@@ -841,7 +887,67 @@ describe("a request", () => {
       });
     });
 
-    it("writes for nginx too, and says what another one has to do", async () => {
+    it("takes both names for ready only when this very server answers there, with certificates that are good", async () => {
+      await says("listens", LISTENS);
+      await says("web-users", "root", "caddy");
+      await ask({ ...SERVER, open: "anywhere" });
+      await state("stage=ready", "reach=server", `address=https://${APP}`);
+      const names = async (): Promise<unknown> => {
+        const answer = (await ask({ ask: "own" })) as { own: { names: { state: string }[] } };
+        return answer.own.names.map((one) => one.state);
+      };
+      const here = (await run("routing_server")).out;
+      expect(here).toMatch(/^[0-9a-f]{32}\n$/);
+      const from = `Ekklesia-Server: ${here.trim()}\r`;
+      const files = ["HTTP/2 204\r", `Access-Control-Allow-Origin: https://${APP}\r`];
+
+      // The page is one thing, and the church's files another.
+      await says("page-says", "HTTP/2 200 \r", from);
+      expect(await names()).toEqual(["ready", "missing"]);
+      await says("files-say", ...files, from);
+      expect(await names()).toEqual(["ready", "ready"]);
+
+      // Another server of the same name, such as the one before it: it has the same names, data and keys.
+      await writeFile(path.join(work, "host"), "the-old-server");
+      const there = `Ekklesia-Server: ${(await run("routing_server")).out.trim()}\r`;
+      await rm(path.join(work, "host"));
+      expect(there).not.toBe(from);
+      await says("files-say", ...files, there);
+      expect(await names()).toEqual(["ready", "elsewhere"]);
+      await says("files-say", ...files, from);
+      await says("page-says", "HTTP/2 200 \r", there);
+      expect(await names()).toEqual(["elsewhere", "ready"]);
+      // One of a release that doesn't say it, and the web server's own page.
+      await says("page-says", "HTTP/2 200 \r");
+      expect(await names()).toEqual(["elsewhere", "ready"]);
+      // This one, whose API is away, or whose files another address may send.
+      await says("page-says", "HTTP/2 502 \r", from);
+      expect(await names()).toEqual(["missing", "ready"]);
+      await says("page-says", "HTTP/2 200 \r", from);
+      await says("files-say", ...files.slice(0, 1), `${files[1]?.trim()}.other\r`, from);
+      expect(await names()).toEqual(["ready", "missing"]);
+      await says("files-say", ...files, from);
+
+      // Its certificate is expired, for another name, or of an authority that nobody knows.
+      await says("bad-certificate", `https://${APP}/api/v1/health/live`);
+      expect(await names()).toEqual(["certificate", "ready"]);
+      await says("bad-certificate", `https://${FILES}/`);
+      expect(await names()).toEqual(["ready", "certificate"]);
+      await says("files-say", ...files, there);
+      expect(await names()).toEqual(["ready", "elsewhere"]);
+      await says("files-say", ...files, from);
+      // On the church's network only its own devices can say. It isn't called good.
+      await ask(CHURCH);
+      await state("stage=start");
+      await ask(SERVER);
+      await state("stage=ready", "reach=server", `address=https://${APP}`);
+      expect(await names()).toEqual(["ready", "unknown"]);
+      // Without a stable identity, no answer is known to be this server's.
+      await writeFile(path.join(work, "host"), "unstable");
+      expect(await names()).toEqual(["elsewhere", "elsewhere"]);
+    });
+
+    it("writes for nginx too, and for one it brings back says what another has to do", async () => {
       await says("listens", LISTENS.replace("caddy", "nginx"));
       await says("web-users", "root", "www-data");
       await ask(SERVER);
@@ -900,7 +1006,10 @@ describe("a request", () => {
         { lines: ["/etc/ekklesia/ca.crt"], what: "ca" },
       ];
       const own = { ask: "own" };
-      expect(await ask(own)).toEqual({ ok: true, own: { add, connected: false, open: false } });
+      expect(await ask(own)).toEqual({
+        ok: true,
+        own: { add, connected: false, names: found("missing", "missing") },
+      });
       await says("connector", "ok 4 connections");
       expect(await ask(own)).toMatchObject({ own: { connected: true } });
       expect(await ask({ ask: "token", token: `${TOKEN}x` })).toEqual({ ok: true });
@@ -2139,6 +2248,23 @@ describe("bringing an installation back", () => {
     await run(releases);
     expect((await read("asked")).trim().split("\n")).toEqual([ASKED.restore(), ASKED.install()]);
     expect(await shown()).toMatchObject({ stage: "ready" });
+  });
+
+  it("leaves a backup from before setup in the browser to the terminal, and offers the others", async () => {
+    await backups();
+    await ask(FIND);
+    // That release's own installer would have to bring it back, and knows none of what setup asks.
+    for (const version of ["0.2.11", "0.2.9", "0.1.20"]) {
+      expect(await finds({ version })).toMatchObject({ problem: "terminal", stage: "stopped" });
+      expect(await ask({ ask: "restore" })).toEqual({ ok: false, problem: "stage" });
+      expect(await ask({ ask: "older" })).toMatchObject({ older: [{ run: RUN }, { run: OLDER }] });
+      expect(await ask({ ask: "again" })).toEqual({ ok: true });
+    }
+    // An early version of a release that can is one that can.
+    for (const version of ["0.2.12", "0.2.13-rc.1", "0.3.0", "0.10.0"]) {
+      expect(await finds({ version })).toEqual(FOUND);
+      await state("stage=working", "job=find", "place=Büro NAS");
+    }
   });
 
   it("goes on after this server started again, with the kit's code once more, and restores nothing twice", async () => {

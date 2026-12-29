@@ -75,6 +75,8 @@ setup_os=/etc/os-release
 setup_memory=/proc/meminfo
 setup_command="$self_directory/ekklesia-setup"
 setup_installer="$self_directory/ekklesia-install"
+# The first release whose own installer setup can ask to bring a backup back.
+setup_restores_since=0.2.14
 
 setup_usage() {
   cat >&2 <<'USAGE'
@@ -564,7 +566,8 @@ setup_own_network() { # <host name> <host name for files>
 
 setup_own_server() { # <host name> <host name for files> <private: yes | no>
   local web
-  web="$(setup_web_server)" && [[ "$web" != "docker other "* ]] || {
+  # One that the page has no lines for is set up in the terminal, with the guide.
+  web="$(setup_web_server)" && [[ "$web" != *" other "* ]] || {
     setup_refuse web
     return 1
   }
@@ -586,18 +589,21 @@ setup_own_server() { # <host name> <host name for files> <private: yes | no>
 }
 
 # setup_name_leads <host name>: the address of this server's own, on a private network, that the name
-# leads to when this server asks; fails when there is none. A name that was not there a moment ago is not
-# remembered as missing.
+# leads to when this server asks; fails when there is none. A name with another address beside it leads
+# there too, and devices choose.
 setup_name_leads() {
   local at
   at="$(setup_name_at "$1")"
-  [[ -n "$at" ]] && private_address "$at" && [[ "$at" != 127.* ]] &&
-    host_ipv4_addresses | awk '{ sub("/.*", "", $2); print $2 }' | grep -Fxq -- "$at" && printf '%s' "$at"
+  [[ -n "$at" && "$at" != *$'\n'* ]] && private_address "$at" && [[ "$at" != 127.* ]] &&
+    setup_own_addresses | grep -Fxq -- "$at" && printf '%s' "$at"
 }
+setup_own_addresses() { host_ipv4_addresses | awk '{ sub("/.*", "", $2); print $2 }'; }
 
+# setup_name_at <host name>: every address it leads to, one a line. A name that was not there a moment ago
+# is not remembered as missing. Without one of its own, IPv6 is answered with the IPv4 address.
 setup_name_at() {
   resolvectl flush-caches >/dev/null 2>&1 || true
-  getent ahostsv4 "$1" | awk 'NR == 1 { print $1 }' || true
+  { getent ahostsv4 "$1"; getent ahostsv6 "$1" | grep -v '^::ffff:'; } | awk '!seen[$1]++ { print $1 }' || true
 }
 
 # setup_name_beside <address>: the name for its files. It is beside the address, so that a certificate
@@ -639,7 +645,11 @@ request_network() {
     if setup_name_leads "$name" >/dev/null; then
       names+='"ready"}'
     else
-      at="$(setup_name_at "$name")"
+      # Of several, the one that is wrong: another server's, or another of this server's.
+      at="$(setup_name_at "$name" | awk -v listens="$(cat "$setup_home/address")" -v own=" $(setup_own_addresses | tr '\n' ' ')" '
+        { wrong = index(own, " " $1 " ") ? 1 + ($1 != listens) : 3 }
+        wrong > most { most = wrong; at = $1 }
+        END { print at }')"
       if [[ -n "$at" ]]; then names+="\"elsewhere\",\"at\":\"${at}\"}"; else names+='"missing"}'; fi
     fi
   done
@@ -648,7 +658,7 @@ request_network() {
 
 # What is left for the church to add to its web server or tunnel, and whether both names lead here by now.
 request_own() {
-  local name files open=false connected="" add=""
+  local name files found connected="" add=""
   [[ "$(setup_fact stage)" == ready && "$(setup_fact reach)" =~ ^(server|tunnel)$ ]] || {
     setup_refuse stage
     return 0
@@ -657,7 +667,11 @@ request_own() {
   flock -u "$setup_lock"
   name="$(marker_get "$(setup_answers_file)" HOSTNAME)" files="$(marker_get "$(setup_answers_file)" STORAGE_HOSTNAME)"
   resolvectl flush-caches >/dev/null 2>&1 || true
-  ! { setup_answers "$name" && setup_files_answer "$name" "$files"; } || open=true
+  found="{\"name\":\"${name}\",\"state\":\"$(setup_finds "https://${name}/api/v1/health/live" 'http/[0-9.]+ 200.*')\"}"
+  # Its files take one from a page of this address, and say so.
+  found+=",{\"name\":\"${files}\",\"state\":\"$(setup_finds "https://${files}/" \
+    "access-control-allow-origin: https://${name//./\\.}" --request OPTIONS --header "Origin: https://${name}" \
+    --header "Access-Control-Request-Method: PUT")\"}"
   if [[ "$(setup_fact reach)" == tunnel ]]; then
     connected=false
     [[ "$(tunnel_check "$(tunnel_network)" connector "$(connector_address)" "$TUNNEL_METRICS_PORT")" != ok* ]] || connected=true
@@ -665,15 +679,33 @@ request_own() {
   else
     add="$(setup_web_add "$name" "$files")"
   fi
-  setup_answer own "{\"open\":${open}${connected:+,\"connected\":${connected}},\"add\":[${add}]}"
+  setup_answer own "{\"names\":[${found}]${connected:+,\"connected\":${connected}},\"add\":[${add}]}"
 }
 
-# setup_files_answer <host name> <host name for files>: whether that one's files answer there: they take a
-# file from a page of this address, and say so.
-setup_files_answer() {
-  curl --silent --insecure --max-time 6 --request OPTIONS --header "Origin: https://$1" \
-    --header "Access-Control-Request-Method: PUT" --dump-header - --output /dev/null "https://$2/" 2>/dev/null |
-    tr -d '\r' | grep -Fixq -- "access-control-allow-origin: https://$1"
+# setup_finds <address> <a line it has to answer with> [curl's options ...]: what a visitor finds there.
+#   ready        this installation on this server, with a certificate that is good everywhere
+#   certificate  the same, with one that is not. On the church's own network, where it can be from an
+#                authority that only the church's devices know, that is `unknown`
+#   elsewhere    something else, such as another installation of the same name
+#   missing      nothing yet
+setup_finds() {
+  local said="" state=ready status=0 look=(curl --silent --max-time 6 --dump-header - --output /dev/null "${@:3}" "$1") server
+  said="$("${look[@]}" 2>/dev/null)" || status=$?
+  # 60: a certificate that this server does not trust, or for another name.
+  if ((status == 60)); then
+    state=certificate status=0
+    [[ "$(marker_get "$(setup_answers_file)" PRIVATE)" != yes ]] || state=unknown
+    said="$("${look[@]}" --insecure 2>/dev/null)" || status=$?
+  fi
+  said="${said//$'\r'/}" server="$(routing_server)"
+  if ((status != 0)); then
+    state=missing
+  elif [[ -z "$server" ]] || ! grep -Fixq -- "ekklesia-server: ${server}" <<<"$said"; then
+    state=elsewhere
+  elif ! grep -Eixq -- "$2" <<<"$said"; then
+    state=missing
+  fi
+  printf '%s' "$state"
 }
 
 # setup_add <what> <text>: one thing to add, its lines apart.
@@ -1359,6 +1391,8 @@ setup_found() {
   elif [[ "$(setup_backup_fact composition)" != release &&
     "$(setup_backup_fact revision)" != "$(git -C "$checkout" rev-parse HEAD)" ]]; then
     problem=version
+  elif [[ "$(setup_backup_fact composition)" == release ]] && ! setup_restores "$(setup_backup_fact version)"; then
+    problem=terminal
   elif ! old="$(setup_old "$reach" "$(setup_backup_fact hostname)")"; then
     problem=server
   fi
@@ -1370,6 +1404,10 @@ setup_found() {
   setup_facts_set stage found job "" step "" reach "$reach" address "https://$(setup_backup_fact hostname)" \
     backup "$(setup_backup_fact completed)" old "$old" heard "$heard"
 }
+
+# setup_restores <version>: whether that release's own installer, which brings its backups back, can be asked
+# by setup. An earlier one's is asked in the terminal (ADR 0135 §10).
+setup_restores() { [[ "$(printf '%s\n' "$setup_restores_since" "$1" | sort -V | head -n 1)" == "$setup_restores_since" ]]; }
 
 # setup_find_problem <the installer's sentence>: the word for it.
 setup_find_problem() {
