@@ -10,10 +10,10 @@
 // One line for each thing it found:
 //   public <IPv4 address>                 this network's address on the internet
 //   zone <name>                           the domain the first host name's record belongs in
-//   name <host name> ready                it leads here
+//   name <host name> ready                it leads here, by all that was asked
 //   name <host name> missing              it leads nowhere
 //   name <host name> elsewhere <address>  it leads to another server
-//   name <host name> unknown              DNS could not be asked
+//   name <host name> unknown              not everything that would show it was answered
 //
 // Each name is looked up at its own domain's servers first. A public one remembers for up to hours that
 // a name was not there, which is what it was before the person added it.
@@ -98,18 +98,24 @@ export async function zoneOf(host, dns) {
   return undefined;
 }
 
-/** leadsTo <host name> <its zone> <resolver>: its addresses, or `undefined` when nobody answers. */
+/** leadsTo <host name> <its zone> <resolver>: its addresses, each kind `undefined` when nobody answers. */
 async function leadsTo(host, zone, dns, at) {
   const ask = async (server) => {
     const [four, six] = await Promise.all([
       records(() => server.resolve4(host)),
       records(() => server.resolve6(host)),
     ]);
-    return four === undefined ? undefined : { four, six: six ?? [] };
+    return { four, six };
   };
-  const own = zone?.servers.length ? await ask(at(zone.servers)) : undefined;
-  // A domain's own server only names another domain that the name leads on to.
-  return own && own.four.length + own.six.length > 0 ? own : ((await ask(dns)) ?? own);
+  const own = zone?.servers.length ? await ask(at(zone.servers)) : {};
+  if (own.four && own.six && own.four.length + own.six.length > 0) return own;
+  // A domain's own server only names another domain that the name leads on to. So its "nothing" is not the
+  // end of it either.
+  const open = await ask(dns);
+  return {
+    four: own.four?.length ? own.four : open.four,
+    six: own.six?.length ? own.six : open.six,
+  };
 }
 
 /** look: every host name's state, with the address and the zone they are about. */
@@ -118,14 +124,14 @@ export async function look({ hosts, resolvers, whoAsks }, at = dnsAt) {
   const [address, zone] = await Promise.all([publicAddress(whoAsks, at), zoneOf(hosts[0], dns)]);
   const names = await Promise.all(
     hosts.map(async (name) => {
-      const found = await leadsTo(name, zone, dns, at);
-      if (found === undefined) return { name, state: "unknown" };
-      const { four, six } = found;
+      const { four, six } = await leadsTo(name, zone, dns, at);
       // The installation answers on IPv4 alone, and a browser would try the other first.
       const wrong =
-        six[0] ?? four.find((own) => (address ? own !== address : !isPublicAddress(own)));
+        six?.[0] ?? four?.find((own) => (address ? own !== address : !isPublicAddress(own)));
       if (wrong !== undefined) return { at: wrong, name, state: "elsewhere" };
-      return { name, state: four.length > 0 ? "ready" : "missing" };
+      if (four?.length === 0) return { name, state: "missing" };
+      // An address that can't be compared, or a question without an answer, shows nothing either way.
+      return { name, state: four && six && address ? "ready" : "unknown" };
     }),
   );
   return { address, names, zone: zone?.zone };
