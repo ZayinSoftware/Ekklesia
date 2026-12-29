@@ -220,6 +220,7 @@ const PROBLEMS = [
   "reach",
   "restore",
   "running",
+  "terminal",
   "version",
   // About work that stopped.
   "address",

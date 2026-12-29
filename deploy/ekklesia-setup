@@ -69,6 +69,8 @@ setup_os=/etc/os-release
 setup_memory=/proc/meminfo
 setup_command="$self_directory/ekklesia-setup"
 setup_installer="$self_directory/ekklesia-install"
+# The first release whose own installer setup can ask to bring a backup back.
+setup_restores_since=0.2.14
 
 setup_usage() {
   cat >&2 <<'USAGE'
@@ -1043,6 +1045,8 @@ setup_found() {
   elif [[ "$(setup_backup_fact composition)" != release &&
     "$(setup_backup_fact revision)" != "$(git -C "$checkout" rev-parse HEAD)" ]]; then
     problem=version
+  elif [[ "$(setup_backup_fact composition)" == release ]] && ! setup_restores "$(setup_backup_fact version)"; then
+    problem=terminal
   elif ! old="$(setup_old_server "$reach" "$(setup_backup_fact hostname)")"; then
     problem=server
   fi
@@ -1053,6 +1057,10 @@ setup_found() {
   setup_facts_set stage found job "" step "" reach "$reach" address "https://$(setup_backup_fact hostname)" \
     backup "$(setup_backup_fact completed)" old "$old"
 }
+
+# setup_restores <version>: whether that release's own installer, which brings its backups back, can be asked
+# by setup. An earlier one's is asked in the terminal (ADR 0135 §10).
+setup_restores() { [[ "$(printf '%s\n' "$setup_restores_since" "$1" | sort -V | head -n 1)" == "$setup_restores_since" ]]; }
 
 # setup_find_problem <the installer's sentence>: the word for it.
 setup_find_problem() {

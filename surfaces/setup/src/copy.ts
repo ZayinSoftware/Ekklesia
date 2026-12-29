@@ -123,6 +123,10 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Nothing was lost.",
     title: "Something went wrong on the server",
   },
+  terminal: {
+    advice: "Restore it in the server's terminal.",
+    title: "This backup is from before this page",
+  },
   version: {
     advice: "It was made by a test version. Restore it with exactly the same one.",
     title: "Another version made this backup",
