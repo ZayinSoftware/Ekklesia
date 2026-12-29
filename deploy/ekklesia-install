@@ -15399,7 +15399,7 @@ claims_done() {
   fi
 }
 
-# claims_record <here|elsewhere|none|unread>: what the claims said, for status and the next run, written
+# claims_record <here|elsewhere|none|unread|damaged>: what the claims said, for status and the next run, written
 # when it changes. The highest number ever seen stays: a share whose claims went down since has lost
 # some, or somebody removed them, and status says so.
 claims_record() {
@@ -15534,17 +15534,32 @@ claims_share_mounted() {
   [[ "$(backup_transport)" == encrypted ]]
 }
 
+# claims_remembered: with newer claims there that can't be read, the last one that this server did read,
+# when that is above the highest that can be read now. A claim that counts never changes, so what it said
+# still holds, and no earlier one is taken in its place (ADR 0136 §1).
+claims_remembered() {
+  local number line
+  ((claim_unchecked)) || return 1
+  number="$(recorded_claims claim-number)"
+  [[ "$number" =~ ^[0-9]{1,8}$ ]] && ((number > ${claim[number]:-0})) || return 1
+  claim=() claim_digest=""
+  for line in number state server name at reason; do claim[$line]="$(recorded_claims "claim-${line}")"; done
+}
+
 # claims_check: who is in charge, by this installation's own share: claims_verdict is `here`,
-# `elsewhere`, `none` (no claim there) or `unread`.
+# `elsewhere`, `none` (no claim there) or `unread`; or `damaged`: this server's own can't be read any more,
+# so nothing says that another one is in charge, nor that this one still is. One that ran all along goes on.
 claims_verdict=""
 claims_check() {
+  local here=here
   claims_verdict=unread
   claims_root="$(backup_mount_point)"
   if claims_share_mounted && claims_read; then
+    ! claims_remembered || here=damaged
     if [[ -z "${claim[number]-}" ]]; then
       claims_verdict=none
     elif claims_ours; then
-      claims_verdict=here
+      claims_verdict="$here"
     else
       claims_verdict=elsewhere
     fi
@@ -15565,7 +15580,9 @@ refuse_claimed_elsewhere() {
     die "$(claims_elsewhere_words) ${1}"
 }
 claims_elsewhere_words() {
-  if [[ "${claim[state]}" == released ]]; then
+  if ((claim_unchecked)); then
+    printf 'server %s took over instance %s on %s, and newer notes of who is in charge of it cannot be read, so it does not run here.' "${claim[name]}" "$instance" "${claim[at]}"
+  elif [[ "${claim[state]}" == released ]]; then
     printf 'instance %s was moved away from server %s on %s, so it does not run here.' "$instance" "${claim[name]}" "${claim[at]}"
   else
     printf 'server %s has been in charge of instance %s since %s, so it does not run here.' "${claim[name]}" "$instance" "${claim[at]}"
@@ -15584,6 +15601,7 @@ claims_begun() {
 # (upgrade_finish). Nothing once there is one, unless a newer one can't be read and a person has said that
 # no other server runs (--old-server-off): then the next one, above it.
 claims_first() {
+  local here=here
   ! claims_too_early || return 0
   claims_root="$(backup_mount_point)"
   if [[ ! -s "$(claims_key_file)" ]]; then
@@ -15591,15 +15609,17 @@ claims_first() {
   fi
   claims_read ||
     die "the backup share could not be read to see which server is in charge of this installation. Check the share, then run the installer again."
+  ! claims_remembered || here=damaged
   if claims_ours && ((!claim_unchecked || !claims_old_off)); then
-    claims_record here
+    claims_record "$here"
   elif ! claims_ours && [[ -n "${claim[number]-}" ]]; then
     die "$(claims_elsewhere_words) Nothing more was changed."
   elif ((claim_unchecked && !claims_old_off)); then
     # As a copy of this server's makes them, when each was set up before there were claims.
     die "the backup share holds notes of who is in charge of this installation that can't be read here, so another server may run it. Make sure that none does, then run this again with --old-server-off. Nothing more was changed."
   else
-    claims_make in-charge backups ||
+    # The next one follows the highest that can be read.
+    claims_read && claims_make in-charge backups ||
       die "the note that this server is in charge could not be written on the backup share. Check the share, then run the installer again."
   fi
   claims_alive || die "the backup share could not be written to. Check the share, then run the installer again."
@@ -15672,7 +15692,7 @@ command_maintenance_claims() {
   claims_check
   case "$claims_verdict" in
   elsewhere) claims_stop ;;
-  here)
+  here | damaged)
     claims_gate_open
     claims_alive || true
     ;;
@@ -15903,6 +15923,14 @@ claims_take_over() (
       waited=$((waited + 10))
       claims_alive || true
     done
+    # Another server may have taken charge while this one waited: the old one then stopped for that one.
+    claims_read ||
+      die "the backup share could not be read to see whether this server is still in charge. Check it, then run the installer again; the instance is still isolated."
+    if ! claims_held; then
+      claims_ours || [[ -z "${claim[number]-}" ]] || ((claim_unchecked)) ||
+        die "server ${claim[name]} took charge of this installation on ${claim[at]}, while this one waited. This one stays isolated. Restore the newest backup instead."
+      die "the notes on the backup share no longer show that this server is in charge. It stays isolated. Check the share, then run the installer again."
+    fi
     say "    ${name} is off."
     rm -f -- "$waiting"
   fi
@@ -23940,7 +23968,7 @@ command_status() {
 # status_claims: which server is in charge, as this one last read it (claims_record).
 status_claims() {
   case "$(recorded_claims result)" in
-  here) say "In charge:     this server, since $(recorded_claims claim-at)" ;;
+  here | damaged) say "In charge:     this server, since $(recorded_claims claim-at)" ;;
   elsewhere) say "In charge:     server $(recorded_claims claim-name), since $(recorded_claims claim-at): this one is about to stop" ;;
   unread) say "In charge:     the backup share has not been readable since $(recorded_claims unread-since), so another server's claim would not be seen" ;;
   none) say "In charge:     the backup share holds no claim of this server's any more: run the installer again to make one" ;;

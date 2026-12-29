@@ -1307,7 +1307,8 @@ setup_kit_check() { printf '%s/kit-check' "$setup_home"; }
 
 # setup_forget_backup: a new installation was chosen instead.
 setup_forget_backup() {
-  rm -f -- "$(setup_backup)" "$(setup_restore_answers)" "$(setup_kit_check)" "${setup_home:?}/run" "$(setup_kit)" "$(setup_credentials)"
+  rm -f -- "$(setup_backup)" "$(setup_restore_answers)" "$(setup_kit_check)" "${setup_home:?}/run" "${setup_home:?}/moved" "$(setup_kit)" \
+    "$(setup_credentials)"
   setup_facts_set backup "" old "" heard "" job "" step "" problem "" details ""
 }
 
@@ -1394,7 +1395,7 @@ setup_find() {
 # setup_found <the installer's exit status>: what the page says of the backup, or why there is none to
 # bring back.
 setup_found() {
-  local problem="" reach old heard said
+  local problem="" reach old heard said status
   if (($1 != 0)); then
     said="$(sed -n 's/^ekklesia-install: //p' "$setup_log" | tail -n 1)"
     problem=server
@@ -1403,6 +1404,13 @@ setup_found() {
     return 0
   fi
   mv -fT -- "$setup_home/backup.found" "$(setup_backup)"
+  # It moved while its backups were looked at.
+  if setup_moved_since; then
+    status=0
+    setup_find || status=$?
+    setup_found "$status"
+    return 0
+  fi
   reach="$(setup_reached)"
   if [[ "$(setup_backup_fact anchors)" != whole ]]; then
     problem=backup
@@ -1474,8 +1482,21 @@ setup_old() {
   esac
 }
 
+# setup_moved_since: whether that server moved away with a later backup than the one that was found, which
+# was to be the newest. Said once for each move: a backup that isn't there any more keeps nobody waiting.
+setup_moved_since() {
+  local said number run
+  [[ -z "$(cat "$setup_home/run")" ]] || return 1
+  said="$(setup_claims)"
+  read -r said number run <<<"$said"
+  [[ "$said" == released && "$run" > "$(setup_backup_fact run)" ]] || return 1
+  [[ "$(cat "$setup_home/moved" 2>/dev/null)" != "$number" ]] || return 1
+  printf '%s\n' "$number" | write_file "$setup_home/moved" 600 root:root
+}
+
 # setup_claims: what the claims on the backup place say of that server now (claims_old_server), after
-# `off` since when; nothing without any, or when the place would not say.
+# `off` since when, and after `released` in which claim and with which backup; nothing without any, or
+# when the place would not say.
 setup_claims() (
   trap 'claims_close || true' EXIT
   claims_key_value="$(setup_backup_fact claims-key)"
@@ -1486,6 +1507,8 @@ setup_claims() (
   printf '%s' "$said"
   if [[ "$said" == off ]] && age="$(claims_age "${claim[server]}")" && [[ -n "$age" ]]; then
     printf ' %s' "$(date -u -d "-${age} seconds" +%Y-%m-%dT%H:%M:%SZ)"
+  elif [[ "$said" == released ]]; then
+    printf ' %s %s' "${claim[number]}" "${claim[run]:--}"
   fi
 )
 
@@ -1514,15 +1537,23 @@ setup_answers() {
 }
 
 # setup_old_look: the server the backup is from, asked again; refused when the network can't be. What the
-# person said of it stays, as long as it is found the same: that it may stop, or is switched off.
+# person said of it stays, as long as it is found the same: that it may stop, or is switched off. One that
+# ran until now, or moved from there, may have made a later backup: when the newest was wanted, it is
+# looked for again, and that is the answer (ADR 0136 §4).
 setup_old_look() {
-  local old heard
+  local old heard before
   old="$(setup_old "$(setup_fact reach)" "$(setup_backup_fact hostname)")" || {
     setup_refuse server
     return 1
   }
   read -r old heard <<<"$old"
-  case "$old $(setup_fact old)" in
+  before="$(setup_fact old)"
+  if [[ "$old" =~ ^(off|silent)$ && -z "$(cat "$setup_home/run")" ]] &&
+    { [[ ! "$before" =~ ^(off|silent|switched-off)$ ]] || setup_moved_since; }; then
+    setup_look ""
+    return 1
+  fi
+  case "$old $before" in
   "stops agreed") old=agreed ;;
   "silent switched-off") old=switched-off ;;
   esac
