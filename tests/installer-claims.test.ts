@@ -910,6 +910,48 @@ describe("whether the old server still runs", () => {
   });
 });
 
+describe("the backup that a restore brings back after a move", () => {
+  const AHEAD = "20270101T000000Z-0a0b0c0d";
+  const LAST = "20261226T100000Z-1b1c1d1e";
+  /** A restore whose newest run, by its name, a server with a clock ahead of the others' made. */
+  async function restore(next: Server, key: string, ...script: string[]) {
+    return await next.run(
+      [
+        `restore_chosen_file() { [[ "$1" == etc/claims.key ]] && printf '%s\\n' ${key}; }`,
+        `restore_mount_point() { backup_mount_point; }`,
+        `restore_examine() { [[ "$1" != "\${BROKEN-}" ]] || { restore_problem="its dump is damaged"; return 1; }; restore_chosen=([run]="$1" [installation]=${INSTALLATION}); }`,
+        `restore_mode=takeover; restore_found=([${AHEAD}]=1 [${LAST}]=1); restore_examine ${AHEAD}; install_id=other`,
+        ...script,
+        'restore_moved_run; echo "${restore_chosen[run]} ${restore_passed_over[*]}"',
+      ].join("\n"),
+    );
+  }
+
+  it("is the one that the move ended with, whatever the servers' clocks said", async () => {
+    const { old, new: next, share } = await moved();
+    const key = ((await old.installation.read("etc/claims.key")) ?? "").trim();
+    const chosen = async (...script: string[]) => (await restore(next, key, ...script)).output;
+    // While a server is in charge, there is no last one.
+    expect(await chosen()).toBe(`${AHEAD} \n`);
+    const released = await old.run(
+      `claims_root="$(backup_mount_point)"; claims_read; claims_make released move ${LAST}`,
+    );
+    expect(released.code, released.output).toBe(0);
+    expect(await chosen()).toBe(`${LAST} \n`);
+    // Not for a run that was asked for, a proof, or a run from before the claims.
+    expect(await chosen(`restore_run=${AHEAD}`)).toBe(`${AHEAD} \n`);
+    expect(await chosen("restore_mode=proof")).toBe(`${AHEAD} \n`);
+    expect(await chosen("restore_chosen_file() { return 1; }")).toBe(`${AHEAD} \n`);
+    // One that isn't whole there any more is passed over.
+    expect(await chosen(`BROKEN=${LAST}`)).toBe(`${AHEAD} ${LAST}: its dump is damaged\n`);
+    expect(await chosen(`unset 'restore_found[${LAST}]'`)).toBe(`${AHEAD} \n`);
+    // Nor by a claim that a newer one, which can't be read, may have followed.
+    await writeFile(path.join(share, CLAIMS, "00000003.claim"), "damaged");
+    await writeFile(path.join(share, CLAIMS, "00000003.outcome"), "");
+    expect(await chosen()).toBe(`${AHEAD} \n`);
+  });
+});
+
 describe("a takeover claims before it leaves isolation", () => {
   const RUN = "20261226T000000Z-0a0b0c0d";
   const TAKE = "claims_take_over && echo IN-CHARGE";
