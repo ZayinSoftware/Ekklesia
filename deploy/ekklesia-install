@@ -8974,7 +8974,8 @@ note_lock_holder() { printf '%s' "${1:+$1$'\n'}" >"$lock_file"; }
 # the next one on that. So a run says that Docker is at work until everything is on the disk, and which
 # images it was without when it began. The next one that finds this said by an earlier start of the server
 # has Docker make those again, and nothing else: Docker may be other people's too, and what was there
-# before, or is of nobody that is known, stays as it is.
+# before, or is of nobody that is known, stays as it is. All of this is said of one Docker by its name, and
+# only of this server's own (docker_known): nothing is undone in another.
 boot_id_file=/proc/sys/kernel/random/boot_id
 docker_at_work=0
 # Each download under way is said in a file of its own, with the server's start in its name (docker_on_disk).
@@ -8984,19 +8985,49 @@ docker_downloads=/var/lib/ekklesia-docker-download
 # which says who holds it (note_lock_holder) and is written by whoever takes it next.
 docker_work_file() { printf '%s.docker-work' "${lock_file%.lock}"; }
 
-# docker_work_begins <file> [image...]: said in the file, for its caller alone: the server's start and the
-# time, then every image that the work may make and that is missing now, one a line. The images given are
-# the caller's own, beside those of the installation. Work that was killed, in the same start of the
-# server, had begun it already: what is missing now is added.
+# docker_known: which Docker answers, in docker_id, once it is shown to be this server's own; and in docker_ctr,
+# how the containerd that has its images is asked, with that one's name in docker_containerd. DOCKER_HOST and
+# DOCKER_CONTEXT may name a Docker anywhere, and another one the next time, and two servers made from one image
+# have the same names in them. So Docker makes an empty volume, whose name nobody can guess, and it is this
+# server's when that is among its files. There may be no image yet that a container could be made from
+# (probe_docker_locality).
+docker_id="" docker_containerd="" docker_ctr=()
+docker_known() {
+  local said root address namespace volume here=""
+  [[ -z "$docker_id" ]] || return 0
+  said="$(docker info --format '{{.ID}} {{.DockerRootDir}} {{with .Containerd}}{{.Address}} {{.Namespaces.Containers}}{{end}}' 2>/dev/null)" ||
+    said="$(docker info --format '{{.ID}} {{.DockerRootDir}}' 2>/dev/null)" || return 0
+  read -r said root address namespace <<<"$said"
+  [[ "$said" =~ ^[A-Za-z0-9:-]+$ && "$root" == /* ]] || return 0
+  volume="ekklesia-here-$(openssl rand -hex 16)"
+  docker volume create "$volume" >/dev/null 2>&1 || return 0
+  [[ ! -d "$root/volumes/$volume" ]] || here=1
+  docker volume rm "$volume" >/dev/null 2>&1 || true
+  [[ -n "$here" ]] || return 0
+  docker_id="$said"
+  [[ "$address" == /* && -n "$namespace" ]] && type -P ctr >/dev/null || return 0
+  said="$(ctr --address "$address" version 2>/dev/null | sed -n 's/^ *UUID: *//p')"
+  [[ "$said" =~ ^[0-9a-f-]{36}$ ]] || return 0
+  docker_containerd="$said"
+  docker_ctr=(ctr --address "$address" --namespace "$namespace")
+}
+
+# docker_work_begins <file> [image...]: said in the file, for its caller alone: the server's start, the
+# time and Docker's name, then every image that the work may make and that is missing now, one a line. The
+# images given are the caller's own, beside those of the installation. Work that was killed, in the same
+# start of the server, had begun it already: what is missing now is added.
 docker_work_begins() {
-  local file="$1" boot said="" since=""
+  local file="$1" boot said="" since="" by=""
   docker_at_work=1
-  boot="$(cat -- "$boot_id_file")"
-  [[ ! -s "$file" ]] || read -r said since <"$file" || true
+  docker_known
   docker_lets_go
-  if [[ "$said" != "$boot" ]]; then
-    [[ -z "$said" ]] || docker_after_power_cut "$file" "$since"
-    printf '%s %s\n' "$boot" "$(date +%s)" >"$file"
+  # Of another server's Docker nothing is said, and what was said of this one's stays for when it answers again.
+  [[ -n "$docker_id" ]] || return 0
+  boot="$(cat -- "$boot_id_file")"
+  [[ ! -s "$file" ]] || read -r said since by <"$file" || true
+  if [[ "$said" != "$boot" || "$by" != "$docker_id" ]]; then
+    [[ -z "$said" || "$said" == "$boot" || "$by" != "$docker_id" ]] || docker_after_power_cut "$file" "$since"
+    printf '%s %s %s\n' "$boot" "$(date +%s)" "$docker_id" >"$file"
   fi
   images_missing "${@:2}" >>"$file"
   sync -- "$file"
@@ -9004,7 +9035,8 @@ docker_work_begins() {
 
 docker_work_done() {
   sync
-  rm -f -- "$1"
+  docker_known
+  [[ -z "$docker_id" ]] || rm -f -- "$1"
   docker_at_work=0
 }
 
@@ -9067,23 +9099,19 @@ server_started() { sed -n 's/^btime //p' /proc/stat; }
 
 # docker_on_disk <image>: one that is downloaded, on the disk before anything is made from it. Docker holds what
 # it is downloading, and when the power fails it keeps that hold for hours: the next download would be built on
-# its half saved layers. So this download says, for the next start, which hold is its own (docker_lets_go).
+# its half saved layers. So this download says, for the next start, which hold is its own (docker_lets_go), and
+# in which Docker and containerd.
 docker_on_disk() {
-  local said holds
+  local said="" holds
   docker_lets_go
   ! docker image inspect "$1" >/dev/null 2>&1 || return 0
-  holds="$(docker_holds)" || holds=unknown
-  if said="$(mktemp -- "${docker_downloads}.$(cat -- "$boot_id_file").XXXXXXXX" 2>/dev/null)"; then
-    printf '%s\n' "$1" >"$said"
+  docker_known
+  holds="$(docker_holds)" || holds="?"
+  if [[ -n "$docker_id" ]] && said="$(mktemp -- "${docker_downloads}.$(cat -- "$boot_id_file").XXXXXXXX" 2>/dev/null)"; then
+    printf '%s %s %s\n' "$1" "$docker_id" "${docker_containerd:--}" >"$said"
     sync -- "$said"
   fi
-  docker pull "$1" 2>/dev/null </dev/null | {
-    if IFS= read -r _ && [[ -n "$said" ]]; then
-      docker_hold_of_download "$holds" >>"$said"
-      sync -- "$said"
-    fi
-    cat >/dev/null
-  } || {
+  docker pull "$1" 2>/dev/null </dev/null | docker_hold_of_download "$said" "$holds" || {
     [[ -z "$said" ]] || rm -f -- "$said"
     return 1
   }
@@ -9091,38 +9119,62 @@ docker_on_disk() {
   [[ -z "$said" ]] || rm -f -- "$said"
 }
 
-# docker_hold_of_download <the holds from before>: the hold of the download that Docker says it has begun: it has
-# it by then. No hold says whose it is. When exactly one is there that wasn't before, it is this one's. With more
-# of them nobody can say, and `?` stands for it.
+# docker_hold_of_download <file> <the holds from before>: reads what Docker says of a download, and writes into the
+# file which hold is that download's. No hold says whose it is. This one's begins before Docker says anything of
+# it, and ends with it. So when Docker says of this download that it has just finished a part, which was not there
+# yet when its holds were listed, then the download was under way while they were, and its hold is among them. If
+# just one of them is new, that is it. A new one alone proves nothing: this download may have failed by then, and
+# somebody else's begun. Where it can't be told, `?` stands for it.
 docker_hold_of_download() {
-  local now
+  local line now parts="" hold="" told=""
   local -a new=()
-  if now="$(docker_holds)" && [[ "$1" != unknown ]]; then
-    mapfile -t new < <(comm -13 <(sort <<<"$1") <(sort <<<"$now") | sed '/^$/d')
-  else
-    new=("?")
+  if [[ -n "$1" ]] && ((${#docker_ctr[@]} > 0)) && IFS= read -r line; then
+    if [[ "$2" == "?" ]] || ! now="$(docker_holds)" || ! parts="$(docker_parts)"; then
+      hold="?"
+    else
+      mapfile -t new < <(comm -13 <(sort <<<"$2") <(sort <<<"$now") | sed '/^$/d')
+      # Without a new one it had ended by then, or it needs none.
+      ((${#new[@]} == 0)) || hold="?"
+      ((${#new[@]} != 1)) || hold="${new[0]}"
+    fi
+    while [[ -n "$hold" ]] && IFS= read -r line; do
+      [[ "$line" =~ ^([0-9a-f]{12}):\ (Download|Pull)\ complete$ ]] || continue
+      line="sha256:${BASH_REMATCH[1]}"
+      if [[ "$hold" != "?" && "${BASH_REMATCH[2]}" == Download ]] &&
+        ! grep -q "^$line" <<<"$parts" && grep -q "^$line" <<<"$(docker_parts)"; then
+        printf '%s\n' "$hold" >>"$1"
+        hold=""
+      elif [[ -z "$told" ]]; then
+        printf '?\n' >>"$1"
+        told=1
+        [[ "$hold" != "?" ]] || hold=""
+      fi
+      sync -- "$1"
+    done
   fi
-  case "${#new[@]}" in
-  0) ;;
-  1) printf '%s\n' "${new[0]}" ;;
-  *) printf '?\n' ;;
-  esac
+  cat >/dev/null
 }
 
 # docker_lets_go: of the downloads that were cut off when an earlier start of the server ended. One whose image is
 # there had let go by itself, and only its image may be half saved. containerd removes, itself and in one go, what
 # nothing holds any more. Whoever takes one of those layers in this moment holds it, and it stays: no layer is ever
-# removed from here, and nobody else's hold is let go.
+# removed from here, and nobody else's hold is let go. What was said in another Docker waits until that one is
+# asked again.
 docker_lets_go() {
-  local said image hold about boot
+  local said image hold about boot by containerd word
   boot="$(cat -- "$boot_id_file")"
   for said in "$docker_downloads".*; do
     [[ -f "$said" && "$said" != "$docker_downloads.$boot".* ]] || continue
-    image="" hold=""
-    { IFS= read -r image && IFS= read -r hold; } <"$said" || hold=""
+    docker_known
+    [[ -n "$docker_id" ]] || return 0
+    image="" by="" containerd="" hold=""
+    # A line that was cut off says nothing.
+    { IFS=" " read -r image by containerd && while IFS= read -r word; do hold="$word"; done; } <"$said" || image=""
     if [[ "$image" != *@sha256:* ]]; then
       # It had not begun.
       :
+    elif [[ "$by" != "$docker_id" ]]; then
+      continue
     elif about="$(docker image inspect "$image" 2>&1 >/dev/null)"; then
       docker_image_again "$image"
     elif [[ "$about" != *[Nn]"o such image"* ]]; then
@@ -9131,7 +9183,8 @@ docker_lets_go() {
     elif [[ "$hold" == "?" ]]; then
       say "A download that was cut off was left as it is: something else used Docker at that moment, and it can't be told whose it is. Docker lets go of it by itself some hours later. If this can't go on until then, run \`docker image prune\` while nothing else is downloading, and try again." >&2
     elif [[ -n "$hold" ]]; then
-      ctr --namespace moby leases delete --sync "$hold" >/dev/null 2>&1 || true
+      [[ -n "$docker_containerd" && "$containerd" == "$docker_containerd" ]] || continue
+      "${docker_ctr[@]}" leases delete --sync "$hold" >/dev/null 2>&1 || true
     fi
     rm -f -- "$said"
   done
@@ -9140,9 +9193,12 @@ docker_lets_go() {
 # docker_holds: what Docker holds for a while, by name. A container's own hold has no end, and isn't one of them.
 # None where it keeps its images another way.
 docker_holds() {
-  type -P ctr >/dev/null || return 0
-  ctr --namespace moby leases ls 2>/dev/null | awk '/containerd[.]io\/gc[.]expire=/ { print $1 }'
+  ((${#docker_ctr[@]} > 0)) || return 0
+  "${docker_ctr[@]}" leases ls 2>/dev/null | awk '/containerd[.]io\/gc[.]expire=/ { print $1 }'
 }
+
+# docker_parts: the parts of images that containerd has whole, by their digests.
+docker_parts() { "${docker_ctr[@]}" content ls --quiet 2>/dev/null; }
 
 # docker_base_on_disk <Dockerfile>: the image that what it builds stands on, before the build is loaded into Docker.
 # When the power fails while it is, those are the layers that the next build has too. Those above them are each
@@ -9532,7 +9588,8 @@ probe_container() {
 
 # probe_docker_locality <pull policy> <group id, or -> [directory...]: whether the Docker daemon runs on
 # this host and sees this host's files. DOCKER_HOST and DOCKER_CONTEXT may name a daemon anywhere, so
-# it is shown by probe containers, never assumed, and the one way the installer finds it out:
+# it is shown by probe containers, never assumed. What a power cut left half saved is undone before there
+# is an image for one, and only in the Docker that has shown itself another way (docker_known). This one:
 #   - the kernel: its boot id is the same in every container on one kernel, and another kernel has
 #     its own;
 #   - on this kernel, a container that mounts, read-only, each directory given, and, with a group, a

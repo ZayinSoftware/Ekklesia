@@ -855,7 +855,9 @@ describe("restore: the run's files (step 1)", () => {
     expect(result.output).toContain("STAGED");
     expect(result.output).toContain("an interrupted restore left");
     // Its image is on the disk before.
-    const [looks, pulls, call] = await installation.lines("docker-calls");
+    const [looks, pulls, call] = (await installation.lines("docker-calls")).filter(
+      (line) => !line.startsWith("info "),
+    );
     expect(`${looks} ${pulls}`).toMatch(
       /^image inspect restic\/restic:\S+ pull restic\/restic:\S+$/u,
     );
