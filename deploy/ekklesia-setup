@@ -658,7 +658,7 @@ request_network() {
 
 # What is left for the church to add to its web server or tunnel, and whether both names lead here by now.
 request_own() {
-  local name files found connected="" add=""
+  local name files found public="" connected="" add=""
   [[ "$(setup_fact stage)" == ready && "$(setup_fact reach)" =~ ^(server|tunnel)$ ]] || {
     setup_refuse stage
     return 0
@@ -667,9 +667,10 @@ request_own() {
   flock -u "$setup_lock"
   name="$(marker_get "$(setup_answers_file)" HOSTNAME)" files="$(marker_get "$(setup_answers_file)" STORAGE_HOSTNAME)"
   resolvectl flush-caches >/dev/null 2>&1 || true
-  found="{\"name\":\"${name}\",\"state\":\"$(setup_finds "https://${name}/api/v1/health/live" 'http/[0-9.]+ 200.*')\"}"
+  [[ "$(marker_get "$(setup_answers_file)" PRIVATE)" == yes ]] || public="$(setup_public_names "$name" "$files")" || public="unknown"
+  found="{\"name\":\"${name}\",\"state\":\"$(setup_reaches "$name" "$public" "https://${name}/api/v1/health/live" 'http/[0-9.]+ 200.*')\"}"
   # Its files take one from a page of this address, and say so.
-  found+=",{\"name\":\"${files}\",\"state\":\"$(setup_finds "https://${files}/" \
+  found+=",{\"name\":\"${files}\",\"state\":\"$(setup_reaches "$files" "$public" "https://${files}/" \
     "access-control-allow-origin: https://${name//./\\.}" --request OPTIONS --header "Origin: https://${name}" \
     --header "Access-Control-Request-Method: PUT")\"}"
   if [[ "$(setup_fact reach)" == tunnel ]]; then
@@ -682,7 +683,39 @@ request_own() {
   setup_answer own "{\"names\":[${found}]${connected:+,\"connected\":${connected}},\"add\":[${add}]}"
 }
 
-# setup_finds <address> <a line it has to answer with> [curl's options ...]: what a visitor finds there.
+# setup_reaches <host name> <what public-names.mjs says, for one that opens from anywhere> <setup_finds's
+# arguments ...>: what a visitor finds at that name, as setup_finds says it. This server's own DNS may lead
+# it here by a shorter way, which nobody outside has. So for one that opens from anywhere it counts where
+# public DNS leads, and what answers there. Then there is also:
+#   unseen       this installation, by the way from inside alone. Nobody said where the name leads, or this
+#                network doesn't reach its own address on the internet
+setup_reaches() {
+  local name="$1" public="$2" state="" leads="" found
+  shift 2
+  if [[ -z "$public" ]]; then
+    setup_finds "$@" || true
+    return 0
+  fi
+  read -r state leads < <(awk -v name="$name" '
+    $1 == "name" && $2 == name { state = $3 }
+    $1 == "leads" && $2 == name { leads = $3 }
+    END { print state, leads }' <<<"$public") || true
+  # An address that only the church's own network has is not one for visitors.
+  if [[ "$state" == missing || "$state" == elsewhere && -z "$leads" ]]; then
+    printf '%s' "$state"
+    return 0
+  fi
+  if [[ -n "$leads" ]] && found="$(setup_finds "$@" --resolve "${name}:443:${leads}")"; then
+    printf '%s' "$found"
+    return 0
+  fi
+  found="$(setup_finds "$@")" || true
+  [[ "$found" != ready ]] || found=unseen
+  printf '%s' "$found"
+}
+
+# setup_finds <address> <a line it has to answer with> [curl's options ...]: what a visitor finds there. It
+# fails when nothing answers.
 #   ready        this installation on this server, with a certificate that is good everywhere
 #   certificate  the same, with one that is not. On the church's own network, where it can be from an
 #                authority that only the church's devices know, that is `unknown`
@@ -706,6 +739,7 @@ setup_finds() {
     state=missing
   fi
   printf '%s' "$state"
+  ((status == 0))
 }
 
 # setup_add <what> <text>: one thing to add, its lines apart.
@@ -1281,7 +1315,8 @@ setup_kit_check() { printf '%s/kit-check' "$setup_home"; }
 
 # setup_forget_backup: a new installation was chosen instead.
 setup_forget_backup() {
-  rm -f -- "$(setup_backup)" "$(setup_restore_answers)" "$(setup_kit_check)" "${setup_home:?}/run" "$(setup_kit)" "$(setup_credentials)"
+  rm -f -- "$(setup_backup)" "$(setup_restore_answers)" "$(setup_kit_check)" "${setup_home:?}/run" "${setup_home:?}/moved" "$(setup_kit)" \
+    "$(setup_credentials)"
   setup_facts_set backup "" old "" heard "" job "" step "" problem "" details ""
 }
 
@@ -1368,7 +1403,7 @@ setup_find() {
 # setup_found <the installer's exit status>: what the page says of the backup, or why there is none to
 # bring back.
 setup_found() {
-  local problem="" reach old heard said
+  local problem="" reach old heard said status
   if (($1 != 0)); then
     said="$(sed -n 's/^ekklesia-install: //p' "$setup_log" | tail -n 1)"
     problem=server
@@ -1377,6 +1412,13 @@ setup_found() {
     return 0
   fi
   mv -fT -- "$setup_home/backup.found" "$(setup_backup)"
+  # It moved while its backups were looked at.
+  if setup_moved_since; then
+    status=0
+    setup_find || status=$?
+    setup_found "$status"
+    return 0
+  fi
   reach="$(setup_reached)"
   if [[ "$(setup_backup_fact anchors)" != whole ]]; then
     problem=backup
@@ -1448,8 +1490,21 @@ setup_old() {
   esac
 }
 
+# setup_moved_since: whether that server moved away with a later backup than the one that was found, which
+# was to be the newest. Said once for each move: a backup that isn't there any more keeps nobody waiting.
+setup_moved_since() {
+  local said number run
+  [[ -z "$(cat "$setup_home/run")" ]] || return 1
+  said="$(setup_claims)"
+  read -r said number run <<<"$said"
+  [[ "$said" == released && "$run" > "$(setup_backup_fact run)" ]] || return 1
+  [[ "$(cat "$setup_home/moved" 2>/dev/null)" != "$number" ]] || return 1
+  printf '%s\n' "$number" | write_file "$setup_home/moved" 600 root:root
+}
+
 # setup_claims: what the claims on the backup place say of that server now (claims_old_server), after
-# `off` since when; nothing without any, or when the place would not say.
+# `off` since when, and after `released` in which claim and with which backup; nothing without any, or
+# when the place would not say.
 setup_claims() (
   trap 'claims_close || true' EXIT
   claims_key_value="$(setup_backup_fact claims-key)"
@@ -1460,6 +1515,8 @@ setup_claims() (
   printf '%s' "$said"
   if [[ "$said" == off ]] && age="$(claims_age "${claim[server]}")" && [[ -n "$age" ]]; then
     printf ' %s' "$(date -u -d "-${age} seconds" +%Y-%m-%dT%H:%M:%SZ)"
+  elif [[ "$said" == released ]]; then
+    printf ' %s %s' "${claim[number]}" "${claim[run]:--}"
   fi
 )
 
@@ -1488,15 +1545,23 @@ setup_answers() {
 }
 
 # setup_old_look: the server the backup is from, asked again; refused when the network can't be. What the
-# person said of it stays, as long as it is found the same: that it may stop, or is switched off.
+# person said of it stays, as long as it is found the same: that it may stop, or is switched off. One that
+# ran until now, or moved from there, may have made a later backup: when the newest was wanted, it is
+# looked for again, and that is the answer (ADR 0136 §4).
 setup_old_look() {
-  local old heard
+  local old heard before
   old="$(setup_old "$(setup_fact reach)" "$(setup_backup_fact hostname)")" || {
     setup_refuse server
     return 1
   }
   read -r old heard <<<"$old"
-  case "$old $(setup_fact old)" in
+  before="$(setup_fact old)"
+  if [[ "$old" =~ ^(off|silent)$ && -z "$(cat "$setup_home/run")" ]] &&
+    { [[ ! "$before" =~ ^(off|silent|switched-off)$ ]] || setup_moved_since; }; then
+    setup_look ""
+    return 1
+  fi
+  case "$old $before" in
   "stops agreed") old=agreed ;;
   "silent switched-off") old=switched-off ;;
   esac

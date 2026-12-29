@@ -296,7 +296,12 @@ function RestoredScreen(props: EndScreenProps): ReactElement {
 function PublicReadyScreen(props: EndScreenProps): ReactElement {
   const { address = "", reach } = props.state;
   const { device } = TRUST[deviceKind(navigator.userAgent, navigator.maxTouchPoints)];
-  const title = { later: "It's installed", ready: "It's ready", unknown: "Try it now" };
+  const title = {
+    later: "It's installed",
+    ready: "It's ready",
+    unknown: "Try it now",
+    unseen: "Try it now",
+  };
   return (
     <Card title={title[props.led ?? "ready"]}>
       <LedNote again={props.again} device={device} led={props.led} name={nameOf(address)} />
