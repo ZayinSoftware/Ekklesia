@@ -20,6 +20,7 @@ on:
       - scripts/test-setup-servers.sh
       - scripts/lib/setup-lab*
       - scripts/setup-lab-storage.Dockerfile
+      - surfaces/setup/scripts/paper.mjs
       - surfaces/setup/scripts/person.mjs
 
 permissions: {}
