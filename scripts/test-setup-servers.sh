@@ -481,7 +481,7 @@ MODULE_1=${module}
 ANSWERS
   # Docker and the rest of what an installation needs, as the setup line would install them.
   lab_code "$1"
-  lab_run "$1" 'set -e; source /root/ekklesia/deploy/ekklesia-setup; setup_log=/root/packages.log; setup_packages; setup_docker
+  lab_run "$1" 'set -e; source /root/ekklesia/deploy/ekklesia-setup; exec {operator_input}<&0; setup_log=/root/packages.log; setup_packages; setup_docker
     git clone --quiet --depth 1 --branch main https://github.com/ZayinSoftware/Ekklesia.git /root/main' </dev/null
   lab_run "$1" "/root/main/deploy/ekklesia-install verify-release --release ${published} --into /root/ekklesia-${published} \
     --answers /root/answers.env" </dev/null >"$log" 2>&1 || lab_fail "release ${published} was not verified: $(tail -n 5 "$log")"
