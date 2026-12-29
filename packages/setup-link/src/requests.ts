@@ -291,9 +291,12 @@ const PROBLEMS = [
   "reach",
   "restore",
   "running",
+  "terminal",
   "version",
   // About moving to another server.
   "no-backups",
+  "no-kit",
+  "owner",
   "unchecked",
   // About work that stopped.
   "address",
@@ -360,10 +363,15 @@ export interface OwnPart {
   readonly what: (typeof OWN_PARTS)[number];
   readonly lines: readonly string[];
 }
+/** What a visitor finds at a name of the church's own. `certificate`: this installation, with one that is not good everywhere. */
+export interface OwnName {
+  readonly name: string;
+  readonly state: PublicName["state"] | "certificate";
+}
 export interface OwnSide {
   readonly add: readonly OwnPart[];
-  /** Both names lead to the installation. */
-  readonly open: boolean;
+  /** The page's, then its files'. `unknown`: it leads here, with a certificate that this server can't judge. */
+  readonly names: readonly OwnName[];
   /** Whether the tunnel's own end here has reached Cloudflare. */
   readonly connected?: boolean;
 }
@@ -456,8 +464,18 @@ function readPorts(value: unknown): PublicPorts | undefined {
 }
 
 function readOwn(value: unknown): OwnSide | undefined {
-  const { add, connected, open } = record(value) ?? {};
-  if (!Array.isArray(add) || typeof open !== "boolean") {
+  const { add, connected, names } = record(value) ?? {};
+  if (!Array.isArray(add) || !Array.isArray(names)) {
+    return undefined;
+  }
+  const read = names.flatMap((one): OwnName[] => {
+    const { name, state } = record(one) ?? {};
+    return isWebAddress(name) && (state === "certificate" || NAME_STATES.includes(state))
+      ? [{ name, state: state as OwnName["state"] }]
+      : [];
+  });
+  // One that could not be read is not one that is ready.
+  if (read.length !== 2 || names.length !== 2) {
     return undefined;
   }
   return {
@@ -469,7 +487,7 @@ function readOwn(value: unknown): OwnSide | undefined {
         ? [{ lines, what: what as OwnPart["what"] }]
         : [];
     }),
-    open,
+    names: read,
     ...(typeof connected === "boolean" ? { connected } : {}),
   };
 }

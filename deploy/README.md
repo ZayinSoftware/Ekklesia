@@ -252,14 +252,17 @@ password or the kit for what it does. Opened this way, it makes a new recovery k
 only: without that, run the line on the server.
 
 **A web server, a tunnel or names you already have** stay yours. *We already have something* on the page
-makes the installation's own side, shows what to add on yours, and goes on once the installation
-answers there. It changes nothing of yours and asks for no key that could:
+makes the installation's own side, shows what to add on yours, and goes on once this very installation
+answers at both names, with certificates that devices trust. Where only the church's network reaches it,
+a certificate from an authority of your own is one the server can't judge: the page says so, and opening
+it shows. It changes nothing of yours and asks for no key that could:
 - **Caddy or nginx on this server, or Caddy in Docker on it:** the installation is reached through
   [its own socket](#behind-a-proxy-on-this-host), by the group `ekklesia-web` that setup makes for it.
   Another kind of web server, or one on another machine, is set up in the terminal
   ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)).
 - **A Cloudflare tunnel you made:** [its token alone](#an-existing-cloudflare-tunnel).
-- **Names on your network or VPN:** two names that lead to this server, with certificates from
+- **Names on your network or VPN:** two names that lead to one address of this server, and to no other
+  address, with certificates from
   [the installation's own site CA](#certificates-from-the-installations-own-site-ca).
 
 **To move to a new server,** run the line again on the old one. On a server that has its installation,
@@ -1732,8 +1735,9 @@ sudo deploy/ekklesia-install move --cancel --instance main    # brings it back h
 ```
 
 - **Before anything stops,** it checks that the installation has a share with claims ([Which server is
-  in charge](#which-server-is-in-charge)), that a backup of it was checked by restoring it, and that
-  the share has room for another one.
+  in charge](#which-server-is-in-charge)), a recovery kit with its record there, that a backup of it was
+  checked by restoring it, and that the share has room for another one. One from before the kit, with two
+  recovery records, [makes a kit first](#making-a-new-recovery-kit).
 - **One last backup,** with nothing running that could add to it, then checked by restoring it once, as
   [the weekly check](#the-weekly-restore-check) does. From here on nobody can use the installation. When
   the backup or its check fails, it runs again as before.
@@ -1763,13 +1767,20 @@ simply starts again (ADR 0136 §6). It stays there, stopped:
   backup of it was checked by restoring it. Until then `discard` refuses.
 - **When the other server is gone and made no backup of its own,** `move --back` starts the copy with the
   data it stopped with. Everything entered on the other server is lost, and it asks for the instance's
-  name first. It claims to be in charge, so the other server stops if it is ever switched on. It refuses
-  while that server still runs or has been moved away from, where the share can't be read, and with a
-  tunnel the installer made, which the other server replaced. A change of the modules that this server
-  stopped in the middle of is finished or undone first. While it can't be, nothing else starts.
+  name first. It claims to be in charge, so the other server stops if it is ever switched on. A change of
+  the modules that this server stopped in the middle of is finished or undone first. While it can't be,
+  nothing else starts.
+- **It refuses** when any of these isn't so, or can't be told:
+  - no backup on the share is newer than this copy, also by the share's own clock;
+  - no server since has taken its backups to another place, or was moved away from;
+  - no server since has given a sign of life for three minutes;
+  - nothing answers for the installation, at its host names or at the address it had;
+  - the other server didn't replace a tunnel that the installer made.
+- **None of that shows that the other server is off** (ADR 0136 §8). Switch it off, leave it off, and say
+  so with `--old-server-off`. It needs `curl` on this server.
 
 ```sh
-sudo deploy/ekklesia-install move --back --instance main
+sudo deploy/ekklesia-install move --back --old-server-off --instance main
 ```
 
 #### Fencing the old host
@@ -3805,6 +3816,10 @@ a proxy that runs in Docker.
     the run stops the routing service (fences it) and stops itself, saying what it found;
   - a group or mode of root's that drifted is fenced first, then set back, and the routing service
     starts again.
+- **Which server it is:** each answer carries `Ekklesia-Server`, a digest that stands for this
+  installation on this server and tells nothing else. An installation restored elsewhere has the same
+  names and certificates' CA, and another value here, so the guided setup can tell which one your proxy
+  leads to. Let the header through.
 - **Nothing published:** no port, so the Docker version and the host's firewall play no part. The
   routing service sits on the installation's internal ingress network, at the one address the API
   trusts.
