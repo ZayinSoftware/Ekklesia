@@ -57,8 +57,9 @@ may look, not what for.
   permissions, classes or periods are different kinds.
 - **A kind needn't be a field.** Who is on a team, or who was there on Sunday, is a kind like a phone number. What it says
   about somebody decides its class (0155 §1), not how it is stored.
-- **An id keeps its class and its record class for good,** up and down. The keys and the entries' periods hang on both. Another class
-  is another kind, with new fields and an upgrade step that moves the values. So a church can also go back to the version before.
+- **An id keeps its class and its record class for good,** up and down, from the first value stored or the first entry on. The keys and the
+  entries' periods hang on both. Another class is another kind, with new fields and an upgrade step that moves the values. So a church can
+  also go back to the version before. A version that failed before it stored anything binds nothing.
 - **A field names its kind,** and nothing that the kind says already. What stays on the field: its id, its key scope, exact
   lookup, its table and column, and whether Core may search it (§4). **A storage bucket** with files about people names its kind too.
 - A record class has the highest class of its kinds, and doesn't say it again.
@@ -66,7 +67,8 @@ may look, not what for.
   information gets it by a call of its own, which comes with 0157.
 - **A kind of another module** is written with its owner, `people:name`. A module lists those that its own answers can hold in
   `data.passesOn`, and only from modules it says it works with. It can't change what they are called or how they are classed.
-  **What it stores of them is its own:** a copy in its table has a kind of its own, and a place in its map (§3).
+  **What it stores of them is its own:** a copy in its table has a kind of its own, and a place in its map (§3). The kind says where it
+  comes from, as `"copyOf": "people:name"`, and Core refuses a lower class than the original's.
 - `public` and `operational` information has no kind. It isn't protected and isn't recorded (0155 §1).
 
 ### 2. Tasks
@@ -131,10 +133,15 @@ may look, not what for.
   - `recordIdColumn` is needed where a field stands in the table. Elsewhere a row is found by whom it is about.
   - If a row names two people, a field says whose key it is under. A record class for records about one person can't have two.
 - **Nothing drops out of the map unnoticed.**
-  - A module with kinds also lists its tables that are about nobody, as `"aboutNobody": ["roster_setting"]`. Core compares both with the
-    tables that are there before the module's code runs, and refuses one that is in neither. So a forgotten table stops the author, and isn't
-    found out when somebody asks for their information.
+  - A module with kinds also lists its tables that are about nobody, as `"aboutNobody": ["roster_setting"]`. A table that is in neither list
+    is refused. So a forgotten one stops the author, and isn't found out when somebody asks for their information.
   - An update can't leave out a table or a column of the map that is still in the database.
+  - **Both are checked without a database first,** from the package's own list of tables and its migrations: when the module is built, and
+    before an update is offered. Before the module's code runs, Core compares with the tables that are really there. Whose table one is, its
+    owner says (0153), and before that the longest matching name, removed modules included.
+  - **Core takes over a new map only once the change is decided** (0143 §6). Until then it compares. Otherwise an update that failed and was
+    undone would leave the old version refused, and the church without the module.
+  - **Going back (0143 §7) isn't an update.** The older version starts with its smaller map, and Core keeps the fuller one for requests.
 - **What may stand readable:** ids, links, times, states and numbers that queries need, as 0081 §1 has it. A readable name, text or
   address isn't one of these. It is a field with an exception (0081 §5).
 - **A link that says something `sensitive` by itself is sealed.** "Is in the recovery group", or "there is a pastoral note
@@ -178,7 +185,8 @@ routes.get("/people/:id", { permission: "people.contact.view", gives: ["contact-
   starting, and so does a kind that isn't in the manifest. A module without either says nothing for each route.
 - A route that hands over a file or a page to print also says `as: "export"` or `as: "print"`. Without it, it shows.
 - **Core refuses the opening already,** not only the answer, when a request opens a kind to `show`, `export` or `print` that its route doesn't
-  list for that. A job can't open anything to `show`.
+  list for that. In a capability its own `gives` counts, not that of the route that led to it. A job can't open anything to `show`. A file that
+  a job prepared has its entry when it is fetched, too (0155 §7).
 - **The cover is who and what, and Core finds the entries.** The module says whose information is in the answer, and which kinds. Core looks
   for a saved entry of this request for every one of these pairs.
   - An entry covers an answer only if its task's effect fits this way out. What was opened to `use` inside **never** covers showing it.
@@ -238,7 +246,8 @@ version says where that can be,** or that it can't:
 The review before an install or an update (0143 §9) shows, in plain words and with what is new marked:
 
 - a new kind, a kind of another module, or another purpose;
-- **another permission for reading a kind,** with who holds it now. Otherwise an update could show health notes to everyone who sees teams;
+- **another permission for reading a kind,** with who holds it now. Otherwise an update could show health notes to everyone who sees teams.
+  If the permission itself is new, the review says that nobody can read this kind until somebody is given it;
 - a new task, another effect, or more kinds in one;
 - a new service, or one that receives more, or that is no longer optional;
 - a longer period, more that is searched, and more that is stored readable;
@@ -254,8 +263,8 @@ to change, and that the people should learn of it first.
   history can be read when the module is gone. The table goes along in the history's copy off the server (0155 §11), or a restored
   history would hold ids that nobody can read.
 - **A person reads the words that were valid when it happened.** Renaming "See health notes" to "See profile" changes later entries only.
-- **An id is never used for something else.** Core refuses a kind that comes back under the same id with another class or record class, and a
-  task that comes back with another effect. What was removed keeps its id, and removing the module changes nothing in this.
+- **An id is never used for something else.** Once something was stored or recorded under it, Core refuses a kind that comes back with another
+  class or record class, and a task that comes back with another effect. What was removed keeps its id, and removing the module changes nothing in this.
 
 ### 9. How far each promise goes
 
@@ -277,8 +286,14 @@ to change, and that the people should learn of it first.
 - **Older versions load as before.** They have no call that opens protected information, so there is nothing to record. The Dashboard says
   about them "doesn't say whether it knows anything about people", and never "knows nothing".
 - **A module that has held information about people can't become silent again.** Once Core's mark for its first record is set (0154 §5), Core
-  doesn't start a version of it with an older manifest, whether it comes as an update, by going back or after a restore. Until then a church
-  can go back to such a version.
+  doesn't start a version of it with an older manifest, whether as an update or by going back. Until then a church can go back to such a
+  version. For this rule only:
+  - **the mark counts once the change that set it is decided.** An upgrade step can store the first record, and the start can fail after it.
+    The undo then brings back the old tables, which hold nothing new, and the old version has to start;
+  - **after a restore, the module's own mark in the restored database counts.** That a restored installation is never new (0154 §5) ends the
+    exceptions for setup, and says nothing about one module. Otherwise Signage couldn't start after any restore.
+
+  The exceptions of 0154 §5 stay over in both cases.
 - 0157 adds functions for a copy, an erasure and a restriction. They are code and not in the manifest. From the release that has them, Core
   doesn't start a module that has kinds and lacks them.
 - **No real person's information goes in because of this.** The four gates (0154 §16) stay.
@@ -303,14 +318,17 @@ example: a record with one encrypted field, one task, and an answer with its cov
 - An answer about Anna and Ben with an entry for Anna doesn't leave. Nor does one that rests on an entry for `use`, on another request's, or on
   another kind's. A route declared `"none"` can't open anything to show.
 - A module is removed, and Core finds every record of an invented person by the map alone, as many as the module found itself.
-- A module with a table that it doesn't name, and an update that leaves one out, don't start. The update is undone.
+- A module with a table that it doesn't name, and an update that leaves one out, are refused before they are offered. If such a version gets
+  as far as its start, it is undone.
+- **Whatever fails, the version before starts again:** after an update that changed only the map, after one whose upgrade step stored the
+  first record, and after a restore with modules that declare nothing.
 - An update that only changes a kind's permission shows that, with who could read it from then on.
 - A dump of the whole database, with a `sensitive` link in it, shows nowhere whom it is about: not in the module's tables, the keys' records,
   the directory or the entries, and not by putting them together.
 - A module comes back with one kind renamed, one with another class and one task with another effect: the history reads as before, and the last
   two are refused. An upgrade step's entries have their names too.
 - After a restore, an entry that came back from the copy still has its names.
-- A module that has held a record isn't started in a version with an older manifest.
+- A module that has held a record isn't started in a version with an older manifest, and its setup exceptions don't come back.
 - Any other module of version 8 to 11 starts and works as before, and the Dashboard doesn't say that it knows nothing about people.
 
 ## Consequences
