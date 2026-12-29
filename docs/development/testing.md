@@ -1926,10 +1926,12 @@ The release automation ([ADR 0070](../architecture/decisions/0070-one-workflow-r
   repository's own verifier, the pinned GitHub CLI, and the same test Sigstore instance: a clean module
   checkout that fetches the tool it pins with the workflow's own commands and runs it, a first
   release and later ones, a module Ekklesia does not list refused before anything is built, reruns,
-  one release at a time, one authorization per version, abandoning a version, and every refusal in
-  between. `tests/module-release-workflow.test.ts`, in `pnpm test`, checks the release workflow every
+  one release at a time, one authorization per version, abandoning a version, a release refused while
+  its environments would not ask the maintainer or would give the key to another branch (ADR 0159), and
+  every refusal in between. `tests/module-release-workflow.test.ts`, in `pnpm test`, checks the release workflow every
   module keeps a copy of (`scripts/module-release/release.yml`): which job holds which credential, in
-  which order, and that only the pinned release's code runs.
+  which order, that one approval stands before everything that writes or signs, and that only the pinned
+  release's code runs.
 
 ## The generic platform image and the reference deployment
 
