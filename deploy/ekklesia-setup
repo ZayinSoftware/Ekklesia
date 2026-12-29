@@ -2273,6 +2273,13 @@ command_open() {
   [[ -n "$address" ]] || address="$(ip -4 route get 192.0.2.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p')"
   valid_answer LISTEN_ADDRESS "$address" >/dev/null ||
     setup_sorry "This server's address on the church's network could not be found. Check its network connection."
+  # One at a time, with everything it started: its builder is nobody's but its own.
+  install -d -m 700 "$setup_home"
+  exec {setup_opening}>>"$setup_home/opening"
+  flock -n "$setup_opening" || {
+    say "Setup is being opened already. Waiting for that."
+    flock "$setup_opening"
+  }
   # Work under way goes on. Whoever comes next sees how far it is.
   ! setup_working || [[ "$(cat "$setup_home/checkout" 2>/dev/null)" == "$checkout" ]] ||
     setup_sorry "Setup is at work with another version. Run this again once it is done."
@@ -2280,7 +2287,6 @@ command_open() {
   setup_doing "Opening setup"
   revision="$(git -C "$checkout" rev-parse HEAD)" || setup_sorry "The installer's checkout has no commit."
   image="${SETUP_NAME}:${revision:0:12}"
-  install -d -m 700 "$setup_home"
   resolve_setup_instance
   docker_work_begins "$setup_home/docker-work" "$image" >/dev/null
   # What one that was ended in the middle left.
@@ -2300,6 +2306,7 @@ command_open() {
   setup_open_door "$code"
   say "done."
   setup_say_how "$address" "$code"
+  exec {setup_opening}>&-
 }
 
 # setup_build <image>: setup's own image, from exactly the commit being installed, like the platform's. In
@@ -2313,7 +2320,8 @@ setup_build() {
   printf '%s\n' "$name" | write_file "$setup_home/builder" 600 root:root
   docker buildx create --name "$name" --driver docker-container --driver-opt "image=${BUILDKIT_IMAGE}" >/dev/null &&
     git -C "$checkout" archive HEAD |
-    docker buildx build --builder "$name" --load --quiet --file deploy/setup-connector.Dockerfile --tag "$1" - >/dev/null || status=1
+    docker buildx build --builder "$name" --load --quiet --label org.ekklesia.build=setup \
+      --file deploy/setup-connector.Dockerfile --tag "$1" - >/dev/null || status=1
   setup_builder_forget
   return "$status"
 }
