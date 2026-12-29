@@ -593,6 +593,8 @@ export interface SetupState {
   readonly backups?: true;
   /** An owner had this opened from the Dashboard: a new kit then takes the old one, not a password. */
   readonly dashboard?: true;
+  /** Whether an address that opens from anywhere can be chosen (ADR 0160 §3). */
+  readonly anywhere?: true;
 }
 
 /** Backups that stayed where they were when the next ones went elsewhere, and what opens them. */
@@ -647,7 +649,8 @@ export function readSetupState(value: unknown): SetupState | undefined {
   const given = record(value) ?? {};
   const { address, backup, details, heard, job, minutes, old, place, problem, reach, since } =
     given;
-  const { backups, change, dashboard, home, installed, newer, stage, step, waits } = given;
+  const { anywhere, backups, change, dashboard, home, installed, newer, stage, step, waits } =
+    given;
   const earlier = readEarlier(given.earlier);
   if (!(STAGES as readonly unknown[]).includes(stage)) {
     return undefined;
@@ -677,6 +680,7 @@ export function readSetupState(value: unknown): SetupState | undefined {
     ...(isYes(installed) ? { installed: true } : {}),
     ...(isYes(backups) ? { backups: true } : {}),
     ...(isYes(dashboard) ? { dashboard: true } : {}),
+    ...(anywhere === true ? { anywhere } : {}),
   };
 }
 
