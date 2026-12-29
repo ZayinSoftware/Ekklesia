@@ -521,10 +521,12 @@ export interface SetupState {
   readonly backup?: string;
   /** Whether the server that backup is from still answers. */
   readonly old?: "off" | "running";
+  /** Whether an address that opens from anywhere can be chosen (ADR 0160 §3). */
+  readonly anywhere?: true;
 }
 
 export function readSetupState(value: unknown): SetupState | undefined {
-  const { address, backup, details, job, old, place, problem, reach, stage, step } =
+  const { address, anywhere, backup, details, job, old, place, problem, reach, stage, step } =
     record(value) ?? {};
   if (!(STAGES as readonly unknown[]).includes(stage)) {
     return undefined;
@@ -543,6 +545,7 @@ export function readSetupState(value: unknown): SetupState | undefined {
     ...(line(120)(place) ? { place: String(place) } : {}),
     ...(isMoment(backup) ? { backup } : {}),
     ...(old === "off" || old === "running" ? { old } : {}),
+    ...(anywhere === true ? { anywhere } : {}),
   };
 }
 

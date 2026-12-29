@@ -93,6 +93,7 @@ USAGE
 #   place             where backups go, as the person knows it
 #   backup, old       when the backup was made that is brought back, and whether the server it is from
 #                     still answers: running | off
+# And `anywhere`, when the page may offer an address that opens from anywhere.
 readonly SETUP_FACTS="stage job step problem details reach address place backup old"
 
 setup_fact() { marker_get "$setup_home/state" "$1"; }
@@ -126,8 +127,27 @@ setup_show() {
       setup_json_text "$value"
       separator=,
     done
+    ! setup_anywhere || printf '%s"anywhere":true' "$separator"
     printf '}\n'
   } | write_file "$setup_run/door/state.json" 640 "root:${SETUP_USER}"
+}
+
+# setup_anywhere: whether an address that opens from anywhere can be chosen: it comes with the release that
+# has the checks for one, and until then only a development build has it, to be tried with invented
+# information (ADR 0160 §3). The installer refuses one too.
+setup_anywhere() { [[ ! -f "$setup_home/release" ]]; }
+
+# setup_asks_anywhere: whether the request is about such an address, as a new one. What the address of an
+# installation needs, here or in a backup, is not.
+setup_asks_anywhere() {
+  local at
+  at="$(setup_fact stage) $(setup_fact reach)"
+  case "${asked[ask]} ${asked[reach]-} ${asked[open]-}" in
+  "reach cloudflare "* | "reach router "* | "reach tunnel "* | "reach server anywhere") return 0 ;;
+  "cloudflare "*) [[ ! "$at" =~ ^(found|stopped)\ cloudflare$ ]] ;;
+  "router "* | "ports "*) [[ "$at" != "found router" || "${asked[address]}" != "$(setup_backup_fact hostname)" ]] ;;
+  *) return 1 ;;
+  esac
 }
 
 # setup_json_text <text>: as JSON, on one line, with anything that is not printable taken out.
@@ -184,6 +204,11 @@ command_request() {
     setup_refuse busy >&"$setup_socket"
     return 0
   }
+  # The page doesn't offer it. A request that was put together by hand is not a way around that.
+  if setup_asks_anywhere && ! setup_anywhere; then
+    setup_refuse request >&"$setup_socket"
+    return 0
+  fi
   "request_${asked[ask]//-/_}" >&"$setup_socket"
 }
 
