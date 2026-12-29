@@ -28,11 +28,10 @@ well() {
   made="$(docker ps --all --format '{{.Names}} {{.State}} {{.Status}}')" || no "Docker doesn't say what runs"
   here="$(sed -nE 's/^(ekklesia-main[^ ]*)-postgres-1 running .*/\1/p' <<<"$made")"
   [[ -n "$here" && "$here" != *$'\n'* ]] || no "not one installation runs, but: ${here:-none}"
-  for one in api audit object-storage postgres; do
+  for one in api audit object-storage postgres routing; do
     grep -qE "^${here}-${one}-1 running Up .*\(healthy\)$" <<<"$made" || no "${one} is not well"
   done
-  # These two say nothing of their health.
-  grep -qE "^${here}-proxy-1 running Up [^(]*$" <<<"$made" || no "the proxy doesn't run"
+  # This one says nothing of its health.
   [[ ! -f "$root/etc/ekklesia/${here#ekklesia-}/backup/compose.env" ]] ||
     grep -qE "^${here}_backup-rest-server-1 running Up [^(]*$" <<<"$made" || no "the backup service doesn't run"
   ! grep -E "^${here}[-_]" <<<"$made" | grep -vE ' running Up ([^(]*|.*\(healthy\))$| exited Exited \(0\) ' ||

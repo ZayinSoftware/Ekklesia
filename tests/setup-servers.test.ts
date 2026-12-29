@@ -120,7 +120,8 @@ describe("what the runs take for proven", () => {
     "ekklesia-main-audit-1 running Up 2 minutes (healthy)",
     "ekklesia-main-object-storage-1 running Up 2 minutes (healthy)",
     "ekklesia-main-postgres-1 running Up 2 minutes (healthy)",
-    "ekklesia-main-proxy-1 running Up 2 minutes",
+    "ekklesia-main-routing-1 running Up 2 minutes (healthy)",
+    "ekklesia-main-announce-1 running Up 2 minutes (healthy)",
     "ekklesia-main_backup-rest-server-1 running Up 2 minutes",
     "ekklesia-main-provision-1 exited Exited (0) 2 minutes ago",
   ];
@@ -236,7 +237,7 @@ describe("what the runs take for proven", () => {
       ["-api-", "api is not well"],
       ["-audit-", "audit is not well"],
       ["-object-storage-", "object-storage is not well"],
-      ["-proxy-", "the proxy doesn't run"],
+      ["-routing-", "routing is not well"],
       ["_backup-", "the backup service doesn't run"],
     ] as const) {
       says({ containers: without(service) });
@@ -254,6 +255,12 @@ describe("what the runs take for proven", () => {
     expect(is("well")).toMatch(/^no: Doctor doesn't find it ready/u);
     says({}, ["doctor"]);
     expect(is("well")).toMatch(/^no: Doctor doesn't pass it/u);
+    // The services are the ones that the installer starts, by the names it gives them.
+    const made = `${await read("deploy/compose.yaml")}${await read("deploy/ekklesia-install")}`;
+    for (const service of ["api", "audit", "object-storage", "postgres", "routing"]) {
+      expect(made).toMatch(new RegExp(`^  ${service}:$`, "mu"));
+    }
+    expect(await read("deploy/compose.backup.yaml")).toMatch(/^ {2}rest-server:$/mu);
     // What Doctor has to pass is what the installer asks of it.
     const [, gate] =
       /^readonly DOCTOR_GATE="(.*)"$/mu.exec(await read("deploy/ekklesia-install")) ?? [];
