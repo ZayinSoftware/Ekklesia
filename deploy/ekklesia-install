@@ -16254,12 +16254,26 @@ move_goes_on() {
   move_claims_done
 }
 
+# refuse_another_alive: the share answers, holds a note that can't be read, and another server gives signs of
+# life there.
+refuse_another_alive() {
+  local seen
+  seen="$(
+    trap 'claims_close || true' EXIT
+    claims_open "$(recorded_backup share)" "$(backup_credentials_file)" && claims_read && ((claim_unchecked)) &&
+      claims_another_alive && echo yes
+  )" || true
+  [[ -z "$seen" ]] ||
+    die "another server still gives signs of life on the backup share, whose notes of who is in charge of this installation can't be read here. Switch that server off, wait three minutes, then run this again. Nothing was changed."
+}
+
 # refuse_unfinished_move: an install run goes on with what a move, or its cancel, left stopped here only when
 # the claims, as they are now, show that this server is in charge (ADR 0136 §1). When they can't be read, a
-# person who knows that no other server runs says so (--old-server-off).
+# person who knows that no other server runs says so (--old-server-off), unless the share shows that one does.
 refuse_unfinished_move() {
+  [[ -n "$(recorded_move state)" ]] || return 0
+  ((!claims_old_off)) || refuse_another_alive
   case "$(recorded_move state)" in
-  "") return 0 ;;
   cancelling)
     if ((claims_old_off)) && ! (move_claims_read) >/dev/null 2>&1; then return 0; fi
     move_goes_on
