@@ -92,7 +92,7 @@ secrets() {
   [[ -s "$work/generated" ]] || no "the installation's own passwords can't be read"
   cat "$work/generated" >>"$work/known"
   # An empty line would be found in everything.
-  ! grep -q '^$' "$work/known" || no "nobody said what to look for"
+  ! grep -q '^$' "$work/known" || no "one of what to look for is empty"
 
   # look <what it is> <command ...>: whether what that says has one of them.
   look() {
