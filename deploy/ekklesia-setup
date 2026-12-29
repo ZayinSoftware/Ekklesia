@@ -2841,15 +2841,25 @@ setup_told() { printf '%s/told' "$(setup_directory)"; }
 setup_tell() { write_file "$(setup_told)/$1" 640 root:1000; }
 setup_told_nothing() { rm -f -- "${setup_states:?}"/*/setup/told/[0-9a-f]*; }
 
-# command_dashboard <instance>. One that was asked a while ago is nobody's any more: this server was off, or
-# was not listening. What was asked goes first, whatever comes of it, so it never starts this again.
+# command_dashboard <instance>. The newest of what was asked is the one the API waits for. One that was asked a
+# while ago is nobody's any more: this server was off, or was not listening. What is there goes first,
+# whatever comes of it, so it never starts this again; and nothing else goes: one that comes meanwhile
+# starts this once more.
 command_dashboard() {
-  local id told
+  local id="" told now one
+  local -a there=()
   require_root
   told="$(setup_told)"
-  id="$(find "$(setup_asked)" -mindepth 1 -maxdepth 1 -type f -mmin "-$SETUP_DASHBOARD_MINUTES" -printf '%T@ %f\n' |
-    sort -rn | sed -n -E 's/^[0-9.]+ ([0-9a-f]{32})$/\1/p' | sed -n 1p)"
-  find "$(setup_asked)" -mindepth 1 -delete
+  now="$(date +%s)"
+  mapfile -d '' -t there < <(find "$(setup_asked)" -mindepth 1 -maxdepth 1 -printf '%T@ %y %f\0' | sort -z -rn)
+  for one in "${there[@]}"; do
+    if [[ -z "$id" && "$one" =~ ^([0-9]+)[0-9.]*\ f\ ([0-9a-f]{32})$ ]] &&
+      ((now - BASH_REMATCH[1] < 60 * SETUP_DASHBOARD_MINUTES)); then
+      id="${BASH_REMATCH[2]}"
+    fi
+    # Its name is all after the second space, whatever is in it.
+    rm -rf -- "$(setup_asked)/${one#* ? }"
+  done
   [[ -n "$id" ]] || return 0
   install -d -m 700 "$setup_home" "$setup_home/logs"
   setup_log="$setup_home/logs/$(date -u +%Y%m%dT%H%M%SZ)-dashboard.log"

@@ -2936,6 +2936,22 @@ printf 'kind=release\\nversion=0.2.13\\n' >"$etc_directory/composition"
       expect(await readdir(path.join(work, "state", "setup", "told"))).toEqual([]);
     });
 
+    it("leaves one that comes meanwhile for the next time, which is at once", async () => {
+      const later = "d".repeat(32);
+      await writeFile(asked(ID), "");
+      await writeFile(asked("not one\nof them"), "");
+      // Another is asked right after this looked, before anything is taken away.
+      const result = await run(
+        `${HERE}\n${RELEASE}\nrm() { [[ "$*" != *setup/asked/* ]] || touch "$WORK/state/setup/asked/${later}"; command rm "$@"; }\nsetup_main dashboard main`,
+      );
+      expect(result.code, result.err).toBe(0);
+      expect(await read("opened")).toBe(`open --release 0.2.13 --tell ${ID}\n`);
+      expect(await readdir(path.join(work, "state", "setup", "asked"))).toEqual([later]);
+      expect((await dashboard()).code).toBe(0);
+      expect(await read("opened")).toBe(`open --release 0.2.13 --tell ${later}\n`);
+      expect(await readdir(path.join(work, "state", "setup", "asked"))).toEqual([]);
+    });
+
     it("opens on one that was installed at a terminal, which setup has never seen", async () => {
       await rm(path.join(work, "home"), { recursive: true });
       await writeFile(asked(ID), "");
