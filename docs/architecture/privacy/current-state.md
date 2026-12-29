@@ -153,7 +153,8 @@ These are true today, and most stay true when everything here is built:
 7. **A module's statement about itself is a statement,** wherever Core can't check it.
 8. **Whoever has the whole database can compare times.** What is written about people, and whom a sensitive link is about, can't be read in it.
    But where a readable row and an entry have the same minute, it can be worked out for some people *that* something sensitive is kept about
-   them ([0156 §3](../decisions/0156-modules-say-what-they-know-about-people.md)).
+   them, and from the names of kinds, tables and groups also what kind of thing, such as belonging to a recovery group. What a note says can't
+   ([0156 §3](../decisions/0156-modules-say-what-they-know-about-people.md)).
 
 ## Defects found
 

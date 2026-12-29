@@ -156,6 +156,14 @@ may look, not what for.
   - **A record class is sealed as a whole, or not at all.** If one `about` in it is `sensitive` or `safeguarding`, Core refuses a readable one in all
     its tables. What may stand readable goes into another record class. Two tables of one class share a person's key, so a readable link in
     one would give away the sealed one in the other. **This too stays so for good,** from the first value stored.
+  - **Every value in it also says that the link exists.** The phone number that somebody left for the recovery group is no ordinary phone
+    number. So in such a record class
+    - Core refuses every kind of a lower class than the link's, whether on a field, a column or a file;
+    - opening a value or a file takes the permission for the link's kind as well as for its own, and the entry names both. The link's
+      kinds are those of `about` at its table and at the tables that one is part of. Core knows them from the map. A task, a `gives`
+      or a cover that names only the value's kind is refused;
+    - the same goes for a row that the module finds itself, with a token: its `disclose` (0155 §1) names both;
+    - Core's search finds nothing there (§4).
   - **Nor does it stand elsewhere, and nothing else leads there.** See "What a copied database shows of a sealed link", below.
   - **There is no exception.** With one, a module would need two queries for everything it finds by the link, and each change of mind
     would need every key of that class again.
@@ -203,24 +211,41 @@ database at once, and for the names of the stored files:
 - **What stays visible, and is allowed:**
   1. that somebody, not who, has three records in one record class, with their times and sizes;
   2. that somebody, not who, has all the entries under one reference, of every module, with kinds, tasks and times, and which entries were made
-     in one request (0155 §3, §4).
-- **What can still be worked out, by comparing times and the order in which rows stand.** If somebody was put on a team at 14:05, and that row
-  names them readable, then the entry from 14:05 may be theirs, and with it the reference of their other entries. With enough such moments,
-  whoever has the whole database can find **that** something sensitive is kept about some people, but not what it says. This is why it is called
-  pseudonymous and not anonymous, and Ekklesia promises no more than that.
+     in one request (0155 §3, §4);
+  3. **the words for all this, and they mean something:** the names of the module, its tables, record classes, kinds and tasks, and which
+     group, place or event an id stands for. So it is there to read that somebody, not who, is in the recovery group. Most of these words
+     are in the module's package anyway, for everyone.
+- **What can still be worked out: about some people that something sensitive is kept, and also what kind of thing it is.** No value leads
+  there. But times do, the order in which rows stand, small numbers, sizes, and what somebody knows already. If somebody was put on a team
+  at 14:05, and that row names them readable, then the entry from 14:05 may be theirs, and with it the reference of all their entries.
+  One of those may say "Recovery group". So **whoever has the whole database can find out about some people that they are in the recovery
+  group,** without any value that says so. Nobody can say about how many. It gets easier the more is recorded about somebody, and the
+  smaller the church or the group is.
+- **So this is the promise, and no more:** no readable link, no value that leads to the person, and no reading what stands in a sealed field,
+  such as the text of a note. It isn't that nothing sensitive can be inferred. That is why it is called pseudonymous and never anonymous, and
+  neither Ekklesia nor a module says more to a church or to a person. What helps against the rest is that nobody gets the whole
+  database: backups are encrypted, and few people can reach the server
+  ([who can reach what](../privacy/design-and-threat-model.md#1-who-can-reach-what)).
 - **Erasing needs no readable link.** Core makes the token from the person's id with the installation's keys, also when the module is gone, and
   destroys exactly the keys that carry it.
 
 ### 4. Which fields Core may search
 
-`"search": true` on a field lets Core's own search open it in memory (0155 §1). Core refuses it unless
+`"search": true` on a field lets Core's own search open it in memory (0155 §1). **A hit says more than the value: that this person has
+such a record.** So what counts is everything that a hit says, not only the field's own class. Core refuses `search` unless
 
 - its kind is `personal`. `sensitive` and `safeguarding` information never enters that memory;
+- the kinds of `about` are `personal` too, at its table and at every table that one is part of, and **its record class has no sealed
+  link.** In a record class with one nothing is searched, whatever the field would be elsewhere. Changing that takes a decision of its own;
 - it stands under the key of a person, so that each hit is somebody who can be named in the entry;
 - it stands in one column, and
 - its records aren't about children.
 
-The review shows it, because it is an exception to 0081 §12.
+**A hit is given out as all that it says.** The search's task lists the field's kind and those of `about`. Core asks for the permission for each of
+them, and the entry names them all for everybody it found. So somebody who may read phone numbers, but not who is on a team, can't search
+the team's phone numbers.
+
+The review shows it, with what a hit says, because it is an exception to 0081 §12.
 
 ### 5. What each answer can give out
 
@@ -325,9 +350,10 @@ to change, and that the people should learn of it first.
 
 | | What |
 | --- | --- |
-| **Refused by Core** | A release without a declared task, kind or permission. An answer whose cover names a person or a kind without a saved entry. A file whose cover leaves out somebody whom its record names. A route that doesn't say what it gives. A table that is neither in the map nor said to be about nobody. A record class with sealed and readable links. A manifest that contradicts itself. Search over what may not be searched |
+| **Refused by Core** | A release without a declared task, kind or permission. An answer whose cover names a person or a kind without a saved entry. A file whose cover leaves out somebody whom its record names. A route that doesn't say what it gives. A table that is neither in the map nor said to be about nobody. A record class with sealed and readable links, or with a kind of a lower class than its sealed link. An opening or a search without the permission for what the record's existence says. A manifest that contradicts itself. Search over what may not be searched, or in a record class with a sealed link |
 | **Tested by the test kit** | An answer that holds somebody its cover leaves out. A grant or an audit record that leads to a sealed link. A value in a log, an error, a live update or a temporary file. A record that the map doesn't find, or that is left after erasing. An answer without `no-store` |
-| **Shown as the module's word** | Purposes, what a service learns and keeps, whether people appear in content, whether records are about children, that a table or a readable column says nothing about anybody |
+| **Shown as the module's word** | That a kind's class fits what it says, and what a record's existence says. Purposes, what a service learns and keeps, whether people appear in content, whether records are about children, that a table or a readable column says nothing about anybody |
+| **Not promised** | That whoever has the whole database can't work out something sensitive about anybody from words, times and numbers (§3) |
 | **Not possible while modules run in Core's process** (0084) | To notice a harmful module that opens a connection it doesn't list, or names the wrong person |
 
 - **A name can be misleading.** Core can't tell that "See profile" opens a health note. The kind's class and the review are what helps, and for
@@ -380,8 +406,8 @@ to change, and that the people should learn of it first.
 | 51 or 53b | What waits to be destroyed is sealed |
 | 53b | Sealed links: the token as the key's subject, written with the value |
 | 53c | The table of names, which version ran, and the entries' own request number. The marks and the maps go into the copy with them, and one function brings together what survived a restore. The copy itself comes with Stage 2.5b |
-| 53d | §2 and §5 in the calls, the refusal until the door is open, the refusal of grants, and the test kit. The first release with any call has 53c too |
-| 53e | §4 in the search |
+| 53d | §2 and §5 in the calls, both kinds where a record's existence is sensitive (§3), the refusal until the door is open, the refusal of grants, and the test kit. The first release with any call has 53c too |
+| 53e | §4 in the search: what a hit says, and its permissions |
 | 54 | Files: `files`, the comparison before delivery, and the test with a removed module |
 | 48a | What the map is for (0157). Finding a household's members with the module gone means opening that field for everybody, which is slow and rare |
 
@@ -409,7 +435,23 @@ example: a record with one encrypted field, one task, and an answer with its cov
   these records themselves. The test takes the whole dump and the names of the files, starts at each of these links, and follows every equal
   value from row to row, except those that §3 says everybody shares. It may reach a group and its leader. It never reaches this person's id,
   name, address or Account. It does find that the records of one record class belong together, and not that the two classes do.
+- **What the words and times give away is tried, and not assumed.** An invented church, a large one and one of forty people, with months of
+  ordinary use and names that mean something: a recovery group, a grief group with three members, pastoral notes, tasks like "See who is in
+  the recovery group". The same people are on teams, at events and in the history. Whoever tries has the dump, the names of the files and the
+  modules' packages, and nothing else.
+  - Everything readable in a row that belongs to a sealed link is listed with what it says, the words included. The list is what §3 names. Anything
+    new in it fails the test until §3's list is decided again.
+  - By equal values and words alone, nobody is named.
+  - Then times, order, numbers and sizes are used too, and it is counted for how many people the attempt finds that something sensitive is kept,
+    and for how many what kind. **Zero isn't expected.** The method and the numbers stand in the guide for authors, and are made again
+    whenever the list changes.
 - A record class with one sealed and one readable link is refused, and so is making one sealed that has stored something.
+- **A harmless field beside a sensitive link.** A recovery group's record class has a phone number, in the table with the link and in one that is part
+  of it. Declared `personal` it is refused, and so is `search` on it with any class. Declared `sensitive`, somebody who may read it, but not
+  who is in the group, gets it by no way: not by opening, by a token, by a file or by a capability. With both permissions the entry names both
+  kinds, and an answer whose cover names only the phone number doesn't leave.
+- **A search in an ordinary record class whose link has a permission of its own:** without that permission the search is refused, in the same way
+  whether the number exists or not. With it, the entry names both kinds for everybody found.
 - Erasing that person with the module gone destroys exactly their keys, and nobody else's.
 - **A module with files is removed** (task 54). Core finds every one of a person's files by the map, also one about three people, also after going back to a
   version with a smaller map. Each ends or stays as its record and a legal hold say. A file without a row, a cover that forgets one of the three,
@@ -427,7 +469,8 @@ example: a record with one encrypted field, one task, and an answer with its cov
 - **Roster and People declare differently from what they planned:** the permission stands on the kind, and "who is on which team" is a
   kind with a map.
 - A pastoral module can't leave readable links from notes to people. Finding them by token costs an extra column. It decides by itself who
-  sees something for belonging to such a group, and can't use grants for that.
+  sees something for belonging to such a group, and can't use grants for that. Nothing in such a record class can be searched by Core, not
+  even a phone number, and everything in it is at least `sensitive`. A person's ordinary phone number stays in People.
 - The church sees one page for each module with what it knows about people, why, for how long, and who else gets it. That is also what
   its privacy notice is put together from. The church reviews it. Ekklesia doesn't claim that it is complete.
 
@@ -443,9 +486,12 @@ example: a record with one encrypted field, one task, and an answer with its cov
 - **Scan content for names.** Rejected: 0154 §3. It would be wrong often, and a promise that can't be kept.
 - **Leave every link readable,** as 0081 has it. Rejected for `sensitive` ones: the link is the information.
 - **Let a church allow such a link by an exception,** as for a field. That was the first draft. Rejected: it costs more than sealing always.
-- **Seal module, kind and task in the entries about sensitive information,** so that comparing times shows even less. Not now: the class has to stay
-  readable for the periods, so it would still show that something sensitive was opened, and the times would still lead there. It comes back
-  if the review from outside or the lawyer asks for it.
+- **Seal the words too:** module, kind and task in the entries about sensitive information, and the names of groups. Not now, because it would hide
+  little. The class has to stay readable for the periods. The module's own row from the same moment stands in a table whose name says what it
+  is, and that name can't be sealed. A group's name is often on the church's website. So the limit is stated instead (§3). It comes back if the
+  attempt above, the review from outside or the lawyer shows that it is needed.
+- **Decide about search by the field's class alone.** An earlier draft. Rejected: in a recovery group's records a hit on a harmless field says the
+  sensitive thing.
 - **Let a module store protected information while it starts, and forget the mark if the update fails.** An earlier draft. Rejected: then an entry
   or something sent could outlive the record that it was about.
 - **After a restore, believe only the restored database's marks.** An earlier draft. Rejected: an old backup can't know what came after it.
@@ -458,5 +504,6 @@ example: a record with one encrypted field, one task, and an answer with its cov
 Approving this decision also approves one rule that is stricter than 0081: **a link that says something sensitive about a person never
 stands readable** (§3). It costs a pastoral or groups module some work, and nothing that exists today.
 
-It has a limit. Whoever has the whole database can't read whom such a link is about, but by comparing times can work out for some people that
-something sensitive is kept about them. What it says stays encrypted.
+It has a limit. Whoever has the whole database can't read whom such a link is about. But by comparing times and names they can work out for some
+people that something sensitive is kept about them, and what kind of thing, such as that they are in the recovery group. The text of a note
+stays encrypted.

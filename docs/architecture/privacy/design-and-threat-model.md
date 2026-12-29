@@ -50,7 +50,7 @@ replace either.
 | Someone who gives out roles | `sensitive` and `safeguarding`: no, once the owner bypass ends (task 27). **Directory and contact details: today's rules let them give themselves the permission.** Then: only when somebody independent agrees (0154 §5) | ADR 0078 keeps administration away from the protected levels. The directory and contact details have ordinary (`internal`) permissions |
 | An installed module | **Everything the API can** | Nothing technical. Trust in who made and reviewed it |
 | Whoever runs the server | **Everything** | Nothing. For a church at home that is someone it chose |
-| Someone with only the database | Accounts' names and sign-in addresses, times, and which records belong together. Not the encrypted fields: contact details, households, and names in People | The key isn't in the database |
+| Someone with only the database | Accounts' names and sign-in addresses, times, and which records belong together. Not the encrypted fields: contact details, households, and names in People. **For some people they can work out something sensitive,** such as that they are in a recovery group: no value says so, but times and the names of kinds and groups can (0156 §3) | The key isn't in the database |
 | Someone with only the backup place, or the place for the history's copy | Nothing but sizes and times | Both are encrypted. The keys are elsewhere |
 | Someone with the recovery kit and a backup | **Everything** | The kit is the church's to keep safe |
 | Cloudflare, where its tunnel is used | **All traffic, in clear** | Nothing. Other ways in don't have this |
@@ -203,6 +203,9 @@ rule for all, and the proof that nothing was changed doesn't need its content.
 | **What each route, capability and file gives out,** or "none" | Refuses an answer in which somebody has no saved entry |
 | **What outside services receive,** where they are, how long they keep it | Shows it, and refuses a task that sends more. **Can't stop** a connection that isn't listed |
 | **Where people can appear in what others write** | Shows it, and lists the place in requests |
+
+A link that says something sensitive by itself never stands readable. Everything beside it counts as sensitive too, takes the permission for
+the link as well, and isn't searched. That is no promise that nothing can be inferred (§1).
 
 An update that changes any of this shows it before anybody agrees. The names a module had stay readable in the history for good, and
 no later version can rewrite them.
@@ -580,6 +583,8 @@ people in tests are **invented**; and what no test can show is written down as s
 | The longer history doesn't win by its length | Restore with two places whose histories are both whole and valid and part at one entry, the wrong one longer. With an anchor that fits one: that one is taken. Without, or with anchors for both: both are kept, the rest is marked as disputed, nothing opens, and nobody gets access back from either. A place that only lags behind stops nothing |
 | A long interruption is told as it was | Stop copying for ten days. After the limit send in forms, change a permission, hand in a station's journal, refuse openings. Then lose the server: the gap says ten days, its number is "not known" after the newest seal that left, and nothing says "three days at most" |
 | The directory gives nobody away | A dump of the database: no person's id is readable in it, also not together with the entries and the keys' records of protected links |
+| What names and times give away is known | An invented church with a recovery group, a small one too. Try to name its members with the dump alone: by equal values nobody, with times and numbers so many. The number is written down, not hidden |
+| A harmless field gives no sensitive link away | A phone number in the recovery group's records: refused as `personal`, never searched, and closed to whoever may not see the group |
 | What waits isn't lost by a restore | With entries waiting: restore, undo an update, set up again. They are saved first, or the gap is recorded |
 | A restore brings nothing back that was taken back | After the backup: end somebody's access, withdraw a readable field, replace a keyholder, erase a person. Restore, with the copy and without it. All of it stays ended, or waits for a new yes |
 | Recording here goes on, or nothing opens | Break the local entry an hour after copying failed and an hour after the limit, also with emergency access and on a station that can't write its journal |
