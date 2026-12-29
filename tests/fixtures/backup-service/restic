@@ -113,6 +113,13 @@ init*)
   ;;
 "snapshots "*)
   open
+  if [[ " $* " == *" --tag ekklesia-run="* ]]; then
+    # One run's: whether the repository has it, `runs/<run>`.
+    run="$*"
+    run="${run##*--tag ekklesia-run=}"
+    [[ ! -f "$repository/runs/${run%% *}" ]] || printf '[{"id":"%s"}]\n' "$(cat -- "$repository/runs/${run%% *}")"
+    exit 0
+  fi
   printf '['
   first=1
   for snapshot in "$repository"/snapshots/*; do

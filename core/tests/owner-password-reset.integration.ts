@@ -16,7 +16,7 @@ import {
   type OwnerPasswordResetInput,
   resetOwnerPassword,
 } from "../src/identity/owner-password-reset.js";
-import { isOwnerSignIn } from "../src/identity/owner-sign-in-check.js";
+import { isOwnerSignIn, isPasswordOf } from "../src/identity/owner-sign-in-check.js";
 import type { PasswordInstallationContext } from "../src/identity/password-policy.js";
 import { identityAdapterSchema } from "../src/identity/schema.js";
 import {
@@ -609,6 +609,14 @@ describe.sequential("whether a sign-in is a platform owner's (ADR 0135 §8)", ()
       expect(await is("u_bo@example.test", oldPassword)).toBe(false);
       expect(await is("u_cy@example.test", oldPassword)).toBe(false);
       expect(await is("nobody@example.test", oldPassword)).toBe(false);
+      // An owner who is signed in already is asked for the password alone, and it is their own.
+      const isOf = (accountId: string | undefined, password: string) =>
+        within(isPasswordOf(place.db, accountId, password));
+      expect(await isOf("u_ada", oldPassword)).toBe(true);
+      expect(await isOf("u_ada", newPassword)).toBe(false);
+      for (const account of ["u_cy", "u_nobody", undefined]) {
+        expect(await isOf(account, oldPassword)).toBe(false);
+      }
       expect(await snapshot(place.owner)).toEqual(before);
       expect(await head(place.owner)).toBe(start);
 

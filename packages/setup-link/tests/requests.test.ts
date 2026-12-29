@@ -60,8 +60,13 @@ describe("what the page may ask", () => {
       { ask: "run", run: RUN },
       { ask: "old" },
       { ask: "switched-off" },
+      { ask: "place-gone" },
       { ask: "anyway" },
       { ask: "restore" },
+      { ask: "address", name: "hope", reach: "church" },
+      { ask: "address", name: "app", reach: "cloudflare", zone: "gracechurch.example" },
+      { address: "app.gracechurch.example", ask: "address", reach: "tunnel", token: TOKEN },
+      { ask: "same-address" },
       { address: "app.grace.lan", ask: "network" },
       { address: "app.grace.lan", ask: "reach", reach: "network" },
       { address: "app.grace.lan", ask: "reach", open: "church", reach: "server" },
@@ -94,6 +99,11 @@ describe("what the page may ask", () => {
       { ask: "reach", reach: ["trial"] },
       { ask: "reach", reach: "toString" },
       { ask: "reach", reach: "church" },
+      // A trial's address is the server's own.
+      { ask: "address", reach: "trial" },
+      { ask: "address", reach: "church" },
+      { ask: "address", name: "church", reach: "church", run: RUN },
+      { ask: "same-address", name: "church" },
       { ask: "reach", name: "church", reach: "trial" },
       { ask: "again", name: "church" },
       { ask: "reach", name: "app", reach: "cloudflare" },
@@ -293,6 +303,15 @@ describe("what the server says", () => {
     }
   });
 
+  it("is the address a backup had, where it gets another", () => {
+    const found = { address: "https://hope.local", stage: "found" };
+    expect(arrives({ ...found, was: "https://grace.local" })).toEqual({
+      ...found,
+      was: "https://grace.local",
+    });
+    expect(arrives({ ...found, was: "javascript:alert(1)" })).toEqual(found);
+  });
+
   it("is what a server with its installation is, and how long a move of it takes", () => {
     const since = "2026-12-26T16:10:00Z";
     expect(arrives({ minutes: "20", since, stage: "plan" })).toEqual({
@@ -303,6 +322,38 @@ describe("what the server says", () => {
     expect(arrives({ minutes: "0x20", since: "today", stage: "moved" })).toEqual({
       stage: "moved",
     });
+    expect(arrives({ backups: "yes", dashboard: "yes", stage: "server" })).toEqual({
+      backups: true,
+      dashboard: true,
+      stage: "server",
+    });
+    expect(arrives({ dashboard: "no", stage: "server" })).toEqual({ stage: "server" });
+    expect(arrives({ stage: "working", waits: "yes" })).toEqual({
+      stage: "working",
+      waits: true,
+    });
+  });
+
+  it("is what is new about its backup place, and what opens the places before it", () => {
+    const until = "2026-12-26T08:00:00Z";
+    const earlier = `2 ${until} disk.example.org/church,records ${until} 192.168.1.40/backups`;
+    expect(arrives({ change: "left", earlier, home: "yes", stage: "stopped" })).toEqual({
+      change: "another",
+      earlier: [
+        { kit: 2, place: "disk.example.org/church", until },
+        { place: "192.168.1.40/backups", until },
+      ],
+      home: true,
+      stage: "stopped",
+    });
+    expect(arrives({ change: "same", newer: "//disk/church", stage: "found" })).toEqual({
+      change: "same",
+      newer: "//disk/church",
+      stage: "found",
+    });
+    for (const wrong of ["", "1", `1 today disk/church`, `1 ${until}`, `1 ${until} a b`]) {
+      expect(arrives({ earlier: wrong, stage: "server" })).toEqual({ stage: "server" });
+    }
   });
 
   it("names the backup place, when there is one", () => {

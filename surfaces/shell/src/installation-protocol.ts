@@ -496,6 +496,8 @@ export interface InstallationSystem {
   readonly modules: readonly SystemModule[];
   readonly backups: SystemBackups;
   readonly certificates: { readonly state: SystemCertificatesState; readonly validUntil?: string };
+  /** Whether this server can open the guided setup from here (ADR 0135 §8). */
+  readonly setup: boolean;
 }
 
 /** A plain object holding every required key, and no key outside required and optional. */
@@ -576,8 +578,19 @@ function parseSystemBackups(value: unknown): SystemBackups {
 }
 
 export function parseInstallationSystem(value: unknown): InstallationSystem {
-  const record = exact(value, ["version", "channel", "modules", "backups", "certificates"]);
-  if (!Array.isArray(record.modules) || record.modules.length > 500) {
+  const record = exact(value, [
+    "version",
+    "channel",
+    "modules",
+    "backups",
+    "certificates",
+    "setup",
+  ]);
+  if (
+    !Array.isArray(record.modules) ||
+    record.modules.length > 500 ||
+    typeof record.setup !== "boolean"
+  ) {
     throw invalid();
   }
   const certificates = within(record.certificates, ["state"], ["validUntil"]);
@@ -591,6 +604,7 @@ export function parseInstallationSystem(value: unknown): InstallationSystem {
     }),
     channel: oneOf(record.channel, ["release", "development"] as const),
     modules: Object.freeze(record.modules.map(parseSystemModule)),
+    setup: record.setup,
     version: shortText(record.version, 200),
   });
 }
@@ -603,4 +617,67 @@ export async function readInstallationSystem(
   return parseInstallationSystem(
     await request(config, "GET", INSTALLATION_SYSTEM_PATH, { kind: "none" }, "no-store", signal),
   );
+}
+
+export const INSTALLATION_SETUP_PATH = "/api/v1/installation/setup";
+
+export type SetupRequestState =
+  | { readonly state: "waiting" }
+  | { readonly state: "failed" }
+  /** `link` opens the guided setup, for whoever has it: it holds the pairing code. */
+  | { readonly state: "opened"; readonly link: string };
+
+/**
+ * `POST`: asks the server to open the guided setup (ADR 0135 §8), with the owner's password again. The
+ * answer is the request's id; a wrong password is `PASSWORD_WRONG`, and too many are `TOO_MANY_TRIES`.
+ */
+export async function requestSetup(
+  config: EkklesiaHostConfig,
+  password: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  const { id } = exact(
+    await request(
+      config,
+      "POST",
+      INSTALLATION_SETUP_PATH,
+      { kind: "json", value: { password } },
+      "no-store",
+      signal,
+    ),
+    ["id"],
+  );
+  if (typeof id !== "string" || !/^[0-9a-f]{32}$/u.test(id)) {
+    throw invalid();
+  }
+  return id;
+}
+
+/** `GET`: how far that is. */
+export async function readSetupRequest(
+  config: EkklesiaHostConfig,
+  id: string,
+  signal?: AbortSignal,
+): Promise<SetupRequestState> {
+  const record = within(
+    await request(
+      config,
+      "GET",
+      `${INSTALLATION_SETUP_PATH}/${id}`,
+      { kind: "none" },
+      "no-store",
+      signal,
+    ),
+    ["state"],
+    ["link", "code"],
+  );
+  const state = oneOf(record.state, ["waiting", "failed", "opened"] as const);
+  if (state !== "opened") {
+    return Object.freeze({ state });
+  }
+  // It becomes a link, so nothing but an address of the web's.
+  if (typeof record.link !== "string" || !/^https:\/\/[!-~]{1,600}$/u.test(record.link)) {
+    throw invalid();
+  }
+  return Object.freeze({ link: record.link, state });
 }

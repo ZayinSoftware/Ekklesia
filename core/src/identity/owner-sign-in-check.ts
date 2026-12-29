@@ -23,21 +23,32 @@ export async function isOwnerSignIn(
   db: IdentityDrizzleDatabase,
   signIn: { readonly email: string; readonly password: string },
 ): Promise<boolean> {
-  const { password } = signIn;
   const owner = await findOwnerForPasswordReset(db, signIn.email).catch((error: unknown) => {
     if (error instanceof OwnerPasswordResetError && NOT_AN_OWNER.has(error.code)) {
       return undefined;
     }
     throw error;
   });
+  return isPasswordOf(db, owner?.accountId, signIn.password);
+}
+
+/**
+ * Whether this is the password that Account signs in with. The caller has already said who the person
+ * is and that they may ask, and limits the tries: without that, a stolen session could guess with it.
+ */
+export async function isPasswordOf(
+  db: IdentityDrizzleDatabase,
+  accountId: string | undefined,
+  password: string,
+): Promise<boolean> {
   const stored =
-    owner &&
+    accountId &&
     (
       await db.execute(
-        sql`SELECT password FROM ekklesia_core_account WHERE user_id = ${owner.accountId} AND provider_id = 'credential'`,
+        sql`SELECT password FROM ekklesia_core_account WHERE user_id = ${accountId} AND provider_id = 'credential'`,
       )
     ).rows[0]?.password;
-  if (typeof stored !== "string") {
+  if (typeof stored !== "string" || stored === "") {
     await hashPassword(password);
     return false;
   }

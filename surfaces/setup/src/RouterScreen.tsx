@@ -10,6 +10,7 @@ import { type Ask, type Refusal, Refused, useAsk } from "./asking.js";
 import { NAME_PROBLEM } from "./copy.js";
 import { Icon } from "./icons.js";
 import { Actions, Panel, Step } from "./layout.js";
+import { type AddressStep, NewAddress, OtherAddress } from "./NewAddress.js";
 
 /** Between two looks, and after the last key: long enough for a person, short for a page that waits. */
 const LOOK_AGAIN_MS = 5000;
@@ -161,19 +162,20 @@ function ToAdd(props: {
 }
 
 /** A web address whose visitors the church's own router lets in, or that only its own network knows. */
-export function RouterScreen(props: {
-  readonly address: string;
-  readonly ask: Ask;
-  /** Without it the address stays: it is the one of the installation that is brought back. */
-  readonly change?: (address: string) => void;
-  readonly current: string;
-  /** What is asked for once visitors reach this server, and what the button says. */
-  readonly go: (address: string) => SetupRequest;
-  readonly label: string;
-  readonly steps: readonly string[];
-  readonly taken?: () => void;
-  readonly way?: Way;
-}): ReactElement {
+export function RouterScreen(
+  props: AddressStep & {
+    readonly address: string;
+    readonly ask: Ask;
+    /** Without it the address stays: it is the one of the installation that is brought back. */
+    readonly change?: (address: string) => void;
+    /** What is asked for once visitors reach this server. */
+    readonly go: (address: string) => SetupRequest;
+    /** To another address instead. */
+    readonly other?: () => void;
+    readonly taken?: () => void;
+    readonly way?: Way;
+  },
+): ReactElement {
   const { change, way = "router" } = props;
   const address = readAddress(props.address);
   const [tried, setTried] = useState(false);
@@ -239,11 +241,13 @@ export function RouterScreen(props: {
             </span>
           </p>
         )}
+        <NewAddress address={isWebAddress(address) ? address : ""} was={props.was} />
         <Refused refusal={refused ?? look.refused} />
         <Actions>
           <Button disabled={!good || asking} size="lg" type="submit" variant="primary">
             {props.label}
           </Button>
+          {props.other && <OtherAddress disabled={asking} open={props.other} />}
         </Actions>
       </form>
     </Step>

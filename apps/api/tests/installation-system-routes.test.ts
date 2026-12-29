@@ -123,6 +123,7 @@ const GOOD_REPORT = {
 function harness(
   options: {
     readonly report?: () => Promise<InstallationReportReading>;
+    readonly setup?: boolean;
     readonly store?: ModuleLifecycleStore;
     readonly version?: string;
     readonly revision?: string;
@@ -147,6 +148,7 @@ function harness(
       readInstallationReport:
         options.report ?? (async () => Object.freeze({ kind: "not-configured" as const })),
       runtime,
+      setup: { listens: async () => options.setup ?? false },
     }),
   );
   return async (who = "owner", headers: Record<string, string> = {}) => {
@@ -214,8 +216,13 @@ describe("what Settings → System shows (ADR 0130)", () => {
           version: "0.3.0",
         },
       ],
+      setup: false,
       version: "0.2.11",
     });
+  });
+
+  it("says when this server can open the guided setup from here (ADR 0135 §8)", async () => {
+    expect((await harness({ setup: true })()).body).toMatchObject({ setup: true });
   });
 
   it("never shows a development build as a release", async () => {

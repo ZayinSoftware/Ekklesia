@@ -77,7 +77,7 @@ import { DisplaysSettingsPage } from "./DisplaysSettingsPage.js";
 import { dashboardBack } from "./dashboard-back.js";
 import { EmailSettingsPage } from "./EmailSettingsPage.js";
 import { ForgotPasswordForm } from "./ForgotPasswordForm.js";
-import { ModuleUnavailablePage, NotFoundPage, OverviewPage } from "./HostPages.js";
+import { ModuleUnavailablePage, NotFoundPage } from "./HostPages.js";
 import type { HostHistory } from "./host-history.js";
 import { createBrowserHostViewport, type HostViewport } from "./host-viewport.js";
 import { type SharedIdentity, useSharedIdentity } from "./identity-settings.js";
@@ -90,6 +90,7 @@ import {
   createMemoryNavigationExpansion,
   type NavigationExpansionPreference,
 } from "./navigation-expansion.js";
+import { OverviewPage } from "./OverviewPage.js";
 import { PermissionReviewItemPage, PermissionReviewPage } from "./PermissionReviewPages.js";
 import { ResetPasswordForm } from "./ResetPasswordForm.js";
 import { RolesAccessPage } from "./RolesAccessPage.js";
@@ -247,6 +248,7 @@ export interface HostAppProps {
  * The host's full-page messages (loading, failure, sign-out), in the platform's semantic tokens
  * (ADR 0039). The signed-in Dashboard's own frame is `ShellLayout` (ADR 0058).
  */
+const NO_SECTIONS: DashboardSettings["sections"] = [];
 const shellStyles = {
   actions: { display: "flex", gap: designToken("spacing.sm"), justifyContent: "center" },
   message: {
@@ -1285,11 +1287,16 @@ export function HostApp(props: HostAppProps): ReactElement {
             )
           ) : route.kind === "overview" ? (
             <OverviewPage
+              config={config}
               history={history}
               offerDiscover={
                 allEntries(bootstrap).length === 0 &&
                 bootstrap.settings !== "unavailable" &&
                 bootstrap.settings.sections.includes("discover")
+              }
+              presentation={presentation}
+              sections={
+                bootstrap.settings === "unavailable" ? NO_SECTIONS : bootstrap.settings.sections
               }
             />
           ) : route.kind === "module" ? (

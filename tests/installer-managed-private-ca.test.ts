@@ -1259,6 +1259,58 @@ describe("the site CA at a takeover", () => {
     );
   });
 
+  it("is made for the new names when the takeover gets another web address: the run's vouches for none", async () => {
+    const work = await temporary();
+    const run = path.join(work, "run/etc/routing/site-ca");
+    const elsewhere = (compromised = "") =>
+      [
+        base(),
+        stubs,
+        'restore_staged_etc() { echo "$WORK/run/etc"; }',
+        `restore_mode=takeover; restore_new_address=1; restore_chosen[run]=20261207T023005Z-3c3c3c3c`,
+        `restore_compromised_from=${compromised}`,
+      ].join("\n");
+    const result = await withInstaller(
+      [
+        elsewhere(),
+        `mkdir -p ${JSON.stringify(run)}; echo old >${JSON.stringify(path.join(run, "ca.crt"))}`,
+        'restore_site_trust; echo "$(restore_site_kind)"',
+        '[[ ! -e "$(site_ca_directory)" ]] && restore_site_verified && echo left-out',
+        // With the record that says so, the install run that takes it over makes its own.
+        'restore_site_ca="$(restore_site_kind)"; write_restore_record taking-over key=x',
+        tls,
+        'damaged_material | grep "site CA" || echo no-site-damage',
+        made,
+        "recorded_restore new-address; echo; recorded_restore site-ca; echo",
+        "restore_site_verified || echo not-the-restore",
+      ].join("\n"),
+      work,
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("none\nleft-out\n");
+    expect(result.output).toContain("no-site-damage\n");
+    expect(result.output).toMatch(/\nyes\n+made\n+not-the-restore\n/u);
+    // A run that should have one and has none is no reason to stop here: it would not be used.
+    const without = await withInstaller(
+      [
+        elsewhere(),
+        `rm -r ${JSON.stringify(run)}; cp "$etc_directory/network" "$WORK/run/etc/network"`,
+        "restore_site_lacking && restore_site_complete && echo goes-on",
+      ].join("\n"),
+      work,
+    );
+    expect(without.output).toContain("goes-on");
+    // A compromise recovery makes a new one, there as anywhere.
+    const recovery = await withInstaller(
+      [
+        elsewhere("2026-12-06T00:00:00Z"),
+        `mkdir -p ${JSON.stringify(run)}; restore_site_kind`,
+      ].join("\n"),
+      work,
+    );
+    expect(recovery.output).toBe("new");
+  });
+
   it("finishes a site CA an interrupted takeover run began, from the key it made", async () => {
     const result = await withInstaller(
       [

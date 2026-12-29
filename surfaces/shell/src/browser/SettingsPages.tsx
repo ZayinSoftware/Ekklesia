@@ -1,6 +1,6 @@
 import { designToken } from "@ekklesia/design-tokens";
 import { Button, EmptyState, ErrorState, PageHeader } from "@ekklesia/ui";
-import { type ReactElement, type ReactNode, useCallback, useEffect, useId, useState } from "react";
+import { type ReactElement, type ReactNode, useCallback, useId } from "react";
 import type { DashboardDestination, SettingsSection } from "../dashboard-routes.js";
 import {
   type DashboardSettings,
@@ -29,6 +29,7 @@ import {
 } from "./settings-catalog.js";
 import { ShellIcon, type ShellIconName } from "./shell-icons.js";
 import { systemLandingLine } from "./system-copy.js";
+import { type Loaded, useSummary } from "./use-summary.js";
 
 /**
  * The Dashboard's Settings pages (ADR 0061).
@@ -125,36 +126,6 @@ function SummaryCard(props: {
       )}
     </section>
   );
-}
-
-type Loaded<T> =
-  | { readonly kind: "loading" }
-  | { readonly kind: "ready"; readonly value: T }
-  | { readonly kind: "failed" };
-
-/** Reads one summary's data once, only when `enabled`; a refusal or failure is just "failed". */
-function useSummary<T>(enabled: boolean, load: (signal: AbortSignal) => Promise<T>): Loaded<T> {
-  const [state, setState] = useState<Loaded<T>>({ kind: "loading" });
-  useEffect(() => {
-    if (!enabled) {
-      return;
-    }
-    const controller = new AbortController();
-    load(controller.signal).then(
-      (value) => {
-        if (!controller.signal.aborted) {
-          setState({ kind: "ready", value });
-        }
-      },
-      () => {
-        if (!controller.signal.aborted) {
-          setState({ kind: "failed" });
-        }
-      },
-    );
-    return () => controller.abort();
-  }, [enabled, load]);
-  return state;
 }
 
 function plural(count: number, one: string, many: string): string {

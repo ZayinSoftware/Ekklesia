@@ -86,6 +86,8 @@ what they could do; the window says so first when it doesn't, and when some acce
   the server looks for new releases of the modules in the catalog, and it installs or removes one when a
   platform owner asks for it ([Modules from the Dashboard](../../deploy/README.md#modules-from-the-dashboard)).
   An installation without systemd, or one not made by the installer, has none of this.
+- The same step adds two units named `ekklesia-<instance>-<id>-setup`, with which a platform owner can
+  open the guided setup from the Dashboard, also on an installation that was made in the terminal.
 - Once an installation has its first modules, `MODULE_1` to `MODULE_9` in the answers file no longer say
   what is installed: a run keeps what is there, and says so, where it used to stop at another pin.
 - Installer commands wait for a change of modules to end, up to 15 minutes, instead of refusing at once.
@@ -1095,6 +1097,47 @@ the two records. It doesn't ask for the old one, which keeps working until the n
 backup, and then opens nothing. If the server is lost meanwhile, one of the two always restores.
 
 No migration, and no API, permission, or module contract changes.
+
+## Installing, restoring and moving from the browser (ADR 0135, ADR 0136)
+
+**For whoever sets it up:** one line on the server, and a phone or a computer does the rest. The line
+prints a QR code. The page that it opens asks who can open the installation, for the first account, and
+where backups go, and hands over one recovery kit to print or save. Nothing has to be typed at the
+server again, and a page that was closed goes on where it was.
+
+- **Only at church** needs no domain, no Cloudflare and nothing on the internet: phones and computers on
+  the church's network open `church.local`, and each has to trust the installation's certificate once.
+- **Anywhere** comes later (*An address that opens from anywhere comes later*, above). A church that is
+  public already gets its own address back when it is restored or moved.
+- **What the church already runs** for its own network, a web server or names of its own, stays the
+  church's: the page shows what to add there, and changes nothing.
+- **Just trying it out** asks nothing.
+
+**Restoring** asks for the kit, finds the newest backup, and brings everything back on an empty server.
+The church can choose an older backup, or another web address: then everyone signs in again, and screens
+are paired again.
+
+**Moving** to another server is started from the page of the old one: it makes a last backup, checks it
+and lets go. The new server brings that backup back. Until it has, the move can be cancelled.
+
+**On an installed server,** the Dashboard's Overview says what is left to set up, and Settings → System
+opens the page again: to set up backups, make a new kit, use another backup place or login, or move. It
+asks for an owner's password or the kit first.
+
+**For operators:** `deploy/ekklesia-install` stays the only installer, and an answers file works as
+before. The page can do nothing of its own: a service on the server takes a fixed list of requests from
+it, and only while setup is open.
+
+- **Which server is in charge** is now written on the backup place, as a numbered claim that each server
+  renews. A server that finds another in charge stops itself, so an old server that is switched on again
+  after a restore no longer runs beside the new one. A restore says so when the old server still runs.
+- `ekklesia-install move` stops an installation so that it can still be brought back, unlike `fence`.
+- `restore --new-address` brings a backup back at other host names.
+- `discard` also removes the copy of a takeover restore that never left isolation, and one that stayed
+  behind on a server once the installation is back there.
+
+No migration. The API gains the setup page's own routes for a platform owner; no permission or module
+contract changes.
 
 ## A module release asks for one approval
 

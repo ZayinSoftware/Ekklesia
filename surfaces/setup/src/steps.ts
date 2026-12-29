@@ -18,10 +18,10 @@ export type RestoreStep = "Recovery kit" | "Backup" | "Web address" | "Restoring
 export const asksAddress = (reach?: SetupReach): boolean =>
   reach !== "church" && reach !== "server";
 
-/** Bringing an installation back. One that opens only at church takes its name along by itself. */
-export const restoreSteps = (reach?: SetupReach): RestoreStep[] => [
+/** Bringing an installation back. One that opens only at church takes its name along by itself, unless it gets another. */
+export const restoreSteps = (its: Pick<SetupState, "reach" | "was"> = {}): RestoreStep[] => [
   "Recovery kit",
   "Backup",
-  ...(asksAddress(reach) ? (["Web address"] as const) : []),
+  ...(its.was !== undefined || asksAddress(its.reach) ? (["Web address"] as const) : []),
   "Restoring",
 ];

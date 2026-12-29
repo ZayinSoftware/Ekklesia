@@ -1442,6 +1442,19 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       },
     },
   }),
+  // An owner had this server open the guided setup from the Dashboard (ADR 0135 §8), where the
+  // installation can be moved, and its backups and recovery kit changed. Recorded before the server is
+  // asked. Failed: the password that was given again was wrong, or there had been too many of those.
+  "settings.setup.open": action({
+    action: "settings.setup.open",
+    category: "administration",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {},
+  }),
 } satisfies Record<string, SecurityAuditActionDefinition>);
 
 /**
