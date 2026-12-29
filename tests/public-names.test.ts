@@ -65,6 +65,7 @@ describe("names that lead here from the internet", () => {
   it("finds them, this network's address, and the domain they belong in", async () => {
     expect(await lookIn(world())).toEqual({
       address: HERE,
+      leads: Object.fromEntries(HOSTS.map((name) => [name, [HERE]])),
       names: HOSTS.map((name) => ({ name, state: "ready" })),
       zone: "gracechurch.example",
     });
@@ -154,9 +155,21 @@ describe("names that lead here from the internet", () => {
     ]);
   });
 
+  it("says every address that visitors can come to, and none of a network's own", async () => {
+    const [first] = HOSTS as [string];
+    const six = "2606:4700::6810:84e5";
+    const { leads } = await lookIn(
+      world({
+        [OWN]: { [`A ${first}`]: [HERE, "192.168.1.20"], [`AAAA ${first}`]: [six, "fd00::20"] },
+      }),
+    );
+    expect(leads).toMatchObject({ [first]: [HERE, six] });
+  });
+
   it("does not call a name missing when nobody answers", async () => {
     expect(await lookIn({})).toEqual({
       address: undefined,
+      leads: Object.fromEntries(HOSTS.map((name) => [name, []])),
       names: HOSTS.map((name) => ({ name, state: "unknown" })),
       zone: undefined,
     });
