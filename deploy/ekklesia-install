@@ -15218,25 +15218,33 @@ claims_checked() {
 # checks out, or empty; claim_highest the highest number taken (0 without any); claim_outcome that
 # number's: `f`, it counts, `d`, it was given up, or nothing yet; claim_unchecked how many above `claim`
 # count and do not check out, and one more when numbers that this server has seen are gone from the share,
-# claim and outcome: they were above it too, and nobody can read them any more. claim_known is the highest
-# number there is or was. Fails when the share cannot be read, which is never taken for one without claims.
+# claim and outcome: they were above it too, and nobody can read them any more. So is one that this server has
+# read there, when its number is void now or not decided: what counted does so for good. claim_known is the
+# highest number there is or was, claim_listing what is there. Fails when the share cannot be read, which is
+# never taken for one without claims.
 declare -A claim=()
+claim_listing=""
 claim_highest=0
 claim_outcome=""
 claim_digest=""
 claim_unchecked=0
 claim_known=0
 claims_read() {
+  local number
   claims_read_share || return 1
   claim_known="$(recorded_claims highest)"
   [[ "$claim_known" =~ ^[0-9]{1,8}$ ]] || claim_known=0
-  ((claim_highest >= claim_known)) || claim_unchecked=$((claim_unchecked + 1))
+  number="$(recorded_claims claim-number)"
+  [[ "$number" =~ ^[0-9]{1,8}$ ]] || number=0
+  if ((claim_highest < claim_known || (claim_unchecked == 0 && ${claim[number]:-0} < number))); then
+    claim_unchecked=$((claim_unchecked + 1))
+  fi
   ((claim_highest <= claim_known)) || claim_known="$claim_highest"
 }
 claims_read_share() {
-  local listing name number outcome content field
-  claim=() claim_highest=0 claim_outcome="" claim_digest="" claim_unchecked=0
-  listing="$(timeout -k 5 "$CLAIMS_READ_SECONDS" sh -c '
+  local name number outcome content field
+  claim=() claim_listing="" claim_highest=0 claim_outcome="" claim_digest="" claim_unchecked=0
+  claim_listing="$(timeout -k 5 "$CLAIMS_READ_SECONDS" sh -c '
     cd -- "$1" || exit 1
     for name in ekklesia-claims "$2"; do
       there="$(find . -mindepth 1 -maxdepth 1 -name "$name" -printf x)" || exit 1
@@ -15247,18 +15255,13 @@ claims_read_share() {
     return 1
   while IFS= read -r name; do
     number=$((10#$name))
-    outcome="$(sed -n "s/^\\(.\\) ${name}\\.outcome\$/\\1/p" <<<"$listing")"
+    outcome="$(claims_outcome "$name")"
     if ((!claim_highest)); then
       claim_highest="$number"
       claim_outcome="$outcome"
     fi
     [[ -n "$outcome" && "$outcome" != d ]] || continue
-    content=""
-    # Opening it asks the file server, so what its server wrote before the outcome is what is read.
-    if grep -qxF -- "f ${name}.claim" <<<"$listing"; then
-      content="$(timeout -k 5 "$CLAIMS_READ_SECONDS" head -c 4096 -- "$(claims_directory)/${name}.claim" 2>/dev/null | tr -d '\0')" ||
-        return 1
-    fi
+    content="$(claims_content "$name")" || return 1
     if [[ "$outcome" == f ]] && claims_checked "$number" "$content"; then
       for field in "${!claim_read[@]}"; do claim[$field]="${claim_read[$field]}"; done
       claim_digest="$(printf '%s\n' "$content" | digest_of)"
@@ -15266,8 +15269,18 @@ claims_read_share() {
     fi
     claim_unchecked=$((claim_unchecked + 1))
     ((claim_unchecked < 100)) || return 0
-  done < <(sed -nE 's/^. ([0-9]{8})\.(claim|outcome)$/\1/p' <<<"$listing" | sort -ru)
+  done < <(claims_numbers)
   return 0
+}
+
+# What claim_listing has: the numbers, from the highest; the outcome of one, as claim_outcome says it; and what is
+# written in its claim, or nothing without one. Fails when the share does not say it.
+claims_numbers() { sed -nE 's/^. ([0-9]{8})\.(claim|outcome)$/\1/p' <<<"$claim_listing" | sort -ru; }
+claims_outcome() { sed -n "s/^\\(.\\) ${1}\\.outcome\$/\\1/p" <<<"$claim_listing"; }
+claims_content() {
+  grep -qxF -- "f ${1}.claim" <<<"$claim_listing" || return 0
+  # Opening it asks the file server, so what its server wrote before the outcome is what is read.
+  timeout -k 5 "$CLAIMS_READ_SECONDS" head -c 4096 -- "$(claims_directory)/${1}.claim" 2>/dev/null | tr -d '\0'
 }
 
 # claims_ours [<state>]: the highest claim is this server's, and says that it is in charge (or <state>).
@@ -15398,8 +15411,8 @@ claims_done() {
 
 # claims_record <here|elsewhere|none|unread|damaged>: what the claims said, for status and the next run, written
 # when it changes. The highest number ever seen stays: a share whose claims went down since has lost
-# some, or somebody removed them, and status says so. With the highest claim go the others that were there
-# (claims_later).
+# some, or somebody removed them, and status says so. With the highest claim go the others that this server
+# knows (claims_history), for claims_later.
 claims_record() {
   local highest line content file known
   file="$(claims_state_file)"
@@ -15417,8 +15430,8 @@ claims_record() {
       [[ -z "${claim[$line]-}" ]] || content+=$'\n'"claim-${line}=${claim[$line]}"
     done
     known="$(recorded_claims known)"
-    if ((claim_unchecked == 0)) && [[ -n "$claim_digest" && "$known" != "${claim[number]}:"* ]]; then
-      known="$(claims_known)" && [[ ",$known," == *",${claim_digest},"* ]] && known="${claim[number]}:${known}" || known=""
+    if ((claim_unchecked == 0)) && [[ -n "$claim_digest" ]] && ! claims_whole "$known" "${claim[number]}" "$claim_digest"; then
+      line="$(claims_history "${known#*:}")" && known="${claim[number]}:${line}"
     fi
     [[ -z "$known" ]] || content+=$'\n'"known=${known}"
   fi
@@ -15590,23 +15603,47 @@ claims_remembered() {
 }
 
 # claims_later: the remembered claim is gone from the share, number and all, and the one there is another
-# server's that wasn't there beside it (claims_known): so it was made after that one was gone, although its number
-# is lower, and by a server that never saw it. Never two that run. An older one that is there again proves
-# nothing, whatever time it says and however young its server's sign of life is.
+# server's that was not there before it: so it was made after that one was gone, although its number is lower, and
+# by a server that never saw it. Never two that run. That it was not there is known only when this server knows
+# what every number up to the remembered one was. With a number missing it may have been that one, from before.
+# An older one that is there again proves nothing, whatever time it says and however young its server's sign of
+# life is.
 claims_later() {
-  local known
-  known="$(recorded_claims known)"
-  [[ -n "$claim_digest" && "${claim[server]}" != "$(claims_server)" ]] &&
-    [[ "$known" == "$(recorded_claims claim-number):"* && ",${known#*:}," != *",${claim_digest},"* ]]
+  local known number
+  known="$(recorded_claims known)" number="$(recorded_claims claim-number)"
+  [[ -n "$claim_digest" && "${claim[server]}" != "$(claims_server)" ]] && claims_whole "$known" "$number" &&
+    [[ ",${known#*:}," != *",${claim[number]}-${claim_digest},"* ]]
 }
 
-# claims_known: the digests of all claims on the share that count, with commas. While the highest is there, no
-# lower one can be added: a server takes the number above it.
-claims_known() {
-  timeout -k 5 "$CLAIMS_READ_SECONDS" sh -c '
-    cd -- "$1" || exit 1
-    for file in *.claim; do [ ! -f "${file%.claim}.outcome" ] || sha256sum -- "$file" || exit 1; done' sh \
-    "$(claims_directory)" 2>/dev/null | awk '{ printf "%ssha256:%s", (NR > 1 ? "," : ""), $1 }'
+# claims_history <what this server knew>: what each number was, with commas: `<number>-<digest>` for a claim that
+# counts and checks out, `<number>-void` for one that was given up. What the share has lost since this server saw it
+# stays, so a number that was taken again is there twice. One that can't be read or doesn't check out is left out,
+# as one that is not there: nothing says what it was. Fails when the share does not say all of it.
+claims_history() {
+  local name number content entry
+  local -a entries=()
+  while IFS= read -r name; do
+    number=$((10#$name))
+    case "$(claims_outcome "$name")" in
+    d) entry="${number}-void" ;;
+    f)
+      content="$(claims_content "$name")" || return 1
+      entry="${number}-$(printf '%s\n' "$content" | digest_of)"
+      [[ ",$1," == *",$entry,"* ]] || claims_checked "$number" "$content" || continue
+      ;;
+    *) continue ;;
+    esac
+    entries+=("$entry")
+  done < <(claims_numbers)
+  { tr ',' '\n' <<<"$1" && printf '%s\n' "${entries[@]}"; } | sed '/^$/d' | sort -t - -k 1,1n -k 2 -u | paste -sd , -
+}
+
+# claims_whole <known> <number> [<digest>]: it was noted when that number's claim was the highest, and that one is
+# in it (with this digest), and so is every number before it. While the highest is there no lower one can be
+# added, since a server takes the number above it: then there is nothing more to know.
+claims_whole() {
+  [[ "$1" == "$2:"* && ",${1#*:}," == *",$2-${3:-sha256:}"* ]] &&
+    [[ "$(tr ',' '\n' <<<"${1#*:}" | awk -F - -v last="$2" '$1 >= 1 && $1 <= last && !seen[$1]++ { n++ } END { print n + 0 }')" == "$2" ]]
 }
 
 # claims_check: who is in charge, by this installation's own share: claims_verdict is `here`,
