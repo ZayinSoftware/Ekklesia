@@ -25,6 +25,13 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## Upgrading from 0.2.13, not from 0.2.12
+
+**For operators:** an installation of 0.2.13 upgrades to this release with 0.2.13's own installer:
+`upgrade --plan`, then `upgrade` ([Upgrading with the installer](../../deploy/README.md#upgrading-with-the-installer)).
+0.2.12 still has no supported upgrade path: its installer can't verify any release (#390), as 0.2.13's
+notes said, so an installation of it is replaced by a new one.
+
 ## A module that ships sharp can be released again (#408)
 
 **For module authors, important.** A module that ships `sharp` 0.35.5 could not finish a release or a
