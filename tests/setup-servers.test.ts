@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -156,6 +156,7 @@ describe("what the runs take for proven", () => {
     for (const [name, words] of Object.entries({ ...said, ...changes })) put(`said/${name}`, words);
     const answer = (name: string): string =>
       fails.includes(name) ? "exit 1" : `cat "${server}/said/${name}"; exit`;
+    program("sleep", ":");
     program("ss", answer("listens"));
     program("ps", answer("args"));
     program("journalctl", answer("journal"));
@@ -341,6 +342,20 @@ describe("what the runs take for proven", () => {
         status: 1,
       });
     }
+    // One that Docker is removing says nothing any more, and is gone a moment later, with its log.
+    says();
+    const docker = path.join(server, "bin", "docker");
+    writeFileSync(
+      docker,
+      `#!/usr/bin/env bash
+case "$*" in
+"logs "*) echo >>"${server}/said/tried"; exit 1 ;;
+"inspect 1") (($(wc -l <"${server}/said/tried") < 3)); exit ;;
+esac
+${readFileSync(docker, "utf8")}`,
+    );
+    expect(prove("no_secrets first").status).toBe(0);
+    expect(readFileSync(path.join(server, "said/tried"), "utf8")).toBe("\n\n\n");
     says();
     rmSync(path.join(server, "etc/ekklesia/main/env/ekklesia.env"));
     expect(prove("no_secrets first").output).toContain("the installation's settings can't be read");

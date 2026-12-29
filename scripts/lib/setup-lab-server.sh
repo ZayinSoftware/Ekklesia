@@ -109,18 +109,22 @@ secrets() {
   }
   look "the journal" journalctl --no-pager
   look "the arguments of a program" ps -eo args
-  # shellcheck disable=SC2329 # look calls it.
-  logs_of() { docker logs "$1" 2>&1; }
+  # its_log <container>: its log, in "$work/log". Fails when the container is gone, as one that ended
+  # meanwhile is, such as a backup's. While Docker removes it, it is still there and says nothing any more.
+  its_log() {
+    for _ in {1..60}; do
+      ! docker logs "$1" >"$work/log" 2>&1 || return 0
+      docker inspect "$1" >/dev/null 2>&1 || return 1
+      sleep 1
+    done
+    no "it can't be read: the log of ${name#* }"
+  }
   docker ps --all --quiet >"$work/containers" || no "Docker doesn't say what is there"
   while IFS= read -r one; do
-    # One that ended meanwhile, such as a check's, has taken its log with it. Some keep none.
+    # Some keep none.
     name="$(docker inspect --format '{{.HostConfig.LogConfig.Type}} {{.Name}}' "$one" 2>/dev/null)" || continue
     [[ "$name" != "none "* ]] || continue
-    if ! docker logs --tail 0 "$one" >/dev/null 2>&1; then
-      ! docker inspect "$one" >/dev/null 2>&1 || no "it can't be read: the log of ${name#* }"
-      continue
-    fi
-    look "the log of ${name#* }" logs_of "$one"
+    ! its_log "$one" || look "the log of ${name#* }" cat "$work/log"
   done <"$work/containers"
 
   for store in "${stores[@]}" "$@"; do
