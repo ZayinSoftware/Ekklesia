@@ -854,7 +854,11 @@ describe("restore: the run's files (step 1)", () => {
     expect(result.code, result.output).toBe(0);
     expect(result.output).toContain("STAGED");
     expect(result.output).toContain("an interrupted restore left");
-    const [call] = await installation.lines("docker-calls");
+    // Its image is on the disk before.
+    const [looks, pulls, call] = await installation.lines("docker-calls");
+    expect(`${looks} ${pulls}`).toMatch(
+      /^image inspect restic\/restic:\S+ pull restic\/restic:\S+$/u,
+    );
     expect(call).toMatch(
       /^run --rm -i --pull missing --network none --read-only --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE --volume \S+\/state-root\/\.restore\/restored\.files:\/target --security-opt no-new-privileges /u,
     );
