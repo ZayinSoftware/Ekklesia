@@ -83,7 +83,7 @@ open_in() {
 }
 
 secrets() {
-  local one name keeps said mine others open status=0 store allowed=() found="" looked=0
+  local one name keeps said mine me members people others open status=0 store allowed=() found="" looked=0
   work="$(mktemp -d "$root/run/lab-secrets.XXXXXXXX")"
   trap 'rm -rf -- "${work:?}"' EXIT
   umask 077
@@ -138,11 +138,16 @@ secrets() {
     [[ "$said" != log ]] || look "the log of ${name}" cat "$work/log"
   done <"$work/containers"
 
-  # Root's own group is root alone, as long as nobody else is in it.
-  mine="$(id -g)"
-  others="$(getent group "$mine" | cut -d : -f 4)$(getent passwd | awk -F : -v group="$mine" -v me="$(id -u)" '$4 == group && $3 != me')" ||
+  # Root's own group is root alone, as long as nobody else is in it: neither by the group's own line, nor as
+  # somebody's first group. Each is asked for by itself, so that neither answers for the other.
+  mine="$(id -g)" me="$(id -u)"
+  members="$(getent group "$mine")" && [[ "$members" =~ ^[^:]+:[^:]*:${mine}:([^:]*)$ ]] ||
     no "it can't be told who is in root's group"
-  [[ -z "$others" ]] || mine=none
+  members="${BASH_REMATCH[1]}"
+  people="$(getent passwd)" && grep -qE "^[^:]+:[^:]*:${me}:${mine}:" <<<"$people" ||
+    no "it can't be told whose first group is root's"
+  others="$(awk -F : -v group="$mine" -v me="$me" '$4 == group && $3 != me' <<<"$people")"
+  [[ -z "$members$others" ]] || mine=none
   for store in "${stores[@]}" "$@"; do
     # Unquoted, for its pattern.
     for one in "$root"$store; do
