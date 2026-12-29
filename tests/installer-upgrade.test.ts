@@ -90,7 +90,9 @@ const SETUP = [
   // and the build, from the clone it is given, of the commit verified.
   "docker() {",
   '  local file="$WORK/images/${!#}"',
-  '  case "$1 $2" in',
+  '  case "$1 ${2-}" in',
+  // Docker answers: the run asks which images it is without.
+  '  "version ") ;;',
   '  "image inspect") [[ -f "$file" ]] || return 1; [[ "$*" == *org.ekklesia.build* ]] && cat "$file" || cut -d " " -f 1 "$file" ;;',
   '  "image rm") contacted "image rm $3"; [[ ! -f "$WORK/image-rm-fails" ]] && rm -f "$file" ;;',
   // Object storage's volume, measured: $WORK/objects KiB (2048 unless it says), the arguments kept.

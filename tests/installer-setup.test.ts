@@ -3129,6 +3129,7 @@ docker() {
   case "$1 \${2-}" in
   "image inspect") grep -qxF -- "$3" "$WORK/images" 2>/dev/null; return ;;
   "version "*) return 0 ;;
+  "image ls") return 1 ;;
   esac
   printf 'docker %s\\n' "$*" >>"$WORK/did"
   # The name is written down by then, for whoever comes after a power cut.
@@ -3166,6 +3167,8 @@ command_open --development`;
     );
     expect(build).toContain(`docker buildx build --builder ${name} --load `);
     expect(build).toContain(` --tag ${image} -`);
+    // By which its layers are known again after a power cut.
+    expect(build).toContain(" --label org.ekklesia.build=setup ");
     expect(after).toEqual(gone(name));
     const home = () => readdir(path.join(work, "home"));
     const left = /^(?:docker-work|builder|buildx)$/u;
@@ -3202,6 +3205,45 @@ command_open --development`;
       gone(last),
     );
     expect((await home()).filter((file) => left.test(file))).toEqual([]);
+  });
+
+  it("is opened by one at a time: the next waits, and leaves the first one's builder alone", async () => {
+    const script = `${SERVER}
+say() { printf '%s\\n' "$*" | tee -a "$WORK/said"; }
+docker() {
+  case "$1 \${2-}" in
+  "image inspect") grep -qxF -- "$3" "$WORK/images" 2>/dev/null; return ;;
+  "version "*) return 0 ;;
+  esac
+  printf 'docker %s\\n' "$*" >>"$WORK/did"
+  [[ "$1 $2" == "buildx build" ]] || return 0
+  cat >/dev/null
+  until [[ -f "$WORK/go" ]]; do sleep 0.05; done
+  cp "$WORK/home/builder" "$WORK/written"
+  echo "docker built" >>"$WORK/did"
+  echo ekklesia-setup:0123456789ab >>"$WORK/images"
+}
+etc_root="$WORK/etc" image_tag=""
+command_open --development`;
+    const until = (text: string, file: string) =>
+      expect.poll(() => read(file), { interval: 20, timeout: 20_000 }).toContain(text);
+    const first = run(script);
+    await until("buildx build", "did");
+    const second = run(script);
+    await until("Setup is being opened already.", "said");
+    await writeFile(path.join(work, "go"), "");
+    for (const { code, err } of await Promise.all([first, second])) expect(code, err).toBe(0);
+    const name = (await read("written")).trim();
+    const lines = (await did()).filter((line) =>
+      /^docker (?:buildx|built|volume|rm .*buildx)/u.test(line),
+    );
+    expect(lines.map((line) => line.split(" --driver")[0]?.split(" --load")[0])).toEqual([
+      `docker buildx create --name ${name}`,
+      `docker buildx build --builder ${name}`,
+      "docker built",
+      `docker rm --force buildx_buildkit_${name}0`,
+      `docker volume rm buildx_buildkit_${name}0_state`,
+    ]);
   });
 
   it("is for a development build under the page of main", async () => {
