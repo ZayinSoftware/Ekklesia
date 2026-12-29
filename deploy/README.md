@@ -210,6 +210,70 @@ shows mail as managed on the server.
   `egress` network's gateway, is allowed. These are application-level restrictions, not network
   isolation: anything on this server listening on every address is reachable through that gateway, so
   bind host services that shouldn't be to loopback, or firewall the bridge.
+
+### Setup in the browser
+
+One line on a server with nothing on it, and the rest on a phone or computer (ADR 0135):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ZayinSoftware/Ekklesia/main/setup | sudo bash
+```
+
+It needs Ubuntu 22.04 or later, or Debian 12 or later, on a 64-bit PC or ARM server with 6 GB of
+memory and 12 GB of free disk space. In turn, it:
+- fetches `main` from GitHub, checks the server and its clock, and installs what is missing with
+  `apt-get`: a few of the system's own packages, and Docker from Docker's own repository, whose
+  signing key is `deploy/docker.asc`. It only ever adds packages. A Docker that is there is used, or
+  the reason why it can't be is given;
+- finds the newest release, verifies it and checks it out in `/opt/ekklesia/<version>`, with
+  [`verify-release`](#before-a-first-install), before any of that release's code runs. Until there is a
+  full release, that is the newest pre-release: it says "an early version", and gives the installer the
+  `PRERELEASE=yes` that one needs;
+- opens setup on UDP port 8443 of the church's network, and shows a QR code, a link and the pairing
+  code for it.
+
+Everything the page does goes through the installer below, with the answers the page collected
+(`/var/lib/ekklesia-setup/answers`, root's alone). What each run said is in
+`/var/lib/ekklesia-setup/logs`.
+
+**Run the line again** before it is finished to get a new code, for another phone or computer. The one
+before loses its access, and an installation under way goes on. A setup that was begun goes on with the
+version it was begun with. After a restart of the server, setup comes back by itself for the phone or
+computer that was paired. It closes when it is finished, after a day without use, or with
+`sudo /opt/ekklesia/<version>/deploy/ekklesia-setup close`, which never touches an installation.
+
+**A web server, a tunnel or names you already have** stay yours. *We already have something* on the page
+makes the installation's own side, shows what to add on yours, and goes on once this very installation
+answers at both names, with certificates that devices trust. Where only the church's network reaches it,
+a certificate from an authority of your own is one the server can't judge: the page says so, and opening
+it shows. It changes nothing of yours and asks for no key that could:
+- **Caddy or nginx on this server, or Caddy in Docker on it:** the installation is reached through
+  [its own socket](#behind-a-proxy-on-this-host), by the group `ekklesia-web` that setup makes for it.
+  Another kind of web server, or one on another machine, is set up in the terminal
+  ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)).
+- **A Cloudflare tunnel you made:** [its token alone](#an-existing-cloudflare-tunnel).
+- **Names on your network or VPN:** two names that lead to one address of this server, and to no other
+  address, with certificates from
+  [the installation's own site CA](#certificates-from-the-installations-own-site-ca).
+
+**To move to a new server,** run the line again on the old one. On a server that has its installation,
+the page offers *Move to a new server*, to a platform owner only: it asks for an owner's email and
+password, or the recovery kit, each time. After five wrong tries it waits 15 minutes. It then
+[takes the installation off that server](#moving-to-another-server), says when to go on with the new
+one, and brings it back there if the move is cancelled. Once another server has taken over, the page
+offers *Bring it back here* instead: [back from its newest backup](#bringing-it-back-to-a-server-it-left).
+
+**On the new server, or after one is lost,** begin the same way as the first time. On the page,
+choose *Restore a backup* and give it the recovery kit: the file, or the code typed from paper. The
+page finds the backups where the kit says they are, shows from when the newest one is, and brings it
+back, with the version that made it. An older one is a tap away. It goes no further while the old
+server still answers at the installation's address: turn that one off first. The kit is never kept on
+the server, so the page asks for it again when the server restarts before the backup is in place. What
+runs is a [takeover restore](#taking-over) and then `install`.
+
+With `| sudo bash -s -- --development` it installs `main` itself, as a
+[development build](#development-builds).
+
 ### The installer
 
 `deploy/ekklesia-install` sets up a named instance of this deployment on one host, doing what the
@@ -402,13 +466,14 @@ secret.
 | `LEAVE_CLOUDFLARE_RESOURCES` | For `discard` alone, with `TUNNEL=managed`: the tunnel's name, as discard lists it, to discard the installation while what it made at Cloudflare stays there, recorded in a cleanup record first ([A tunnel the installer makes](#a-tunnel-the-installer-makes)). Refused by every other command. Never kept | none |
 | `ORIGINS` | `same`, or `split`: the Dashboard on an origin of its own, `DASHBOARD_HOSTNAME` ([Split Dashboard and API origins](#split-dashboard-and-api-origins)). Recorded | `same` |
 | `DASHBOARD_HOSTNAME` | The Dashboard's own host name, with `ORIGINS=split` only. Recorded | asked with `split` |
-| `PRIVATE` | `yes`: served on private networks only, and verified to be. `no`: public, which `PUBLIC_HOSTNAMES` must authorize. A tunnel is always public: `PROXY=tunnel` needs `no`. Recorded | `yes` |
+| `PRIVATE` | `yes`: served on private networks only, and verified to be. `no`: public, which `PUBLIC_HOSTNAMES` must authorize. A tunnel is always public: `PROXY=tunnel` needs `no`. A new installation of a release has to be `yes` for now ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). Recorded | `yes` |
 | `PUBLIC_HOSTNAMES` | For a public path only: exactly the installation's host names, separated by spaces. Checked on every run | none |
 | `PROXY_CA_FILE` | With `PROXY=existing`: a PEM file of the CA your proxy's certificate chains to, only if that is a private CA, for the readiness check. Verification stays on | the system's CAs |
 | `PROXY_GROUP` | With `PROXY=other`: the group, by name or number, whose members may open the installation's routing socket. Every member is trusted to name the client ([Behind a proxy on this host](#behind-a-proxy-on-this-host)). Recorded as its number; not root's group | asked with `other` |
 | `PROXY_PORTS` | With `PROXY=other`: the ports your proxy listens on besides 80 and 443, separated by spaces, for private mode's check. Recorded; a run that gives it replaces the list | none |
 | `PROXY_LISTEN` | With `PROXY=other`, for reverse proxies on other machines: `<IPv4 address>:<port>`, an address of this host's own, where the installation's one published listener answers ([A proxy on another machine](#a-proxy-on-another-machine)). With `PRIVATE=yes`, a private address. IPv6 is deferred. Recorded; an install run never changes it | none |
 | `CERTIFICATES` | With `PROXY=caddy`: how its certificates are obtained, chosen explicitly. `http-01`: from Let's Encrypt, which reaches this host on port 80, so public only (`PRIVATE=no`). `dns-01`: from Let's Encrypt, through a TXT record the DNS provider's API writes, public or private ([Certificates through DNS-01](#certificates-through-dns-01)). `private-ca`: from the installation's own site CA, which each device trusts once, private only (`PRIVATE=yes`) ([Certificates from the installation's own site CA](#certificates-from-the-installations-own-site-ca)). Recorded; an install run never changes it | asked with `caddy` |
+| `ANNOUNCE` | With `CERTIFICATES=private-ca`: `yes` makes this server answer for its own host names on its own network, so that they need no DNS. Each is then one word and `.local`, such as `church.local` ([Names on your own network](#names-on-your-own-network)). Recorded; an install run never changes it | `no` |
 | `DNS_PROVIDER` | With `CERTIFICATES=dns-01`: the DNS provider whose API answers the challenges. `cloudflare`, the one reviewed. Recorded | asked with `dns-01` |
 | `DNS_TOKEN_FILE` | With `CERTIFICATES=dns-01`: a file, root's and mode 600, holding the provider's API token alone on one line. Stored as a copy; a run that gives another replaces it. Never deleted by the installer | asked while none is stored |
 | `DNS_CHALLENGE_DOMAIN` | With `CERTIFICATES=dns-01`, optional: a zone of its own where the challenges are answered, each host name's `_acme-challenge` a CNAME into it. Recorded with the first install; an install run never moves it | none |
@@ -422,7 +487,7 @@ secret.
 | `RELEASE_REPOSITORY` | The release repository on GitHub, exactly `https://github.com/<owner>/<repository>`: no other server is trusted. Part of the composition: never changed by a re-run | `https://github.com/ZayinSoftware/Ekklesia`, or the recorded one |
 | `RELEASE_CA_FILE` | A PEM file of the CAs that sign GitHub's certificates, only where a private CA re-signs them (an inspecting proxy). Validation stays on: these CAs replace the system's, for GitHub alone, and for fetching the pinned verifier | the system's CAs |
 | `BUILDER`, `BUILD_CPUS`, `BUILD_MEMORY` | The image builder's name and limits | `ekklesia-install`, `2`, `4G` |
-| `OWNER_EMAIL` | The address the initial owner is bootstrapped with. Recorded as the bootstrap's setting, which an install run keeps; it places no restriction on the owner's Account email afterwards | asked |
+| `OWNER_EMAIL` | The address the initial owner is bootstrapped with. Recorded as the bootstrap's setting, which an install run keeps; it places no restriction on the owner's Account email afterwards. `later` leaves the `owner` step pending until a run is given an address, which is recorded once its account exists | asked |
 | `PASSWORD_BREACH_CHECK` | `off`, `haveibeenpwned`, or your range server's `https://` address ([The password breach check](#the-password-breach-check-optional)). Recorded; an install run never changes it, `configure` does | asked on a terminal, after saying what it sends; otherwise `off` |
 | `MODULE_1` to `MODULE_9` | A first module's pin: `<id> <version> <target> <repository on GitHub, https://github.com/<owner>/<repository>> <SHA-256 of the package>`, and `prerelease` to accept one its signed release manifest classifies as a prerelease. Recorded once installed; from then on modules are added and removed in the Dashboard, and a pin in an install's answers is ignored | none |
 | `MODULE_CA_FILE` | A PEM file of the CAs that sign GitHub's certificates, only where a private CA re-signs them, for the modules' releases. Validation stays on | the system's CAs |
@@ -461,7 +526,7 @@ secret.
 | `migrations` | Plans, shows the plan, asks, applies | First boot 7 |
 | `superuser-password` | `remove-superuser-password.sh`, then removes `POSTGRES_PASSWORD` from `postgres.env` and recreates `postgres` | (installer only, below) |
 | `services` | Starts everything | First boot 8 |
-| `ingress` | Nothing of the installation publishes a port or uses the host's network: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run. With `PROXY_LISTEN`, that one binding alone is published, and its listener's container is made with its gate closed; any other binding closes it | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
+| `ingress` | Nothing of the installation publishes a port or uses the host's network, but for the managed proxy's ports and `ANNOUNCE=yes`'s one container: checked on every run. With `PROXY=existing`, your proxy's routes and the installation CA, in `<ETC_ROOT>/<instance>/routes/`. With `PROXY=other`, the routing endpoint's directory and socket, checked on every run. With `PROXY_LISTEN`, that one binding alone is published, and its listener's container is made with its gate closed; any other binding closes it | [Networking](#networking-a-proxy-host-names-of-their-own-and-exposure) |
 | `tunnel` | With `PROXY=tunnel`: the connector token stored, the tunnel's journal and host binding, the exposure gate's configuration, and the routing service's tunnel listener checked from the gate. With `TUNNEL=existing`, prints your routes' origin settings, and nothing is opened. With `TUNNEL=managed`, first makes the tunnel at Cloudflare with its routes closed and fetches its connector token, then lets the connector connect: nothing is public. With any other `PROXY`, nothing | [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel), [A tunnel the installer makes](#a-tunnel-the-installer-makes) |
 | (before `doctor`) | The storage under each location inspected for encryption, and the installation report written: reported, never required ([Storage encryption](#storage-encryption)) | `storage-encryption.sh` |
 | `backup-destination` | With `BACKUP_SHARE` a share: its mount, a systemd unit, mounted over SMB 3 with encryption required by the client and read back from the live mount; then the destination is recorded. With `later`, nothing | [The backup destination](#the-backup-destination) |
@@ -480,6 +545,12 @@ secret.
 - A lock stops two runs of one instance at once. No child process inherits it, so a run killed
   midway, even while Compose is still starting services, can be re-run at once.
 - Every file is written under a temporary name, synced, and renamed.
+- **A power cut can leave Docker with half of an image,** which it takes for a whole one. The run after
+  one downloads again what the one before was without when it began, unless a container uses it, and
+  builds again what wasn't recorded as done, in a new builder. The layers those images
+  were cut off with go first, by what Docker says each layer is for: containerd keeps them for 8 hours
+  otherwise, and the next download would build on them. What was there before stays, and so does all
+  that others download or build on this server, unfinished or not.
 - **It never makes again what it has committed.** Each of these is refused once it exists:
   - **Credentials.** They are generated once, as a set, in a staging directory. The installer records
     the set's digest, and then puts it in place with one rename. If it was interrupted before the
@@ -825,6 +896,10 @@ so you can correct your copies, and only that group is asked for. After three sh
 nothing was added, the kit is thrown away, and the next run makes a new one. Typing is forgiving:
 lower case, spaces and hyphens are fine, and 0, 1 and 8 are read as O, I and B.
 
+**In the browser setup** (`deploy/ekklesia-setup`) the kit is a page to download or print instead, and
+the end of its code, typed from the copy, says that there is one. The installer then takes the code
+from a file of root's in memory (`install --kit FILE`), and shows and asks nothing.
+
 Keep the two copies in different places, and never on this computer. **Whoever holds the kit and
 reaches the share can read everything the installation holds.**
 
@@ -844,8 +919,8 @@ signing key's fingerprint, and only the kit can make or check one. It holds no s
 all of that there, so you never type the signing key's line. If it is lost or changed, `status` says so, and the next
 install run at a terminal asks for the code and writes it again.
 
-**Two recovery records in place of a kit.** An installation whose backups were set up by release
-0.2.11 has two records on paper instead: record 1 with R and R′, record 2 with the keys repository's
+**Two recovery records in place of a kit.** An installation whose backups were set up before there was
+a kit has two records on paper instead: record 1 with R and R′, record 2 with the keys repository's
 REST password and K, each value 40 characters in groups of five. They go on working. Wherever a
 command asks for the kit's code or a key by its name, it takes either: the code, once a run, or each
 key as the record shows it.
@@ -922,7 +997,8 @@ With a later kit than the first, the last one is `<computer>-keys/ekklesia-<the 
 #### Making a new recovery kit
 
 While the server works, it can always make a new kit: when a copy was lost or seen by someone, or in
-place of the two recovery records of release 0.2.11. The old kit is not asked for.
+place of the two recovery records from before there was a kit. The old kit is not asked for. On the setup page it
+is *Make a new recovery kit*. At a terminal:
 
 ```sh
 sudo deploy/ekklesia-install maintenance kit --instance main
@@ -946,8 +1022,9 @@ undo what was read with it:** someone who had the old kit and still reaches the 
 the backups. If that may be so, change the share account's password on its server too, and give it to
 `rotate` ([Replacing credentials](#replacing-credentials)).
 
-It runs at a terminal alone, under the instance's lock, and refuses shell tracing. Interrupted at any
-point, run it again: it goes on with the new kit's code. If you no longer have that, press Enter, and
+It runs under the instance's lock and refuses shell tracing. It is attended, unless `--kit FILE` names a
+kit that was confirmed elsewhere, which is how the setup page has it done. Interrupted at any point, run
+it again: it goes on with the new kit's code. If you no longer have that, press Enter, and
 another kit is made that replaces it too. Its progress is `<ETC_ROOT>/<instance>/backup/recovery.new-kit`,
 which holds a check code, never the code, and `status` says when one is unfinished.
 
@@ -1315,6 +1392,53 @@ systemctl list-timers 'ekklesia-*-anchors.timer'          # when the next copy i
 sudo deploy/ekklesia-install maintenance anchors --instance main   # copy now, if the file changed
 ```
 
+#### Which server is in charge
+
+One server at a time runs an installation. With a share, which one is written there, as **claims**
+(ADR 0136), so an old server that is switched on after another took over stops by itself:
+
+- **In `ekklesia-claims/<installation id>/` on the share,** beside the repositories and outside them.
+  Each claim is one small file with a number (`00000001.claim`), and says which server is in charge, or
+  has let go, since when and why. Beside it is what became of it (`00000001.outcome`): a **file** when it
+  counts, a **directory** when it was given up. The share's server makes that name once, as one or the
+  other, so of the servers that claim at once one succeeds, one that was held up or cut off halfway finds
+  out there, and every server that looks reads the same. A server that wants the next number gives up one
+  without an outcome first. The highest claim that counts says who is in charge, and nothing there is
+  ever changed or removed. Each is authenticated with the installation's own key
+  (`<ETC_ROOT>/<instance>/claims.key`), which every backup holds. Claims hold no secret.
+- **The first claim** is made with the nightly backup's schedule, by the first install run of an
+  installer that knows them. After an upgrade from a release without claims it is made once the upgrade
+  is done and can't be rolled back any more. When the share already holds claims that this installation's
+  key does not open, a copy of this server made them: the run stops there, until you have made sure that
+  no other server runs it and give `--old-server-off`.
+- **Every minute,** `ekklesia-<instance>-<installation>-claims.timer` runs `ekklesia-install
+  maintenance claims`. While this server is in charge, it leaves a sign of life beside the claims, and
+  mounts the share again if it was away when the host started.
+- **Once another server is in charge, this one stops,** as `fence` stops one, but not for good: its
+  services, tunnel, timers and backup service stop, the share is unmounted, and nothing is deleted. It
+  leaves word on the share that it has stopped. `status` says which server is in charge, and from then
+  on `install`, `backup` and every other command that would start or change it refuses.
+- **At a start, `api` and `audit` wait** until the claims were read since this host started, so a
+  server that was off finds out before it does anything. With the share away they start after five
+  minutes: a storage that is down never keeps the installation offline. A running server goes on
+  without the share, and stops when it is back and says that another is in charge.
+- **A backup and a copy of the anchors** look at the claims first, so an old server never adds to the
+  repositories of the one in charge.
+- **What installs, removes and updates modules** starts with the host too, so it waits as `api` and
+  `audit` do. It looks again before each run, and changes nothing while another server is in charge, or
+  while a move or its cancel is not finished.
+
+What it does not do: a server that cannot reach the share cannot know, and keeps running. So no sign of
+life for a while does not show that a server is off: before another one takes over, you make sure. An
+installation without a share has no claims. A copy of a virtual machine passes for its original: switch
+one of them off. And whoever can write to the share can remove claims, or damage them: a server that runs
+goes on, and `status` says so. It stops only for a claim that wasn't there beside its own, so an earlier
+server's never stops it. While the newest claim that counts can't be read, nothing takes over or
+comes back on the one before it, until you have made sure that no other server runs: a restore asks for
+it, and on the server that ran all along `install --old-server-off` says so. Neither goes on while another
+server still gives signs of life there. It guards against accidents, not against a stolen server: that needs
+[recovering from a compromise](#recovering-from-a-compromise).
+
 #### Planning a restore
 
 A restore rebuilds an installation from a complete backup run, isolated, and lets it out of isolation
@@ -1338,7 +1462,8 @@ place of the installation's own data ([Restoring in place](#restoring-in-place))
   whatever its result; a mount an interrupted restore left is unmounted first. Nothing is mounted over
   files or another mount. restic, from the pinned image, reads each repository's directory there,
   read-only, with no network, lock or cache.
-- **The run.** The newest complete run of `RESTORE_COMPUTER`, or the one `--run` names. Complete, as
+- **The run.** The newest complete run of `RESTORE_COMPUTER`, or the one `--run` names. After a
+  move to a new server (ADR 0136 §4), a takeover takes the run that the move ended with. Complete, as
   the prune judges it ([Pruning](#pruning)): its manifest, exactly as a
   backup writes one, naming the run's own database and files snapshots; then the files snapshot
   holding as many files as the manifest counted, and the dump read to its end, with as many entries in
@@ -1485,6 +1610,15 @@ differences, and then `install` takes it over.
   the share ended there, the old host cut off from the network or stopped, and nothing of the
   installation served by it (its DNS name, tunnel connector or ingress gone or moved). The installer
   cannot see the storage server: this is your confirmation, and the restore stops without it.
+- **An old server that still runs is seen** by its claim on the share ([Which server is in
+  charge](#which-server-is-in-charge)): it gave a sign of life in the last three minutes. The restore
+  then stops before anything is made, since what was added there since the run would be lost. Fence it,
+  or turn it off and wait three minutes, or give `--even-if-running`: it then stops by itself once this
+  one takes over. An account that can only read the share works too, and takes three minutes longer to
+  tell. A run from before there were claims says nothing of it. Nor does a missing sign of life show that
+  the old server is off: it may only be cut off from the share, and then it goes on running. One that
+  falls silent before it has said that it stopped keeps the takeover isolated, until you have turned it
+  off and run `install` with `--old-server-off`.
 - **The installation's own names.** `HOSTNAME` and `STORAGE_HOSTNAME` must be the run's: a takeover
   becomes the installation. A new name is a change of its own, once the takeover is done.
 - **The live signing key.** Proved by its fingerprint as in a proof, then restored into
@@ -1495,11 +1629,12 @@ differences, and then `install` takes it over.
   installation's own answers: its `PROXY`, `PRIVATE` and ingress, and its `BACKUP_SHARE` with
   `BACKUP_SHARE_CREDENTIALS` holding the share's new password. The run makes every check that can
   refuse it first (the tunnel and proxy checks, and the host names claimed under the host name lock),
-  and records how the installation is reached (its `PROXY` replaces the restore's `none`, and its
+  claims the installation on the share, waits for an old server that still ran to say that it has
+  stopped, and records how the installation is reached (its `PROXY` replaces the restore's `none`, and its
   `PRIVATE` the one recorded with it, which decided nothing there). Only then does it stop the
   isolated services and remove the isolation overlay, and it brings the instance onto the network
   through its normal steps, under their normal authorization. A refused run leaves it isolated and
-  `verified`. Until every step has run, `status` shows it as being taken over, not yet the live
+  `verified`, and so does one that finds that another server took charge since the restore began. Until every step has run, `status` shows it as being taken over, not yet the live
   installation, and only `install` continues it, held to the `PROXY` and `PRIVATE` it began with; then
   it is recorded `taken-over`.
 - **Its backups continue in the run's repositories, and only in them.** The restore records each
@@ -1539,6 +1674,66 @@ sudo deploy/ekklesia-install restore --mode takeover --answers restore.env
 sudo deploy/ekklesia-install install --answers answers.env
 ```
 
+#### Moving to another server
+
+`move` takes an installation that runs off its server, to be restored on another (ADR 0136 §3). Unlike
+`fence`, it can be undone until another server has taken over:
+
+```sh
+sudo deploy/ekklesia-install move --plan --instance main      # checks, and says for how long; changes nothing
+sudo deploy/ekklesia-install move --instance main             # asks for the instance's name
+sudo deploy/ekklesia-install move --cancel --instance main    # brings it back here
+```
+
+- **Before anything stops,** it checks that the installation has a share with claims ([Which server is
+  in charge](#which-server-is-in-charge)), a recovery kit with its record there, that a backup of it was
+  checked by restoring it, and that the share has room for another one. One from before the kit, with two
+  recovery records, [makes a kit first](#making-a-new-recovery-kit).
+- **One last backup,** with nothing running that could add to it, then checked by restoring it once, as
+  [the weekly check](#the-weekly-restore-check) does. From here on nobody can use the installation. When
+  the backup or its check fails, it runs again as before.
+- **Then this server lets go:** its next claim says so and names that backup. The installation stops
+  here as it does once another server is in charge, and stays stopped after a restart. Nothing is deleted.
+- **On the new server,** a [takeover restore](#taking-over) brings that backup back. The old server needs
+  no fence for it. Change the share account's password afterwards if the old server leaves your hands.
+- **`--cancel`** claims to be in charge again, with the number a takeover would need, so only one of the
+  two gets it. It then opens the tunnel path that the move closed, and runs `install` with the answers
+  this server was last installed with. Once another server has taken over, it refuses.
+- **Interrupted, it leaves one server that can go on.** Before the claim, the installation starts again
+  by itself. After it, the server finishes stopping. While the share can't say whether the claim was
+  written, nothing starts until it answers. A `--cancel` that was cut off goes on when it is run again,
+  or by `install`, once the share says that no other server has taken over since.
+
+#### Bringing it back to a server it left
+
+Once another server has taken over, its data is newer, so the copy that stayed on the old server never
+simply starts again (ADR 0136 §6). It stays there, stopped:
+
+- **The installation comes back as it is by now:** move it away from the other server, then restore its
+  newest backup here, or only restore it when that server is gone. It is a [takeover
+  restore](#taking-over) as on any server, with `INSTANCE` a name that nothing here has: the setup page
+  takes `main-2` after `main`. The copy's host names and address are free for it. The copy itself is not
+  read or changed.
+- **The copy can be discarded** (`discard --instance main`) once the installation runs here again and a
+  backup of it was checked by restoring it. Until then `discard` refuses.
+- **When the other server is gone and made no backup of its own,** `move --back` starts the copy with the
+  data it stopped with. Everything entered on the other server is lost, and it asks for the instance's
+  name first. It claims to be in charge, so the other server stops if it is ever switched on. A change of
+  the modules that this server stopped in the middle of is finished or undone first. While it can't be,
+  nothing else starts.
+- **It refuses** when any of these isn't so, or can't be told:
+  - no backup on the share is newer than this copy, also by the share's own clock;
+  - no server since has taken its backups to another place, or was moved away from;
+  - no server since has given a sign of life for three minutes;
+  - nothing answers for the installation, at its host names or at the address it had;
+  - the other server didn't replace a tunnel that the installer made.
+- **None of that shows that the other server is off** (ADR 0136 §8). Switch it off, leave it off, and say
+  so with `--old-server-off`. It needs `curl` on this server.
+
+```sh
+sudo deploy/ekklesia-install move --back --old-server-off --instance main
+```
+
 #### Fencing the old host
 
 `fence` stops an installation on its old host for good, once another host is, or is about to become,
@@ -1553,8 +1748,8 @@ sudo deploy/ekklesia-install fence --answers answers.env
   `tunnel-provision`, `ca-rotate` and `proxy-client` (all but `list`) refuse the instance, so nothing
   starts again what the fence stops.
 - **Then, in order,** it closes the tunnel's path (for `PROXY=tunnel`), removes the nightly
-  maintenance's, the anchors' and the modules' timers, stops every container of the installation and of its backup
-  service, and unmounts the backup share and removes its unit.
+  maintenance's, the anchors', the claims' and the modules' timers, stops every container of the
+  installation and of its backup service, and unmounts the backup share and removes its unit.
 - **It reports only what it confirmed.** A timer counts as removed once systemd answers that it is
   stopped and no longer loaded, and the share as unmounted once the kernel's mount table, read whole,
   shows nothing at its mount point. Until then the fence stays unfinished, and this installation's
@@ -1958,9 +2153,10 @@ never makes new trust silently.
 `discard` removes the instance's containers, networks, volumes and directories, after you type its
 name (`--confirm <name>` in a script). It is how to start again after a failed install.
 - It refuses once the instance has an owner or any Account (ADR 0102 §5). Such an installation is
-  the one an upgrade starts from, and is never discarded. A proof restore's copy is the exception: its
-  Accounts are the copy's, and it is discarded with them once the proof is accepted, while the
-  installation it was taken from is not touched.
+  the one an upgrade starts from, and is never discarded. A restore's copy is the exception, because its
+  Accounts are the copy's: a proof's is discarded with them once the proof is accepted, and a
+  takeover's, when it stopped or is not wanted, while no `install` has begun to take it over (ADR 0135
+  §10). The installation it was taken from, and its backups, are not touched.
 - It refuses, too, once the instance has a backup (ADR 0102 §5): a snapshot in its data or anchors
   repository, or its audit signing key backed up in its keys repository. When that can't be
   established, because the share isn't mounted with encryption, the backup service doesn't answer,
@@ -2573,9 +2769,26 @@ installations started at once cannot both take one, and discarding an installati
   With `PROXY=other` it checks this host's TCP and UDP listeners on ports 80, 443 and `PROXY_PORTS`
   the same way (UDP 443 is HTTP/3). That is all it verifies: your proxy's other ports, and anything
   beyond this host (a firewall, NAT, port forwarding), are yours, and the run says so. Otherwise the
-  run stops and says which address is public.
+  run stops and says which address is public. With `PROXY=caddy` the managed proxy also closes the
+  connection of every visitor whose address is not a private network's, whatever they ask for, on
+  every port it listens on (ADR 0135 §6): RFC 1918's ranges, 100.64.0.0/10, which many VPNs use,
+  link-local and this host's own are private. So a port forwarded on the router by mistake opens
+  nothing: such a visitor learns the certificate's host names at most. A router that puts its own
+  address in the place of a visitor's hides them from this check.
 - **`PRIVATE=no`** makes a proxy path public, which needs `PUBLIC_HOSTNAMES` naming exactly the
   installation's host names. It is checked on every run, and refused when nothing is public.
+- **A new installation can't be public yet (ADR 0160 §3).** An address that opens from anywhere comes in
+  a later release, with checks of its own. Until then an installation of a release is refused with
+  `PRIVATE=no` and any proxy, or with `PROXY=tunnel`, before anything is made, and setup in the browser
+  says that *Anywhere* comes later. What is written below about public installations is for these:
+  - one that is public already stays so. It is upgraded as before, and after a restore it opens at the
+    address it had. A tunnel that `tunnel-remove` took away is not made again. The checks that a new one
+    waits for aren't made for it yet, so keep its Dashboard to the owner's account, with no information
+    about people in it;
+  - a [development build](#development-builds) can open one, to try it with invented information.
+
+  The installer can't see a router that forwards a port, or your own proxy that lets the internet in.
+  Don't put either in front of a private installation.
 - A database port, or an infrastructure or administrative endpoint, is never published, in any mode.
 
 **Readiness, reported at the end of every install run:**
@@ -3554,6 +3767,10 @@ a proxy that runs in Docker.
     the run stops the routing service (fences it) and stops itself, saying what it found;
   - a group or mode of root's that drifted is fenced first, then set back, and the routing service
     starts again.
+- **Which server it is:** each answer carries `Ekklesia-Server`, a digest that stands for this
+  installation on this server and tells nothing else. An installation restored elsewhere has the same
+  names and certificates' CA, and another value here, so the guided setup can tell which one your proxy
+  leads to. Let the header through.
 - **Nothing published:** no port, so the Docker version and the host's firewall play no part. The
   routing service sits on the installation's internal ingress network, at the one address the API
   trusts.
@@ -3954,7 +4171,8 @@ ensures, as `compose.proxy.yaml` does for its own proxy.
 ### An existing Cloudflare Tunnel
 
 `PROXY=tunnel` with `TUNNEL=existing` connects a tunnel you made in Cloudflare's dashboard, by its
-connector token alone (ADR 0104 §7, §12; ADR 0109 §7–§8; ADR 0113). The installer never calls
+connector token alone (ADR 0104 §7, §12; ADR 0109 §7–§8; ADR 0113). A new one needs a development build
+for now ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). The installer never calls
 Cloudflare and never needs an administrative credential: the tunnel, its public host names and their
 origin settings are yours, in your dashboard. A tunnel is public, so it needs `PRIVATE=no` and
 `PUBLIC_HOSTNAMES` naming exactly the installation's host names.
@@ -4035,7 +4253,7 @@ fence stays. Your tunnel and its routes remain in your Cloudflare account: delet
 rotate its token, when it is no longer needed. Run again, it finishes an interrupted removal.
 
 **A new token, or reopening: `tunnel-provision`.** The only way to replace the token, or to reopen a
-removed or closed tunnel. Its answers file holds `TUNNEL_TOKEN_FILE` and `PUBLIC_HOSTNAMES`, and it
+removed or closed tunnel; a removed one only in a development build, for now. Its answers file holds `TUNNEL_TOKEN_FILE` and `PUBLIC_HOSTNAMES`, and it
 asks you to type the instance's name. In order, it closes the path first, ending every connection;
 starts a new generation; stores the new token; verifies the new configuration (the journal and the
 gate agree, the stored token is the one given, the routing service's tunnel listener answers the
@@ -4050,7 +4268,8 @@ does not match its host binding, so it stays closed until a later slice rebinds 
 ### A tunnel the installer makes
 
 `PROXY=tunnel` with `TUNNEL=managed` has the installer make a tunnel of the installation's own through
-Cloudflare's API (ADR 0109). It needs your Cloudflare account's and zone's ids and, for each run that
+Cloudflare's API (ADR 0109). A new one needs a development build for now
+([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). It needs your Cloudflare account's and zone's ids and, for each run that
 changes something at Cloudflare, an administrative token that Ekklesia never keeps. A tunnel is
 public, so it needs `PRIVATE=no` and `PUBLIC_HOSTNAMES` naming exactly the installation's host names.
 Everything of [An existing Cloudflare Tunnel](#an-existing-cloudflare-tunnel) about how it is reached,
@@ -4196,7 +4415,7 @@ does not prove traffic has stopped: resolvers may keep it for its time to live. 
 refused on a host the tunnel is not bound to (a restored or cloned installation): the installation it
 came from may still be served by it.
 
-**A new tunnel: `tunnel-provision`.** It needs `PUBLIC_HOSTNAMES`, `CLOUDFLARE_API_TOKEN_FILE` and the
+**A new tunnel: `tunnel-provision`.** After `tunnel-remove`, only in a development build, for now. It needs `PUBLIC_HOSTNAMES`, `CLOUDFLARE_API_TOKEN_FILE` and the
 tunnel's name typed, and never `TUNNEL_TOKEN_FILE`. It closes the path here, takes every earlier
 generation down at Cloudflare in removal's order (steps 2 to 7 above), then makes a new generation: a
 new tunnel, its routes closed, its connector's token stored, the gate's configuration verified, and,
@@ -4538,7 +4757,7 @@ PRIVATE=yes
 **The site CA** is made by the first install, in `<ETC_ROOT>/<instance>/routing/site-ca/`:
 - It is a CA of its own, never the installation CA that the database, object storage and the routing
   hops verify each other with.
-- Its certificate is named *Site CA for* the installation's first host name, and lasts 10 years. A
+- Its certificate is named *Site CA for* the installation's host name (`HOSTNAME`), and lasts 10 years. A
   certificate's name holds at most 64 characters, so a longer one is cut at its end behind `...`; its
   Name Constraints, below, always name every host name in full.
 - It carries a critical **Name Constraints** extension permitting exactly the installation's host
@@ -4680,6 +4899,47 @@ CA for any other name or for an IP address; each platform above is confirmed in 
 acceptance (S11). Until a platform is confirmed, treat the constraint as defence in depth: install the
 site CA only on devices the church manages, and keep its key where the installer keeps it.
 
+#### Names on your own network
+
+Phones and computers look for a name ending in `.local` by asking the network they are on (multicast
+DNS). With `ANNOUNCE=yes` this server answers them itself (ADR 0135 §6), so an installation can have
+names with no domain, no DNS server and nothing typed into a router:
+
+```text
+HOSTNAME=church.local
+STORAGE_HOSTNAME=church-files.local
+PROXY=caddy
+CERTIFICATES=private-ca
+PRIVATE=yes
+LISTEN_ADDRESS=192.168.1.10
+ANNOUNCE=yes
+```
+
+- **Every host name is one word and `.local`.** Many Linux computers do not ask the network for a name
+  with more, such as `storage.church.local`.
+- **The names must be free.** At the first install the network is asked whether another device already
+  answers for one of them, with an IPv4 or an IPv6 address. If one does, the installer names it and
+  stops before anything is made.
+- **Only on the network of `LISTEN_ADDRESS`,** and only once the installation is published. A device on
+  another network, such as a guest Wi-Fi or a VPN, does not find the names.
+- **The `announce` container answers.** It is the installation's one container on the host's own
+  network, because these questions reach nothing else. It has no root, no capability, nothing it can
+  write and no secret: it reads its own program and whether the installation is published, and it talks
+  on UDP port 5353 alone. It runs beside Avahi, if the server has it. The checks that no container uses
+  the host's network allow this one alone, made exactly so.
+- **It gives way.** If another device answers for a name later, it stops answering for that name, tries
+  again every minute, and every install run and `status` say which device it is. A browser led to that
+  device shows a certificate warning: only this server has a certificate from the site CA.
+- **A firewall on this server** has to let UDP port 5353 in. Ubuntu's own (`ufw`) does as it comes.
+
+`status` says whether the names are found, and lead here:
+
+```text
+Names on your network: church-files.local, church.local, found, and leading here.
+```
+
+The server itself may not find them, so the last check is a phone or another computer on that network.
+
 #### Trying it on your own network: reached by its address alone
 
 To look at Ekklesia on a spare machine at home or at church, you need no domain name, no DNS and no
@@ -4761,7 +5021,7 @@ deployment:
 | # | Item | Where it is met |
 | --- | --- | --- |
 | 1 | The proxy forwards the Dashboard and `/api` on the intended origin | `Caddyfile.example` routes `/`, `/api/*`, `/display/*`, `/assets/*`, and every module-shaped top-level path (the Dashboard's pages) on one hostname to `api`; the API serves the Dashboard itself. In the split topology, `Caddyfile.split.example` gives each hostname exactly its own paths and the exact trusted-origin CORS of ADR 0045 covers the rest. |
-| 2 | The origin port is unreachable from the Internet | The base publishes no port; only `proxy` publishes 80 and 443. An installation made by the installer is checked on every run: nothing of it publishes a port or uses the host's network, and with `PRIVATE=yes` an existing proxy listens only on private addresses ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). |
+| 2 | The origin port is unreachable from the Internet | The base publishes no port; only `proxy` publishes 80 and 443. An installation made by the installer is checked on every run: nothing of it publishes a port or uses the host's network (but for the managed proxy's own ports, and the container that answers for `.local` names), and with `PRIVATE=yes` an existing proxy listens only on private addresses, and the managed proxy closes the connection of a visitor from a public one ([Networking](#networking-a-proxy-host-names-of-their-own-and-exposure)). |
 | 3 | The origin port is unreachable from untrusted networks | `api` is reachable only on Docker networks; `EKKLESIA_PUBLISH_ADDRESS` limits the proxy to one interface. Firewall the host itself. |
 | 4 | The proxy overwrites the trusted client-IP header | `header_up X-Forwarded-For {client_ip}` in `Caddyfile.example`. |
 | 5 | Rotating forwarding headers cannot rotate the rate-limit bucket | The same, plus stripping `CF-Connecting-IP`, `X-Real-IP`, `Forwarded`, and `True-Client-IP`; the API overwrites its internal header. Proven by the smoke test. |

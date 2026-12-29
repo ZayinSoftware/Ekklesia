@@ -68,6 +68,8 @@ check_contents() {
     fail() { echo "check-image: $*" >&2; exit 1; }
     [ ! -e /opt/ekklesia/modules ] || fail "/opt/ekklesia/modules exists in the image."
     [ ! -e /opt/ekklesia/templates ] || fail "the module template is in the image."
+    [ -z "$(find / -xdev \( -path "*/apps/setup" -o -name "setup-link*" -o -name "node-datachannel*" \) 2>/dev/null)" ] ||
+      fail "the setup connector is in the platform image."
     [ -d /var/lib/ekklesia/modules ] || fail "/var/lib/ekklesia/modules is missing."
     [ "$(stat -c %U:%G:%a /var/lib/ekklesia/modules)" = "root:root:755" ] ||
       fail "/var/lib/ekklesia/modules is not root-owned with mode 755."

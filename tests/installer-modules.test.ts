@@ -961,6 +961,8 @@ describe("what a quiesced backup that was cut off left stopped", () => {
   it.each([
     ["an upgrade", "upgrade", "from=0.2.12\nto=0.2.13\nstep=restore-point\n"],
     ["a fence", "fenced", "state=fenced\nat=2026-12-06T02:31:00Z\n"],
+    ["a move", "move", "state=releasing\nrun=20261206T023000Z-0badc0de\nat=2026-12-06T02:31:00Z\n"],
+    ["a move's cancel", "move", "state=cancelling\nat=2026-12-06T02:31:00Z\n"],
   ])("stays stopped for %s that was cut off", async (_what, file, record) => {
     const { host, id, quiesced } = await stopped();
     await host.write(`state/${file}`, record);
@@ -970,6 +972,65 @@ describe("what a quiesced backup that was cut off left stopped", () => {
     expect((await host.calls()).filter((call) => call.startsWith("compose up"))).toEqual([]);
     expect(await host.told(id)).toMatchObject(failed("BUSY"));
     expect(await host.installed()).toEqual(["signage"]);
+  });
+});
+
+describe("a server brought back that stopped in the middle of a change", () => {
+  /** What `move --back` does before its install run (move_cancelled, tests/installer-move.test.ts). */
+  const BACK = [
+    "resolve_composition() { :; }; refuse_unintended_upgrade() { :; }",
+    'boot_id_file="$WORK/boot"',
+    'module_attempt move_finish_modules; echo "status $attempt_status"',
+  ].join("\n");
+
+  async function stopped(point: string): Promise<{ host: ModuleHost; id: string }> {
+    const host = await ModuleHost.create([SIGNAGE]);
+    const id = await host.ask("remove", "signage");
+    await host.serve(point);
+    await host.write("api", "exited\n");
+    await host.write("boot", "1\n");
+    await host.write("state/move", "state=cancelling\nat=2026-12-26T03:00:00Z\n");
+    for (const service of ["postgres", "object-storage"]) {
+      await host.write(`unhealthy-${service}`, "");
+    }
+    return { host, id };
+  }
+
+  it("undoes it, or finishes it, before anything else starts", async () => {
+    for (const [point, became, installed] of [
+      ["changed", failed("FAILED"), ["signage"]],
+      ["decided", DONE, []],
+    ] as const) {
+      const { host, id } = await stopped(point);
+      const before = (await host.calls()).length;
+      const { output } = await host.run(BACK);
+      expect(output, point).toContain("status 0");
+      expect((await host.calls())[before], point).toBe(
+        "compose up --detach --wait --wait-timeout 300 --no-deps postgres object-storage",
+      );
+      // The API doesn't wait for a look at the claims: this server is in charge.
+      expect(await host.read("state/start/boot"), point).toBe("1\n");
+      expect(await host.told(id), point).toMatchObject(became);
+      expect(await host.installed(), point).toEqual(installed);
+      expect(await host.read(JOURNAL), point).toBeUndefined();
+      expect(await host.installation.exists(`${REQUESTS}/told/closed`), point).toBe(false);
+    }
+  });
+
+  it("keeps the journal while the database can't start, and does it when run again", async () => {
+    const { host } = await stopped("changed");
+    const journal = await host.read(JOURNAL);
+    await host.write("data-does-not-start", "");
+    const cut = await host.run(
+      `${BACK.replace("module_attempt", "without_lock() { :; }; module_attempt")}`,
+    );
+    expect(cut.output).toContain("the database and object storage did not start.");
+    expect(cut.output).toContain("status 1");
+    expect(await host.read(JOURNAL)).toBe(journal);
+    expect(await host.read("api")).toBe("exited\n");
+    await rm(host.path("data-does-not-start"));
+    expect((await host.run(BACK)).output).toContain("status 0");
+    await host.settled();
   });
 });
 
@@ -1057,6 +1118,66 @@ describe("an install run after modules were changed in the Dashboard", () => {
     expect(code, output).toBe(0);
     expect(output).toContain("ORIGIN=https://church.example.org");
     expect(output).not.toContain("MODULE_1");
+  });
+});
+
+describe("which server is in charge (ADR 0136)", () => {
+  /** The claims read so, for an installation that has them; `opens` is the wait after which they were. */
+  const claims = (verdict: string, opens = 0) =>
+    [
+      'printf "1\n" >"$WORK/boot-id"; boot_id_file="$WORK/boot-id"; waits=0',
+      "claims_expected() { :; }",
+      `claims_check() { claims_verdict=${verdict}; claim=([state]=in-charge [name]=new-server [at]=2026-12-26T00:00:00Z); }`,
+      'eval "host_$(declare -f sleep)"',
+      'sleep() { waits=$((waits + 1)); echo "waited $1" >>"$WORK/calls"; ((waits != OPENS)) || claims_gate_open; host_sleep "$1"; }',
+      opens === 0 ? "claims_gate_open; OPENS=0" : `OPENS=${opens}`,
+      "command_maintenance_modules",
+    ].join("\n");
+
+  it("is asked before anything is started or changed, and another one leaves all as it is", async () => {
+    const host = await ModuleHost.create([SIGNAGE]);
+    const first = await host.ask("remove", "signage");
+    await host.serve("changed");
+    const journal = await host.read(JOURNAL);
+    await host.write("state/quiesced", "run=20261206T023000Z-0badc0de\nstopped=api audit\n");
+    const id = await host.ask("remove", "signage");
+    const before = await host.calls();
+    const elsewhere = await host.run(claims("elsewhere"));
+    expect(elsewhere.code, elsewhere.output).toBe(0);
+    expect(elsewhere.output).toContain("server new-server has been in charge of instance main");
+    expect(await host.told(id)).toMatchObject(failed("BUSY"));
+    expect(await host.read(JOURNAL)).toBe(journal);
+    expect(await host.read("state/quiesced")).toBeDefined();
+    expect((await host.calls()).slice(before.length)).toEqual([]);
+    // In charge itself, it finishes what was interrupted.
+    const here = await host.run(claims("here"));
+    expect(here.code, here.output).toBe(0);
+    expect(await host.told(first)).toMatchObject({ verb: "remove" });
+    await host.settled();
+  });
+
+  it("is waited for when the host has just started, five minutes at most", async () => {
+    const host = await ModuleHost.create([SIGNAGE]);
+    const waits = async (script: string) => {
+      const before = (await host.calls()).length;
+      const result = await host.run(script);
+      expect(result.code, result.output).toBe(0);
+      const calls = (await host.calls()).slice(before);
+      const first = calls.findIndex((call) => call !== "waited 2" && call !== "slept 2");
+      return calls
+        .slice(0, first === -1 ? calls.length : first)
+        .filter((call) => call === "waited 2").length;
+    };
+    await host.ask("remove", "signage");
+    expect(await waits(claims("here", 3))).toBe(3);
+    expect(await host.installed()).toEqual([]);
+    expect(await waits(claims("here"))).toBe(0);
+    await host.write("state/start/boot", "0\n");
+    expect(await waits(claims("unread", 1000))).toBe(150);
+    // One that has stopped here has nothing to wait for.
+    await host.write("state/start/boot", "0\n");
+    await host.write("state/fenced", "state=stopped\nat=2026-12-06T02:31:00Z\n");
+    expect(await waits(claims("elsewhere", 1000))).toBe(0);
   });
 });
 

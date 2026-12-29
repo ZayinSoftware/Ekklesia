@@ -1108,6 +1108,13 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
       // directory_entries: one `/` for each entry, whatever its name (the backup and restore mount
       // points, the restore's key directory).
       "find \"$1\" -mindepth 1 -maxdepth 1 -printf '%f/' 2>/dev/null",
+      // The claims (ADR 0136 §1): one claim by its name, all of them, and a server's sign of life. A
+      // look that fails says so, and is never "none".
+      'there="$(find . -mindepth 1 -maxdepth 1 -name "$name" -printf x)" || exit 1',
+      `find . -mindepth 1 -maxdepth 1 "(" -name "*.claim" -o -name "*.outcome" ")" -printf "%y %f\\n"' sh "$claims_root" "$install_id" 2>/dev/null)" ||`,
+      'seen="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf "%Ts")" || exit 1',
+      'find "$1" -mindepth 1 -maxdepth 1 -name "*.alive" ! -name "$2.alive" -printf "%Ts\\n" || exit 1',
+      'there="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf x)" || exit 1',
       'found="$(find "$1" -mindepth 1 -maxdepth 1 -type f -print 2>/dev/null)" || return 1',
       // keys_places: the keys repositories' places.
       "found=\"$(find \"$1\" -mindepth 1 -maxdepth 1 -name 'ekklesia*' -printf '%f\\n' 2>/dev/null)\" || return 1",
@@ -1473,7 +1480,7 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
 
   it("reads the host name registry under the root, and fails closed on what it cannot read", async () => {
     const setup = [
-      'etc_root="$WORK/etc"; instance=new; etc_directory="$etc_root/new"; MARKER="$MARKER_NAME"',
+      'etc_root="$WORK/etc"; instance=new; install_id=""; etc_directory="$etc_root/new"; MARKER="$MARKER_NAME"',
       'mkdir -p "$etc_root/one" "$etc_root/old/env" "$etc_root/env" "$etc_root/new"',
       'touch "$etc_root/one/$MARKER" "$etc_root/old/$MARKER" "$etc_root/new/$MARKER"',
       "printf 'hostnames=one.example.org storage.one.example.org\\n' >\"$etc_root/one/network\"",
@@ -1560,7 +1567,9 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
 
   it("serves every site of the routes on the group-only socket, with the routing certificate, and nothing else", async () => {
     for (const origins of ["same", "split"] as const) {
-      const result = await withInstaller(`${otherSetup(origins)}\nrouting_caddyfile_content`);
+      const result = await withInstaller(
+        `${otherSetup(origins)}\nhost_identity() { echo sha256:this-server; }\nrouting_caddyfile_content`,
+      );
       expect(result.code, result.output).toBe(0);
       const config = result.output;
       const sites = [...config.matchAll(/^(\S+) \{$/gmu)].map((match) => match[1]);
@@ -1574,7 +1583,7 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
         const block = config.slice(config.indexOf(`${site} {\n`));
         expect(block).toMatch(
           new RegExp(
-            `^${site.replaceAll(".", "\\.")} \\{\\n\\tbind unix//run/ekklesia-routing/routing\\.sock\\|0220\\n\\ttls /etc/caddy/routing/routing\\.crt /etc/caddy/routing/routing\\.key\\n`,
+            `^${site.replaceAll(".", "\\.")} \\{\\n\\tbind unix//run/ekklesia-routing/routing\\.sock\\|0220\\n\\ttls /etc/caddy/routing/routing\\.crt /etc/caddy/routing/routing\\.key\\n\\theader Ekklesia-Server [0-9a-f]{32}\\n`,
             "u",
           ),
         );
@@ -1591,6 +1600,28 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
       expect(config).toContain("header_up X-Forwarded-For {client_ip}");
       expect(config).toContain("tls_trust_pool file /etc/caddy/ekklesia-ca.crt");
     }
+  });
+
+  it("says with each answer which server it came from, the same on every run, and nothing that tells more", async () => {
+    const said = async (host: string, instance = "main") => {
+      const result = await withInstaller(
+        `${otherSetup("same")}\nhost_identity() { echo ${host}; }\ninstance=${instance}\nrouting_caddyfile_content`,
+      );
+      expect(result.code, result.output).toBe(0);
+      return [...result.output.matchAll(/^\theader Ekklesia-Server (\S+)$/gmu)].map(
+        (one) => one[1],
+      );
+    };
+    const here = await said("sha256:one");
+    expect(here).toHaveLength(2);
+    expect(new Set(here).size).toBe(1);
+    expect(await said("sha256:one")).toEqual(here);
+    expect("sha256:one").not.toContain(here[0]);
+    // Another server, also one with everything of this one restored, and another installation on this one.
+    expect((await said("sha256:two"))[0]).not.toBe(here[0]);
+    expect((await said("sha256:one", "chapel"))[0]).not.toBe(here[0]);
+    // No answer claims a server that can't be told from others.
+    expect(await said("unstable")).toEqual([]);
   });
 
   it("records the group only for PROXY=other, and resolves PROXY_GROUP to its number", async () => {
@@ -1813,6 +1844,35 @@ describe("the installer's networking checks, with Docker and the host stubbed (A
   });
 });
 
+describe("starting services on a slow server", () => {
+  // Each `compose up` and each wait is one line of $WORK/calls; `up` succeeds once $WORK/well exists.
+  const start = (looks: string) =>
+    withInstaller(
+      [
+        'state_directory="$WORK"; mkdir "$WORK/logs"; require_data_volumes() { :; }',
+        'without_lock() { "$@"; }; sleep() { echo "wait $*" >>"$WORK/calls"; }',
+        `compose() { case "$1" in up) echo up >>"$WORK/calls"; [[ -f "$WORK/well" ]] || { echo "container api is unhealthy" >&2; return 1; } ;; ps) ${looks} ;; esac; }`,
+        'compose_up services && echo started || echo "not started"; cat "$WORK/calls"',
+      ].join("\n"),
+    );
+
+  it("gives a container that missed its first health checks the time to pass one", async () => {
+    const result = await start(
+      'if (( $(grep -c wait "$WORK/calls") < 3 )); then printf "healthy\\nunhealthy\\n"; else touch "$WORK/well"; printf "healthy\\nhealthy\\n"; fi',
+    );
+    expect(result.output).toBe("started\nup\nwait 5\nwait 5\nwait 5\nup\n");
+  });
+
+  it("tries again at once when nothing runs, and gives up a minute later on what stays unhealthy", async () => {
+    const nothing = await start(":");
+    expect(nothing.output).toBe("not started\nup\nwait 5\nup\ncontainer api is unhealthy\n");
+    const never = await start("echo unhealthy");
+    expect(never.output).toBe(
+      `not started\nup\n${"wait 5\n".repeat(13)}up\ncontainer api is unhealthy\n`,
+    );
+  });
+});
+
 describe("the image builder's memory: BUILD_MEMORY, with no swap, as the kernel applies it (#68)", () => {
   const BUILDER =
     "BUILD_MEMORY=256M; BUILD_CPUS=2; answers[BUILD_MEMORY]=256M; answers[BUILD_CPUS]=2; builder_name=b";
@@ -1909,6 +1969,53 @@ describe("the image builder's memory: BUILD_MEMORY, with no swap, as the kernel 
       expect(refused.output).not.toMatch(/^built$/mu);
       expect(refused.output.match(/restarting it/gu)).toHaveLength(1);
     }
+  });
+
+  it.each([
+    "instances",
+    "activity",
+  ])("makes a builder again after a power cut left buildx's record of it empty (%s)", async (record) => {
+    // As buildx does: with an empty record, nothing about that builder works, its removal included.
+    const run = (made: string) =>
+      withInstaller(
+        [
+          BUILDER,
+          `etc_root="$WORK/etc" made=${made}; mkdir -p "$etc_root/.buildx/${record}"`,
+          `: >"$etc_root/.buildx/${record}/b"; echo '{}' >"$etc_root/.buildx/${record}/another"`,
+          'builder_lock_fd=9; builder_state() { [[ -f "$WORK/made" ]] && echo ours || echo "$made"; }',
+          "builder_limits_hold() { :; }; builder_effective_limits_match() { :; }; builder_effective_limits_hold() { :; }",
+          'docker() { case "$1 ${2-}" in',
+          '  "info "*) echo true ;;',
+          '  "buildx "*)',
+          `    [[ ! -e "$BUILDX_CONFIG/${record}/b" || -s "$BUILDX_CONFIG/${record}/b" ]] || { echo "ERROR: unexpected end of JSON input"; return 1; }`,
+          '    case "$2" in',
+          '    create) echo "{}" >"$BUILDX_CONFIG/instances/b" || return 1; : >"$WORK/made" ;;',
+          '    inspect) [[ -f "$BUILDX_CONFIG/instances/b" ]] ;;',
+          "    esac ;;",
+          "  *) return 1 ;;",
+          "esac; }",
+          'mkdir -p "$etc_root/.buildx/instances"',
+          `ensure_builder && echo built; cat "$etc_root/.buildx/${record}/another"`,
+        ].join("\n"),
+      );
+    for (const container of ["absent", "ours"]) {
+      expect(await run(container), container).toEqual({ code: 0, output: "built\n{}\n" });
+    }
+  });
+
+  it("says why Docker made no builder", async () => {
+    const result = await withInstaller(
+      [
+        BUILDER,
+        'builder_lock_fd=9; etc_root="$WORK/etc"; mkdir -p "$etc_root/.buildx"; builder_state() { echo absent; }',
+        'docker() { [[ "$1" != info ]] || { echo true; return; }; echo "ERROR: no space left on device" >&2; return 1; }',
+        "ensure_builder",
+      ].join("\n"),
+    );
+    expect(result.code).toBe(1);
+    expect(result.output).toBe(
+      "ERROR: no space left on device\nekklesia-install: the builder could not be created.\n",
+    );
   });
 
   it("builds only when the kernel applies exactly BUILD_MEMORY, no swap and BUILD_CPUS", async () => {

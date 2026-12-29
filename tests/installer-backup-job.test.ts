@@ -552,7 +552,10 @@ describe("the backup-job step", () => {
       ],
     });
     expect(await installation.mode("etc/backup/storage/identities.json")).toBe("600");
-    expect(await installation.lines("compose-up")).toEqual(["backup-job object-storage"]);
+    expect(await installation.lines("compose-up")).toEqual([
+      // The two whose start waits for the claims (ADR 0136 §2) start again with the overlay too.
+      "backup-job object-storage api audit",
+    ]);
     // Object storage's image runs as its own user, uid 1000, which must read the file: SeaweedFS
     // stops at start when it can't (CI's real run, before this was so).
     const owned = await installation.run(

@@ -1947,6 +1947,36 @@ These need Docker and build images locally; nothing is pushed or published.
 
   It then builds again from the same checkout with a populated `modules/` directory, and requires
   the same checks and an identical runtime file system. CI's `image-build` job runs it.
+- `bash scripts/test-setup-page.sh` proves the browser setup's page and its pairing (ADR 0135 §3, §4)
+  as a person meets them. It builds the setup connector's image, runs it as the installer does (unprivileged, read-only,
+  no capabilities, one published UDP port) and pairs the built page with it in Chromium, Firefox and
+  WebKit: the code typed and scanned, a wrong code, five wrong codes, a second browser, a second tab, a
+  reload, a lost connection, a release's own page, no server at all, and, on a computer with IPv6, a
+  page that came over it. It then goes through a trial installation on the page, with the installer's
+  side played by the test: the choice, the browser's Back, progress, work that stopped and is tried
+  again, a refused password, the certificate, and the end. Then through one only at church: a name
+  that is taken, the storage that was found, a login and a folder that don't work, and the recovery
+  kit, downloaded and read back. And through two that can be opened from anywhere, which only a
+  development build offers for now (ADR 0160 §3): a key from Cloudflare, and a router whose names and
+  ports become right while the page waits. The browsers are Playwright's own image, by digest. CI's `image-build` job
+  runs it. Real Safari, on a Mac and an iPhone, is checked by hand before a release that changes the
+  pairing. The installer's real side is proved without a browser by `tests/installer-setup.test.ts`.
+
+  `tests/installer-setup.test.ts` also covers the one line (`setup`): what it adds to a server, what it
+  refuses, the release it takes, and coming back after a restart, with `apt-get`, GitHub, Docker and
+  systemd faked. Nothing in CI installs Docker with it yet.
+
+  To go through it by hand on a server of your own, with a checkout whose changes are committed:
+  `sudo deploy/ekklesia-setup open --development` prints the server's address and the code. Build the
+  page from the same commit (`node surfaces/setup/scripts/build-page.mjs --out <directory>`), serve that
+  directory on your own computer (`python3 -m http.server --bind 127.0.0.1 --directory <directory>`),
+  and open it with `#` and the server's address at the end. `sudo deploy/ekklesia-setup close` ends it,
+  and never touches an installation.
+
+  A web address can be gone through without a real one. In a commit that is never pushed, let
+  `deploy/scripts/cloudflare-endpoint.mjs` name `scripts/lib/cloudflare-fake-server.mjs`, and
+  `deploy/acme-endpoint.conf` and `deploy/public-check.conf` a Pebble and a DNS server of your own, as
+  `scripts/test-installer.sh` does for its managed parts.
 - `pnpm deploy:smoke` (`scripts/smoke-deploy.sh`) runs the reference deployment end to end on the
   generic image with empty module storage. With `EKKLESIA_SMOKE_TOPOLOGY=split`, the same image also
   runs the installed-module lifecycle:

@@ -1005,6 +1005,50 @@ An installation that already has its recovery keys is not affected: nothing star
 
 No migration, and no API, permission, or module contract changes.
 
+## Names on your own network, with no DNS
+
+**For operators:** a new answer, `ANNOUNCE=yes`, with `CERTIFICATES=private-ca`. The server then answers
+for its own host names on its own network, so phones and computers there find `church.local` with no
+domain and nothing typed into a router. Every host name is one word and `.local`, and the first install
+refuses a name another device already answers for. One small container, `announce`, does it: the
+installation's only one on the host's own network, with no root and nothing it can write
+([deploy/README.md](../../deploy/README.md#names-on-your-own-network)).
+
+An installation that exists stays as it is: nothing answers unless `ANNOUNCE=yes` was given at its
+first install.
+
+A new site CA is now named for the installation's `HOSTNAME`, not for whichever of its host names
+sorts first. One that exists keeps its name until it is replaced.
+
+## A private installation refuses visitors from the internet itself
+
+**For operators:** with `PROXY=caddy` and `PRIVATE=yes`, the managed proxy now closes the connection of
+every visitor whose address is not a private network's (RFC 1918, 100.64.0.0/10, link-local). A port
+forwarded on the router by mistake no longer opens the installation. An existing installation gets
+this with its next install or upgrade run, which restarts the proxy once.
+
+**If people reach a `PRIVATE=yes` installation from the internet on purpose, they no longer will.** It
+was never meant to be public. Reaching it that way needs a VPN: a new installation can't be public yet
+(the next entry).
+
+No migration, and no API, permission, or module contract changes.
+
+## An address that opens from anywhere comes later
+
+**For operators:** a new installation is reached on the church's own network or VPN. The installer refuses
+one that would open from the internet (`PRIVATE=no` with any proxy, or `PROXY=tunnel`), before it makes
+anything. Public addresses come back in a later release, together with the checks that they need.
+
+**An installation that is public already stays public.** It upgrades as before, and a restore gives it the
+address it had. Don't remove its tunnel with `tunnel-remove` for now: this release doesn't make it again.
+Those coming checks aren't made for it yet, so keep its Dashboard to the owner's account, with no
+information about people in it.
+
+The installer can't see a router that forwards a port, or your own proxy that lets the internet in. Don't
+put either in front of a private installation.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Settings → System says how well backups protect the church, and a new backup share is checked
 
 **For everyone who looks after an installation:** Settings → System shows one of six states for

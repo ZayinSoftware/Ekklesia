@@ -671,7 +671,9 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
       source.indexOf("command_install() {"),
       source.indexOf("\n}\n", source.indexOf("install_finish() {")),
     );
-    expect(install).toMatch(/\n {2}install_run\n {2}install_finish\n\}\n/u);
+    expect(install).toMatch(
+      /\n {2}install_run\n {2}docker_work_done "\$\(docker_work_file\)"\n {2}install_finish\n\}\n/u,
+    );
     const leaving = install.indexOf("restore_leave_isolation");
     expect(install.indexOf("refuse_restored_instance install")).toBeGreaterThan(0);
     expect(leaving).toBeGreaterThan(install.indexOf("refuse_interrupted_configure"));
@@ -756,7 +758,10 @@ describe("takeover: verified isolated, then taken over by an install run", () =>
     ] as const) {
       const installation = await Installation.create();
       if (state !== "no restore") {
-        await recorded(installation, VERIFIED.replace("result=verified", `result=${state}`));
+        await recorded(
+          installation,
+          `public-names=files.example.org www.example.org\n${VERIFIED.replace("result=verified", `result=${state}`)}`,
+        );
       }
       await mkdir(path.join(installation.work, "new/etc/restored"), { recursive: true });
       await writeFile(
