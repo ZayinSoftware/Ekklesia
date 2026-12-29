@@ -208,6 +208,25 @@ describe("a tunnel that was removed", () => {
     }
   });
 
+  it("is not connected by an install run with a token, which names no way that is refused", async () => {
+    const install = [
+      'mkdir -p "$(tunnel_directory)"; : >"$(tunnel_journal)"',
+      "check_connector_token() { :; }",
+      "refuse_another_token 0",
+    ].join("\n");
+    const release = await tunnel(install);
+    expect(release.code).toBe(1);
+    expect(release.output).toContain(
+      "instance main's tunnel was removed, and an address that opens",
+    );
+    expect(release.output).not.toContain("tunnel-provision");
+    for (const options of [{ exposure: "closing" }, { composition: "development" }]) {
+      const result = await tunnel(install, options);
+      expect(result.code).toBe(1);
+      expect(result.output).toContain("reconnect it with ekklesia-install tunnel-provision");
+    }
+  });
+
   it("is said to be gone for good before it is removed", async () => {
     const WARNING = "This release never opens it again";
     const remove = [
