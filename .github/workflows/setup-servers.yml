@@ -26,6 +26,7 @@ jobs:
       fail-fast: false
       matrix:
         run:
+          - move
           - upgrade
     runs-on: ubuntu-24.04
     timeout-minutes: 150
