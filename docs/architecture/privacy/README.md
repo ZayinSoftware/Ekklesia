@@ -3,7 +3,7 @@
 This is the design work behind [ADR 0154](../decisions/0154-privacy-is-a-property-of-the-platform.md) (what
 every part of Ekklesia owes a person) and
 [ADR 0155](../decisions/0155-every-opening-is-recorded-and-people-can-see-it.md) (every opening of protected
-information is recorded, and people can see theirs). Both are **Proposed**. Nothing here is built.
+information is recorded, and people can see theirs). Both are accepted. Nothing here is built.
 
 | Document | Answers |
 | --- | --- |
@@ -11,7 +11,7 @@ information is recorded, and people can see theirs). Both are **Proposed**. Noth
 | [Design and threat model](design-and-threat-model.md) | Who could do what, what stops them, and how the parts fit. With outlines of ADRs 0156, 0157 and 0158, and how it will be tested |
 | [Swiss requirements](swiss-requirements.md) | Which article asks for what, who has to do it, and what needs a lawyer |
 | [Plan](implementation-plan.md) | The order, what each step waits for, and [when real information may go in](implementation-plan.md#when-real-information-may-go-in) |
-| [Decisions](maintainer-decisions.md) | What the maintainer decided, what is left, and what changed in the second version. **Start here** |
+| [Decisions](maintainer-decisions.md) | What the maintainer decided, what is left, and what changed after each review. **Start here** |
 
 **Which text wins.** The ADRs hold the rules, [`PRINCIPLES.md` §17B](../../product/PRINCIPLES.md) the
 product's promise. These documents explain, and are corrected as things are built. Where one disagrees with an

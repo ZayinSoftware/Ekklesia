@@ -86,7 +86,7 @@ that everything decided and proposed is built.
 | 20 | **The history itself used against staff**: to rate them, or to find one of them | — | **R** | The church's rules, and labour law. No report by staff member. A name can be left out for somebody's safety (0155 §9) |
 | 21 | Someone pretending to be another to get their copy | — | **R D** | The church checks who asks. The software records how |
 | 22 | Restoring an old backup to undo an erasure or lose a week of evidence | R D | **P** for erasures. Evidence comes back, but for about the last minute | Only if what is kept apart survives |
-| 23 | **Destroying the server before the last entries were copied,** or stopping the copying first | O | **R D**. Normally a minute is lost. Who controls the server can stop copying, and 72 hours later openings stop, unless they changed that too | What was copied stays. Whoever controls the server from then on can write anything |
+| 23 | **Destroying the server before the last entries were copied,** or stopping the copying first | O | **R D**. Normally a minute is lost. Who controls the server can stop copying, and at the limit openings stop, unless they changed that too. What is recorded after the limit can be lost as well | What was copied stays. Whoever controls the server from then on can write anything |
 | 24 | Stealing the access that adds copies | — | **P** for what is there, **D** for rubbish added | A new place and a new access |
 | 25 | A removed module's information is forgotten, or a harmful module has to be installed again to erase it | O | **P** (§7) | Files and formats that only the module understood |
 | 26 | People's information in content: a name on a slide, a prayer request in an event | R | **R**. Permissions, and saying what a module isn't for (0154 §3) | Ekklesia can't know whom it is about |
@@ -548,8 +548,8 @@ ADR 0155 §2 has the order and the failures, and §12 the numbers. In addition:
 - **Large churches:** the audit grows by about 7 GB a year, and with three years for ordinary entries it stays at about 20.
   If that ever hurts, the rows can be split by month without changing what they say.
 - **When the disk fills,** Doctor warns weeks before, from the growth it measures. Nothing is thrown away early.
-- **When the place for the copies can't be reached,** work goes on, with warnings after 15 minutes, 24 and 48 hours. After
-  72 protected information isn't opened any more until everything that waited is copied and checked (0155 §11). Signs,
+- **When the place for the copies can't be reached,** work goes on, with warnings after 15 minutes, 24 and 48 hours. At
+  the limit protected information isn't opened any more until everything that waited is copied and checked (0155 §11). Signs,
   announcements and everything else go on. With a storage in the building, an internet outage doesn't start any of this.
 
 ## 15. How it will be tested
@@ -583,18 +583,29 @@ people in tests are **invented**; and what no test can show is written down as s
 | A reason that ended, ends | Close the matter, let six months pass, let nobody review |
 | Leaving doesn't make anonymous | Change role and name, delete the Account, make it again, erase the person. The entry says who it was, in the role of that day |
 | Erasing somebody doesn't cover up who looked | The entries still belong together, and the code finds them |
+| One hold over several months | A hold on one person's entries, in two classes and three months that end at different times. Each month ends without them, each time as many are left as the hold says, and after its release each ends |
+| "Prepared", "sent" and "confirmed" stay apart | A provider that never answers, one that answers late, and an answer whose connection breaks. The page says what is known and no more |
 | No period reaches back | Shorten one, run the pruning, count. Lengthen one, the same |
 | A hash that stays can't be guessed | Delete an entry, then try every invented member against its hash |
 | An older backup doesn't replace newer history | Restore with real tools on another machine. The gap is named, and the kept entries appear, with who and whom |
 | The server can't delete its copies | With everything the server has, as `root`: delete, overwrite, shorten the lock. Refused each time, on each supported place |
 | A dead server loses about a minute | Pull the plug while entries are written. Compare what comes back with what was given out |
-| Copying that fails shows, and stops openings | Block the place for 15 minutes, 24, 48 and 72 hours. At each step the right people are told. Cut only the internet, with the storage in the building: nothing happens |
-| The 72 hours can't be stretched | Restart, update, switch off, set the clock back and forward, change the place, restore a backup, stop the audit worker, copy only the oldest entry, break a copy off halfway, wipe a stick after copying. Put the machine to sleep, pause it, stop the job that saves the age, and let a release wait across the limit. The age stays right each time, and no setting or command changes it |
+| Copying that fails shows, and stops openings | Block the place for 15 minutes, 24 and 48 hours, and up to the limit. At each step the right people are told. Cut only the internet, with the storage in the building: nothing happens |
+| The limit can't be stretched | Restart, update, switch off, set the clock back and forward, change the place, restore a backup, stop the audit worker, copy only the oldest entry, break a copy off halfway, wipe a stick after copying. Put the machine to sleep, pause it, stop the job that saves the age, and let a release wait across the limit. The age stays right each time, and no setting or command changes it |
 | A time nobody can confirm gives nothing | Restart with entries waiting, the clock wrong, and neither storage nor time service in reach: nothing opens. Give back one of them: it goes on, or stays stopped, by the real age |
 | Only what is safe ends the stop | A place that answers but lost a piece, keeps a wrong one, or lets things be deleted. Openings stay stopped. When all is there and checked, they go on without anybody's doing |
-| Recording here goes on, or nothing opens | Break the local entry in hour 1 and in hour 73 |
-| The way for somebody's safety stays narrow | In hour 73: one card with the permission, without it, two at once, a list, an export. Each one is on the list for review |
-| Nobody gets access to people's information alone | As the only administrator and as one of two, by each way in 0154 §5's table, for each class, before and after the first record. A keyholder agrees and still can't open anything |
+| Entries can't be taken away during an interruption without a trace | Stop copying, take the seal from a warning mail, delete entries as `root`, seal the rest again with the server's key, let copying go on. The verifier names what is missing up to that seal |
+| A second place takes over only by what it has | Two places. Let the second lag behind, then stop the first: the time runs until the second has all of it, checked. Remove a place, add an empty one, change its access: the time gets no longer. Two folders on one storage, two places that disagree, a second one that answers and lost a piece |
+| The longer history doesn't win by its length | Restore with two places whose histories are both whole and valid and part at one entry, the wrong one longer. With an anchor that fits one: that one is taken. Without, or with anchors for both: both are kept, the rest is marked as disputed, nothing opens, and nobody gets access back from either. A place that only lags behind stops nothing |
+| A long interruption is told as it was | Stop copying for ten days. After the limit send in forms, change a permission, hand in a station's journal, refuse openings. Then lose the server: the gap says ten days, its number is "not known" after the newest seal that left, and nothing says "three days at most" |
+| The directory gives nobody away | A dump of the database: no person's id is readable in it, also not together with the entries and the keys' records of protected links |
+| What waits isn't lost by a restore | With entries waiting: restore, undo an update, set up again. They are saved first, or the gap is recorded |
+| A restore brings nothing back that was taken back | After the backup: end somebody's access, withdraw a readable field, replace a keyholder, erase a person. Restore, with the copy and without it. All of it stays ended, or waits for a new yes |
+| Recording here goes on, or nothing opens | Break the local entry an hour after copying failed and an hour after the limit, also with emergency access and on a station that can't write its journal |
+| The way for somebody's safety stays narrow | An hour after the limit: one card with the permission, without it, two at once, a list, an export. Each one is on the list for review |
+| Nobody gets access to people's information alone | As the only administrator and as one of two, by each way in 0154 §5's table, for each class, before and after the first record. A keyholder agrees and still can't open anything. Nobody answers for a month: still no |
+| Setup's exceptions can't be had again | After the first record: empty the module, remove it and install it again, restore a backup from before it, go back to an older release, set up again on the old data, import into a new installation. The same with the first keyholder. **Then each again with the server lost right after that entry, before it was copied,** and an older backup restored: the only administrator gets nothing alone. Every supported way back to a release from before the marks refuses |
+| A faster search keeps its rules | Search while every write to the disk and each log is watched: nothing made from a name. Erase one person: only their key goes. Every hit has its entry, however the keys were fetched |
 | What stays after an entry ended names nobody | End entries, then look for their id, class and time in every table, file and copy |
 | "Ended" and "missing" can be told apart | Three classes, two periods and a hold in one month. End one group. Then take out one entry of another group too early, and clear its link as well. End a held one. End a group before its time, with the clock set forward. Each is refused, or found from the counts alone |
 | Nothing expired stays readable in the copy, and nothing held is lost | End a group with one held entry. With the recovery kit and a data backup made afterwards, only the held one opens. With one made before, the others still open, and Ekklesia says so until that backup is confirmed deleted. Restore it: the group ends again before the history opens. Change a period: no month begins without its key in a backup. Send a late piece for an ended group: it is refused |
@@ -652,8 +663,8 @@ people in tests are **invented**; and what no test can show is written down as s
 | The history may say too much after a crash | Certainty that each entry was a real opening |
 | No information without an entry | A few seconds of work when the audit is broken |
 | Lists and searches are recorded for everyone in them | A smaller audit. It grows about nine times as fast as with single pages alone |
-| Opening stops when no copy could be made for 72 hours | Working on with a history that could vanish |
-| After a restart, a time nobody can confirm stops it at once | Up to three days of work, in the rare case that the storage and the time service are both gone |
+| Opening stops when no place has everything for 72 hours | Working on with a history that could vanish |
+| After a restart, a time nobody can confirm stops it at once | The time until the limit, in the rare case that the storage and the time service are both gone |
 | All entries of a month end together | Ending each one to the day. It stays up to a month longer |
 | Nobody opens sensitive information alone, however small the church | Speed, for a church in which nobody else has been named |
 | Tasks have fixed names, nobody types a reason | A personal explanation for each opening |
