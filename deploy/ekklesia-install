@@ -3873,9 +3873,10 @@ refuse_another_token() {
   check_connector_token "$fd"
   stored="$(tunnel_token_file)"
   if [[ ! -f "$stored" ]]; then
-    [[ ! -e "$(tunnel_journal)" ]] ||
-      die "instance ${instance}'s tunnel holds no token (it was removed, or its removal was begun), and an install run never connects one: take ${TUNNEL_TOKEN_ANSWER} out of the answers for install. ekklesia-install tunnel-provision reconnects a tunnel, but not one that was removed from an installation of a release (ADR 0160 §3). Nothing was changed."
-    return 0
+    [[ -e "$(tunnel_journal)" ]] || return 0
+    [[ "$(journal_get exposure)" != removed ]] || ! tunnel_removed_for_good ||
+      die "instance ${instance}'s tunnel was removed, and an address that opens from anywhere comes in a later release (ADR 0160 §3): take ${TUNNEL_TOKEN_ANSWER} out of the answers. Nothing was changed."
+    die "instance ${instance}'s tunnel holds no token (it was removed, or its removal was begun), and an install run never connects one: reconnect it with ekklesia-install tunnel-provision, and take ${TUNNEL_TOKEN_ANSWER} out of the answers for install. Nothing was changed."
   fi
   cmp -s -- "/proc/self/fd/${fd}" "$stored" ||
     die "${TUNNEL_TOKEN_ANSWER} names another token than the one instance ${instance} was installed with. An install run never replaces it: replace it with ekklesia-install tunnel-provision, which closes the tunnel's path first (deploy/README.md, \"An existing Cloudflare Tunnel\"). Nothing was changed."
