@@ -354,6 +354,18 @@ body {
   color: ${designToken("accent.strong")};
 }
 
+/* One that comes later: it stays readable, and doesn't look like something to press. */
+.setup-choice:has(input:disabled) {
+  background: none;
+  box-shadow: none;
+  color: ${designToken("text.secondary")};
+  cursor: default;
+}
+
+.setup-choice:has(input:disabled) > .setup-icon {
+  color: inherit;
+}
+
 .setup-choice__words {
   display: grid;
   flex: 1;

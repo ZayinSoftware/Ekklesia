@@ -207,6 +207,8 @@ describe("the networking answers of PROXY=tunnel (ADR 0104 §2, §6, §9; ADR 01
         'mkdir -p "$etc_directory"',
         recorded ? `printf '%b\\n' ${JSON.stringify(recorded)} >"$etc_directory/network"` : "",
         "answers[HOSTNAME]=ekklesia.example.org; answers[STORAGE_HOSTNAME]=storage.example.org",
+        // A tunnel is a public path, which only a development build opens (ADR 0160 §3).
+        "composition_kind=development",
         `printf '%s' ${JSON.stringify(TOKEN)} >"$WORK/token"; chmod 600 "$WORK/token"`,
         // As root, with a local Docker daemon.
         `stat() { local out; out="$(command stat "$@")" || return; if [[ "$*" == *'%F|%u|'* ]]; then local k u r; IFS='|' read -r k u r <<<"$out"; printf '%s|0|%s\\n' "$k" "$r"; else printf '%s\\n' "$out"; fi; }`,

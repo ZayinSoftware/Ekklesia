@@ -38,8 +38,8 @@ afterEach(() => {
 export const show = (state: SetupState, ask = answered) =>
   act(async () => root.render(<SetupScreens ask={ask} leave={leave} state={state} />));
 /** As far as the first question of a new installation. */
-export async function startNew(): Promise<void> {
-  await show({ stage: "start" });
+export async function startNew(state: Partial<SetupState> = {}): Promise<void> {
+  await show({ stage: "start", ...state });
   await press("Start new");
 }
 /** The browser's own Back, to a screen that was there before. */

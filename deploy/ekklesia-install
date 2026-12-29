@@ -1070,6 +1070,23 @@ installation_hostnames() {
 # A public path: a proxy, and not private. PROXY=none serves nothing outside Docker's networks.
 public_path() { [[ "${answers[PROXY]}" != none && "${answers[PRIVATE]}" == no ]]; }
 
+# refuse_new_public_path: a Dashboard that opens from anywhere comes with the release that has the checks
+# for it (ADR 0160 §3), so an installation of a release never becomes a public one, whichever way: a
+# proxy of its own, one on this host or on another machine, or a tunnel. One that is public stays so,
+# through every upgrade, and is again after a restore, at the address it had. A development build may
+# open one, to try it with invented information. What can't be seen from here, a router or somebody's
+# own proxy in front of a private one, can't be refused either.
+refuse_new_public_path() {
+  local names
+  public_path || [[ "${answers[PROXY]}" == tunnel ]] || return 0
+  [[ "${composition_kind:-}" != development ]] || return 0
+  [[ -z "$(recorded_network proxy)" || "$(recorded_network proxy)" == none || "$(recorded_network private)" != no ]] ||
+    return 0
+  names="$(installation_hostnames | tr '\n' ' ' | sed 's/ $//')"
+  [[ ! -f "$(restore_record_file)" || "$(recorded_restore public-names)" != "$names" ]] || return 0
+  die "an address that opens from anywhere (PRIVATE=no, or PROXY=tunnel) comes in a later release (ADR 0160 §3). Install this one for the church's own network or VPN: PRIVATE=yes, and a PROXY that isn't a tunnel. Nothing was changed."
+}
+
 resolve_network_answers() {
   local recorded_hostnames given
   network_answer PROXY proxy none
@@ -1088,6 +1105,7 @@ resolve_network_answers() {
       die "DASHBOARD_HOSTNAME is only for ORIGINS=split; with ORIGINS=same the Dashboard is served on HOSTNAME."
   fi
   network_answer PRIVATE private yes
+  refuse_new_public_path
   if [[ "${answers[PROXY]}" == tunnel ]]; then
     resolve_tunnel_answer
   else
@@ -1925,7 +1943,7 @@ refuse_public_host_listeners() {
     done
   fi
   [[ -z "$public" ]] ||
-    die "PRIVATE=yes, but this host listens on a public address:${public} (TCP or UDP, on 80, 443 or PROXY_PORTS). Bind your proxy to private addresses only, or install with PRIVATE=no and PUBLIC_HOSTNAMES. The installation itself is unchanged."
+    die "PRIVATE=yes, but this host listens on a public address:${public} (TCP or UDP, on 80, 443 or PROXY_PORTS). Bind your proxy to private addresses only. The installation itself is unchanged."
 }
 
 # --- PROXY=other, and a proxy on another machine (ADR 0104 §13, as ADR 0114 amends it; slice S3a part 2c)
@@ -3843,7 +3861,7 @@ refuse_another_token() {
   stored="$(tunnel_token_file)"
   if [[ ! -f "$stored" ]]; then
     [[ ! -e "$(tunnel_journal)" ]] ||
-      die "instance ${instance}'s tunnel holds no token (it was removed, or its removal was begun), and an install run never connects one: reconnect it with ekklesia-install tunnel-provision, and take ${TUNNEL_TOKEN_ANSWER} out of the answers for install. Nothing was changed."
+      die "instance ${instance}'s tunnel holds no token (it was removed, or its removal was begun), and an install run never connects one: take ${TUNNEL_TOKEN_ANSWER} out of the answers for install. ekklesia-install tunnel-provision reconnects a tunnel, but not one that was removed from an installation of a release (ADR 0160 §3). Nothing was changed."
     return 0
   fi
   cmp -s -- "/proc/self/fd/${fd}" "$stored" ||
@@ -4424,7 +4442,7 @@ remove_managed_tunnel() {
   require_admin_token tunnel-remove
   say "At Cloudflare, the tunnel's ledger records (account, zone, the tunnel's name, then what is deleted):"
   say_managed_inventory
-  confirm_managed "This closes instance ${instance}'s tunnel here, ending every connection through it, then deletes at Cloudflare everything listed above"
+  confirm_managed "This closes instance ${instance}'s tunnel here, ending every connection through it, then deletes at Cloudflare everything listed above$(tunnel_removal_warning)"
   say "Removing instance ${instance}'s tunnel, here and at Cloudflare:"
   close_tunnel
   with_credential_file "${answers[$CLOUDFLARE_TOKEN_ANSWER]}" "$CLOUDFLARE_TOKEN_ANSWER" take_down_managed || status=$?
@@ -4436,9 +4454,15 @@ remove_managed_tunnel() {
   fi
   write_journal "$(journal_get generation)" removed "$(journal_get cleared-at)" "$(journal_get fenced-at)"
   say "Removed: everything the installation made at Cloudflare is confirmed removed, its connector and token are gone"
-  say "here, and the fence stays, so the path stays closed until ekklesia-install tunnel-provision makes a new"
-  say "generation. Deleting a DNS record does not prove traffic has stopped: resolvers may keep it for its time to"
-  say "live, and other routing to this host may exist."
+  if tunnel_removed_for_good; then
+    say "here, and the fence stays, so the path stays closed: an address that opens from anywhere comes in a later"
+    say "release."
+  else
+    say "here, and the fence stays, so the path stays closed until ekklesia-install tunnel-provision makes a new"
+    say "generation."
+  fi
+  say "Deleting a DNS record does not prove traffic has stopped: resolvers may keep it for its time to live, and"
+  say "other routing to this host may exist."
 }
 
 # reprovision_managed_tunnel: tunnel-provision for a managed tunnel (ADR 0109 §8, Joey's C2-1): every
@@ -5504,7 +5528,11 @@ report_tunnel_readiness() {
     else
       say "Its tunnel is closed (its fence was present, or its removal was begun): no connector runs, nothing is published,"
     fi
-    say "and the exposure gate refuses every connection. Reconnect it with ekklesia-install tunnel-provision."
+    if [[ "$tunnel_closed" == removed ]] && tunnel_removed_for_good; then
+      say "and the exposure gate refuses every connection. An address that opens from anywhere comes in a later release."
+    else
+      say "and the exposure gate refuses every connection. Reconnect it with ekklesia-install tunnel-provision."
+    fi
     say_cloudflare_untouched
     return 0
   fi
@@ -5672,7 +5700,7 @@ command_tunnel_remove() {
     say_cloudflare_untouched
     return 0
   fi
-  confirm_instance "This closes instance ${instance}'s tunnel here, ending every connection through it, and deletes its stored token"
+  confirm_instance "This closes instance ${instance}'s tunnel here, ending every connection through it, and deletes its stored token$(tunnel_removal_warning)"
   say "Removing instance ${instance}'s tunnel, on this host only:"
   close_tunnel
   if [[ -e "$(tunnel_token_file)" ]]; then
@@ -5681,9 +5709,26 @@ command_tunnel_remove() {
   fi
   fault_point tunnel-remove token
   write_journal "$(journal_get generation)" removed "$(journal_get cleared-at)" "$(journal_get fenced-at)"
-  say "Removed: the stored token is deleted, and the fence stays, so the path stays closed until"
-  say "ekklesia-install tunnel-provision reconnects it."
+  if tunnel_removed_for_good; then
+    say "Removed: the stored token is deleted, and the fence stays, so the path stays closed: an address that opens"
+    say "from anywhere comes in a later release."
+  else
+    say "Removed: the stored token is deleted, and the fence stays, so the path stays closed until"
+    say "ekklesia-install tunnel-provision reconnects it."
+  fi
   say_cloudflare_untouched
+}
+
+# tunnel_removed_for_good: a tunnel that tunnel-remove takes away from an installation of a release is not
+# made again: that would make it public anew, which comes in a later one (ADR 0160 §3). One that is open,
+# or was closed by a check or a run that was cut off, still gets a token and opens again, and so does one
+# that a takeover brought here.
+tunnel_removed_for_good() { [[ "$(recorded_composition kind)" != development ]] && ! restored_managed_here; }
+
+# tunnel_removal_warning: said where the removal is confirmed.
+tunnel_removal_warning() {
+  ! tunnel_removed_for_good ||
+    printf '. This release never opens it again: an address that opens from anywhere comes in a later one'
 }
 
 # tunnel-provision: the only way to replace the token, or reopen a removed or closed tunnel (ADR 0113 §4).
@@ -5697,6 +5742,9 @@ command_tunnel_provision() {
   refuse_fenced_instance
   refuse_upgrading_instance
   refuse_rotating_instance
+  if tunnel_journal_valid && [[ "$(journal_get exposure)" == removed ]] && tunnel_removed_for_good; then
+    die "instance ${instance}'s tunnel was removed, and an address that opens from anywhere comes in a later release (ADR 0160 §3): this one doesn't make a tunnel again. Nothing was changed."
+  fi
   if managed_tunnel; then
     reprovision_managed_tunnel
     return 0
@@ -5786,8 +5834,10 @@ tunnel_status_words() {
       managed_tunnel_status_words elsewhere
     }
   elif fence_present || [[ "$(journal_get exposure)" == closing || "$(journal_get exposure)" == removed ]]; then
-    printf '%s, generation %s: closed (%s); ekklesia-install tunnel-provision reopens it' "$(journal_get kind)" \
-      "$(journal_get generation)" "$(journal_get exposure)"
+    printf '%s, generation %s: closed (%s)' "$(journal_get kind)" "$(journal_get generation)" "$(journal_get exposure)"
+    if [[ "$(journal_get exposure)" != removed ]] || ! tunnel_removed_for_good; then
+      printf '; ekklesia-install tunnel-provision reopens it'
+    fi
     # A managed tunnel's records at Cloudflare outlive a local close until tunnel-remove takes them down.
     [[ "$(journal_get kind)" != managed ]] || {
       printf '; '
@@ -8845,7 +8895,7 @@ refuse_public_proxy() {
     done
   fi
   [[ -z "$public" ]] ||
-    die "PRIVATE=yes, but your proxy ${name} listens on a public address of this host:${public}. Bind it to private addresses only, or install with PRIVATE=no and PUBLIC_HOSTNAMES. The installation itself is unchanged."
+    die "PRIVATE=yes, but your proxy ${name} listens on a public address of this host:${public}. Bind it to private addresses only. The installation itself is unchanged."
 }
 
 report_readiness() {
@@ -18997,6 +19047,9 @@ restore_compromised_from=""
 # What a takeover's record says of the site CA (site-ca=, restore_site_kind, restore_site_made): kept by
 # every later record of the restore, the install run's included, unless set again.
 restore_site_ca=""
+# The host names a takeover's run opened from anywhere, when it did (public-names= in its record, kept by
+# every later one): the install run that takes it over may open them again (refuse_new_public_path).
+restore_public_names=""
 restore_problem=""
 restore_passed_over=()
 # 1 from the moment this run mounts the share where nothing was mounted, until it has unmounted it:
@@ -19791,12 +19844,14 @@ restore_staged_etc() { printf '%s/etc' "$(restore_staged configuration)"; }
 write_restore_record() {
   local computer="${answers[RESTORE_COMPUTER]:-}" repository identity repositories="" record key line carried=""
   local compromised="$restore_compromised_from" site="$restore_site_ca" place="$restore_keys_place"
+  local public="$restore_public_names"
   record="$(restore_own_record)"
   [[ -n "$computer" || ! -f "$record" ]] || computer="$(marker_get "$record" computer)"
   # A compromise recovery's T, kept by every later record of the restore, the install run's included.
   [[ -n "$compromised" || ! -f "$record" ]] || compromised="$(marker_get "$record" compromised-from)"
   # So is what it says of the site CA, until the install run taking it over makes one (restore_site_made).
   [[ -n "$site" || ! -f "$record" ]] || site="$(marker_get "$record" site-ca)"
+  [[ -n "$public" || ! -f "$record" ]] || public="$(marker_get "$record" public-names)"
   for repository in "${RESTORE_REPOSITORIES[@]}"; do
     identity="${restore_identities[$repository]-}"
     [[ -n "$identity" || ! -f "$record" ]] || identity="$(marker_get "$record" "${repository}-repository")"
@@ -19819,6 +19874,7 @@ write_restore_record() {
       "$install_id" "$computer" "$repositories"
     [[ -z "$compromised" ]] || printf 'compromised-from=%s\n' "$compromised"
     [[ -z "$site" ]] || printf 'site-ca=%s\n' "$site"
+    [[ -z "$public" ]] || printf 'public-names=%s\n' "$public"
     printf 'result=%s\nat=%s\n%s' "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$carried"
     shift
     (($# == 0)) || printf '%s\n' "$@"
@@ -20059,6 +20115,9 @@ restore_prepare() {
   [[ "$(marker_get "$etc/network" address-only)" != yes ]] ||
     die "run ${restore_chosen[run]} is a trial installation's, reached by its address alone: a trial is not moved or restored onto another installation (ADR 0125 §6). Install a new one instead. Nothing was changed."
   restore_host_names "$etc"
+  # Where it could be opened from anywhere, for the install run that takes it over (refuse_new_public_path).
+  [[ "$restore_mode" != takeover || "$(marker_get "$etc/network" proxy)" == none || "$(marker_get "$etc/network" private)" != no ]] ||
+    restore_public_names="$(marker_get "$etc/network" hostnames)"
   preflight
   resolve_composition
   set_installation_id "${restore_chosen[installation]}"
