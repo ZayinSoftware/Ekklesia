@@ -21,6 +21,9 @@
   - **Amended by [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md)** (2026-12-25;
     §2, §9: the answer `ANNOUNCE`, setup's one UDP port while it is open, a short discovery container,
     and one container that stays on the host's network, to answer for a `.local` name).
+  - **Amended by [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) (2026-12-28;
+    §6):** until ADR 0161 is built, no supported installation opens a new public path to the
+    Dashboard. One that is public already keeps its own until then (0160 §3).
 - Date: 2026-12-03; amended 2026-12-04
 - Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md) §7: how its paths are offered,
   checked and reported, and the slicing of S3.
