@@ -16347,7 +16347,7 @@ move_claims_read() {
   claims_open "$(recorded_backup share)" "$(backup_credentials_file)" && claims_read && claims_settle ||
     die "the backup share cannot be reached, so nothing shows that no other server has taken over. Check the share, then try again. Nothing was changed."
   ((claim_unchecked == 0)) ||
-    die "the backup share holds a newer note of who is in charge that can't be read, so nothing shows that no other server has taken over. Nothing was changed."
+    die "the backup share's newest note of who is in charge is gone or can't be read, so nothing shows that no other server has taken over. Nothing was changed."
 }
 
 move_claims_done() {
