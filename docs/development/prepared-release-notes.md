@@ -1005,6 +1005,8 @@ anything. Public addresses come back in a later release, together with the check
 
 **An installation that is public already stays public.** It upgrades as before, and a restore gives it the
 address it had. Don't remove its tunnel with `tunnel-remove` for now: this release doesn't make it again.
+Those coming checks aren't made for it yet, so keep its Dashboard to the owner's account, with no
+information about people in it.
 
 The installer can't see a router that forwards a port, or your own proxy that lets the internet in. Don't
 put either in front of a private installation.
