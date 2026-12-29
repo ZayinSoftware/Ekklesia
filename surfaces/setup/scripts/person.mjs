@@ -196,7 +196,7 @@ function setupPage({ page, shot }) {
   };
 
   /** Chooses the storage that was found, or types it when its folder is not the usual one. */
-  const place = async ({ folder, login = options.login, password, storage }) => {
+  const place = async ({ folder, login, storage, "storage-password": password }) => {
     if (folder === undefined) {
       await page.getByRole("radio", { name: new RegExp(storage, "u") }).check();
     } else {
@@ -209,7 +209,7 @@ function setupPage({ page, shot }) {
       await fill("Folder", folder);
     }
     await fill("User name", login);
-    await fill("Password", password ?? options["storage-password"]);
+    await fill("Password", password);
     await press("Continue");
   };
 
@@ -315,7 +315,7 @@ function setupPage({ page, shot }) {
       if (paper === undefined) {
         throw new Stopped("the storage is asked for, and there is no paper to read it from");
       }
-      await place(paper);
+      await place({ ...paper, "storage-password": paper.password });
     },
     "Where should backups go?": async () => {
       if (options.storage === undefined) {
