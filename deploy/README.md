@@ -244,10 +244,14 @@ computer that was paired. It closes when it is finished, after a day without use
 
 **From the Dashboard,** a platform owner can open setup on an installation that is there: *Set up
 backups* on the Overview, or *Open setup* on **Settings → System**, with their password again. The
-Dashboard then shows the link and its code. A systemd path unit of its own, `ekklesia-setup-dashboard`,
-waits for that request, in `/var/lib/ekklesia/<instance>/setup`: setup makes it once an installation is
-done, and `discard` removes it. Only a checkout that is root's alone gets one, as those in
-`/opt/ekklesia` are. The Dashboard asks for nothing else of the server, and setup still asks for the
+Dashboard then shows the link and its code. A systemd path unit of its own,
+`ekklesia-<instance>-<id>-setup`, waits for that request, in `/var/lib/ekklesia/<instance>/setup`. The
+installer's step `module-requests` makes it, so an installation made or upgraded in the terminal has it
+too, and `discard` removes it. No person is at the server then, so it only runs what nobody but root can
+have changed: the installer's own copy, which opens the release's setup from `/opt/ekklesia/<version>`
+once it is verified, or for a development build its checkout, when that is root's alone. An installation
+under other roots than `/etc/ekklesia` and `/var/lib/ekklesia` has none: setup doesn't look there. The
+Dashboard asks for nothing else of the server, and setup still asks for the
 password or the kit for what it does. Opened this way, it makes a new recovery kit with the old one
 only: without that, run the line on the server.
 
@@ -543,7 +547,7 @@ secret.
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `backup-job` | With a share: what the backup job needs. Object storage's read-only backup identity (`Read` and `List`), made once and given to object storage in a file of its own, restic's binary copied out of its pinned image, and the Compose overlay that starts object storage with the identity and defines the export. With `later`, nothing, and object storage is left as it is | [The backup job](#the-backup-job) |
 | `backup-schedule` | With a share: the nightly backup's systemd timer and service, and the off-host anchors' own pair ([Off-host anchors](#off-host-anchors)), each written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS`, `BACKUP_CHECK` and the retention (`BACKUP_KEEP_*`) recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
-| `module-requests` | What adds, updates and removes modules when the owner asks in the Dashboard: a systemd path unit, a timer and their service, written once this installation's claim names them, enabled, and checked to load from its files alone. A unit by those names that this installation did not write is never changed. On a host without systemd, nothing, and the Dashboard says modules can't be added there | [Modules from the Dashboard](#modules-from-the-dashboard) |
+| `module-requests` | What adds, updates and removes modules when the owner asks in the Dashboard: a systemd path unit, a timer and their service, written once this installation's claim names them, enabled, and checked to load from its files alone. A unit by those names that this installation did not write is never changed. On a host without systemd, nothing, and the Dashboard says modules can't be added there. With them, the pair that opens [the guided setup](#setup-in-the-browser) for an owner | [Modules from the Dashboard](#modules-from-the-dashboard) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 | `backup-recovery` | With a share, at a terminal: the recovery kit, shown on the terminal alone and its code typed back, the recovery keys it gives, and the keys repository holding the audit signing key. Pending, with exit status 3, without a terminal; with `later`, nothing | [The recovery kit](#the-recovery-kit) |

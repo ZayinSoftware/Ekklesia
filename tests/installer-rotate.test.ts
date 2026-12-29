@@ -882,10 +882,11 @@ describe("a rotation under way", () => {
     // rotate itself refuses a fenced instance, and finishes its own rotation.
     const own = whole.indexOf("\ncommand_rotate() {");
     const source = whole.slice(0, own) + whole.slice(whole.indexOf("\n}\n", own));
-    const fenced = source.match(/^\s+(?:\[\[[^\n]*\]\] \|\| )?refuse_fenced_instance$/gmu) ?? [];
+    const fenced =
+      source.match(/^\s+(?:\[\[[^\n]*\]\] \|\| )?refuse_fenced_instance(?: moving)?$/gmu) ?? [];
     const paired =
       source.match(
-        /^(\s+)((?:\[\[[^\n]*\]\] \|\| )?)refuse_fenced_instance\n(?:\1\2refuse_upgrading_instance\n)?\1\2refuse_rotating_instance(?: "\$@")?$/gmu,
+        /^(\s+)((?:\[\[[^\n]*\]\] \|\| )?)refuse_fenced_instance(?: moving)?\n(?:\1\2refuse_upgrading_instance\n)?\1\2refuse_rotating_instance(?: "\$@")?$/gmu,
       ) ?? [];
     // Every call: install, configure, backup, maintenance, tunnel-provision, ca-rotate, certificates,
     // proxy-client (but list), the backup share's checks (which say when it is their own work that is

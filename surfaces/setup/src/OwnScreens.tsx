@@ -287,8 +287,12 @@ function TunnelParts(props: { readonly add: readonly OwnPart[] }): ReactElement 
   );
 }
 
-/** Whether both names lead here: found so, but for a certificate the server can't judge, or not looked for any more. */
-export type Led = "ready" | "unknown" | "later";
+/**
+ * Whether both names lead here: found so, but for a certificate the server can't judge, but for the way from
+ * the internet, or not looked for any more.
+ */
+export type Led = "ready" | "unknown" | "unseen" | "later";
+const LEADS: readonly unknown[] = ["ready", "unknown", "unseen"] satisfies readonly Led[];
 
 /** What a person has to know at the end, when not all of it was found to be right. */
 export function LedNote(props: {
@@ -302,6 +306,13 @@ export function LedNote(props: {
       <p>
         This server can't check the certificate of {props.name}. Open it to see whether this{" "}
         {props.device} trusts it.
+      </p>
+    );
+  }
+  if (props.led === "unseen") {
+    return (
+      <p>
+        This server can't check {props.name} from the internet. Open it on a phone with Wi-Fi off.
       </p>
     );
   }
@@ -339,8 +350,8 @@ export function OwnSideScreen(props: {
       }
       if (answer?.ok && answer.own) {
         const states = answer.own.names.map(({ state: found }) => found);
-        if (states.every((found) => found === "ready" || found === "unknown")) {
-          done(states.includes("unknown") ? "unknown" : "ready");
+        if (states.every((found) => LEADS.includes(found))) {
+          done((["unseen", "unknown"] as const).find((found) => states.includes(found)) ?? "ready");
           return;
         }
         setSide(answer.own);
@@ -367,7 +378,7 @@ export function OwnSideScreen(props: {
     );
   }
   const waits = side?.names.flatMap(({ name, state: found }) =>
-    found === "ready" || found === "unknown" ? [] : [OWN_WAITS[found](name)],
+    found === "ready" || found === "unknown" || found === "unseen" ? [] : [OWN_WAITS[found](name)],
   );
   return (
     <Card title={tunnel ? "Add this to your tunnel" : "Add this to your web server"}>

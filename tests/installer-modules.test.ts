@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -1209,9 +1209,20 @@ describe("what answers the Dashboard: a path unit, a timer and their service", (
     "act_module_requests && verify_module_requests && echo VERIFIED",
   ].join("\n");
 
+  /** The guided setup's pair, on a release under the roots that setup looks in. */
+  const SETUP = `ekklesia-main-${INSTALLATION.slice(0, 8)}-setup`;
+  const RELEASE =
+    'setup_installations="$etc_root" setup_states="$state_root" composition_kind=release';
+
   async function withSystemd(): Promise<Installation> {
     const installation = await Installation.create();
-    for (const directory of ["systemd", `${REQUESTS}/asked`, `${REQUESTS}/told`]) {
+    for (const directory of [
+      "systemd",
+      `${REQUESTS}/asked`,
+      `${REQUESTS}/told`,
+      "state/setup/asked",
+      "state/setup/told",
+    ]) {
       await mkdir(path.join(installation.work, directory), { recursive: true });
     }
     await writeFile(path.join(installation.work, "bin", "systemctl"), SYSTEMCTL);
@@ -1281,15 +1292,86 @@ describe("what answers the Dashboard: a path unit, a timer and their service", (
   });
 
   it("never replace a unit someone else wrote", async () => {
-    for (const unit of UNITS) {
+    for (const unit of [...UNITS, `${SETUP}.service`, `${SETUP}.path`]) {
       const installation = await withSystemd();
       await writeFile(path.join(installation.work, "systemd", unit), "[Unit]\n");
-      const { code, output } = await installation.run(STEP);
+      const { code, output } = await installation.run(`${RELEASE}\n${STEP}`);
       expect(code, unit).toBe(1);
       expect(output, unit).toContain("that this installation did not write");
       expect(await installation.read(`systemd/${unit}`), unit).toBe("[Unit]\n");
       expect(await installation.exists(`${REQUESTS}/told/ready`), unit).toBe(false);
     }
+  });
+
+  it("open the guided setup for an owner too, whether it was used to install or not", async () => {
+    const installation = await withSystemd();
+    // As it is after an upgrade at a terminal: setup was never here.
+    const { code, output } = await installation.run(`${RELEASE}\n${STEP}`);
+    expect(code, output).toBe(0);
+    expect(output).toContain("VERIFIED");
+    const work = installation.work;
+    expect(await installation.read(`systemd/${SETUP}.path`)).toContain(
+      `[Path]\nDirectoryNotEmpty=${work}/state/setup/asked\nUnit=${SETUP}.service\n`,
+    );
+    // The installed revision's own copy, which every install and upgrade writes again.
+    const setup = `${work}/etc/module-requests/runner/deploy/ekklesia-setup`;
+    expect(await installation.read(`systemd/${SETUP}.service`)).toContain(
+      `ExecStart=${setup} dashboard main\n`,
+    );
+    expect(await readFile(setup, "utf8")).toBe(
+      await readFile(path.join(repositoryRoot, "deploy", "ekklesia-setup"), "utf8"),
+    );
+    expect(await installation.exists(`enabled-${SETUP}.path`)).toBe(true);
+    expect(await installation.read("state/setup/told/ready")).toBe("ready\n");
+    // One that is changed or gone is made again.
+    const verify = `${RELEASE}\n${STEP.replace("act_module_requests && ", "")}`;
+    for (const gone of [
+      `systemd/${SETUP}.path`,
+      `enabled-${SETUP}.path`,
+      "state/setup/told/ready",
+    ]) {
+      await rm(path.join(work, gone));
+      expect((await installation.run(verify)).output, gone).not.toContain("VERIFIED");
+      expect((await installation.run(`${RELEASE}\n${STEP}`)).output, gone).toContain("VERIFIED");
+    }
+    const removed = await installation.run(
+      'systemd_directory="$WORK/systemd"\nremove_module_units && remove_module_units',
+    );
+    expect(removed.code, removed.output).toBe(0);
+    expect(await readdir(path.join(work, "systemd"))).toEqual([]);
+    expect(await installation.exists(`enabled-${SETUP}.path`)).toBe(false);
+    expect(await installation.exists("state/setup/told/ready")).toBe(false);
+  });
+
+  it("don't offer it where root would run what others could change, or where setup never looks", async () => {
+    const installation = await withSystemd();
+    const checkout = path.join(installation.work, "checkout");
+    await mkdir(path.join(checkout, "deploy"), { recursive: true });
+    await writeFile(path.join(checkout, "deploy", "program"), "");
+    const DEVELOPMENT = [
+      RELEASE.replace("release", "development"),
+      'eval "real_$(declare -f setup_openable)"',
+      'setup_openable() { local checkout="$WORK/checkout"; real_setup_openable; }',
+    ].join("\n");
+    const offers = async (before: string) => {
+      const { code, output } = await installation.run(`${before}\n${STEP}`);
+      expect(code, output).toBe(0);
+      expect(output).toContain("VERIFIED");
+      const units = await readdir(path.join(installation.work, "systemd"));
+      const ready = await installation.exists("state/setup/told/ready");
+      expect(units.includes(`${SETUP}.path`)).toBe(ready);
+      return ready;
+    };
+    expect(await offers(DEVELOPMENT)).toBe(true);
+    // It is taken away again once that is no longer so.
+    await chmod(path.join(checkout, "deploy", "program"), 0o664);
+    expect(await offers(DEVELOPMENT)).toBe(false);
+    await chmod(path.join(checkout, "deploy", "program"), 0o644);
+    expect(await offers(DEVELOPMENT)).toBe(true);
+    await chmod(checkout, 0o775);
+    expect(await offers(DEVELOPMENT)).toBe(false);
+    expect(await offers(RELEASE)).toBe(true);
+    expect(await offers(`${RELEASE}; setup_states=/var/lib/ekklesia`)).toBe(false);
   });
 
   it("don't exist on a host without systemd, where nothing is said to answer", async () => {
@@ -1298,7 +1380,7 @@ describe("what answers the Dashboard: a path unit, a timer and their service", (
       `has_systemd() { return 1; }\n${STEP}\nmodule_requests_description`,
     );
     expect(code, output).toBe(0);
-    expect(output).toContain("this host has no systemd, so modules are not added in the Dashboard");
+    expect(output).toContain("this host has no systemd, so neither modules nor the guided setup");
     expect(await installation.exists(`${REQUESTS}/told/ready`)).toBe(false);
   });
 });
