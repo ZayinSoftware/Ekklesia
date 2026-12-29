@@ -249,7 +249,13 @@ describe("a claim", () => {
     expect(
       (await old.run('claims_root="$(backup_mount_point)"; claims_read; claims_held')).code,
     ).toBe(1);
-    // A person who knows that no other one runs has it claim above.
+    // A person who knows that no other one runs has it claim above, unless one still shows that it does.
+    const wrong = await old.run("claims_old_off=1; claims_first");
+    expect(wrong.code).toBe(1);
+    expect(wrong.output).toContain("another server still gives signs of life on the backup share");
+    expect((await claimFiles(share)).length).toBe(3);
+    const past = new Date(Date.now() - 200_000);
+    await utimes(path.join(share, CLAIMS, `${await next.id()}.alive`), past, past);
     const sure = await old.run("claims_old_off=1; claims_first");
     expect(sure.code, sure.output).toBe(0);
     expect((await old.run(verdict)).output).toBe("here old-server\n");
@@ -382,6 +388,10 @@ describe("an upgrade from a release that knows no claims", () => {
       expect((await copy.run("claims_begun")).code).toBe(1);
     }
     expect(await claimFiles(share)).toEqual(["00000001.claim"]);
+    const wrong = await copy.run("claims_old_off=1; claims_first");
+    expect(wrong.output).toContain("another server still gives signs of life on the backup share");
+    const past = new Date(Date.now() - 200_000);
+    await utimes(path.join(share, CLAIMS, `${await old.id()}.alive`), past, past);
     const sure = await copy.run("claims_old_off=1; claims_first && claims_begun && echo begun");
     expect(sure.output).toBe("begun\n");
     expect(await claimFiles(share)).toEqual(["00000001.claim", "00000002.claim"]);
@@ -1098,8 +1108,16 @@ describe("a takeover claims before it leaves isolation", () => {
     const newer = await other.run(TAKE);
     expect(newer.code).toBe(1);
     expect(newer.output).toContain("a newer note of who is in charge than this restore saw");
-    // The restore saw that there are some, and whoever asked for it says that the old server is off.
+    // The restore saw that there are some, and whoever asked for it says that the old server is off. While
+    // it gives signs of life, it is not.
     await restored(other, "0 unknown");
+    const alive = path.join(second, CLAIMS, `${await old.id()}.alive`);
+    const wrong = await other.run(TAKE);
+    expect(wrong.code).toBe(1);
+    expect(wrong.output).toContain("another server still gives signs of life on the backup share");
+    expect(await claimFiles(second)).toEqual(["00000001.claim"]);
+    const past = new Date(Date.now() - 200_000);
+    await utimes(alive, past, past);
     const unseen = await other.run(TAKE);
     expect(unseen.code, unseen.output).toBe(0);
     expect(unseen.output).toContain("claims that this installation's key does not open");

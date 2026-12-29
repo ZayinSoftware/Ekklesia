@@ -15457,6 +15457,27 @@ claims_age() {
   printf '%s' "$((now > seen ? now - seen : 0))"
 }
 
+# claims_another_alive: any other server gave a sign of life in the last three minutes, by the share's own
+# clock: with a claim there that can't be read, that is the one it may be of. A share that would not say
+# gives none.
+claims_another_alive() {
+  local times now seen
+  times="$(timeout -k 5 "$CLAIMS_READ_SECONDS" sh -c '
+    clock="$1/.clock-$3"
+    mkdir -- "$clock" && now="$(stat -c %Y -- "$clock")" || exit 1
+    rmdir -- "$clock"
+    echo "$now"
+    find "$1" -mindepth 1 -maxdepth 1 -name "*.alive" ! -name "$2.alive" -printf "%Ts\n"' sh \
+    "$(claims_directory)" "$(claims_server)" "$(openssl rand -hex 8)" 2>/dev/null)" || return 1
+  {
+    read -r now
+    while read -r seen; do
+      ((now - seen >= CLAIMS_RUNNING_SECONDS)) || return 0
+    done
+  } <<<"$times"
+  return 1
+}
+
 # claims_stopped_note <server> <number>: it has left word that it stopped for that claim, or a later one.
 claims_stopped_note() {
   local noted
@@ -15617,6 +15638,8 @@ claims_first() {
   elif ((claim_unchecked && !claims_old_off)); then
     # As a copy of this server's makes them, when each was set up before there were claims.
     die "the backup share holds notes of who is in charge of this installation that can't be read here, so another server may run it. Make sure that none does, then run this again with --old-server-off. Nothing more was changed."
+  elif ((claim_unchecked)) && claims_another_alive; then
+    die "another server still gives signs of life on the backup share, whose notes of who is in charge of this installation can't be read here. Switch that server off, wait three minutes, then run this again. Nothing more was changed."
   else
     # The next one follows the highest that can be read.
     claims_read && claims_make in-charge backups ||
@@ -15897,6 +15920,9 @@ claims_take_over() (
         esac
       fi
     fi
+    # Whoever asked for the restore said that the old server is off. A sign of life says that one is not.
+    ((claim_unchecked == 0)) || compromise_takeover || ! claims_another_alive ||
+      die "another server still gives signs of life on the backup share, and what it noted there can't be read. This one stays isolated, and nothing was changed. Turn that server off, wait three minutes, then run the installer again."
     ((claim_unchecked == 0)) ||
       note "the share holds claims that this installation's key does not open. If the old server still runs, turn it off: it may not see that this one is now in charge."
     claims_make in-charge restore "$(recorded_restore run)" || status=$?
