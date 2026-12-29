@@ -13,7 +13,8 @@ jobs:
       fail-fast: false
       matrix:
         run:
-          - first_look
+          - replace
+          - move
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
