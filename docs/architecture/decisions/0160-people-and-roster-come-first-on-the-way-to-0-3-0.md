@@ -114,7 +114,12 @@ sign-in, such as a list of published events, get their own rule in their own dec
   ones or newly named ones. A wait may be added to that and never replaces it.
 - **The rules from before don't come back:** not by removing keyholders, by restoring an older backup, or by
   going back to an older release. A release that doesn't know these rules is refused, and where it can't be
-  shown that no keyholder was ever named, one counts as named.
+  shown that no keyholder was ever named, one counts as named. After a restore, neither the backup nor the
+  copy off the server shows it, because just that entry may be missing (0155 §11).
+- **Two copies of the history that contradict each other after a restore** (0155 §11) are settled by the same
+  rule: by two different keyholders whom neither copy disputes, never by whoever restored, and by no wait.
+  Until then nobody gets access or a keyholder's part from either copy. 0162 says how keyholders are named
+  where there are none, or none beyond dispute, also after a restore.
 - Whoever controls the host can still change the program or the database (0084, 0077 §6). The design says so.
 
 ### 5. Code is judged by what it can reach
