@@ -84,6 +84,8 @@ proposed here. **Later:** settled in the named design. **Open:** needs the maint
 
 - "Is in the recovery group" says it all without any text, and [0081](../decisions/0081-encryption-keys-deletion-and-retention.md) leaves
   every link readable in the database. Such links are now sealed, without exceptions. It costs a pastoral or groups module some work.
+- **Its limit:** somebody with the whole database can still work out for some people, by comparing times, that something sensitive is kept about
+  them. Not what.
 - Approved with [ADR 0156](../decisions/0156-modules-say-what-they-know-about-people.md), §3.
 
 ## Still for the maintainer

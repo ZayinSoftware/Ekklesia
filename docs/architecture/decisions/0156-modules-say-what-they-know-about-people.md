@@ -13,7 +13,9 @@
   | [0081](0081-encryption-keys-deletion-and-retention.md) §8 | A record class also says where its records stand and whom they are about, and whether they can be about children |
   | [0081](0081-encryption-keys-deletion-and-retention.md) §1, §3 | "Metadata stays visible" ends for one thing: a link that by itself says something `sensitive` or `safeguarding` about a person. A key's record then knows the person by a token, not by their id (§3) |
   | [0094](0094-module-runtime-authorization.md) | A route, a capability and a file also state what they give out (§5) |
+  | [0081](0081-encryption-keys-deletion-and-retention.md) §6 | A file about people belongs to a record on the map, and Core compares whoever gets named with that record before it delivers the file (§3) |
   | [0143](0143-modules-are-installed-from-the-dashboard.md) §9 | The review shows more (§8), and `externalConnections` says more (§6) |
+  | [0143](0143-modules-are-installed-from-the-dashboard.md) §6 | A module that is starting can still write its own tables, but Core refuses it every call for protected information (§10) |
 
 - **Leaves unchanged:** who may install and update (0163), who gets which permission (0076 to 0078), how entries are kept
   (0155), keys (0081), and every module that says nothing of this today.
@@ -120,7 +122,8 @@ may look, not what for.
     "columns": [{ "column": "team_id", "kind": "team", "name": "Team" }]        // what stands there readable
   }, {
     "table": "roster_team_note",
-    "partOf": { "table": "roster_team_member", "column": "member_id" }          // belongs to a record above
+    "partOf": { "table": "roster_team_member", "column": "member_id" },         // belongs to a record above
+    "files": [{ "bucket": "note-files", "column": "file_id", "kind": "team" }]  // the row that a stored file belongs to
   }]
 }]
 ```
@@ -148,16 +151,53 @@ may look, not what for.
   about this person", says it all without any text. 0081 leaves such links readable, so a stolen backup would show them.
   - **That a row exists is information too,** so `about` names its kind. Where that kind is `sensitive` or `safeguarding`, Core refuses a
     readable column. `about` then names a sealed field, and the module finds its rows by the field's lookup token.
-  - **Nor does it stand elsewhere:** the key's own record holds the token instead of the person's id, and the directory of 0155 §4 has it
-    sealed.
-  - **What a stolen database still shows:** that some unknown person has three such records. Tokens are made for each field (0081 §5), so they
-    lead to no other table.
+  - **Nor does it stand elsewhere, and nothing else leads there.** See "What a copied database shows of a sealed link", below.
   - **There is no exception.** With one, a module would need two queries for everything it finds by the link, and each change of mind
     would need every key of that class again.
   - A `sensitive` field that is empty for most people shows by that who has one. So it is sealed for everybody, also when it is empty,
     or stands in a record of its own. Core can't see this. The test kit looks for it.
+- **A file belongs to a record, and has nobody of its own.** A bucket's kind says what a file is. Whom it is about says the row that holds its
+  id, by the same map: `files` names the column, and the table is about somebody or part of a record that is.
+  - **A file about several people** has a row for each of them in a table on the map. Whoever isn't in one isn't known to be in the file.
+  - **Core compares before it delivers.** The answer's cover (§5) has to name everybody whom the map finds for this file, at that moment. This is
+    more than Core can check for other answers, and it holds for sealed links too, by their tokens.
+  - **A file without a row goes to nobody.** Ordinarily it is an orphan and swept after a time (0081 §6). After a restore it is kept, closed,
+    and named in the report, because its row may be among what was lost. What becomes of it is decided with 0157.
+  - **With the module gone,** the same rows lead to its files. A file ends with its record: its key is destroyed and the object deleted. Under a
+    legal hold both stay. If a file is about several and one of them is erased, their row goes, and somebody in the church decides about the
+    file, because Ekklesia can't take a person out of a picture (0157).
+  - **Until the calls for this are built (53d), Core refuses a bucket with a kind.** An export has no place on the map: whom it is about stands in
+    its own entry (0155 §1).
 - `children: true` is refused until the safeguarding design (#202) is accepted. Leaving it `false` and storing children all the same is
   a defect. Core can't see it.
+
+**What a copied database shows of a sealed link.** Rows can be put together by more than an id. So this holds for all of the
+database at once, and for the names of the stored files:
+
+- **No value leads to the person.** Whatever stands in a row that belongs to such a link never stands in a row that names a person readable, or
+  leads to one over others. Except for what everybody shares: the module, the kind, the class, the keys of a whole record class, versions,
+  states and times. For task 53b that means:
+  - **Tables.** In a table with such a link, and in every table on the map that is part of it, nobody stands readable, whoever it is. So whoever
+    wrote a note isn't there by their person id or Account either.
+  - **Keys.** The record of a subject's key holds a token in place of the id. Core makes it for that module and record class, and for nothing
+    else, so that every field and table of the record class finds the same key, and no other record class has the same token. **This goes for all
+    keys of that record class,** those of its ordinary kinds too, because they name the same records. The record of a record's or a file's
+    key names the subject by that token or not at all.
+  - **What wraps them.** Above a subject's key stands only the key of its record class. No key is one person's across kinds.
+  - **Work in progress.** What waits to be destroyed or converted holds the token too. An erasure over several kinds gives each such record class a
+    number of its own, and a time no more exact than the day. That they belong together is kept sealed. Otherwise the erasure itself would
+    connect the token with the id, and under a legal hold for years.
+  - **Ids** of records and files are random, and never made from a person's id. The same holds for a household or any other group.
+  - **The directory** of 0155 §4 has the id sealed, and an entry has only the reference.
+- **What stays visible, and is allowed:**
+  1. that somebody, not who, has three records in one record class, with their times and sizes;
+  2. that somebody, not who, has all the entries under one reference, of every module, with kinds, tasks and times (0155 §4).
+- **What can still be worked out, by comparing times.** If somebody was put on a team at 14:05, and that row names them readable, then the entry from
+  14:05 may be theirs, and with it the reference of their other entries. With enough such moments, whoever has the whole database can find
+  **that** something sensitive is kept about some people, but not what it says. This is why it is called pseudonymous and not anonymous,
+  and Ekklesia promises no more than that.
+- **Erasing needs no readable link.** Core makes the token from the person's id with the installation's keys, also when the module is gone, and
+  destroys exactly the keys that carry it.
 
 ### 4. Which fields Core may search
 
@@ -197,6 +237,7 @@ routes.get("/people/:id", { permission: "people.contact.view", gives: ["contact-
     the cover, it would pass on what it got and notice nothing.
 - **A change** to something that isn't sealed, such as adding somebody to a team, names the person, the kinds and "created", "changed" or
   "destroyed", in the module's own transaction (0155 §2).
+- **For a file** Core also asks the map whom it is about (§3), and refuses a cover that leaves somebody out.
 - A live channel is always `"none"` (0155 §7), so there is nothing to state.
 
 The names of the calls are task 53's. These rules aren't open there.
@@ -270,7 +311,7 @@ to change, and that the people should learn of it first.
 
 | | What |
 | --- | --- |
-| **Refused by Core** | A release without a declared task, kind or permission. An answer whose cover names a person or a kind without a saved entry. A route that doesn't say what it gives. A table that is neither in the map nor said to be about nobody. A manifest that contradicts itself. Search over what may not be searched |
+| **Refused by Core** | A release without a declared task, kind or permission. An answer whose cover names a person or a kind without a saved entry. A file whose cover leaves out somebody whom its record names. A route that doesn't say what it gives. A table that is neither in the map nor said to be about nobody. A manifest that contradicts itself. Search over what may not be searched |
 | **Tested by the test kit** | An answer that holds somebody its cover leaves out. A value in a log, an error, a live update or a temporary file. A record that the map doesn't find, or that is left after erasing. An answer without `no-store` |
 | **Shown as the module's word** | Purposes, what a service learns and keeps, whether people appear in content, whether records are about children, that a table or a readable column says nothing about anybody |
 | **Not possible while modules run in Core's process** (0084) | To notice a harmful module that opens a connection it doesn't list, or names the wrong person |
@@ -287,14 +328,32 @@ to change, and that the people should learn of it first.
   about them "doesn't say whether it knows anything about people", and never "knows nothing".
 - **A module that has held information about people can't become silent again.** Once Core's mark for its first record is set (0154 §5), Core
   doesn't start a version of it with an older manifest, whether as an update or by going back. Until then a church can go back to such a
-  version. For this rule only:
-  - **the mark counts once the change during which it was set is decided.** A module may write its own tables as it starts (0143 §6), so it
-    can store its first record there, and then its start or another module's fails. The undo brings back the old tables, which hold
-    nothing new, and the old version has to start. An upgrade step begins only after the decision (0155 §7);
-  - **after a restore, the module's own mark in the restored database counts.** That a restored installation is never new (0154 §5) ends the
-    exceptions for setup, and says nothing about one module. Otherwise Signage couldn't start after any restore.
+  version.
+- **An update that fails leaves no mark, because nothing happened that would need one.** Core refuses every call that stores, changes, opens or
+  gives out protected information while a module is starting, and until a change is decided (0143 §6). Such work belongs in a job, which
+  begins when the door is open. An upgrade step begins after the decision too (0155 §7). So an undo never takes back a record, an entry
+  or something that has already left, and the version before starts with the marks there were. It is refused at every start, not only
+  after an update, so that an author finds it the first time.
+- **After a restore, the old backup isn't the only witness.** Before any module starts, Core brings together the marks, the maps and the names from
+  everything that survived and can be verified: the restored database, the copy off the server, and what was saved before the restore
+  (0155 §11). A mark in any of them counts, and so does the fuller map.
 
-  The exceptions of 0154 §5 stay over in both cases.
+  | What survived says about a module | Its version with an older manifest |
+  | --- | --- |
+  | There is a mark, in any of it | **Isn't started** |
+  | No mark, but the last version known to have run named a kind | **Isn't started.** Nothing proves that its first record wasn't among what was lost |
+  | The histories contradict each other, or one that should be there can't be read | **Isn't started** if any of them says one of these two. Until it is settled nothing protected is opened anyway (0155 §11) |
+  | None of this, as with Signage | Starts, also while something can't be read |
+
+  - A version that was only tried and undone doesn't count as one that ran. If what survived doesn't say whether it was undone, it counts.
+  - **Why the last line is safe:** the restored database has nothing that such a module could have stored as a kind since, and files without
+    a row stay closed (§3).
+  - **What can't be known** is said: a module may have named its first kind only in the time that was lost, with no trace anywhere. The restore's
+    report lists every module that started because nothing was found. When a copy turns up later, it is compared, and a module that it
+    contradicts is stopped in that version.
+  - A module that isn't started keeps its data and stops no other. The church installs a version that says what it holds.
+  - The exceptions for setup are over after a restore in every case (0154 §5). That is about people giving themselves access, not about which
+    version starts.
 - 0157 adds functions for a copy, an erasure and a restriction. They are code and not in the manifest. From the release that has them, Core
   doesn't start a module that has kinds and lacks them.
 - **No real person's information goes in because of this.** The four gates (0154 §16) stay.
@@ -304,9 +363,9 @@ to change, and that the people should learn of it first.
 | Slice of task 53 | From this decision |
 | --- | --- |
 | 53a | The manifest version, every check of §1 to §4, §6 and §7, and the review of §8 |
-| 53b | Sealed links: the token as the key's subject, and written with the value |
-| 53c | The table of names |
-| 53d | §2 and §5 in the calls, and the test kit. The first release with any call has 53c too |
+| 53b | Sealed links: the token as the key's subject, written with the value, and all that §3 says about what leads to nobody |
+| 53c | The table of names. The marks and the maps go into the copy with it, and the restore brings them together |
+| 53d | §2 and §5 in the calls, files by their records, the refusal while a change is undecided, and the test kit. The first release with any call has 53c too |
 | 53e | §4 in the search |
 | 48a | What the map is for (0157). Finding a household's members with the module gone means opening that field for everybody, which is slow and rare |
 
@@ -321,15 +380,26 @@ example: a record with one encrypted field, one task, and an answer with its cov
 - A module is removed, and Core finds every record of an invented person by the map alone, as many as the module found itself.
 - A module with a table that it doesn't name, and an update that leaves one out, are refused before they are offered. If such a version gets
   as far as its start, it is undone.
-- **Whatever fails, the version before starts again:** after an update that changed only the map, after one whose start stored the first
-  record, and after a restore with modules that declare nothing.
+- **Whatever fails, the version before starts again:** after an update that changed only the map, and after one whose start tries to store and to
+  open something protected. That one leaves no mark, no entry and no record.
+- **The first record is lost with the server, and an earlier backup is restored:** once after the mark was copied, once when only the kind's name
+  was, and once with nothing copied. In the first two the version with the older manifest isn't started. In the third it is, and the
+  report names it. Signage starts in all three. Then the same with two copies that contradict each other, and with one that can't be
+  read at first and turns up later, after an update that was undone, and after going back before there was a record.
 - An update that only changes a kind's permission shows that, with who could read it from then on.
-- A dump of the whole database, with a `sensitive` link in it, shows nowhere whom it is about: not in the module's tables, the keys' records,
-  the directory or the entries, and not by putting them together.
+- **Nothing leads from a sealed link to a person.** An invented person has such links in two tables and two fields of one record class, in a
+  second record class, under a record's key, and with a file. One of the record classes also has an ordinary kind. They have ordinary records
+  with a readable id elsewhere, an Account, an erasure that waits for a legal hold and a conversion that is half done. The test takes the whole dump and the names of the files, starts at each of
+  these links, and follows every equal value from row to row, except those that §3 says everybody shares. It reaches no id, name
+  or address of a person. It does find that the records of one record class belong together, and not that the two classes do.
+- Erasing that person with the module gone destroys exactly their keys, and nobody else's.
+- **A module with files is removed.** Core finds every one of a person's files by the map, also one about three people, also after going back to a
+  version with a smaller map. Each ends or stays as its record and a legal hold say. A file without a row, a cover that forgets one of the three,
+  and a file restored without its database row are delivered to nobody.
 - A module comes back with one kind renamed, one with another class and one task with another effect: the history reads as before, and the last
   two are refused. An upgrade step's entries have their names too.
 - After a restore, an entry that came back from the copy still has its names.
-- A module that has held a record isn't started in a version with an older manifest, and its setup exceptions don't come back.
+- A module that has held a record isn't started in a version with an older manifest.
 - Any other module of version 8 to 11 starts and works as before, and the Dashboard doesn't say that it knows nothing about people.
 
 ## Consequences
@@ -354,6 +424,12 @@ example: a record with one encrypted field, one task, and an answer with its cov
 - **Scan content for names.** Rejected: 0154 §3. It would be wrong often, and a promise that can't be kept.
 - **Leave every link readable,** as 0081 has it. Rejected for `sensitive` ones: the link is the information.
 - **Let a church allow such a link by an exception,** as for a field. That was the first draft. Rejected: it costs more than sealing always.
+- **Seal module, kind and task in the entries about sensitive information,** so that comparing times shows even less. Not now: the class has to stay
+  readable for the periods, so it would still show that something sensitive was opened, and the times would still lead there. It comes back
+  if the review from outside or the lawyer asks for it.
+- **Let a module store protected information while it starts, and forget the mark if the update fails.** An earlier draft. Rejected: then an entry
+  or something sent could outlive the record that it was about.
+- **After a restore, believe only the restored database's marks.** An earlier draft. Rejected: an old backup can't know what came after it.
 - **Raise a kind's class under the same id.** Rejected: its keys and the periods of its entries hang on the class, and going back to the
   version before would be refused.
 - **Show a kind's present name in old entries.** Rejected: an update could then make a history look harmless.
@@ -362,3 +438,6 @@ example: a record with one encrypted field, one task, and an answer with its cov
 
 Approving this decision also approves one rule that is stricter than 0081: **a link that says something sensitive about a person never
 stands readable** (§3). It costs a pastoral or groups module some work, and nothing that exists today.
+
+It has a limit. Whoever has the whole database can't read whom such a link is about, but by comparing times can work out for some people that
+something sensitive is kept about them. What it says stays encrypted.

@@ -199,7 +199,7 @@ rule for all, and the proof that nothing was changed doesn't need its content.
 | --- | --- |
 | **Kinds** of information, with class, purpose, permission and period | Refuses to open or give out anything else |
 | **Tasks,** each with one effect: show, use, export, print, send to a service | Refuses a release without one, and takes the entry's words from it |
-| **Whom records are about, and where they stand** | Finds them when the module is gone (§7) |
+| **Whom records and files are about, and where they stand** | Finds them when the module is gone (§7) |
 | **What each route, capability and file gives out,** or "none" | Refuses an answer in which somebody has no saved entry |
 | **What outside services receive,** where they are, how long they keep it | Shows it, and refuses a task that sends more. **Can't stop** a connection that isn't listed |
 | **Where people can appear in what others write** | Shows it, and lists the place in requests |
