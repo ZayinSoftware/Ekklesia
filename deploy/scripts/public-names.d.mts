@@ -33,6 +33,7 @@ export declare function look(
   at?: DnsAt,
 ): Promise<{
   address: string | undefined;
+  doubts: string[];
   leads: Record<string, string[]>;
   names: NameState[];
   zone: string | undefined;

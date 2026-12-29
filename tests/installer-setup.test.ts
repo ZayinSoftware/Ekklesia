@@ -207,6 +207,8 @@ curl() {
     set -- "$*" "\${*: -1}"
     # Nobody gets to this network's own address on the internet from inside.
     [[ "$1" != *--resolve* || ! -f "$WORK/no-way-around" ]] || return 7
+    # What one address alone has: nothing at all, or a server of somebody else's.
+    ! [[ "$1" =~ ":443:"([^ ]+)" " && -f "$WORK/at-\${BASH_REMATCH[1]}" ]] || { grep . "$WORK/at-\${BASH_REMATCH[1]}" || return 7; return 0; }
     [[ "$1" == *--insecure* ]] || ! grep -qxF -- "$2" "$WORK/bad-certificate" 2>/dev/null || return 60
     [[ "$1" != *OPTIONS* ]] || { cat "$WORK/files-say" 2>/dev/null || return 7; return 0; }
     cat "$WORK/page-says" 2>/dev/null || return 7
@@ -930,7 +932,9 @@ describe("a request", () => {
       expect(await names()).toEqual(["ready", "missing"]);
       await says("files-say", ...files, from);
       expect(await names()).toEqual(["ready", "ready"]);
-      expect(await read("curl")).toContain(` --resolve ${FILES}:443:198.51.100.9,[2001:4860::9] `);
+      for (const address of ["198.51.100.9", "[2001:4860::9]"]) {
+        expect(await read("curl")).toContain(` --resolve ${FILES}:443:${address} `);
+      }
 
       // Another server of the same name, such as the one before it: it has the same names, data and keys.
       await writeFile(path.join(work, "host"), "the-old-server");
@@ -998,6 +1002,24 @@ describe("a request", () => {
       await internet(`name ${APP} elsewhere 192.168.1.20`, `name ${FILES} missing`);
       expect(await names()).toEqual(["elsewhere", "missing"]);
       expect(await read("curl")).not.toContain("--dump-header");
+      // Of several addresses, a visitor can come to any. Each has to have it.
+      const both = [APP, FILES].flatMap((name) => [
+        `name ${name} elsewhere 198.51.100.9`,
+        `leads ${name} 198.51.100.9,[2001:4860::9]`,
+      ]);
+      await internet(...both);
+      expect(await names()).toEqual(["ready", "ready"]);
+      for (const address of ["198.51.100.9", "[2001:4860::9]"]) {
+        await says(`at-${address}`, "HTTP/2 200 \r", "Server: somebody-else\r");
+        expect(await names()).toEqual(["elsewhere", "elsewhere"]);
+        // Nothing at one, such as an IPv6 address on a network that has no IPv6, isn't known to be right.
+        await says(`at-${address}`, "");
+        expect(await names()).toEqual(["unseen", "unseen"]);
+        await rm(path.join(work, `at-${address}`));
+      }
+      // Nor are the ones that public DNS didn't say.
+      await internet(...both, `doubt ${FILES}`);
+      expect(await names()).toEqual(["ready", "unseen"]);
       // They lead to this network, and whether its router lets anybody in can't be told from inside.
       await internet(
         ...[APP, FILES].flatMap((name) => [`name ${name} ready`, `leads ${name} 203.0.113.7`]),
@@ -2593,7 +2615,9 @@ describe("bringing an installation back", () => {
   it("looks at the router for the address it had, and in a release for no other", async () => {
     await backups();
     await ask(FIND);
-    const its = { hostname: "app.grace.example", "storage-hostname": "files.app.grace.example" };
+    // Its files have the name that somebody chose for them at a terminal.
+    const files = "files.grace.example";
+    const its = { hostname: "app.grace.example", "storage-hostname": files };
     const router = { "network-announce": "no", "network-certificates": "http-01" };
     expect(await finds({ ...its, ...router })).toMatchObject({ reach: "router", stage: "found" });
     await writeFile(path.join(work, "public-names"), "name app.grace.example missing\n");
@@ -2601,19 +2625,22 @@ describe("bringing an installation back", () => {
       names: { names: [{ name: "app.grace.example", state: "missing" }] },
       ok: true,
     });
+    expect((await read("names-asked")).trim().split(" ").slice(2)).toEqual([
+      "app.grace.example",
+      files,
+    ]);
     const got = (name: string) =>
       `${JSON.stringify({ identifier: name, level: "info", logger: "tls.obtain", msg: "certificate obtained successfully", ts: 1797300000.5 })}\n`;
-    await writeFile(
-      path.join(work, "caddy-log"),
-      got("app.grace.example") + got("files.app.grace.example"),
-    );
+    await writeFile(path.join(work, "caddy-log"), got("app.grace.example") + got(files));
     expect(await ask({ address: "app.grace.example", ask: "ports" })).toEqual({
       ok: true,
       ports: { "443": "ready", "80": "ready" },
     });
+    expect(await read("trials")).toBe(`starts ${files}\nends ${files}\n`);
     for (const request of [
       { address: "app.other.example", ask: "router" },
       { address: "app.other.example", ask: "ports" },
+      { address: files, ask: "router" },
       { address: "app.grace.example", ask: "reach", reach: "router" },
       { address: "app.other.example", ask: "address", reach: "router" },
       { address: "app.other.example", ask: "address", open: "anywhere", reach: "server" },
@@ -2623,7 +2650,7 @@ describe("bringing an installation back", () => {
       expect(await ask(request)).toEqual({ ok: false, problem: "request" });
     }
     expect(await ask({ ask: "restore" })).toEqual({ ok: true });
-    expect(await read("home/answers")).toContain("\nPUBLIC_HOSTNAMES=app.grace.example files.");
+    expect(await read("home/answers")).toContain(`\nPUBLIC_HOSTNAMES=app.grace.example ${files}\n`);
   });
 
   it("comes back to the names, the web server or the tunnel that the church has of its own", async () => {
@@ -3537,6 +3564,22 @@ printf 'kind=release\\nversion=0.2.13\\n' >"$etc_directory/composition"
       expect(await read("opened")).toBe(`open --release 0.2.13 --tell ${ID}\n`);
       expect(await readdir(path.join(work, "state", "setup", "asked"))).toEqual([]);
       expect(await readdir(path.join(work, "state", "setup", "told"))).toEqual([]);
+    });
+
+    it("leaves one that comes meanwhile for the next time, which is at once", async () => {
+      const later = "d".repeat(32);
+      await writeFile(asked(ID), "");
+      await writeFile(asked("not one\nof them"), "");
+      // Another is asked right after this looked, before anything is taken away.
+      const result = await run(
+        `${HERE}\n${RELEASE}\nrm() { [[ "$*" != *setup/asked/* ]] || touch "$WORK/state/setup/asked/${later}"; command rm "$@"; }\nsetup_main dashboard main`,
+      );
+      expect(result.code, result.err).toBe(0);
+      expect(await read("opened")).toBe(`open --release 0.2.13 --tell ${ID}\n`);
+      expect(await readdir(path.join(work, "state", "setup", "asked"))).toEqual([later]);
+      expect((await dashboard()).code).toBe(0);
+      expect(await read("opened")).toBe(`open --release 0.2.13 --tell ${later}\n`);
+      expect(await readdir(path.join(work, "state", "setup", "asked"))).toEqual([]);
     });
 
     it("opens on one that was installed at a terminal, which setup has never seen", async () => {

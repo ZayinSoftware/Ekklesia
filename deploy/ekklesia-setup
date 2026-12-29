@@ -181,9 +181,21 @@ setup_asks_anywhere() {
   "reach cloudflare "* | "reach router "* | "reach tunnel "* | "reach server anywhere") return 0 ;;
   "address cloudflare "* | "address router "* | "address tunnel "* | "address server anywhere") return 0 ;;
   "cloudflare "*) [[ ! "$at" =~ ^(found|stopped)\ cloudflare$ ]] ;;
-  "router "* | "ports "*) [[ "$at" != "found router" || "${asked[address]}" != "$(setup_backup_fact hostname)" ]] ;;
+  "router "* | "ports "*) ! setup_asks_recorded_route ;;
   *) return 1 ;;
   esac
+}
+
+# setup_asks_recorded_route: whether a look at the router or the ports is for the address the backup had, by
+# the way it was reached.
+setup_asks_recorded_route() {
+  [[ "$(setup_fact stage) $(setup_fact reach)" == "found router" && "${asked[address]}" == "$(setup_backup_fact hostname)" ]]
+}
+
+# setup_router_files: the second name to look at, for files and pictures. A backup records its own, which
+# the restore uses whatever it is.
+setup_router_files() {
+  if setup_asks_recorded_route; then setup_backup_fact storage-hostname; else printf 'files.%s\n' "${asked[address]}"; fi
 }
 
 # setup_json_text <text>: as JSON, on one line, with anything that is not printable taken out.
@@ -476,7 +488,7 @@ request_router() {
     setup_refuse stage
     return 0
   }
-  found="$(setup_public_names "${asked[address]}" "files.${asked[address]}")" || {
+  found="$(setup_public_names "${asked[address]}" "$(setup_router_files)")" || {
     setup_refuse server
     return 0
   }
@@ -512,12 +524,13 @@ setup_trial_again() { setup_lock_take && setup_start_open && setup_trial_mine "$
 # certificate of each name, one through port 80 and the other through port 443, by the web server that
 # will be the installation's. What it gives is thrown away.
 request_ports() {
-  local image mine container trial="$setup_run/trial" files="files.${asked[address]}" until events="" port name reason
+  local image mine container trial="$setup_run/trial" files until events="" port name reason
   local -a said=()
   setup_start_open || {
     setup_refuse stage
     return 0
   }
+  files="$(setup_router_files)"
   setup_trial_end
   mine="$(openssl rand -hex 16)"
   printf '%s\n' "$mine" | write_file "$setup_run/trial.now" 600 root:root
@@ -743,32 +756,59 @@ request_own() {
 # setup_reaches <host name> <what public-names.mjs says, for one that opens from anywhere> <setup_finds's
 # arguments ...>: what a visitor finds at that name, as setup_finds says it. This server's own DNS may lead
 # it here by a shorter way, which nobody outside has. So for one that opens from anywhere it counts where
-# public DNS leads, and what answers there. Then there is also:
-#   unseen       this installation, by the way from inside alone. Nobody said where the name leads, or this
-#                network doesn't reach its own address on the internet
+# public DNS leads, and what answers there. A visitor can come to any of its addresses: it is ready when
+# each of them is, and as wrong as one of them. Then there is also:
+#   unseen       this installation, as far as can be seen from here. Nobody said where all of the name leads,
+#                or an address of it can't be tried from this network, such as its own on the internet
 setup_reaches() {
-  local name="$1" public="$2" state="" leads="" found
+  local name="$1" public="$2" state="" doubt="" leads="" found wrong
   shift 2
   if [[ -z "$public" ]]; then
     setup_finds "$@" || true
     return 0
   fi
-  read -r state leads < <(awk -v name="$name" '
+  read -r state doubt leads < <(awk -v name="$name" '
     $1 == "name" && $2 == name { state = $3 }
     $1 == "leads" && $2 == name { leads = $3 }
-    END { print state, leads }' <<<"$public") || true
+    $1 == "doubt" && $2 == name { doubt = 1 }
+    END { print state ? state : "unknown", doubt + 0, leads }' <<<"$public") || true
   # An address that only the church's own network has is not one for visitors.
   if [[ "$state" == missing || "$state" == elsewhere && -z "$leads" ]]; then
     printf '%s' "$state"
     return 0
   fi
-  if [[ -n "$leads" ]] && found="$(setup_finds "$@" --resolve "${name}:443:${leads}")"; then
-    printf '%s' "$found"
-    return 0
+  if [[ -n "$leads" ]]; then
+    found="$(setup_finds_each "$name" "$leads" "$@")"
+    for wrong in elsewhere certificate missing; do
+      ! grep -qx "$wrong" <<<"$found" || {
+        printf '%s' "$wrong"
+        return 0
+      }
+    done
+    if grep -qx ready <<<"$found"; then
+      if ((doubt)) || grep -qx silent <<<"$found"; then printf unseen; else printf ready; fi
+      return 0
+    fi
   fi
   found="$(setup_finds "$@")" || true
   [[ "$found" != ready ]] || found=unseen
   printf '%s' "$found"
+}
+
+# setup_finds_each <host name> <its addresses, by comma> <setup_finds's arguments ...>: what each of them has,
+# on a line of its own, and `silent` for one where nothing answers. All at once, since those take a while.
+setup_finds_each() {
+  local name="$1" address found
+  local -a addresses=()
+  IFS=, read -r -a addresses <<<"$2"
+  shift 2
+  for address in "${addresses[@]}"; do
+    {
+      found="$(setup_finds "$@" --resolve "${name}:443:${address}")" || found=silent
+      printf '%s\n' "$found"
+    } &
+  done
+  wait
 }
 
 # setup_finds <address> <a line it has to answer with> [curl's options ...]: what a visitor finds there. It
@@ -3129,15 +3169,25 @@ setup_told() { printf '%s/told' "$(setup_directory)"; }
 setup_tell() { write_file "$(setup_told)/$1" 640 root:1000; }
 setup_told_nothing() { rm -f -- "${setup_states:?}"/*/setup/told/[0-9a-f]*; }
 
-# command_dashboard <instance>. One that was asked a while ago is nobody's any more: this server was off, or
-# was not listening. What was asked goes first, whatever comes of it, so it never starts this again.
+# command_dashboard <instance>. The newest of what was asked is the one the API waits for. One that was asked a
+# while ago is nobody's any more: this server was off, or was not listening. What is there goes first,
+# whatever comes of it, so it never starts this again; and nothing else goes: one that comes meanwhile
+# starts this once more.
 command_dashboard() {
-  local id told
+  local id="" told now one
+  local -a there=()
   require_root
   told="$(setup_told)"
-  id="$(find "$(setup_asked)" -mindepth 1 -maxdepth 1 -type f -mmin "-$SETUP_DASHBOARD_MINUTES" -printf '%T@ %f\n' |
-    sort -rn | sed -n -E 's/^[0-9.]+ ([0-9a-f]{32})$/\1/p' | sed -n 1p)"
-  find "$(setup_asked)" -mindepth 1 -delete
+  now="$(date +%s)"
+  mapfile -d '' -t there < <(find "$(setup_asked)" -mindepth 1 -maxdepth 1 -printf '%T@ %y %f\0' | sort -z -rn)
+  for one in "${there[@]}"; do
+    if [[ -z "$id" && "$one" =~ ^([0-9]+)[0-9.]*\ f\ ([0-9a-f]{32})$ ]] &&
+      ((now - BASH_REMATCH[1] < 60 * SETUP_DASHBOARD_MINUTES)); then
+      id="${BASH_REMATCH[2]}"
+    fi
+    # Its name is all after the second space, whatever is in it.
+    rm -rf -- "$(setup_asked)/${one#* ? }"
+  done
   [[ -n "$id" ]] || return 0
   install -d -m 700 "$setup_home" "$setup_home/logs"
   setup_log="$setup_home/logs/$(date -u +%Y%m%dT%H%M%SZ)-dashboard.log"
