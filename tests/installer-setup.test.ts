@@ -3108,6 +3108,22 @@ compose() {
       expect(await everything()).not.toContain(code);
     });
 
+    it("says that it waits while a backup that was cut off still holds the backups", async () => {
+      // What the page is told at each point, from the installer's own words.
+      const told = (name: string, until: string) =>
+        `until ${until} "${work}/run/door/state.json"; do sleep 0.05; done; cp "${work}/run/door/state.json" "${work}/${name}"`;
+      await state(...RENEWS);
+      await installer(
+        "echo 'The data repository is still locked, by a backup that was cut off or by another computer. Waiting up to 35 minutes for it.'",
+        told("during", "grep -qs waits"),
+        "echo 'The data repository is free.'",
+        told("after", "! grep -qs waits"),
+      );
+      await expect(works("renew", HAS, "installed=yes")).resolves.toEqual(server);
+      expect(JSON.parse(await read("during"))).toMatchObject({ stage: "working", waits: "yes" });
+      expect(JSON.parse(await read("after"))).toMatchObject({ stage: "working" });
+    });
+
     it("or not, when that is left alone or doesn't work", async () => {
       await state(...RENEWS);
       await proved("kit");
