@@ -438,7 +438,7 @@ describe("two servers that claim at once", () => {
     const { old, share } = await moved();
     await writeFile(path.join(share, CLAIMS, "00000002.claim"), "");
     const result = await old.run(
-      'without_lock() { echo "$*" >>"$WORK/waits"; }; claims_root="$(backup_mount_point)"; claims_read; claim_highest=1 claim_outcome=f; claims_make in-charge cancel && echo "${claim[number]}"',
+      'without_lock() { echo "$*" >>"$WORK/waits"; }; claims_root="$(backup_mount_point)"; claims_read; claim_highest=1 claim_known=1 claim_outcome=f; claims_make in-charge cancel && echo "${claim[number]}"',
     );
     expect(result.output, result.output).toBe("3\n");
     expect((await old.installation.lines("waits")).length).toBe(12);
