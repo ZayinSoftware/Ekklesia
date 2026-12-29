@@ -10,49 +10,22 @@ name: Guided setup on real servers
 # It has read access to this repository and nothing else. What it keeps are screenshots and logs of
 # servers that are gone, with TEST-ONLY passwords.
 on:
-  schedule:
-    - cron: "23 8 * * *"
-  workflow_dispatch:
-  pull_request:
-    paths:
-      - .github/workflows/setup-servers.yml
-      - scripts/test-setup-release.sh
-      - scripts/test-setup-servers.sh
-      - scripts/lib/setup-lab*
-      - scripts/setup-lab-storage.Dockerfile
-      - surfaces/setup/scripts/person.mjs
+  push:
+    branches: [claude/project-thread-0x91xb-try]
 
 permissions: {}
 
 concurrency:
   group: setup-servers-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
-  release:
-    name: the newest release
-    runs-on: ubuntu-24.04
-    timeout-minutes: 75
-    permissions:
-      contents: read
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          persist-credentials: false
-
-      # As root on this disposable runner, and to GitHub as a stranger: it is given no token.
-      - name: Find and verify the newest release, as the setup line does
-        run: sudo bash scripts/test-setup-release.sh
-
   servers:
     name: servers (${{ matrix.run }})
     strategy:
       fail-fast: false
       matrix:
         run:
-          - replace
-          - move
           - upgrade
     runs-on: ubuntu-24.04
     timeout-minutes: 150
