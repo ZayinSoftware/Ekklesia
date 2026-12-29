@@ -1621,6 +1621,16 @@ routing_example() {
   fi
 }
 
+# routing_server: which server an answer comes from. The routing service says it with each one, so that
+# setup, asking at the church's own names, can tell this installation from any other: a server that was
+# restored from the same backup has the same names, secrets and data. It is a digest that stands for this
+# server and nothing else; without a stable identity there is none.
+routing_server() {
+  local host
+  host="$(host_identity)"
+  [[ "$host" == unstable ]] || printf 'routing:%s:%s' "$instance" "$host" | digest_of | cut -c 8-39
+}
+
 # routing_caddyfile_content: the routing service's whole configuration. Its own global options, a
 # health listener inside its container, and the example's routes, each site served on the socket with
 # the routing certificate.
@@ -1658,12 +1668,13 @@ http://127.0.0.1:2020 {
 
 GLOBAL
   caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt |
-    SOCKET="unix/${ROUTING_CONTAINER_ENDPOINT}/${ROUTING_SOCKET_NAME}|0220" awk '
+    SERVER="$(routing_server)" SOCKET="unix/${ROUTING_CONTAINER_ENDPOINT}/${ROUTING_SOCKET_NAME}|0220" awk '
     # Every site block (not the snippet) is served on the socket, with the routing certificate.
     /^[^[:space:](#][^[:space:]]* \{$/ {
       print
       print "\tbind " ENVIRON["SOCKET"]
       print "\ttls /etc/caddy/routing/routing.crt /etc/caddy/routing/routing.key"
+      if (ENVIRON["SERVER"]) print "\theader Ekklesia-Server " ENVIRON["SERVER"]
       next
     }
     { print }'
@@ -4898,12 +4909,13 @@ http://127.0.0.1:2020 {
 
 HEALTH
   caddyfile_sites "$example" api object-storage /etc/caddy/ekklesia-ca.crt |
-    ADDRESS="$(routing_origin_address)" PORT="$TUNNEL_GATE_PORT" awk '
+    ADDRESS="$(routing_origin_address)" PORT="$TUNNEL_GATE_PORT" SERVER="$(routing_server)" awk '
     # Every site block (not the snippet) is served on the tunnel listener, with the routing certificate.
     /^[^[:space:](#][^[:space:]]* \{$/ {
       print "https://" $1 ":" ENVIRON["PORT"] " {"
       print "\tbind " ENVIRON["ADDRESS"]
       print "\ttls /etc/caddy/routing/routing.crt /etc/caddy/routing/routing.key"
+      if (ENVIRON["SERVER"]) print "\theader Ekklesia-Server " ENVIRON["SERVER"]
       next
     }
     { print }'

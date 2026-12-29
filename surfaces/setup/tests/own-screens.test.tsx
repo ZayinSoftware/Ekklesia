@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import type { OwnSide, PublicNames } from "@ekklesia/setup-link";
+import type { OwnName, OwnSide, PublicNames } from "@ekklesia/setup-link";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -107,6 +107,12 @@ describe("names on the church's own network", () => {
   });
 });
 
+/** What is found at the page's name, and at the files'. */
+const found = (page: OwnName["state"], files = page): OwnName[] => [
+  { name: ADDRESS, state: page },
+  { name: FILES, state: files },
+];
+
 describe("the church's own web server", () => {
   const SIDE: OwnSide = {
     add: [
@@ -117,7 +123,7 @@ describe("the church's own web server", () => {
       },
       { lines: ["sudo systemctl restart caddy"], what: "restart" },
     ],
-    open: false,
+    names: found("missing"),
   };
 
   it("takes the address, for the church's network or for everybody", async () => {
@@ -173,7 +179,7 @@ describe("the church's own web server", () => {
     await press("Copy");
     expect(copied).toHaveBeenCalledWith("sudo usermod -aG ekklesia-web caddy");
     expect(button("Copied")).toBeDefined();
-    server.answers.own = { ok: true, own: { ...SIDE, open: true } };
+    server.answers.own = { ok: true, own: { ...SIDE, names: found("ready") } };
     await wait(5000);
     expect(heading()).toBe("It's ready");
     const looks = asked.length;
@@ -185,7 +191,41 @@ describe("the church's own web server", () => {
     server.answers.own = { ok: true, own: SIDE };
     await show({ address: `https://${ADDRESS}`, reach: "server", stage: "ready" });
     await press("Skip");
+    expect(heading()).toBe("It's installed");
+    expect(text()).toContain(`${ADDRESS} doesn't lead here yet.`);
+    server.answers.own = { ok: true, own: { ...SIDE, names: found("ready") } };
+    await press("Look again");
     expect(heading()).toBe("It's ready");
+    expect(text()).not.toContain("lead here");
+  });
+
+  it("goes on only once both names lead to this very server, with certificates that devices trust", async () => {
+    const ready = { address: `https://${ADDRESS}`, reach: "server", stage: "ready" } as const;
+    server.answers.own = { ok: true, own: SIDE };
+    await show(ready);
+    for (const [names, waits] of [
+      [found("elsewhere"), `Something else answers at ${ADDRESS}`],
+      [found("ready", "elsewhere"), `Something else answers at ${FILES}`],
+      [found("certificate", "ready"), `Devices don't trust the certificate of ${ADDRESS} yet`],
+      [found("ready", "certificate"), `Devices don't trust the certificate of ${FILES} yet`],
+      [found("unknown", "missing"), `Waiting for ${FILES}`],
+    ] as const) {
+      server.answers.own = { ok: true, own: { ...SIDE, names } };
+      await wait(5000);
+      expect(heading()).toBe("Add this to your web server");
+      expect(text()).toContain(waits);
+    }
+  });
+
+  it("doesn't call it ready with a certificate that only the church's devices can judge", async () => {
+    const ready = { address: `https://${ADDRESS}`, reach: "server", stage: "ready" } as const;
+    server.answers.own = { ok: true, own: { ...SIDE, names: found("ready", "unknown") } };
+    await show(ready);
+    expect(heading()).toBe("Try it now");
+    expect(text()).toContain(`This server can't check the certificate of ${ADDRESS}.`);
+    await show({ ...ready, backup: "2026-12-25T08:31:00Z" });
+    expect(heading()).toBe("Everything is back");
+    expect(text()).toContain(`This server can't check the certificate of ${ADDRESS}.`);
   });
 
   it("comes before the end of a restore too, which asks nothing for its address", async () => {
@@ -199,7 +239,7 @@ describe("the church's own web server", () => {
     expect(steps()).toEqual(["Recovery kit", "Backup", "Restoring"]);
     await press("Restore");
     expect(asked.at(-1)).toEqual({ ask: "restore" });
-    server.answers.own = { ok: true, own: { ...SIDE, open: true } };
+    server.answers.own = { ok: true, own: { ...SIDE, names: found("ready") } };
     await show({
       address: `https://${ADDRESS}`,
       backup: "2026-12-25T08:31:00Z",
@@ -220,7 +260,7 @@ describe("the church's own tunnel", () => {
       { lines: ["/etc/ekklesia/ca.crt"], what: "ca" },
     ],
     connected,
-    open: false,
+    names: found("missing"),
   });
   const ready = { address: `https://${ADDRESS}`, reach: "tunnel", stage: "ready" } as const;
 

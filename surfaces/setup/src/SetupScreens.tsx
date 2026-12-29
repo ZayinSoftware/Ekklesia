@@ -18,7 +18,7 @@ import { Icon } from "./icons.js";
 import { KitAgainScreen } from "./KitGiven.js";
 import { KitScreen } from "./KitScreen.js";
 import { Actions, Card, Problem, Step } from "./layout.js";
-import { OwnSideScreen } from "./OwnScreens.js";
+import { type Led, LedNote, OwnSideScreen } from "./OwnScreens.js";
 import { PasswordField } from "./PasswordField.js";
 import { ProgressScreen } from "./ProgressScreen.js";
 import { progressAt, restoreProgressAt } from "./progress.js";
@@ -244,6 +244,8 @@ function ShortWorkScreen(props: SetupScreensProps & { readonly job: SetupJob }):
   );
 }
 
+const nameOf = (address: string): string => address.replace("https://", "");
+
 function Open(props: { readonly address: string; readonly leave: () => void }): ReactElement {
   return (
     <a
@@ -253,13 +255,19 @@ function Open(props: { readonly address: string; readonly leave: () => void }): 
       rel="noopener noreferrer"
       target="_blank"
     >
-      Open {props.address.replace("https://", "")}
+      Open {nameOf(props.address)}
     </a>
   );
 }
 
+interface EndScreenProps extends SetupScreensProps {
+  /** Looks again whether the church's own web server or tunnel leads here. */
+  readonly again: () => void;
+  readonly led: Led | undefined;
+}
+
 /** The end of a restore. Devices trust it as they did: its certificates came back with it. */
-function RestoredScreen(props: SetupScreensProps): ReactElement {
+function RestoredScreen(props: EndScreenProps): ReactElement {
   const { address = "", backup = "", reach } = props.state;
   const [trust, setTrust] = useState(false);
   if (trust) {
@@ -269,6 +277,7 @@ function RestoredScreen(props: SetupScreensProps): ReactElement {
   return (
     <Card title="Everything is back">
       <p>As of {when(backup)}. Your recovery kit still works.</p>
+      <LedNote again={props.again} device={device} led={props.led} name={nameOf(address)} />
       <Open address={address} leave={props.leave} />
       {!isPublic(reach) && (
         <Button onClick={() => setTrust(true)} size="lg" variant="quiet">
@@ -279,11 +288,14 @@ function RestoredScreen(props: SetupScreensProps): ReactElement {
   );
 }
 
-/** The end, for an address that every device trusts already. */
-function PublicReadyScreen(props: SetupScreensProps): ReactElement {
+/** The end, for an address that every device trusts already, as far as the server could find out. */
+function PublicReadyScreen(props: EndScreenProps): ReactElement {
   const { address = "", reach } = props.state;
+  const { device } = TRUST[deviceKind(navigator.userAgent, navigator.maxTouchPoints)];
+  const title = { later: "It's installed", ready: "It's ready", unknown: "Try it now" };
   return (
-    <Card title="It's ready">
+    <Card title={title[props.led ?? "ready"]}>
+      <LedNote again={props.again} device={device} led={props.led} name={nameOf(address)} />
       {reach === "cloudflare" && (
         <p>
           The key from Cloudflare isn't needed any more.{" "}
@@ -308,7 +320,7 @@ function TrustScreen(props: SetupScreensProps): ReactElement {
   const [certificate, setCertificate] = useState<string>();
   const [asking, setAsking] = useState(true);
   const address = state.address ?? "";
-  const name = address.replace("https://", "");
+  const name = nameOf(address);
   const trust = TRUST[deviceKind(navigator.userAgent, navigator.maxTouchPoints)];
   const fetch = useCallback(async (): Promise<void> => {
     setAsking(true);
@@ -366,8 +378,7 @@ export function SetupScreens(props: SetupScreensProps): ReactElement {
   // Kept while the account is being made, so a refused password does not cost the address too.
   const [email, setEmail] = useState("");
   // The church's own web server or tunnel leads here, or is left for later.
-  const [led, setLed] = useState(false);
-  const leads = useCallback(() => setLed(true), []);
+  const [led, setLed] = useState<Led>();
   switch (stage) {
     case "start":
     case "backups":
@@ -393,12 +404,16 @@ export function SetupScreens(props: SetupScreensProps): ReactElement {
         />
       );
     case "ready":
-      if (!led && (reach === "server" || reach === "tunnel")) {
-        return <OwnSideScreen ask={props.ask} done={leads} state={props.state} />;
+      if (led === undefined && (reach === "server" || reach === "tunnel")) {
+        return <OwnSideScreen ask={props.ask} done={setLed} state={props.state} />;
       }
       if (backup !== undefined) {
-        return <RestoredScreen {...props} />;
+        return <RestoredScreen {...props} again={() => setLed(undefined)} led={led} />;
       }
-      return isPublic(reach) ? <PublicReadyScreen {...props} /> : <TrustScreen {...props} />;
+      return isPublic(reach) ? (
+        <PublicReadyScreen {...props} again={() => setLed(undefined)} led={led} />
+      ) : (
+        <TrustScreen {...props} />
+      );
   }
 }
