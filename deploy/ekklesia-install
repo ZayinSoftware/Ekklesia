@@ -16196,10 +16196,12 @@ move_others() {
 
 # move_newer_run <number>: the newest finished backup that this copy doesn't have; nothing when there is
 # none. It is any but this copy's own last that is newer by its name, or that reached the share after the
-# claim with that number did, by the share's own clock: two servers' clocks may differ. Fails when the
-# share's backups can't be read whole, or aren't the ones this installation made.
+# claim with that number did, by the share's own clock: two servers' clocks may differ. One whose manifest
+# can't be read may be a whole one, and is known by its other parts. Fails when the share's backups can't be
+# read whole, or aren't the ones this installation made.
 move_newer_run() (
-  local own="" after run
+  local own="" after run id
+  local -A arrived=()
   restore_mount_point() { printf '%s' "$claims_root"; }
   answers[RESTORE_COMPUTER]="$(backup_computer)"
   restore_r="$(cat -- "$(backup_credentials data)/key")" || exit 1
@@ -16208,13 +16210,17 @@ move_newer_run() (
   [[ "${restore_identities[data]}" == "$(recorded_repository data)" ]] || exit 1
   after="$(find "$(restore_repository_directory "$(restore_computer)")/snapshots" -type f \
     -newer "$(claims_number_file "$1" claim)" -printf '%f\n')" || exit 1
+  while IFS= read -r id; do
+    [[ "$id" =~ ^[0-9a-f]{64}$ ]] || continue
+    # One that is damaged is not in the list, and may be anything's.
+    run="${restore_snapshot_run[$id]-}"
+    [[ -n "$run" ]] || exit 1
+    arrived[$run]=1
+  done <<<"$after"
   for run in "${!restore_found[@]}"; do
     # One that lacks a part was cut off, and is no backup.
     [[ "$run" != "$own" && "${restore_incomplete[$run]-}" != "a part is missing" ]] || continue
-    if [[ "$run" > "$own" ]] || { [[ "${restore_complete[$run]-}" =~ \ database=([0-9a-f]{64})\  ]] &&
-      grep -qxF -- "${BASH_REMATCH[1]}" <<<"$after"; }; then
-      printf '%s\n' "$run"
-    fi
+    if [[ "$run" > "$own" || -n "${arrived[$run]-}" ]]; then printf '%s\n' "$run"; fi
   done | sort | tail -n 1
 )
 
@@ -20550,8 +20556,9 @@ restore_passed_over=()
 # 1 from the moment this run mounts the share where nothing was mounted, until it has unmounted it:
 # what is mounted at the mount point then is this run's own, and only that is ever unmounted at exit.
 restore_mount_owned=0
-# Each run of the computer; why each incomplete one is; what each complete one's manifest says.
-declare -A restore_found=() restore_incomplete=() restore_complete=()
+# Each run of the computer; why each incomplete one is; what each complete one's manifest says; and which
+# run each snapshot belongs to (`-` for none).
+declare -A restore_found=() restore_incomplete=() restore_complete=() restore_snapshot_run=()
 # What step 0 read from the chosen run's manifest, and from the anchors repository.
 declare -A restore_chosen=()
 # The repositories this restore reads, by the restic identifier each one's config holds, read with its
@@ -20958,7 +20965,8 @@ restore_runs() {
 # restore_snapshots_listed: the data repository's runs of RESTORE_COMPUTER, read with R and judged as
 # the prune judges them: restic's listing and each run's manifest go to backup-runs.mjs byte for byte
 # (base64), and are decoded and checked whole there. Each run is in restore_found; why an incomplete
-# one is, in restore_incomplete; a complete one's kind and what its manifest says, in restore_complete.
+# one is, in restore_incomplete; a complete one's kind and what its manifest says, in restore_complete;
+# and which run each snapshot belongs to, in restore_snapshot_run.
 restore_snapshots_listed() {
   local listing lines input judged status=0 id run kind part encoded answer rest
   local -A listed=()
@@ -20987,8 +20995,9 @@ restore_snapshots_listed() {
       else
         input+=$'\n'"unreadable ${run}"
       fi
-    elif [[ "$run" != - ]]; then
-      listed[$run]=1
+    else
+      restore_snapshot_run[$id]="$run"
+      [[ "$run" == - ]] || listed[$run]=1
     fi
   done <<<"$lines"
   judged="$(printf '%s\n' "$input" | restore_runs describe "$(restore_computer)")" ||

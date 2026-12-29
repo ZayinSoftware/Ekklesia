@@ -535,7 +535,8 @@ describe("the copy that stayed, started again with its own data", () => {
     '  [[ "$1" == host-key ]] || return 12',
     '  local at; at="$(restore_repository_directory "$2")"; shift 2',
     '  case "$1" in',
-    '  snapshots) printf "[%s]" "$(cat -- "$at"/snapshots/* | paste -sd, -)" ;;',
+    // It leaves out one that it can't read, and says so on standard error alone.
+    '  snapshots) printf "[%s]" "$(grep -h "^{" -- "$at"/snapshots/* | paste -sd, -)" ;;',
     '  cat) cat -- "$at/config" ;;',
     '  dump) cat -- "$at/manifests/$2" ;;',
     "  esac",
@@ -722,6 +723,26 @@ describe("the copy that stayed, started again with its own data", () => {
       behind.share,
       "there is a newer backup than this copy, run 20261225T010000Z-0c0c0c0c.",
     );
+  });
+
+  it("is refused where a clock was behind and what that server made can't be read either", async () => {
+    const BEHIND = "20261225T010000Z-0c0c0c0c";
+    const newer = `there is a newer backup than this copy, run ${BEHIND}. ${RESTORE_INSTEAD}`;
+    const { old, share } = await gone();
+    const manifest = await backedUp(share, BEHIND);
+    await writeFile(manifest, "{}\n");
+    await refuses(old, share, newer);
+    await rm(manifest);
+    await refuses(old, share, newer);
+    // What says which run it is part of is damaged: it may be of any.
+    const snapshots = path.join(share, REPOSITORY, "snapshots");
+    await writeFile(path.join(snapshots, path.basename(manifest)), "damaged\n");
+    await refuses(old, share, "the backups on the share could not be read");
+    // And one that was only cut off on its way there is no backup.
+    await rm(path.join(snapshots, path.basename(manifest)));
+    await writeFile(path.join(snapshots, `${path.basename(manifest)}-tmp-1`), "cut");
+    const result = await old.run(OFF);
+    expect(result.code, result.output).toBe(0);
   });
 
   it("is refused where the share can't say what that server made", async () => {
