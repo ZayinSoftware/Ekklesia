@@ -15410,9 +15410,10 @@ claims_done() {
 
 # claims_record <here|elsewhere|none|unread|damaged>: what the claims said, for status and the next run, written
 # when it changes. The highest number ever seen stays: a share whose claims went down since has lost
-# some, or somebody removed them, and status says so.
+# some, or somebody removed them, and status says so. With the highest claim go the others that were there
+# (claims_later).
 claims_record() {
-  local highest line content file
+  local highest line content file known
   file="$(claims_state_file)"
   highest="$(recorded_claims highest)"
   [[ "$highest" =~ ^[0-9]+$ ]] || highest=0
@@ -15427,6 +15428,11 @@ claims_record() {
     for line in number state server name at reason; do
       [[ -z "${claim[$line]-}" ]] || content+=$'\n'"claim-${line}=${claim[$line]}"
     done
+    known="$(recorded_claims known)"
+    if ((claim_unchecked == 0)) && [[ -n "$claim_digest" && "$known" != "${claim[number]}:"* ]]; then
+      known="$(claims_known)" && [[ ",$known," == *",${claim_digest},"* ]] && known="${claim[number]}:${known}" || known=""
+    fi
+    [[ -z "$known" ]] || content+=$'\n'"known=${known}"
   fi
   write_if_changed "$file" 600 root:root "$content"
 }
@@ -15596,13 +15602,23 @@ claims_remembered() {
 }
 
 # claims_later: the remembered claim is gone from the share, number and all, and the one there is another
-# server's from after it, although its number is lower: that server never saw this one's. It is later when it
-# says so, or when that server gives signs of life. Never two that run.
+# server's that wasn't there beside it (claims_known): so it was made after that one was gone, although its number
+# is lower, and by a server that never saw it. Never two that run. An older one that is there again proves
+# nothing, whatever time it says and however young its server's sign of life is.
 claims_later() {
-  local age
-  [[ -n "${claim[number]-}" && "${claim[server]}" != "$(claims_server)" ]] || return 1
-  [[ ! "${claim[at]}" > "$(recorded_claims claim-at)" ]] || return 0
-  age="$(claims_age "${claim[server]}")" && [[ -n "$age" ]] && ((age < CLAIMS_RUNNING_SECONDS))
+  local known
+  known="$(recorded_claims known)"
+  [[ -n "$claim_digest" && "${claim[server]}" != "$(claims_server)" ]] &&
+    [[ "$known" == "$(recorded_claims claim-number):"* && ",${known#*:}," != *",${claim_digest},"* ]]
+}
+
+# claims_known: the digests of all claims on the share that count, with commas. While the highest is there, no
+# lower one can be added: a server takes the number above it.
+claims_known() {
+  timeout -k 5 "$CLAIMS_READ_SECONDS" sh -c '
+    cd -- "$1" || exit 1
+    for file in *.claim; do [ ! -f "${file%.claim}.outcome" ] || sha256sum -- "$file" || exit 1; done' sh \
+    "$(claims_directory)" 2>/dev/null | awk '{ printf "%ssha256:%s", (NR > 1 ? "," : ""), $1 }'
 }
 
 # claims_check: who is in charge, by this installation's own share: claims_verdict is `here`,
