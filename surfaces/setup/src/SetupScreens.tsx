@@ -109,6 +109,16 @@ function StoppedScreen(props: SetupScreensProps): ReactElement {
             {other}
           </Button>
         )}
+        {problem === "old-place" && (
+          <Button
+            disabled={asking}
+            onClick={() => void send({ ask: "place-gone" })}
+            size="lg"
+            variant="quiet"
+          >
+            It's gone for good
+          </Button>
+        )}
         {props.state.home && <Home ask={props.ask} />}
       </Actions>
     </Step>
@@ -329,7 +339,12 @@ function RestoredScreen(props: EndScreenProps): ReactElement {
 function PublicReadyScreen(props: EndScreenProps): ReactElement {
   const { address = "", reach } = props.state;
   const { device } = TRUST[deviceKind(navigator.userAgent, navigator.maxTouchPoints)];
-  const title = { later: "It's installed", ready: "It's ready", unknown: "Try it now" };
+  const title = {
+    later: "It's installed",
+    ready: "It's ready",
+    unknown: "Try it now",
+    unseen: "Try it now",
+  };
   return (
     <Card title={title[props.led ?? "ready"]}>
       <LedNote again={props.again} device={device} led={props.led} name={nameOf(address)} />

@@ -61,10 +61,8 @@ readonly SETUP_UNITS=(
   ekklesia-setup.socket ekklesia-setup@.service ekklesia-setup-work.service ekklesia-setup-connector.service
   ekklesia-setup-rest.timer ekklesia-setup-rest.service
 )
-# The units that are kept on the disk: one from the moment a browser has paired until setup closes, and
-# the pair that lets the Dashboard have setup opened, for as long as the installation is here.
+# The unit that is kept on the disk, from the moment a browser has paired until setup closes.
 readonly SETUP_AGAIN=ekklesia-setup-again.service
-readonly SETUP_DASHBOARD=ekklesia-setup-dashboard
 readonly SETUP_DASHBOARD_MINUTES=2
 
 setup_run=/run/ekklesia-setup
@@ -73,7 +71,6 @@ setup_units=/run/systemd/system
 setup_restarts=/etc/needrestart/conf.d
 setup_system_units=/etc/systemd/system
 setup_releases=/opt/ekklesia
-setup_installations=/etc/ekklesia setup_states=/var/lib/ekklesia
 setup_apt=/etc/apt
 setup_os=/etc/os-release
 setup_memory=/proc/meminfo
@@ -218,7 +215,7 @@ setup_refuse() { # <problem> [<name> <text> ...]
 
 # Every request there is, each with a function of its own below. packages/setup-link/src/requests.ts has
 # their fields. `paired` is the connector's own, and the others are the page's.
-readonly REQUESTS="paired reach cloudflare router ports storage backups no-backups account kit kept code again certificate leave find older run old switched-off anyway restore network own token owner owner-kit move home address same-address"
+readonly REQUESTS="paired reach cloudflare router ports storage backups no-backups account kit kept code again certificate leave find older run old switched-off anyway restore network own token owner owner-kit move home address same-address place-gone"
 
 declare -A asked=()
 
@@ -718,7 +715,7 @@ request_network() {
 
 # What is left for the church to add to its web server or tunnel, and whether both names lead here by now.
 request_own() {
-  local name files found connected="" add=""
+  local name files found public="" connected="" add=""
   [[ "$(setup_fact stage)" == ready && "$(setup_fact reach)" =~ ^(server|tunnel)$ ]] || {
     setup_refuse stage
     return 0
@@ -727,9 +724,10 @@ request_own() {
   flock -u "$setup_lock"
   name="$(marker_get "$(setup_answers_file)" HOSTNAME)" files="$(marker_get "$(setup_answers_file)" STORAGE_HOSTNAME)"
   resolvectl flush-caches >/dev/null 2>&1 || true
-  found="{\"name\":\"${name}\",\"state\":\"$(setup_finds "https://${name}/api/v1/health/live" 'http/[0-9.]+ 200.*')\"}"
+  [[ "$(marker_get "$(setup_answers_file)" PRIVATE)" == yes ]] || public="$(setup_public_names "$name" "$files")" || public="unknown"
+  found="{\"name\":\"${name}\",\"state\":\"$(setup_reaches "$name" "$public" "https://${name}/api/v1/health/live" 'http/[0-9.]+ 200.*')\"}"
   # Its files take one from a page of this address, and say so.
-  found+=",{\"name\":\"${files}\",\"state\":\"$(setup_finds "https://${files}/" \
+  found+=",{\"name\":\"${files}\",\"state\":\"$(setup_reaches "$files" "$public" "https://${files}/" \
     "access-control-allow-origin: https://${name//./\\.}" --request OPTIONS --header "Origin: https://${name}" \
     --header "Access-Control-Request-Method: PUT")\"}"
   if [[ "$(setup_fact reach)" == tunnel ]]; then
@@ -742,7 +740,39 @@ request_own() {
   setup_answer own "{\"names\":[${found}]${connected:+,\"connected\":${connected}},\"add\":[${add}]}"
 }
 
-# setup_finds <address> <a line it has to answer with> [curl's options ...]: what a visitor finds there.
+# setup_reaches <host name> <what public-names.mjs says, for one that opens from anywhere> <setup_finds's
+# arguments ...>: what a visitor finds at that name, as setup_finds says it. This server's own DNS may lead
+# it here by a shorter way, which nobody outside has. So for one that opens from anywhere it counts where
+# public DNS leads, and what answers there. Then there is also:
+#   unseen       this installation, by the way from inside alone. Nobody said where the name leads, or this
+#                network doesn't reach its own address on the internet
+setup_reaches() {
+  local name="$1" public="$2" state="" leads="" found
+  shift 2
+  if [[ -z "$public" ]]; then
+    setup_finds "$@" || true
+    return 0
+  fi
+  read -r state leads < <(awk -v name="$name" '
+    $1 == "name" && $2 == name { state = $3 }
+    $1 == "leads" && $2 == name { leads = $3 }
+    END { print state, leads }' <<<"$public") || true
+  # An address that only the church's own network has is not one for visitors.
+  if [[ "$state" == missing || "$state" == elsewhere && -z "$leads" ]]; then
+    printf '%s' "$state"
+    return 0
+  fi
+  if [[ -n "$leads" ]] && found="$(setup_finds "$@" --resolve "${name}:443:${leads}")"; then
+    printf '%s' "$found"
+    return 0
+  fi
+  found="$(setup_finds "$@")" || true
+  [[ "$found" != ready ]] || found=unseen
+  printf '%s' "$found"
+}
+
+# setup_finds <address> <a line it has to answer with> [curl's options ...]: what a visitor finds there. It
+# fails when nothing answers.
 #   ready        this installation on this server, with a certificate that is good everywhere
 #   certificate  the same, with one that is not. On the church's own network, where it can be from an
 #                authority that only the church's devices know, that is `unknown`
@@ -766,6 +796,7 @@ setup_finds() {
     state=missing
   fi
   printf '%s' "$state"
+  ((status == 0))
 }
 
 # setup_add <what> <text>: one thing to add, its lines apart.
@@ -1401,6 +1432,17 @@ request_again() {
   fi
 }
 
+# The backup place that is left is gone for good, as the person says: it goes on without telling it.
+request_place_gone() {
+  [[ "$(setup_fact stage) $(setup_fact job) $(setup_fact problem)" == "stopped place old-place" ]] || {
+    setup_refuse stage
+    return 0
+  }
+  setup_asked_for || return 0
+  setup_facts_set change gone
+  request_again
+}
+
 # What each device has to trust once (ADR 0112 §3a): the installation's own public certificate, and
 # never its key.
 request_certificate() {
@@ -1674,8 +1716,8 @@ setup_moved_since() {
 }
 
 # setup_claims: what the claims on the backup place say of that server now (claims_old_server), after
-# `off` since when, after `left` for which other, and after `released` in which claim and with which backup; nothing without any,
-# or when the place would not say.
+# `off` since when, after `left` for which other, and after `released` in which claim and with which backup;
+# nothing without any, or when the place would not say.
 setup_claims() (
   trap 'claims_close || true' EXIT
   claims_key_value="$(setup_backup_fact claims-key)"
@@ -1686,10 +1728,10 @@ setup_claims() (
   printf '%s' "$said"
   if [[ "$said" == off ]] && age="$(claims_age "${claim[server]}")" && [[ -n "$age" ]]; then
     printf ' %s' "$(date -u -d "-${age} seconds" +%Y-%m-%dT%H:%M:%SZ)"
-  elif [[ "$said" == released ]]; then
-    printf ' %s %s' "${claim[number]}" "${claim[run]:--}"
   elif [[ "$said" == left ]]; then
     printf ' %s' "${claim[place]:--}"
+  elif [[ "$said" == released ]]; then
+    printf ' %s %s' "${claim[number]}" "${claim[run]:--}"
   fi
 )
 
@@ -2249,14 +2291,15 @@ setup_install() { setup_run_installer "$1" install --answers "$(setup_answers_fi
 # already, its login is changed first, and then the kit. Another place is an install run's, once the one
 # before is left.
 setup_place() {
-  local -a kit=()
+  local -a kit=() gone=()
   if [[ "$(setup_fact change)" == same ]]; then
     setup_run_installer /dev/null maintenance share --answers "$(setup_place_answers)" &&
       setup_run_installer /dev/null maintenance kit --instance "$instance" --kit "$(setup_kit)"
     return
   fi
   if [[ "$(setup_fact change)" != left ]]; then
-    setup_run_installer /dev/null maintenance leave-share --answers "$(setup_place_answers)" --confirm "$instance" || return $?
+    [[ "$(setup_fact change)" != gone ]] || gone=(--share-gone)
+    setup_run_installer /dev/null maintenance leave-share --answers "$(setup_place_answers)" --confirm "$instance" "${gone[@]}" || return $?
     setup_facts_set change left
   fi
   [[ ! -f "$(setup_kit)" ]] || kit=(--kit "$(setup_kit)")
@@ -2321,10 +2364,7 @@ setup_worked() {
       setup_answers_change TUNNEL_TOKEN_FILE ""
       rm -f -- "$(setup_tunnel_token)"
     fi
-    if [[ "$next" == ready ]]; then
-      rm -f -- "$(setup_returning)"
-      setup_for_dashboard
-    fi
+    [[ "$next" != ready ]] || rm -f -- "$(setup_returning)"
     if [[ "$next" == ready && "$(setup_fact installed)" == yes ]]; then
       setup_here "$job"
     else
@@ -2350,6 +2390,11 @@ setup_worked() {
   # The old server was to stop by itself, and did not say that it has (claims_take_over).
   if [[ "$job" == takeover && "$said" == *" gave no word that it has stopped"* ]]; then
     setup_facts_set stage stopped old silent heard "" problem running details ""
+    return 0
+  fi
+  # The place that is left has to be told first, and only a person knows of one that it is gone for good.
+  if [[ "$job" == place && "$reason" == *"the backup share doesn't answer, so it can't be told"* ]]; then
+    setup_facts_set stage stopped problem old-place details ""
     return 0
   fi
   setup_facts_set stage stopped problem "$(setup_problem "$(setup_fact step)" "$job")" details "$reason"
@@ -2553,6 +2598,7 @@ setup_open_release() {
     setup_sorry "Version $1 could not be verified, so nothing of it was installed. ${setup_log} says why."
   [[ -x "$there/deploy/ekklesia-setup" ]] || setup_sorry "Version $1 can't be set up in the browser."
   say "$1, $([[ "$2" == no ]] || printf 'an early version, ')verified."
+  setup_unattended "$there" "${@:3}"
   exec "$there/deploy/ekklesia-setup" open --release "$1" "${@:3}"
 }
 
@@ -2580,7 +2626,15 @@ setup_open_finished() {
   there="${there%/ekklesia-install}"
   [[ -x "$there/ekklesia-setup" && "$(git -C "$there" rev-parse HEAD 2>/dev/null)" == "$(recorded_composition revision)" ]] ||
     setup_sorry "This server runs a development build, and the checkout it was made from isn't there any more, or has changed."
+  setup_unattended "${there%/deploy}" "$@"
   exec "$there/ekklesia-setup" open --development "$@"
+}
+
+# setup_unattended <checkout> [option...]: the Dashboard asked, so no person runs this as root: only what
+# nobody but root can have changed is.
+setup_unattended() {
+  [[ " ${*:2} " != *" --tell "* ]] || root_alone "$1" ||
+    setup_sorry "$1 isn't root's alone, so what is in it is never run for the Dashboard. Run the setup line on this server."
 }
 
 # setup_go_on: a setup that was begun goes on with the version it was begun with. One that has only been
@@ -2774,9 +2828,9 @@ command_open() {
   revision="$(git -C "$checkout" rev-parse HEAD)" || setup_sorry "The installer's checkout has no commit."
   image="${SETUP_NAME}:${revision:0:12}"
   resolve_setup_instance
-  docker_work_begins "$setup_home/docker-work" "$image" >/dev/null
   # What one that was ended in the middle left.
   setup_builder_forget
+  docker_work_begins "$setup_home/docker-work" "$image" >/dev/null
   docker image inspect "$image" >/dev/null 2>&1 || setup_build "$image" || {
     docker_work_done "$setup_home/docker-work"
     setup_sorry "Setup could not be built. Check this server's internet connection, then run the setup line again."
@@ -3012,7 +3066,6 @@ setup_opening() {
     if setup_finished; then
       setup_follow
       setup_here
-      setup_for_dashboard
     fi
   fi
   setup_show
@@ -3057,50 +3110,23 @@ setup_installed() {
 # --- Command: dashboard ----------------------------------------------------------------------------
 # A platform owner can have setup opened from the Dashboard (ADR 0135 §8). The API can ask for that one
 # thing: a file in `asked`, the one directory of this that it can write, whose name is the request's id.
-# Root reads those names and no file. What the API is told is in `told`, which it can only read: `ready`,
-# for as long as this server listens, and for a request the link and its new code, until somebody uses it.
+# Root reads those names and no file. What the API is told is in `told`, which it can only read: for a
+# request the link and its new code, until somebody uses it. The installer's step `module-requests` has the
+# units that wait for it, on every installation, and runs this from its own copy of the installer.
 
 setup_asked() { printf '%s/asked' "$(setup_directory)"; }
 setup_told() { printf '%s/told' "$(setup_directory)"; }
 
-# setup_for_dashboard: this server listens for the Dashboard from here on. Only with a checkout that is
-# root's alone, as setup's own are: root runs what is in it without a person there.
-setup_for_dashboard() {
-  local unit="$setup_system_units/$SETUP_DASHBOARD"
-  if [[ ! -d "$(setup_asked)" ]] || ! root_only_path "$self_directory"; then return 0; fi
-  write_file "$unit.service" 644 root:root <<UNIT
-[Unit]
-Description=Opens the guided setup for an owner in the Dashboard
-Requires=docker.service
-After=network-online.target docker.service
-StartLimitIntervalSec=0
-[Service]
-Type=oneshot
-ExecStart=$setup_command dashboard
-StandardInput=null
-TimeoutStartSec=30min
-UNIT
-  write_file "$unit.path" 644 root:root <<UNIT
-[Unit]
-Description=Whether an owner in the Dashboard wants the guided setup opened
-[Path]
-DirectoryNotEmpty=$(setup_asked)
-[Install]
-WantedBy=multi-user.target
-UNIT
-  systemctl daemon-reload
-  systemctl --quiet enable --now "$SETUP_DASHBOARD.path"
-  printf 'yes\n' | setup_tell ready
-}
-
-# setup_tell <id | ready>: standard input, for the API to read and nobody else.
+# setup_tell <id>: standard input, for the API to read and nobody else.
 setup_tell() { write_file "$(setup_told)/$1" 640 root:1000; }
 setup_told_nothing() { rm -f -- "${setup_states:?}"/*/setup/told/[0-9a-f]*; }
 
-# One that was asked a while ago is nobody's any more: this server was off, or was not listening.
+# command_dashboard <instance>. One that was asked a while ago is nobody's any more: this server was off, or
+# was not listening. What was asked goes first, whatever comes of it, so it never starts this again.
 command_dashboard() {
-  local id
+  local id told
   require_root
+  told="$(setup_told)"
   id="$(find "$(setup_asked)" -mindepth 1 -maxdepth 1 -type f -mmin "-$SETUP_DASHBOARD_MINUTES" -printf '%T@ %f\n' |
     sort -rn | sed -n -E 's/^[0-9.]+ ([0-9a-f]{32})$/\1/p' | sed -n 1p)"
   find "$(setup_asked)" -mindepth 1 -delete
@@ -3108,7 +3134,7 @@ command_dashboard() {
   install -d -m 700 "$setup_home" "$setup_home/logs"
   setup_log="$setup_home/logs/$(date -u +%Y%m%dT%H%M%SZ)-dashboard.log"
   if ! setup_finished || ! (setup_only_one && setup_open_finished --tell "$id") >>"$setup_log" 2>&1; then
-    printf '{"problem":"server"}\n' | setup_tell "$id"
+    printf '{"problem":"server"}\n' | write_file "$told/$id" 640 root:1000
   fi
 }
 
@@ -3162,9 +3188,16 @@ setup_main() {
   case "$command" in
   start | open) "command_$command" "$@" ;;
   close | rest | resume) "command_$command" ;;
-  request | share | work | stopped | dashboard)
+  request | share | work | stopped)
     resolve_setup_instance
     "command_$command" "$@"
+    ;;
+  dashboard)
+    # Of several here, the one whose own unit this is.
+    answers[INSTANCE]="${1-}"
+    resolve_instance
+    set_installation_id "$(installation_id)"
+    command_dashboard
     ;;
   *) setup_usage ;;
   esac

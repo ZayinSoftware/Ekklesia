@@ -228,6 +228,16 @@ describe("the church's own web server", () => {
     expect(text()).toContain(`This server can't check the certificate of ${ADDRESS}.`);
   });
 
+  it("says when it can't tell whether the internet leads here", async () => {
+    const ready = { address: `https://${ADDRESS}`, reach: "server", stage: "ready" } as const;
+    server.answers.own = { ok: true, own: { ...SIDE, names: found("ready", "unseen") } };
+    await show({ ...ready, backup: "2026-12-25T08:31:00Z" });
+    expect(heading()).toBe("Everything is back");
+    expect(text()).toContain(
+      `This server can't check ${ADDRESS} from the internet. Open it on a phone with Wi-Fi off.`,
+    );
+  });
+
   it("comes before the end of a restore too, which asks nothing for its address", async () => {
     await show({
       address: `https://${ADDRESS}`,

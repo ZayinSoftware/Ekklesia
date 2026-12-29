@@ -275,6 +275,17 @@ describe("another backup place", () => {
     expect(text()).toContain("The new kit works. Destroy the old one.");
   });
 
+  it("is told first by the one before, unless a person says that it is gone", async () => {
+    await show({ ...PLACE_STAGE, change: "another", problem: "old-place", stage: "stopped" });
+    expect(text()).toContain("The old backup place doesn't answer");
+    await press("Try again");
+    await press("It's gone for good");
+    expect(asked).toEqual([{ ask: "again" }, { ask: "place-gone" }]);
+    // Only for that: one that answers and takes no word has to be put right.
+    await show({ ...PLACE_STAGE, change: "another", problem: "backups", stage: "stopped" });
+    expect(button("It's gone for good")).toBeUndefined();
+  });
+
   it("that isn't ready can be another one, and be left for later only when nothing is halfway", async () => {
     server.answers.storage = { ok: true, storage: [] };
     await show({ ...PLACE_STAGE, change: "another", problem: "place", stage: "stopped" });
