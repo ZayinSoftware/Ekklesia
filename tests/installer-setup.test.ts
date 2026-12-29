@@ -2018,8 +2018,20 @@ describe("bringing an installation back", () => {
     const router = { "network-announce": "no", "network-certificates": "http-01" };
     expect(await finds({ ...its, ...router })).toMatchObject({ reach: "router", stage: "found" });
     await writeFile(path.join(work, "public-names"), "name app.grace.example missing\n");
-    const look = (address: string) => ask({ address, ask: "router" });
-    expect(await look("app.grace.example")).toMatchObject({ ok: true });
+    expect(await ask({ address: "app.grace.example", ask: "router" })).toMatchObject({
+      names: { names: [{ name: "app.grace.example", state: "missing" }] },
+      ok: true,
+    });
+    const got = (name: string) =>
+      `${JSON.stringify({ identifier: name, level: "info", logger: "tls.obtain", msg: "certificate obtained successfully", ts: 1797300000.5 })}\n`;
+    await writeFile(
+      path.join(work, "caddy-log"),
+      got("app.grace.example") + got("files.app.grace.example"),
+    );
+    expect(await ask({ address: "app.grace.example", ask: "ports" })).toEqual({
+      ok: true,
+      ports: { "443": "ready", "80": "ready" },
+    });
     for (const request of [
       { address: "app.other.example", ask: "router" },
       { address: "app.other.example", ask: "ports" },
