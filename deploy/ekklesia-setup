@@ -1490,14 +1490,14 @@ setup_old() {
   esac
 }
 
-# setup_moved_since: whether that server moved away with a later backup than the one that was found, which
+# setup_moved_since: whether that server moved away with another backup than the one that was found, which
 # was to be the newest. Said once for each move: a backup that isn't there any more keeps nobody waiting.
 setup_moved_since() {
   local said number run
   [[ -z "$(cat "$setup_home/run")" ]] || return 1
   said="$(setup_claims)"
   read -r said number run <<<"$said"
-  [[ "$said" == released && "$run" > "$(setup_backup_fact run)" ]] || return 1
+  [[ "$said" == released && "$run" != - && "$run" != "$(setup_backup_fact run)" ]] || return 1
   [[ "$(cat "$setup_home/moved" 2>/dev/null)" != "$number" ]] || return 1
   printf '%s\n' "$number" | write_file "$setup_home/moved" 600 root:root
 }

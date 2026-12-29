@@ -1458,7 +1458,8 @@ place of the installation's own data ([Restoring in place](#restoring-in-place))
   whatever its result; a mount an interrupted restore left is unmounted first. Nothing is mounted over
   files or another mount. restic, from the pinned image, reads each repository's directory there,
   read-only, with no network, lock or cache.
-- **The run.** The newest complete run of `RESTORE_COMPUTER`, or the one `--run` names. Complete, as
+- **The run.** The newest complete run of `RESTORE_COMPUTER`, or the one `--run` names. After a
+  move to a new server (ADR 0136 §4), a takeover takes the run that the move ended with. Complete, as
   the prune judges it ([Pruning](#pruning)): its manifest, exactly as a
   backup writes one, naming the run's own database and files snapshots; then the files snapshot
   holding as many files as the manifest counted, and the dump read to its end, with as many entries in
