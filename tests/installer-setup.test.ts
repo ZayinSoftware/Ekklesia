@@ -698,8 +698,10 @@ describe("a request", () => {
       "OWNER_EMAIL=later",
       "PASSWORD_BREACH_CHECK=off",
     ];
-    beforeEach(development);
-    beforeEach(() => says("public-names", "zone gracechurch.example", `name ${APP} missing`));
+    beforeEach(async () => {
+      await development();
+      await says("public-names", "zone gracechurch.example", `name ${APP} missing`);
+    });
 
     it("takes names on its own network once both lead to this server, there or over its VPN", async () => {
       const lan = { address: "app.grace.lan", ask: "network" };
