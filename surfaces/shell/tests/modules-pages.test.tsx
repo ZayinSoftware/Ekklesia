@@ -5,12 +5,14 @@ import { ModulesPage } from "../src/browser/ModulesPages.js";
 import { SHELL_STYLESHEET } from "../src/browser/shell-styles.js";
 import type { DiscoverView } from "../src/dashboard-routes.js";
 import { type DashboardSettings, NO_SETTINGS_ACCESS } from "../src/host-protocol.js";
+import type { InstalledModule } from "../src/module-installer-protocol.js";
 import {
   createModuleServer,
   INSTALLED,
   type ModuleServer,
   OFFER,
   REQUEST,
+  UPDATE,
 } from "./support/module-installer.js";
 import { act, beginSteps, endSteps } from "./support/react-steps.js";
 
@@ -31,9 +33,10 @@ const TIMING = { busyAfterMs: 60_000, longAfterMs: 60_000, pollMs: 2, rereadMs: 
 const IMPATIENT = { ...TIMING, busyAfterMs: 20, longAfterMs: 20 };
 const BACK = { href: "/settings", label: "Back to Settings", onBack: () => undefined };
 const SETTINGS: DashboardSettings = {
-  access: NO_SETTINGS_ACCESS,
+  access: { ...NO_SETTINGS_ACCESS, review: true },
   modules: [{ available: true, id: "signage", name: "Signage" }],
   sections: ["access", "discover"],
+  updates: 0,
 };
 
 let container: HTMLDivElement;
@@ -126,13 +129,13 @@ async function render(
 const configs = new WeakMap<ModuleServer, { apiBaseUrl: string; fetch: typeof fetch }>();
 
 /** The server did what was asked: Announcements is there, and there is nothing open. */
-function installed(server: ModuleServer): void {
+function installed(server: ModuleServer, more: Partial<InstalledModule> = {}): void {
   server.view = {
     ...server.view,
-    found: server.view.found.filter((module) => module !== OFFER),
+    found: server.view.found.filter((module) => !("digest" in module)),
     installed: [
       ...server.view.installed,
-      { ...INSTALLED.countdown, id: "announcements", name: "Announcements" },
+      { ...INSTALLED.countdown, id: "announcements", name: "Announcements", ...more },
     ],
   };
   server.request = { ...REQUEST, state: "done", step: null };
@@ -141,6 +144,15 @@ function installed(server: ModuleServer): void {
 async function chooseFrom(moduleId: string, item: string): Promise<void> {
   await click(`installed-actions-${moduleId}`);
   await click(item);
+}
+
+/** Opens the page, asks for Announcements, looks at the question, and confirms it. */
+async function install(server: ModuleServer, asked: () => void = () => undefined): Promise<void> {
+  await render(server);
+  await click("install-announcements");
+  asked();
+  await click("module-change-confirm");
+  await until(() => expect(server.asked).toHaveLength(1));
 }
 
 const INSTALL_CALL = `POST /api/v1/module-installer/modules/announcements/install ${JSON.stringify({ digest: OFFER.digest })}`;
@@ -217,6 +229,17 @@ describe("Discover", () => {
     expect(required("settings-discover-browse").textContent).toContain("No modules to add yet");
     expect(said("discover-look")).toBe("Check again");
   });
+
+  it("shows a module that was just removed as soon as it can be added again", async () => {
+    const server = createModuleServer({ installed: [] });
+    const { found } = server.view;
+    // The page opens in the seconds the server takes to look at what there is without it.
+    server.view = { ...server.view, found: [] };
+    await render(server);
+    expect(required("settings-discover-browse").textContent).toContain("No modules to add yet");
+    server.view = { ...server.view, found };
+    await until(() => expect(required("install-announcements")).toBeTruthy());
+  });
 });
 
 describe("installing", () => {
@@ -274,7 +297,7 @@ describe("installing", () => {
     expect(required("module-ready").querySelector("h2")?.textContent).toBe(
       "Announcements is ready",
     );
-    expect(said("module-ready")).toContain("Only you can use it so far.");
+    expect(said("module-ready")).toContain("Only owners can use it so far.");
     expect(said("discover-module-announcements")).toContain("Installed");
 
     // Findings follow a change a little later.
@@ -285,35 +308,72 @@ describe("installing", () => {
     expect(history.pathname()).toBe("/announcements");
   });
 
-  it("leads to who can use it, and says nothing of it for one that kept its access", async () => {
+  it("leads to who can use it", async () => {
     const server = createModuleServer();
-    await render(server);
-    await click("install-announcements");
-    await click("module-change-confirm");
-    await until(() => expect(server.asked).toHaveLength(1));
+    await install(server);
     installed(server);
     await shows("module-ready");
     // There is no page to open yet.
     expect(query("module-ready-open")).toBeNull();
+    expect(said("module-ready-who")).toBe("Choose who can use it");
     await click("module-ready-who");
     expect(history.pathname()).toBe("/settings/access");
+  });
 
-    // Installed before, with no change to the database now: what it was given then still counts.
-    await act(async () => root.unmount());
-    root = createRoot(container);
-    const again = createModuleServer({ found: [{ ...OFFER, migrations: 0 }] });
-    await render(again);
-    await click("install-announcements");
-    await click("module-change-confirm");
-    await until(() => expect(again.asked).toHaveLength(1));
-    installed(again);
+  it("says before installing a module again that whoever could use it can, and is done once they can", async () => {
+    const server = createModuleServer({ found: [{ ...OFFER, accessReturns: "all" }] });
+    await install(server, () => {
+      expect(said("module-change-returns")).toBe(
+        "Everyone who could use it before can use it again.",
+      );
+      expect(query("module-change-waits")).toBeNull();
+    });
+    installed(server, { accessGiven: true });
     await shows("module-ready");
-    expect(said("module-ready")).not.toContain("Only you");
+    expect(said("module-ready")).not.toContain("Only owners");
     expect(query("module-ready-who")).toBeNull();
     await click("module-ready-done");
     await gone("module-ready");
     // Install is no longer there to go back to, so focus goes on from the page.
     expect(document.activeElement).toBe(required("settings-discover-browse"));
+  });
+
+  it("says when its new version gives people less than they had, and when some of it waits", async () => {
+    await render(
+      createModuleServer({ found: [{ ...OFFER, accessReturns: "part", accessWaits: true }] }),
+    );
+    await click("install-announcements");
+    expect(said("module-change-returns")).toBe(
+      "Some people can’t do everything they could before.",
+    );
+    expect(said("module-change-waits")).toBe("Some access waits for review.");
+  });
+
+  it("says who can use it as the server has it afterwards, whatever was expected before", async () => {
+    // Everyone was to have their access again, and the server couldn't give it back.
+    const server = createModuleServer({ found: [{ ...OFFER, accessReturns: "all" }] });
+    await install(server);
+    installed(server, { accessGiven: false, accessWaits: true });
+    await shows("module-ready");
+    expect(said("module-ready")).toContain(
+      "Only owners can use it so far. Some access waits for review.",
+    );
+    expect(said("module-ready-who")).toBe("Review access");
+    await click("module-ready-who");
+    expect(history.pathname()).toBe("/settings/access/review");
+  });
+
+  it("claims nothing about who can use it when that couldn't be read, and still leads there", async () => {
+    const server = createModuleServer({ found: [{ ...OFFER, accessReturns: "all" }] });
+    await install(server);
+    installed(server, { accessWaits: true });
+    server.viewUnread = true;
+    await shows("module-ready");
+    expect(required("module-ready").textContent).toBe(
+      "Announcements is readyChoose who can use it",
+    );
+    await click("module-ready-who");
+    expect(history.pathname()).toBe("/settings/access");
   });
 
   it("shows the offer again when it isn't the one that was approved", async () => {
@@ -556,6 +616,168 @@ describe("a change that was already running", () => {
   });
 });
 
+const withCountdown = (change: object) =>
+  createModuleServer({
+    installed: [{ ...INSTALLED.countdown, ...change }, INSTALLED.signage],
+  });
+
+describe("updating", () => {
+  const UPDATE_CALL = `POST /api/v1/module-installer/modules/countdown/update ${JSON.stringify({ digest: UPDATE.digest })}`;
+  const ask = async (server: ModuleServer) => {
+    await render(server, { view: "installed" });
+    await click("update-countdown");
+  };
+
+  it("says what is new in what it can do, then updates to exactly that version", async () => {
+    const server = withCountdown({ update: UPDATE });
+    await ask(server);
+    expect(said("installed-module-countdown")).toContain("Update ready");
+    const window = required("module-change-update");
+    expect(window.querySelector("h2")?.textContent).toBe("Update Countdown?");
+    expect(
+      [...required("module-change-access").children].map((line) => [
+        line.querySelector("span")?.textContent,
+        line.querySelector(".ek-badge")?.lastChild?.textContent,
+      ]),
+    ).toEqual([
+      ["Read people’s names", "New"],
+      ["Work with Signage", undefined],
+    ]);
+    const news = required("module-change-news");
+    expect(news.getAttribute("href")).toBe(
+      "https://github.com/example-org/countdown/releases/tag/v0.5.0",
+    );
+    expect([news.getAttribute("target"), news.getAttribute("rel")]).toEqual([
+      "_blank",
+      "noreferrer",
+    ]);
+    expect(said("module-change-no-way-back")).toBe(
+      "You can’t go back to the old version after this update.",
+    );
+    expect(said("module-change-details")).toContain(UPDATE.sha256);
+
+    await click("module-change-confirm");
+    await until(() => expect(server.asked).toEqual([UPDATE_CALL]));
+    expect(required("module-changing").querySelector("h2")?.textContent).toBe("Updating Countdown");
+    expect(said("installed-module-countdown")).toContain("Updating");
+    expect(said("installed-module-countdown")).not.toContain("Update ready");
+    const request = { ...REQUEST, module: "countdown", verb: "update" } as const;
+    server.request = { ...request, step: "changing" };
+    await until(() => expect(said("module-changing-step")).toBe("Updating it"));
+
+    server.view = {
+      ...server.view,
+      installed: [{ ...INSTALLED.countdown, version: "0.5.0" }],
+    };
+    server.request = { ...request, state: "done", step: null };
+    await gone("module-changing");
+    // It simply is the new one: there is nothing to say, and nobody to give access to.
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(query("update-countdown")).toBeNull();
+    expect(onModulesChanged).toHaveBeenCalledOnce();
+  });
+
+  it("says that nothing was lost when the new version didn't start, and tries again", async () => {
+    const server = withCountdown({ update: UPDATE });
+    await ask(server);
+    await click("module-change-confirm");
+    await until(() => expect(server.asked).toHaveLength(1));
+    const failed = {
+      ...REQUEST,
+      module: "countdown",
+      state: "failed",
+      step: null,
+      verb: "update",
+    } as const;
+    server.request = { ...failed, reason: "NOT_STARTED" };
+    await shows("module-change-failed");
+    const window = required("module-change-failed");
+    expect(window.querySelector("h2")?.textContent).toBe("Countdown’s update didn’t start");
+    expect(window.textContent).toContain(
+      "Countdown is back on the version you had. Nothing was lost.",
+    );
+    server.request = undefined;
+    await click("module-change-again");
+    await until(() => expect(server.asked).toEqual([UPDATE_CALL, UPDATE_CALL]));
+
+    server.request = {
+      ...failed,
+      blockedBy: { id: "songs", name: "Songs" },
+      reason: "REQUIRED",
+    };
+    await until(() =>
+      expect(said("module-change-failed")).toContain(
+        "Songs needs the version you have. Nothing was changed.",
+      ),
+    );
+    expect(required("module-change-failed").querySelector("h2")?.textContent).toBe(
+      "Countdown couldn’t be updated",
+    );
+  });
+
+  it("writes the update of a module named in the plural as one does", async () => {
+    const open = { ...REQUEST, reason: "NOT_STARTED", state: "failed", verb: "update" } as const;
+    const server = createModuleServer({
+      installed: [{ ...INSTALLED.countdown, id: "announcements", name: "Announcements" }],
+      open: { ...open, reason: null, state: "working" },
+    });
+    server.request = { ...open, step: null };
+    await render(server, { view: "installed" });
+    await shows("module-change-failed");
+    expect(required("module-change-failed").querySelector("h2")?.textContent).toBe(
+      "Announcements’ update didn’t start",
+    );
+  });
+
+  it("shows the update again when it isn't the one that was approved", async () => {
+    const server = withCountdown({ update: UPDATE });
+    await ask(server);
+    const newer = { ...UPDATE, digest: "e".repeat(64), version: "0.6.0" };
+    server.refuse = { code: "OFFER_CHANGED", status: 409 };
+    server.view = {
+      ...server.view,
+      installed: [{ ...INSTALLED.countdown, update: newer }],
+    };
+    await click("module-change-confirm");
+    await shows("module-change-changed");
+    expect(said("module-change-details")).toContain("0.6.0");
+    await click("module-change-confirm");
+    await until(() => expect(server.asked.at(-1)).toContain(newer.digest));
+  });
+
+  it("is an owner's, where the server can do it", async () => {
+    for (const change of [{ owner: false }, { available: false }]) {
+      const server = withCountdown({ update: UPDATE });
+      server.view = { ...server.view, ...change };
+      await render(server, { view: "installed" });
+      expect(query("update-countdown")).toBeNull();
+      await click("installed-actions-countdown");
+      expect(query("switch-countdown")).not.toBeNull();
+      await act(async () => root.unmount());
+      root = createRoot(container);
+    }
+  });
+
+  it("says when it last looked, and looks again when asked", async () => {
+    const server = createModuleServer({
+      completeAt: "2026-12-31T03:10:00Z",
+      lookedAt: "2026-12-31T03:10:00Z",
+    });
+    await render(server, { view: "installed" });
+    expect(said("discover-look-line")).toMatch(/^Checked for updates (today|yesterday) at \d/u);
+    await click("discover-look");
+    await until(() => expect(server.asked).toEqual(["POST /api/v1/module-installer/look {}"]));
+    server.view = {
+      ...server.view,
+      installed: [{ ...INSTALLED.countdown, update: UPDATE }],
+    };
+    server.request = { ...REQUEST, module: null, state: "done", step: null, verb: "look" };
+    await shows("update-countdown");
+    // The navigation counts them.
+    await until(() => expect(onModulesChanged).toHaveBeenCalledOnce());
+  });
+});
+
 describe("Installed", () => {
   const show = async (server: ModuleServer, settings = SETTINGS) => {
     await render(server, { settings, view: "installed" });
@@ -593,7 +815,12 @@ describe("Installed", () => {
       installed: [
         { ...INSTALLED.countdown, on: false, state: "disabled" },
         INSTALLED.signage,
-        { ...INSTALLED.countdown, id: "songs", name: "Songs", state: "blocked" },
+        {
+          ...INSTALLED.countdown,
+          id: "songs",
+          name: "Songs",
+          state: "blocked",
+        },
         {
           ...INSTALLED.countdown,
           id: "teams",
@@ -618,6 +845,7 @@ describe("Installed", () => {
     expect(await itemsOf("signage")).toEqual(["Settings", "Who can use it", "Turn off", "Remove"]);
     expect(await itemsOf("countdown")).toEqual(["Who can use it", "Turn on", "Remove"]);
     expect(await itemsOf("teams")).toEqual(["Who can use it", "Restart now", "Turn on", "Remove"]);
+    expect(await itemsOf("songs")).toEqual(["Who can use it", "Turn off", "Remove"]);
 
     server.view = { ...server.view, owner: false };
     await render(server, {

@@ -2581,6 +2581,7 @@ describe("permissions.review (task 19d, ADR 0097 design §10)", () => {
       { readonly transport: unknown },
       {
         readonly observed: unknown;
+        readonly installedModules: ReadonlySet<string>;
         readonly scopeTypeOwners: ReadonlySet<string>;
         readonly declaredScopeTypes: ReadonlySet<string>;
       },
@@ -2588,6 +2589,9 @@ describe("permissions.review (task 19d, ADR 0097 design §10)", () => {
     expect(url).toBe(databaseUrl);
     expect(pool.transport).toBeDefined();
     expect(input.observed).toEqual(composeObservedPermissions(modules));
+    expect([...input.installedModules].sort()).toEqual(
+      modules.map((module) => module.manifest.id).sort(),
+    );
     // Installed, enabled or not, own their types; only the running module's are declared.
     expect([...input.scopeTypeOwners].sort()).toEqual(["boards.area", "rooms.area"]);
     expect([...input.declaredScopeTypes]).toEqual(["boards.area"]);

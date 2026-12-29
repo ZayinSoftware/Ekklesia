@@ -111,7 +111,7 @@ No real values are shown here — configure per environment and never commit the
 | `GET /display/<module-id>` | Ekklesia | Stable, full-viewport display page with no Dashboard chrome. Requires the module-owned permission declared beside `entrypoints.display`. See [Module display host](#module-display-host). |
 | `GET /api/v1/module-displays/<module-id>` | Ekklesia | Protected descriptor for one display page: exact artifact, module API/realtime roots, and presentation-only permission hints. Requires that display's module-owned permission. See [Module display host](#module-display-host). |
 | `GET /api/v1/module-lifecycle` | Ekklesia | Which installed modules are enabled, what this process actually did with each, and whether a restart is pending. Requires `core.modules.lifecycle.manage` (baseline `restricted`). See [Module lifecycle](#module-lifecycle). |
-| `/api/v1/module-installer` and beneath it | Ekklesia | Discover and Installed: which modules there are, and asking this server to install or remove one. See [Installing and removing modules](#installing-and-removing-modules). |
+| `/api/v1/module-installer` and beneath it | Ekklesia | Discover and Installed: which modules there are, and asking this server to install, update or remove one. See [Installing, updating and removing modules](#installing-updating-and-removing-modules). |
 | `PUT /api/v1/module-lifecycle/<module-id>/enabled` | Ekklesia | Enable or disable one installed module. Takes effect at the next API start. Requires `core.modules.lifecycle.manage` and a trusted `Origin`. See [Module lifecycle](#module-lifecycle). |
 | `GET /api/v1/module-configuration/<module-id>` | Ekklesia | One module's declared configuration schema, its stored values, and whether a restart is pending. Never returns a secret value. Requires `core.modules.configuration.manage` (baseline `restricted`). See [Module configuration](#module-configuration). |
 | `PUT /api/v1/module-configuration/<module-id>` | Ekklesia | Replace one module's stored configuration. Takes effect at the next API start. Requires `core.modules.configuration.manage` and a trusted `Origin`. See [Module configuration](#module-configuration). |
@@ -817,7 +817,7 @@ modules that are no longer deployed are retained and ignored, so redeploying res
 No response carries a filesystem path, package name, manifest path, entrypoint, caught error, or
 stack.
 
-### Installing and removing modules
+### Installing, updating and removing modules
 
 Settings → Discover and Installed (ADR 0143, `apps/api/src/module-installer-routes.ts`). The API installs
 nothing: it leaves this server a request, and reads what the server says
@@ -830,6 +830,7 @@ nothing: it leaves this server a request, and reads what the server says
 | `POST …/look` | the same | Looks for releases now. One that is open already is answered instead of a second |
 | `POST …/modules/<id>/restart` | the same | Starts the API again, after a module was turned on or off with `PUT /api/v1/module-lifecycle/<id>/enabled` |
 | `POST …/modules/<id>/install` | a platform owner | `{"digest"}`: installs exactly the offer with that digest, which `found` gave |
+| `POST …/modules/<id>/update` | a platform owner | `{"digest"}`: updates to exactly the offer with that digest, which the module's `update` gave |
 | `POST …/modules/<id>/remove` | a platform owner | Removes the module and keeps its data |
 
 Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and is refused with:
@@ -838,11 +839,20 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 | --- | --- |
 | `400 INVALID_REQUEST` | The body is anything but a digest. |
 | `403 AUTHORIZATION_DENIED` | The viewer may not, or the request isn't the Dashboard's own. |
-| `404 MODULE_NOT_INSTALLED` | Nothing of that name to remove or restart for. |
+| `404 MODULE_NOT_INSTALLED` | Nothing of that name to update, remove or restart for. |
 | `409 OFFER_CHANGED` | The module has no offer, or another one by now. |
 | `409 MODULE_CHANGE_OPEN` | A change is waiting or being made. |
 | `409 MODULE_INSTALLER_UNAVAILABLE` | This server doesn't listen: a manual deployment, or one without systemd. |
 | `503 MODULE_REQUEST_FAILED` | The request could not be recorded in the audit, or left for the server. |
+
+**What `installed` and `found` say beside the module itself:**
+- `update`: the newer version, the approval it takes (`digest`, `sha256`, `repository`, `migrations`), and
+  what the new version can do, each with `isNew`. `null` when there is none.
+- `accessGiven` and `accessWaits`, of an installed module: somebody besides an owner can use it now; and
+  some of its access waits in Permission review.
+- `accessReturns` and `accessWaits`, of one that isn't installed: whether whoever could use it before it
+  was removed can again (`all`, `part` or `none`), by what its new release declares; and whether some of
+  its access will wait then ([who can use a module](authorization.md)).
 
 **How it is asked.** `EKKLESIA_MODULE_REQUESTS_DIR` holds `asked`, where a request is an empty file whose
 name is all of it, and `told`, which only root writes. The request is recorded first, as
@@ -850,7 +860,8 @@ name is all of it, and `told`, which only root writes. The request is recorded f
 by whichever API runs next, once for each request (`core/src/modules/module-request-results.ts`).
 
 `core/tests/module-requests.test.ts` and `apps/api/tests/module-installer-routes.test.ts` cover this side,
-`tests/installer-modules.test.ts` the server's.
+`tests/installer-modules.test.ts` and `tests/installer-module-updates.test.ts` the server's, and
+`core/tests/module-tables.integration.ts` the copy of the modules' tables.
 
 ### Recovering from a module that breaks startup
 
@@ -1224,14 +1235,31 @@ owner's alone**, through the one owner gate, behind the cross-site refusal, and 
 | --- | --- |
 | `version`, `channel` | The build (ADR 0082): a release's version, or a development build's with its revision, and which it is. |
 | `modules` | Each installed module's `id`, `name`, `version`, `state` (`running`, `disabled` or `blocked`, as this process left it) and `restartRequired`, by name. |
-| `backups` | `state`: `ok`, `attention`, `not-set-up` or `not-reported`; `lastSuccessAt` when a backup has succeeded. |
+| `backups` | `state` (below); `problem`, `backup` or `check`, with `failed` and `overdue`; `lastSuccessAt` when a backup has succeeded. |
 | `certificates` | `state`: `ok`, `attention` or `not-reported`; `validUntil`, the earliest expiry, when known. |
 
-The two states come from Core's `installationSystemSummary`, which reads the installer's report with
-Doctor's own checks (`backup.recent`, `certificates.internal`, `certificates.public`), so System never
-says something Doctor doesn't. The API reads the report named by `EKKLESIA_INSTALLATION_REPORT_FILE`
-on each request, mounted read-only by the installer; with none, both are `not-reported`, and an
-unreadable one is `attention`. Nothing of the report itself, no reason, path or run, is in the answer.
+**The six states of backups** (ADR 0135 §9). Only a backup that was restored once to check it protects
+the installation:
+
+| `state` | Means |
+| --- | --- |
+| `not-set-up` | There is no backup place. |
+| `place-set` | There is one, and no backup has started. |
+| `first-running` | The first backup is being made, has not been checked yet, or waits for that copy (below), which takes a few minutes. |
+| `backed-up` | The newest backup succeeded and is recent, a backup was restored to check it, and a copy of an audit checkpoint is beside it. A restore stops without one. |
+| `failed` | The newest backup, or the newest check of one, failed. |
+| `overdue` | No backup, or no check of one, has succeeded for longer than it may. |
+
+`not-reported` and `unreadable` say nothing about backups: there is no report, as in a manual
+deployment, or there is one that can't be read.
+
+Both parts come from Core's `installationSystemSummary`, which reads the installer's report as Doctor
+does. One function, `backupStanding`, judges backups for System and for Doctor's `backup.recent`, and
+certificates are judged by Doctor's own checks (`certificates.internal`, `certificates.public`), so
+System never says something Doctor doesn't. The API reads the report named by
+`EKKLESIA_INSTALLATION_REPORT_FILE` on each request, mounted read-only by the installer; with none,
+both are `not-reported`, and with an unreadable one backups are `unreadable` and certificates
+`attention`. Nothing of the report itself, no reason, path or run, is in the answer.
 A failure to read the module records is `503 INSTALLATION_SYSTEM_READ_FAILED`.
 
 `apps/api/tests/installation-system-routes.test.ts` covers each answer, and
@@ -1763,7 +1791,8 @@ Dashboard which Settings sections the viewer may open, and, since ADR 0097 §9, 
     "manageGrants": false,
     "inspect": false,
     "review": false
-  }
+  },
+  "updates": 0
 }
 ```
 
@@ -1778,6 +1807,8 @@ Dashboard which Settings sections the viewer may open, and, since ADR 0097 §9, 
   or `roles.assign` reach; `findAccount` by the lookup's admission; `inspect` by
   `core.authorization.access.inspect`. The owner's bypass is reach everywhere, so an owner's flags
   are all `true`.
+- **`updates`** is how many modules can be updated, for the count in the navigation. Always 0 for anyone
+  but an owner, who alone can update them, and when what the server found can't be read.
 - **Presentation hints, never authority:** every route behind a flag keeps its own check.
 - **The Dashboard's parser** accepts the earlier `{modules, sections}` response and the new one, and
   keeps only the sections its build ships, so an authorized but unshipped section has no link, and

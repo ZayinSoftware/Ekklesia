@@ -1096,9 +1096,9 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
     expect(code).not.toMatch(/sed -n "s\/\^package=\$\{id\}/u);
     expect(modules).toContain('if [[ "${recorded_ids[$index]}" == "$1" ]]; then');
     // Module storage is listed only through a listing whose failure is a refusal, never "empty"; so
-    // is the keys repository on the backup share, which discard reads (keys_repository_snapshots).
-    // What the Dashboard asked for and was told, and kept offers (ADR 0143), are listed in their own
-    // part, where nothing is decided by one being empty.
+    // are the recovery kits' records (kit_records) and the keys repositories on the backup share, which
+    // discard reads (keys_repository_snapshots). What the Dashboard asked for and was told, and kept
+    // offers (ADR 0143), are listed in their own part, where nothing is decided by one being empty.
     const listings = code
       .slice(0, code.indexOf("\nmodule_requests_directory() {"))
       .split("\n")
@@ -1108,8 +1108,13 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
       // directory_entries: one `/` for each entry, whatever its name (the backup and restore mount
       // points, the restore's key directory).
       "find \"$1\" -mindepth 1 -maxdepth 1 -printf '%f/' 2>/dev/null",
-      'found="$(find "$directory" -mindepth 1 -maxdepth 1 -name "$part" -print 2>/dev/null)" || return 1',
-      'found="$(find "$directory" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" || return 1',
+      'found="$(find "$1" -mindepth 1 -maxdepth 1 -type f -print 2>/dev/null)" || return 1',
+      // keys_places: the keys repositories' places.
+      "found=\"$(find \"$1\" -mindepth 1 -maxdepth 1 -name 'ekklesia*' -printf '%f\\n' 2>/dev/null)\" || return 1",
+      'found="$(find "$part" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" || return 1',
+      'found="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2" -print 2>/dev/null)" || return 1',
+      // kit_last_number: whatever is named as a kit's record, for a number no kit has yet.
+      'records="$([[ ! -d "$(kit_records_directory)" ]] || find "$(kit_records_directory)" -mindepth 1 -maxdepth 1 -printf \'%f\\n\' 2>/dev/null)" &&',
     ]);
     expect(code).toContain('[[ -d "$storage" && ! -L "$storage" ]] || return 1');
     for (const call of code
