@@ -57,9 +57,9 @@ export class Server {
   }
 
   /** The first claim, or the next one, whatever there is. */
-  async claim(state = "in-charge", reason = "backups"): Promise<void> {
+  async claim(state = "in-charge", reason = "backups", at?: string): Promise<void> {
     const result = await this.run(
-      `claims_root="$(backup_mount_point)"; claims_read; claims_make ${state} ${reason} && claims_alive`,
+      `${at ? `now_moment() { echo ${at}; }; ` : ""}claims_root="$(backup_mount_point)"; claims_read; claims_make ${state} ${reason} && claims_alive`,
     );
     expect(result.code, result.output).toBe(0);
   }
