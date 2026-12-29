@@ -19,6 +19,7 @@ import {
   MAX_WAITING_PER_HOST,
   PairingDesk,
   type PairingDeskOptions,
+  SAVE_TRIES,
   type SetupDoor,
   type SetupListener,
 } from "../src/index.js";
@@ -214,6 +215,44 @@ describe("the connector on the network", () => {
     await link.kept();
     expect(await link.ask({ ask: "reach", reach: "trial" })).toEqual({ ok: true });
     expect(door.order).toEqual(["paired", "paired", "paired", "reach"]);
+  });
+
+  it("asks for nothing before the installer has kept that browser, however often it can't", async () => {
+    const { door, listener } = await serve();
+    door.busy = SAVE_TRIES + 1;
+    const link = await pair(listener.port, CODE);
+    await link.kept();
+    const ask = () => link.ask({ ask: "reach", reach: "trial" });
+    // The page says that this didn't work, and nothing was begun that a restart would leave behind.
+    expect(await ask()).toEqual({ ok: false, problem: "busy" });
+    expect(door.order).toEqual(Array.from({ length: SAVE_TRIES }, () => "paired"));
+    // The person tries again.
+    expect(await ask()).toEqual({ ok: true });
+    expect(door.order.slice(SAVE_TRIES)).toEqual(["paired", "paired", "reach"]);
+    expect(await ask()).toEqual({ ok: true });
+    expect(door.order.slice(SAVE_TRIES)).toEqual(["paired", "paired", "reach", "reach"]);
+
+    listener.close();
+    const { ask: _ask, ...back } = door.paired.at(-1) as PairedRequest;
+    const after = await serve({ back, code: undefined });
+    const again = await pair(after.listener.port, link.welcome.returnKey ?? "", "return");
+    await again.kept();
+    expect(await again.ask({ ask: "reach", reach: "trial" })).toEqual({ ok: true });
+    expect(after.door.order).toEqual(["reach"]);
+  });
+
+  it("has the installer keep that browser when it comes back first, on whichever connection", async () => {
+    const { door, listener } = await serve();
+    door.busy = SAVE_TRIES + 1;
+    const link = await pair(listener.port, CODE);
+    await link.kept();
+    await until(() => door.order.length === SAVE_TRIES);
+    const again = await pair(listener.port, link.welcome.returnKey ?? "", "return");
+    await again.kept();
+    expect(await again.ask({ ask: "reach", reach: "trial" })).toEqual({ ok: true });
+    expect(door.order.slice(SAVE_TRIES)).toEqual(["paired", "paired", "reach"]);
+    // Each time it is the same one, which is the one that this browser has.
+    expect(new Set(door.paired.map(({ registration }) => registration)).size).toBe(1);
   });
 
   it("tells the browser that does the setup how far it is, and hands on what it asks", async () => {
