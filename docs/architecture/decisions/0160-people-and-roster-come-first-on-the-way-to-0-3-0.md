@@ -108,7 +108,7 @@ isn't in the building, and would be a reason to put off updates.
 | **What is new, and refused** | Another name, another way in on the same server, a private installation that becomes public, a backup from a private one that is restored as public, and a tunnel that was removed on purpose |
 | **What it may be used for** | What such an installation can do today: one owner's Account, and no module with people's information. No release opens more there before 0161 is built. What the installer and Doctor check for a public path (0104 §6, 0109) stays required. The conditions below aren't checked there yet, and open findings apply to it as they did before. The guide and the release notes say so |
 | **When it ends** | With the release that has 0161. From then on it is held to the same conditions as a new one. If one isn't met, the public address closes, its settings are kept, and the Dashboard goes on working inside the building. 0161 can't make this exception longer |
-| **What proves it** | For each way in: an update from the release before, a restore and a move bring it back at its own names, each refusal above holds, and with 0161 it closes where a condition isn't met |
+| **What proves it** | For each way in: an update from the release before, a restore and a move bring it back at its own names, each refusal above holds, and with 0161 it closes where a condition isn't met. The [Stage 2 plan](../../development/stage-2-implementation-plan.md) says what runs for real, and with which release |
 
 0161 decides how Ekklesia checks the conditions, for new and existing public addresses alike. It has to keep
 at least these:

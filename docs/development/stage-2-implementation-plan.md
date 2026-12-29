@@ -500,12 +500,14 @@ security fixes from the maintainer's private register.
   conditions are met there. One that is public already is the only exception (ADR 0160 §3 has its exact
   limits), and it ends with 0.2.16: from then on it meets the same conditions, or closes. Until 27b, an
   installation has either a public Dashboard with the owner's Account alone, or staff Accounts and a
-  private one. Tests on a real server, for each way in:
-  - **with 0.2.14:** an installation of 0.2.13 that is public is updated, restored, and moved, and comes back at
-    its own names each time; another name, a private installation that becomes public, a private one's
-    backup restored as public, and a removed tunnel are refused;
-  - **with 0.2.16:** the same installation closes where a condition isn't met, keeps its settings and works
-    inside the building, and stays open where all are met.
+  private one. What is tested:
+  - **With 0.2.14, the exception:** on real virtual servers, a published 0.2.13 that is public through the
+    church's own proxy is updated, moved and restored, and comes back at its own names each time. Another name, a
+    private installation that becomes public, a private one's backup restored as public, and a removed tunnel
+    are refused. The other ways in are tested with stand-ins for Cloudflare and for the certificate authority.
+  - **With 0.2.16, before a new address can open:** each way in for real, with a Cloudflare account and a
+    publicly trusted certificate. An installation that was public before closes where a condition isn't met,
+    keeps its settings and works inside the building, and stays open where all are met.
 - **Four tasks come before something they need by their own entries.** Two are only cut into independent
   parts. Two need a decision first, and nothing of them is built before it is accepted:
 
