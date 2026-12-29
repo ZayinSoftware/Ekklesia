@@ -1677,8 +1677,9 @@ sudo deploy/ekklesia-install move --cancel --instance main    # brings it back h
 ```
 
 - **Before anything stops,** it checks that the installation has a share with claims ([Which server is
-  in charge](#which-server-is-in-charge)), that a backup of it was checked by restoring it, and that
-  the share has room for another one.
+  in charge](#which-server-is-in-charge)), a recovery kit with its record there, that a backup of it was
+  checked by restoring it, and that the share has room for another one. One from before the kit, with two
+  recovery records, [makes a kit first](#making-a-new-recovery-kit).
 - **One last backup,** with nothing running that could add to it, then checked by restoring it once, as
   [the weekly check](#the-weekly-restore-check) does. From here on nobody can use the installation. When
   the backup or its check fails, it runs again as before.

@@ -15934,6 +15934,8 @@ move_ready() {
     die "instance ${instance}'s install has not finished: finish it with ekklesia-install install first. Nothing was changed."
   backup_configured && backups_set_up ||
     die "instance ${instance} has no backups set up, and a move goes through the backup share: set them up with ekklesia-install install first. Nothing was changed."
+  recovery_kit_recorded ||
+    die "instance ${instance} has no recovery kit, which is what opens its backups on the new server: make one with ekklesia-install maintenance kit first, at a terminal. Nothing was changed."
   [[ -n "$(marker_get "$(backup_check_status_file)" last-pass)" ]] ||
     die "no backup of instance ${instance} was checked by restoring it yet, and a move is one more backup and check. The first check follows the first backup by itself: try again once it has passed (ekklesia-install status shows it). Nothing was changed."
   healthy api audit postgres object-storage ||
@@ -15941,6 +15943,8 @@ move_ready() {
   answers[BACKUP_SHARE]="$(recorded_backup share)"
   [[ "$(check_backup_transport)" == encrypted ]] && claims_check && [[ "$claims_verdict" != unread ]] ||
     die "the backup share cannot be reached, and a move goes through it. Nothing was changed."
+  kit_record_there ||
+    die "recovery kit $(recorded_recovery kit)'s record is missing from the backup share, or was changed there, and the new server needs it: run ekklesia-install install at a terminal, with the kit, then move. Nothing was changed."
   case "$claims_verdict" in
   elsewhere) die "$(claims_elsewhere_words) Nothing was changed." ;;
   none) die "the backup share does not say yet that this server is in charge: run ekklesia-install install once, then move. Nothing was changed." ;;
@@ -18148,6 +18152,12 @@ kit_record_there() {
   [[ -n "$number" ]] || return 0
   file="$(kit_records_directory)/kit-${number}"
   [[ -f "$file" && ! -L "$file" && "$(file_digest "$file")" == "$(recorded_recovery kit-record)" ]]
+}
+
+# recovery_kit_recorded: whether a recovery kit is what opens the backups: it was typed back before its
+# record was written. An installation from before the kit has two recovery records instead, until it makes one.
+recovery_kit_recorded() {
+  [[ -n "$(recorded_recovery kit)" ]] && recovery_record_whole "$(backup_recovery_file)"
 }
 
 # kit_record_again: the kit's record, gone from the share or changed there, written again with the kit's

@@ -2249,6 +2249,12 @@ compose() {
 }
 `;
   const OWNER = { ask: "owner", email: "pat@example.org", password: PASSWORD, what: "move" };
+  /** An owner said who they are, so many seconds ago, for one thing. */
+  const proved = (what: string, ago = 0) =>
+    writeFile(
+      path.join(work, "run", "proof"),
+      `what=${what}\nat=${Math.floor(Date.now() / 1000) - ago}\n`,
+    );
   const asks = async (request: unknown) => {
     const { err, out } = await run(`${HERE}\ncommand_request`, `${JSON.stringify(request)}\n`);
     expect(out.split("\n").length, err).toBe(2);
@@ -2294,6 +2300,7 @@ compose() {
     await state("stage=stopped", "job=takeover");
     expect(await opened()).toMatchObject({ stage: "stopped" });
     // The browser that is there already comes back to where it was.
+    await proved("move");
     await state("stage=plan", "minutes=20");
     await run(`${HERE}\nsetup_opening`);
     expect(await shown()).toEqual({ minutes: "20", stage: "plan" });
@@ -2400,6 +2407,7 @@ compose() {
     expect(await asks({ ask: "home" })).toEqual({ ok: true });
     expect(await shown()).toEqual({ address: "https://app.gracechurch.example", stage: "server" });
 
+    await proved("move");
     await state("stage=plan", "minutes=25");
     expect(await asks({ ask: "move" })).toEqual({ ok: true });
     await installer(
@@ -2413,14 +2421,91 @@ compose() {
     expect(await read("installer-arguments")).toBe("move --instance main --confirm main\n");
   });
 
+  it("asks again who they are before a move that was planned but not begun: after a restart, and after half an hour", async () => {
+    const again = {
+      address: "https://app.gracechurch.example",
+      problem: "owner",
+      stage: "server",
+    };
+    const restarted = async (...lines: string[]) => {
+      await state(...lines);
+      const result = await run(
+        `${HERE}\nrm -f "$setup_run/proof"\nsetup_opening\n[[ "$(setup_fact stage) $(setup_fact problem)" != "stopped interrupted" ]] || request_again >/dev/null`,
+      );
+      expect(result.code, result.err).toBe(0);
+      return shown();
+    };
+    // Whoever comes back after a restart sees no plan, and can't move with what the disk still says.
+    await state("stage=server");
+    expect(await asks(OWNER)).toEqual({ ok: true });
+    expect(await restarted("stage=plan", "minutes=25")).toEqual(again);
+    expect(await asks({ ask: "move" })).toEqual({ ok: false, problem: "stage" });
+    await state("stage=plan", "minutes=25");
+    expect(await asks({ ask: "move" })).toEqual({ ok: false, problem: "owner" });
+    expect(await shown()).toEqual(again);
+    // A plan that the restart cut off is not made again by itself either.
+    expect(await restarted("stage=working", "job=plan")).toEqual(again);
+    // It holds for half an hour, and for that one thing.
+    for (const [what, ago] of [
+      ["move", 1801],
+      ["cancel", 0],
+    ] as const) {
+      await proved(what, ago);
+      await state("stage=plan", "minutes=25");
+      expect(await asks({ ask: "move" })).toEqual({ ok: false, problem: "owner" });
+      expect(await shown()).toEqual(again);
+      expect(await readdir(path.join(work, "run"))).not.toContain("proof");
+    }
+    // One that stopped and left everything as it was is begun anew.
+    for (const job of ["plan", "move"]) {
+      await state("stage=stopped", `job=${job}`, "problem=backups");
+      expect(await asks({ ask: "again" })).toEqual({ ok: false, problem: "owner" });
+      expect(await shown()).toEqual(again);
+    }
+    expect((await did()).filter((line) => line.startsWith("systemctl start"))).toHaveLength(1);
+    // With what they say again, it moves.
+    expect(await asks(OWNER)).toEqual({ ok: true });
+    await state("stage=plan", "minutes=25");
+    expect(await asks({ ask: "move" })).toEqual({ ok: true });
+    expect(await shown()).toEqual({ job: "move", minutes: "25", stage: "working" });
+  });
+
+  it("goes on with a move or a cancel that was begun, without asking anyone", async () => {
+    const resumed = async (...lines: string[]) => {
+      await state(...lines);
+      const result = await run(
+        `${HERE}\nrm -f "$setup_run/proof"\nsetup_opening\n[[ "$(setup_fact stage) $(setup_fact problem)" != "stopped interrupted" ]] || request_again >/dev/null`,
+      );
+      expect(result.code, result.err).toBe(0);
+      return shown();
+    };
+    for (const job of ["move", "cancel"]) {
+      expect(await resumed("stage=working", `job=${job}`)).toEqual({ job, stage: "working" });
+      expect(await read("run/job")).toBe(`${job}\n`);
+    }
+    // One that stopped after it had begun to let go, or to come back.
+    for (const [job, begun] of [
+      ["move", "releasing"],
+      ["cancel", "cancelling"],
+    ]) {
+      await writeFile(path.join(work, "state", "move"), `state=${begun}\n`);
+      await state("stage=stopped", `job=${job}`, "problem=backups");
+      expect(await asks({ ask: "again" })).toEqual({ ok: true });
+      expect(await shown()).toEqual({ job, stage: "working" });
+    }
+  });
+
   it("says why it can't move yet", async () => {
     await installer(
       'echo "ekklesia-install: the backup share cannot be reached, and a move goes through it." >&2',
       "exit 1",
     );
-    const backups = "backup_configured() { :; }; backups_set_up() { :; }";
+    const legacy = "backup_configured() { :; }; backups_set_up() { :; }";
+    const backups = `${legacy}; recovery_kit_recorded() { :; }`;
     const checked = `printf 'last-pass=x\\n' >"$state_directory/backup-check-status"`;
     expect(await works("plan")).toMatchObject({ problem: "no-backups", stage: "stopped" });
+    // Two recovery records from before the kit open nothing on the new server's page.
+    expect(await works("plan", legacy)).toMatchObject({ problem: "no-kit", stage: "stopped" });
     expect(await works("plan", backups)).toMatchObject({ problem: "unchecked" });
     expect(await works("plan", `${backups}; ${checked}`)).toMatchObject({
       details: "the backup share cannot be reached, and a move goes through it.",

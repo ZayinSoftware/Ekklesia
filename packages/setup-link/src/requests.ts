@@ -292,6 +292,8 @@ const PROBLEMS = [
   "version",
   // About moving to another server.
   "no-backups",
+  "no-kit",
+  "owner",
   "unchecked",
   // About work that stopped.
   "address",

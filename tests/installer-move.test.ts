@@ -1,4 +1,5 @@
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -45,9 +46,36 @@ const CLAIMS_TICK = `${STUBS}\ncommand_maintenance_claims`;
 /** What the 15 minutes' tick does first. */
 const TICK = `${STUBS}\nresume_interrupted; echo "failed=$resume_failed"`;
 
-/** A server in charge, its backups checked once, and the server it is to move to. */
+const ID = "5e".repeat(32);
+/** What an installation from before the kit keeps of its two recovery records. */
+const RECORDS = [
+  "made=2026-12-24",
+  ...["data-key", "anchors-key", "keys-repository", "keys-key", "snapshot"].map(
+    (name) => `${name}=${ID}`,
+  ),
+  `signing-key=sha256:${ID}`,
+];
+const KIT_RECORD = "ekklesia-recovery-kit=1\n";
+/** And one with a kit, which was typed back, and has its own record on the share. */
+const KIT = [
+  ...RECORDS,
+  "kit=2",
+  `kit-record=sha256:${createHash("sha256").update(KIT_RECORD).digest("hex")}`,
+  `kit-check=${ID}`,
+];
+const recovery = (server: Server, lines: readonly string[]) =>
+  writeFile(
+    path.join(server.installation.work, "etc", "backup", "recovery"),
+    `${lines.join("\n")}\n`,
+  );
+
+/** A server in charge, its backups checked once, with its kit, and the server it is to move to. */
 async function ready(): Promise<{ old: Server; new: Server; share: string }> {
   const both = await inCharge();
+  const kits = (await both.old.run("kit_records_directory")).output.trim();
+  await mkdir(kits, { recursive: true });
+  await writeFile(path.join(kits, "kit-2"), KIT_RECORD);
+  await recovery(both.old, KIT);
   await writeFile(
     path.join(both.old.installation.work, "state", "backup-check-status"),
     "last-pass=20261225 x\nstarted=2026-12-25T01:00:00Z\ncompleted=2026-12-25T01:04:00Z\n",
@@ -130,6 +158,8 @@ describe("a move", () => {
       ["step_recorded_inputs() { :; }", "install has not finished"],
       ["backups_set_up() { return 1; }", "has no backups set up"],
       ['rm -f "$(backup_check_status_file)"', "no backup of instance main was checked"],
+      ['rm "$(kit_records_directory)/kit-2"', "recovery kit 2's record is missing"],
+      ['echo >>"$(kit_records_directory)/kit-2"', "recovery kit 2's record is missing"],
       ["UNHEALTHY=1", "not all running and healthy"],
       ["backup_transport() { printf not-mounted; }", "the backup share cannot be reached"],
       ["FREE=4096", "the backup share has"],
@@ -153,6 +183,38 @@ describe("a move", () => {
       expect(await calls(old), says).not.toContain("backup quiesced hold=1");
       expect(await old.installation.exists("state/fenced"), says).toBe(false);
     }
+  });
+
+  it("does not begin without a recovery kit that was confirmed, as an installation from before it has none", async () => {
+    const { old, share } = await ready();
+    for (const [lines, whole] of [
+      [RECORDS, "0"],
+      // Cut off before the kit was in use.
+      [[...RECORDS, "kit=2"], "1"],
+      [[...RECORDS, `kit-check=${ID}`], "1"],
+      [[], "1"],
+    ] as const) {
+      await recovery(old, lines);
+      expect(
+        (await old.run('recovery_record_whole "$(backup_recovery_file)" && echo 0 || echo 1'))
+          .output,
+      ).toBe(`${whole}\n`);
+      for (const how of ["confirm_name=main", 'move_plan=1; move_facts_file="$WORK/facts"']) {
+        const refused = await old.run(`${STUBS}\n${how}\ncommand_move`);
+        expect(refused.code, how).toBe(1);
+        expect(refused.output).toContain(
+          "instance main has no recovery kit, which is what opens its backups on the new server: make one with ekklesia-install maintenance kit first",
+        );
+      }
+    }
+    // Nothing was looked at, stopped or claimed.
+    expect(await calls(old)).toEqual([]);
+    expect(await claimFiles(share)).toEqual(["00000001.claim"]);
+    expect(await old.installation.exists("facts")).toBe(false);
+    // With the kit that takes their place, it moves.
+    await recovery(old, KIT);
+    const result = await old.run(MOVE);
+    expect(result.code, result.output).toBe(0);
   });
 
   it("copies an audit checkpoint now when the first is not there yet", async () => {

@@ -93,6 +93,32 @@ describe("a server that has its installation", () => {
     expect(heading()).toBe("This server");
   });
 
+  it("says why it asks again when what was planned was never begun", async () => {
+    await show({ ...HERE, minutes: 35, stage: "plan" });
+    server.answers.move = { ok: false, problem: "owner" };
+    await press("Back up and take offline");
+    expect(asked).toEqual([{ ask: "move" }]);
+    for (const [state, open] of [
+      [SERVER, "Move to a new server"],
+      [MOVED, "Cancel the move"],
+    ] as const) {
+      await show({ ...state, problem: "owner" });
+      expect(alerts()).toContain("Confirm it's you again.");
+      await press(open);
+      expect(heading()).toBe("Confirm it's you");
+      await goBack();
+      await show(state);
+      expect(alerts()).toBe("");
+    }
+  });
+
+  it("asks for a recovery kit before a move, and leaves the server as it is", async () => {
+    await show({ ...HERE, job: "plan", problem: "no-kit", stage: "stopped" });
+    expect(text()).toContain("There is no recovery kit yet");
+    await press("Back");
+    expect(asked).toEqual([{ ask: "home" }]);
+  });
+
   it("goes back from the question with the browser's own Back", async () => {
     await show(SERVER);
     await press("Move to a new server");

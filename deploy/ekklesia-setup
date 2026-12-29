@@ -49,6 +49,8 @@ readonly SETUP_TURN_SECONDS=7200
 # Wrong passwords or kits in a row, before the next one has to wait, and for how long.
 readonly SETUP_TRIES=5
 readonly SETUP_TRIES_SECONDS=900
+# How long an owner's word holds for what was planned with it.
+readonly SETUP_PROOF_SECONDS=1800
 readonly SETUP_PORTS_SECONDS=40
 readonly SETUP_NETWORK_SECONDS=600
 # Whose members may reach the installation as its web server: a church's own joins it (ADR 0104 §12).
@@ -1189,6 +1191,13 @@ request_again() {
     setup_with_kit "$job"
     return 0
     ;;
+  plan | move | cancel)
+    if ! setup_begun "$job" && ! setup_proved "$job"; then
+      setup_unproved
+      setup_refuse owner
+      return 0
+    fi
+    ;;
   esac
   if [[ -z "$job" ]]; then
     setup_facts_set stage "$next" job "" step "" problem "" details ""
@@ -1642,6 +1651,7 @@ setup_where() {
 # setup_here [<work that was done>]: the screen of where it is, and nothing of what was begun before.
 setup_here() {
   local where address settings="$etc_directory/env/ekklesia.env"
+  rm -f -- "${setup_run:?}/proof"
   where="$(setup_where)"
   address="$(env_get "$settings" EKKLESIA_DASHBOARD_ORIGIN)"
   [[ -n "$address" ]] || address="$(env_get "$settings" EKKLESIA_IDENTITY_BASE_URL)"
@@ -1677,13 +1687,35 @@ setup_may() {
   return 1
 }
 
-# setup_begin <what>: they are who they say.
+# setup_begin <what>: they are who they say. That is kept in the server's memory alone, for this one thing, so
+# a restart asks again, and so does half an hour (ADR 0135 §4). What was begun with it goes on without it.
 setup_begin() {
   rm -f -- "${setup_run:?}/tries"
+  printf 'what=%s\nat=%s\n' "$1" "$(date +%s)" | write_file "$setup_run/proof" 600 root:root
   case "$1" in
   move) setup_start plan ;;
   cancel) setup_start cancel ;;
   esac
+}
+
+# setup_proved <plan | move | cancel>: whether an owner is still known to have asked for that.
+setup_proved() {
+  local what="$1" at
+  [[ "$what" != plan ]] || what=move
+  at="$(marker_get "$setup_run/proof" at)"
+  [[ "$(marker_get "$setup_run/proof" what)" == "$what" && -n "$at" ]] && (($(date +%s) - at < SETUP_PROOF_SECONDS))
+}
+
+# setup_begun <plan | move | cancel>: whether that was cut off, or has changed something, so that it goes on.
+setup_begun() {
+  [[ "$1 $(setup_fact problem)" =~ ^(move|cancel)\ interrupted$ ||
+    "$1 $(recorded_move state)" =~ ^(move\ releasing|cancel\ cancelling)$ ]]
+}
+
+# setup_unproved: nothing was begun, and whoever wants it says again who they are.
+setup_unproved() {
+  setup_here
+  setup_facts_set problem owner
 }
 
 request_owner() {
@@ -1738,7 +1770,14 @@ setup_plan_facts() { printf '%s/plan' "$setup_home"; }
 
 # The last backup, and offline. Only right after the owner asked for it and saw how long it takes.
 request_move() {
-  if [[ "$(setup_fact stage)" == plan ]]; then setup_start move; else setup_refuse stage; fi
+  if [[ "$(setup_fact stage)" != plan ]]; then
+    setup_refuse stage
+  elif setup_proved move; then
+    setup_start move
+  else
+    setup_unproved
+    setup_refuse owner
+  fi
 }
 
 # Not now. A cancelled move that already took the installation back is finished instead.
@@ -1779,6 +1818,8 @@ setup_moved_problem() {
     setup_problem "$(setup_fact step)"
   elif [[ "$1" == plan ]] && { ! backup_configured || ! backups_set_up; }; then
     printf no-backups
+  elif [[ "$1" == plan ]] && ! recovery_kit_recorded; then
+    printf no-kit
   elif [[ "$1" == plan && -z "$(marker_get "$(backup_check_status_file)" last-pass)" ]]; then
     printf unchecked
   else
@@ -2503,6 +2544,8 @@ setup_opening() {
     printf 'stage=start\n' | write_file "$setup_home/state" 600 root:root
   elif [[ "$(setup_fact stage)" == working ]] && ! setup_working; then
     setup_facts_set stage stopped problem interrupted details ""
+  elif [[ "$(setup_fact stage)" == plan ]] && ! setup_proved move; then
+    setup_unproved
   fi
   if [[ -n "${1-}" && "$(recorded_move state)" != cancelling ]] && ! setup_working && setup_finished; then
     setup_follow

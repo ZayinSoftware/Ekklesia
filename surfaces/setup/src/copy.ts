@@ -111,6 +111,10 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "They bring everything to the new server.",
     title: "There are no backups yet",
   },
+  "no-kit": {
+    advice: "Make one first: the new server opens the backups with it.",
+    title: "There is no recovery kit yet",
+  },
   place: {
     advice: "Check that it's on, or choose another place.",
     title: "The backup place isn't ready",
@@ -240,6 +244,7 @@ export const REFUSED: Readonly<Partial<Record<SetupProblem, string>>> &
   busy: "The server is still busy. Try again in a moment.",
   login: "The email or password isn't right.",
   name: "The names don't lead here yet.",
+  owner: "It has been a while. Confirm it's you again.",
   public: "Your web server is open to the internet. Let it listen on the church's network only.",
   running: "The old server is still running.",
   server: "The server couldn't do that. Try again.",

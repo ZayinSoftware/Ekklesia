@@ -34,10 +34,17 @@ function ThisServerScreen(
           The move was cancelled
         </span>
       )}
+      <AskedAgain state={props.state} />
       <Doors doors={DOORS} open={props.open} />
     </Card>
   );
 }
+
+/** What was planned waited too long, or the server restarted: nobody is known to have asked for it. */
+const AskedAgain = (props: { readonly state: SetupState }): ReactElement | undefined =>
+  props.state.problem === "owner" ? (
+    <Refused refusal={{ ok: false, problem: "owner" }} />
+  ) : undefined;
 
 /** Whoever has this page is not yet whoever may do that: an owner says who they are, each time. */
 function ConfirmScreen(props: {
@@ -142,9 +149,13 @@ function PlanScreen(props: ServerProps): ReactElement {
 }
 
 /** This server let go: the new one takes over, or this one takes it back. */
-function MovedScreen(props: { readonly cancel: () => void }): ReactElement {
+function MovedScreen(props: {
+  readonly cancel: () => void;
+  readonly state: SetupState;
+}): ReactElement {
   return (
     <Card done title="Ready to move">
+      <AskedAgain state={props.state} />
       <p>
         Run this on the new server, then choose <strong>Restore a backup</strong>.
       </p>
@@ -264,7 +275,7 @@ export function ServerScreens(props: ServerProps): ReactElement {
     case "plan":
       return <PlanScreen {...props} />;
     case "moved":
-      return <MovedScreen cancel={() => open("cancel")} />;
+      return <MovedScreen cancel={() => open("cancel")} state={state} />;
     case "replaced":
       return <ReplacedScreen state={state} />;
     default:
