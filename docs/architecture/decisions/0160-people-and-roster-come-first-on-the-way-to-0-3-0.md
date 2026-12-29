@@ -12,7 +12,7 @@
   - [0104](0104-installer-networking-proxy-paths-and-exposure.md) §6,
     [0109](0109-api-managed-cloudflare-tunnel.md) and
     [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md) §6, until 0161 is built only: a supported
-    installation gets no public path to the Dashboard (§3).
+    installation gets no new public path to the Dashboard (§3).
 - Leaves unchanged:
   - 0137 §2 and §3: Stage 2.5a's open checks are due before the first real church installation goes into
     use, and until then no installation holds a church's real data or runs its services;
@@ -84,10 +84,10 @@ way around, no permission that is only for now, and no incomplete record.
 
 ### 3. Before the Dashboard has a public address
 
-**Until 0161 is accepted and built, no supported installation can give its Dashboard a public address.**
-That is refused, not advised against. Setup in the browser ships before 0161 does, so it doesn't offer
-*Anywhere* yet and says that it comes later, and the installer refuses to open a public path in every way
-it has:
+**Until 0161 is accepted and built, no supported installation can give its Dashboard a new public
+address.** That is refused, not advised against. The one exception, a Dashboard that is public already, is
+below. Setup in the browser ships before 0161 does, so it doesn't offer *Anywhere* yet and says that it
+comes later, and the installer refuses to open a new public path in every way it has:
 
 - its own proxy, a proxy on this server, and one on another machine, with `PRIVATE=no`;
 - a tunnel that Ekklesia makes, and one that the church made.
@@ -95,13 +95,23 @@ it has:
 - **Test installations** can still open these paths, so that they are proved to work. They are the ones made
   as development installations (`COMPOSITION=development`), which is recorded when they are made, never
   comes from a normal setup, and can't be turned into a release's. They hold invented information only.
-- **An installation that already has a public path** keeps it for now: it can be upgraded, and comes back at
-  its address after a restore or a move. For each of the ways above, 0161 says what is checked first there,
-  and what happens when a condition isn't met.
 - **What Ekklesia can't see,** it can't refuse: a router, or a church's own proxy on another machine that is
   open to the internet. It refuses what it opens itself, and checks what this server shows.
 
-0161 decides how Ekklesia checks the conditions. It has to keep at least these:
+**The exception: a Dashboard that is public already.** Closing it in an update could lock out an owner who
+isn't in the building, and would be a reason to put off updates.
+
+| | |
+| --- | --- |
+| **Which** | An installation that its own record already shows as public when it is updated to the first release with this refusal. It keeps that one way in, at exactly the host names it has |
+| **What it keeps** | Updates never close it, and a run that was cut off is finished. After a restore or a move it comes back at exactly the names that the backup had while it was public |
+| **What is new, and refused** | Another name, another way in, a private installation that becomes public, a backup from a private one that is restored as public, and a tunnel that was removed on purpose |
+| **What it may be used for** | What such an installation can do today: one owner's Account, and no module with people's information. No release opens more there before 0161 is built. What the installer and Doctor check for a public path (0104 §6, 0109) stays required. The conditions below aren't checked there yet, and open findings apply to it as they did before. The guide and the release notes say so |
+| **When it ends** | With the release that has 0161. From then on it is held to the same conditions as a new one. If one isn't met, the public address closes, its settings are kept, and the Dashboard goes on working inside the building. 0161 can't make this exception longer |
+| **What proves it** | For each way in: an update from the release before, a restore and a move bring it back at its own names, each refusal above holds, and with 0161 it closes where a condition isn't met |
+
+0161 decides how Ekklesia checks the conditions, for new and existing public addresses alike. It has to keep
+at least these:
 
 - **No open security finding that applies to a public address.** The maintainer's private register says
   which ones do, whichever release brings the fix. A new finding counts as one until somebody has checked
@@ -128,17 +138,26 @@ sign-in, such as a list of published events, get their own rule in their own dec
 - **0077's recovery on the host stays for a disaster only,** when two keyholders can't be reached at all.
   It then needs the recovery kit's code, not only a shell. It gives temporary, restricted administration.
   It can't name, replace or remove a keyholder, change a governance rule, make an administrator, or give
-  anyone access to protected content, itself included. Making it permanent takes two keyholders, the old
-  ones or newly named ones. A wait may be added to that and never replaces it.
+  anyone access to protected content, itself included. Making it permanent takes two keyholders: old ones
+  who are shown to be keyholders now, or newly named ones. A wait may be added to that and never replaces
+  it.
 - **The rules from before don't come back:** not by removing keyholders, by restoring an older backup, or by
   going back to an older release. A release that doesn't know these rules is refused, and where it can't be
   shown that no keyholder was ever named, one counts as named. After a restore, neither the backup nor the
   copy off the server shows it, because just that entry may be missing (0155 §11).
 - **Two copies of the history that contradict each other after a restore** (0155 §11) are settled by two
-  different keyholders, never by whoever restored, and by no wait. Both have to be shown to be keyholders by
-  evidence that is trusted: an anchor, or the part before the copies differ. That neither copy contradicts
-  them isn't enough. The same holds for every keyholder after a restore. **Where it can't be shown, no
-  permanent administration and no access to protected content comes back.**
+  different keyholders, never by whoever restored, and by no wait.
+- **After a restore, a keyholder counts only if it is shown that they are one now.** That needs both:
+  - **They were one:** an anchor shows it, or the part before the copies differ. That no copy contradicts it
+    isn't enough.
+  - **Nothing has ended it since:** every later entry that is known is applied, from every copy, the disputed
+    parts too. Who was removed, replaced or suspended in any of them doesn't count. Who can't be shown to
+    be unaffected doesn't count either, for example where the last entries before the restore may be
+    missing. 0162 says how it can be shown, so that an ordinary gap of a minute doesn't leave everyone
+    uncertain: for example, a removal holds at once, and is reported as complete only when it is kept off
+    the server too.
+- **Without two such keyholders, no permanent administration and no access to protected content comes back.**
+  The only way on is naming keyholders again.
 - **Naming keyholders again is a ceremony of its own,** which 0162 defines, with an authority that doesn't
   come from the recovery. Temporary administration can't start it alone, can't choose who takes part, and
   can't bring in anyone who then approves its permanence.

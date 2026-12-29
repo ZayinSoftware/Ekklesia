@@ -475,7 +475,7 @@ security fixes from the maintainer's private register.
 
 | Release | Tasks of this plan | Beside them, in Core | What modules can do from it |
 | --- | --- | --- | --- |
-| **0.2.14** | — | Setup in the browser; the Dashboard module installer (ADR 0143); a public path to the Dashboard is refused until 0161 is built (ADR 0160 §3) | — |
+| **0.2.14** | — | Setup in the browser; the Dashboard module installer (ADR 0143); a new public path to the Dashboard is refused until 0161 is built (ADR 0160 §3) | — |
 | **0.2.15** | 50, 51, 56a | The platform's update from the Dashboard (ADR 0152); manifest 11; a database user for each module (ADR 0153) | — |
 | **0.2.16** | First parts of 26a and 26d | The new look (ADRs 0145 to 0147); the conditions for a public address (ADR 0161); signed-in devices (#310) | — |
 | **0.2.17** | 20–24, 46, 52, 53a–53d | Public events for a church's website | **People** is built, with invented people only |
@@ -496,9 +496,16 @@ security fixes from the maintainer's private register.
 - **0.2.16's first parts of 26a and 26d** need neither 21a nor recovery (25): the sign-in asked for again
   before the critical changes that ADR 0165 names, and authenticator-app and recovery codes. What needs them comes
   with 0.2.18 and 0.2.19.
-- **The Dashboard's public address** stays closed until ADR 0161's conditions are met there. Until 27b, an
+- **The Dashboard's public address:** no installation gets a new one until ADR 0161 is built and its
+  conditions are met there. One that is public already is the only exception (ADR 0160 §3 has its exact
+  limits), and it ends with 0.2.16: from then on it meets the same conditions, or closes. Until 27b, an
   installation has either a public Dashboard with the owner's Account alone, or staff Accounts and a
-  private one.
+  private one. Tests on a real server, for each way in:
+  - **with 0.2.14:** an installation of 0.2.13 that is public is updated, restored, and moved, and comes back at
+    its own names each time; another name, a private installation that becomes public, a private one's
+    backup restored as public, and a removed tunnel are refused;
+  - **with 0.2.16:** the same installation closes where a condition isn't met, keeps its settings and works
+    inside the building, and stays open where all are met.
 - **Four tasks come before something they need by their own entries.** Two are only cut into independent
   parts. Two need a decision first, and nothing of them is built before it is accepted:
 
@@ -1438,6 +1445,16 @@ CI-harness check until the harness exists.
 - **It has to keep** what [ADR 0160 §4](../architecture/decisions/0160-people-and-roster-come-first-on-the-way-to-0-3-0.md#4-recovery-never-stands-in-for-keyholders)
   says about recovery, and says who agrees when somebody asks for their own access to people's
   information, ordinary information included (ADR 0154 §5).
+- **It names these recovery tests,** which 25 and 26c build. After a restore, none of these people counts as a
+  keyholder, and one who counts together with one who doesn't is never two:
+  - somebody who was a keyholder at the last anchor, or where the copies part, and was removed, replaced or
+    suspended later, in every copy or in only one of two that contradict each other;
+  - somebody whose removal may be among entries that were lost with the server;
+  - somebody whom only a disputed part names as a keyholder.
+
+  With fewer than two, no permanent administration and no access to protected content comes back. Temporary
+  administration can't start the naming of keyholders alone, choose who takes part, or bring in anyone who
+  then approves its permanence.
 - **Resolves:** the open questions and conflicts in D7, with the amendments it lists. It names which
   accepted ADRs it amends or supersedes in part. Accepted ADRs are never edited to fit.
 - **Areas:** documentation only: an ADR with its design companion, as ADR 0097 has.

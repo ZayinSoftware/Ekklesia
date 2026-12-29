@@ -20,7 +20,8 @@
   - **Amended by [0136](0136-one-installation-in-charge-move-cancel-and-return.md) (2026-12-25):** a
     cancelled move lifts the fence that it made itself (§8).
   - **Amended by [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) (2026-12-28):**
-    until ADR 0161 is built, no supported installation opens a public path to the Dashboard (0160 §3).
+    until ADR 0161 is built, no supported installation opens a new public path to the Dashboard. One
+    that is public already keeps its own until then (0160 §3).
 - Date: 2026-12-04
 - Builds on [0104](0104-installer-networking-proxy-paths-and-exposure.md):
   - §3, C2 as its own capability;

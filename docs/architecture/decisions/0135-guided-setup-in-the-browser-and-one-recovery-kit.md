@@ -14,7 +14,8 @@
     kit's wording, six backup states with a reminder that stays, the design kept, and every changed
     decision named. §3 to §7, §9 and §12 answer them.
   - **Amended by [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) (2026-12-28):**
-    until ADR 0161 is built, setup doesn't offer *Anywhere* (§6; 0160 §3).
+    until ADR 0161 is built, setup doesn't offer *Anywhere* to a new installation (§6). One that is
+    public already keeps its address until then (0160 §3).
 - Date: 2026-12-25
 - **Amends:**
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) **§3** (a terminal or an answers
