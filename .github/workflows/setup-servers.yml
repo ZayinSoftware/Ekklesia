@@ -27,8 +27,6 @@ jobs:
       matrix:
         run:
           - replace
-          - move
-          - upgrade
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     permissions:
