@@ -204,6 +204,7 @@ Usage: ekklesia-install verify-release --release VERSION --into DIRECTORY [--ans
        ekklesia-install maintenance kit [--answers FILE] [--instance NAME] [--kit FILE]
        ekklesia-install maintenance share --answers FILE [--instance NAME]
        ekklesia-install maintenance leave-share [--answers FILE] [--instance NAME] [--confirm NAME]
+                        [--share-gone]
        ekklesia-install maintenance modules [--answers FILE] [--instance NAME]
        ekklesia-install restore --answers FILE --mode proof|takeover [--run RUN] [--plan]
                         [--even-if-running]
@@ -20382,8 +20383,10 @@ remove_other_kit_records() {
 #   - `maintenance leave-share`: the backups go to another place from now on, or this one is gone. The
 #     installation then has no backup share, as one installed with BACKUP_SHARE=later, and an install run
 #     sets up the next, with new repositories and a new kit. Nothing on the share is removed, and its kit
-#     keeps opening it. What this host had for it goes: its timers, the backup service, the mount, and the
-#     keys and the login it was opened with.
+#     keeps opening it. The share holds this server's last claim first, and until that counts nothing is
+#     changed; only one that is gone for good, which a person has to say (--share-gone), gets none. Then
+#     what this host had for it goes: its timers, the backup service, the mount, and the keys and the login
+#     it was opened with.
 # <ETC_ROOT>/<instance>/backup-places has one line for each share that was left, `<at> <share> <computer>
 # <kit>`, tab separated, and is in every backup, so what is still there is not forgotten.
 
@@ -20425,8 +20428,54 @@ take_claims_lock() {
 place_is_ours() {
   backups_set_up && [[ -f "$1/ekklesia-backups$(backup_repository_path data)/keys/$(recorded_recovery data-key)" ]]
 }
-# share_is_ours <share> <credentials file>: so is that one, the client requires encryption, and the login
-# may write. Tried on a mount of its own, beside the one in use.
+# place_lacks: what is not where the share is mounted now (claims_root), of all this installation has on its
+# backup place, or nothing when it is the place: each repository, opened with this host's key and known by
+# its own identifier; the newest backup and the newest copy of the checkpoints in them; what the recovery kit
+# opens; and no fewer claims than were read here before. A copy that is older, or not all there, is not it.
+place_lacks() {
+  local repository id run snapshot field highest directory
+  for repository in "${BACKUP_REPOSITORIES[@]}"; do
+    id="$(restore_repository_identity "$(cat -- "$(backup_credentials "$repository")/key")" "$(backup_rest_user "$repository")")" || id=""
+    if [[ ! "$id" =~ ^[0-9a-f]{64}$ || "$id" != "$(recorded_repository "$repository")" ]]; then
+      printf 'its %s repository' "$repository"
+      return 0
+    fi
+  done
+  read -r run _ <<<"$(marker_get "$(backup_status_file)" last-success)" || true
+  if [[ -n "$run" ]]; then
+    id="$(restore_restic "$(cat -- "$(backup_credentials data)/key")" "$(backup_computer)" \
+      snapshots --json --tag "ekklesia-run=${run}" 2>/dev/null)" || id=""
+    if [[ "$id" != *'"id"'* ]]; then
+      printf 'its newest backup, run %s' "$run"
+      return 0
+    fi
+  fi
+  snapshot="$(marker_get "$(anchors_status_file)" snapshot)"
+  if [[ -n "$snapshot" && ! -f "$(share_repository_directory anchors)/snapshots/${snapshot}" ]]; then
+    printf 'the newest copy of its audit checkpoints'
+    return 0
+  fi
+  for field in data-key anchors-key; do
+    if [[ ! -f "$(share_repository_directory "${field%-key}")/keys/$(recorded_recovery "$field")" ]]; then
+      printf "the recovery kit's key of its %s repository" "${field%-key}"
+      return 0
+    fi
+  done
+  directory="$(keys_repository_directory)"
+  if [[ ! -f "$directory/config" || ! -f "$directory/keys/$(recorded_recovery keys-key)" ||
+    ! -f "$directory/snapshots/$(recorded_recovery snapshot)" ]] || ! kit_record_there; then
+    printf 'what its recovery kit opens'
+    return 0
+  fi
+  highest="$(recorded_claims highest)"
+  if claims_expected && { ! claims_read || ((claim_highest < ${highest:-0})); }; then
+    printf 'its newest note of which server is in charge'
+  fi
+}
+
+# share_is_ours <share> <credentials file>: that one is this installation's own place, whole, the client
+# requires encryption, and the login may write. Tried on a mount of its own, beside the one in use, which
+# nothing of this touches.
 share_is_ours() (
   trap 'claims_close || true' EXIT
   claims_mount "$1" "$2" ||
@@ -20434,6 +20483,10 @@ share_is_ours() (
   place_is_ours "$claims_root" ||
     die "this installation's backups are not on that share. For another place, leave the one there is first (ekklesia-install maintenance leave-share); nothing was changed."
   backup_mount_point() { claims_mount_point; }
+  restore_mount_point() { claims_mount_point; }
+  lacks="$(place_lacks)" || lacks="everything of it"
+  [[ -z "$lacks" ]] ||
+    die "that share holds only a part, or an older copy, of this installation's backups: ${lacks} is not there, or could not be read. The backups go on where they are. Nothing was changed."
   # A full one is still this installation's: its login can be changed before there is room again.
   said="$(backup_share_write_check)" && [[ -z "$said" || "$said" == full ]] ||
     die "a file could not be written to the backup share and removed again. Give its account permission to change files there; nothing was changed."
@@ -20499,8 +20552,51 @@ command_maintenance_share() {
 # saved_answers_set <key> <value>: one of the answers the installation was last installed with.
 saved_answers_set() { env_set "$1" "$2" <"$(saved_answers_file)" | write_file "$(saved_answers_file)" 600 root:root; }
 
+# share_answers: the backup share is mounted, and its server says now what is there.
+share_answers() {
+  claims_share_mounted &&
+    timeout -k 5 "$CLAIMS_READ_SECONDS" find "$(backup_mount_point)" -mindepth 1 -maxdepth 1 -print >/dev/null 2>&1
+}
+
+# leave_stop: another server is in charge, so this one stops for it, and leaves nothing.
+leave_stop() {
+  release_anchors_lock
+  claims_stop
+  die "$(claims_elsewhere_words) It is offline now, and nothing on it was deleted."
+}
+
+# leave_told <the next share>: the share holds this server's last claim there, `left`. Whoever restores from
+# it later is told by that, and nothing here looks at it any more, so nothing is detached before that claim
+# counts and nothing above it is open (ADR 0136 §1). Fails when there is no telling it: claims are not kept
+# yet, or a person who knows says that the share is gone for good (--share-gone). One that answers is told,
+# whatever was said of it. Dies, with nothing changed, when neither is so.
+share_gone=0
+leave_told() {
+  local status=0 stays="The backups stay where they are, and nothing was changed."
+  claims_expected || return 1
+  if ! share_answers; then
+    ((share_gone)) ||
+      die "the backup share doesn't answer, so it can't be told that the backups go elsewhere, and it can't be told from it whether this server is still in charge. Turn the share on, then run this again; when it is gone for good, run this with --share-gone. ${stays}"
+    return 1
+  fi
+  claims_check
+  case "$claims_verdict" in
+  elsewhere) leave_stop ;;
+  none | damaged)
+    die "the backup share no longer shows that this server is in charge. Run ekklesia-install install first, which looks into it. ${stays}"
+    ;;
+  esac
+  [[ "$claims_verdict" == here ]] && claims_held ||
+    die "it can't be told from the backup share whether this server is still in charge. Check the share, then run this again. ${stays}"
+  [[ "${claim[reason]}" != left ]] || return 0
+  claims_make in-charge left - "$1" || status=$?
+  ((status != 3)) || leave_stop
+  ((status == 0)) ||
+    die "the backup share could not be told that the backups go elsewhere. It may be full, or its login may not change files there. Put that right, then run this again. ${stays}"
+}
+
 command_maintenance_leave_share() {
-  local typed="${confirm_name:-}" at share computer kit unit status next="${answers[BACKUP_SHARE]-}"
+  local typed="${confirm_name:-}" at share computer kit unit told=yes next="${answers[BACKUP_SHARE]-}"
   place_ready leaving
   if ! backup_configured && [[ "$(recorded_leaving state)" != leaving ]]; then
     say "Instance ${instance} has no backup share. Nothing was changed."
@@ -20525,37 +20621,32 @@ command_maintenance_leave_share() {
       kit="$(recorded_recovery kit)"
       kit="${kit:-records}"
     fi
-    printf 'state=leaving\nat=%s\nshare=%s\ncomputer=%s\nkit=%s\nnext-kit=%s\nnext=%s\n' "$(now_moment)" "$share" \
-      "$(backup_computer)" "$kit" "$(($(kit_number_here) + 1))" "$next" |
+    take_anchors_lock
+    take_claims_lock
+    answers[BACKUP_SHARE]="$share"
+    leave_told "$next" || told=no
+    fault_point maintenance leave-told
+    printf 'state=leaving\nat=%s\nshare=%s\ncomputer=%s\nkit=%s\nnext-kit=%s\ntold=%s\n' "$(now_moment)" "$share" \
+      "$(backup_computer)" "$kit" "$(($(kit_number_here) + 1))" "$told" |
       write_file "$(leaving_file)" 600 root:root
+  else
+    take_anchors_lock
+    take_claims_lock
   fi
   at="$(recorded_leaving at)" share="$(recorded_leaving share)" computer="$(recorded_leaving computer)" kit="$(recorded_leaving kit)"
-  remove_maintenance_units
-  take_anchors_lock
-  take_claims_lock
   if backup_configured; then
     answers[BACKUP_SHARE]="$share"
-    # Word for a restore from there: newer backups are elsewhere. A share that is gone gets none.
-    claims_root="$(backup_mount_point)"
-    status=0
-    if ! claims_expected || ! claims_share_mounted || ! claims_read || [[ -z "${claim[number]-}" ]]; then
-      status=1
-    elif ! claims_ours; then
-      status=3
-    elif ! claims_held; then
-      status=1
-    elif [[ "${claim[reason]}" != left ]]; then
-      claims_make in-charge left - "$(recorded_leaving next)" || status=$?
+    # Another server may have taken over since that claim, when this was cut off in between.
+    if claims_expected && share_answers; then
+      claims_check
+      if [[ "$claims_verdict" == elsewhere ]]; then
+        rm -f -- "$(leaving_file)"
+        leave_stop
+      fi
     fi
-    if ((status == 3)); then
-      # Another server took over just now, and nothing would look at the claims any more once this is done.
-      rm -f -- "$(leaving_file)"
-      release_anchors_lock
-      claims_stop
-      die "$(claims_elsewhere_words) It is offline now, and nothing on it was deleted."
-    fi
-    ((status == 0)) ||
+    [[ "$(recorded_leaving told)" == yes ]] ||
       note "the share could not be told that the backups go elsewhere from now on. Whoever restores from it later is not warned that there are newer ones."
+    remove_maintenance_units
     fault_point maintenance leave-noted
     remove_backup_service
     unit="$(recorded_backup unit)"
@@ -29153,6 +29244,10 @@ main() {
     --even-if-running)
       [[ "$command" == restore ]] || usage
       restore_even_if_running=1
+      ;;
+    --share-gone)
+      [[ "$command $subject" == "maintenance leave-share" ]] || usage
+      share_gone=1
       ;;
     --old-server-off)
       [[ "$command" == install || "$command" == upgrade || "$command" == move ]] || usage

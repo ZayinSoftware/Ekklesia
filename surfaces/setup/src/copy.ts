@@ -115,6 +115,10 @@ export const PROBLEM: Readonly<Partial<Record<SetupProblem, ProblemCopy>>> &
     advice: "Make one first: the new server opens the backups with it.",
     title: "There is no recovery kit yet",
   },
+  "old-place": {
+    advice: "Turn it on, so it can be told that backups go elsewhere.",
+    title: "The old backup place doesn't answer",
+  },
   place: {
     advice: "Check that it's on, or choose another place.",
     title: "The backup place isn't ready",

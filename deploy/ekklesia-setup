@@ -201,7 +201,7 @@ setup_refuse() { # <problem> [<name> <text> ...]
 
 # Every request there is, each with a function of its own below. packages/setup-link/src/requests.ts has
 # their fields. `paired` is the connector's own, and the others are the page's.
-readonly REQUESTS="paired reach cloudflare router ports storage backups no-backups account kit kept code again certificate leave find older run old switched-off anyway restore network own token owner owner-kit move home"
+readonly REQUESTS="paired reach cloudflare router ports storage backups no-backups account kit kept code again certificate leave find older run old switched-off anyway restore network own token owner owner-kit move home place-gone"
 
 declare -A asked=()
 
@@ -1385,6 +1385,17 @@ request_again() {
   fi
 }
 
+# The backup place that is left is gone for good, as the person says: it goes on without telling it.
+request_place_gone() {
+  [[ "$(setup_fact stage) $(setup_fact job) $(setup_fact problem)" == "stopped place old-place" ]] || {
+    setup_refuse stage
+    return 0
+  }
+  setup_asked_for || return 0
+  setup_facts_set change gone
+  request_again
+}
+
 # What each device has to trust once (ADR 0112 §3a): the installation's own public certificate, and
 # never its key.
 request_certificate() {
@@ -2200,14 +2211,15 @@ setup_install() { setup_run_installer "$1" install --answers "$(setup_answers_fi
 # already, its login is changed first, and then the kit. Another place is an install run's, once the one
 # before is left.
 setup_place() {
-  local -a kit=()
+  local -a kit=() gone=()
   if [[ "$(setup_fact change)" == same ]]; then
     setup_run_installer /dev/null maintenance share --answers "$(setup_place_answers)" &&
       setup_run_installer /dev/null maintenance kit --instance "$instance" --kit "$(setup_kit)"
     return
   fi
   if [[ "$(setup_fact change)" != left ]]; then
-    setup_run_installer /dev/null maintenance leave-share --answers "$(setup_place_answers)" --confirm "$instance" || return $?
+    [[ "$(setup_fact change)" != gone ]] || gone=(--share-gone)
+    setup_run_installer /dev/null maintenance leave-share --answers "$(setup_place_answers)" --confirm "$instance" "${gone[@]}" || return $?
     setup_facts_set change left
   fi
   [[ ! -f "$(setup_kit)" ]] || kit=(--kit "$(setup_kit)")
@@ -2293,6 +2305,11 @@ setup_worked() {
   # The old server was to stop by itself, and did not say that it has (claims_take_over).
   if [[ "$job" == takeover && "$reason" == *" gave no word that it has stopped"* ]]; then
     setup_facts_set stage stopped old silent heard "" problem running details ""
+    return 0
+  fi
+  # The place that is left has to be told first, and only a person knows of one that it is gone for good.
+  if [[ "$job" == place && "$reason" == *"the backup share doesn't answer, so it can't be told"* ]]; then
+    setup_facts_set stage stopped problem old-place details ""
     return 0
   fi
   setup_facts_set stage stopped problem "$(setup_problem "$(setup_fact step)" "$job")" details "$reason"

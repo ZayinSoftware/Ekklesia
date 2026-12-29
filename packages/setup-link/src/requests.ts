@@ -114,6 +114,8 @@ export type SetupRequest =
   | { readonly ask: "owner-kit"; readonly what: OwnersWork; readonly code: string }
   /** The move that was looked at: the last backup, and offline (ADR 0136 §3). */
   | { readonly ask: "move" }
+  /** The backup place that is left doesn't answer, and the person says that it is gone for good. */
+  | { readonly ask: "place-gone" }
   /** Not now: back to what this server can do. */
   | { readonly ask: "home" };
 
@@ -211,6 +213,7 @@ const REQUESTS: Readonly<Record<SetupRequest["ask"], Fields>> = {
   own: {},
   owner: { email: line(254), password: line(1024), what: isOwnersWork },
   "owner-kit": { code: isCode, what: isOwnersWork },
+  "place-gone": {},
   ports: { address: isWebAddress },
   reach: { reach: isReach },
   restore: {},
@@ -306,6 +309,7 @@ const PROBLEMS = [
   "download",
   "health",
   "interrupted",
+  "old-place",
   "password",
   "place",
   "router",

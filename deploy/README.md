@@ -1055,10 +1055,12 @@ sudo deploy/ekklesia-install maintenance share --answers new-login.env   # BACKU
 sudo deploy/ekklesia-install maintenance kit --instance main
 ```
 
-The first tries them beside the mount in use, and changes nothing unless this installation's own
-repositories are there and the login can write. Then it mounts the share with them and starts the backup
-service again. Backups go on in the same repositories, and the recovery kit opens them as before. Its
-page still says the old login, so make a new kit.
+The first tries them beside the mount in use, and changes nothing unless all of this installation's place
+is there: each of its repositories, by its identity and with this host's keys, its newest backup, what its
+recovery kit opens, its newest note of which server is in charge, and a login that can write. A share with
+only a part of it, or an older copy, is refused by name, and the backups go on where they are. Then it
+mounts the share with them and starts the backup service again. Backups go on in the same repositories, and
+the recovery kit opens them as before. Its page still says the old login, so make a new kit.
 
 **Another place, or this one is gone:**
 
@@ -1075,8 +1077,15 @@ sudo deploy/ekklesia-install install --answers answers.env               # with 
 - **The next place starts anew,** with its own repositories, a new recovery kit with the next number, a
   first backup and its check. The protections recorded for the old storage are not the new one's: record
   them again (`confirm backup-storage`).
-- **A restore from the old place later is told** that there are newer backups elsewhere, by a last claim
-  there ([Which server is in charge](#which-server-is-in-charge)). A share that is gone can't be told.
+- **The old share is told first,** by a last claim there
+  ([Which server is in charge](#which-server-is-in-charge)), so a restore from it later knows that there
+  are newer backups elsewhere. Until that claim is known to count, nothing on this host changes: the share
+  stays mounted, and this server keeps looking there for who is in charge. A share that answers but can't be
+  told, because its claims can't be read, it is full or its login may not write, refuses the command until
+  that is put right. If its claims say another server is in charge, this one stops for it.
+- **A share that is gone for good can't be told.** While it doesn't answer, the command refuses too, since
+  it may only be switched off. Add `--share-gone` when it is not coming back; on the setup page that is
+  *It's gone for good*. The option changes nothing for a share that answers.
 
 Either command runs under the instance's lock. Interrupted, run the same one again.
 

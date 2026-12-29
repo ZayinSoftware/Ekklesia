@@ -108,6 +108,16 @@ function StoppedScreen(props: SetupScreensProps): ReactElement {
             {other}
           </Button>
         )}
+        {problem === "old-place" && (
+          <Button
+            disabled={asking}
+            onClick={() => void send({ ask: "place-gone" })}
+            size="lg"
+            variant="quiet"
+          >
+            It's gone for good
+          </Button>
+        )}
         {props.state.home && <Home ask={props.ask} />}
       </Actions>
     </Step>

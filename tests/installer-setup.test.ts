@@ -3082,6 +3082,50 @@ printf '${AT}\\t//192.168.1.40/backups\\tchurch-server\\t1\\n' >"$WORK/etc/backu
       expect(await everything()).not.toContain(PASSWORD);
     });
 
+    it("goes on without the one before only when a person says that it is gone", async () => {
+      await state("stage=backups", ...CHANGES);
+      expect(await asks(NEXT)).toEqual({ ok: true });
+      expect(await asks({ ask: "place-gone" })).toEqual({ ok: false, problem: "stage" });
+      await kept();
+      const says = (words: string) =>
+        installer(
+          `echo "$*" >>"${work}/ran"`,
+          `[[ "$*" != *leave-share* || "$*" == *--share-gone ]] || { echo "ekklesia-install: ${words}" >&2; exit 1; }`,
+        );
+      // One that answers and takes no word: nothing on the page goes round it.
+      await says(
+        "the backup share could not be told that the backups go elsewhere. It may be full.",
+      );
+      expect(await works("place", "", "installed=yes", "change=another")).toMatchObject({
+        change: "another",
+        problem: "backups",
+        stage: "stopped",
+      });
+      expect(await asks({ ask: "place-gone" })).toEqual({ ok: false, problem: "stage" });
+      const silent =
+        "the backup share doesn't answer, so it can't be told that the backups go elsewhere, and more";
+      await says(silent);
+      expect(await works("place", "", "installed=yes", "change=another")).toMatchObject({
+        change: "another",
+        problem: "old-place",
+        stage: "stopped",
+      });
+      await rm(path.join(work, "ran"));
+      // Only an owner says so, and it is asked again when that is long ago.
+      await rm(path.join(work, "run", "proof"));
+      expect(await asks({ ask: "place-gone" })).toMatchObject({ ok: false, problem: "owner" });
+      await proved("place");
+      await state("stage=stopped", "problem=old-place", "change=another", ...CHANGES);
+      expect(await asks({ ask: "place-gone" })).toEqual({ ok: true });
+      expect(await shown()).toMatchObject({ change: "gone", stage: "working" });
+      expect(await works("place", "", "installed=yes", "change=gone")).toMatchObject({
+        change: "left",
+      });
+      expect((await ran())[0]).toBe(
+        `maintenance leave-share --answers ${work}/home/place.answers --confirm main --share-gone`,
+      );
+    });
+
     it("goes on where it stopped, and says when it can be left as it is", async () => {
       await state("stage=backups", ...CHANGES);
       expect(await asks(NEXT)).toEqual({ ok: true });
