@@ -35,7 +35,7 @@ and serves until it is stopped. The same control methods are called with `POST
 ## What it models
 
 - **Five hosts**, each on its own loopback listener: the API, the upload host, the web host (release
-  downloads and Git over HTTP), the object host that a download redirects to, and the Actions OIDC
+  downloads, the front page, `releases/latest`, and Git over HTTP), the object host that a download redirects to, and the Actions OIDC
   provider.
 - **Who may do what.** Anonymous callers, users (collaborators by role, and organization owners),
   GitHub App installation tokens, and workflow job tokens (`GITHUB_TOKEN`). The refusals have
