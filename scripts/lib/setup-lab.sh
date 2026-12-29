@@ -15,7 +15,7 @@
 # can't be opened. Nothing of an installation is stood in for, and nothing is changed on a server except
 # through setup or its installer, or by a power cut. Where that isn't so, the run says it.
 #
-# Needs root, KVM, Docker, qemu-system-x86_64, qemu-img, genisoimage and ssh. Everything has this run's
+# Needs root, KVM, Docker, qemu-system-x86_64, qemu-img, genisoimage, ssh and jq. Everything has this run's
 # project name and is removed at the end; what is kept is in "$lab_evidence". LAB_LOCAL is a file with
 # other functions or values than these, for a computer that is not like CI's: without KVM, say, or one
 # that reaches the internet through a proxy.
@@ -25,6 +25,8 @@ lab_server_digest=ce8aacfc51dca2628edf87901336f21d0443bb9961d8523e727f33d76c2c77
 # TEST-ONLY. What person.mjs knows of the storage, with a quote and a comma as people's have.
 lab_login=keeper
 lab_password='maple, orbit "tin"'
+# What was shown or typed on the way, besides: each pairing code, and a later password of the storage's.
+lab_said_aloud=()
 declare -A lab_address=() lab_pid=() lab_reads=()
 # Names that the church's own DNS has, and the server each leads to.
 declare -A lab_names=()
@@ -45,7 +47,7 @@ lab_begin() {
   lab_repository="$1"
   lab_evidence="$2"
   [[ "$(id -u)" == 0 ]] || lab_fail "run this as root."
-  for tool in docker qemu-system-x86_64 qemu-img genisoimage ssh ssh-keygen curl; do
+  for tool in docker qemu-system-x86_64 qemu-img genisoimage ssh ssh-keygen curl jq; do
     command -v "$tool" >/dev/null || lab_fail "${tool} is required."
   done
   [[ -f "${lab_repository}/surfaces/setup/dist/page/index.html" ]] ||
@@ -267,10 +269,12 @@ lab_setup() {
   local from=/dev/null
   lab_say "The setup line on $1"
   [[ -z "${2-}" ]] || start=(bash) from="${lab_repository}/setup"
-  lab_run "$1" "${start[*]}" <"$from" | tee -a "$shown"
-  lab_link="$(grep -o 'https://[^ ]*#[^ ]*' "$shown" | tail -1)"
-  lab_shown_code="$(sed -n 's/^  Code  //p' "$shown" | tail -1)"
+  # The code is for whoever stands before the screen, and no record of this run has it.
+  lab_run "$1" "${start[*]}" <"$from" | tee "$lab/shown" | sed 's/^  Code  .*/  Code  (shown)/' | tee -a "$shown"
+  lab_link="$(grep -o 'https://[^ ]*#[^ ]*' "$lab/shown" | tail -1)"
+  lab_shown_code="$(sed -n 's/^  Code  //p' "$lab/shown" | tail -1)"
   [[ -n "$lab_link" && -n "$lab_shown_code" ]] || lab_fail "setup didn't open on $1."
+  lab_said_aloud+=("$lab_shown_code")
 }
 
 # lab_github <published version>: GitHub, as a server would find it if the commit under test were released
@@ -344,6 +348,45 @@ lab_storage_address() {
   docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "${lab_project}-storage"
 }
 
+# lab_storage_password <password>: from now on that is the login's on the storage, and the old one no more.
+lab_storage_password() {
+  printf '%s\n%s\n' "$1" "$1" | docker exec --interactive "${lab_project}-storage" smbpasswd -s "$lab_login" >/dev/null
+  lab_said_aloud+=("$1")
+}
+
+# lab_node <script> [argument ...]: one of this commit's, with the kits that were saved in /kits.
+lab_node() {
+  docker run --rm --init --user 1000:1000 --label "${EKKLESIA_CI_LABEL}=${lab_project}" \
+    --volume "${lab_repository}:${lab_repository}:ro" --volume "$lab/kits:/kits:ro" --workdir "$lab_repository" \
+    "$lab_browser" node "$@"
+}
+
+# lab_paper <kit>: prints the kit in "$lab/kits/<kit>.pdf", and says in <kit>.txt what its page shows. The
+# paper has nothing of what the file carries for a computer, and that is looked at. For somebody who has only
+# the paper; lab_node says whether it shows what the file has.
+lab_paper() {
+  docker exec --interactive "${lab_project}-storage" bash -euo pipefail -c '
+    umask 077; at="$(mktemp -d)"; trap "rm -rf -- \"$at\"" EXIT; cat >"$at/kit"
+    grep -aq "^%recovery-kit-v1 " "$at/kit"; pdftocairo -pdf "$at/kit" "$at/paper"
+    if grep -aq "recovery-kit" "$at/paper"; then echo "the paper carries what the file does" >&2; exit 1; fi
+    pdftotext -layout "$at/paper" -' <"$lab/kits/$1.pdf" >"$lab/kits/$1.txt" || lab_fail "the kit could not be printed."
+  lab_node surfaces/setup/scripts/paper.mjs "/kits/$1.txt" "/kits/$1.pdf" || lab_fail "the kit's page is not right."
+}
+
+# lab_known: everything that was typed, shown or saved so far and no server may keep in the open, one a line.
+# Kits and codes are here as a page writes them, too, in their groups and without.
+lab_known() {
+  printf '%s\n' "$lab_password" 'seven quiet lanterns' "${lab_said_aloud[@]}" "${lab_said_aloud[@]//-/}"
+  # shellcheck disable=SC2016 # JavaScript's.
+  lab_node --input-type=module --eval '
+    import { readdirSync, readFileSync } from "node:fs";
+    import { readRecoveryKitFile } from "./packages/setup-link/dist/index.js";
+    for (const file of readdirSync("/kits").filter((name) => name.endsWith(".pdf"))) {
+      const { code } = readRecoveryKitFile(readFileSync(`/kits/${file}`));
+      console.log(`${code}\n${code.match(/.{4}/g).join("-")}`);
+    }'
+}
+
 # lab_person <device> <what to do> [option ...]: see surfaces/setup/scripts/person.mjs. Names of the
 # church's that the network answers to, `lab_reads`, are what the phone knows.
 lab_person() {
@@ -364,10 +407,10 @@ lab_person() {
 # lab_wait <minutes> <what for> <command ...>: until it is so. While somebody is at a phone beside this
 # (`person`, the process of the function that calls it), only as long as they go on.
 lab_wait() {
-  local end=$((SECONDS + $1 * 60 * lab_patience)) what="$2"
+  local end=$((SECONDS + $1 * 60 * lab_patience)) what="$2" lab_said=""
   shift 2
   until "$@"; do
-    ((SECONDS < end)) || lab_fail "this didn't happen: ${what}"
+    ((SECONDS < end)) || lab_fail "this didn't happen: ${what}${lab_said:+ (${lab_said})}"
     [[ -z "${person-}" ]] || kill -0 "$person" 2>/dev/null || lab_fail "nobody goes on, so this won't happen: ${what}"
     sleep "${lab_pause:-5}"
   done

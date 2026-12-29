@@ -2,8 +2,8 @@
 # shellcheck disable=SC2016 # the single-quoted scripts below run on the servers, or in their containers
 # The guided setup's acceptance runs (ADR 0135, ADR 0136): a church sets up a server, loses it or leaves
 # it, and has everything back, on virtual servers with their own systems, a storage machine, and a phone
-# that drives the real pages. What a page says is done is then looked for underneath: in the database,
-# in what runs, and in what the network answers.
+# that drives the real pages. What a page says is done is then looked for underneath: in the database and
+# the object storage, in what runs, and in what the network answers (scripts/lib/setup-lab-proofs.sh).
 #
 #   pnpm --filter "@ekklesia/setup..." run build
 #   sudo bash scripts/test-setup-servers.sh replace | move | upgrade
@@ -13,11 +13,12 @@
 #             that. Then the server is destroyed. A new one refuses the old kit and brings the backup
 #             back from the new one alone, its power fails too, and what is there is exactly what the
 #             backup had. The old server, switched on after all, stops by itself, and then takes its
-#             place again, with the code typed from paper. Last, it is lost too, and a backup from before
-#             the new kit comes back on the second.
+#             place again, for somebody who has nothing but the kit's printed page. Last, it is lost too,
+#             and a backup from before the new kit comes back on the second.
 #   move      A server is set up without backups, and updates itself meanwhile. Backups are set up later,
-#             from the Dashboard, then get a new recovery kit, and another place. Everything moves to a
-#             new server, whose power fails halfway; the move is cancelled, and the old server goes on.
+#             from the Dashboard, then get a new recovery kit, another place, and another password there.
+#             Everything moves to a new server, whose power fails halfway; the move is cancelled, and the
+#             old server goes on.
 #             The new one, on again, takes nothing over. The second move brings it what was added in
 #             between, at another web address, and the old one stays off after its power fails. Last, the
 #             new one can't reach the storage any more and goes on: the old one refuses while it answers,
@@ -46,6 +47,8 @@ cd "$repository_root"
 source "$repository_root/scripts/lib/ci-project.sh"
 # shellcheck source=scripts/lib/setup-lab.sh
 source "$repository_root/scripts/lib/setup-lab.sh"
+# shellcheck source=scripts/lib/setup-lab-proofs.sh
+source "$repository_root/scripts/lib/setup-lab-proofs.sh"
 
 passes=0
 pass() {
@@ -82,20 +85,6 @@ SQL
   (($(wc -l <"$2") > 100)) || lab_fail "the database of $1 could not be read."
 }
 
-# same_data <what> <rows before> <rows after>: nothing that was there is missing.
-same_data() {
-  local missing
-  missing="$(LC_ALL=C comm -23 "$2" "$3" | cut -c1-300)"
-  [[ -z "$missing" ]] || {
-    echo "$missing" >&2
-    lab_fail "$1: $(wc -l <<<"$missing") rows are missing, or not as they were."
-  }
-  pass "$1: all $(wc -l <"$2") rows are there"
-}
-
-# running <server>: what of the installation runs there. Setup and its builder are not the installation.
-running() { lab_run "$1" 'docker ps --format "{{.Names}}" | grep "^ekklesia-main" || true' </dev/null; }
-
 # is_off <server>: it says itself that it has stopped, and nothing of the installation runs there. While it
 # is still starting, nothing runs there either.
 is_off() {
@@ -104,17 +93,11 @@ is_off() {
 }
 
 # in_charge <server> <name>: the one that answers there, and it is well.
-unwell() {
-  lab_run "$1" 'here="$(docker ps --format "{{.Names}}" | sed -n "s/-postgres-1$//p")"
-    docker ps --all --format "{{.Names}} {{.Status}}" | grep "^${here:-ekklesia-main}[-_]" |
-    grep -v "(healthy)\|Exited (0)\|Up [^(]*$" || true' </dev/null
-}
 answers() { [[ "$(lab_find "$2")" == "${lab_address[$1]}" ]]; }
-is_well() { [[ -n "$(running "$1")" && -z "$(unwell "$1")" ]]; }
 in_charge() {
   lab_wait 10 "$1 answers to $2" answers "$1" "$2"
   lab_wait 10 "everything on $1 runs" is_well "$1"
-  pass "$1 answers to $2, and everything on it runs"
+  pass "$1 answers to $2, every service on it runs, and its Doctor finds it ready"
 }
 
 # protected <server>: its backups are, as the Dashboard judges it (core/src/diagnostics/backup-state.ts): one
@@ -128,40 +111,17 @@ protected() {
 }
 
 # closed <server>: setup is gone, and nothing answers where it was.
-is_closed() { ! lab_run "$1" 'ss -Hlntu | grep -q ":8443 " || docker ps --format "{{.Names}}" | grep -qx ekklesia-setup' </dev/null; }
 closed() {
   lab_wait 5 "setup closes on $1" is_closed "$1"
-  pass "setup closed on $1, and nothing answers there"
+  pass "setup closed on $1, and nothing listens there"
 }
 
-# no_secrets <server>: none of what was typed or made is in a log, a report, or a program's arguments.
-# An access key's own name is no secret: the object storage says whose it is.
-no_secrets() {
-  local found
-  found="$({
-    printf '%s\n' "$lab_password" 'seven quiet lanterns'
-    for kit in "$lab"/kits/*.pdf; do lab_kit_code "$kit"; done
-  } | lab_run "$1" '
-    cat >/run/needles
-    grep -hv "^\(S3_ACCESS_KEY\|AWS_ACCESS_KEY_ID\)=" /etc/ekklesia/main/env/*.env |
-      sed -n "s/^[A-Z_]*\(PASSWORD\|SECRET\|KEY\)[A-Z_]*=//p" | tr -d "\"" | awk "length > 12 && !/^\//" >>/run/needles
-    journalctl --no-pager | grep -qFf /run/needles && echo the journal
-    grep -rlFf /run/needles /var/lib/ekklesia-setup/logs /var/log 2>/dev/null
-    for one in $(docker ps --all --quiet); do
-      docker logs "$one" 2>&1 | grep -qFf /run/needles && docker inspect --format "the log of {{.Name}}" "$one"
-    done
-    ps -eo args | grep -v "grep -" | grep -qFf /run/needles && echo the arguments of a program
-    rm -f /run/needles; true')"
-  [[ -z "$found" ]] || lab_fail "a secret is where it doesn't belong on $1: ${found}"
-  pass "no password, kit or key in what $1 keeps of it"
-}
-lab_kit_code() {
-  docker run --rm --volume "${repository_root}:${repository_root}:ro" --volume "$lab/kits:/kits:ro" "$lab_browser" \
-    node --input-type=module --eval "
-      import { readFileSync } from 'node:fs';
-      import { readRecoveryKitFile } from '${repository_root}/packages/setup-link/dist/index.js';
-      const { code } = readRecoveryKitFile(readFileSync('/kits/$(basename "$1")'));
-      console.log(code + '\n' + code.match(/.{4}/g).join('-'));"
+# gone <name> <another>: nobody answers to that name, asked where somebody does answer to the other.
+gone() {
+  local at
+  [[ -n "$(lab_find "$2")" ]] || lab_fail "nobody answers to $2, so who answers to $1 can't be asked."
+  at="$(lab_find "$1")" || true
+  [[ -z "$at" ]] || lab_fail "$1 still answers, at ${at}."
 }
 
 # backup <server> <name>: one is made. What the server does by itself, such as copying the audit's anchors
@@ -195,15 +155,20 @@ replace() {
 
   lab_say "A church uses it"
   lab_person phone add early --name hope.local --certificate /devices/phone/hope.crt
+  recordings first write early 2
   rows first "$lab/rows-early"
+  recordings first read >"$lab/files-early"
   backup first early
   # The Overview has nothing to say about these backups, so there is no way to setup from there.
   from_dashboard hope.local /devices/phone/hope.crt --settings
   lab_person phone kit --link "$lab_link" --code "$lab_shown_code" --old-kit /kits/kit.pdf --kit /kits/kit-2.pdf
   lab_person phone add late --name hope.local --certificate /devices/phone/hope.crt
+  recordings first write late 2
   rows first "$lab/rows-late"
+  recordings first read >"$lab/files-late"
   backup first late
   lab_person phone add lost --name hope.local --certificate /devices/phone/hope.crt
+  recordings first write lost 1
   no_secrets first
   protected first
 
@@ -222,8 +187,10 @@ replace() {
   in_charge second hope.local
   closed second
   rows second "$lab/rows-second"
+  recordings second read >"$lab/files-second"
   same_data "the newest backup" "$lab/rows-late" "$lab/rows-second"
-  ! grep -q 'Ushers, lost' "$lab/rows-second" || lab_fail "what was added after the backup came back with it."
+  same_objects "the newest backup" "$lab/files-late" "$lab/files-second"
+  no_later lost "$lab/rows-second" "$lab/files-second"
   lab_person phone sign-in --name hope.local --certificate /devices/phone/hope.crt
   no_secrets second
 
@@ -232,13 +199,17 @@ replace() {
   lab_wait 15 "the old server stops by itself" is_off first
   in_charge second hope.local
   pass "the old server stopped by itself"
+  # Whoever does it has the second kit's page, and no file.
+  lab_paper kit-2
   lab_setup first
-  lab_person phone back --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-2.pdf --paper --anyway \
-    --storage church-nas --certificate /devices/phone/hope.crt
+  lab_person phone back --link "$lab_link" --code "$lab_shown_code" --paper /kits/kit-2.txt --anyway \
+    --certificate /devices/phone/hope.crt
   in_charge first hope.local
   lab_wait 15 "the second server stops by itself" is_off second
   rows first "$lab/rows-first"
-  same_data "back on the old server" "$lab/rows-second" "$lab/rows-first"
+  recordings first read >"$lab/files-first"
+  same_data "back on the old server, from paper" "$lab/rows-second" "$lab/rows-first"
+  same_objects "back on the old server, from paper" "$lab/files-second" "$lab/files-first"
   lab_person phone sign-in --name hope.local --certificate /devices/phone/hope.crt
 
   lab_say "That one is lost too, and an older backup is what they want"
@@ -249,12 +220,20 @@ replace() {
     --certificate /devices/phone/hope.crt
   in_charge second hope.local
   rows second "$lab/rows-older"
+  recordings second read >"$lab/files-older"
   same_data "an older backup, from before the second kit" "$lab/rows-early" "$lab/rows-older"
-  ! grep -q 'Ushers, late' "$lab/rows-older" || lab_fail "what is newer than the older backup came back with it."
+  same_objects "an older backup, from before the second kit" "$lab/files-early" "$lab/files-older"
+  no_later late "$lab/rows-older" "$lab/files-older"
+}
+
+# no_later <word> <rows> <files>: nothing that was added under that word, which is newer than the backup.
+no_later() {
+  ! grep -qF "Ushers, $1" "$2" && ! grep -qF "/$1-" "$3" ||
+    lab_fail "what was added after the backup came back with it: $1."
 }
 
 move() {
-  local person="" old
+  local person="" old later_password='harbor 7, "geese"'
   lab_reads[hope.local]=yes
   lab_server first
   lab_code first
@@ -276,7 +255,12 @@ move() {
   lab_person phone place --link "$lab_link" --old-kit /kits/kit-2.pdf --kit /kits/kit-3.pdf \
     --storage "$(lab_storage_address)" --folder office
   backup first office
-  pass "the page set up backups, made a new kit and changed their place"
+  lab_say "The storage's login gets another password"
+  lab_storage_password "$later_password"
+  lab_person phone place --link "$lab_link" --old-kit /kits/kit-3.pdf --kit /kits/kit-4.pdf \
+    --storage "$(lab_storage_address)" --folder office --storage-password "$later_password"
+  backup first login
+  pass "the page set up backups, made a new kit, and changed their place and then its login"
 
   lab_say "It moves, and the new server fails"
   old="$lab_link"
@@ -286,7 +270,7 @@ move() {
   lab_server second
   lab_code second
   lab_setup second
-  lab_person new-phone restore --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-3.pdf \
+  lab_person new-phone restore --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-4.pdf \
     --until "Can't reach the server" &
   person=$!
   lab_reach second restore-database
@@ -296,9 +280,11 @@ move() {
   lab_person phone cancel --link "$old"
   in_charge first hope.local
   lab_person phone add late --name hope.local --certificate /devices/phone/hope.crt
+  recordings first write late 2
   rows first "$lab/rows-late"
+  recordings first read >"$lab/files-late"
   lab_power_on second
-  lab_person new-phone restore --link "$lab_link" --kit /kits/kit-3.pdf --until "The old server is still running"
+  lab_person new-phone restore --link "$lab_link" --kit /kits/kit-4.pdf --until "The old server is still running"
   in_charge first hope.local
   pass "the new server took nothing over from one that was in charge again"
 
@@ -309,15 +295,17 @@ move() {
   lab_power_off first
   lab_power_on first
   lab_reads[grace.local]=yes
-  lab_person new-phone restore --link "$lab_link" --kit /kits/kit-3.pdf \
+  lab_person new-phone restore --link "$lab_link" --kit /kits/kit-4.pdf \
     --new-name grace --certificate /devices/new-phone/grace.crt
   in_charge second grace.local
   closed second
   rows second "$lab/rows-second"
+  recordings second read >"$lab/files-second"
   same_data "the move" "$lab/rows-late" "$lab/rows-second"
+  same_objects "the move" "$lab/files-late" "$lab/files-second"
   lab_person new-phone sign-in --name grace.local --certificate /devices/new-phone/grace.crt
   is_off first || lab_fail "the old server came back by itself."
-  [[ -z "$(lab_find hope.local)" ]] || lab_fail "the old name still answers."
+  gone hope.local grace.local
   pass "the old server stays off, after a power cut too"
   no_secrets second
 
@@ -338,7 +326,7 @@ cut_off() {
   sleep 240
   in_charge "$1" grace.local
   lab_setup "$2"
-  lab_person phone back --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-3.pdf \
+  lab_person phone back --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-4.pdf \
     --until "The other server is still running"
   lab_run "$2" 'grep -qx old=running /var/lib/ekklesia-setup/state' </dev/null ||
     lab_fail "a server that can't read the storage was taken for one that stops by itself."
@@ -346,13 +334,15 @@ cut_off() {
 
   lab_run "$1" "iptables -D OUTPUT -d ${storage} -j DROP && iptables -D FORWARD -d ${storage} -j DROP" </dev/null
   lab_cable "$1" pulled
-  lab_person phone back --link "$lab_link" --kit /kits/kit-3.pdf --until "Is the other server switched off?"
+  lab_person phone back --link "$lab_link" --kit /kits/kit-4.pdf --until "Is the other server switched off?"
   lab_run "$2" 'grep -qx old=silent /var/lib/ekklesia-setup/state' </dev/null || lab_fail "silence was taken for more than it is."
   # The person says that it is, and is wrong.
-  lab_person phone back --link "$lab_link" --kit /kits/kit-3.pdf --certificate /devices/new-phone/grace.crt
+  lab_person phone back --link "$lab_link" --kit /kits/kit-4.pdf --certificate /devices/new-phone/grace.crt
   in_charge "$2" grace.local
   rows "$2" "$lab/rows-back"
+  recordings "$2" read >"$lab/files-back"
   same_data "what the one that was cut off had" "$lab/rows-cut" "$lab/rows-back"
+  same_objects "what the one that was cut off had" "$lab/files-second" "$lab/files-back"
 
   lab_cable "$1" plugged
   lab_wait 15 "$1 stops by itself" is_off "$1"
@@ -398,9 +388,9 @@ upgrade() {
   lab_say "A church uses it for years"
   lab_person phone add early --name hope.example.org --certificate /devices/hope.crt
   fill first
-  recordings first write "$sundays"
-  recordings first read >"$lab/recordings"
-  (($(wc -l <"$lab/recordings") == sundays)) || lab_fail "the recordings could not be read."
+  recordings first write sunday "$sundays"
+  recordings first read >"$lab/files-before"
+  (($(grep -c '^lab-recordings ' "$lab/files-before") == sundays)) || lab_fail "the recordings could not be read."
   rows first "$lab/rows-before"
   backup first before
 
@@ -427,8 +417,9 @@ upgrade() {
     lab_fail "what runs on first is not release ${lab_candidate}."
   in_charge first hope.example.org
   rows first "$lab/rows-upgraded"
-  same_data "the upgrade" "$lab/rows-before" "$lab/rows-upgraded"
-  same_recordings "the upgrade" first
+  recordings first read >"$lab/files-upgraded"
+  same_data "the upgrade" "$lab/rows-before" "$lab/rows-upgraded" more
+  same_objects "the upgrade" "$lab/files-before" "$lab/files-upgraded"
   lab_person phone module calendar "occurrences?from=2026-01-01&to=2026-01-31" --name hope.example.org --certificate /devices/hope.crt
 
   lab_say "The night's backup and the week's check come by themselves"
@@ -455,7 +446,8 @@ upgrade() {
   lab_person phone add late --name hope.example.org --certificate /devices/hope.crt
   rows first "$lab/rows-late"
   backup first late
-  no_secrets first
+  # What the administrator wrote down for the terminal is theirs.
+  no_secrets first /root/share.credentials
 
   lab_say "It burns down"
   lab_power_off first
@@ -469,7 +461,8 @@ upgrade() {
   closed second
   rows second "$lab/rows-second"
   same_data "the backup, on a new server" "$lab/rows-late" "$lab/rows-second"
-  same_recordings "the backup, on a new server" second
+  recordings second read >"$lab/files-second"
+  same_objects "the backup, on a new server" "$lab/files-before" "$lab/files-second"
   lab_person new-phone module calendar "occurrences?from=2026-01-01&to=2026-01-31" --name grace.local --certificate /devices/new-phone/grace.crt
   no_secrets second
 }
@@ -565,7 +558,7 @@ from event
 SQL
 }
 
-# recordings <server> write <how many> | read: see scripts/lib/setup-lab-recordings.mjs.
+# recordings <server> write <word> <how many> | read: see scripts/lib/setup-lab-recordings.mjs.
 recordings() {
   lab_run "$1" "cat >/run/recordings.mjs && here=\"\$(docker ps --format '{{.Names}}' | sed -n 's/-postgres-1\$//p')\" &&
     docker run --rm --network \"\${here}_storage\" --env-file /etc/ekklesia/main/env/ekklesia.env \
@@ -573,10 +566,6 @@ recordings() {
       --volume /run/recordings.mjs:/opt/ekklesia/core/recordings.mjs:ro --workdir /opt/ekklesia/core \
       \"\$(docker inspect --format '{{.Config.Image}}' \"\${here}-api-1\")\" node recordings.mjs ${*:2}" \
     <scripts/lib/setup-lab-recordings.mjs
-}
-same_recordings() { # <what> <server>
-  recordings "$2" read | diff "$lab/recordings" - >&2 || lab_fail "$1: the recordings are not as they were."
-  pass "$1: all ${sundays} recordings are as they were"
 }
 
 # had_its_night <server> <when, in Unix seconds>: the timer made that night's backup and that week's check, and
@@ -592,6 +581,7 @@ had_its_night() {
 from_dashboard() { # <name> <certificate> [--settings]: from Settings, instead of what the Overview offers
   lab_person phone open-setup /kits/opened --name "$1" --certificate "$2" "${@:3}"
   { read -r lab_link && read -r lab_shown_code; } <"$lab/kits/opened"
+  lab_said_aloud+=("$lab_shown_code")
 }
 
 case "${1:-}" in

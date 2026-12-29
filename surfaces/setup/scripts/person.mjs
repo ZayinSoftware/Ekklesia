@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { readRecoveryKitFile } from "@ekklesia/setup-link";
 import { chromium, devices } from "playwright";
+import { readPaper } from "./paper.mjs";
 
 /**
  * One person with a phone, in the guided setup's laboratory (scripts/test-setup-servers.sh, ADR 0135):
@@ -46,8 +47,8 @@ const { positionals, values: options } = parseArgs({
     older: text,
     /** Where the page is, with each release's own beside it. */
     pages: { ...text, default: path.join(here, "dist", "page") },
-    /** The kit's code typed in, instead of its file. */
-    paper: { type: "boolean" },
+    /** All that is left of the kit: the text of its printed page (paper.mjs). */
+    paper: text,
     password: { ...text, default: "seven quiet lanterns" },
     /** Only looks at what a move means, and leaves it. */
     look: { type: "boolean" },
@@ -66,6 +67,8 @@ const { positionals, values: options } = parseArgs({
 const [job = "", ...rest] = positionals;
 const started = Date.now();
 const deadline = started + Number(options.minutes) * 60_000;
+const paper =
+  options.paper === undefined ? undefined : readPaper(await readFile(options.paper, "utf8"));
 const say = (...what) =>
   console.log(`${String(Math.round((Date.now() - started) / 1000)).padStart(6)}s`, ...what);
 
@@ -193,7 +196,7 @@ function setupPage({ page, shot }) {
   };
 
   /** Chooses the storage that was found, or types it when its folder is not the usual one. */
-  const place = async ({ folder, storage }) => {
+  const place = async ({ folder, login = options.login, password, storage }) => {
     if (folder === undefined) {
       await page.getByRole("radio", { name: new RegExp(storage, "u") }).check();
     } else {
@@ -205,8 +208,8 @@ function setupPage({ page, shot }) {
       await fill("Storage", storage);
       await fill("Folder", folder);
     }
-    await fill("User name", options.login);
-    await fill("Password", options["storage-password"]);
+    await fill("User name", login);
+    await fill("Password", password ?? options["storage-password"]);
     await press("Continue");
   };
 
@@ -296,8 +299,10 @@ function setupPage({ page, shot }) {
     "Restore anyway?": () => press("Stop it and restore"),
     [HOME]: enter,
     "Type the code": async () => {
-      const { code } = await readKit(kitAtHand());
-      for (const [place, group] of (code.match(/.{4}/gu) ?? []).entries()) {
+      if (paper === undefined) {
+        throw new Stopped("the code is asked for, and there is no paper to read it from");
+      }
+      for (const [place, group] of paper.groups.entries()) {
         await fill(`Group ${place + 1}`, group.toLowerCase());
       }
       await press("Continue");
@@ -306,10 +311,11 @@ function setupPage({ page, shot }) {
     "Web address": () =>
       press(options["new-name"] === undefined ? "Restore" : "Use a different address"),
     "Where are the backups?": async () => {
-      // The paper says it too, for a storage that doesn't show itself.
-      const { share } = await readKit(kitAtHand());
-      const [, , server, folder] = share.split("/");
-      await place(options.storage === undefined ? { folder, storage: server } : options);
+      // A kit's file says it by itself, so this is asked of somebody who types it all from the paper.
+      if (paper === undefined) {
+        throw new Stopped("the storage is asked for, and there is no paper to read it from");
+      }
+      await place(paper);
     },
     "Where should backups go?": async () => {
       if (options.storage === undefined) {
@@ -323,7 +329,7 @@ function setupPage({ page, shot }) {
       await press("Continue");
     },
     "Your recovery kit": async () => {
-      if (options.paper) {
+      if (paper !== undefined) {
         await press("Type it from paper");
       } else {
         await page.locator('input[type="file"]').setInputFiles(kitAtHand());
@@ -379,7 +385,11 @@ function setupPage({ page, shot }) {
           await press("Continue");
           // Once is enough: the screen stays until the server has answered.
           await page.getByText("The server was interrupted").waitFor({ state: "detached" });
-        } else if (at.includes("This kit doesn't open") && kitAtHand() !== options.kit) {
+        } else if (
+          at.includes("This kit doesn't open") &&
+          paper === undefined &&
+          kitAtHand() !== options.kit
+        ) {
           refusedKit = true;
           await press("Use another kit");
           await page.getByRole("alert").waitFor({ state: "detached" });

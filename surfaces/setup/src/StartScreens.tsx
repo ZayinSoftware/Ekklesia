@@ -143,7 +143,7 @@ function RestoreStart(props: {
   const found = state.stage === "found";
   const other = () => open("new-who");
   // The old server is looked at first, wherever this browser was.
-  const free = found && (state.old === "off" || state.old === "agreed");
+  const free = found && ["agreed", "off", "switched-off"].includes(state.old ?? "");
   const chosen = at.replace("new-", "");
   if (free && chosen !== at && isAddressScreen(chosen)) {
     return (
