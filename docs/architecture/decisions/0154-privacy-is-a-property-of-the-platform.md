@@ -135,7 +135,7 @@ accepted rules still allow it. An administrator may give themselves any permissi
 
 | Access for oneself to | Somebody independent exists | Nobody else exists | Before the first person's record is in |
 | --- | --- | --- | --- |
-| `personal` information | They agree | After **72 announced hours**, and only in a church that has never named a keyholder. One permission, as narrow as it goes, with a reason, for 90 days at most | At once |
+| `personal` information | They agree | After **72 announced hours**, and only where it is certain that no keyholder was ever named (below). One permission, as narrow as it goes, with a reason, for 90 days at most | At once |
 | `sensitive` information | They agree. Emergency access too | **Not possible** until somebody independent is named | At once, for setting up. It ends with the first record, unless somebody independent has agreed |
 | `safeguarding` information | They agree, and 0078 §6's other conditions stay | **Not possible,** also not from the server's command line | The same |
 
@@ -145,8 +145,8 @@ accepted rules still allow it. An administrator may give themselves any permissi
   somebody isn't asking them.
 - The 72 hours are for one case only: ordinary information, in a church where there has never been anybody to ask. **They end for
   good when the first keyholder is named.** Losing or removing a keyholder, restoring an older backup or going back to an
-  older release doesn't bring them back. Where keyholders have to be named before real people's information goes in, they never
-  apply to it.
+  older release doesn't bring them back. **After a restore they are over even if no keyholder is known,** because nobody can
+  tell. Where keyholders have to be named before real people's information goes in, they never apply to it.
 - **Getting back into administration is another matter,** and gives nobody access to people's information. What replaces 0077 §6
   once keyholders are named is decided with Governance & Recovery (0160, being written, and task 21a). What is said here holds after a recovery too.
 
@@ -175,10 +175,16 @@ If the one who makes it could then open more, it is a grant to oneself:
 | Taking over the other's sign-in, by changing their address or password | An administrator alone can't change the sign-in of anyone who may agree |
 | Installing or updating a module, or Ekklesia itself, with code that opens it | Installed code can reach everything on the server, whatever it declares (0084). So who may install and update follows from that reach, in a decision of its own (0163, being written). A module's own statement never makes it easier |
 | Emptying a module, or removing it and installing it again, so that it counts as new | "Before the first record" is over for good with the first record. **Core keeps that mark itself,** for each module and class. It is written in one step with the first record, and into the audit, so it is in the copy off the server too (0155 §11). Neither removing the module nor erasing its information takes it away |
-| Restoring a backup from before the first record, going back to an older release, or setting Ekklesia up again on the old data | **A restored installation is never new.** After each of these the exceptions for setup are over for every module, and so are the 72 hours, unless what is kept off the server shows that there never was a record, or a keyholder |
+| Restoring a backup from before the first record, going back to an older release, or setting Ekklesia up again on the old data | **A restored installation is never new.** After each of these the exceptions for setup are over for every module, and so are the 72 hours. **Nothing proves the opposite.** That the copy off the server shows no first record and no keyholder isn't enough: just that entry may be the one that wasn't copied yet (0155 §11). Going back to an older release: below |
 | Setting up a new, empty installation, giving oneself access, and then bringing the old information in | What one gave oneself at setup doesn't reach what comes in by an import. That can run at once. Seeing it waits for somebody independent, or for the 72 hours where they are possible |
 | Giving oneself access at setup and using it later | `personal`: with the first record that is typed in it is announced like any other, goes on meanwhile, and ends after 90 days unless it is asked for again. The others: above |
 
+- **Ekklesia doesn't go back to a release that doesn't know these marks,** once there is one: a first record, or a named keyholder. Such a
+  release would take the installation for new. Each release says which marks it knows, and every supported way back, the undo of an update
+  included, asks for that and refuses. No release from before the marks can be activated for real people's information, so this never
+  stands in a church's way.
+- **What that costs:** after a restore, a church's only administrator has to name somebody independent before they can give themselves access
+  to anyone's information. That is so even if there really never was a record.
 - During the 72 hours everyone who may agree, who is an administrator, or who already has that access is told, and each of
   them can stop it. Nobody can shorten it. A change to the request starts it again.
 - Every step is recorded, and everyone who is told can see it later. **What can't be recorded doesn't happen,** at setup and in an

@@ -164,7 +164,7 @@ passes. The tests are in [design §15](design-and-threat-model.md#15-how-it-will
 | **2.6**, access for oneself | After a reinstall, a restore, an older release or an import, nothing counts as new again. No answer is still a no | 0154 §5 |
 | **2.2**, ending entries | An entry that ended is told from one that is missing, with mixed classes, periods and holds, and without keeping whose it was | §10 |
 | **2.3**, the copy | A held entry survives and its expired neighbours don't stay readable. "Erased" is said only when the backups that hold the key are confirmed deleted | §11 |
-| **2.3** | An interruption leaves a trace even if somebody deletes entries as `root` and seals the rest again. A restore brings back nothing that was taken back | §11 |
+| **2.3** | An interruption leaves a trace even if somebody deletes entries as `root` and seals the rest again. A restore brings back nothing that was taken back, and doesn't choose between two histories by their length | §11 |
 | **2.3** | Restart, sleep, a wrong clock and a copy that broke off give no extra time. If nobody can say how long it has been, nothing is opened | §11 |
 
 So the promise "you can ask who opened your information" is true from the first real person on, and stays true when the

@@ -632,7 +632,7 @@ third has kept.
 | How | The entry is stored on another machine before anything is given out | The entry is on the server's disk before. Within a minute an encrypted copy is where the server can't delete it. **After some time without one, openings stop** | As 2, and each entry is also written at once to a second device in the building |
 | Guarantees | Nothing is given out whose entry could die with the server | The loss is limited, measured, and shown | A broken disk loses nothing |
 | Doesn't | Say anything about what is opened around Ekklesia | Save the last minute. Or more, if copying was already failing | Survive a fire or a thief before the copy has left |
-| Most that can be lost | Nothing, if the other place survives | **Normally about a minute. At worst the limit** | The same as 2 for the building, nothing for one disk |
+| Most that can be lost | Nothing, if the other place survives | **Normally about a minute. If copying was interrupted: up to 72 hours of ordinary openings, and what else was recorded, for as long as it lasted** | The same as 2 for the building, nothing for one disk |
 | When it fails | Every opening stops with the internet, or with the other machine | Warnings from 15 minutes, then a stop (below) | The same, and one more thing that can break |
 | Costs | A second server that is always on. A wait at each opening | Some space elsewhere, many small uploads | A second device and new software for it |
 | Fits | Hosting, later (0158) | **A church with one computer** | A church that wants more. Can be added to 2 |
@@ -686,7 +686,9 @@ if that one is gone. For a church whose internet fails on a Sunday, that would c
   one is left.
 - **Two places that contradict each other,** or the chain, are a finding like any rewritten history (0080 §6). Nothing after the last
   entry on which they agree counts as copied.
-- **After a restore** every place that can be reached is read, and the one that goes furthest without a gap is taken.
+- **After a restore** every place that can be reached is read. A place that only lags behind contradicts nobody. **The history that is taken is
+  the furthest one that agrees with every other place and with every anchor that is known,** not simply the longest. If they contradict each
+  other, "After a restore" below says what happens.
 - **Recommended: one in the building and one outside it.** Neither has to be a cloud. Outside can be a storage at another church, or
   at somebody's home, as well as online storage with a lock. With one place Ekklesia works too, and says that there is only one.
 
@@ -714,10 +716,15 @@ restart nobody knows from it how long the server was off.
 | --- | --- | --- |
 | The place comes back | None | An entry that says how long it was, and how many waited |
 | Somebody tries to remove one inside Ekklesia, an administrator too | None. There is no such function | — |
-| The server or its disk is lost | **Those since the last checked copy, at most the limit** | The gap, from when to when, and how many up to the newest seal that left. Never who, or about whom |
-| Somebody who can write to the database deletes some | The same at most | The verifier: sealed entries are missing (0080 §6) |
-| Somebody with full control of the server deletes some, and seals the rest again with the server's key | The same at most, as long as Ekklesia itself is unchanged | The interruption. That entries are missing shows only up to **the newest seal that has left the server** |
+| The server or its disk is lost | **All since the last checked copy.** Ordinary openings among them come from 72 hours at most. **What is recorded after the limit has no such bound** (below) | The gap, from when to when, however long it is, and how many up to the newest seal that left. How many after that isn't known, and that is said. Never who, or about whom |
+| Somebody who can write to the database deletes some | Any of the same ones | The verifier: sealed entries are missing (0080 §6) |
+| Somebody with full control of the server deletes some, and seals the rest again with the server's key | Any of the same ones, as long as Ekklesia itself is unchanged | The interruption. That entries are missing shows only up to **the newest seal that has left the server** |
 | The same person changes Ekklesia itself | Whatever they open from then on. **No limit helps against that** (§13) | Nothing by itself. What was copied before stays |
+
+**The limit stops openings, not the recording.** While copying is still interrupted after 72 hours, Ekklesia goes on recording what goes on:
+forms that come in, changes, refusals, who gets which permission, the journals that stations hand in, and one day what is opened for
+somebody's safety. If the server is lost on the tenth day, ten days of these entries are lost with it. So Ekklesia never says that at most
+three days are missing. It says from when to when.
 
 **What makes that smaller, whatever the limit is** *(approved by the maintainer, 2026-12-28, 21:43 UTC)*
 
@@ -739,18 +746,18 @@ The first answer, at 02:42, had named 72 hours too. It took them from this text'
 without internet. With a storage in the building that doesn't hold, so these are the reasons:
 
 - **Why there is a limit at all.** Warnings can be ignored for months. The history would then be on one computer only, and
-  nobody would have decided that. A limit doesn't make a loss impossible. It makes the most that can be lost a known number.
-- **It comes from no law, and the number doesn't change what is guaranteed,** only how much of the history is at risk.
+  nobody would have decided that. A limit doesn't make a loss impossible. It bounds the ordinary openings that can be lost.
+- **It comes from no law, and the number doesn't change what is guaranteed,** only how many hours of ordinary openings are at risk.
 - **What the number has to allow for** is a repair: a storage that broke, is full, or refuses its password, while the one person who
   looks after it is away.
 
-| Limit | Working time inside it, at least (Monday to Friday, 9 to 5) | If nobody repairs it, Sunday at 9 is closed by a failure | At risk |
+| Limit | Working time inside it, at least (Monday to Friday, 9 to 5) | If nobody repairs it, Sunday at 9 is closed by a failure | Ordinary openings at risk |
 | --- | --- | --- | --- |
 | None: copied first, then opened | None | At any time, also during the service | Nothing, while the other place survives |
-| 24 hours | None | Before Saturday at 9 | A day |
-| 48 hours | None | Before Friday at 9 | Two days |
-| **72 hours** | **8 hours** | **Before Thursday at 9** | **Three days** |
-| 96 hours | 16 hours | Before Wednesday at 9 | Four days |
+| 24 hours | None | Before Saturday at 9 | Those of a day |
+| 48 hours | None | Before Friday at 9 | Of two days |
+| **72 hours** | **8 hours** | **Before Thursday at 9** | **Of three days** |
+| 96 hours | 16 hours | Before Wednesday at 9 | Of four days |
 
 - **72 hours is the shortest limit, in whole days, that always contains a working day.** For a long holiday weekend a second place
   helps more than a longer limit.
@@ -759,7 +766,8 @@ without internet. With a storage in the building that doesn't hold, so these are
 - **Why not "copied first, then opened":** each restart of the storage, for an update for example, would stop every opening while
   it lasts.
 
-**What the 72 hours are, and what they aren't.** They bound how long Ekklesia ordinarily works with entries that exist on the server only.
+**What the 72 hours are, and what they aren't.** They bound how long Ekklesia ordinarily **opens** protected information while
+entries exist on the server only. They don't bound how much of the history can be lost: recording goes on after them (above).
 **They are no guarantee** against the destruction of the server, or against somebody hostile with full control of it. Such a person
 can destroy what wasn't copied yet, or change Ekklesia so that it neither records nor stops (§13). What was copied before stays, and
 the interruption shows.
@@ -847,6 +855,15 @@ made for it and accountable, and not a general way around:
    kept beside the restored history as **"kept from before the restore"**. The history shows them. They are never
    inserted into the chain as if nothing had happened. They stay in their groups and end with them, and the restore's own
    entry says how many there are of each, so that the verifier can count them too.
+   - **If two places contradict each other,** each of them whole and valid by itself, neither wins by being longer. The restored database counts as
+     one of them. Where there is at least one anchor from after the point where they part, and every known one fits the same history, that one
+     is taken, and the other is kept as a finding. An anchor is a checkpoint that was kept somewhere else than these places, or the seal in a
+     warning mail.
+   - **If that doesn't settle it, both are kept as evidence,** and everything after the last entry they agree on is marked as disputed, in the audit
+     and on everyone's page. **Until it is settled, no protected information is opened, and nobody gets access or a role in agreeing from
+     either of them.** Somebody independent settles it, never the one who restored alone, by the rules for recovery (0160, being
+     written). That is an entry too, and the disputed ones stay marked for good.
+   - A place that couldn't be read is named, and compared as soon as it can be. If it contradicts then, the same holds from that moment.
 2. The newest directories are taken over, 0157 repeats the erasures that came after the backup, and whatever had ended ends
    again.
 3. **What was taken back since the backup stays taken back.** An older database would bring back access to people's information that
@@ -943,8 +960,8 @@ the limit (§11), and who must be named for oversight (§9).
 - **Staff's work becomes visible** to the people it is about. A church must tell its staff and volunteers before
   they start. In Switzerland the rules on monitoring employees apply to how the church uses it. The audit isn't a
   tool to rate how somebody works, and Ekklesia offers no report by staff member for that.
-- Opening protected information needs a working audit, **and a place off the server that has everything but the last
-  hours, at most the limit in §11.** A church needs such a place before it uses People. That is new, and costs something.
+- Opening protected information needs a working audit, **and a place off the server that has everything, or had it less than 72
+  hours ago** (§11). A church needs such a place before it uses People. That is new, and costs something.
 - A module author names a task and a person with each release, and says for each route what it gives out. The kit does
   the rest.
 - The audit grows with use, not only with administration.

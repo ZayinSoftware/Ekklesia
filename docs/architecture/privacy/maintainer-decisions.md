@@ -39,8 +39,9 @@ proposed here. **Later:** settled in the named design. **Open:** needs the maint
   for `personal` and `sensitive` information, as the shortest limit that always contains a working day
   ([0155 §11](../decisions/0155-every-opening-is-recorded-and-people-can-see-it.md#how-long-the-limit-is)). Safeguarding follows its own
   design.
-- **It is a bound, not a guarantee.** It limits how long entries are on the server only. It protects them neither from the server's
-  destruction nor from somebody hostile who controls it.
+- **It is a bound, not a guarantee.** It limits how long protected information is ordinarily opened while the history is on the server
+  only. Recording goes on after it, so more than three days of other entries can be lost if the server is. It protects neither from the
+  server's destruction nor from somebody hostile who controls it.
 - **Several places,** one in the building and one outside as the recommendation, no cloud required. One takes over by what it verifiably
   has, not because it can be reached.
 - **15 minutes, 24 hours, 48 hours:** warnings, each stronger. **72 hours:** no new disclosure of protected information. When
@@ -98,7 +99,7 @@ On 28 December the maintainer asked for the limit's reasons (21:34 UTC), approve
 | Asked for | Now |
 | --- | --- |
 | Emergency access never gets around recording on the spot | It never did in Ekklesia itself. The one exception that was proposed, a tablet's emergency card without a journal, is gone. 0155 §2, §7 |
-| The exceptions for setup can't be had again by installing anew or restoring | Core keeps the mark itself, a restored installation is never new, and an import isn't setup. 0154 §5. A restore doesn't bring back access that had ended either. 0155 §11 |
+| The exceptions for setup can't be had again by installing anew or restoring | Core keeps the mark itself, a restored installation is never new, whatever the copy shows, and an import isn't setup. Ekklesia doesn't go back to a release that doesn't know the marks. 0154 §5. A restore doesn't bring back access that had ended either. 0155 §11 |
 | Faster search doesn't weaken privacy | What no speed-up may do. 0155 §1 |
 | A waiting period never replaces the second person | The 72 announced hours end for good with the first keyholder, and no answer is not a yes. 0154 §5 |
 | Installing and updating are no way around | Who may do it follows from what installed code can reach. A decision of its own. 0154 §5 |
