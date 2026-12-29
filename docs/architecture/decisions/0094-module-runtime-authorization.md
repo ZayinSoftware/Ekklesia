@@ -1,6 +1,8 @@
 # 0094: Module routes and handlers decide scoped access through Core's evaluator: scope-aware gates, request-bound check, require, and filter, held scopes for module UI, and a fail-closed guard for in-handler routes
 
 - Status: Accepted
+- Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built: a
+  second guard asks whom an answer names, and refuses one that no saved entry covers.
 - Date: 2026-11-24 (the split of task 18, and a runtime guard with the CI-harness check deferred,
   chosen by the maintainer). Corrected the same day after independent review of #252: the guard
   counts completed, valid operations only, detached calls are contained, and arguments are strict
