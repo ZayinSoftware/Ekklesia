@@ -9040,7 +9040,7 @@ docker_after_power_cut() {
     [[ "$image" == "${image_tag:-}" && -n "$(step_recorded_inputs image 2>/dev/null)" ]] ||
       docker image rm "$image" >/dev/null 2>&1 || true
   done < <(sed 1d "$file")
-  docker_forget_downloads "$since"
+  docker_forget_layers "$file" "$since"
 }
 
 # installation_images: every image that an installation downloads, and its own.
@@ -9050,20 +9050,77 @@ installation_images() {
   dns_image_tag 2>/dev/null || true
 }
 
-# docker_forget_downloads <when the work began>: containerd lets go of the downloads that began since then
-# and ended with the server. Docker says of none whose it is. But this holds an unfinished one alone, which
-# begins anew for whoever asks for it next, as after `docker image prune`: a finished image, and what
-# containers use, need no such hold, and those of builds are not touched.
-docker_forget_downloads() {
-  local began started hold made labels
-  [[ "$1" =~ ^[0-9]+$ ]] && type -P ctr >/dev/null || return 0
-  began="$(date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ)" || return 0
-  started="$(date -u -d "@$(sed -n 's/^btime //p' /proc/stat)" +%Y-%m-%dT%H:%M:%SZ)" || return 0
-  while read -r hold made labels; do
-    [[ "$labels" == *containerd.io/gc.expire=* && "$labels" != *buildkit* ]] || continue
-    [[ "$made" < "$began" || ! "$made" < "$started" ]] ||
-      ctr --namespace moby leases rm --sync "$hold" >/dev/null 2>&1 || true
-  done < <(ctr --namespace moby leases ls 2>/dev/null)
+# docker_forget_layers <file> <when the work began>: the layers of this work's own images that the power cut
+# off while they were unpacked. containerd keeps them with their download for hours, and the next download of
+# that image would build on them. Docker writes on each layer it downloads which image it is for, and an image
+# that was built here names its own. A layer that is anybody else's, that can't be told, or that an image in
+# Docker has, stays. An unfinished download is left alone: Docker lets go of it by itself, hours later.
+docker_forget_layers() {
+  local file="$1" began started store name key info made ref removed=yes
+  local -A ours=() kept=()
+  local -a keys=() left=()
+  [[ "$2" =~ ^[0-9]+$ ]] && type -P ctr >/dev/null || return 0
+  began="$(date -u -d "@$2" +%Y-%m-%dT%H:%M:%S)" || return 0
+  started="$(date -u -d "@$(sed -n 's/^btime //p' /proc/stat)" +%Y-%m-%dT%H:%M:%S)" || return 0
+  store="$(docker info --format '{{.Driver}}' 2>/dev/null)" || return 0
+  name="$(layers_in_docker)" || return 0
+  while read -r name; do [[ -z "$name" ]] || kept["$name"]=1; done <<<"$name"
+  # An image that is downloaded by its digest, and each layer of one that was built.
+  while read -r name; do ours["$name"]=1; done < <(sed -n '1d; s/.*@\(sha256:[0-9a-f]*\)$/\1/p' "$file" && layers_built_here)
+  while read -r key; do
+    name="${key##* }"
+    [[ -z "${kept[$name]-}" ]] || continue
+    info="$(ctr --namespace moby snapshots --snapshotter "$store" info "$key" 2>/dev/null)" || continue
+    made="$(sed -n 's/^ *"Created": "\([^".Z]*\).*/\1/p' <<<"$info")"
+    ref="$(sed -n 's/^ *"containerd.io\/snapshot\/cri.image-ref": "\([^"]*\)".*/\1/p' <<<"$info")"
+    ref="${ref:-"$name"}"
+    [[ -z "${ours[${ref##*@}]-}" || "$made" < "$began" || ! "$made" < "$started" ]] || left+=("$key")
+  done < <(ctr --namespace moby snapshots --snapshotter "$store" ls 2>/dev/null |
+    sed -n 's/^\(sha256:[0-9a-f]*\|extract-[^ ]* sha256:[0-9a-f]*\)[[:space:]].*/\1/p')
+  # From the highest down: containerd refuses to remove what a container or another layer stands on.
+  while [[ -n "$removed" ]]; do
+    removed="" keys=(${left[@]+"${left[@]}"}) left=()
+    for key in ${keys[@]+"${keys[@]}"}; do
+      if ctr --namespace moby snapshots --snapshotter "$store" rm "$key" >/dev/null 2>&1; then removed=yes; else left+=("$key"); fi
+    done
+  done
+}
+
+# layers_in_docker: the layers of every image that Docker has. It fails when Docker doesn't say.
+layers_in_docker() {
+  local images image
+  local -a layers=()
+  images="$(docker image ls --quiet --no-trunc 2>/dev/null | sort -u)" || return 1
+  for image in $images; do
+    image="$(docker image inspect --format '{{range .RootFS.Layers}}{{.}} {{end}}' "$image" 2>/dev/null)" || return 1
+    read -ra layers <<<"$image"
+    layer_names ${layers[@]+"${layers[@]}"}
+  done
+}
+
+# layers_built_here: the layers of the images that this installation or its setup built, from the
+# descriptions that containerd has: small, and not downloaded from anywhere.
+layers_built_here() {
+  local digest size rest description
+  local -a layers=()
+  while read -r digest size rest; do
+    [[ "$digest" == sha256:* && "$size" =~ ^[0-9.]+k?B$ && "$rest" != *distribution.source* ]] || continue
+    description="$(ctr --namespace moby content get "$digest" 2>/dev/null | tr -d ' \n\000')" || continue
+    [[ "$description" == *"\"${ID_LABEL}\":\"${install_id:-none}\""* || "$description" == *'"org.ekklesia.build":"setup"'* ]] || continue
+    read -ra layers < <(sed -n 's/.*"diff_ids":\[\([^]]*\)\].*/\1/p' <<<"$description" | tr -d '"' | tr , ' ') || true
+    layer_names ${layers[@]+"${layers[@]}"}
+  done < <(ctr --namespace moby content ls 2>/dev/null)
+}
+
+# layer_names [diff ID...]: containerd's names of an image's layers, the lowest first. Each stands for all
+# below it too.
+layer_names() {
+  local diff name=""
+  for diff in "$@"; do
+    [[ -z "$name" ]] || diff="sha256:$(printf '%s %s' "$name" "$diff" | sha256sum | cut -d ' ' -f 1)"
+    name="$diff"
+    printf '%s\n' "$name"
+  done
 }
 
 # images_on_disk <compose command> [service or option of `up`...]: what those services start from,
