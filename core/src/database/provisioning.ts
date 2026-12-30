@@ -6,6 +6,7 @@ import {
   moduleIdOfTablePrefix,
   moduleLoginRoleMarker,
   moduleLoginRoleName,
+  OVERLAPPING_MODULES_SQL,
 } from "./module-roles.js";
 import {
   CORE_OBJECT_PREFIX,
@@ -164,6 +165,11 @@ BEGIN
   IF pg_catalog.to_regclass('public.ekklesia_core_migrations') IS NOT NULL THEN
     EXECUTE $retained$SELECT coalesce(array_agg(DISTINCT replace(module_id, '-', '_') || '_'), '{}'::text[])
       FROM public.ekklesia_core_migrations WHERE module_id <> 'core'$retained$ INTO retained_prefixes;
+  END IF;
+  -- Whose an object is must not depend on what is installed, so this comes before any role or grant.
+  ${OVERLAPPING_MODULES_SQL("installed_prefixes", "retained_prefixes")} INTO unexpected;
+  IF unexpected IS NOT NULL THEN
+    RAISE EXCEPTION 'ekklesia provisioning: modules whose tables'' names cannot be told apart: %. A removed module counts, because its tables stay. Take one of them out of module storage, then run provisioning again.', unexpected;
   END IF;
   SELECT string_agg(o.name, ', ' ORDER BY o.name) FILTER (WHERE o.rank <= 20), count(*)
     INTO unexpected, unexpected_count

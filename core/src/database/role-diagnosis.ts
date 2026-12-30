@@ -151,7 +151,7 @@ export interface DatabaseRoleDiagnosis {
   /** Every module login of this database, a removed module's included. */
   readonly moduleLogins: readonly ModuleLoginDiagnosis[];
   /** The modules whose migrations this database holds, installed or removed (ADR 0048): a name
-   * belongs to the one with the longest prefix that fits. */
+   * belongs to the only one whose prefix fits. */
   readonly retainedModules: readonly string[];
   /** The connections the server has for roles that aren't superusers. */
   readonly availableConnections: number;

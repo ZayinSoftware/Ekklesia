@@ -1070,10 +1070,11 @@ is built for what modules do while they run. Each installed module signs in to P
 a small pool of its own, and PostgreSQL refuses it every table but its own. What Core does inside a module's
 transaction (giving and taking back access because of a relationship, reading an Account's state in an
 event handler, acknowledging an event) is one database function each, which takes the module from that
-login. `provision` makes, repairs and closes the logins, the installer runs it whenever a module comes or
-goes, and Doctor checks them ([Database roles](database-roles.md)). A module's migrations still run as the
-owner role, and Core doesn't yet record which module asks another for something: those are the next parts.
-This protects against mistakes and SQL injection. It isn't isolation, because modules still run in the
+login. Two modules whose tables' names could be either's are refused, so whose a table is never depends on
+what is installed. `provision` makes, repairs and closes the logins, the installer runs it whenever a
+module comes or goes, and Doctor checks them ([Database roles](database-roles.md)). A module's migrations
+still run as the owner role, and Core doesn't yet record which module asks another for something: those are
+the next parts. This protects against mistakes and SQL injection. It isn't isolation, because modules still run in the
 API's process.
 
 ## Stage 2: accounts, access, and data protection

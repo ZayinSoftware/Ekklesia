@@ -1392,6 +1392,8 @@ P4-provisioned database):
   - one login role per module, with credentials generated and stored by Core;
   - a pool per module for ABI v1 executors;
   - module tables re-owned by their module's role;
+  - whose an object is stays the same whatever is installed, removed or restored: two modules whose
+    objects' names could be either's are refused together, a removed one included;
   - module migrations on that role's own connection;
   - appends from module roles bound to `session_user`;
   - the legacy facade removed first, since it shares Core's pool.

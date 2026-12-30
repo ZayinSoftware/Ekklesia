@@ -341,6 +341,26 @@ describe("module discovery", () => {
     }
   });
 
+  it("refuses two modules whose tables' names could not be told apart (ADR 0153)", async () => {
+    const modulesDirectory = await createModulesDirectory();
+    for (const id of ["songs", "songs-import", "songster"]) {
+      await createModule(modulesDirectory, id);
+    }
+
+    const error = await discoveryError(modulesDirectory);
+
+    expect(error.issues).toEqual([
+      {
+        code: "MODULE_ID_OVERLAP",
+        message:
+          "Module ID songs-import begins with songs, which is installed too, so their tables' names could not be told apart. Install only one of them.",
+        moduleDirectory: "songs-import",
+        moduleId: "songs-import",
+        path: "id",
+      },
+    ]);
+  });
+
   it("refuses an id whose table prefix overlaps Core's database namespace", async () => {
     // `ekklesia` has the prefix `ekklesia_`, which contains every Core table; the others sit inside
     // `ekklesia_core_` itself (#213).

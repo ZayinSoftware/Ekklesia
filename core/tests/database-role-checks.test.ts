@@ -402,6 +402,26 @@ describe("database.modules (ADR 0153)", () => {
     }
   });
 
+  it("fails when an installed module's tables could be another's, a removed one's included", () => {
+    const { modules, privileges } = checks({
+      ...healthy,
+      retainedModules: ["signage", "signage-extra"],
+    });
+    expect(modules).toMatchObject({
+      status: "failure",
+      summary: "Two modules' tables can't be told apart",
+    });
+    const line =
+      "Modules signage and signage-extra: a table named signage_extra_… could be either's.";
+    expect(modules?.details).toContain(line);
+    expect(privileges?.status).toBe("failure");
+    expect(privileges?.details).toContain(line);
+    // Neither of two removed ones is anybody's.
+    expect(
+      checks({ ...healthy, retainedModules: ["signage", "songs", "songs-import"] }).modules?.status,
+    ).toBe("pass");
+  });
+
   it("fails while a removed module's login is still open, and not once it is closed", () => {
     const left = { ...signage, moduleId: "calendar", name: "ekklesia_module_calendar" };
     const open = checks({ ...healthy, moduleLogins: [signage, left] }).modules;

@@ -2,6 +2,7 @@ import {
   moduleIdOfTablePrefix,
   moduleLoginRoleMarker,
   moduleLoginRoleName,
+  OVERLAPPING_MODULES_SQL,
 } from "./module-roles.js";
 import { DATABASE_ROLE_MARKER_PREFIX, dollarQuoteTag, sqlLiteral } from "./roles.js";
 
@@ -501,8 +502,9 @@ export function isCoreObjectName(name: string): boolean {
   return name.startsWith(CORE_OBJECT_PREFIX);
 }
 
-/** Module prefixes that can name module objects: overlapping prefixes are kept, Core's own and any
- * prefix that would match a Core name are removed, and duplicates collapse. */
+/** Module prefixes that can name module objects: Core's own and any prefix that would match a Core name
+ * are removed, and duplicates collapse. Prefixes that overlap each other are kept, and refused where
+ * they would decide something (`overlappingModules`). */
 export function normalizeModulePrefixes(prefixes: readonly string[]): readonly string[] {
   const valid = prefixes.filter(
     (prefix) => /^[a-z][a-z0-9_]*_$/u.test(prefix) && !CORE_OBJECT_PREFIX.startsWith(prefix),
@@ -553,6 +555,10 @@ function sortedPrivileges(privileges: readonly RuntimeTablePrivilege[]): string 
  *    same on a view only when it is `security_invoker`, `USAGE, SELECT` on sequences, and `EXECUTE` on
  *    functions and procedures only when they are `SECURITY INVOKER`. No other role gets anything on
  *    them, and nobody on the objects a removed module left behind.
+ *
+ * Before all of that, it refuses two modules whose table names can't be told apart, one of which is
+ * installed (`overlappingModules`): so an object fits one module at most, and no installation, removal or
+ * restore ever hands it to another one's login.
  *
  * Objects that run with the owner's privileges therefore never receive a grant. That alone does not
  * neutralize them (a definer trigger function fires with no `EXECUTE` check, and a rule fires for
@@ -627,10 +633,15 @@ BEGIN
     RAISE EXCEPTION 'ekklesia privileges: installed modules have no database login of their own: %. Provision the database roles first (ADR 0153), then run this again.', unmanaged;
   END IF;
 
-  -- A removed module keeps its tables (ADR 0048), and nobody's login reaches them.
+  -- A removed module keeps its tables (ADR 0048), and nobody's login reaches them. No other module may
+  -- have a name they could belong to, so whose an object is never depends on what is installed.
   IF pg_catalog.to_regclass('public.ekklesia_core_migrations') IS NOT NULL THEN
     EXECUTE $retained$SELECT coalesce(array_agg(DISTINCT replace(module_id, '-', '_') || '_'), '{}'::text[])
       FROM public.ekklesia_core_migrations WHERE module_id <> 'core'$retained$ INTO retained_prefixes;
+  END IF;
+  ${OVERLAPPING_MODULES_SQL("module_prefixes", "retained_prefixes")} INTO unmanaged;
+  IF unmanaged IS NOT NULL THEN
+    RAISE EXCEPTION 'ekklesia privileges: modules whose tables'' names cannot be told apart: %. A removed module counts, because its tables stay. Take one of them out of module storage, then run this again.', unmanaged;
   END IF;
 
   -- Ekklesia revokes only what it manages: PUBLIC, superusers (whose grants change nothing), and
@@ -753,15 +764,14 @@ BEGIN
     END LOOP;
   END LOOP;
 
-  -- The module rule. An object is the module's with the longest prefix that fits its name, installed
-  -- or removed, so one module's login never gets what belongs to another with a longer name.
+  -- The module rule. An object is the installed module's whose prefix its name has. No other known
+  -- module's fits it: that was refused above.
   FOR object IN
     SELECT c.oid, c.relkind, c.reloptions, owning.login FROM pg_catalog.pg_class AS c
      CROSS JOIN LATERAL (${OWNING_MODULE_SQL("c.relname")}) AS owning
      WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'v', 'S')
        AND NOT starts_with(c.relname, ${sqlLiteral(CORE_OBJECT_PREFIX)})
        AND NOT (c.relname = ANY (core_names))
-       AND owning.login IS NOT NULL
   LOOP
     IF object.relkind = 'S' THEN
       EXECUTE format('GRANT ${MODULE_SEQUENCE_PRIVILEGES.join(", ")} ON SEQUENCE %s TO %I', object.oid::regclass, object.login);
@@ -778,7 +788,6 @@ BEGIN
      WHERE p.pronamespace = 'public'::regnamespace AND p.prokind IN ('f', 'p')
        AND NOT p.prosecdef
        AND NOT starts_with(p.proname, ${sqlLiteral(CORE_OBJECT_PREFIX)})
-       AND owning.login IS NOT NULL
   LOOP
     EXECUTE format('GRANT EXECUTE ON ROUTINE %s TO %I', object.oid::regprocedure, object.login);
   END LOOP;
@@ -790,14 +799,11 @@ END
   return ["SET LOCAL search_path = pg_catalog, pg_temp;", `DO ${tag}${body}${tag};`].join("\n");
 }
 
-/** Inside the reconciliation block: the login of the module that owns `name`, by the longest prefix
- * that fits, and NULL when that is a removed module's. */
+/** Inside the reconciliation block: the login of the installed module that owns `name`, and no row when
+ * it is a removed module's. */
 const OWNING_MODULE_SQL = (name: string): string =>
-  `SELECT (SELECT i.login FROM unnest(module_prefixes, module_logins) AS i(prefix, login)
-            WHERE i.prefix = longest.prefix) AS login
-     FROM (SELECT known.prefix FROM unnest(module_prefixes || retained_prefixes) AS known(prefix)
-            WHERE starts_with(${name}, known.prefix)
-            ORDER BY length(known.prefix) DESC LIMIT 1) AS longest`;
+  `SELECT i.login FROM unnest(module_prefixes, module_logins) AS i(prefix, login)
+      WHERE starts_with(${name}, i.prefix)`;
 
 /** The manifest's grant for a Core table, in canonical order, or the empty list. */
 export function coreTableRuntimePrivileges(name: string): readonly RuntimeTablePrivilege[] {

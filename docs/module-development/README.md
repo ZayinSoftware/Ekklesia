@@ -608,8 +608,15 @@ platform's own Settings sections (`access` and `accounts` reserved by
 and `setup`, the platform's own display page.
 The same refusal covers `ekklesia`, `ekklesia-core`, and any id beginning `ekklesia-core-`: a module's
 table prefix comes from its id, and those would overlap the platform's own tables (`ekklesia_core_…`).
-An id such as `ekklesia-calendar` is fine. Your
-module id is a **stable URL identifier**: if your module declares `configuration`, its settings live at
+An id such as `ekklesia-calendar` is fine.
+
+**Don't continue another module's id after a hyphen.** `songs` and `songs-import` can't be used in one
+installation: a table `songs_import_rows` could be either's, so Core couldn't say whose login may read it
+([ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md)). Core refuses the second
+one before it changes anything (`MODULE_ID_OVERLAP`). A module that was removed counts as well, because
+its tables stay (`MIGRATION_MODULE_IDS_OVERLAP`). `songster` or `import-songs` beside `songs` is fine.
+
+Your module id is a **stable URL identifier**: if your module declares `configuration`, its settings live at
 `/settings/<module-id>` — `/settings/calendar` for this one — as a first-class Settings destination,
 visible to whoever holds `core.modules.configuration.manage`
 ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)).

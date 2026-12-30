@@ -1335,6 +1335,8 @@ function migrationPlanFailureDetail(code: MigrationRunnerError["code"]): string 
       return "Applied migration history is invalid.";
     case "MIGRATION_HISTORY_READ_FAILED":
       return "Applied migration history could not be read safely.";
+    case "MIGRATION_MODULE_IDS_OVERLAP":
+      return "Two modules have names from which their tables' names could not be told apart. Take one of them out of module storage.";
     case "MIGRATION_UNKNOWN_APPLIED":
       return "Applied migration history contains an unknown identity.";
     case "MIGRATION_CLEANUP_FAILED":

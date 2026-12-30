@@ -1217,7 +1217,7 @@ describe("Account events name their Account exactly (ADR 0100, steps 273a and 27
   beforeAll(async () => {
     install = await eventInstallation("exact-ids", "cluster-default", {
       modules: [
-        "exact",
+        "exact-stored",
         "exact-later",
         "exact-pause",
         "exact-mismatch",
@@ -1241,7 +1241,7 @@ describe("Account events name their Account exactly (ADR 0100, steps 273a and 27
     );
 
   it("delivers every event for an identifier the old contract trimmed exactly as stored, apart from the Account it was trimmed to (273b)", async () => {
-    const exact = probe("exact");
+    const exact = probe("exact-stored");
     const received: string[] = [];
     exact.behaviour = (event) => {
       received.push((event.payload as { readonly accountId: string }).accountId);
@@ -1262,8 +1262,8 @@ describe("Account events name their Account exactly (ADR 0100, steps 273a and 27
     // deferred it; 273b delivers it as itself.
     expect([...received].sort()).toEqual([...ids].sort());
     expect(received.filter((id) => id === "exact-a")).toHaveLength(1);
-    expect(await lastErrors("exact")).toEqual([]);
-    expect(await consumer(install.runtime, "exact")).toMatchObject({ state: "delivering" });
+    expect(await lastErrors("exact-stored")).toEqual([]);
+    expect(await consumer(install.runtime, "exact-stored")).toMatchObject({ state: "delivering" });
     await dispatching.stop();
   });
 

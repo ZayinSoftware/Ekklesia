@@ -327,20 +327,45 @@ describe("module schema discovery", () => {
 
   it("rejects duplicate physical names across module namespaces", async () => {
     const modulesDirectory = await createModulesDirectory();
-    for (const moduleId of ["foo", "foo-bar"]) {
+    for (const moduleId of ["bar", "foo"]) {
       await createSchemaModule(modulesDirectory, moduleId, {
-        schemaSource: schemaSource(moduleId, { foo_bar_rows: [] }),
+        schemaSource: schemaSource(moduleId, { foo_rows: [] }),
       });
     }
 
     const error = await captureSchemaError(modulesDirectory);
     expect(error.issues).toEqual([
       expect.objectContaining({
+        code: "MODULE_SCHEMA_TABLE_NAMESPACE_INVALID",
+        moduleId: "bar",
+        tableName: "foo_rows",
+      }),
+      expect.objectContaining({
         code: "MODULE_SCHEMA_TABLE_DUPLICATE",
-        moduleId: "foo-bar",
-        tableName: "foo_bar_rows",
+        moduleId: "foo",
+        tableName: "foo_rows",
       }),
     ]);
+  });
+
+  it("reads no table of two modules that could both name it rightly: discovery refuses the pair (ADR 0153)", async () => {
+    const modulesDirectory = await createModulesDirectory();
+    for (const moduleId of ["foo", "foo-bar"]) {
+      await createSchemaModule(modulesDirectory, moduleId, {
+        schemaSource: schemaSource(moduleId, { foo_bar_rows: [] }),
+      });
+    }
+
+    await expect(
+      discoverModuleSchemas({
+        moduleSdkVersion: "0.1.0",
+        modulesDirectory,
+        platformVersion: "0.1.0",
+      }),
+    ).rejects.toMatchObject({
+      issues: [{ code: "MODULE_ID_OVERLAP", moduleId: "foo-bar" }],
+      name: "ModuleDiscoveryError",
+    });
   });
 
   it("rejects cross-module and omitted local foreign-key targets", async () => {

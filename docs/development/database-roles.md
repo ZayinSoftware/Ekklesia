@@ -29,6 +29,12 @@ HMAC-SHA-256 of the database's name and the module's id, keyed with `EKKLESIA_MO
 nothing stores it. The API and provisioning each work it out. A comment on the role, which only a
 superuser can write, says which module it is, and Core's functions read the module from there.
 
+**Whose a table is, its name says,** and it says so for good: no two modules may be installed whose
+tables' names could be either's, such as `songs` and `songs-import`. A removed module counts, because its
+tables stay. Discovery, the migration run, provisioning and the reconciliation of privileges each refuse
+such a pair before they change anything, and Doctor looks for one on its own. So nothing that is
+installed, removed or restored later hands a table to another module's login.
+
 **This is not isolation.** It holds a module's own mistake, or an SQL injection in it, to its own tables.
 Modules run in the API's process, so one written to do harm can read the secret and every credential there
 ([security.md](security.md)).
@@ -112,6 +118,9 @@ from `.env.example` into `.env`, run `pnpm database:provision`, then `pnpm migra
 - **`migrations:apply` refuses** with `MIGRATION_MODULE_ROLES_MISSING`, or the API stops at start because
   a module can't sign in: the installed modules changed since the last provisioning. Run
   `pnpm database:provision`. Nothing falls back to the runtime role.
+- **Two modules' tables can't be told apart** (`MODULE_ID_OVERLAP`, `MIGRATION_MODULE_IDS_OVERLAP`,
+  `database.modules`, or provisioning's own message): one module's id continues another's after a hyphen.
+  Take the one you added last out of `modules/`. Nothing was changed.
 - **`database.owner-rights` fails**: an object runs code with the owner's privileges (D10). See below.
 - **Recovery mode** (ADR 0084 §7): to run against the superuser on purpose, point `DATABASE_URL` at it
   and move `.env.migrations` away. On a converted database Doctor's `database.roles` **fails**
@@ -144,7 +153,8 @@ from `.env.example` into `.env`, run `pnpm database:provision`, then `pnpm migra
   grant, a grant to another role, a wrong owner, a default privilege, or an `ekklesia.*` setting each
   fail. Its passing result also names what is still transitional (below).
 - **`database.modules`** (ADR 0153): each installed module's login is there with its marker, and Doctor can
-  sign in as it. No login is open for a module that isn't installed. The server has room for every
+  sign in as it. No login is open for a module that isn't installed, and no table could be another
+  module's by its name. The server has room for every
   module's connections: five each, beside 30 for everything else.
 - **`database.owner-rights`**: decision D10. It fails on any object through which code runs with the
   owner's privileges whoever triggers it:

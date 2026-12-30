@@ -322,6 +322,10 @@ the API, so install only modules you trust.
   before you start this release: one new env file, then provisioning before migrating. From now on, run
   provisioning again whenever a module is added or removed. The migration step refuses, and says so, when
   you forget.
+- **Two modules whose ids begin alike** can't be used together when one continues the other after a
+  hyphen, as `songs` and `songs-import` do. Nobody could say whose their tables are. Ekklesia refuses the
+  second one and changes nothing. A removed module counts, because its tables stay. No two modules we
+  publish are like that.
 - **Room for connections:** each module may use up to five, beside 30 for everything else. PostgreSQL's
   usual limit of 100 has room for 13 modules. Doctor says when there isn't enough.
 - **Going back a release:** run that release's own provisioning once before you start its API
@@ -334,9 +338,11 @@ the API, so install only modules you trust.
 `.env.example` to `.env`, then run `pnpm database:provision`. Run it again after you add a module to
 `modules/`.
 
-**For module authors:** SQL on any table that isn't your module's fails with SQLSTATE `42501`. Use a
-capability to get another module's information. Your module has at most five connections, and a
-transaction holds one until it ends ([Using it well](../module-development/README.md#using-it-well)).
+**For module authors:** don't choose an id that continues another module's after a hyphen
+([why](../module-development/README.md)). SQL on any table that isn't your module's fails with SQLSTATE
+`42501`. Use a capability to get another module's information. Your module has at most five connections,
+and a transaction holds one until it ends
+([Using it well](../module-development/README.md#using-it-well)).
 Nothing changes in the manifest or in the SDK.
 
 ## The old database connection for modules is gone (ADR 0153 §7)

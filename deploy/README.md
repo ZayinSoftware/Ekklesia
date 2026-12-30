@@ -3329,6 +3329,10 @@ The installer does this itself. By hand, during a maintenance window, in this or
 7. **Restart:** `docker compose -f compose.yaml -f compose.proxy.yaml up -d --wait`.
 8. **Check:** Doctor's `database.roles`, `database.privileges` and `database.modules` pass.
 
+Step 5 refuses, and changes nothing, when one module's id continues another's after a hyphen, as `songs`
+and `songs-import` do: nobody could say whose their tables are. A removed module counts, because its tables
+stay. No two modules we publish are like that.
+
 Without the secret, provisioning and the API refuse to run and name the variable. `apply-migrations.js`
 before step 5 refuses with `MIGRATION_MODULE_ROLES_MISSING` and changes nothing.
 

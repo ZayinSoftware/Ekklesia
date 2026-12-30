@@ -12,6 +12,7 @@ import {
   moduleLoginRoleMarker,
   moduleLoginRoleName,
   moduleOfLoginMarker,
+  overlappingModules,
   owningModulePrefix,
 } from "../src/database/index.js";
 
@@ -94,13 +95,35 @@ describe("a module's database login (ADR 0153 §1 and §2)", () => {
 });
 
 describe("which module an object belongs to", () => {
-  it("is the one with the longest prefix that fits, so no module is taken for another", () => {
-    const prefixes = ["signage_", "signage_extra_", "calendar_"];
+  it("is the only one whose prefix fits, and nobody when two do", () => {
+    const prefixes = ["signage_", "signagery_", "calendar_", "signage_"];
     expect(owningModulePrefix("signage_slots", prefixes)).toBe("signage_");
-    expect(owningModulePrefix("signage_extra_slots", prefixes)).toBe("signage_extra_");
+    expect(owningModulePrefix("signagery_slots", prefixes)).toBe("signagery_");
     expect(owningModulePrefix("signagextra", prefixes)).toBeUndefined();
     expect(owningModulePrefix("ekklesia_core_user", prefixes)).toBeUndefined();
+    expect(owningModulePrefix("signage_extra_slots", [...prefixes, "signage_extra_"])).toBe(
+      undefined,
+    );
     expect(moduleIdOfTablePrefix("signage_extra_")).toBe("signage-extra");
+  });
+});
+
+describe("modules whose tables' names could not be told apart", () => {
+  const found = (installed: readonly string[], recorded: readonly string[] = []) =>
+    overlappingModules(installed, recorded).map(({ shorter, longer }) => `${shorter} ${longer}`);
+
+  it("are those whose id continues another's after a hyphen, whichever is installed", () => {
+    expect(found(["songs", "songs-import"])).toEqual(["songs songs-import"]);
+    expect(found(["songs-import"], ["songs"])).toEqual(["songs songs-import"]);
+    expect(found(["songs"], ["songs-import", "songs"])).toEqual(["songs songs-import"]);
+    expect(found(["a-b", "a", "a-b-c"])).toEqual(["a a-b", "a a-b-c", "a-b a-b-c"]);
+  });
+
+  it("aren't those with the same first letters, one module twice, or two that are both removed", () => {
+    expect(found(["songs", "songster", "song", "import-songs"])).toEqual([]);
+    expect(found(["songs"], ["songs"])).toEqual([]);
+    expect(found(["calendar"], ["songs", "songs-import"])).toEqual([]);
+    expect(found([])).toEqual([]);
   });
 });
 

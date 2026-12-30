@@ -19,6 +19,7 @@ import {
   type ProtectionEnvironment,
   protectedLevelRefusal,
 } from "../authorization/protection.js";
+import { overlappingModules } from "../database/module-roles.js";
 import { claimsCoreDatabaseNamespace, isReservedModuleId } from "./reserved-ids.js";
 
 export const MODULE_MANIFEST_FILENAME = "ekklesia.module.json";
@@ -51,6 +52,7 @@ export type ModuleDiscoveryIssueCode =
   | "MODULE_ENTRYPOINT_INVALID"
   | "MODULE_ENTRYPOINT_MISSING"
   | "MODULE_ID_DUPLICATE"
+  | "MODULE_ID_OVERLAP"
   | "MODULE_ID_RESERVED"
   | "MODULE_MANIFEST_INVALID"
   | "MODULE_MANIFEST_MISSING"
@@ -948,6 +950,17 @@ export async function discoverModules(
       )
       .map((candidate) => [candidate.manifest.id, candidate] as const),
   );
+
+  for (const { shorter, longer } of overlappingModules([...modulesById.keys()], [])) {
+    // Whose a table is must be plain from its name (ADR 0153): `signage_extra_rows` could be either's.
+    issues.push({
+      code: "MODULE_ID_OVERLAP",
+      message: `Module ID ${longer} begins with ${shorter}, which is installed too, so their tables' names could not be told apart. Install only one of them.`,
+      moduleDirectory: modulesById.get(longer)?.directoryName ?? longer,
+      moduleId: longer,
+      path: "id",
+    });
+  }
 
   const capabilityProviders = new Map<string, CapabilityProvider>();
   for (const candidate of modulesById.values()) {

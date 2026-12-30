@@ -10,6 +10,7 @@ import {
   CORE_TABLE_MANIFEST,
   checkModuleSignIns,
   createDatabaseProvisioningSql,
+  createPrivilegeReconciliationSql,
   MODULE_LOGIN_CONNECTION_LIMIT,
   moduleDatabaseAccess,
   moduleLoginRoleMarker,
@@ -29,20 +30,22 @@ import {
 } from "../src/migrations/index.js";
 import { createMigrationModule } from "./support/migration-module-fixture.js";
 import {
+  adminDatabaseUrl,
   assertRestrictedRuntime,
   createRestrictedDatabase,
   dropRestrictedDatabase,
   migrationPrivileges,
   modulePrefixesOf,
   moduleUrlFor,
+  provisionDatabaseRoles,
   provisionForModules,
   type RestrictedDatabase,
 } from "./support/restricted-database.js";
 
 /**
  * A database login for each module (ADR 0153 §1, §2 and §6), against a real PostgreSQL and through the
- * provisioning and the migration run an installation uses: what each login reaches, two modules whose names
- * begin alike, a module that is removed and installed again, and what is refused. What a module does in
+ * provisioning and the migration run an installation uses: what each login reaches, a module that is removed
+ * and installed again, two modules whose tables' names could not be told apart, and what is refused. What a module does in
  * Core's functions is `module-transaction-functions.integration.ts`'s.
  */
 
@@ -162,8 +165,8 @@ afterAll(async () => {
 }, 120_000);
 
 describe("each module's own login", () => {
-  // Two whose names begin alike: "signage_extra_records" starts with "signage_" too.
-  const modules = ["calendar", "signage", "signage-extra"];
+  // Two begin with the same letters, and their tables' names still say whose they are.
+  const modules = ["calendar", "signage", "signagery"];
   let database: RestrictedDatabase;
 
   beforeAll(async () => {
@@ -203,7 +206,7 @@ describe("each module's own login", () => {
     );
   });
 
-  it("reads and writes its own tables, and none of another module's, the one whose name begins the same included", async () => {
+  it("reads and writes its own tables, and none of another module's, one with the same first letters included", async () => {
     for (const id of modules) {
       const url = moduleUrlFor(database.runtimeUrl, id);
       for (const other of modules) {
@@ -293,29 +296,25 @@ describe("each module's own login", () => {
 
 describe("provisioning again (ADR 0153 §6)", () => {
   it("closes a removed module's login, gives nobody its table, and opens the login again with the module", async () => {
-    const both = ["signage", "signage-extra"];
+    const both = ["calendar", "signage"];
     const database = await installation(both);
-    const removed = moduleUrlFor(database.runtimeUrl, "signage-extra");
-    await withClient(removed, (client) =>
-      client.query("INSERT INTO signage_extra_records VALUES (7)"),
-    );
+    const removed = moduleUrlFor(database.runtimeUrl, "calendar");
+    await withClient(removed, (client) => client.query("INSERT INTO calendar_records VALUES (7)"));
 
     await install(database, ["signage"]);
     // It has no password any more, and may not sign in.
     expect(await sqlState(removed)).toBe("28P01");
-    // Its table stays, and doesn't fall to the module whose prefix it also begins with.
+    // Its table stays, and falls to nobody.
     const signage = moduleUrlFor(database.runtimeUrl, "signage");
-    expect(await sqlState(signage, "SELECT * FROM signage_extra_records")).toBe("42501");
-    expect(await sqlState(database.runtimeUrl, "SELECT * FROM signage_extra_records")).toBe(
-      "42501",
-    );
+    expect(await sqlState(signage, "SELECT * FROM calendar_records")).toBe("42501");
+    expect(await sqlState(database.runtimeUrl, "SELECT * FROM calendar_records")).toBe("42501");
     expect(statuses(await doctor(database, ["signage"]))).toEqual(PASS);
 
     await install(database, both);
     expect(
       await withClient(
         removed,
-        async (client) => (await client.query("SELECT id FROM signage_extra_records")).rows,
+        async (client) => (await client.query("SELECT id FROM calendar_records")).rows,
       ),
     ).toEqual([{ id: 7 }]);
     expect(statuses(await doctor(database, both))).toEqual(PASS);
@@ -369,6 +368,179 @@ describe("provisioning again (ADR 0153 §6)", () => {
     expect(
       await sqlState(access.kind === "logins" ? access.urlFor("signage") : ""),
     ).toBeUndefined();
+  });
+});
+
+describe("two modules whose tables' names could not be told apart (ADR 0153)", () => {
+  /** Every module login of this database, and every grant on a module's table: what a refusal must leave. */
+  const rights = async (database: RestrictedDatabase) =>
+    await withClient(
+      database.adminUrl,
+      async (client) =>
+        (
+          await client.query(
+            `SELECT (SELECT array_agg(a.rolname || ' ' || a.rolcanlogin || ' ' || coalesce(a.rolpassword, '') ORDER BY a.rolname)
+                       FROM pg_authid AS a WHERE starts_with(a.rolname, $1)) AS logins,
+                    (SELECT array_agg(c.relname || ' ' || coalesce(c.relacl::text, '') ORDER BY c.relname)
+                       FROM pg_class AS c WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r'
+                        AND NOT starts_with(c.relname, 'ekklesia_core_')) AS tables`,
+            [`${database.name}_module_`],
+          )
+        ).rows,
+    );
+
+  /** What the installed modules' provisioning says, run as the superuser, or `undefined` when it succeeds. */
+  async function provisioningRefusal(
+    database: RestrictedDatabase,
+    ids: readonly string[],
+  ): Promise<string | undefined> {
+    const secret = (url: string) => decodeURIComponent(new URL(url).password);
+    return await refusal(
+      database.adminUrl,
+      createDatabaseProvisioningSql({
+        databaseName: database.name,
+        moduleDatabaseSecret: database.moduleDatabaseSecret,
+        modulePrefixes: prefixes(ids),
+        ownerPassword: secret(database.ownerUrl),
+        runtimePassword: secret(database.runtimeUrl),
+        sealerPassword: secret(database.sealerUrl),
+      }),
+    );
+  }
+
+  const refusal = async (url: string, statement: string): Promise<string | undefined> =>
+    await withClient(url, async (client) => {
+      try {
+        await client.query("BEGIN");
+        await client.query(statement);
+        await client.query("COMMIT");
+        return undefined;
+      } catch (error) {
+        await client.query("ROLLBACK");
+        return (error as Error).message;
+      }
+    });
+
+  const reconciliationRefusal = async (database: RestrictedDatabase, ids: readonly string[]) =>
+    await refusal(
+      database.ownerUrl,
+      createPrivilegeReconciliationSql({
+        databaseName: database.name,
+        modulePrefixes: prefixes(ids),
+        runtimeRole: database.roles.runtime,
+        sealerRole: database.roles.sealer,
+      }),
+    );
+
+  /** `songs`, with a table of its own whose name a module `songs-import` could have given, too. */
+  async function songs(): Promise<RestrictedDatabase> {
+    const database = await installation(["songs"]);
+    await withClient(database.ownerUrl, (client) =>
+      client.query(
+        "CREATE TABLE songs_import_rows (id int); INSERT INTO songs_import_rows VALUES (7)",
+      ),
+    );
+    await migrate(database, ["songs"]);
+    return database;
+  }
+  const TAKEN = "SELECT id FROM songs_import_rows";
+  const pair = "cannot be told apart: songs and songs-import.";
+
+  it("aren't installed together, and each table stays its module's, with that one installed, removed and installed again", async () => {
+    const database = await songs();
+    const own = moduleUrlFor(database.runtimeUrl, "songs");
+    expect(await sqlState(own, TAKEN)).toBeUndefined();
+
+    const before = await rights(database);
+    expect(await provisioningRefusal(database, ["songs", "songs-import"])).toContain(pair);
+    await expect(migrate(database, ["songs", "songs-import"])).rejects.toMatchObject({
+      issues: [expect.objectContaining({ code: "MODULE_ID_OVERLAP", moduleId: "songs-import" })],
+    });
+    expect(await rights(database)).toEqual(before);
+
+    // In its place, neither: the removed module's tables are still there.
+    expect(await provisioningRefusal(database, ["songs-import"])).toContain(pair);
+    await expect(migrate(database, ["songs-import"])).rejects.toMatchObject({
+      code: "MIGRATION_MODULE_IDS_OVERLAP",
+      message: expect.stringContaining("Found: songs and songs-import."),
+    });
+    expect(await rights(database)).toEqual(before);
+
+    await install(database, []);
+    expect(await sqlState(own)).toBe("28P01");
+    expect(await sqlState(database.runtimeUrl, TAKEN)).toBe("42501");
+    const removed = await rights(database);
+    expect(await provisioningRefusal(database, ["songs-import"])).toContain(pair);
+    expect(await rights(database)).toEqual(removed);
+
+    await install(database, ["songs"]);
+    expect(await withClient(own, async (client) => (await client.query(TAKEN)).rows)).toEqual([
+      { id: 7 },
+    ]);
+    // The same grants again; its password's verifier is a new one.
+    expect((await rights(database))[0]?.tables).toEqual(before[0]?.tables);
+    expect(statuses(await doctor(database, ["songs"]))).toEqual(PASS);
+  });
+
+  it("aren't installed the other way round, either: the longer name first, then removed", async () => {
+    const database = await installation(["songs-import"]);
+    for (const installed of [["songs-import"], []]) {
+      await install(database, installed);
+      const before = await rights(database);
+      expect(await provisioningRefusal(database, ["songs"])).toContain(pair);
+      await expect(migrate(database, ["songs"])).rejects.toMatchObject({
+        code: "MIGRATION_MODULE_IDS_OVERLAP",
+      });
+      expect(await rights(database)).toEqual(before);
+    }
+  });
+
+  it("are refused after a restore into a server that has the other one", async () => {
+    const original = await songs();
+    const name = `${original.name}_back`;
+    databases.push(name);
+    await withClient(adminDatabaseUrl(), (client) =>
+      client.query(
+        `CREATE DATABASE ${sqlIdentifier(name)} TEMPLATE ${sqlIdentifier(original.name)}`,
+      ),
+    );
+    await expect(provisionDatabaseRoles(name, prefixes(["songs-import"]))).rejects.toThrow(
+      "Provisioning the integration database's roles failed.",
+    );
+    // With the module it was made by, the table is that module's again.
+    const restored = await provisionDatabaseRoles(name, prefixes(["songs"]));
+    expect(await sqlState(moduleUrlFor(restored.runtimeUrl, "songs"), TAKEN)).toBeUndefined();
+    expect(statuses(await doctor(restored, ["songs"]))).toEqual(PASS);
+  });
+
+  it("are refused by reconciliation on its own, and found by Doctor, which gives neither the table", async () => {
+    const database = await songs();
+    // As if both had been let in: a login for the other, and its migration recorded.
+    await withClient(database.adminUrl, (client) =>
+      client.query(
+        `CREATE ROLE ${sqlIdentifier(moduleLoginRoleName(database.name, "songs-import"))};
+         COMMENT ON ROLE ${sqlIdentifier(moduleLoginRoleName(database.name, "songs-import"))}
+           IS ${sqlLiteral(moduleLoginRoleMarker(database.name, "songs-import"))};
+         INSERT INTO ekklesia_core_migrations (identity, module_id, migration_tag, migration_index, checksum)
+         VALUES ('songs-import:0000_initial', 'songs-import', '0000_initial', 0, repeat('0', 64))`,
+      ),
+    );
+    const before = await rights(database);
+    for (const installed of [["songs"], ["songs-import"], ["songs", "songs-import"]]) {
+      expect(await reconciliationRefusal(database, installed), String(installed)).toContain(pair);
+      const checks = await doctor(database, installed);
+      expect(checks["database.modules"], String(installed)).toMatchObject({
+        details: expect.arrayContaining([
+          "Modules songs and songs-import: a table named songs_import_… could be either's.",
+        ]),
+        status: "failure",
+      });
+      expect(checks["database.privileges"]?.status, String(installed)).toBe("failure");
+    }
+    expect(await rights(database)).toEqual(before);
+    // Two removed modules concern nobody, and don't keep the others from being provisioned.
+    expect(await provisioningRefusal(database, ["calendar"])).toBeUndefined();
+    expect(await sqlState(database.runtimeUrl, TAKEN)).toBe("42501");
   });
 });
 

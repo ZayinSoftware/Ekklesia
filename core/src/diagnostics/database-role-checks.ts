@@ -4,6 +4,7 @@ import {
   MODULE_POOL_CONNECTIONS,
   moduleIdOfTablePrefix,
   moduleLoginRoleName,
+  overlappingModules,
   owningModulePrefix,
 } from "../database/module-roles.js";
 import {
@@ -355,6 +356,21 @@ function rolesCheck(
   );
 }
 
+/** The pairs that provisioning, the migration run and reconciliation refuse (ADR 0153), found here from
+ * the installed modules and the database's own migration history. */
+function overlapLines(
+  diagnosis: DatabaseRoleDiagnosis,
+  modulePrefixes: readonly string[],
+): readonly string[] {
+  return overlappingModules(
+    normalizeModulePrefixes(modulePrefixes).map(moduleIdOfTablePrefix),
+    diagnosis.retainedModules,
+  ).map(
+    ({ shorter, longer }) =>
+      `Modules ${shorter} and ${longer}: a table named ${moduleTablePrefix(longer as ModuleId)}… could be either's.`,
+  );
+}
+
 function modulesCheck(
   diagnosis: DatabaseRoleDiagnosis,
   options: DatabaseRoleCheckOptions,
@@ -369,6 +385,14 @@ function modulesCheck(
   if (mode === "superuser") {
     return check("database.modules", "skipped", "Modules share the one database role", [
       "Until the roles are provisioned, a mistake in one module can reach every table; see database.roles.",
+    ]);
+  }
+
+  const overlapping = overlapLines(diagnosis, options.modulePrefixes);
+  if (overlapping.length > 0) {
+    return check("database.modules", "failure", "Two modules' tables can't be told apart", [
+      ...bounded(overlapping),
+      "Take one of them out of module storage, then provision the database roles again. Until then nothing says for certain whose their tables are.",
     ]);
   }
 
@@ -472,7 +496,7 @@ export function expectedRuntimeGrants(
     ...installed,
     ...diagnosis.retainedModules.map((moduleId) => moduleTablePrefix(moduleId as ModuleId)),
   ];
-  /** The login of the installed module a name belongs to, as reconciliation decides it. */
+  /** The login of the installed module a name belongs to; nobody's when two modules' names fit it. */
   const loginOf = (name: string): string | undefined => {
     const prefix = isCoreObjectName(name) ? undefined : owningModulePrefix(name, owning);
     return prefix === undefined ? undefined : logins.get(prefix);
@@ -604,6 +628,7 @@ export function privilegeDifferences(
   ];
 
   const problems = [
+    ...bounded(overlapLines(diagnosis, modulePrefixes)),
     ...bounded(missing.map((value) => `Missing: ${describeKey(value)}.`)),
     ...bounded(extra.map((value) => `Not in the manifest: ${describeKey(value)}.`)),
     ...bounded(wrongOwners.map((value) => `Not owned by ${owner}: ${value}.`)),

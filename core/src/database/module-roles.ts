@@ -50,18 +50,56 @@ export function moduleIdOfTablePrefix(prefix: string): string {
   return assertModuleId(prefix.replace(/_$/u, "").replaceAll("_", "-"));
 }
 
+/** Two modules whose tables' names could be either's: `signage` and `signage-extra`, for example. */
+export interface OverlappingModules {
+  readonly shorter: string;
+  readonly longer: string;
+}
+
 /**
- * The installed or retained module a name belongs to, by its table prefix: the longest one that fits,
- * so `signage-extra`'s objects are never taken for `signage`'s. `undefined` for anything else.
+ * The installed modules whose tables' names could be another's: one that is installed too, or one the
+ * database has `recorded` migrations of, removed or not, because its tables stay (ADR 0048). `signage`
+ * may name a table `signage_extra_rows`, and so may `signage-extra`, so whose it is would change with
+ * what is installed. Such a pair is refused before anything is granted. With none, a name fits one module
+ * at most, and stays its module's whatever is installed, removed, or restored later. Two removed modules
+ * concern nobody: no login gets their tables.
+ */
+export function overlappingModules(
+  installed: readonly string[],
+  recorded: readonly string[],
+): readonly OverlappingModules[] {
+  const current = new Set(installed);
+  const known = [...new Set([...installed, ...recorded])].sort();
+  return Object.freeze(
+    known.flatMap((shorter) =>
+      known
+        .filter(
+          (longer) =>
+            longer.startsWith(`${shorter}-`) && (current.has(shorter) || current.has(longer)),
+        )
+        .map((longer) => Object.freeze({ longer, shorter })),
+    ),
+  );
+}
+
+/** The same pairs in SQL, of two `text[]` expressions of table prefixes: `signage and signage-extra`,
+ * joined by commas, or NULL. */
+export const OVERLAPPING_MODULES_SQL = (installed: string, recorded: string): string =>
+  `SELECT string_agg(pair.names, ', ' ORDER BY pair.names COLLATE "C") FROM (
+    SELECT DISTINCT replace(rtrim(shorter.prefix, '_'), '_', '-') || ' and '
+                    || replace(rtrim(longer.prefix, '_'), '_', '-') AS names
+      FROM unnest(${installed} || ${recorded}) AS shorter(prefix)
+      JOIN unnest(${installed} || ${recorded}) AS longer(prefix)
+        ON longer.prefix <> shorter.prefix AND starts_with(longer.prefix, shorter.prefix)
+     WHERE shorter.prefix = ANY (${installed}) OR longer.prefix = ANY (${installed})) AS pair`;
+
+/**
+ * The module a name belongs to, by its table prefix: the only one that fits. `undefined` when none does,
+ * and also when two do, which only modules that are refused together can cause: then it is nobody's.
  */
 export function owningModulePrefix(name: string, prefixes: readonly string[]): string | undefined {
-  return prefixes
-    .filter((prefix) => name.startsWith(prefix))
-    .reduce<string | undefined>(
-      (longest, prefix) =>
-        longest === undefined || prefix.length > longest.length ? prefix : longest,
-      undefined,
-    );
+  const fitting = new Set(prefixes.filter((prefix) => name.startsWith(prefix)));
+  return fitting.size === 1 ? [...fitting][0] : undefined;
 }
 
 /** `<database>_module_<module id>`, or, when PostgreSQL would cut that off, its beginning and eight hex
