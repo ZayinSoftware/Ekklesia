@@ -1,7 +1,7 @@
 name: Try a released module
 
-# One try, on this branch only, and never merged: the Dashboard's module installer with Calendar 0.1.0 as
-# it is published on GitHub. No secret, and read access to this repository.
+# One try, on this branch only, and never merged: the Dashboard's module installer in the published 0.2.14, with Calendar and Signage as
+# they are published on GitHub. No secret, and read access to this repository.
 on:
   push:
     branches:
@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   try:
-    name: Calendar 0.1.0, from the Dashboard
+    name: Calendar 0.1.0 and Signage 0.4.1, in 0.2.14
     runs-on: ubuntu-24.04
     timeout-minutes: 110
     permissions:

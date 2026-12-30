@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The Dashboard's module installer with a module that is really released, and nothing stood in for: this
-# commit is installed as an operator installs a development build, its installer finds the release on
+# The Dashboard's module installer with modules that are really released, and nothing stood in for: the
+# published 0.2.14 is verified and installed as the guide says, its installer finds the release on
 # GitHub and verifies its real signature, and an owner installs it in a browser
 # (scripts/try-module-release.mjs).
 #
@@ -10,16 +10,20 @@
 set -Eeuo pipefail
 cd "$(dirname -- "${BASH_SOURCE[0]}")/.."
 [[ "$(id -u)" == 0 && "${GITHUB_ACTIONS-}" == true ]] || { echo "Only as root, on a hosted runner." >&2; exit 2; }
-out="$(realpath -- "$1")" address=10.77.0.10 calendar=https://github.com/ZayinSoftware/Calendar
+out="$(realpath -- "$1")" address=10.77.0.10
 work="$(mktemp -d)"
-trap 'rm -rf -- "$work"' EXIT
+trap 'cd /; rm -rf -- "$work"' EXIT
+here="$PWD"
 export HOME=/root
 git config --global --add safe.directory "$PWD"
 
 ip address add "${address}/32" dev lo
+release=0.2.14
 cat >"$work/answers.env" <<A
 INSTANCE=main
-COMPOSITION=development
+COMPOSITION=release
+RELEASE=${release}
+PRERELEASE=yes
 ADDRESS_ONLY=yes
 LISTEN_ADDRESS=${address}
 OWNER_EMAIL=owner@example.org
@@ -32,9 +36,21 @@ echo "::add-mask::${password}"
 printf '%s\n' "$password" >"$work/password"
 unit_log() { journalctl --no-pager --output=cat -u 'ekklesia-main-*-modules.service'; }
 
-echo "== Install this commit, $(git rev-parse HEAD)"
+echo "== Verify release ${release} with main's installer, and check it out (deploy/README.md, Before a first install)"
+GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c http.followRedirects=false \
+  -c protocol.allow=never -c protocol.https.allow=always \
+  clone --quiet --depth 1 --branch main https://github.com/ZayinSoftware/Ekklesia.git "$work/main"
+for try in {1..10}; do
+  "$work/main/deploy/ekklesia-install" verify-release --release "$release" --into "$work/ekklesia" \
+    --answers "$work/answers.env" </dev/null 2>&1 | tee "$out/verify.log" && break
+  grep -qE 'RATE_LIMITED|error: 4(03|29)' "$out/verify.log" && ((try < 10)) || exit 1
+  sleep 240
+done
+cd "$work/ekklesia"
+echo "== Install release ${release}, $(git rev-parse HEAD)"
 deploy/ekklesia-install install --answers "$work/answers.env" <"$work/password" >"$out/install.log" 2>&1 ||
   { tail -n 60 "$out/install.log"; exit 1; }
+grep -E 'verified: |prerelease' "$out/install.log" | head -n 5
 tail -n 4 "$out/install.log"
 
 echo "== What its installer finds on GitHub"
@@ -65,15 +81,21 @@ done
 unit_log | tee "$out/modules.log"
 jq '{lookedAt, completeAt, modules: [.modules[] | {state, digest, repository: .offer.repository, version: .offer.module.version, sha256: .offer.sha256, prerelease: .offer.prerelease}]}' "$told"
 
-echo "== What was verified, against the release itself"
-published="$(curl -fsSL "${calendar}/releases/download/v0.1.0/calendar-0.1.0-any.tar.gz" | sha256sum | cut -d' ' -f1)"
-[[ "$(jq -r '.modules[] | select(.offer.module.id == "calendar") | .offer.sha256' "$told")" == "$published" ]] ||
-  { echo "FAIL: Calendar isn't offered as it is published."; exit 1; }
-echo "ok   the offer is the published package, ${published}"
+echo "== What was verified, against the releases themselves"
+while read -r id version file; do
+  repository="$(jq -r --arg id "$id" '.modules[] | select(.offer.module.id == $id) | .offer.repository' "$told")"
+  published="$(curl -fsSL "${repository}/releases/download/v${version}/${file}" | sha256sum | cut -d' ' -f1)"
+  [[ "$(jq -r --arg id "$id" '.modules[] | select(.offer.module.id == $id) | .offer.sha256' "$told")" == "$published" ]] ||
+    { echo "FAIL: ${id} ${version} isn't offered as it is published."; exit 1; }
+  echo "ok   ${id} ${version} is the published package, ${published}"
+done <<'M'
+calendar 0.1.0 calendar-0.1.0-any.tar.gz
+signage 0.4.1 signage-0.4.1-linux-x64-glibc.tar.gz
+M
 
 echo "== An owner, in a browser"
 status=0
-node scripts/try-module-release.mjs "https://${address}" "$out" <"$work/password" || status=$?
+node "$here/scripts/try-module-release.mjs" "https://${address}" "$out" <"$work/password" || status=$?
 unit_log >"$out/modules.log"
 tail -n 25 "$out/modules.log"
 deploy/ekklesia-install status --instance main >"$out/status.log" 2>&1 || true

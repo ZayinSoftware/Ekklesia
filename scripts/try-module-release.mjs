@@ -51,25 +51,24 @@ const follow = async (what) => {
   }
 };
 
-const install = async (name) => {
+const install = async (name, module, title) => {
   // After a change the server looks at what there is now, which takes it some seconds.
-  for (let tries = 0; ; tries += 1) {
-    await page.goto(`${address}/settings/discover`);
-    if (await id("install-calendar").waitFor({ timeout: 5_000 }).then(() => true, () => false)) break;
-    if (tries > 10) throw new Error("Discover doesn't offer Calendar");
-  }
-  if (name === "first") await shot("1-discover");
-  await id("install-calendar").click();
+  await page.goto(`${address}/settings/discover`);
+  await id(`install-${module}`).waitFor({ timeout: 40_000 });
+  if (name === "first") await shot(`1-discover-${module}`);
+  await id(`install-${module}`).click();
   await id("module-change-install").waitFor();
   await page.locator('[role="dialog"] summary').click();
-  await shot(`2-window-${name}`);
+  await shot(`2-window-${module}-${name}`);
   console.log(`     ${(await id("module-change-install").innerText()).replace(/\s*\n\s*/g, " / ")}`);
   await id("module-change-confirm").click();
-  await follow(`Calendar is installed (${name})`);
+  await follow(`${title} is installed (${name})`);
   await id("module-ready").waitFor();
-  await shot(`3-ready-${name}`);
+  await shot(`3-ready-${module}-${name}`);
   await id("module-ready-open").click();
-  await page.getByRole("button", { name: "New event" }).waitFor();
+  await id("module-container").waitFor();
+  await page.waitForTimeout(2500);
+  check((await id("module-error").count()) === 0, `${title}'s page opens`);
 };
 
 try {
@@ -79,9 +78,9 @@ try {
   await page.click('button[type="submit"]');
   await id("settings-discover-browse").waitFor();
   const { found } = await (await context.request.get(`${address}/api/v1/module-installer`)).json();
-  check(found.length === 1 && found[0].id === "calendar" && found[0].state === "ready", `Discover offers ${found.map((module) => `${module.id} ${module.version} (${module.state})`).join(", ")}`);
+  check(["calendar", "signage"].every((id) => found.some((module) => module.id === id && module.state === "ready")), `Discover offers ${found.map((module) => `${module.id} ${module.version} (${module.state})`).join(", ")}`);
 
-  await install("first");
+  await install("first", "calendar", "Calendar");
   await page.getByRole("button", { name: "New event" }).click();
   await page.getByLabel("Event name").fill(EVENT);
   await page.getByRole("button", { name: "Publish" }).first().click();
@@ -99,8 +98,16 @@ try {
   await follow("Calendar is removed");
   check((await (await context.request.get(`${address}/api/v1/modules/calendar/church`)).status()) === 404, "nothing answers for Calendar any more");
 
-  await install("again");
+  await install("again", "calendar", "Calendar");
   check(await page.getByText(EVENT).first().waitFor().then(() => true, () => false), "the event is still there after Calendar was removed and installed again");
+
+  await install("first", "signage", "Signage");
+  console.log(`     Signage: ${page.url()} / ${(await page.locator("nav").first().innerText()).replace(/\s*\n\s*/g, " / ")}`);
+  await shot("5b-signage");
+  const { installed } = await (await context.request.get(`${address}/api/v1/module-installer`)).json();
+  check(installed.map((module) => `${module.id} ${module.version} ${module.on}`).sort().join(", ") === "calendar 0.1.0 true, signage 0.4.1 true", `Installed says ${installed.map((module) => `${module.id} ${module.version}`).join(", ")}`);
+  await page.goto(`${address}/calendar`);
+  check(await page.getByText(EVENT).first().waitFor().then(() => true, () => false), "the event is still there beside Signage");
 
   const phone = await browser.newContext({ deviceScaleFactor: 2, hasTouch: true, ignoreHTTPSErrors: true, isMobile: true, storageState: await context.storageState(), viewport: { width: 390, height: 844 } });
   const small = await phone.newPage();
