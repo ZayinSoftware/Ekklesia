@@ -17,6 +17,7 @@ import {
   type StorageEncryptionLocation,
   storageEncryptionSummary,
 } from "../src/diagnostics/index.js";
+import { type EncryptionDiagnosis, NO_ENCRYPTION_SETUP } from "../src/encryption/index.js";
 import type { EventLogDiagnosis } from "../src/events/log.js";
 import {
   type MigrationDatabase,
@@ -173,6 +174,14 @@ const healthyEventLog: EventLogDiagnosis = Object.freeze({
   }),
 });
 
+const NOTHING_ENCRYPTED: EncryptionDiagnosis = Object.freeze({
+  damagedDomains: Object.freeze([]),
+  dataKeys: 0,
+  domainKeys: 0,
+  root: Object.freeze({ state: "none" as const }),
+  setup: NO_ENCRYPTION_SETUP,
+});
+
 const healthySecurityAudit: SecurityAuditDiagnosis = HEALTHY_SECURITY_AUDIT_DIAGNOSIS;
 
 function dependencies(overrides: Partial<DoctorDependencies> = {}): DoctorDependencies {
@@ -195,6 +204,8 @@ function dependencies(overrides: Partial<DoctorDependencies> = {}): DoctorDepend
     readModuleLifecycle: vi.fn(async () => Object.freeze({ modules: Object.freeze([]) })),
     readSecurityAudit: vi.fn(async () => healthySecurityAudit),
     readEventLog: vi.fn(async () => healthyEventLog),
+    // No root key and no activation, as on every production installation (plan task 50).
+    readEncryption: vi.fn(async () => NOTHING_ENCRYPTED),
     // Nothing waits for review (task 19d), as on a fresh installation.
     readPermissionReview: vi.fn(async () => Object.freeze([])),
     readAccountIdentifiers: vi.fn(async () =>
@@ -393,6 +404,9 @@ describe("Ekklesia Doctor diagnostics", () => {
       "object-storage.bindings",
       "outbound-email.configuration",
       "security.encryption",
+      "encryption.provider",
+      "encryption.keys",
+      "encryption.kit",
       "storage.encryption",
       "backup.storage",
       "backup.recent",
@@ -2152,7 +2166,24 @@ describe("Ekklesia Doctor: permission classification and encryption (Stage 2 pla
   });
 
   it("reports encryption as not activated, and protected levels as refused, without a warning", async () => {
-    const report = await diagnoseEkklesia(options(), dependencies());
+    const services = dependencies();
+    const report = await diagnoseEkklesia(
+      {
+        ...options("postgresql://not-rendered.invalid/ekklesia"),
+        encryptionKeyDirectory: "/not-rendered/keys",
+      },
+      services,
+    );
+
+    expect(services.readEncryption).toHaveBeenCalledWith(
+      "postgresql://not-rendered.invalid/ekklesia",
+      expect.objectContaining({ transport: { mode: "verify-full" } }),
+      "/not-rendered/keys",
+    );
+    for (const id of ["encryption.provider", "encryption.keys", "encryption.kit"] as const) {
+      expect(check(report, id).status).toBe("pass");
+    }
+    expect(JSON.stringify(report)).not.toContain("not-rendered/keys");
 
     expect(check(report, "security.encryption")).toEqual({
       details: [

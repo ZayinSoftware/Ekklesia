@@ -119,7 +119,7 @@ task 12's `audit.restore.detected`, `audit.gap.acknowledge`, `audit.signing-key.
 | `platform.update.result` | the API that runs after the update | `system` | Once for each `now` and `at`, under the plan's id: `succeeded` when it was installed, `failed` when it was undone, missed or cancelled, `refused` when the server didn't plan it, each with the server's reason. The server keeps each one until it is told that it is recorded, so one is late, never lost, when the API or the database is away. Two reasons are the API's own: `not-asked` (`refused`), when it recorded the request and then saw that asking the server failed, and `unknown` (`failed`), when the audit has the request and the server nothing more of it. The latter may never have been asked, because the API stopped in between, or have ended in an audit that a restore has since replaced: read it with `audit.restore.detected`, and with the updates in the installation report. |
 | `platform.update.look` | the API, before it asks the server to look for a newer release | the Account | Changes nothing. |
 | `module.configuration.change` | the configuration store | the Account | **One record per changed key**, `key` and `change` (`set` or `cleared`), never a value (the envelope's metadata holds scalars only). An unchanged save records nothing. |
-| `settings.identity.update` | the installation store (ADR 0102 §9) | the Account (the platform owner, in Settings) | **One record per changed field**, `field` (`name`, `logo`, or `sidebar`) and `change` (`set` or `cleared`), never the name, a logo's bytes, digest, or type. Target `installation`, with no id. An unchanged save records nothing; a change from a stale view is refused and records nothing. |
+| `settings.identity.update` | the installation store (ADR 0102 §9) | the Account (the platform owner, in Settings) | **One record per changed field**, `field` (`name`, `logo`, `sidebar`, or `time-zone`) and `change` (`set` or `cleared`), never the name, the place, or a logo's bytes, digest, or type. Target `installation`, with no id. An unchanged save records nothing; a change from a stale view is refused and records nothing. |
 | `migrations.apply` | the migration runner, after the run's last migration, in the run's transaction, for an **operator's run** (`pnpm migrations:apply`, the reference deployment's `migrations` service); other callers of the runner (tests, tooling) record nothing | `operator` | **One record per applied migration**, `moduleId` and `migration` (its identity), with the run's correlation id. A run that rolls back records nothing; a record that cannot be written rolls the run back (`MIGRATION_AUDIT_FAILED`). Appended as the migration role (the owner under split roles, who owns the append function). A run that creates the audit store records itself once the store exists. |
 
 Every device and module record outlives the Account that acted: deleting an Account clears the device
@@ -286,6 +286,22 @@ address, a sender, the password, or anything else from the settings, and none na
 | `settings.mail.update.result` | each change's result, by the owner's request or by reconciliation (`system`) | `changeId` and `kind`. `succeeded` when applied; `failed` with a reason code when abandoned or discarded. The gate authorizes a file only when the newest applied result names its revision. |
 | `settings.mail.test` | each test message, committed durably before the relay is reached (refused when PostgreSQL runs with `fsync` off) | `attemptId`, `source` (`host` or `dashboard`), and the Dashboard settings' `revision` (`none` for host mail): the one revision the message may be sent with. A test whose attempt can't be recorded is not sent. |
 | `settings.mail.test.result` | each test message's outcome | `attemptId`, `result` (`accepted` by the relay, which is not delivery to an inbox; `rejected`; `not-sent`; or `unknown`), and a fixed mail error `code` (`none` when accepted; `MAIL_SETTINGS_CHANGED` when the settings changed after the attempt was recorded). `failed`, with the result as its reason code, unless accepted. Durable like the attempt, but best effort: the message may already have gone. |
+
+### Platform encryption's keys (ADR 0081 §10)
+
+Five records, each in the `platform` category, `administrative`, with the installation as target. None
+holds a key, a value, or whose data it is. Reading an encrypted value writes none of them
+([encryption.md](encryption.md)).
+
+| Action | Written for | What it holds |
+| --- | --- | --- |
+| `encryption.root.create` | the root key, by the host's command, with the `--operator` label | `version`, `provider` (`local`), and `fingerprint`, which reveals nothing about the key |
+| `encryption.key.create` | a domain's first domain key or data key, in the transaction that stores it | `keyId`, `purpose`, `domain`, `dataClass`, `version` |
+| `encryption.key.rotate` | a new data key in place of one that reached its limit or a year | the same |
+| `encryption.key.unavailable` | a recorded key that cannot be used, once each time that begins (`failed`; the reason code says why) | nothing else |
+| `encryption.integrity.failure` | five stored values in one domain failing their integrity check within ten minutes (`failed`) | `domain`, `failures` |
+
+The last two are boundary records: best effort, written after the call that met the failure.
 
 ### The operator's terminal reset of an owner's password (ADR 0117)
 
@@ -1051,6 +1067,14 @@ every audited change, sign-ins included, because restore detection cannot run.
     declaration, and a grant at a type no installed module owns counts again under it. It never
     writes the new action itself. Assess scoped authorization and the module inventory before
     rolling back (`deploy/README.md`, *Rolling back*).
+- **Migration `core:0029_installation_time_zone`** (ADR 0142) is additive: two columns on the church's
+  identity row, under the privileges the row already has. No function, no trigger, no capture, and no
+  digest: a change is described by its service record, `settings.identity.update` with the field
+  `time-zone`, in the same transaction.
+  - **Shown with the earlier release's own code** (pre-PR `main`, `0ad5369`) by
+    `core/tests/earlier-release-0029.integration.ts`: it runs, reads and saves the church's name, seals
+    and verifies this release's records, passes its role checks, and leaves the time zone alone. It
+    cannot migrate (`MIGRATION_UNKNOWN_APPLIED`). Rolling forward applies nothing new and loses nothing.
 - **Migration `core:0025_installation_identity_branding`** (ADR 0102 §9, slice S4a) is additive: two
   tables for the church's name and branding, each seeded with one row, and their privileges (the
   runtime role reads and updates them, and can't insert, delete, or truncate). No function, no

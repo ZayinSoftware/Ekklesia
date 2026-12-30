@@ -38,7 +38,13 @@ const sections: readonly DoctorSection[] = Object.freeze([
   section("Outbound email", ["outbound-email.configuration"]),
   section("Proxy on another machine", ["network.remote-proxy"]),
   section("Managed proxy", ["network.managed-proxy"]),
-  section("Security", ["security.encryption", "storage.encryption"]),
+  section("Security", [
+    "security.encryption",
+    "encryption.provider",
+    "encryption.keys",
+    "encryption.kit",
+    "storage.encryption",
+  ]),
   section("Backups", ["backup.storage", "backup.recent"]),
   section("Certificates", ["certificates.internal", "certificates.public"]),
   section("Security audit", [

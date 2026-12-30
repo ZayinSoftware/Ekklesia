@@ -11,6 +11,7 @@ import {
 } from "./password-policy.js";
 import { identityVerificationOptions } from "./reset-token.js";
 import { identityAdapterSchema } from "./schema.js";
+import { identityTelemetryOptions } from "./telemetry.js";
 
 /**
  * Creates a first credential identity **through Better Auth's own sign-up path**, for the
@@ -158,6 +159,7 @@ export function createBootstrapIdentityCreator(
       disabled: true,
     },
     secret: randomBytes(32).toString("base64url"),
+    telemetry: identityTelemetryOptions(),
     // As every Core instance (ADR 0121), though this one writes no verification row.
     verification: identityVerificationOptions(),
   });
