@@ -141,7 +141,7 @@ The maintainer's second message, after approving the screens.
 | | Point | Today | What happens | Slice |
 | --- | --- | --- | --- | --- |
 | R1.1 | Only at church: no domain, no Cloudflare, nothing on the internet | **Change.** Possible with `CERTIFICATES=private-ca`, but the names have to be typed into every device or a DNS server | `church.local`, which the server answers for itself, and a certificate each device trusts once | A2, A5 |
-| R1.2 | Anywhere: Cloudflare, ordinary DNS and a router, or the church's own | **Exists** at the terminal, all of them | Three ways in the page, offered by a development build alone until the release that has the checks for a public address (0160 §3) | A5 |
+| R1.2 | Anywhere: Cloudflare, ordinary DNS and a router, or the church's own | **Exists** at the terminal, all of them | Three ways in the page, offered by a development build alone until the release that has the checks for a public address (0160 §3). *From that release (ADR 0161):* a public address beside the inside one, through Cloudflare or the router; the church's own web server not for now | A5 |
 | R1.3 | A trial without a domain, its limits said | **Exists** (0125) | In the page, before it starts and at the end | A5 |
 | R1.4 | Ask only what the choice needs | **New** | 0135 §6's table is the list of questions | A5 |
 | R1.5 | What the church runs stays the church's | **Exists** (0104 §10, 0109) | Kept, and compared before and after in every run | A5, A8 |

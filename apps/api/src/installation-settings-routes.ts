@@ -6,6 +6,7 @@ import {
   type InstallationSettings,
   type InstallationStore,
   InstallationStoreError,
+  type InstallationTimeZone,
   isInstallationLogoMediaType,
 } from "@ekklesia/core/installation";
 import { type Context, Hono } from "hono";
@@ -25,7 +26,9 @@ import { serviceAuditContext } from "./request-audit-context.js";
 
 /**
  * Settings → General and Settings → Branding's API (ADR 0102 §9): the platform owner reads and
- * changes the church's name, its logo, and the sidebar's choice, without a restart.
+ * changes the church's name, its logo, and the sidebar's choice, without a restart. Beside it, under
+ * the same rules, the church's time zone for Settings → System (ADR 0142), a resource of its own:
+ * read and changed as `{ revision, timeZone }`, and never part of the other settings' answer.
  *
  * - Every route is the platform owner's alone (`requirePlatformOwner`, the one owner gate), behind
  *   the cross-site refusal. A change also needs a trusted `Origin` and fits its body limit: the
@@ -51,6 +54,14 @@ export const INSTALLATION_SETTINGS_PATH = "/api/v1/installation/settings";
 export const INSTALLATION_SETTINGS_NAME_PATH = `${INSTALLATION_SETTINGS_PATH}/name`;
 export const INSTALLATION_SETTINGS_LOGO_PATH = `${INSTALLATION_SETTINGS_PATH}/logo`;
 export const INSTALLATION_SETTINGS_SIDEBAR_PATH = `${INSTALLATION_SETTINGS_PATH}/sidebar`;
+
+export const INSTALLATION_SETTINGS_TIME_ZONE_PATH = `${INSTALLATION_SETTINGS_PATH}/time-zone`;
+
+/** What Settings → System shows and changes of the church's time zone (ADR 0142). */
+export interface InstallationTimeZoneSettingsResponse {
+  readonly timeZone: string | null;
+  readonly revision: number;
+}
 
 /** What Settings → General and Branding show: the presentation with each field's revision. */
 export interface InstallationSettingsResponse extends InstallationPresentationResponse {
@@ -96,6 +107,7 @@ function storeFailure(error: unknown): Failure {
     case "INSTALLATION_NAME_INVALID":
     case "INSTALLATION_REVISION_INVALID":
     case "INSTALLATION_SIDEBAR_INVALID":
+    case "INSTALLATION_TIME_ZONE_INVALID":
       return { body: { code: error.code, ...refusal }, status: 400 };
     case "INSTALLATION_READ_FAILED":
     case "INSTALLATION_WRITE_FAILED":
@@ -187,6 +199,16 @@ export function createInstallationSettingsRoutes(
     }
   };
 
+  const answerTimeZone = async (c: Context, work: () => Promise<InstallationTimeZone>) => {
+    try {
+      const { revision, timeZone } = await work();
+      return c.json({ revision, timeZone } satisfies InstallationTimeZoneSettingsResponse, 200);
+    } catch (error) {
+      const failure = storeFailure(error);
+      return c.json(failure.body, failure.status);
+    }
+  };
+
   routes.get(INSTALLATION_SETTINGS_PATH, refuseCrossSite, requireOwner, async (c) => {
     noStore(c);
     return answer(c, () => store.readSettings());
@@ -228,6 +250,31 @@ export function createInstallationSettingsRoutes(
       // The store refuses anything but the four choices: `INSTALLATION_SIDEBAR_INVALID`.
       const context = await changeContext(c);
       return answer(c, () => store.setSidebar({ ...context, expectedRevision, sidebar }));
+    },
+  );
+
+  routes.get(INSTALLATION_SETTINGS_TIME_ZONE_PATH, refuseCrossSite, requireOwner, async (c) => {
+    noStore(c);
+    return answerTimeZone(c, () => store.readTimeZone());
+  });
+
+  routes.put(
+    INSTALLATION_SETTINGS_TIME_ZONE_PATH,
+    refuseCrossSite,
+    requireOrigin,
+    jsonLimit,
+    requireOwner,
+    async (c) => {
+      noStore(c);
+      const body = await readExactObject(c, ["revision", "timeZone"]);
+      const expectedRevision = body?.revision;
+      const timeZone = body?.timeZone;
+      if (!isRevision(expectedRevision) || !(timeZone === null || typeof timeZone === "string")) {
+        return invalidRequest(c);
+      }
+      // The store refuses anything but a place this server knows: `INSTALLATION_TIME_ZONE_INVALID`.
+      const context = await changeContext(c);
+      return answerTimeZone(c, () => store.setTimeZone({ ...context, expectedRevision, timeZone }));
     },
   );
 

@@ -20,6 +20,10 @@
 > `platform`-encrypted bucket is delivered only through controlled delivery, because a signed URL
 > would hand the browser ciphertext.
 
+> **Update — see [ADR 0161](0161-when-the-dashboard-may-have-a-public-address.md).** An installation with a
+> public address has two addresses for files, one inside and one public. A read URL is made for the name
+> that the request came to.
+
 ## Context
 
 [ADR 0030](0030-host-provided-module-object-storage.md) gave a module a scoped `context.storage` and

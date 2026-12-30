@@ -12,7 +12,8 @@ declare global {
 
 /**
  * Settings → System (ADR 0130): the version, the modules, and whether backups and certificates are
- * fine, each as one short line in plain words. Read-only, and never a word of how the server works.
+ * fine, each as one short line in plain words, and never a word of how the server works. Only the
+ * church's time zone can be changed there (ADR 0142; `time-zone-card.test.tsx`).
  */
 
 const apiBaseUrl = "https://ekklesia.example.test";
@@ -67,7 +68,11 @@ function serve(...answers: (() => Response)[]) {
   const calls: string[] = [];
   let next = 0;
   const fetchImplementation = vi.fn(async (input: RequestInfo | URL) => {
-    calls.push(new URL(String(input)).pathname);
+    const { pathname } = new URL(String(input));
+    if (pathname === "/api/v1/installation/settings/time-zone") {
+      return Response.json({ revision: 0, timeZone: null });
+    }
+    calls.push(pathname);
     const answer = answers[Math.min(next, answers.length - 1)];
     next += 1;
     if (answer === undefined) throw new Error("no answer");
@@ -156,8 +161,11 @@ describe("Settings → System", () => {
       ["Stream", "0.1.0", "Can't start"],
     ]);
 
-    // Read-only: nothing to type, pick or press but Back.
-    expect(page.querySelector("input, select, textarea, form, button")).toBeNull();
+    // Read-only but for the time zone: nothing else to type, pick or press but Back.
+    expect(page.querySelector("input, select, textarea, form")).toBeNull();
+    expect(
+      [...page.querySelectorAll("button")].map((button) => button.getAttribute("data-testid")),
+    ).toEqual(["system-time-zone-change"]);
   });
 
   it("says a development build is one, with its exact build beside it", async () => {
