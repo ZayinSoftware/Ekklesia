@@ -5,6 +5,8 @@
   one limiter rule to this ADR's abuse controls: 5 requests a minute for each client address on
   `/reset-password`. It also checks every password a reset sets. This ADR's text is unchanged, and
   0101 is implemented (task 24a, complete 2026-11-30).
+- Amended by [0162](0162-governance-protects-the-church.md) §3c (2026-12-30), once it is built: a new password by mail signs the person in as
+  before. On an Account without a second step, access to people's information rests until somebody confirms the person.
 - Date: 2026-08-25
 - Extends: [0010](0010-core-identity-and-better-auth-adoption.md),
   [0011](0011-identity-http-transport-and-public-enrollment.md),

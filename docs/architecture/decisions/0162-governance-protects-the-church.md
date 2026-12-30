@@ -9,11 +9,14 @@
     and governing are three rights; is a stand-in needed at all?
   - **06:45:** the answers to these four are approved (§3, §3a, §3b, §4 to §6). A new installation after the keyholders are lost gets around
     no permission, shows nobody what they couldn't see before, and loses no history without saying so (§6a).
+- Stricter since then, on the independent review of the same day, so that 0154 §5 and 0160 §4 hold as they were accepted: a sign-in that
+  somebody else changed (§3c), and who counts after a restore (§10)
 - Design companion: [0162-governance-protects-the-church-design.md](0162-governance-protects-the-church-design.md) (the authorization
   matrix, threats, how a yes is checked, restores, tests, order of the work)
 - Tracking: issue [#40](https://github.com/ZayinSoftware/Ekklesia/issues/40); the Stage 2 plan's task 21a and
   [D7](../../development/stage-2-implementation-plan.md#d7-governance-and-recovery)
-- **Amends,** each once the part it belongs to is built, in the parts §13 names: [0046](0046-installation-owned-branding.md),
+- **Amends,** each once the part it belongs to is built, in the parts §13 names:
+  [0038](0038-email-verification-and-password-recovery.md) (a new password by mail), [0046](0046-installation-owned-branding.md),
   [0074](0074-account-and-person-boundary.md), [0076](0076-roles-grants-and-effective-authorization.md) §6,
   [0077](0077-administrative-authority-without-a-permanent-owner.md) §1, §4, §6, §7 and §9,
   [0078](0078-protected-content-and-emergency-access.md) §1, §3, §5, §10 and §11, [0080](0080-security-audit.md) §3 and §9,
@@ -21,7 +24,7 @@
   and §6, [0088](0088-account-status-and-account-information.md) §1, §3 and §7, [0097](0097-settings-accounts-and-access.md) §5 and §12,
   [0107](0107-dashboard-mail-settings.md), [0129](0129-settings-general-joins-branding.md) §2,
   [0131](0131-two-step-sign-in-and-the-8-character-minimum.md) §8, [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md) §7 and
-  §8, [0154](0154-privacy-is-a-property-of-the-platform.md) §5 (who may agree),
+  §8, [0154](0154-privacy-is-a-property-of-the-platform.md) §5 (who may agree, and a sign-in that somebody else changed),
   [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §10 (one period), [0156](0156-modules-say-what-they-know-about-people.md)
   §1 (one point), and [0161](0161-when-the-dashboard-may-have-a-public-address.md) §1, §6 and §7
 - Keeps whole: [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) §4 and §5, and everything else in
@@ -92,6 +95,7 @@ With the permission for it, and nothing else:
 - making accounts, and making them inactive and active again. Above 10 in a day the keyholders and administrators are told. Nobody is asked;
 - deleting a person or a record, putting duplicates together, and the end of a period that was set before (§3b);
 - **a person's own request to be erased.** It never waits for a keyholder;
+- helping somebody back into their Account. What it opens about people comes back by §3c;
 - giving up one's own administration, unless it is the last one that can sign in.
 
 **The privacy decisions stay as they are:**
@@ -171,6 +175,34 @@ It becomes final after 30 days as a rule (0081 §8), and only there Core counts:
 - **Not counted either:** the end of a period that was set before, and what isn't about people, such as announcements, slides and drafts.
 - **What keyholders see:** how many, out of how many, from which modules, who deleted them and when. No names.
 
+### 3c. Getting back into an Account doesn't bring its access back
+
+Whoever changes another person's sign-in could use that Account. If it can open people's information, that is access for oneself (0154 §5).
+Telling the person doesn't prevent it, and neither does a wait. So the two are parted:
+
+- **Getting in stays ordinary.** An administrator helps with a lost sign-in alone, as 0131 §8 has it. The person is back at once, and
+  everything without people's information works.
+- **What the Account can open about people, what it can give, and its say in agreeing (§3a) rest from that moment.** There is no setting,
+  permission or command that leaves this out, and it never ends by waiting. They come back in one of two ways:
+  1. **The person shows something that only they hold.** It was there before the change, and the change left it alone: a passkey, their
+     authenticator app, or a recovery code.
+  2. **Somebody else confirms, once, that it is them,** and says how they recognised them. Whoever confirms may give what comes back (§3a),
+     didn't make the change, and doesn't owe their right to the one who did: another administrator, or a ministry leader for their own
+     ministry. After a new password by mail (below) it can't be whoever last changed the mail server either. A keyholder may be asked where
+     a church has nobody else, as in 0154 §5.
+- **Every earlier sign-in ends in the same step:** sessions, remembered devices, open links, answers to 0165's question, and exports that are
+  still running.
+- **Such a change is** a new address, password or passkey, or a removed second step, by anybody but the person themselves while signed in: an
+  administrator, an import, or a command at the terminal.
+- **A new password by mail counts as one too, where the Account has no second step.** Administrators choose the mail server, so the mail
+  shows only that somebody can read it. With a second step nothing changes: it is asked for as always (0131 §8), and it is the proof. So
+  whoever gets access to people's information is led to set one up, and a forgotten password then needs nobody else. Whether they must have
+  one isn't decided here.
+- **For administrators and protected accounts** two keyholders agree to the change itself (§2), after recognising the person. That is the
+  confirmation.
+- **Somebody's own page about themselves** rests too when somebody else changed the sign-in. After a new password by mail it doesn't.
+- The person is told at the old address and the new one. The history has the change, who made it, and what brought the access back.
+
 ### 4. Keyholders, and who agrees
 
 - **A keyholder is a record of its own, not an Account.** No password, no role, no permission. So there is nothing that an administrator, or
@@ -179,7 +211,7 @@ It becomes final after 30 days as a rule (0081 §8), and only there Core counts:
 - **A key is a passkey on a phone or a FIDO2 security key,** as each one likes, and both are possible. Nothing has to be bought and no cloud
   service is needed. Several keys of one person are one person.
 - **The printed page** agrees to nothing, opens no backup and signs nobody in. It only helps that same person to a new key, together with
-  somebody else.
+  somebody else, and after a restore it shows together with the key that it is still them (§10).
 - **Two different keyholders agree to each protected change.** A keyholder who asks for it on the keyholders' page gives the first yes with
   it. An administrator who asks in the Dashboard gives none.
 - **Who would gain by it doesn't count:** nobody agrees to their own administration, or for somebody they are linked to. Who gives up
@@ -222,9 +254,9 @@ page of their own, comes in.
 
 ### 6a. A new installation is no way around
 
-Where two keyholders can never agree again, a church can set up a new installation and name new keyholders there. **It is another
-installation, not the old one with other keyholders.** (Restoring the old one's backup isn't this. It brings the old list with it, and so
-changes nothing about who may agree: §10.) Three things hold, whatever the way in which information comes over:
+Where two keyholders can never agree again, or nobody can show any more who they are (§10), a church can set up a new
+installation and name new keyholders there. **It is another installation, not the old one with other keyholders.** (Restoring the old one's
+backup isn't this, and changes nothing about who may agree: §10.) Three things hold, whatever the way in which information comes over:
 
 **1. It gets around no permission.**
 
@@ -281,7 +313,7 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
 | State | When |
 | --- | --- |
 | **Ready** | Any one keyholder can be lost, and the others can put it right |
-| **Needs attention** | Two can agree today, but one loss would end that. Or a check-in is overdue, the list isn't in the copy off the server, or a key doesn't fit the present address |
+| **Needs attention** | Two can agree today, but one loss would end that. Or a check-in is overdue, the list isn't in every place off the server, or a key doesn't fit the present address |
 | **Not ready** | Fewer than two can agree |
 
 - **It rests on proof, not on what was set up once.** Somebody counts when they have used a key within 12 months, for a yes or a check-in.
@@ -328,14 +360,29 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
   administrators and keyholders who ended, keys and pages that were replaced, marks, the name, lowered or raised protections, and what was
   destroyed. No new yes is needed for that.
 - **The history only grows.** What came after the backup is added from the copy. It isn't replaced by the older one.
-- **What nobody can show doesn't count.** If no copy can be read, nobody counts as a keyholder by the backup alone. All on its last list
-  confirm themselves again, each with a key or page, and after 72 hours they count. A newer signed list, which each of them has by mail,
-  takes its place.
+- **Who counts as a keyholder has to be shown, both ways** (0160 §4): that they were one, and that nothing has ended it since. Only a place
+  off the server (0155 §11) shows that, and only when all of this holds:
+  - its history is whole, and fits every other place, every anchor and every signed list that is known;
+  - it ends less than 72 hours before the old server stopped.
+- **Why that is enough:** a protected change counts only once it is in every place that is set up, read back. A place that can't be reached
+  any more is taken out by two keyholders, and that counts after 72 hours. So in a shorter gap nothing can have counted that the place
+  doesn't have. Only a key put on hold holds at once. So after a gap of more than 15 minutes each keyholder first confirms, with the key and
+  the page together.
+- **What nobody can show doesn't count, and nothing stands in for it.** If there is no such place, nobody is a keyholder: not by the backup's
+  list, however genuine it is, not when everybody on it confirms with the right key or page, and not after any wait. All of them may have been
+  replaced since. A newer signed list out of somebody's mail shows that the backup's is old. It doesn't show that it is the newest itself.
+- **Then there is everyday work, and temporary administration (§9), and no more.** Nobody becomes a permanent administrator, and access to
+  people's information that the copy can't show waits (0155 §11). An administrator, or a right to give, that only the backup shows can't
+  confirm it. It stays so until such a place can be read after all.
+- **Naming keyholders again** is the ceremony that 0160 §4 asks for. Where two are shown to count, it is §6. Where they aren't, it is §5 in a
+  new installation, under §6a's rules. Its authority doesn't come from the recovery, because nothing of the old installation comes with it.
+  **In the restored one nobody can start it.** Otherwise making the copies unreadable would be a way around the keyholders.
 - Requests that were open lapse.
 
 ### 11. Before real people's information
 
 - At least two keyholders are named, and the state isn't "Not ready" (0164). A church that only runs screens needs none.
+- §3c holds for every way in which somebody's sign-in can be changed. A way without it isn't offered.
 - Production has no switch that lowers any of this. A development composition uses made-up keys, says so on every page, and can't become a
   production one.
 
@@ -346,8 +393,8 @@ nothing in the interface calls information "protected", so the word means one th
 
 ### 13. What this changes in earlier decisions
 
-What asks for keyholders holds once they are named. Until then the earlier rule goes on. **How long entries are kept, and the right to give
-(§3a), hold as soon as they are built,** with keyholders or without.
+What asks for keyholders holds once they are named. Until then the earlier rule goes on. **How long entries are kept, the right to give (§3a),
+and §3c hold as soon as they are built,** with keyholders or without.
 
 | Decision | Until now | From here |
 | --- | --- | --- |
@@ -357,7 +404,9 @@ What asks for keyholders holds once they are named. Until then the earlier rule 
 | 0076 §6, 0077 §4 | To give, one needs a general right to assign, and holds what one gives. Administrators needn't hold it | Administrators as before. They can give somebody else the right to give, which names what and where and doesn't need holding it, except for protected levels (§3a) |
 | 0078 §3, 0154 §5 | Whoever holds a permission may agree that somebody gets it | Only who may give it, and doesn't owe that right to the one who asks. A keyholder as before |
 | 0046, 0129 §2, 0107 | The name saves when one leaves the field, and Undo brings it back | It becomes a request. The first name, and any before keyholders are named, saves as today |
-| 0131 §8 | An administrator removes another one's second step | Two keyholders, for administrators and protected accounts. For everybody else as before |
+| 0131 §8 | An administrator removes another one's second step | Two keyholders, for administrators and protected accounts. For everybody else as before, to get in. What the Account opens about people, and what it can give, rests (§3c) |
+| 0038 | A new password by mail brings the whole Account back | The same, where the Account has no second step (§3c) |
+| 0154 §5 | An administrator alone can't change the sign-in of anyone who may agree | They can, so that nobody stays locked out, and then the Account can neither open, give nor agree until it is shown to be the same person (§3c). For administrators and protected accounts two keyholders |
 | 0078 §10 | A custodian agrees to lower a permission's level | Two keyholders, besides the custodian where there is one |
 | 0078 §1, §11 | Contact details are an example of `sensitive` | `personal`, for adults (§3). It changes nothing about how long entries are kept |
 | 0155 §10 | One period for each class | Entries that name contact details: 10 years. The rest of `personal` stays at 3 |
@@ -389,13 +438,18 @@ only.
 
 - A church can lose its administrator, its server, or both, and get back in with two people and their phones.
 - No single person, administrator or operator, takes the church over inside the product.
-- Nobody who serves in the church notices any of it. Keyholders hear from Ekklesia a few times a year.
+- Nobody who serves in the church notices any of it, except after losing every way to sign in: then one more person confirms who they are
+  before they see people's information again (§3c). Keyholders hear from Ekklesia a few times a year.
 - One more process, login and page to run, and a WebAuthn library in Core.
 - **Limits, said plainly:**
   - Whoever controls the server can change the program, the database, or what a page shows (0084). The API holds the keys that open
     information (0168). So this stops mistakes, a single person and a stolen Account. It doesn't stop code that has taken over the server.
     What was signed and copied before stays, and shows afterwards that no yes was given.
   - Ekklesia can't know that two phones belong to two people. Visible names, mails and the check-ins make it noticeable.
+  - If the server and every place with its history are lost together, nobody can show who the keyholders are, however well they all are.
+    Everyday work without people's information goes on from the backup. People's information stays closed, and protected changes need a new
+    installation (§6a). A second place outside the building prevents it (0155 §11), and the page says so before keyholders are named.
+  - Whoever confirms somebody can be deceived about who they are. The person is told, and it is in the history who confirmed them and how.
   - If too many keys and pages are gone, no protected change is possible any more. That is the price of nobody having a way around it, and a
     new installation isn't one either (§6a).
   - A module's own code can remove rows from its own tables without asking (0153). Published modules delete through Core only, and a backup

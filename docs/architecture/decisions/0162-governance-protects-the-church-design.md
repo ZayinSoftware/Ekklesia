@@ -26,7 +26,7 @@ says.
 | Give somebody the right to give | Administrator | It names what and where, and can't be passed on |
 | Get a permission to people's information **oneself** | Other | Once. Then standing, without an end. `safeguarding` keeps 0078 §6 |
 | Make an account, make it inactive or active | P | Above 10 in 24 hours keyholders and administrators are told |
-| Remove an ordinary account's second step | P | 0131 §8 |
+| Help somebody back into an ordinary account: second step, address, password | P | To get in. What it opens about people, and what it can give, rests until the person proves themselves or somebody else confirms them (§1c) |
 | Delete a person or a record, merge duplicates | P | 30 days to bring it back (0081 §8). Final within 0162 §3b's limits |
 | A person's own request to be erased | P | Never counted, never waits. Each says how the person was recognised. More than the limit: keyholders are told |
 | The end of a period, routine replacement of keys, drafts | P | |
@@ -128,12 +128,37 @@ each way of 0154 §5's table; a right to give that grows because a role grew, or
 the 72 hours of 0154 §5 where somebody is there who may no longer agree; two who give each other the right; the same through the API, the
 terminal and an import. And: a ministry leader adds and removes a volunteer in one step, with keyholders named and none of them asked.
 
+## 1c. A sign-in that somebody else changed
+
+- **One function in Core** changes a sign-in for somebody else: address, password, second step, passkey. In its transaction it ends every
+  session, remembered device, open link and answer to 0165's question, stops running exports, and marks the Account as resting, with who did
+  it. A test lists every way to change a sign-in and fails for one that doesn't go through it, as 0131 §7's does for signing in.
+- **A new password by mail** sets the same mark when the Account has no second step.
+- **While it rests,** the evaluator answers no for every permission that opens a protected kind (0156 §1), every right to give, and every yes
+  that the Account could be asked for. It reads the mark in the same transaction as the permission, so pages, lists, searches, exports, jobs in
+  somebody's name and other modules' calls all meet it. The permissions themselves stay as they are, and nobody has to give them again.
+- **A proof** is checked against when it was set up: a passkey, an app or recovery codes from before the change, which the change didn't
+  remove. One made afterwards proves nothing.
+- **A confirmation** covers what the one who confirms may give, and that part comes back. `sensitive` and `safeguarding` ones need both
+  rights, as always (0162 §3a). Who owes their right to whoever made the change can't confirm (§1b), and after a new password by mail neither
+  can whoever last changed the mail server.
+- **The mark** is an entry, so it is in the copy off the server, and a restore sets it again (§6).
+
+**Tests,** for each way: address, password, second step and passkey changed by an administrator, by an import and at the terminal, and a new
+password by mail with and without a second step. Before the change the Account reads, exports and gives. After it: reading a page, a list, a
+search, an export, one that was running, giving, and agreeing to somebody else's access are refused, and Signage and the rest work. An old
+session, an old link and an old answer to 0165's question are refused. After 72 hours and after 90 days it is still so. An old passkey or a
+recovery code from before brings everything back, a new one nothing. Whoever made the change can't confirm it, nor through a second Account,
+nor through a helper who owes them their right. Somebody who may give in one ministry brings back that ministry only. Where somebody else can
+confirm, no keyholder is asked. A backup from before the change is restored: it rests again.
+
 ## 2. Threats, and what stops each
 
 | Threat | What stops it | What is left |
 | --- | --- | --- |
 | An administrator's Account is taken over | It can ask, never agree. It has no way to anything of §1's last table alone | Everyday work: screens, ordinary accounts. Two keyholders pause it |
 | An administrator turns hostile | The same | What they already know, and what they may open |
+| Somebody takes over an Account by changing its sign-in, or by reading its mail | It gets in, and opens nothing about people (§1c) | Everyday work without people's information. A confirmation by somebody who was deceived |
 | The API is taken over | Its login can't write what is protected. A request it makes up is shown to a person as it is, and needs their key | It holds the keys that open information (0168), so it can read, and it can refuse to work. It can't show a yes for what it did |
 | A module's code, in the API's process or the Dashboard's page | As the API. A yes from the Dashboard's origin is refused | The same |
 | Somebody calls the process directly | It believes nothing it is told. Each change starts from its own read of the database, and needs a yes for exactly that | |
@@ -143,7 +168,7 @@ terminal and an import. And: a ministry leader adds and removes a volunteer in o
 | Taking keyholders away until nobody can agree | Never fewer than two. Never by one person | |
 | Somebody spreads access on | Opening never includes giving (§1b) | What the ones with the right to give decide |
 | A thief with a page | A second person's yes, 72 hours, everybody told | |
-| Whoever restores an old backup | §6 | |
+| Whoever restores an old backup, with a list of keyholders that is genuine and old | §6: nobody on it counts without a place that shows what came after | |
 | Tired keyholders who agree without reading | Few requests: §1. Each says in words what changes | |
 | Losing the keyholders on purpose, to begin again in a new installation | 0162 §6a: no permission, no information and no history come over by themselves, and the new one needs two keyholders before anything about people | What somebody may export anyway |
 | Whoever controls the server | Nothing in the product. What was signed and copied stays | Everything. Said in the guide |
@@ -217,8 +242,8 @@ terminal and an import. And: a ministry leader adds and removes a volunteer in o
 - A synced passkey has no counter that means anything. One that goes backwards is recorded and stops nothing.
 - Attestation isn't asked for: it names the maker of a device and proves nothing about a person.
 - **The page's code:** 32 characters without 0, 1, I and O, 160 bits. HKDF-SHA-256, with the installation's id and the page's number, makes
-  an Ed25519 key in the browser. The server knows the public half only. It signs for one operation, "a new key for this keyholder", which
-  confirming oneself after a restore is as well.
+  an Ed25519 key in the browser. The server knows the public half only. It signs for one operation, "a new key for this keyholder", and
+  for confirming oneself after a restore, together with the key (§6). By itself it shows nobody to be a keyholder.
 
 **Tried on 2026-12-30,** in Chromium with a virtual authenticator:
 
@@ -241,9 +266,10 @@ managers](https://developers.google.com/identity/passkeys/supported-environments
 - Numbered from 1. Each entry: number, the digest of the one before, who is on it with which public keys, and the yeses that made it. Number
   1 has a yes from everybody on it. **Checking it** needs nothing but the list itself.
 - **What two keyholders decided** is an entry of the same kind: the change, its digest, its yeses.
-- **Order of a change:** checked and prepared, written to the copy off the server and read back (0155 §11), then it counts. While copying is
-  interrupted nothing protected can change. If the server dies in between, the copy has a "prepared" entry: after the restore it counts when
-  its yeses are right.
+- **Order of a change:** checked and prepared, written to every place off the server that is set up and read back (0155 §11), then it counts.
+  While one of them can't be reached nothing protected can change. Taking one out is an entry in all of them, in that one too, and from
+  then on it shows nothing. If it can't be reached any more, two keyholders agree to go on without it, and that counts after 72 hours. If the
+  server dies in between, the copy has a "prepared" entry: after the restore it counts when its yeses are right.
 - **On hold** holds at once, on this server only, and is shown as "not yet copied" until it is.
 - After each change of the list every keyholder gets it by mail, with its signatures.
 
@@ -260,24 +286,46 @@ check-in is a signature over "check-in", never over a change, so it can't be mis
 
 | What is known | Who counts |
 | --- | --- |
-| The copy's newest list is right | Everybody on it, whatever the backup says |
-| Two copies contradict each other | Who is on the last list on which they agree, and whom no later entry of any copy ends. Two of them say which is right |
-| No copy can be read | Nobody yet. **All** on the restored list confirm, each with a key or page, and 72 hours |
-| No copy, and somebody shows a newer list from their mail that is right | The newer one takes its place, and all on it confirm |
-| No copy, and not all can confirm | Nobody. Temporary administration only |
+| A place off the server is **complete** (below) | Everybody on its newest list, whatever the backup says |
+| Two places contradict each other, and one is complete | Who is on the last list on which they agree, and whom no later entry of any place ends. Two of them say which is right |
+| Every place that can be read ends 72 hours or more before the old server stopped | Nobody. An entry that ended somebody may be missing |
+| No place can be read | Nobody, also when all on the restored list confirm with the right keys and pages, and however long they wait |
+| The same, and somebody shows a newer list from their mail | Nobody. It proves that the restored list is old, not that it is the newest itself |
+
+**Complete** means two things:
+
+- **Whole:** the place's history fits the chain, every other place, every anchor and every signed list that is known, and nobody had taken it
+  out.
+- **Recent enough:** its last sign of life (0155 §11, one each minute) is less than 72 hours older than the moment the old server stopped.
+  That moment is the latest that the backup, the other places, the anchors, the mails and whoever restores name.
+
+A shorter gap can't hide a change that had counted, because of the order in §5: it would have had to be in this place too, or two keyholders
+would have had to take the place out, and that takes 72 hours. **A key put on hold** is the one thing that holds before it is copied. So when
+more than 15 minutes are missing (0155 §11's first warning), each keyholder counts only after confirming with the key **and** the page. Who
+stole a phone doesn't have both.
+
+**Where nobody counts,** there is temporary administration (0162 §9) and everyday work. Nobody becomes a permanent administrator, no protected
+change is possible, and access to people's information that the copy can't show waits (0155 §11). A keyholder, an administrator or a right to
+give that only the backup shows can't confirm it. It ends when a complete place can be read after all. New keyholders are named only in a new
+installation (0162 §6a, §10): this one offers no way to it, whoever asks.
 
 **Applied again before anybody can sign in,** from the copy, in its order: ended and new administrators, keyholders, keys and pages; the
 rights to give; the count of deletions; marks and pauses; the name; the seven things' settings; destroyed keys; ended accounts and sign-ins
-of administrators and protected accounts. Each table that holds one of these is on 0167 §11's list, and a test fails for one that isn't.
-**Without a copy** an administrator from the backup starts without authority over the church, and does everyday work, until the keyholders
-count again and two of them confirm the administrators.
+of administrators and protected accounts; accounts whose access rests (§1c). Each table that holds one of these is on 0167 §11's list, and a
+test fails for one that isn't.
+**Without a complete place** an administrator from the backup starts without authority over the church, and does everyday work.
 
 **The recovery tests of task 21a,** each run after a restore, each with one person who counts and one who doesn't, expecting "not two":
 
 1. somebody removed after the last anchor, in every copy;
 2. the same, in only one of two copies that contradict each other;
 3. somebody replaced, and somebody put on hold, in the same two ways;
-4. somebody whose removal may be among the lost entries: no copy can be read;
+4. **a genuine list that is old:** two on it were replaced after the backup, and nothing that can be read says so. Its signatures are right, all
+   of its people confirm with the right keys and pages, and 72 hours and 90 days pass. Nobody counts, no administrator becomes permanent,
+   nothing about people opens, and no naming can be started. The same with a place that ends 73 hours before the old server did, with a place
+   that was taken out, and with a newer list from somebody's mail that isn't the newest either. Then the complete place is connected: the
+   people on its newest list count, and nobody else. With a place that ends 71 hours earlier: they count after confirming with key and page, and
+   not with only one of the two;
 5. somebody whom only a disputed part names;
 6. a page or key that was replaced after the backup was made;
 7. **an administrator who was ended after the backup:** no authority, with and without a copy;
@@ -353,6 +401,7 @@ and to any such tool later:
 | 26c-4 | Making accounts active and inactive in Settings | 0.2.20 |
 | 27a, 27b | The state as part of the readiness | 0.2.20, 0.2.21 |
 | 23, 24 | The right to give, as a row of its own, in place of "holds what one gives". So 0162 has to be accepted before these two are built | 0.2.17 |
+| 26d, and each other way to change somebody's sign-in | §1c. A way is offered only with it. Before People is used for real it is a condition, not an improvement for later | from 0.2.18, with the first such way |
 | 48a | Destroying what a module left, and the count of §1a (0157) | with 0157, before People is used for real |
 
 Until 26c-3 nothing two keyholders decided survives a restore, so until then only invented people may be in an installation. That is so
@@ -362,16 +411,10 @@ anyway (0160 §2).
 
 ## 10. Left open, and decided with the part that builds it
 
-1. **An ordinary Account's second step** is removed by one administrator, who may also change the mail server that the reset goes through.
-   For somebody with a permission to people's information that is a way in. Asking keyholders would be wrong here. Proposed: the person is
-   told at once in every sign-in they still have, and an Account whose sign-in an administrator changed can't agree to that administrator's
-   own access for 30 days. Decided with 26b-4.
-2. **The limits of §1a** are reasoned, not measured. Another number is a decision that amends 0162.
-3. **"Who gives it can't owe their right to the one who asks"** (§1b). In a church with one administrator that leaves only keyholders for
+1. **The limits of §1a** are reasoned, not measured. Another number is a decision that amends 0162.
+2. **"Who gives it can't owe their right to the one who asks"** (§1b). In a church with one administrator that leaves only keyholders for
    the administrator's own access. Intended: 0154 §5 wants somebody independent.
-4. **All on the restored list** (§6) is strict: one who can't be found and whose page is gone blocks it, and a larger group makes that
-   likelier. Anything looser lets former keyholders in.
-5. **A port or a host name** for the page inside. A port needs no second certificate, and some guest networks block it.
-6. **Phones on an installation inside the church only** have to trust its certificate first (#428).
-7. **Going back to an earlier moment** (number 7) is here because it throws away what everybody did since. 0163 decides about the code that
+3. **A port or a host name** for the page inside. A port needs no second certificate, and some guest networks block it.
+4. **Phones on an installation inside the church only** have to trust its certificate first (#428).
+5. **Going back to an earlier moment** (number 7) is here because it throws away what everybody did since. 0163 decides about the code that
    comes back with it.

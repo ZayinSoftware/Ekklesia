@@ -10,7 +10,8 @@
     recommended: 8 applies per Account, and only while that Account has two-step on; turning it off
     needs a 15-character password; one-time recovery codes; built in Stage 2, Track A, after 0.2.11.
 - §8 amended by [0162](0162-governance-protects-the-church.md) (2026-12-30), once it is built: two keyholders agree before the second step of an
-  administrator or a protected account is removed. Everybody else's is an administrator's, as here.
+  administrator or a protected account is removed. Everybody else's is an administrator's, as here. What such an
+  Account can open about people, and what it can give, rests afterwards until it is shown to be the same person (0162 §3c).
 - Date: 2026-12-20
 - Tracking: [#309](https://github.com/ZayinSoftware/Ekklesia/issues/309)
 - Amends:

@@ -1431,8 +1431,9 @@ CI-harness check until the harness exists.
 
 - **Done:** [ADR 0162](../architecture/decisions/0162-governance-protects-the-church.md), with
   [its design companion](../architecture/decisions/0162-governance-protects-the-church-design.md), approved by the
-  maintainer on 2026-12-30. It also decides the right to give a permission, which tasks 23 and 24 build, and how
-  much can be deleted without keyholders, which comes with 48a. What follows is what was asked of it.
+  maintainer on 2026-12-30. It also decides the right to give a permission, which tasks 23 and 24 build, what a
+  sign-in changed by somebody else opens, which comes with 26d, and how much can be deleted without keyholders,
+  which comes with 48a. What follows is what was asked of it.
 - **Objective:** turn [D7](#d7-governance-and-recovery)'s product decision into an accepted design and
   ADR before any governance code, and before recovery (task 25) is built:
   - the threat model, and the **protected-operation matrix**;
@@ -1752,6 +1753,10 @@ enrollable through `admin:enroll-initial`.
   Accounts), 24a, and 26a (step-up). The administrator's removal also needs a recovery route (ADR 0131
   §8): mail, or the reset that works without a delivery provider, and is refused without one.
 - **Database:** additive Core identity tables and columns for the second steps, by migration.
+- **Added 2026-12-30 (ADR 0162 §3c):** when somebody else changes a person's sign-in, or a new password comes by mail
+  without a second step, the person gets in, and access to people's information, the right to give, and a say in
+  agreeing rest until the person proves themselves or somebody else confirms them. The administrator's removal isn't
+  offered without it, and neither is any other way to change somebody's sign-in.
 - **Tests:** ADR 0131 §14.
 - **Ships separately:** yes, each pull request. Tasks 29–34 (enrollment) come after its first part and the
   administrator's removal, so they offer two-step from their first version. Passkeys add to it
