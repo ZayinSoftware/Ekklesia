@@ -8,6 +8,7 @@ import {
   WAITING_LOGO_PATH,
   WAITING_NOW_PATH,
   WAITING_STATE_UNKNOWN,
+  WAITING_UPDATE_HEADER,
   type WaitingState,
   waitingPageAssetUrls,
 } from "@ekklesia/shell/waiting-page";
@@ -91,6 +92,19 @@ describe("the waiting page's server", () => {
     // The Dashboard tells the API's own failures by their JSON (`server-presence.ts`).
     expect(response.headers.get("content-type")).toBe("text/plain; charset=UTF-8");
     expect(await response.text()).toBe("The server is away for a moment. Try again.\n");
+  });
+
+  it("tells an open Dashboard an update, which takes minutes, from a restart", async () => {
+    for (const [state, updating] of [
+      [{ name: "restarting", readyAt: null }, null],
+      [{ name: "updating", readyAt: null, stage: "backup" }, "1"],
+      [{ name: "undoing", stage: "checking" }, "1"],
+      [{ name: "stuck" }, "1"],
+    ] as const) {
+      const { get } = await serve(NO_LOOK, state);
+      const response = await get("/api/v1/principal");
+      expect(response.headers.get(WAITING_UPDATE_HEADER), state.name).toBe(updating);
+    }
   });
 
   it("gives a program that asks for no page none", async () => {

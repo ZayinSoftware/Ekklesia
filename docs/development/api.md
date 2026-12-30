@@ -930,12 +930,12 @@ the very words that `tests/installer-platform-update.test.ts` has the installer 
 asks about twice a minute:
 
 ```json
-{ "away": { "at": "2026-12-31T09:00:00Z", "seconds": 90 }, "dashboard": "…" }
+{ "away": { "inSeconds": 120, "seconds": 90 }, "dashboard": "…" }
 ```
 
 - **`away`** is `null` until fifteen minutes before a planned update (one for "now" is planned two minutes ahead, when
-  anyone else is working), and then says when the Dashboard goes away, and for about how long; `seconds` is `null`
-  when the server doesn't know that. It never says what for, to which version, or who planned it: that is the
+  anyone else is working), and then says in how many seconds the Dashboard goes away, so that it doesn't matter how a
+  browser's clock is set, and for about how long; `seconds` is `null` when the server doesn't know that. It never says what for, to which version, or who planned it: that is the
   platform owner's to see.
 - **`dashboard`** changes with the Dashboard's own files. A page that is still open after an update sees that there
   is a newer one, and says so. It is never reloaded by itself (ADR 0152 §10).

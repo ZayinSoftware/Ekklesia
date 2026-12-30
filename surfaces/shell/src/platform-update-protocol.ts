@@ -89,8 +89,8 @@ export interface PlatformUpdateRequest {
 
 /** What every open Dashboard is told. */
 export interface ServerNotice {
-  /** It goes away then, for about so many seconds, when that is known. */
-  readonly away: { readonly at: string; readonly seconds: number | null } | null;
+  /** It goes away in so many seconds, for about so many, when that is known. */
+  readonly away: { readonly inSeconds: number; readonly seconds: number | null } | null;
   /** Another one: the server has another Dashboard than this page. */
   readonly dashboard: string;
 }
@@ -262,8 +262,8 @@ export function parseServerNotice(value: unknown): ServerNotice {
   const { away, dashboard } = exact(value, ["away", "dashboard"]);
   return Object.freeze({
     away: orNull((entry) => {
-      const { at, seconds } = exact(entry, ["at", "seconds"]);
-      return Object.freeze({ at: time(at), seconds: orNull(count, seconds) });
+      const { inSeconds, seconds } = exact(entry, ["inSeconds", "seconds"]);
+      return Object.freeze({ inSeconds: count(inSeconds), seconds: orNull(count, seconds) });
     }, away),
     dashboard: text(dashboard),
   });

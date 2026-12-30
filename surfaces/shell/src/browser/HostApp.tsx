@@ -95,6 +95,8 @@ import { ResetPasswordForm } from "./ResetPasswordForm.js";
 import { RolesAccessPage } from "./RolesAccessPage.js";
 import { NewRolePage, RolePage, RolesPage } from "./RolesPages.js";
 import { ServerAwayStrip } from "./ServerAwayStrip.js";
+import { createServerReturn, ServerReturnContext } from "./server-return.js";
+import { type ServerNoticeTiming, useServerNotice } from "./server-notice-state.js";
 import { SystemReviewCard } from "./review-count.js";
 import {
   ModuleSettingsPage,
@@ -224,10 +226,14 @@ export interface HostAppProps {
   readonly appearance?: AppearancePreference;
   /**
    * Whether the server is answering, watched through {@link config}'s own requests. While it starts
-   * again the Dashboard says so, and then shows the modules there are. The entry point passes it; left
-   * unset, nothing is watched. Must be a stable reference.
+   * again or is updated the Dashboard says so, and then shows the modules there are. The entry point passes
+   * it; left unset, nothing is watched. Must be a stable reference.
    */
   readonly presence?: ServerPresence;
+  /** Loads this page again, when the person asks for it because the server has a newer Dashboard. */
+  readonly reload?: () => void;
+  /** For tests: how often the server is asked what everyone has to know. Must be a stable reference. */
+  readonly noticeTiming?: ServerNoticeTiming;
   /** Test-only seam, forwarded to {@link ModuleUiFrame}. Production composition leaves it unset. */
   readonly importModule?: ModuleUiImporter;
   /**
@@ -840,6 +846,18 @@ export function HostApp(props: HostAppProps): ReactElement {
     });
   }, [presence, refreshModules]);
 
+  const notice = useServerNotice(config, presence, viewerId, props.noticeTiming);
+  const serverReturn = useMemo(
+    () =>
+      presence === undefined || viewerId === undefined
+        ? undefined
+        : createServerReturn(config, presence, viewerId),
+    [config, presence, viewerId],
+  );
+  // What was typed on a page went with it: the next one has no change that isn't saved.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: another page is what this waits for.
+  useEffect(() => presence?.changes.forget(), [pathname, presence, viewerId]);
+
   /** A saved preference, as the account answered, kept in the bootstrap's copy of the account. */
   const recordSavedPreferences = useCallback((preferences: HostAccountPreferences): void => {
     setState((current) =>
@@ -1292,7 +1310,7 @@ export function HostApp(props: HostAppProps): ReactElement {
   });
 
   return (
-    <>
+    <ServerReturnContext.Provider value={serverReturn}>
       <ShellLayout
         history={history}
         mainRef={mainRef}
@@ -1406,7 +1424,14 @@ export function HostApp(props: HostAppProps): ReactElement {
           )
         }
       </ShellLayout>
-      {presence === undefined ? undefined : <ServerAwayStrip presence={presence} />}
-    </>
+      {presence === undefined ? undefined : (
+        <ServerAwayStrip
+          notice={notice}
+          onReload={props.reload}
+          plannedHere={settingsPage?.kind === "section" && settingsPage.section === "system"}
+          presence={presence}
+        />
+      )}
+    </ServerReturnContext.Provider>
   );
 }

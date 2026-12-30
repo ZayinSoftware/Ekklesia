@@ -9,6 +9,7 @@ import {
   WAITING_STATE_MAX_BYTES,
   WAITING_STATE_UNKNOWN,
   WAITING_STYLESHEET,
+  WAITING_UPDATE_HEADER,
   type WaitingState,
   waitingCard,
   waitingPage,
@@ -150,7 +151,12 @@ export function createWaitingServer(options: WaitingServerOptions): Server {
       );
       return;
     }
-    const away = { "Cache-Control": "no-store", "Retry-After": RETRY_AFTER_SECONDS };
+    const { name } = await options.state();
+    const away = {
+      "Cache-Control": "no-store",
+      "Retry-After": RETRY_AFTER_SECONDS,
+      ...(name === "restarting" ? {} : { [WAITING_UPDATE_HEADER]: "1" }),
+    };
     if (wantsPage(request, pathname)) {
       const look = await options.look;
       const page = waitingPage({

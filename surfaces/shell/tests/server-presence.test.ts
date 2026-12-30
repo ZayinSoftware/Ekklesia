@@ -11,12 +11,12 @@ import {
  */
 
 const apiBaseUrl = "https://dashboard.example.test";
-const TIMING = { lateMs: 60, retryMs: 5 };
+const TIMING = { lateMs: 60, lateUpdateMs: 200, retryMs: 5 };
 /** Lets that many more tries pass, on a clock that nothing else moves. */
 const tries = (count: number) => vi.advanceTimersByTimeAsync(count * TIMING.retryMs);
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -33,7 +33,8 @@ function watched(answer: (path: string) => Response) {
   );
   const seen: ServerPresenceState[] = [];
   const stop = presence.subscribe(() => seen.push(presence.state()));
-  const ask = (path = "/api/v1/devices") => presence.config.fetch?.(`${apiBaseUrl}${path}`);
+  const ask = (path = "/api/v1/devices", init?: RequestInit) =>
+    presence.config.fetch?.(`${apiBaseUrl}${path}`, init);
   return { ask, presence, seen, send, stop };
 }
 
@@ -96,6 +97,115 @@ describe("the server's presence", () => {
       const { ask, presence } = watched(answer);
       await ask()?.catch(() => undefined);
       expect(presence.state()).toBe("here");
+    }
+  });
+});
+
+describe("an update of the platform", () => {
+  const lost = () => {
+    throw new TypeError("Failed to fetch");
+  };
+
+  it("takes minutes, once everyone was told that the server goes away now", async () => {
+    let answer: () => Response = () => Response.json({});
+    const { ask, presence, seen } = watched(() => answer());
+    presence.expect({ inSeconds: 10, seconds: null });
+    // Not yet: a server that starts again before is away for something else.
+    answer = PROXY;
+    await ask();
+    expect([presence.state(), presence.updating()]).toEqual(["away", false]);
+    answer = () => Response.json({});
+    await tries(1);
+    expect(presence.state()).toBe("here");
+
+    presence.expect({ inSeconds: 10, seconds: null });
+    await vi.advanceTimersByTimeAsync(5_000);
+    answer = PROXY;
+    await ask();
+    expect([presence.state(), presence.updating()]).toEqual(["away", true]);
+    await tries(TIMING.lateMs / TIMING.retryMs);
+    expect(presence.state()).toBe("away");
+    await tries((TIMING.lateUpdateMs - TIMING.lateMs) / TIMING.retryMs);
+    expect(presence.state()).toBe("late");
+    answer = () => Response.json({});
+    await tries(1);
+    expect(presence.updating()).toBe(false);
+    expect(seen).toEqual(["away", "here", "away", "late", "here"]);
+  });
+
+  it("is waited for three times as long as it was said to take", async () => {
+    const { ask, presence } = watched(PROXY);
+    presence.expect({ inSeconds: 0, seconds: 1 });
+    await ask();
+    await vi.advanceTimersByTimeAsync(2_990);
+    expect(presence.state()).toBe("away");
+    await vi.advanceTimersByTimeAsync(15);
+    expect(presence.state()).toBe("late");
+  });
+
+  it("is known from what answers in the server's place, too", async () => {
+    let headers: Record<string, string> = {};
+    const { ask, presence, seen } = watched(() => new Response("", { headers, status: 503 }));
+    await ask();
+    expect(presence.updating()).toBe(false);
+    headers = { "ekklesia-updating": "1" };
+    await tries(1);
+    expect(presence.updating()).toBe(true);
+    // Whoever watches was told, though it was away before.
+    expect(seen).toEqual(["away", "away"]);
+  });
+
+  it("makes a request that got no answer one that the server didn't answer, only once it is due", async () => {
+    const { ask, presence } = watched(lost);
+    await ask()?.catch(() => undefined);
+    presence.expect({ inSeconds: 10, seconds: 90 });
+    await ask()?.catch(() => undefined);
+    presence.expect({ inSeconds: 0, seconds: 90 });
+    presence.expect(null);
+    await ask()?.catch(() => undefined);
+    expect(presence.state()).toBe("here");
+    // A page that was left gives up what it asked for.
+    presence.expect({ inSeconds: 0, seconds: 90 });
+    await ask("/api/v1/devices", { signal: AbortSignal.abort() })?.catch(() => undefined);
+    expect(presence.state()).toBe("here");
+    await expect(ask()).rejects.toThrow("Failed to fetch");
+    expect(presence.state()).toBe("away");
+  });
+});
+
+describe("what the page sent meanwhile", () => {
+  const EVENTS = "/api/v1/modules/calendar/events";
+  const POST = { body: "{}", method: "POST" };
+
+  it("isn't known to be saved until the same request is answered", async () => {
+    let answer: () => Response = PROXY;
+    const { ask, presence } = watched((path) =>
+      path === PRESENTATION ? Response.json({}) : answer(),
+    );
+    await ask();
+    expect(presence.changes.state()).toBe("none");
+    await ask(EVENTS, POST);
+    expect(presence.changes.state()).toBe("unsaved");
+    await tries(1);
+    expect([presence.state(), presence.changes.state()]).toEqual(["here", "unsaved"]);
+    answer = () => Response.json({}, { status: 201 });
+    await ask(EVENTS);
+    expect(presence.changes.state()).toBe("unsaved");
+    await ask(EVENTS, POST);
+    expect(presence.changes.state()).toBe("saved");
+  });
+
+  it("is its page's own business when the server is there", async () => {
+    for (const answer of [
+      () => Response.json({ code: "EVENT_INVALID" }, { status: 400 }),
+      () => Response.json({ code: "MODULE_REQUEST_FAILED" }, { status: 503 }),
+      () => {
+        throw new TypeError("Failed to fetch");
+      },
+    ]) {
+      const { ask, presence } = watched(answer);
+      await ask(EVENTS, POST)?.catch(() => undefined);
+      expect(presence.changes.state()).toBe("none");
     }
   });
 });

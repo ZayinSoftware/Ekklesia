@@ -26,8 +26,10 @@ import {
 import type { EkklesiaHostConfig } from "../host-protocol.js";
 import {
   INSTALLATION_LOGO_MAX_BYTES,
+  INSTALLATION_SETTINGS_PATHS,
   type InstallationLogoMediaType,
   type InstallationSettings,
+  readInstallationSettings,
   removeInstallationLogo,
   saveInstallationName,
   uploadInstallationLogo,
@@ -409,11 +411,13 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
           ? { copy: failure, kind: "uncertain" }
           : { copy: failure, kind: "failed" },
       ),
+    read: () => readInstallationSettings(config),
     recover,
     refusal: (failure) =>
       failure.status === 400 && failure.code === "INSTALLATION_NAME_INVALID"
         ? (NAME_REFUSAL[failure.refusal ?? ""] ?? NAME_REFUSAL.INSTALLATION_NAME_INVALID_CHARACTER)
         : undefined,
+    request: `PUT ${INSTALLATION_SETTINGS_PATHS.name}`,
     save: (revision, value) => saveInstallationName(config, revision, value === "" ? null : value),
     view,
   });

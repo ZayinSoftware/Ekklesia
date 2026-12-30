@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import type { InstallationFailure, InstallationSettings } from "../installation-protocol.js";
 import {
   type ActionFailure,
@@ -7,6 +7,7 @@ import {
   failureOf,
   type IdentityAction,
 } from "./identity-settings.js";
+import { type MissedChange, ServerReturnContext } from "./server-return.js";
 
 /**
  * One church setting that saves as soon as the owner picks it, with no Save button (DESIGN §2.8 and
@@ -27,6 +28,10 @@ import {
  * - **Any other failure** follows the page's existing rules: when the outcome isn't known, or
  *   someone else changed the settings first, the pick is dropped and `recover` reads the settings
  *   again (once the page is gone too), and `notify` tells the owner while the page shows.
+ * - **The server went away before it answered** (ADR 0152 §10): the pick stays, and once the server is back,
+ *   with the same owner signed in, what is stored is read. If the pick is there, it was saved. If nothing changed since
+ *   the pick was made, it is sent again, against the same revision: twice is then the same as once. If someone else
+ *   changed it meanwhile, it isn't, and the owner is told as for any change of someone else's.
  */
 export type AutosaveStatus<Value> =
   | { readonly kind: "idle" }
@@ -55,6 +60,10 @@ export interface AutosaveFieldOptions<Value, View = InstallationSettings> {
   };
   /** Stores a value at the revision it was read at, and answers with the settings after it. */
   readonly save: (revision: number, value: Value) => Promise<View>;
+  /** Reads the settings as they are stored, after the server was away. */
+  readonly read: () => Promise<View>;
+  /** Where `save` sends the value, as `PUT /api/v1/…`. */
+  readonly request: string;
   /** Which change this is, for the words of a failure (`actionFailure`). */
   readonly action: IdentityAction;
   /** Words for the server's refusal of the value itself, or nothing for any other failure. Only
@@ -77,9 +86,10 @@ export function useAutosavedField<Value, View = InstallationSettings>(
   const wanted = useRef<Value | undefined>(undefined);
   const sending = useRef(false);
   const alive = useRef(true);
-  const latest = useRef({ options, view });
+  const serverReturn = useContext(ServerReturnContext);
+  const latest = useRef({ options, serverReturn, view });
   useEffect(() => {
-    latest.current = { options, view };
+    latest.current = { options, serverReturn, view };
   });
   useEffect(() => {
     alive.current = true;
@@ -89,7 +99,7 @@ export function useAutosavedField<Value, View = InstallationSettings>(
   }, []);
 
   const flush = async (): Promise<void> => {
-    const { options: current, view: start } = latest.current;
+    const { options: current, serverReturn: returns, view: start } = latest.current;
     if (sending.current || start === undefined) {
       return;
     }
@@ -98,6 +108,16 @@ export function useAutosavedField<Value, View = InstallationSettings>(
     const before = stored;
     // Saves the server made in this run: none, and there is nothing to call Saved.
     let made = 0;
+    // A save of this run that the server didn't answer because it went away.
+    let missed: MissedChange | undefined;
+    /** What is stored now, once the server is back, or nothing when that can't be told for the same person. */
+    const afterReturn = async (change: MissedChange): Promise<View | undefined> => {
+      try {
+        return (await change.back()) ? await current.read() : undefined;
+      } catch {
+        return undefined;
+      }
+    };
     try {
       while (wanted.current !== undefined && wanted.current !== stored) {
         const value = wanted.current;
@@ -107,6 +127,7 @@ export function useAutosavedField<Value, View = InstallationSettings>(
         try {
           const next = await current.save(revision, value);
           made += 1;
+          missed = undefined;
           current.adopt(next);
           ({ revision, value: stored } = current.field(next));
           // Saved, even if the server keeps it spelled another way: never sent again.
@@ -115,7 +136,38 @@ export function useAutosavedField<Value, View = InstallationSettings>(
           }
         } catch (caught) {
           const answer = failureOf(caught);
-          const failure = actionFailure(answer, current.action);
+          let failure = actionFailure(answer, current.action);
+          // The second one's refusal may only mean that the first one got there after all.
+          const lost = failure.uncertain ? returns?.missed(current.request) : missed;
+          if (lost === undefined) {
+            missed?.settled(false);
+          }
+          missed = lost;
+          if (missed !== undefined && (failure.uncertain || failure.reload)) {
+            const now = await afterReturn(missed);
+            if (now !== undefined) {
+              current.adopt(now);
+              const theirs = current.field(now);
+              if (theirs.value === value) {
+                made += 1;
+                ({ revision, value: stored } = theirs);
+                missed.settled(true);
+                missed = undefined;
+                if (wanted.current === value) {
+                  wanted.current = undefined;
+                }
+                continue;
+              }
+              if (theirs.revision === revision) {
+                continue;
+              }
+              failure = actionFailure(
+                { code: "INSTALLATION_CHANGED", status: 409 },
+                current.action,
+              );
+            }
+            missed.settled(false);
+          }
           if (failure.uncertain || failure.reload) {
             wanted.current = undefined;
             if (alive.current) {

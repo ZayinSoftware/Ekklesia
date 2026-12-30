@@ -94,13 +94,16 @@ describe("what everyone signed in is told", () => {
   it("is when the Dashboard goes away and for how long, from fifteen minutes before", async () => {
     const at = async (state: PlatformUpdate | undefined) =>
       (await harness(async () => state).get()).body.away;
-    expect(await at(planned(TONIGHT))).toEqual({ at: TONIGHT, seconds: 90 });
+    expect(await at(planned(TONIGHT))).toEqual({ inSeconds: 600, seconds: 90 });
     expect(await at(planned("2026-12-31T09:05:00Z"))).not.toBeNull();
     expect(await at(planned("2026-12-31T09:05:01Z"))).toBeNull();
     // Its moment has come, and the server is about to begin.
-    expect(await at(planned("2026-12-31T08:49:58Z"))).not.toBeNull();
+    expect(await at(planned("2026-12-31T08:49:58Z"))).toEqual({ inSeconds: 0, seconds: 90 });
     // The offer is made anew just then: how long isn't known.
-    expect(await at({ ...planned(TONIGHT), offer: null })).toEqual({ at: TONIGHT, seconds: null });
+    expect(await at({ ...planned(TONIGHT), offer: null })).toEqual({
+      inSeconds: 600,
+      seconds: null,
+    });
     expect(await at(ready)).toBeNull();
     expect(await at(undefined)).toBeNull();
     expect((await harness().get()).body.away).toBeNull();
@@ -108,7 +111,7 @@ describe("what everyone signed in is told", () => {
 
   it("is that it goes away while the update has only begun, and nothing once an API answers after it", async () => {
     for (const [step, away] of [
-      ["backing-up", { at: TONIGHT, seconds: 90 }],
+      ["backing-up", { inSeconds: 0, seconds: 90 }],
       ["trying", null],
       ["finishing", null],
       ["undoing", null],

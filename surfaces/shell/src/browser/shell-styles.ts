@@ -2744,7 +2744,7 @@ html:has(.ek-shell-mobile-bar) {
 }
 
 .ek-shell-module-state[data-state="busy"] svg,
-.ek-shell-away svg {
+.ek-shell-away__line[data-kind="away"] > svg {
   /* Turns as the loading sign does; not at all when motion is reduced. */
   animation: ek-spin calc(${designToken("motion.duration-ambient")} * 0.625) linear infinite;
   color: ${designToken("accent.strong")};
@@ -3086,7 +3086,7 @@ html:has(.ek-shell-mobile-bar) {
   z-index: ${designToken("layer.popover")};
 }
 
-.ek-shell-away p {
+.ek-shell-away__line {
   align-items: center;
   background: ${designToken("background.raised")};
   border: ${designToken("border.width")} solid ${designToken("border.base")};
@@ -3094,10 +3094,39 @@ html:has(.ek-shell-mobile-bar) {
   box-shadow: ${designToken("shadow.lg")};
   color: ${designToken("text.primary")};
   display: flex;
-  font-weight: ${designToken("typography.weight-medium")};
   gap: ${designToken("spacing.md")};
-  margin: 0;
+  max-width: 28rem;
   padding: ${designToken("spacing.md")} ${designToken("spacing.lg")};
+  pointer-events: auto;
+}
+
+.ek-shell-away__line > svg {
+  color: ${designToken("accent.strong")};
+  flex: none;
+}
+
+.ek-shell-away__line > p {
+  flex: 1;
+  font-weight: ${designToken("typography.weight-medium")};
+  margin: 0;
+  text-wrap: balance;
+}
+
+.ek-shell-away__line small {
+  color: ${designToken("text.secondary")};
+  display: block;
+  font-size: ${designToken("typography.size-sm")};
+  font-weight: ${designToken("typography.weight-regular")};
+  margin-top: ${designToken("spacing.2xs")};
+}
+
+.ek-shell-root[data-layout="compact"] ~ .ek-shell-away > .ek-shell-away__line {
+  flex: 1;
+}
+
+/* What stands at the foot of a page can still be scrolled clear of the line above it. */
+.ek-shell-root:has(~ .ek-shell-away > .ek-shell-away__line) .ek-shell-main {
+  padding-bottom: calc(6rem + env(safe-area-inset-bottom, 0px));
 }
 
 /* What the top of the sidebar shows (SidebarChoiceSection, ADR 0134): one picture of the sidebar on

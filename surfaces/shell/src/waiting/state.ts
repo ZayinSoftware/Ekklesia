@@ -9,6 +9,9 @@
 export const WAITING_STATE_FORMAT = "ekklesia-waiting";
 export const WAITING_STATE_VERSION = 1;
 
+/** On what an open Dashboard is answered with in the API's place, when it is away for an update: minutes, not seconds. */
+export const WAITING_UPDATE_HEADER = "ekklesia-updating";
+
 /** Everything a waiting page keeps in memory of one file. */
 export const WAITING_STATE_MAX_BYTES = 1024;
 

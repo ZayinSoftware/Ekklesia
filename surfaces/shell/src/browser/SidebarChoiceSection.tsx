@@ -2,6 +2,8 @@ import { Button, ErrorState, InlineNotice, LoadingState } from "@ekklesia/ui";
 import { type ReactElement, useEffect, useId, useRef, useState } from "react";
 import type { EkklesiaHostConfig } from "../host-protocol.js";
 import {
+  INSTALLATION_SETTINGS_PATHS,
+  readInstallationSettings,
   SIDEBAR_CHOICES,
   type SidebarChoice,
   saveInstallationSidebar,
@@ -73,7 +75,9 @@ export function SidebarChoiceSection(props: {
           : { copy: failure, kind: "failed" },
       );
     },
+    read: () => readInstallationSettings(config),
     recover,
+    request: `PUT ${INSTALLATION_SETTINGS_PATHS.sidebar}`,
     save: (revision, choice) => saveInstallationSidebar(config, revision, choice),
     view,
   });

@@ -15,7 +15,8 @@ import type { PeopleAtWork } from "./people-at-work.js";
  * about how long, and which build of the Dashboard it serves, so that a page that is still open after an update can
  * say that there is a newer one.
  *
- * An open Dashboard asks about twice a minute. For everyone signed in, and nothing but these: never which version, who
+ * An open Dashboard asks about twice a minute, whether or not anyone sits in front of it: that is no activity of a
+ * person's, and nothing may count it as one but who is told of an update. For everyone signed in, and nothing but these: never which version, who
  * planned the update, or that one is planned at all before the notice's time has come. That is System's, for an owner.
  */
 
@@ -26,8 +27,9 @@ export const SERVER_NOTICE_AHEAD_MS = 15 * 60_000;
 
 export interface ServerNoticeResponse {
   readonly away: {
-    readonly at: string;
-    /** About how many seconds, when the server can tell. */
+    /** In so many seconds, so that it doesn't matter how a browser's clock is set. 0: now. */
+    readonly inSeconds: number;
+    /** For about how many seconds, when the server can tell. */
     readonly seconds: number | null;
   } | null;
   /** Changes with the Dashboard's own files, and says nothing else about them. */
@@ -49,11 +51,17 @@ function goesAway(state: PlatformUpdate | undefined, now: Date): ServerNoticeRes
   }
   const { offer, plan, running } = state;
   // It has begun, and this API is about to stop: after the first step, no API answers until the update has ended.
-  const at =
-    running === null ? plan?.at : running.step === "backing-up" ? running.since : undefined;
-  return at === undefined || Date.parse(at) - now.getTime() > SERVER_NOTICE_AHEAD_MS
+  const inMs =
+    running !== null
+      ? running.step === "backing-up"
+        ? 0
+        : undefined
+      : plan === null
+        ? undefined
+        : Math.max(0, Date.parse(plan.at) - now.getTime());
+  return inMs === undefined || inMs > SERVER_NOTICE_AHEAD_MS
     ? null
-    : { at, seconds: offer?.seconds ?? null };
+    : { inSeconds: Math.round(inMs / 1_000), seconds: offer?.seconds ?? null };
 }
 
 export function createServerNoticeRoutes(options: CreateServerNoticeRoutesOptions): Hono {

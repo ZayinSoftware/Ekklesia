@@ -3,6 +3,7 @@ import { Badge, Button, Dialog, InlineNotice, TextInput } from "@ekklesia/ui";
 import { type ReactElement, useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { EkklesiaHostConfig } from "../host-protocol.js";
 import {
+  INSTALLATION_SETTINGS_PATHS,
   readTimeZoneSettings,
   saveTimeZone,
   type TimeZoneSettings,
@@ -177,11 +178,13 @@ export function TimeZoneCard(props: {
     },
     field: (view) => ({ revision: view.revision, value: view.timeZone }),
     notify: (failure: ActionFailure) => setOutcome({ copy: failure, uncertain: failure.uncertain }),
+    read: () => readTimeZoneSettings(config),
     recover: () => void read(),
     refusal: (failure) =>
       failure.code === "INSTALLATION_TIME_ZONE_INVALID"
         ? "The server doesn't know this place yet. Choose another with the same time."
         : undefined,
+    request: `PUT ${INSTALLATION_SETTINGS_PATHS.timeZone}`,
     save: (revision, timeZone) => saveTimeZone(config, revision, timeZone),
     view: state.kind === "ready" ? state.view : undefined,
   });

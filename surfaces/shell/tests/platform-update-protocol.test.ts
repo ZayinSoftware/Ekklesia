@@ -128,7 +128,7 @@ describe("asking", () => {
 
 describe("what every open Dashboard is told", () => {
   it("is when it goes away, for how long, and which Dashboard the server has", async () => {
-    const notice = { away: { at: "2026-12-31T09:00:00Z", seconds: 90 }, dashboard: "abc" };
+    const notice = { away: { inSeconds: 120, seconds: 90 }, dashboard: "abc" };
     const { config: host, sent } = config(() => Response.json(notice));
     expect(await readServerNotice(host)).toEqual(notice);
     expect(sent[0]?.path).toBe("/api/v1/server-notice");
@@ -142,7 +142,7 @@ describe("what every open Dashboard is told", () => {
     for (const wrong of [
       { away: null },
       { away: null, dashboard: "" },
-      { away: { at: "soon", seconds: 1 }, dashboard: "a" },
+      { away: { inSeconds: -1, seconds: 1 }, dashboard: "a" },
       { away: { ...notice.away, version: "0.2.16" }, dashboard: "a" },
     ]) {
       expect(() => parseServerNotice(wrong)).toThrow(HostInstallationError);

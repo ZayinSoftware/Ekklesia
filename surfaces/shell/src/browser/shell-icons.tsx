@@ -7,6 +7,7 @@ import {
   Check,
   ChevronRight,
   CircleAlert,
+  CircleCheck,
   CircleUserRound,
   Clock,
   Compass,
@@ -37,6 +38,7 @@ import {
   Pencil,
   Plus,
   Power,
+  RefreshCw,
   RotateCw,
   Server,
   Settings,
@@ -82,6 +84,8 @@ export const SHELL_ICONS = Object.freeze({
   attention: CircleAlert,
   /** An update that is planned for the night. */
   atNight: Moon,
+  /** The server is back, and has what got no answer when it went away. */
+  backAndSaved: CircleCheck,
   /** The Dashboard is away for a moment. */
   briefly: Clock,
   /** The server is doing it now. Turns, unless motion is reduced. */
@@ -93,6 +97,8 @@ export const SHELL_ICONS = Object.freeze({
   disclosure: ChevronRight,
   /** On the Overview: a part of setup that is done. */
   done: Check,
+  /** The Dashboard goes away soon. */
+  goesAway: Clock,
   /** Grabbing an item to drag it to a new place (Settings → Navigation). */
   dragHandle: GripVertical,
   /** Opening a menu of actions on one item. */
@@ -122,6 +128,8 @@ export const SHELL_ICONS = Object.freeze({
   /** What an update can't undo; turning a module on or off, and removing it. */
   noWayBack: Undo2,
   power: Power,
+  /** The server has a newer Dashboard than this page. */
+  reload: RefreshCw,
   remove: Trash2,
   restart: RotateCw,
   /** A change stored on the server: beside the word Saved, never instead of it. */
