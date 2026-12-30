@@ -28811,9 +28811,10 @@ update_note_containers() {
 }
 
 # update_remove_trial: every container of the installation that did not run when the copy was made, known to
-# this release or not: the new release's services, and whatever one-off of it is left.
+# this release or not: the new release's services, and whatever one-off of it is left. Its API goes first, and the
+# waiting page takes its place before the rest goes: that takes seconds, and somebody may be waiting.
 update_remove_trial() {
-  local file ids id left attempt foreign=""
+  local file ids id left rest attempt api foreign=""
   file="$(update_containers_file)"
   [[ -f "$file" ]] || die "what ran before the update isn't written down any more (${file}), so nothing was put back."
   for attempt in 1 2 3; do
@@ -28832,8 +28833,14 @@ update_remove_trial() {
     [[ -z "$foreign" ]] ||
       die "container ${foreign:0:12} of project ${project} doesn't say that it is this installation's. It was left as it is, and nothing was put back beside it: remove it, or give it another project."
     [[ -n "$left" ]] || return 0
+    rest="$left"
+    api="$(update_container api)" || api=""
+    if [[ -n "$api" && " ${left} " == *" ${api} "* ]] && docker rm --force "$api" >/dev/null 2>&1; then
+      rest="${left/" ${api}"/}"
+      update_page_stands
+    fi
     # shellcheck disable=SC2086 # one argument per container
-    docker rm --force $left >/dev/null 2>&1 || true
+    [[ -z "$rest" ]] || docker rm --force $rest >/dev/null 2>&1 || true
   done
   [[ -z "$left" ]] || die "what the trial of release $(recorded_upgrade to) started could not be removed."
 }

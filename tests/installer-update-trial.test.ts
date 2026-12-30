@@ -714,6 +714,29 @@ describe("undoing (ADR 0152 §8)", () => {
     }
   });
 
+  it("puts the waiting page where the new API was before it removes the rest", async () => {
+    const made = await undoing("trial");
+    const { code, output } = await run(
+      made,
+      `waiting_page_stand() { call "PAGE"; }; waiting_page_say() { call "SAYS $*"; }; ${RUNNING}; ${UNDO}`,
+    );
+    expect(code, output).toBe(0);
+    const said = await calls(made);
+    const removed = said.filter((line) => line.startsWith("REMOVE"));
+    expect(removed.length).toBeGreaterThan(1);
+    expect(new Set(removed).size).toBe(removed.length);
+    expect(said.slice(0, 5)).toEqual([
+      "SAYS undoing stopping",
+      "REMOVE api-new",
+      "PAGE",
+      "SAYS undoing putting-back",
+      removed[1],
+    ]);
+    expect(said.indexOf("PUT-BACK door=closed")).toBeGreaterThan(
+      said.indexOf(removed.at(-1) ?? ""),
+    );
+  });
+
   it("calls no copy good while a container of the project isn't this installation's", async () => {
     const made = await installation("copying");
     const note = 'update_note_containers "$WORK/noted" && echo noted || echo refused';
