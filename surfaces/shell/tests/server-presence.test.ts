@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createServerPresence, type ServerPresenceState } from "../src/server-presence.js";
+import {
+  createServerPresence,
+  retryDelayMs,
+  type ServerPresenceState,
+} from "../src/server-presence.js";
 
 /**
  * Whether the server answers, seen from the Dashboard's own requests (ADR 0143 §5): away once the web
@@ -93,5 +97,14 @@ describe("the server's presence", () => {
       await ask()?.catch(() => undefined);
       expect(presence.state()).toBe("here");
     }
+  });
+});
+
+describe("the wait before the server is tried once more", () => {
+  it("grows up to half a minute, and is never the same for every page", () => {
+    const waits = (random: number) =>
+      [0, 1, 2, 3, 4, 5, 50].map((n) => retryDelayMs(n, () => random));
+    expect(waits(0)).toEqual([1_000, 2_000, 4_000, 8_000, 15_000, 15_000, 15_000]);
+    expect(waits(1)).toEqual([2_000, 4_000, 8_000, 16_000, 30_000, 30_000, 30_000]);
   });
 });

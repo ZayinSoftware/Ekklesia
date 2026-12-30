@@ -27,6 +27,16 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## The sign-in library's telemetry can't be switched on
+
+**For operators:** Better Auth, the library behind sign-in, can report how it is set up to an address
+given in its environment. It sends nothing unless both a switch and an address are set there, and
+Ekklesia sets neither, so this repairs no leak. Now it can't be switched on either: the server, and the
+two commands that create the first owner and reset an owner's password, ignore every
+`BETTER_AUTH_TELEMETRY…` variable. A test keeps it so when the library is upgraded. Nothing to do.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Upgrading from 0.2.13, not from 0.2.12
 
 **For operators:** an installation of 0.2.13 upgrades to this release with 0.2.13's own installer:
@@ -250,6 +260,15 @@ longer supplies them, so type them when you run the workflow, or edit the notes 
 module gets this when it moves its pin in `ci/release-tool.env` to this release. Before that,
 make its `release-app` environment and put the release App's key there: *Moving from three approvals to
 one* in `docs/module-development/releasing.md`. Without it, a release stops before anything is built.
+
+No migration, and no API, permission, or module contract changes.
+
+## A move can be cancelled on a release that is an early version
+
+**For operators:** on an installation of 0.2.14, which was published as an early version, *Cancel the
+move* on the setup page and `ekklesia-install move --cancel` or `--back` ended with "installing it needs
+PRERELEASE=yes", and the old server stayed off. Nothing was lost. They now bring the installation back.
+So does `restore --mode in-place`, without `PRERELEASE=yes` in an answers file.
 
 No migration, and no API, permission, or module contract changes.
 

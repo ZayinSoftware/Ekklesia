@@ -22,9 +22,9 @@ chooses. Stage 2's tasks keep their numbers and places in its
 
 | Gate | Asked of | Checked by | Holds |
 | --- | --- | --- | --- |
-| **A. The release** | Ekklesia, before a release lets a module hold real people's information | The maintainer, from the evidence | 0154 to 0157 accepted. Steps 1 and 2 below released. The tests of [design §15](design-and-threat-model.md#15-how-it-will-be-tested) pass. Somebody tried to break it. A lawyer's answers are in |
+| **A. The release** | Ekklesia, before a release lets a module hold real people's information | The maintainer, from the evidence | 0154 to 0157 accepted. Steps 1 and 2 below released. The tests of [design §15](design-and-threat-model.md#15-how-it-will-be-tested) pass. Somebody tried to break it |
 | **B. The installation** | Each church's server | **The activation command, which refuses** | Below |
-| **C. The church** | The people responsible | They confirm, Ekklesia records who and when, and shows it as *confirmed by you* | Staff and volunteers were told that their openings are recorded with their names. A privacy notice is published. Somebody handles requests |
+| **C. The church** | The people responsible | They confirm, Ekklesia records who and when, and shows it as *confirmed by you* | Staff and volunteers were told that their openings are recorded with their names. A privacy notice is published. Somebody handles requests. The church looked at the law of its own place (0166 §3) |
 | **D. Special uses** | One module or service each | As named | Below |
 
 **B, the activation command.** The first six are Stage 2.5b's and stay as they are. The last two are new:
@@ -46,9 +46,9 @@ chooses. Stage 2's tasks keep their numbers and places in its
 | --- | --- |
 | Any module with `sensitive` information | Somebody independent is named and confirmed (0154 §5). So task 26b comes first |
 | Young people who serve, by name on a roster ([0169](../decisions/0169-young-people-serve-by-name.md)) | Somebody independent is named and confirmed (0154 §5). Every use of a `sensitive` permission is recorded and shown (tasks 41 and 42). The church confirms that somebody who knows its law looked first (0166 §3). Everything that 0169 §6 refuses is refused, and its tests pass. A guardian's answers through a link ([0171](../decisions/0171-links-in-emails-without-an-account.md) §7a) have been in the independent security test by name, and what it found about them is closed, or the church has that link switched off. The decision about a public roster is accepted, and one of its ways is there (0169 §6). That stands in for the safeguarding design here and nowhere else. If one of the things comes in that 0169 leaves out (§11), the row below applies |
-| Modules with safeguarding tasks, and anything else about children | The safeguarding design (#202, ADR 0119) accepted. Restricting built (0155 §9). The way for somebody's safety after the limit built and tried (0155 §11). Two people named to oversee, one of whom may be from outside |
+| Modules with safeguarding tasks, and anything else about children | The safeguarding design (#202, ADR 0119) accepted. Restricting built (0155 §9). The way for somebody's safety after the limit built and tried (0155 §11). Two people named to oversee, one of whom may be from outside. The church confirms that somebody who knows its law looked first (0166 §3) |
 | Check-In without a connection | 0155 §7 built in Check-In's own design, the station's journal tried on real tablets, and the printed list |
-| Hosting by Ekklesia | 0158 accepted, two trials, an outside security review, a contract (FADP Art. 9) |
+| Hosting by Ekklesia | 0158 accepted, two trials, an outside security review, a contract that a lawyer has looked at (0166 §3) |
 
 ## At a glance
 
@@ -105,7 +105,7 @@ gate below gets easier because of that.
 | --- | --- | --- |
 | 0.1 This design, `PRINCIPLES.md` §17B and the pointers to it | Done | #413, and the pull request that accepts 0154 and 0155 |
 | 0.2 **Task 56a:** shorten the network address and browser text kept with a sign-in, and delete expired sign-ins daily | Approved for 0.2.15 | Core, its own pull request, under way in its own thread |
-| 0.3 **A check that the sign-in library's telemetry stays off** | Approved for 0.2.15 | Core, its own pull request, the same |
+| 0.3 **A check that the sign-in library's telemetry stays off** | Built, for 0.2.15 | `core/tests/identity-telemetry.test.ts` |
 | 0.4 The register of outside connections, with its tests | 0154 | Core |
 | 0.5 A test that looks for forbidden words (0154 §12) in the product's texts | 0154 | Core |
 | 0.6 Module repositories point to §17B in their `CLAUDE.md` | 0154 | One small pull request each |
@@ -150,7 +150,7 @@ People can be **built** with invented people as soon as step 1 is released. All 
 | 2.6 Nobody gives themselves access to people's information alone (0154 §5): the comparison before and after a change, somebody independent who agrees, the 72 announced hours while there never was a keyholder, and setup's exceptions that can't be had again | 0154. Keyholders come with tasks 21a and 26b, emergency access and appointments with 38 and 39 |
 | 2.7 People: sealed households and names, Core's search, tasks, lists through `disclose`, export, erase, merges. Its approved design changes first | 1, 2.1 |
 | 2.8 A person can get their history and a copy **through the church**, even if there is no page yet | 2.1, 2.5 |
-| 2.9 A person tries to break it, and a lawyer has answered the [open points](swiss-requirements.md#for-a-lawyer). The lawyer can start now | 2.1 to 2.8 |
+| 2.9 A person tries to break it | 2.1 to 2.8 |
 
 ### What has to be shown first
 
