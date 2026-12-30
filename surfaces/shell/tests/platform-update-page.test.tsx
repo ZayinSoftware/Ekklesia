@@ -739,6 +739,39 @@ describe("someone who isn't an owner any more", () => {
     expect(card()).toBeUndefined();
   });
 
+  it.each([
+    ["an answer", () => READY],
+    ["a failure", () => "failing" as const],
+  ])("gets nothing back from %s to what was asked before the refusal came", async (_, late) => {
+    await open();
+    await until(() => expect(query("platform-update-ask")).not.toBeNull());
+    const gate = () => {
+      let end = (): void => undefined;
+      slow = new Promise((resolve) => {
+        end = resolve;
+      });
+      return end;
+    };
+    // Both are asked at once: the one that is refused first, and the other only answered after that.
+    const refuse = gate();
+    told = "denied";
+    await paint(CHURCH, 1);
+    const answerLate = gate();
+    told = late();
+    await paint(CHURCH, 2);
+    refuse();
+    await until(() => expect(query("platform-update-ask")).toBeNull());
+    answerLate();
+    await pause(30);
+    expect(query("platform-update")).toBeNull();
+    expect(query("platform-update-unread")).toBeNull();
+    // What is asked anew counts again.
+    slow = undefined;
+    told = READY;
+    await paint(CHURCH, 3);
+    await until(() => expect(query("platform-update-ask")).not.toBeNull());
+  });
+
   it("keeps what is shown when it only couldn't be read", async () => {
     await open();
     await until(() => expect(card()).toBe("Version 0.2.16 is readyUpdate"));

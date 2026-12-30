@@ -960,6 +960,11 @@ pages do with one:
 | Roles, assignments, permissions, accounts, displays | A person decides about each, and it is recorded who did |
 | Installing or updating anything | The installer keeps what it was asked for, and the page follows that |
 
+**Someone who picks twice quickly** has the second pick sent after the first one's answer, also when they have left the
+page by then. Right before that the server is asked who is signed in. For someone else it is dropped, and nothing of the
+first answer is shown. When the server was away since, or doesn't say, it stays with Retry, or the foot of the page they
+are on says that a change may not be saved.
+
 Nothing a module sent is ever sent again by the shell: the module knows whether twice is the same as once
 ([A save that gets no answer](../module-development/README.md#a-save-that-gets-no-answer)). After the server was away, no
 change of anyone's is sent before it is known that the same person is still signed in (`server-presence.ts`).
