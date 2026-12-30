@@ -116,6 +116,8 @@ The link, the code, the page, the settings and the history are Core's. A module 
 - **"Send me a new one"** goes only to the address that People has now, never to one that is typed in, and the page always says the same sentence.
   There is none if the recipient ended it, if the use is off, or if the time is over.
 - The link's own record is deleted 30 days after its end. The entries in the history stay like all others.
+- **What was decided through a link doesn't come back either.** The list of 0167 §11 takes in an agreement that ended, a setting or a choice that
+  became narrower, and the church's limit (§7) when it was lowered, each from the release that brings it.
 
 ### 5. The code
 

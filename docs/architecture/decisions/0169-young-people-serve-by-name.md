@@ -348,7 +348,8 @@ The number opens nothing by itself. Until then everything is built and tried wit
 
 **After a restore** the old agreement would be there again, and the name with it. 0155 §11 has the rule, and here it means: an agreement that has
 ended since the backup stays ended. Whoever's settings changed since then has the narrowest ones until the office has looked. If the copy of the
-history can't show what changed, every agreement waits for the office.
+history can't show what changed, every agreement waits for the office. Both, an agreement that ended and a setting that became narrower, are on the
+list of what is taken back again after a restore (0167 §11), from the release that brings them.
 
 The guardian can see, correct and have deleted what they agreed to. 0157 says how. The link never shows it. If they want to see it, they ask the
 church, and are recognised as everybody is who asks for their own. They don't get what another guardian said.
