@@ -14,15 +14,16 @@ This entry stays, shortened, until each check below is recorded on #50.
   then switched it off and brought it back on a second server with the recovery kit. Trusting the
   installation's certificate on the iPhone was skipped. The runs on GitHub's machines also lose power, make
   a new kit, move and cancel a move, and the page paired with a server in Chromium, Firefox and WebKit.
-- **Setting up from this release itself can only be tried once it is published.** Until now the runs
-  used test releases of the same source.
-- **Installing a published release by hand hasn't been done yet.**
+- **No published release has been installed by hand yet.** The published 0.2.14 was, on virtual servers
+  only: it was set up in the browser, brought back on a new server with its recovery kit, and moved to
+  another one. Cancelling that move failed, which this release repairs (below). This release itself can
+  only be tried once it is published; until then the runs use test releases of the same source.
 - **A Cloudflare tunnel made by the installer has not been tried on a real Cloudflare account,** only
   against a stand-in for Cloudflare's API. A new installation can't have one in this release. Certificates
   through Cloudflare's DNS were tested for real, and worked.
-- **No upgrade between two published releases has been done yet.** The published 0.2.13, with Calendar
-  and a grown database, was upgraded on virtual servers to a build of 0.2.14, through two power
-  cuts, and nothing was lost. Rollback has only been tested between test releases.
+- **Upgrading from one published release to the next was done only on virtual servers.** The published
+  0.2.13, with Calendar and a grown database, was upgraded to the published 0.2.14, through two power
+  cuts, and nothing was lost. Going back to the release before has only been tested between test releases.
 - **Backups have not been tried on a real NAS.** The share must support SMB 3 with encryption, and the
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
