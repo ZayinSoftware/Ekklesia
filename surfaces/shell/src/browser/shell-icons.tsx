@@ -99,6 +99,8 @@ export const SHELL_ICONS = Object.freeze({
   disclosure: ChevronRight,
   /** On the Overview: a part of setup that is done. */
   done: Check,
+  /** Going back to the version before an update. */
+  goBack: Undo2,
   /** The Dashboard goes away soon. */
   goesAway: Clock,
   /** Grabbing an item to drag it to a new place (Settings → Navigation). */

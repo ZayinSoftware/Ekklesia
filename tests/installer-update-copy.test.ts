@@ -118,6 +118,7 @@ describe("what an update copies (ADR 0152 §7)", () => {
     "installation.json",
     "mail",
     "module-access",
+    "module-back",
     "module-change",
     "module-change.journal",
     "modules",

@@ -19,3 +19,4 @@
 {"format":1,"verb":"install","module":"calendar","state":"failed","step":null,"reason":"FAILED","blockedBy":null,"at":"2026-12-27T03:10:00Z"}
 {"format":1,"verb":"restart","module":"calendar","state":"done","step":null,"reason":null,"blockedBy":null,"at":"2026-12-27T03:10:00Z"}
 {"format":1,"verb":"update","module":"calendar","state":"done","step":null,"reason":null,"blockedBy":null,"at":"2026-12-27T03:10:00Z"}
+{"format":1,"verb":"back","module":"calendar","state":"done","step":null,"reason":null,"blockedBy":null,"at":"2026-12-27T03:10:00Z"}

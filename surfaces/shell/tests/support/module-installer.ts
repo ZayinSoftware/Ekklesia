@@ -37,6 +37,7 @@ const installed = (
 ): InstalledModule => ({
   accessGiven: false,
   accessWaits: false,
+  back: null,
   id,
   name,
   neededBy: [],
@@ -63,11 +64,21 @@ export const UPDATE = {
     { isNew: true, kind: "names" },
     { isNew: false, kind: "module", module: "signage", name: "Signage", required: false },
   ],
+  back: false,
   digest: "c".repeat(64),
   migrations: 0,
   repository: "https://github.com/example-org/countdown",
   sha256: "6".repeat(64),
   version: "0.5.0",
+} as const;
+
+/** What the last update of a module left to go back to. */
+export const LAST_VERSION = {
+  digest: "b".repeat(64),
+  repository: "https://github.com/example-org/countdown",
+  sha256: "7".repeat(64),
+  until: "2026-12-30T17:00:00Z",
+  version: "0.3.0",
 } as const;
 
 export const INSTALLED = {

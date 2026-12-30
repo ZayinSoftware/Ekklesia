@@ -8,6 +8,7 @@
 #   refused-by             the images that don't run it, one a line: another release of the platform's
 #   requires               the modules it needs, `<id>` or `<id> <exact version>` each
 #   migrations             its migrations, `<identity>@<SHA-256>` each
+#   readable-by            the earlier versions that can work with whatever it stores
 #   refused                the image's verifier refuses it
 #   clashes                the platform's checks refuse it beside the other modules, and name nobody
 #   clashes-with-signage   the same, where Signage is
@@ -115,14 +116,16 @@ module_package_command() {
   if [[ -e "$staging/module/needs" ]]; then
     printf 'suits=no\nneeds=%s\nmodule=%s\n' "$(cat -- "$staging/module/needs")" "$(module_introduction "$staging/module")"
   else
-    printf 'suits=yes\nmodule=%s\n' "$(cat -- "$staging/module/description.json")"
+    printf 'suits=yes\n'
+    [[ ! -e "$staging/module/readable-by" ]] || printf 'readable-by=%s\n' "$(cat -- "$staging/module/readable-by")"
+    printf 'module=%s\n' "$(cat -- "$staging/module/description.json")"
   fi
 }
 validate_module_set() {
   printf 'image validate-modules %s\n' "${1#"$WORK/"}" >>"$WORK/calls"
   host_validate "$1"
 }
-installed_module_check() { [[ ! -e "$state_directory/modules/$1/changed" ]]; }
+installed_module_check() { [[ ! -e "${3:-$state_directory/modules}/$1/changed" ]]; }
 module_package_identity() { cat -- "$1/ekklesia.package.json"; }
 module_introduction() { sed -E 's/,"target".*$/}/' "$1/description.json"; }
 

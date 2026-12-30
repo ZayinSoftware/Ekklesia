@@ -4913,7 +4913,7 @@ module_build="$(mktemp -d)"
 git clone --quiet --depth 1 "file://${repository_root}" "${module_build}/src"
 DOCKER_BUILDKIT=1 docker build --file scripts/lib/build-module-package.Dockerfile "${label[@]}" \
   --build-arg SOURCE_REVISION="$revision" \
-  --build-arg NEWER_VERSIONS="0.1.5+with-migration+with-work+does-not-start 0.1.6+with-work 0.2.0 0.3.0+with-migration 0.4.0+alone" \
+  --build-arg NEWER_VERSIONS="0.1.5+with-migration+with-work+does-not-start 0.1.6+with-work 0.2.0 0.2.1+readable-by-0.2.0 0.3.0+with-migration 0.4.0+alone" \
   --output "type=local,dest=${module_build}/out" "${module_build}/src" \
   >"${module_build}/build.log" 2>&1 || {
   tail -n 30 "${module_build}/build.log" >&2
@@ -4924,9 +4924,10 @@ module_file=example-0.1.0-any.tar.gz
 [[ -f "${module_build}/out/${module_file}" ]] || fail "the module package is not ${module_file}."
 module_sha256="$(sha256sum "${module_build}/out/${module_file}" | awk '{ print $1 }')"
 hrun sh -c 'cat >"$1"' x "${stage}/${module_file}" <"${module_build}/out/${module_file}"
-# Newer versions of it (newer-example-module.mjs): 0.2.0 and 0.3.0 change it, without a migration and with one.
+# Newer versions of it (newer-example-module.mjs): 0.2.0 and 0.3.0 change it, without a migration and with one,
+# and 0.2.1 says that 0.2.0 can go on with whatever it stores.
 hrun mkdir "${stage}/newer-modules"
-for version in 0.1.5 0.1.6 0.2.0 0.3.0 0.4.0; do
+for version in 0.1.5 0.1.6 0.2.0 0.2.1 0.3.0 0.4.0; do
   hrun sh -c 'cat >"$1"' x "${stage}/newer-modules/example-${version}-any.tar.gz" \
     <"${module_build}/out/example-${version}-any.tar.gz" || fail "module example ${version} was not packaged."
 done
@@ -5020,7 +5021,7 @@ github_publish_module() { # github_publish_module <version>: a draft release of 
 [[ "$(github_release 0.9.7)" == "false false false" ]] || fail "release 0.9.7 is not a mutable release on the test GitHub."
 [[ "$(github_release 0.9.21)" == "false false true" ]] ||
   fail "release 0.9.21 is not flagged as a full release on the test GitHub."
-pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's CA: 26 release cases of Ekklesia, 8 of a module in Signage's repository, and the pinned verifier's own release"
+pass "a disposable GitHub under GitHub's own names, over HTTPS with the test's CA: 26 release cases of Ekklesia, 10 of a module in Signage's repository, and the pinned verifier's own release"
 
 # --- Release composition (S2a; ADR 0108 §18) ------------------------------------------------------
 
@@ -5717,7 +5718,44 @@ hrun sh -c '! test -e "$1/module-change" && ! test -e "$1/module-access/example"
 [[ "$(m_permissions active)" == "$returning" && "$(m_permissions pending_review)" == "$in_review" ]] ||
   fail "an update gave or took access."
 before="$(hrun cat "$m_record")"
+hrun sh -c '! test -e "$1/module-back/example"' x "${state_root}/${m}" ||
+  fail "an update that does not say the version before can go on left a way back."
 pass "a module is updated to exactly the approved offer, and recorded; nobody's access changes with it"
+
+github_publish_module 0.2.1
+m_ask look
+m_module_run look-undoable 0
+offer="$(m_offer 0.2.1)"
+[[ -n "$offer" ]] || fail "the update that can be undone is not offered."
+output_has_text '"back":true' m_told modules.json || fail "the offer does not say that there will be a way back."
+m_ask "update.example.${offer}"
+m_module_run update-undoable 0
+expect_told "an update that can be undone" done "$none_told"
+hrun grep -q '^pin=example 0\.2\.1 any ' "$m_record" || fail "the record does not name the update that can be undone."
+m_database "INSERT INTO example_records (id, value) VALUES (gen_random_uuid(), 'entered with the newer version')"
+stored_before="$(m_stored)"
+[[ "$stored_before" =~ ^[0-9a-f]{32}$ ]] || fail "what the module has stored could not be read."
+back="$(hrun sed -n -E 's/.*"back":\[\{"digest":"([0-9a-f]{64})","offer":\{"format":1,"module":"example","version":"0\.2\.0".*/\1/p' "${m_requests}/told/modules.json")"
+[[ -n "$back" ]] || fail "the version before the update is not told as one to go back to."
+m_ask "back.example.${back}"
+fault=module-change:checked
+m_module_run back-cut-off 137
+fault=""
+m_waits_unanswered "before going back is decided"
+m_module_run back-finished 0
+expect_told "going back to the version before" done "$none_told"
+m_running || fail "the API is not healthy with the version before the update."
+hrun grep -q '"version": *"0\.2\.0"' "${m_storage}/example/ekklesia.module.json" || fail "the version before the update is not in module storage."
+[[ "$(hrun cat "$m_record")" == "$before" ]] || fail "going back did not leave exactly the record there was before the update."
+[[ "$(m_stored)" == "$stored_before" ]] || fail "going back changed what the module has stored."
+[[ "$(m_permissions active)" == "$returning" && "$(m_permissions pending_review)" == "$in_review" ]] ||
+  fail "going back gave or took access."
+hrun sh -c '! test -e "$1/module-change" && ! test -e "$1/module-back/example"' x "${state_root}/${m}" ||
+  fail "going back left something to go back to."
+[[ -n "$(m_offer 0.2.1)" ]] || fail "the newer version is not offered again once somebody went back."
+installer m-after-going-back 3 install --answers "${stage}/answers/m-install.env"
+expect_output "an install after going back" "modules: done, and verified again"
+pass "an update that the version before can go on after is undone by an owner's request, through a power cut: the version before, its record and its access are as they were, and what was entered since stays"
 
 github_publish_module 0.3.0
 m_ask look

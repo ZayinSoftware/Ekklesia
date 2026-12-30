@@ -320,6 +320,19 @@ one* in `docs/module-development/releasing.md`. Without it, a release stops befo
 
 No migration, and no API, permission, or module contract changes.
 
+## A module can go back to the version before an update (ADR 0143 §7)
+
+**For platform owners:** when an update of a module disappoints, **Settings → Discover → Installed** has *Go back to
+last version* in the module's menu. What people entered since stays. It is there only after an update that nobody can
+lose work by undoing: one without database changes, whose module says that the version before can go on with everything.
+Before any other update the window says that there is no way back.
+
+It is there until the module's next update, or the platform's. Updates made before this release leave no way back.
+
+**For module authors:** this is what naming a version in `dataReadableBy` (manifest version 11) does.
+
+No migration. The API gains one route for a platform owner; no permission or module contract changes.
+
 ## Module manifest version 11: a row for each permission, outside services, and going back (ADR 0128, ADR 0143)
 
 **For module authors:** a new module declares manifest version 11. It is version 10 with four required

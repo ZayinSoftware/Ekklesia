@@ -3,6 +3,7 @@ import type { DiscoverView } from "../dashboard-routes.js";
 import type { EkklesiaHostConfig } from "../host-protocol.js";
 import { HostInstallationError, type InstallationFailure } from "../installation-protocol.js";
 import {
+  askToGoBack,
   askToInstall,
   askToLook,
   askToRemove,
@@ -10,6 +11,7 @@ import {
   askToUpdate,
   type InstalledModule,
   type LeftModule,
+  type ModuleBack,
   type ModuleInstaller,
   type ModuleOffer,
   type ModuleRequest,
@@ -38,6 +40,7 @@ import type { ModuleActionKind } from "./module-installer-copy.js";
 export type ModuleAction =
   | { readonly kind: "install" | "return"; readonly module: ModuleOffer }
   | { readonly kind: "update"; readonly module: InstalledModule & { update: ModuleUpdate } }
+  | { readonly kind: "back"; readonly module: InstalledModule & { back: ModuleBack } }
   | { readonly kind: "remove"; readonly module: InstalledModule | LeftModule }
   | { readonly kind: "on" | "off"; readonly module: InstalledModule };
 
@@ -131,7 +134,7 @@ function kindOf(request: ModuleRequest, view: ModuleInstaller): ModuleActionKind
   return request.verb === "look" ? "install" : request.verb;
 }
 
-/** Installing or updating a module as it is offered now, if it is. */
+/** Installing or updating a module, or going back, as it is offered now, if it is. */
 function offeredNow(action: ModuleAction, view: ModuleInstaller | undefined) {
   const { id } = action.module;
   if (action.kind === "install" || action.kind === "return") {
@@ -142,6 +145,9 @@ function offeredNow(action: ModuleAction, view: ModuleInstaller | undefined) {
     return module?.state === "ready" ? ({ kind: action.kind, module } as const) : undefined;
   }
   const module = view?.installed.find((installed) => installed.id === id);
+  if (action.kind === "back" && module !== undefined && module.back !== null) {
+    return { kind: "back", module: { ...module, back: module.back } } as const;
+  }
   return action.kind === "update" && module !== undefined && module.update !== null
     ? ({ kind: "update", module: { ...module, update: module.update } } as const)
     : undefined;
@@ -351,6 +357,8 @@ export function useModuleInstaller(options: {
           id = await askToInstall(config, module.id, action.module.digest);
         } else if (action.kind === "update") {
           id = await askToUpdate(config, module.id, action.module.update.digest);
+        } else if (action.kind === "back") {
+          id = await askToGoBack(config, module.id, action.module.back.digest);
         } else if (action.kind === "remove") {
           id = await askToRemove(config, module.id);
         } else if (await setModuleEnabled(config, module.id, action.kind === "on")) {

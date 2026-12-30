@@ -37,8 +37,18 @@ interface Findings {
     readonly offer?: {
       readonly module: { readonly id: string; readonly version: string };
       readonly returns: readonly string[];
+      readonly back?: true;
     };
     readonly module?: { readonly id: string; readonly version: string };
+  }[];
+  readonly back: readonly {
+    readonly digest: string;
+    readonly offer: {
+      readonly module: string;
+      readonly version: string;
+      readonly replaces: string;
+      readonly returns: readonly string[];
+    };
   }[];
   readonly left: readonly { readonly id: string; readonly version: string }[];
 }
@@ -60,6 +70,8 @@ export interface FakeModule {
   readonly refusedBy?: readonly string[];
   readonly requires?: readonly string[];
   readonly migrations?: readonly string[];
+  /** The earlier versions that can work with whatever it stores. */
+  readonly readableBy?: readonly string[];
   /** What else it says of itself, or instead (Core's `describeModule`). */
   readonly says?: Readonly<Record<string, unknown>>;
   /** How it misbehaves (host.sh). */
@@ -107,6 +119,7 @@ async function moduleDirectory(directory: string, module: FakeModule): Promise<s
     ["refused-by", module.refusedBy],
     ["requires", module.requires],
     ["migrations", module.migrations],
+    ["readable-by", module.readableBy === undefined ? undefined : [module.readableBy.join(" ")]],
   ] as const) {
     if (lines !== undefined) {
       await writeFile(path.join(directory, file), lines.map((line) => `${line}\n`).join(""));
@@ -285,6 +298,13 @@ export class ModuleHost {
     const finding = (await this.findings()).modules.find((each) => each.offer?.module.id === id);
     expect(finding, `an offer of ${id}`).toBeDefined();
     return finding?.digest ?? "";
+  }
+
+  /** Going back to the version before, asked for as approved. */
+  async askToGoBack(id: string): Promise<string> {
+    const back = (await this.findings()).back.find(({ offer }) => offer.module === id);
+    expect(back, `an offer to go back to ${id}'s version before`).toBeDefined();
+    return this.ask("back", id, back?.digest);
   }
 
   /** The offer looked for, asked for as approved, and what became of it. */

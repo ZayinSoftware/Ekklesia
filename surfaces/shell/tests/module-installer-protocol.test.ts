@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  askToGoBack,
   askToInstall,
   askToLook,
   askToRemove,
@@ -11,7 +12,15 @@ import {
   readModuleRequest,
   setModuleEnabled,
 } from "../src/module-installer-protocol.js";
-import { INSTALLED, OFFER, REQUEST, SERVICE, UPDATE, VIEW } from "./support/module-installer.js";
+import {
+  INSTALLED,
+  LAST_VERSION,
+  OFFER,
+  REQUEST,
+  SERVICE,
+  UPDATE,
+  VIEW,
+} from "./support/module-installer.js";
 
 /**
  * What Discover and Installed read and ask (ADR 0143). That the API really answers this is proven
@@ -64,6 +73,18 @@ describe("reading", () => {
     });
   });
 
+  it("reads what a module's last update left to go back to, and whether its next one will", () => {
+    const [countdown, signage] = parseModuleInstaller({
+      ...VIEW,
+      installed: [
+        { ...INSTALLED.countdown, back: LAST_VERSION, update: { ...UPDATE, back: true } },
+        { ...INSTALLED.signage, update: UPDATE },
+      ],
+    }).installed;
+    expect([countdown?.back, countdown?.update?.back]).toEqual([LAST_VERSION, true]);
+    expect([signage?.back, signage?.update?.back]).toEqual([null, false]);
+  });
+
   it("reads a module that an update of the system left behind, and what was found of it since", () => {
     const rota = { id: "rota", name: "Rota", version: "0.4.0" };
     const { left } = parseModuleInstaller({
@@ -112,6 +133,12 @@ describe("reading", () => {
       updated({ access: [{ kind: "names" }] }),
       updated({ access: [null] }),
       updated({ migrations: "none" }),
+      updated({ back: undefined }),
+      updated({ back: LAST_VERSION }),
+      { ...VIEW, installed: [{ ...INSTALLED.signage, back: undefined }] },
+      { ...VIEW, installed: [{ ...INSTALLED.signage, back: true }] },
+      { ...VIEW, installed: [{ ...INSTALLED.signage, back: { ...LAST_VERSION, until: "once" } }] },
+      { ...VIEW, installed: [{ ...INSTALLED.signage, back: { ...LAST_VERSION, access: [] } }] },
       // It is a link: nothing but a web address.
       updated({ repository: "javascript:alert(1)" }),
       updated({ repository: "example-org/signage" }),
@@ -149,10 +176,11 @@ describe("reading", () => {
 });
 
 describe("asking", () => {
-  it("names the module, and for an install or an update exactly what was approved", async () => {
+  it("names the module, and exactly what was approved where there is a version to it", async () => {
     const { config, send } = answering({ id: REQUEST.id }, 202);
     expect(await askToInstall(config, "announcements", OFFER.digest)).toBe(REQUEST.id);
     expect(await askToUpdate(config, "countdown", UPDATE.digest)).toBe(REQUEST.id);
+    expect(await askToGoBack(config, "countdown", LAST_VERSION.digest)).toBe(REQUEST.id);
     expect(await askToRemove(config, "countdown")).toBe(REQUEST.id);
     expect(await askToRestart(config, "countdown")).toBe(REQUEST.id);
     expect(await askToLook(config)).toBe(REQUEST.id);
@@ -172,6 +200,11 @@ describe("asking", () => {
         "POST",
         "/api/v1/module-installer/modules/countdown/update",
         JSON.stringify({ digest: UPDATE.digest }),
+      ],
+      [
+        "POST",
+        "/api/v1/module-installer/modules/countdown/back",
+        JSON.stringify({ digest: LAST_VERSION.digest }),
       ],
       ["POST", "/api/v1/module-installer/modules/countdown/remove", "{}"],
       ["POST", "/api/v1/module-installer/modules/countdown/restart", "{}"],

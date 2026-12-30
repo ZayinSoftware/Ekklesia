@@ -710,9 +710,9 @@ never reads them, so changing one never changes what anyone may do.
 enforce the list: a service your module uses without declaring it is a defect in your module. Name the
 service as people know it, and say what it is used for, not how.
 
-**Name a version in `dataReadableBy` only when a test proves it.** An owner may go back to the version
-before when an update without migrations disappoints, and that version then works on the data the newer
-one wrote. Having no migration proves nothing: a new value in an old column can break the older version
+**Name a version in `dataReadableBy` only when a test proves it.** When an update without migrations
+disappoints, an owner can go back to the version it replaced if the new one names it, and that version then
+works on the data the newer one wrote. Any other update says beforehand that there is no way back. Having no migration proves nothing: a new value in an old column can break the older version
 too. So your integration test must store everything the new version can store, and then run each version
 you name on it. The list stays in the manifest from release to release, so the test proves every version
 it names each time, or you take that version out.
@@ -726,8 +726,9 @@ Each rule is refused with a stable code: `MANIFEST_PERMISSION_ROW_DUPLICATED`,
 `MANIFEST_DATA_READABLE_BY_DUPLICATED`, and `MANIFEST_DATA_READABLE_BY_NOT_EARLIER`.
 
 **What loading means today.** Core validates and keeps these fields. The Dashboard names your outside
-services before an owner installs your module, and marks what an update adds or changes among them. The
-matrix, and going back by `dataReadableBy`, arrive with the releases that build them.
+services before an owner installs your module, and marks what an update adds or changes among them. It
+offers an owner to go back after an update by `dataReadableBy` ([how](../../deploy/README.md#modules-from-the-dashboard)).
+The matrix arrives with the release that builds it.
 
 ### Manifest version 10: permissions, accounts, and audit
 

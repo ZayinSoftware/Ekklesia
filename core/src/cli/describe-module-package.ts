@@ -1,5 +1,6 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import type { ModuleManifest } from "@ekklesia/contracts";
 import {
   describeModule,
   inspectModulePackage,
@@ -19,10 +20,11 @@ import {
  *   node core/dist/cli/describe-module-package.js <archive> --sha256 <hex>
  *     [--extract-to <new directory>]            write the checked module directory there
  *
- * For the installer, on success: `identity=<id> <version> <target>`, then `suits=yes` and the module's
- * description; or, when the package is sound but needs another platform, `suits=no`, whether that is a
- * `needs=newer` or a `needs=older` one, and what introduces the module. A package that suits is extracted;
- * nothing is installed, and `verify-module-package` checks it again, and loads it, first.
+ * For the installer, on success: `identity=<id> <version> <target>`, then `suits=yes`, the earlier versions
+ * that can work with whatever this one stores (`readable-by=`, ADR 0143 §7), and the module's description;
+ * or, when the package is sound but needs another platform, `suits=no`, whether that is a `needs=newer` or a
+ * `needs=older` one, and what introduces the module. A package that suits is extracted; nothing is installed,
+ * and `verify-module-package` checks it again, and loads it, first.
  */
 export function describeInspection(inspection: ModulePackageInspection): readonly string[] {
   const module = inspection.suits
@@ -30,9 +32,16 @@ export function describeInspection(inspection: ModulePackageInspection): readonl
     : inspection.introduction;
   return [
     `identity=${module.id} ${module.version} ${inspection.target}`,
-    ...(inspection.suits ? ["suits=yes"] : ["suits=no", `needs=${inspection.needs}`]),
+    ...(inspection.suits
+      ? ["suits=yes", `readable-by=${readableBy(inspection.manifest)}`]
+      : ["suits=no", `needs=${inspection.needs}`]),
     `module=${JSON.stringify(module)}`,
   ];
+}
+
+/** Manifests before version 11 say nothing of it, so nothing can. */
+function readableBy(manifest: ModuleManifest): string {
+  return ("dataReadableBy" in manifest ? manifest.dataReadableBy : []).join(" ");
 }
 
 async function main(): Promise<void> {

@@ -111,6 +111,33 @@ export interface ModuleOffer {
   /** The permissions given back with it: those that were active when it was removed here (ADR 0143 §8).
    * Each works again as far as it still declares it; any other suspended one waits for review. */
   readonly returns: readonly string[];
+  /** Only when the owner can go back to the version it replaces afterwards (ADR 0143 §7): it applies no migration,
+   * and says that the version before can work with whatever it stores (`dataReadableBy`). */
+  readonly back?: true;
+}
+
+/**
+ * Going back to the version that an update replaced (ADR 0143 §7), as what the owner approves: that version, which
+ * is kept on the server as it was installed, in the place of the one that is there now.
+ */
+export interface ModuleBackOffer {
+  readonly format: typeof MODULE_OFFER_FORMAT;
+  readonly module: string;
+  readonly version: string;
+  readonly replaces: string;
+  /** When it was replaced. */
+  readonly until: string;
+  readonly repository: string;
+  /** Its package's SHA-256. */
+  readonly sha256: string;
+  /** The permissions given back with it: those that were active when it was replaced (ADR 0143 §8). */
+  readonly returns: readonly string[];
+}
+
+/** `digest` is the SHA-256 of the offer's kept bytes, as an update's is. */
+export interface ModuleBack {
+  readonly digest: string;
+  readonly offer: ModuleBackOffer;
 }
 
 /**
@@ -146,6 +173,8 @@ export interface ModuleFindings {
   readonly lookedAt: string | null;
   readonly completeAt: string | null;
   readonly modules: readonly ModuleFinding[];
+  /** The installed modules whose version before can be gone back to. */
+  readonly back: readonly ModuleBack[];
   readonly left: readonly LeftModule[];
 }
 
@@ -153,6 +182,7 @@ export const MODULE_REQUEST_VERBS = Object.freeze([
   "look",
   "install",
   "update",
+  "back",
   "remove",
   "restart",
 ] as const);
@@ -381,16 +411,11 @@ const readDescription: Read<ModuleDescription> = (value) => {
 };
 
 const readOffer: Read<ModuleOffer> = (value) => {
-  const given = record(value, [
-    "format",
-    "module",
-    "repository",
-    "sha256",
-    "prerelease",
-    "replaces",
-    "migrations",
-    "returns",
-  ]);
+  const given = record(
+    value,
+    ["format", "module", "repository", "sha256", "prerelease", "replaces", "migrations", "returns"],
+    ["back"],
+  );
   return {
     format: readFormat(given.format),
     module: readDescription(given.module),
@@ -400,6 +425,34 @@ const readOffer: Read<ModuleOffer> = (value) => {
     replaces: nullable(version)(given.replaces),
     migrations: listOf(offeredMigration)(given.migrations),
     returns: listOf(permission)(given.returns),
+    ...(given.back === undefined ? {} : { back: given.back === true ? true : unreadable() }),
+  };
+};
+
+const readBack: Read<ModuleBack> = (value) => {
+  const given = record(value, ["digest", "offer"]);
+  const offer = record(given.offer, [
+    "format",
+    "module",
+    "version",
+    "replaces",
+    "until",
+    "repository",
+    "sha256",
+    "returns",
+  ]);
+  return {
+    digest: digest(given.digest),
+    offer: {
+      format: readFormat(offer.format),
+      module: moduleId(offer.module),
+      version: version(offer.version),
+      replaces: version(offer.replaces),
+      until: instant(offer.until),
+      repository: matching(REPOSITORY)(offer.repository),
+      sha256: digest(offer.sha256),
+      returns: listOf(permission)(offer.returns),
+    },
   };
 };
 
@@ -426,18 +479,22 @@ export function parseModuleOffer(text: string): ModuleOffer | undefined {
 const eachOnce = (ids: readonly string[]): boolean => new Set(ids).size === ids.length;
 
 /** What the last look found; `undefined` when the document is not whole and valid, or names a module
- * twice. An installer from before modules could be left behind doesn't say that none was. */
+ * twice. An installer from before modules could be left behind, or gone back to, doesn't say that none is. */
 export function parseModuleFindings(text: string): ModuleFindings | undefined {
   return readDocument(text, MODULE_FINDINGS_MAX_BYTES, (value) => {
-    const given = record(value, ["format", "lookedAt", "completeAt", "modules"], ["left"]);
+    const given = record(value, ["format", "lookedAt", "completeAt", "modules"], ["back", "left"]);
     const modules = listOf(readFinding)(given.modules);
+    const back = given.back === undefined ? [] : listOf(readBack)(given.back);
     const left = given.left === undefined ? [] : listOf(readLeft)(given.left);
-    return eachOnce(modules.map(findingModuleId)) && eachOnce(left.map(({ id }) => id))
+    return eachOnce(modules.map(findingModuleId)) &&
+      eachOnce(back.map(({ offer }) => offer.module)) &&
+      eachOnce(left.map(({ id }) => id))
       ? {
           format: readFormat(given.format),
           lookedAt: nullable(instant)(given.lookedAt),
           completeAt: nullable(instant)(given.completeAt),
           modules,
+          back,
           left,
         }
       : unreadable();

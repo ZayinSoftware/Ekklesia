@@ -9,6 +9,7 @@ import type { InstalledModule } from "../src/module-installer-protocol.js";
 import {
   createModuleServer,
   INSTALLED,
+  LAST_VERSION,
   type ModuleServer,
   OFFER,
   REQUEST,
@@ -694,6 +695,7 @@ describe("updating", () => {
       "You can’t go back to the old version after this update.",
     );
     expect(said("module-change-details")).toContain(UPDATE.sha256);
+    expect(said("module-change-details")).toContain("Database changes");
 
     await click("module-change-confirm");
     await until(() => expect(server.asked).toEqual([UPDATE_CALL]));
@@ -714,6 +716,14 @@ describe("updating", () => {
     expect(container.querySelector('[role="dialog"]')).toBeNull();
     expect(query("update-countdown")).toBeNull();
     expect(onModulesChanged).toHaveBeenCalledOnce();
+  });
+
+  it("claims no point of no return where the old version can be had back", async () => {
+    await ask(withCountdown({ update: { ...UPDATE, back: true } }));
+    expect(said("module-change-update")).toContain("Update Countdown?");
+    expect(query("module-change-no-way-back")).toBeNull();
+    // Nor is there anything about it to read: it is in the module's menu once it is needed.
+    expect(said("module-change-update")).not.toMatch(/go back/iu);
   });
 
   it("says that nothing was lost when the new version didn't start, and tries again", async () => {
@@ -814,6 +824,109 @@ describe("updating", () => {
     await shows("update-countdown");
     // The navigation counts them.
     await until(() => expect(onModulesChanged).toHaveBeenCalledOnce());
+  });
+});
+
+describe("going back to the version before an update", () => {
+  const BACK_CALL = `POST /api/v1/module-installer/modules/countdown/back ${JSON.stringify({ digest: LAST_VERSION.digest })}`;
+  const REQUESTED = { ...REQUEST, module: "countdown", verb: "back" } as const;
+  const ask = async (server: ModuleServer) => {
+    await render(server, { view: "installed" });
+    await chooseFrom("countdown", "back-countdown");
+  };
+
+  it("says what is had back and that nothing is lost, then takes exactly that version", async () => {
+    const server = withCountdown({ back: LAST_VERSION, version: "0.5.0" });
+    await render(server, { view: "installed" });
+    await click("installed-actions-countdown");
+    expect(said("back-countdown")).toBe("Go back to last version");
+    await click("back-countdown");
+    const window = required("module-change-back");
+    expect(window.querySelector("h2")?.textContent).toBe("Go back to the last version?");
+    expect(window.textContent).toMatch(
+      /Countdown returns to the version you had until yesterday\. Nothing you entered is lost\./u,
+    );
+    expect(said("module-change-confirm")).toBe("Go back");
+    // It asks for nothing new and has no news; its Details name the version that comes back.
+    expect(query("module-change-access")).toBeNull();
+    expect(query("module-change-news")).toBeNull();
+    expect(query("module-change-no-way-back")).toBeNull();
+    const details = said("module-change-details");
+    for (const told of [LAST_VERSION.version, LAST_VERSION.repository, LAST_VERSION.sha256]) {
+      expect(details).toContain(told);
+    }
+    expect(details).not.toContain("Database changes");
+
+    await click("module-change-confirm");
+    await until(() => expect(server.asked).toEqual([BACK_CALL]));
+    expect(required("module-changing").querySelector("h2")?.textContent).toBe(
+      "Taking Countdown back",
+    );
+    expect(said("installed-module-countdown")).toContain("Going back");
+    server.request = { ...REQUESTED, step: "changing" };
+    await until(() => expect(said("module-changing-step")).toBe("Putting it back"));
+
+    // The newer version is an update again.
+    server.view = { ...server.view, installed: [{ ...INSTALLED.countdown, update: UPDATE }] };
+    server.request = { ...REQUESTED, state: "done", step: null };
+    await gone("module-changing");
+    expect(container.querySelector('[role="dialog"]')).toBeNull();
+    expect(query("update-countdown")).not.toBeNull();
+    await click("installed-actions-countdown");
+    expect(query("back-countdown")).toBeNull();
+    expect(onModulesChanged).toHaveBeenCalledOnce();
+  });
+
+  it("says that nothing was lost when it didn't work, and what is there now", async () => {
+    const server = withCountdown({ back: LAST_VERSION });
+    await ask(server);
+    await click("module-change-confirm");
+    await until(() => expect(server.asked).toHaveLength(1));
+    const failed = { ...REQUESTED, state: "failed", step: null } as const;
+    server.request = { ...failed, reason: "NOT_STARTED" };
+    await shows("module-change-failed");
+    const window = required("module-change-failed");
+    expect(window.querySelector("h2")?.textContent).toBe("Countdown couldn’t go back");
+    expect(window.textContent).toContain(
+      "It didn’t start, so Countdown is still on the newer version. Nothing was lost.",
+    );
+    server.request = undefined;
+    await click("module-change-again");
+    await until(() => expect(server.asked).toEqual([BACK_CALL, BACK_CALL]));
+
+    server.request = { ...failed, blockedBy: { id: "songs", name: "Songs" }, reason: "REQUIRED" };
+    await until(() =>
+      expect(said("module-change-failed")).toContain(
+        "Songs needs the version you have. Nothing was changed.",
+      ),
+    );
+  });
+
+  it("asks again when it isn't what was approved, and no more when there is nothing to go back to", async () => {
+    const server = withCountdown({ back: LAST_VERSION });
+    await ask(server);
+    const other = { ...LAST_VERSION, digest: "e".repeat(64), version: "0.3.1" };
+    server.refuse = { code: "OFFER_CHANGED", status: 409 };
+    server.view = { ...server.view, installed: [{ ...INSTALLED.countdown, back: other }] };
+    await click("module-change-confirm");
+    await shows("module-change-changed");
+    expect(said("module-change-changed")).toBe("This changed meanwhile. Look again.");
+    expect(said("module-change-details")).toContain("0.3.1");
+    await click("module-change-confirm");
+    await until(() => expect(server.asked.at(-1)).toContain(other.digest));
+  });
+
+  it("is an owner's, where the server can do it", async () => {
+    for (const change of [{ owner: false }, { available: false }]) {
+      const server = withCountdown({ back: LAST_VERSION });
+      server.view = { ...server.view, ...change };
+      await render(server, { view: "installed" });
+      await click("installed-actions-countdown");
+      expect(query("switch-countdown")).not.toBeNull();
+      expect(query("back-countdown")).toBeNull();
+      await act(async () => root.unmount());
+      root = createRoot(container);
+    }
   });
 });
 

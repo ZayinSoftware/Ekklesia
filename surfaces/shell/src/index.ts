@@ -119,6 +119,7 @@ export {
   moduleUiSourceUrl,
 } from "./module-context.js";
 export {
+  askToGoBack,
   askToInstall,
   askToLook,
   askToRemove,

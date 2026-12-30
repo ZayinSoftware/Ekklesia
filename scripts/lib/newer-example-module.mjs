@@ -2,6 +2,7 @@
 // for the installer's tests of changing a module (scripts/test-installer.sh; ADR 0143 §6).
 //
 //   node scripts/lib/newer-example-module.mjs <version> [--with-migration] [--with-work] [--does-not-start] [--alone]
+//     [--readable-by-<version>]
 //
 // `--with-migration` adds one more migration, which changes what the module has stored: a column added,
 // and every record's value rewritten. The version before could not run with it.
@@ -13,6 +14,9 @@
 // `--alone` makes it look around when what it says of its tables is read, and refuse to say it where
 // anything of an installation is in reach: its credentials, its files, or a network.
 //
+// `--readable-by-<version>` says that this earlier version can go on with whatever it stores
+// (`dataReadableBy`, ADR 0143 §7).
+//
 // scripts/lib/build-module-package.Dockerfile runs it, once for each newer version it is asked for.
 
 import { randomUUID } from "node:crypto";
@@ -23,8 +27,14 @@ import process from "node:process";
 const module = path.resolve(import.meta.dirname, "../../templates/module");
 const [version, ...flags] = process.argv.slice(2);
 const FLAGS = ["--with-migration", "--with-work", "--does-not-start", "--alone"];
-if (!/^\d+\.\d+\.\d+$/u.test(version ?? "") || flags.some((flag) => !FLAGS.includes(flag))) {
-  throw new Error(`usage: newer-example-module.mjs <version> [${FLAGS.join("] [")}]`);
+const READABLE_BY = /^--readable-by-(\d+\.\d+\.\d+)$/u;
+if (
+  !/^\d+\.\d+\.\d+$/u.test(version ?? "") ||
+  flags.some((flag) => !FLAGS.includes(flag) && !READABLE_BY.test(flag))
+) {
+  throw new Error(
+    `usage: newer-example-module.mjs <version> [${FLAGS.join("] [")}] [--readable-by-<version>]`,
+  );
 }
 
 const readJson = async (file) => JSON.parse(await readFile(path.join(module, file), "utf8"));
@@ -43,6 +53,14 @@ for (const file of [
   const parts = text.split(`"${before}"`);
   if (parts.length !== 2) throw new Error(`${file} does not state version ${before} exactly once`);
   await writeFile(path.join(module, file), parts.join(`"${version}"`));
+}
+
+const dataReadableBy = flags.flatMap((flag) => READABLE_BY.exec(flag)?.[1] ?? []);
+if (dataReadableBy.length > 0) {
+  await writeJson("ekklesia.module.json", {
+    ...(await readJson("ekklesia.module.json")),
+    dataReadableBy,
+  });
 }
 
 if (flags.includes("--with-work")) {
