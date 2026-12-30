@@ -348,6 +348,16 @@ describe("looking again", () => {
     );
   });
 
+  it.each([
+    ["not a failed one while it is under way, whoever began it", 9, /^Checked for updates /u],
+    ["a failed one after ten minutes", 11, /^Couldn’t check for updates/u],
+  ])("calls a look that found nothing yet %s", async (_, minutes, says) => {
+    const ago = (count: number) => new Date(NOW.getTime() - count * 60_000).toISOString();
+    told = { ...READY, completeAt: ago(600), lookedAt: ago(minutes) };
+    await open();
+    await until(() => expect(required("platform-update-looked").textContent).toMatch(says));
+  });
+
   it("says that it couldn't", async () => {
     await open();
     await until(() => expect(query("platform-update-look-again")).not.toBeNull());
