@@ -2525,7 +2525,8 @@ and, for an attended one, why.
 3. **The new release is tried.** Its installer runs as a child of the installed one's, for an hour at most: it
    provisions, applies the approved migrations, and starts the new API and audit worker behind the closed
    door and without a way out of this host. Every module has to start, Doctor may find nothing that it did
-   not find before, and somebody who was signed in must still be.
+   not find before, and somebody who was signed in must still be. Its own proxy, where the installation has
+   one, has to answer as the one that runs does ([below](#the-installations-own-proxy-in-an-update)).
 4. **It is decided,** by one line of the journal. Until that line is written, an error, a kill, Ctrl-C or a power
    cut ends with the installed release. From there on it ends with the new one: nothing entered since is
    ever replaced by an older database.
@@ -2536,6 +2537,8 @@ and, for an attended one, why.
 volume, the configuration and the records are put back exactly as they were copied, the installed release's own
 install run checks and starts it, and the history gets an `undone` entry with the reason. **Nothing of the copy is
 deleted before everything is put back,** so it can be cut off and begun again at any point.
+
+**Meanwhile, whoever opens the Dashboard sees a page that says so** ([The waiting page](#the-waiting-page)).
 
 **A run that was cut off** goes on by itself: this host looks when it starts, and every hour. At a terminal,
 the command that `status` names does it at once, and `rollback` undoes at once what isn't decided yet; both
@@ -2563,6 +2566,42 @@ goes to, so it holds no list of services. A service's labels in `deploy/compose.
 
 Every service that keeps running has a health check of its own: a start waits until each is healthy, and with some
 versions of Docker Compose one without fails it.
+
+##### The waiting page
+
+ADR 0152 §9. While an update, or a change of the modules, has the API stopped or behind the closed door, a small
+page answers in its place: the church's name and logo, what is happening, and since when. It opens the Dashboard
+by itself once that is back, and an open page of the Dashboard is never reloaded.
+
+It is a container of its own from the installed release's image, `<project>-waiting-own` or `-waiting-api`, with no
+secret, no database, nothing it can write and no way out. **It has the API's names and its fixed address in turn
+with the API, never at the same time,** so no proxy and no tunnel needs to know of it. A page is answered with
+`503` and `Retry-After`; so is everything else, in a few plain words: never with a status that would sign somebody
+out or have a screen paired again. It needs nothing from you.
+
+- It stands only where the ingress network has the API's fixed address, which an installation gets with its first
+  install run by this release.
+- In `<STATE_ROOT>/<instance>/waiting`, root's, is what it shows. When a page can't be shown the change goes on
+  without one, and the log says so.
+- Neither a restore nor a move shows one.
+- With `PROXY_LISTEN`, an update that changes the routes closes the listener for proxies on other machines while it
+  is made, as an install run does. Whoever comes in that way gets their own proxy's error until it opens again.
+
+##### The installation's own proxy in an update
+
+With `PROXY=other`, `PROXY=tunnel` or `PROXY=caddy` people come in through services of the installation's own.
+They run on during a trial and show the waiting page.
+
+- **While the release is on trial,** its own routing service is started beside the one that runs, as
+  `<project>-routing-tried`: at an address of its own on the ingress network, with no published port and no way
+  out, and with the certificates' store read-only. What the readiness check says through both must be the same. If it
+  isn't, the update is undone. With DNS-01, the proxy that is built on this host is built before anything stops.
+- **After the decision,** once everybody is answered again, the new release's services take the place of the ones
+  before. **If they don't become healthy, or don't answer as those did, the ones before are put back,** with the files
+  they read, and stay: people come first. The update stays finished. `status`, Doctor (`platform.update`) and the
+  installation report say that the proxy is still the one from before the update.
+- The next update replaces it, and so does an install run: `ekklesia-install install`. What is needed to put it back
+  is in `<STATE_ROOT>/<instance>/upgrade-proxy` until then; `logs/proxy.log` says why the new one was refused.
 
 ##### An upgrade that stopped
 

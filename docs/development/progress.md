@@ -1073,8 +1073,12 @@ restore point it copies the whole database on the host, runs the new release beh
 everything by itself unless the new release is well. A power cut at any point ends with exactly the old or exactly
 the new version. Once a day the server gets the newest such release ready as an offer, and a platform owner's
 request makes it, now or at a planned moment, through the API's `/api/v1/platform-update`
-([Updating from the Dashboard](../../deploy/README.md#updating-from-the-dashboard)). **Not built yet:** the page
-that waits while the API is away, and Settings → System's own part of it.
+([Updating from the Dashboard](../../deploy/README.md#updating-from-the-dashboard)). While the API is away for it, or for a
+change of the modules, a small page with the church's name and logo answers at the API's own address and opens the
+Dashboard once it is back ([The waiting page](../../deploy/README.md#the-waiting-page)). The new release's own proxy is
+tried beside the one that runs, and that one is put back when the new one doesn't answer as it did ([The installation's
+own proxy in an update](../../deploy/README.md#the-installations-own-proxy-in-an-update)). **Not built yet:** Settings →
+System's own part of it.
 
 ## Stage 2: accounts, access, and data protection
 

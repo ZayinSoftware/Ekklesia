@@ -49,6 +49,8 @@
 #        ready, planned for tomorrow, cancelled, and made at once, by systemd's path unit, services and timer;
 #      - 0.9.33, whose API ends as it starts: undone by itself, and killed while the database's volume is
 #        empty.
+#      Meanwhile somebody opens the Dashboard again and again, through the installation's own proxy (PROXY=caddy, with
+#      a site CA of its own): they see the page that says what happens, and then the Dashboard, and hardly ever nobody.
 #
 # Needs: Docker (with buildx and Compose), systemd, mount.cifs (cifs-utils), unshare, git, curl,
 # openssl and jq, a kernel with the cifs file system, and the network to Docker Hub and to GitHub's
@@ -73,7 +75,7 @@ step() { echo "==> $*"; }
   echo "test-upgrade-host: run as root, on a disposable machine." >&2
   exit 1
 }
-for command in docker systemctl systemd-escape mount.cifs findmnt unshare git curl openssl jq; do
+for command in docker systemctl systemd-escape mount.cifs findmnt unshare git curl openssl jq ip; do
   command -v "$command" >/dev/null 2>&1 || fail "${command} is required."
 done
 modprobe cifs 2>/dev/null || true
@@ -100,10 +102,14 @@ github_image="${project}:github"
 share_image="${project}:share"
 share_container="${project}-share"
 started="$(date +%s)"
+# An address of this host's own, for the installation's proxy to listen on: nothing else is there.
+people_address=10.254.7.21
+people_pid=""
 
 cleanup() {
   local status=$? unit name mount_prefix
   trap - EXIT INT TERM
+  [[ -z "$people_pid" ]] || kill "$people_pid" 2>/dev/null || true
   # The instance's timers first, before anything they could start.
   for unit in /etc/systemd/system/ekklesia-"${instance}"-*.timer /etc/systemd/system/ekklesia-"${instance}"-*.service; do
     [[ -f "$unit" ]] || continue
@@ -135,6 +141,7 @@ cleanup() {
   docker image rm --force "$github_image" "$share_image" >/dev/null 2>&1 || true
   if [[ -f "$work/hosts.before" ]]; then cat -- "$work/hosts.before" >/etc/hosts; fi
   systemctl unset-environment EKKLESIA_INSTALL_FAULT 2>/dev/null || true
+  [[ ! -e "$work/people.address" ]] || ip address del "${people_address}/32" dev lo 2>/dev/null || true
   rm -rf -- "${work:?}"
   echo "test-upgrade-host: finished in $(($(date +%s) - started)) s, status ${status}."
   exit "$status"
@@ -279,6 +286,8 @@ if [[ -n "${EKKLESIA_TEST_REGISTRY_MIRROR:-}" ]]; then
 fi
 
 git -c safe.directory="$release_src" -C "$release_src" checkout -q "$older_commit"
+ip address add "${people_address}/32" dev lo || fail "${people_address} could not be made an address of this host."
+: >"$work/people.address"
 # The nightly backup's time is half a day away, so no night's run starts while this runs. The first
 # backup does not wait for it, and is waited for below.
 {
@@ -288,6 +297,7 @@ git -c safe.directory="$release_src" -C "$release_src" checkout -q "$older_commi
   printf 'OWNER_EMAIL=owner@%s.installer.test\nBUILDER=%s\nPASSWORD_BREACH_CHECK=off\n' "$instance" "$builder"
   printf 'BACKUP_SHARE=//127.0.0.1/backups\nBACKUP_SHARE_CREDENTIALS=%s\nBACKUP_COMPUTER=upgrade-test\nBACKUP_TIME=%s\n' \
     "$work/share.credentials" "$(date -d '+12 hours' +%H:%M)"
+  printf 'PROXY=caddy\nCERTIFICATES=private-ca\nLISTEN_ADDRESS=%s\nPRIVATE=yes\n' "$people_address"
 } >"$work/install.answers"
 # The owner's password on standard input, as an unattended operator gives it (ADR 0102 §8); the
 # recovery kit needs a terminal, so that step stays pending, and the run says so (exit status 3).
@@ -682,6 +692,37 @@ audit_ends() {
       "SELECT metadata->>'planId', outcome, reason_code FROM ekklesia_core_security_audit WHERE action = 'platform.update.result' ORDER BY occurred_at")" || has=""
   done
 }
+# people_begin <name>, people_end <seconds>: somebody opens the Dashboard again and again meanwhile, through the
+# installation's own proxy. A line for each time: when, in milliseconds, and `dashboard`, `page <what it says>`, or the
+# status of what else answered, 000 for nobody. They see the page, and the Dashboard in the end; what is neither never
+# lasts longer than that, over the moments at which the two take turns.
+people_log=""
+people_begin() {
+  people_log="$work/people.$1"
+  (
+    while :; do
+      status="$(curl -s --max-time 5 -o "$work/people.answer" -w '%{http_code}' -H 'Accept: text/html' \
+        --cacert "$etc_directory/routing/site-ca/ca.crt" --resolve "${instance}.installer.test:443:${people_address}" \
+        "https://${instance}.installer.test/settings/system" 2>/dev/null)" || status=000
+      seen="$(grep -o 'data-waiting="[a-z]*"' "$work/people.answer" 2>/dev/null | cut -d'"' -f2)" || seen=""
+      if [[ "$status" == 503 && -n "$seen" ]]; then status="page ${seen}"; elif [[ "$status" == 200 ]]; then status=dashboard; fi
+      printf '%s %s\n' "$(date +%s%3N)" "$status" >>"$people_log"
+      sleep 0.2
+    done
+  ) &
+  people_pid=$!
+}
+people_end() {
+  local most
+  sleep 2
+  kill "$people_pid" && wait "$people_pid" 2>/dev/null || true
+  people_pid=""
+  most="$(awk '$2 == "page" || $2 == "dashboard" { since = $1; next } { if ($1 - since > most) most = $1 - since } END { print most + 0 }' "$people_log")"
+  if [[ "$(tail -n 1 "$people_log")" != *" dashboard" ]] || (($(grep -c ' page ' "$people_log") < 20 || most > $1 * 1000)); then
+    cut -d' ' -f2- "$people_log" | uniq -c >&2
+    fail "whoever opens the Dashboard meanwhile sees something else than the page and then the Dashboard, for ${most} ms at a time."
+  fi
+}
 # without_container <id>: it is gone, or is within half a minute.
 without_container() {
   local waited
@@ -723,6 +764,11 @@ release_runs() {
     [[ ! -e "$left" ]] || fail "${left} was left."
   done
   [[ -z "$(docker volume ls --quiet | grep -F "ekklesia-${instance}_postgres-data-before-")" ]] || fail "the copy of the database was left."
+  [[ -z "$(docker ps --all --quiet --filter label=org.ekklesia.install.waiting --filter "label=org.ekklesia.install.instance=${instance}")" &&
+    ! -e "$state_directory/waiting" ]] || fail "the page that is shown meanwhile was left."
+  [[ -n "$(instance_container routing)" && ! -e "$state_directory/upgrade-proxy" &&
+    -z "$(docker ps --all --quiet --filter "name=^ekklesia-${instance}-routing-tried\$")" ]] ||
+    fail "the installation's proxy is not release ${version}'s own."
   update_waits 60 '.available' "release ${version}'s API"
 }
 owner_asks POST /api/auth/sign-in/email \
@@ -766,14 +812,16 @@ cancelled="$request"
 owner_does cancel "{\"id\":\"${cancelled}\"}" "done null"
 [[ "$(update_state .plan)" == null && -z "$(systemctl show --property=TimersCalendar --value "$update_timer")" ]] ||
   fail "the cancelled plan is still there."
+people_begin update
 owner_does plan "{\"digest\":\"${offer}\",\"at\":null,\"notice\":false}" "done null"
 made="$request"
 update_waits 900 ".installed == \"${trial}\" and .running == null and .last.result == \"installed\"" "the update to release ${trial}"
 release_runs "$trial" yes
+people_end 5
 installed_with="$(sed -n 's/^installer=//p' "$etc_directory/installed-with")"
 [[ "$installed_with" == "$state_directory/releases/${trial}/deploy/ekklesia-install" ]] ||
   fail "the installation's installer is ${installed_with}, not release ${trial}'s."
-pass "asked too soon after it was undone, refused; an hour later the host gets it ready, plans it for tomorrow, cancels it, and makes it at once: release ${trial} runs with its migration and both its services, and the owner is still signed in"
+pass "asked too soon after it was undone, refused; an hour later the host gets it ready, plans it for tomorrow, cancels it, and makes it at once: release ${trial} runs with its migration, both its services and its own proxy, the owner is still signed in, and whoever opened the Dashboard meanwhile saw the page that says so"
 
 step "Release 0.9.33, whose API ends as it starts: undone by itself, and killed while it is"
 broken=0.9.33

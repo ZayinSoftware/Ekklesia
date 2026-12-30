@@ -853,6 +853,13 @@ Installing, updating and removing modules from the Dashboard
   timer). That last one holds what the installer writes to the documents in
   `core/tests/fixtures/platform-update/`, which `core/tests/platform-update.test.ts` and
   `apps/api/tests/platform-update-routes.test.ts` read. `core/tests/kept-session.integration.ts` covers who stays signed in.
+- The page that answers meanwhile (ADR 0152 §9): `surfaces/shell/tests/waiting-page.test.ts` and
+  `waiting-client.test.ts` (its words, and when it opens the Dashboard), `apps/api/tests/waiting-server.test.ts` (what
+  each request is answered with), and `tests/installer-waiting-page.test.ts` (who has the API's name and address at
+  every step, that there is never nobody and never both, and that nothing of it stays). The installer and the page are
+  tested with the same states, `surfaces/shell/tests/fixtures/waiting-states.jsonl`.
+- `tests/installer-update-proxy.test.ts` covers the installation's own proxy in an update: how the new one is tried
+  beside the old one, and that the old one comes back, with its files, when the new one doesn't answer as it did.
 - `apps/api/tests/permission-records-startup.integration.ts` proves that a start that fails suspends
   nobody's access. `core/tests/permission-review.integration.ts` and
   `core/tests/permission-recovery.integration.ts` cover what comes back with a module and what waits.
