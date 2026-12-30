@@ -118,7 +118,7 @@ describe("a setting that saves by itself, when the server goes away", () => {
     const { config } = presence;
     await act(async () =>
       root.render(
-        <ServerReturnContext.Provider value={createServerReturn(config, presence, "u_owner")}>
+        <ServerReturnContext.Provider value={createServerReturn(presence, "u_owner")}>
           <Page config={config} />
         </ServerReturnContext.Provider>,
       ),
@@ -210,7 +210,7 @@ describe("a setting that saves by itself, when the server goes away", () => {
     const here = createServerPresence({ apiBaseUrl, fetch: lost as typeof fetch }, TIMING);
     await act(async () =>
       root.render(
-        <ServerReturnContext.Provider value={createServerReturn(here.config, here, "u_owner")}>
+        <ServerReturnContext.Provider value={createServerReturn(here, "u_owner")}>
           <Page config={here.config} />
         </ServerReturnContext.Provider>,
       ),
@@ -228,6 +228,8 @@ describe("everyone who has the Dashboard open", () => {
   let begins: number | undefined;
   let build: string;
   let gone: boolean;
+  /** Who is signed in in this browser. */
+  let who: string | null;
   let asked: string[];
   let presence: ReturnType<typeof createServerPresence>;
   const history = () => createMemoryHostHistory("/");
@@ -238,7 +240,8 @@ describe("everyone who has the Dashboard open", () => {
       "/api/v1/dashboard/settings": () => ({ modules: [], sections: [] }),
       "/api/v1/installation/presentation": () => ({ logo: null, name: null, sidebar: "name" }),
       "/api/v1/modules/calendar/events": () => ({}),
-      "/api/v1/principal": () => ({ kind: "authenticated", userId: "u_member" }),
+      "/api/v1/principal": () =>
+        who === null ? { kind: "anonymous" } : { kind: "authenticated", userId: who },
       "/api/v1/server-notice": () => ({
         away:
           begins === undefined
@@ -247,9 +250,9 @@ describe("everyone who has the Dashboard open", () => {
         dashboard: build,
       }),
     };
-    const send = async (input: RequestInfo | URL) => {
+    const send = async (input: RequestInfo | URL, init?: RequestInit) => {
       const { pathname } = new URL(String(input));
-      asked.push(pathname);
+      asked.push(init?.method === "POST" ? `POST ${pathname}` : pathname);
       if (gone) return new Response("", { status: 503 });
       const page = pages[pathname];
       return page === undefined
@@ -275,6 +278,7 @@ describe("everyone who has the Dashboard open", () => {
     begins = undefined;
     build = "one";
     gone = false;
+    who = "u_member";
     asked = [];
     reload.mockClear();
   });
@@ -329,6 +333,57 @@ describe("everyone who has the Dashboard open", () => {
     begins = undefined;
     await pass(5_000);
     expect(line()).toBeNull();
+  });
+
+  const saves = () => asked.filter((path) => path.startsWith("POST ")).length;
+
+  it("sends no change while the server is away, and a page that tries again gets through after it", async () => {
+    await open();
+    gone = true;
+    await save();
+    expect(saves()).toBe(1);
+    await save();
+    await save();
+    expect(saves()).toBe(1);
+    // Before anyone has looked whether it is back: the first one to try finds out.
+    gone = false;
+    await save();
+    expect(saves()).toBe(2);
+    expect(words()).toBe("Back in a moment");
+    await pass(1_500);
+    expect(words()).toBe("Back, and saved");
+    // Asked once who it is, not with every change.
+    const before = asked.length;
+    await save();
+    expect(asked.slice(before)).toEqual(["POST /api/v1/modules/calendar/events"]);
+  });
+
+  it("never sends one for someone else, who sees their own Dashboard instead", async () => {
+    await open();
+    gone = true;
+    await save();
+    who = "u_other";
+    gone = false;
+    await save();
+    expect(saves()).toBe(1);
+    const before = asked.length;
+    await pass(3_000);
+    expect(saves()).toBe(1);
+    // Everything was read anew, for them.
+    expect(asked.slice(before)).toContain("/api/v1/dashboard/navigation");
+    expect(line()).toBeNull();
+    await save();
+    expect(saves()).toBe(2);
+  });
+
+  it("leaves one that nobody is signed in for to the server, which refuses it", async () => {
+    await open();
+    gone = true;
+    await save();
+    gone = false;
+    who = null;
+    await save();
+    expect(saves()).toBe(2);
   });
 
   it("stops asking to check once it was read, or the page was left", async () => {

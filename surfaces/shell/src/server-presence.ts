@@ -1,4 +1,4 @@
-import type { EkklesiaHostConfig } from "./host-protocol.js";
+import { type EkklesiaHostConfig, PRINCIPAL_PATH, parseHostPrincipal } from "./host-protocol.js";
 import {
   changeRequest,
   createUnansweredChanges,
@@ -18,6 +18,11 @@ import { WAITING_UPDATE_HEADER } from "./waiting/state.js";
  * failure of the API's own has. A request that gets no answer at all says as much about this browser's
  * network as about the server, so it is left to the page that made it, unless everyone was told that the
  * server goes away now.
+ *
+ * **Nothing is changed for someone else.** A page may send a change again by itself once the server is back, and
+ * meanwhile another person may have signed in in this browser. So after the server was away the first change
+ * waits until it is known who is signed in now, and is never sent when that is somebody else. While the server is
+ * away, no change is sent at all.
  */
 
 /** `late`: longer than what keeps it away usually takes. */
@@ -31,6 +36,10 @@ export interface ServerPresence {
   readonly updating: () => boolean;
   /** What the server said about going away: in so many seconds, for about so many. `null`: it doesn't. */
   readonly expect: (away: ExpectedAway | null) => void;
+  /** Whom this page is open for, or nobody. */
+  readonly openFor: (userId: string | undefined) => void;
+  /** Asks the server who is signed in now: `null` for nobody, and nothing when it doesn't say. */
+  readonly signedIn: () => Promise<string | null | undefined>;
   /** What this page sent meanwhile and got no answer to. */
   readonly changes: UnansweredChanges;
   readonly subscribe: (listener: () => void) => () => void;
@@ -80,6 +89,38 @@ export function createServerPresence(
   /** The update everyone was told of: when it begins, by this browser's clock, and how long it takes. */
   let expected: { readonly at: number; readonly seconds: number | null } | undefined;
   let updating = false;
+  let viewer: string | undefined;
+  /** Whether it is still `viewer` who is signed in: not known again since the server went away. */
+  let known = true;
+  let asking: Promise<string | null | undefined> | undefined;
+  const signedIn = (): Promise<string | null | undefined> => {
+    asking ??= (async () => {
+      try {
+        const response = await send(new URL(PRINCIPAL_PATH, config.apiBaseUrl), {
+          cache: "no-store",
+          credentials: "include",
+          headers: { accept: "application/json" },
+          redirect: "error",
+        });
+        const who = response.ok ? parseHostPrincipal(await response.json()) : undefined;
+        return who === undefined ? undefined : who.kind === "authenticated" ? who.userId : null;
+      } catch {
+        return undefined;
+      }
+    })().finally(() => {
+      asking = undefined;
+    });
+    return asking;
+  };
+  /** Whether a change may be sent. One that nobody is signed in for is the server's to refuse. */
+  const maySend = async (): Promise<boolean> => {
+    if (viewer === undefined || known) {
+      return true;
+    }
+    const who = await signedIn();
+    known = who === viewer;
+    return known || who === null;
+  };
   const become = (next: ServerPresenceState): void => {
     if (state !== next) {
       state = next;
@@ -126,6 +167,7 @@ export function createServerPresence(
     become("here");
   };
   const wentAway = (change: string | undefined): void => {
+    known = false;
     if (change !== undefined) {
       changes.unanswered(change);
     }
@@ -144,6 +186,11 @@ export function createServerPresence(
           init?.method,
           new URL(input instanceof Request ? input.url : input, config.apiBaseUrl).href,
         );
+        if (change !== undefined && !(await maySend())) {
+          changes.unanswered(change);
+          // What it would have been answered by whatever stands in the server's place.
+          return new Response("", { status: 503 });
+        }
         let response: Response;
         try {
           response = await send(input, init);
@@ -170,6 +217,14 @@ export function createServerPresence(
           ? undefined
           : { at: Date.now() + away.inSeconds * 1_000, seconds: away.seconds };
     },
+    openFor: (userId) => {
+      if (viewer !== userId) {
+        viewer = userId;
+        // Whoever just signed in is who is signed in.
+        known = true;
+      }
+    },
+    signedIn,
     state: () => state,
     subscribe: (listener) => {
       listeners.add(listener);

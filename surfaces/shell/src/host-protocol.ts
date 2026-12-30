@@ -52,7 +52,7 @@ export type HostEventSourceFactory = (url: string, options: HostEventSourceOptio
  * endpoint a standalone host would consume, but Ekklesia's own shell needs the arrangement too, so
  * it reads the navigation view instead. Keeping an unused client for it here would be speculative
  * code for a consumer that does not exist. */
-const PRINCIPAL_PATH = "/api/v1/principal";
+export const PRINCIPAL_PATH = "/api/v1/principal";
 const DASHBOARD_NAVIGATION_PATH = "/api/v1/dashboard/navigation";
 const DASHBOARD_SETTINGS_PATH = "/api/v1/dashboard/settings";
 const MODULE_DISPLAYS_PATH = "/api/v1/module-displays";

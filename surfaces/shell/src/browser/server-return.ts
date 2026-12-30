@@ -1,6 +1,4 @@
 import { createContext } from "react";
-import type { EkklesiaHostConfig } from "../host-protocol.js";
-import { loadHostPrincipal } from "../host-protocol.js";
 import type { ServerPresence } from "../server-presence.js";
 
 /**
@@ -23,11 +21,7 @@ export interface ServerReturn {
 
 export const ServerReturnContext = createContext<ServerReturn | undefined>(undefined);
 
-export function createServerReturn(
-  config: EkklesiaHostConfig,
-  presence: ServerPresence,
-  viewerId: string,
-): ServerReturn {
+export function createServerReturn(presence: ServerPresence, viewerId: string): ServerReturn {
   const untilHere = (): Promise<void> =>
     new Promise((resolve) => {
       if (presence.state() === "here") {
@@ -47,12 +41,7 @@ export function createServerReturn(
         ? {
             back: async () => {
               await untilHere();
-              try {
-                const principal = await loadHostPrincipal(config);
-                return principal.kind === "authenticated" && principal.userId === viewerId;
-              } catch {
-                return false;
-              }
+              return (await presence.signedIn()) === viewerId;
             },
             settled: (saved) => presence.changes.answered(request, saved),
           }

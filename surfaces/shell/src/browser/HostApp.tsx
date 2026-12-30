@@ -851,9 +851,25 @@ export function HostApp(props: HostAppProps): ReactElement {
     () =>
       presence === undefined || viewerId === undefined
         ? undefined
-        : createServerReturn(config, presence, viewerId),
-    [config, presence, viewerId],
+        : createServerReturn(presence, viewerId),
+    [presence, viewerId],
   );
+  useEffect(() => presence?.openFor(viewerId), [presence, viewerId]);
+  // Someone else signed in in this browser while the server was away: this page isn't theirs to see.
+  useEffect(() => {
+    if (presence === undefined || viewerId === undefined || serverReturns === 0) {
+      return;
+    }
+    let left = false;
+    void presence.signedIn().then((who) => {
+      if (!left && typeof who === "string" && who !== viewerId) {
+        setBootstrapAttempt((attempt) => attempt + 1);
+      }
+    });
+    return () => {
+      left = true;
+    };
+  }, [presence, serverReturns, viewerId]);
   // What was typed on a page went with it: the next one has no change that isn't saved.
   // biome-ignore lint/correctness/useExhaustiveDependencies: another page is what this waits for.
   useEffect(() => presence?.changes.forget(), [pathname, presence, viewerId]);
