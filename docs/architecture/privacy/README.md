@@ -4,7 +4,9 @@ This is the design work behind [ADR 0154](../decisions/0154-privacy-is-a-propert
 every part of Ekklesia owes a person) and
 [ADR 0155](../decisions/0155-every-opening-is-recorded-and-people-can-see-it.md) (every opening of protected
 information is recorded, and people can see theirs). [ADR 0156](../decisions/0156-modules-say-what-they-know-about-people.md) says
-what modules declare for it. All three are accepted. Nothing here is built.
+what modules declare for it. All three are accepted.
+[ADR 0157](../decisions/0157-a-person-asks-once-and-every-module-answers.md) proposes how somebody gets, corrects or erases what the
+church has about them. Nothing here is built.
 
 **Ekklesia makes no statement about any law.** Each church checks which law applies to it
 ([ADR 0166](../decisions/0166-ekklesia-names-no-law-as-its-measure.md)).
@@ -12,7 +14,7 @@ what modules declare for it. All three are accepted. Nothing here is built.
 | Document | Answers |
 | --- | --- |
 | [What exists today](current-state.md) | What is built, what is only decided, what is missing, and what can't be promised |
-| [Design and threat model](design-and-threat-model.md) | Who could do what, what stops them, and how the parts fit. With outlines of ADRs 0157 and 0158, and how it will be tested |
+| [Design and threat model](design-and-threat-model.md) | Who could do what, what stops them, and how the parts fit. With an outline of ADR 0158, and how it will be tested |
 | [Plan](implementation-plan.md) | The order, what each step waits for, and [when real information may go in](implementation-plan.md#when-real-information-may-go-in) |
 | [Decisions](maintainer-decisions.md) | What the maintainer decided, what is left, and what changed after each review. **Start here** |
 

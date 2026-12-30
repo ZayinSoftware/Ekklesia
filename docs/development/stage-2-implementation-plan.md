@@ -35,7 +35,7 @@
   The maintainer approved an order that brings People and Roster into use first. Which release carries
   which task is in [the releases up to 0.3.0](#the-releases-up-to-030). No requirement of this plan is
   removed or weakened. The privacy work of ADRs 0154 to 0157 is part of this plan: task 53 has five
-  slices, and task 48a is new. 0156 is accepted. 0157 isn't written yet: what follows it here applies once
+  slices, and task 48a is new. 0156 is accepted. 0157 is proposed: what follows it here applies once
   it is accepted.
 - **Task 24a complete, 2026-11-30.** ADR 0101 and its three implementation pull requests (#308,
   #312, #316) are merged, each with post-merge CI on `main` passing, and #271 is closed
@@ -1966,9 +1966,11 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
 *Added 2026-12-28 (ADR 0160).*
 
 - **Objective:** ADR 0157: a request by or for a person, tracked to its answer; export, correction and
-  erasure in every module that holds people's information, also for a module that was removed; and the
-  journal that repeats erasures after a restore, so that an old backup brings nobody back.
-- **Needs:** tasks 47, 48 and 53, and ADR 0157 accepted.
+  erasure in every module that holds people's information, also for a module that was removed; and
+  repeating erasures after a restore, so that an old backup brings nobody back.
+- **Slices:** 48a-1 to 48a-8, in [ADR 0157](../architecture/decisions/0157-a-person-asks-once-and-every-module-answers.md). All but the last come before
+  the first real person's information.
+- **Needs:** tasks 47, 48, 53 and 55, and ADR 0157 accepted.
 - **Tests:** ADR 0157's list. At least: a person made up for the test is exported, corrected and erased in
   two modules, and stays erased after an older backup is restored; a module without export or erasure isn't
   ready for real people's information.
