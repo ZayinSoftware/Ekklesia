@@ -3927,6 +3927,16 @@ describe("the one line", () => {
   const DOCKER_PACKAGES =
     "docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin";
   const NEWEST = "https://github.com/ZayinSoftware/Ekklesia/releases/tag/v0.2.12";
+  const LISTS = "update /var/lib/apt/lists/lock";
+  const DOWNLOADS = "/var/cache/apt/archives/lock";
+  /** The downloads are somebody else's until near the end, and then the packages are. */
+  const ONE_LOCK_AFTER_ANOTHER = `install ${DOWNLOADS} 584\ninstall /var/lib/dpkg/lock-frontend 11\ninstall ${DOWNLOADS} 0\n`;
+  /** What apt was told to wait at most, try by try. */
+  const LEFT = ["600", "600", "11"];
+  const waits = async () => (await read("waits")).trim().split("\n");
+  /** Time that passes only while apt is tried, and between two tries. */
+  const clock = () =>
+    `unset SECONDS; SECONDS=0; sleep() { SECONDS=$((SECONDS + $1 + $(cat "${work}/took"))); }`;
   /** A server with everything but Docker, on which GitHub answers and apt adds what it is asked for. */
   const SERVER = `
 PATH="$WORK/bin:$PATH"
@@ -3958,8 +3968,26 @@ curl() {
     }
     await writeFile(
       path.join(work, "bin", "apt-get"),
-      `#!/bin/bash\nprintf 'apt %s\\n' "\${*:3}" >>"${work}/did"\n[[ ! -f "${work}/no-apt" ]] || { echo "E: no network"; exit 100; }\n`,
+      `#!/bin/bash
+printf 'apt %s\\n' "\${*:3}" >>"${work}/did"
+echo "\${2#DPkg::Lock::Timeout=}" >>"${work}/waits"
+[[ ! -f "${work}/no-apt" ]] || { echo "E: no network" >&2; exit 100; }
+# What a new server's own updates have, line by line: whom that stops, the lock, and how long the try took.
+{ read -r command lock took <"${work}/updating"; } 2>/dev/null
+[[ "\${command-}" == "$3" ]] || exit 0
+sed -i 1d "${work}/updating"
+echo "$took" >"${work}/took"
+echo "E: Could not get lock \${lock}. It is held by process 864 (apt-get)" >&2
+exit 100
+`,
       { mode: 0o755 },
+    );
+    await writeFile(
+      path.join(work, "bin", "sleep"),
+      `#!/bin/bash\necho "sleep $*" >>"${work}/did"\n`,
+      {
+        mode: 0o755,
+      },
     );
     await installer(
       `mkdir -p "\${*: -1}/deploy"; printf '#!/bin/bash\\necho "opened $*"\\n' >"\${*: -1}/deploy/ekklesia-setup"`,
@@ -4070,6 +4098,37 @@ curl() {
     await writeFile(path.join(work, "apt", "sources.list.d", "docker.list"), list);
     await start();
     expect(await readdir(path.join(work, "apt", "sources.list.d"))).toEqual(["docker.list"]);
+  });
+
+  it("waits while a new server updates itself", async () => {
+    await writeFile(path.join(work, "updating"), `${LISTS} 0\n${LISTS} 0\n`);
+    const { err, out } = await start();
+    expect(err).toBe("");
+    expect(out).toContain("Checking this server ... it is updating itself ... ready.\n");
+    expect(await did()).toEqual([
+      "apt update",
+      "sleep 5",
+      "apt update",
+      "sleep 5",
+      "apt update",
+      `apt install --yes --no-remove ${DOCKER_PACKAGES}`,
+    ]);
+  });
+
+  it("waits 10 minutes for that and no longer, however many locks there are", async () => {
+    await writeFile(path.join(work, "updating"), ONE_LOCK_AFTER_ANOTHER);
+    const { code, err } = await run(`${SERVER}\n${clock()}\ncommand_start`);
+    expect(code).toBe(1);
+    expect(err).toMatch(/Docker could not be installed\. .*-start\.log says why/);
+    const install = `apt install --yes --no-remove ${DOCKER_PACKAGES}`;
+    expect(await did()).toEqual(["apt update", install, install]);
+    expect(await waits()).toEqual(LEFT);
+    const [log = ""] = await readdir(path.join(work, "home", "logs"));
+    expect((await read(`home/logs/${log}`)).match(/^E: Could not get lock /gmu)).toHaveLength(2);
+    // One that is free again in time is taken.
+    await writeFile(path.join(work, "updating"), `install ${DOWNLOADS} 584\n`);
+    expect((await run(`${SERVER}\n${clock()}\ncommand_start`)).out).toContain("ready.\n");
+    expect((await waits()).slice(3)).toEqual(["600", "600", "11"]);
   });
 
   it.each([
@@ -4227,6 +4286,63 @@ curl() {
     expect(line).toContain("-c protocol.allow=never -c protocol.https.allow=always");
     expect(line).toContain("from=https://github.com/ZayinSoftware/Ekklesia.git ");
     expect(await did()).toEqual([]);
+  });
+
+  it("gets Git first, and waits for that too while a new server updates itself", async () => {
+    const line = (await readFile(path.join(checkout, "setup"), "utf8")).replace(
+      "home=/opt/ekklesia ",
+      `home=${work}/opt `,
+    );
+    for (const [name, does] of [
+      ["id", "echo 0"],
+      ["dpkg-query", `[[ "\${*: -1}" != git ]] && echo installed`],
+      ["git", `mkdir "\${*: -1}/deploy"; cp "${work}/bin/start" "\${*: -1}/deploy/ekklesia-setup"`],
+      ["start", 'echo "started: $*"'],
+    ] as const) {
+      await writeFile(path.join(work, "bin", name), `#!/bin/bash\n${does}\n`, { mode: 0o755 });
+    }
+    const paste = (before = "") =>
+      new Promise<{ code: number; err: string; out: string }>((resolve) => {
+        const child = execFile(
+          "/bin/bash",
+          ["-s", "--", "--development"],
+          { env: { PATH: `${path.join(work, "bin")}:${process.env.PATH}` } },
+          (error, out, err) => resolve({ code: error ? 1 : 0, err, out }),
+        );
+        child.stdin?.end(`${before}\n${line}`);
+      });
+    await writeFile(path.join(work, "updating"), `${LISTS} 0\n${LISTS} 0\n`);
+    expect(await paste()).toEqual({
+      code: 0,
+      err: "",
+      out: "This server is updating itself. Setup goes on after that.\nstarted: start --development\n",
+    });
+    expect(await did()).toEqual([
+      "apt update",
+      "sleep 5",
+      "apt update",
+      "sleep 5",
+      "apt update",
+      "apt install --yes --no-remove git",
+    ]);
+    // 10 minutes for the install, and no longer. The last thing that apt said is said.
+    await rm(path.join(work, "waits"));
+    await writeFile(path.join(work, "updating"), ONE_LOCK_AFTER_ANOTHER);
+    expect(await paste(clock())).toEqual({
+      code: 1,
+      err: "E: Could not get lock /var/lib/dpkg/lock-frontend. It is held by process 864 (apt-get)\nWhat this server is missing could not be installed: git.\n",
+      out: "This server is updating itself. Setup goes on after that.\n",
+    });
+    expect(await waits()).toEqual(LEFT);
+    await rm(path.join(work, "did"));
+    // What waiting doesn't help with is said at once.
+    await writeFile(path.join(work, "no-apt"), "");
+    expect(await paste()).toEqual({
+      code: 1,
+      err: "E: no network\nWhat this server is missing could not be installed: git.\n",
+      out: "",
+    });
+    expect(await did()).toEqual(["apt update"]);
   });
 });
 
