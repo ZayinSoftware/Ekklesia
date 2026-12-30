@@ -190,6 +190,16 @@ class PlatformHost {
   async recorded(id: string): Promise<void> {
     await this.modules.write(`${REQUESTS}/asked/${id}.platform-recorded`, "");
   }
+  /** Fewer at once than the installer's own number, so that a few are already more than one time takes. */
+  async atOnce(limits: Readonly<Record<string, number>>): Promise<void> {
+    let installer = (await this.modules.read("installer.sh")) ?? "";
+    for (const [name, most] of Object.entries(limits)) {
+      const own = new RegExp(`^readonly ${name}=64$`, "mu");
+      expect(installer).toMatch(own);
+      installer = installer.replace(own, `readonly ${name}=${String(most)}`);
+    }
+    await this.modules.write("installer.sh", installer);
+  }
   async later(seconds: number): Promise<void> {
     const skew = Number((await this.modules.read("skew")) ?? 0);
     await this.modules.write("skew", `${skew + seconds}\n`);
@@ -1086,8 +1096,9 @@ command_maintenance_update_planned; kill "$(cat "$WORK/holder")"`,
   it("is there for each of more than one pass takes, and more than is told at once", async () => {
     const host = await PlatformHost.create();
     const offer = await host.ready();
+    await host.atOnce({ UPDATE_REQUESTS_MOST: 6, UPDATE_ENDED_TOLD: 4 });
     const asked: string[] = [];
-    for (let each = 0; each < 70; each += 1) {
+    for (let each = 0; each < 10; each += 1) {
       asked.push(await host.ask("platform-at", offer, moment(3600)));
     }
     const pass = async () => {
@@ -1097,8 +1108,8 @@ command_maintenance_update_planned; kill "$(cat "$WORK/holder")"`,
     await pass();
     // What this one didn't take is still asked, for which systemd starts the next.
     const waiting = await readdir(host.modules.path(`${REQUESTS}/asked`));
-    expect(waiting.map((name) => name.split(".")[0])).toEqual(asked.slice(64));
-    expect(await host.modules.read(`${REQUESTS}/told/${asked[64]}`)).toBeUndefined();
+    expect(waiting.map((name) => name.split(".")[0])).toEqual(asked.slice(6));
+    expect(await host.modules.read(`${REQUESTS}/told/${asked[6]}`)).toBeUndefined();
     await pass();
     expect(await readdir(host.modules.path(`${REQUESTS}/asked`))).toEqual([]);
     // The first was planned, and doesn't begin; the others were refused.
@@ -1106,7 +1117,7 @@ command_maintenance_update_planned; kill "$(cat "$WORK/holder")"`,
     await host.planned();
     const seen: (readonly [string, string, string | null])[] = [];
     for (let told = await host.ended(); told.length > 0; told = await host.ended()) {
-      expect(told.length).toBeLessThanOrEqual(64);
+      expect(told.length).toBeLessThanOrEqual(4);
       seen.push(...told);
       for (const [id] of told) await host.recorded(id);
       await pass();
