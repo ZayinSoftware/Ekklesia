@@ -281,7 +281,9 @@ managers](https://developers.google.com/identity/passkeys/supported-environments
   and only if it hasn't answered until then. Any keyholder can stop it until then. The request says what it means if the place is only out of
   sight (0162 §10). More than half, because two such groups always share somebody: a second installation can go on only if that person says yes
   twice. If it answers later, it gets the entry first.
-- **A key on hold** has the same order. It is reported as on hold only once every place has it. Until then the page says "not on hold yet", and
+- **Somebody who gives up their own administration** needs nobody's yes (0162 §3), but it has the same order. So no end of an administrator can be
+  missing in a complete place.
+- **A key on hold** has the same order, too. It is reported as on hold only once every place has it. Until then the page says "not on hold yet", and
   nothing protected is carried out for anybody. So a hold that took effect is always in the copy, also when the server dies a second later.
 - After each change of the list every keyholder gets it by mail, with its signatures.
 

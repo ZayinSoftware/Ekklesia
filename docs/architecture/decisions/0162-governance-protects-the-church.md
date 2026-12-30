@@ -366,10 +366,11 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
   - its history is whole, and fits every other place, every anchor and every signed list that is known;
   - its last sign of life is **less than 30 days old when the restore takes it over,** by a time that something outside the server confirms
     (0155 §11).
-- **Why that proves it.** A change of §2, and a key put on hold, count only once they are in every place that is set up, read back. While one
-  can't be reached, nothing of that kind takes effect. A place is taken out by an entry in the place itself. If it is gone, more than half of
-  the keyholders agree to go on without it (with three that is two, and never fewer than two), and that counts after 30 days. So whatever ended
-  somebody is in the place, or it never took effect. When the old server stopped doesn't matter, and nobody's word for it counts.
+- **Why that proves it.** A change of §2, a key put on hold, and somebody's giving up their own administration count only once they are in
+  every place that is set up, read back. While one can't be reached, nothing of that kind takes effect. A place is taken out by an entry in the
+  place itself. If it is gone, more than half of the keyholders agree to go on without it (with three that is two, and never fewer than two),
+  and that counts after 30 days. So whatever ended somebody is in the place, or it never took effect. When the old server stopped doesn't
+  matter, and nobody's word for it counts.
 - **Only one installation can go on from there, as long as the places can be reached.** A restore takes over by writing the next number into
   each place, and a place gives each number once. What the old installation had brought into every place before that is included. What it
   hadn't can't take effect any more. If two restores begin at once, the one that comes second stops. **Until a restore has every place that is
