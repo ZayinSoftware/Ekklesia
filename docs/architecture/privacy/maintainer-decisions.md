@@ -18,16 +18,16 @@ proposed here. **Later:** settled in the named design. **Open:** needs the maint
 | | Question | Stands | What was decided | What is left |
 | --- | --- | --- | --- | --- |
 | D1 | What is recorded? | **Resolved** | What is disclosed, not how it is stored. Lists, searches and pickers too, naming everyone in them. No watching of mouse or screen. 0155 §1 | The exact calls: with task 53 |
-| D2 | Who does a person see? | **Resolved**, subject to a lawyer | Name and role of that time. No church-wide switch to roles. A name can be left out for one person's safety. 0155 §5, §8, §9 | A lawyer's answer (5) |
-| D3 | People who have left | **Resolved**, subject to a lawyer | Still known until the entry ends, stored apart and encrypted. 0155 §5 | A lawyer's answer (7) |
-| D4 | How long? | **Resolved**, subject to a lawyer | 3 years, `sensitive` 10. No clearing, no choosing, nothing reaches back. Legal holds come first. 0155 §10 | A lawyer's answer (6). Safeguarding: no end until its design |
+| D2 | Who does a person see? | **Resolved** | Name and role of that time. No church-wide switch to roles. A name can be left out for one person's safety. 0155 §5, §8, §9 | Nothing here |
+| D3 | People who have left | **Resolved** | Still known until the entry ends, stored apart and encrypted. 0155 §5 | Nothing here |
+| D4 | How long? | **Resolved** | 3 years, `sensitive` 10. No clearing, no choosing, nothing reaches back. Legal holds come first. 0155 §10 | Safeguarding: no end until its design |
 | D5 | The copy off the server | **Resolved** | Yes, encrypted, where the server can't delete it, and tried **before** real information goes in. After 72 hours in which no place has everything, openings stop. Several places, by what each verifiably has. 0155 §11 | Later: [what may be opened for somebody's safety then](#still-for-the-maintainer) |
 | D6 | Restricting what is shown | **In principle** | An entry is never deleted or hidden by a label. Two people without a part in it, a ground, an end. 0155 §9 | Later: screens and first confirmation, with #202 |
 | D7 | Check-In without a connection | **In principle** | Yes, with the handing over and each opening recorded. 0155 §7 | Nothing opens on a tablet that can't record it, in an emergency either (21:40 UTC). Later: Check-In's design |
 | D8 | A removed module's information | **In principle** | Ask: delete or keep. Kept means still answered for. Design §7 | Later: 0157 |
 | D9 | Telemetry | **Resolved** | None, not even optional. Connections that are needed are listed and explained. 0154 §9 | The register and its tests: plan 0.4 |
 | D10 | Hosting | **Resolved** for now | None with protected information before 0158. A sealed machine is one part, not the answer. Cloudflare's tunnel stays for a church's own server, explained. 0154 §10, design §11 | Later: 0158, after two trials |
-| D11 | A lawyer | **Resolved** | Yes, independent, before real information goes in, beside the building | The [twelve questions](swiss-requirements.md#for-a-lawyer) |
+| D11 | A lawyer | **Resolved** | **Changed on 30 December 2026** ([0166](../decisions/0166-ekklesia-names-no-law-as-its-measure.md)): only before Ekklesia hosts. Each church looks at its own law, and has somebody who knows it look before anything about children or safeguarding | Nothing here |
 | D12 | Does task 53 wait? | **Resolved** | It did, until 0155 was accepted. Tasks 50 and 51, manifest 11 and 0153 never did. Plan, step 1 | Nothing here |
 | D13 | The two known gaps | **Resolved** | Both in 0.2.15, as two pull requests of their own. Plan 0.2, 0.3 | Nothing here |
 
@@ -62,7 +62,7 @@ proposed here. **Later:** settled in the named design. **Open:** needs the maint
 
 - **Counted from the end of the month** in which something was recorded, so that a month ends as a whole. An entry stays up to
   a month longer, never less.
-- Safeguarding has no end until its own design. A legal hold comes before every period. A lawyer looks at all of them.
+- Safeguarding has no end until its own design. A legal hold comes before every period.
 - **What stays for good names nobody.** The accepted audit design keeps each record's id, class and time for good. That goes
   when the entry ends. Hashes stay, and a count for each month and class.
 - 0155 §10.
@@ -149,4 +149,3 @@ The review of 28 December supports the direction and asks for six rules to be ex
 | An administrator doesn't give themselves access alone, and a church's only administrator no longer can | Recording a thing doesn't make it right |
 | Removed modules: erasing and answering without their code | A harmful module must not be installed again for that |
 | Signage, Announcements and Calendar: "no records about people" instead of "no information about people". Lite accordingly | Slides and events name people |
-| Swiss law as of December 2025, the FDPIC's logging advice of October 2026 | The first version used outdated texts |
