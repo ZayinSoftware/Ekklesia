@@ -2586,6 +2586,8 @@ readonly SETUP_MEMORY=5767168
 readonly SETUP_DISK=12582912
 readonly SETUP_FULL=1048576
 readonly SETUP_CLOCK_SECONDS=300
+# How long the system's own updates are waited for.
+readonly SETUP_UPDATES_SECONDS=600
 
 # setup_sorry <sentence>: why it can't go on, for the person at this server.
 setup_sorry() {
@@ -2736,10 +2738,26 @@ setup_packages() {
     setup_sorry "What this server is missing could not be installed: ${missing[*]}. ${setup_log} says why."
 }
 
-# setup_apt_install <package> ...: only ever adds. The system's own updates may be at work: it waits.
-setup_apt_install() {
-  local apt=(env DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 apt-get --option DPkg::Lock::Timeout=600)
-  setup_quietly "${apt[@]}" update && setup_quietly "${apt[@]}" install --yes --no-remove "$@"
+# setup_apt_install <package> ...: only ever adds.
+setup_apt_install() { setup_apt_get update && setup_apt_get install --yes --no-remove "$@"; }
+
+# setup_apt_get <argument> ...: the system's own updates may be at work, on a new server soon after its
+# first start. Apt's own timeout waits for only one of its locks, so for the others it is tried again.
+# Both together take no longer than SETUP_UPDATES_SECONDS: each try gets what is left.
+setup_apt_get() {
+  local said left end=$((SECONDS + SETUP_UPDATES_SECONDS)) failed waits=""
+  while left=$((end - SECONDS)) && ((left > 0)); do
+    failed=""
+    said="$(LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1 \
+      apt-get --option DPkg::Lock::Timeout="$left" "$@" 2>&1 </dev/null)" || failed=yes
+    printf '%s\n' "$said" >>"$setup_log"
+    [[ -n "$failed" ]] || return 0
+    [[ $'\n'"$said" == *$'\n'"E: Could not get lock"* ]] || return 1
+    [[ -n "$waits" ]] || setup_doing "it is updating itself"
+    waits=yes
+    sleep "$((end - SECONDS < 5 ? 1 : 5))"
+  done
+  return 1
 }
 
 # A clock that is far off makes certificates and codes fail later, and nothing would say that it was it.
