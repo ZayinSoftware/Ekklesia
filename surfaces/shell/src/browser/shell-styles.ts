@@ -1257,6 +1257,80 @@ export const SHELL_STYLESHEET = `
   font-variant-numeric: tabular-nums;
 }
 
+/* Finding the church's time zone (ADR 0142): a search field over a list that scrolls on its own, so
+   the field and Cancel stay where they are. Each choice is one button: the place over what its time is
+   called, and what a clock there says at the end of the row. */
+.ek-dialog.ek-shell-time-zones {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  height: min(36rem, 100%);
+}
+
+.ek-shell-time-zones__list {
+  display: grid;
+  align-content: start;
+  gap: ${designToken("spacing.2xs")};
+  list-style: none;
+  margin: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: ${designToken("spacing.2xs")};
+}
+
+.ek-shell-time-zones__choice {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: ${designToken("radius.md")};
+  color: inherit;
+  column-gap: ${designToken("spacing.md")};
+  cursor: pointer;
+  display: grid;
+  font: inherit;
+  grid-template-areas: "place time" "name time";
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: ${designToken("control.height-lg")};
+  padding: ${designToken("spacing.xs")} ${designToken("spacing.sm")};
+  text-align: start;
+  width: 100%;
+}
+
+.ek-shell-time-zones__choice:hover {
+  background: ${designToken("state.hover-background")};
+}
+
+.ek-shell-time-zones__choice[aria-current="true"] {
+  background: ${designToken("state.selected-background")};
+  color: ${designToken("state.selected-foreground")};
+}
+
+.ek-shell-time-zones__place {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  font-weight: ${designToken("typography.weight-medium")};
+  gap: ${designToken("spacing.2xs")} ${designToken("spacing.sm")};
+  grid-area: place;
+}
+
+.ek-shell-time-zones__name,
+.ek-shell-time-zones__none {
+  color: ${designToken("text.secondary")};
+  font-size: ${designToken("typography.size-sm")};
+}
+
+.ek-shell-time-zones__name {
+  grid-area: name;
+}
+
+.ek-shell-time-zones__none {
+  margin: 0;
+}
+
+.ek-shell-time-zones__time {
+  font-variant-numeric: tabular-nums;
+  grid-area: time;
+}
+
 .ek-shell-summary__links {
   display: flex;
   flex-wrap: wrap;

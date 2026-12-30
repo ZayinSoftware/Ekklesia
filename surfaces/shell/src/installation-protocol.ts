@@ -25,6 +25,7 @@ export const INSTALLATION_SETTINGS_PATHS = Object.freeze({
   name: "/api/v1/installation/settings/name",
   settings: "/api/v1/installation/settings",
   sidebar: "/api/v1/installation/settings/sidebar",
+  timeZone: "/api/v1/installation/settings/time-zone",
 });
 
 /** What the sidebar shows (ADR 0102 §9, DESIGN.md §4.2): `hidden` is a sidebar preference only. */
@@ -409,6 +410,60 @@ export async function removeInstallationLogo(
       "DELETE",
       INSTALLATION_SETTINGS_PATHS.logo,
       { kind: "json", value: { revision } },
+      "no-store",
+      signal,
+    ),
+  );
+}
+
+/**
+ * The church's time zone, as Settings → System reads and changes it (ADR 0142): an IANA name, or
+ * `null` while none is set, with its own revision. A resource of its own, apart from the settings
+ * above, so neither answer carries the other.
+ */
+export interface TimeZoneSettings {
+  readonly timeZone: string | null;
+  readonly revision: number;
+}
+
+export function parseTimeZoneSettings(value: unknown): TimeZoneSettings {
+  const settings = exact(value, ["revision", "timeZone"]);
+  return Object.freeze({
+    revision: parseRevision(settings.revision),
+    timeZone: settings.timeZone === null ? null : shortText(settings.timeZone, 64),
+  });
+}
+
+/** `GET`: the time zone with its revision. The platform owner's alone (`403` otherwise). */
+export async function readTimeZoneSettings(
+  config: EkklesiaHostConfig,
+  signal?: AbortSignal,
+): Promise<TimeZoneSettings> {
+  return parseTimeZoneSettings(
+    await request(
+      config,
+      "GET",
+      INSTALLATION_SETTINGS_PATHS.timeZone,
+      { kind: "none" },
+      "no-store",
+      signal,
+    ),
+  );
+}
+
+/** `PUT`: sets the time zone, or clears it with `null`, against the revision the page read. */
+export async function saveTimeZone(
+  config: EkklesiaHostConfig,
+  revision: number,
+  timeZone: string | null,
+  signal?: AbortSignal,
+): Promise<TimeZoneSettings> {
+  return parseTimeZoneSettings(
+    await request(
+      config,
+      "PUT",
+      INSTALLATION_SETTINGS_PATHS.timeZone,
+      { kind: "json", value: { revision, timeZone } },
       "no-store",
       signal,
     ),

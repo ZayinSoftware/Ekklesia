@@ -51,6 +51,7 @@
   "core/tests/earlier-release-0023.integration.ts": 0.1,
   "core/tests/earlier-release-0024.integration.ts": 0.1,
   "core/tests/earlier-release-0025.integration.ts": 0.1,
+  "core/tests/earlier-release-0029.integration.ts": 0.1,
   "core/tests/earlier-release-account-reads.integration.ts": 0.1,
   "core/tests/earlier-release-management-restored.integration.ts": 0.1,
   "core/tests/encryption-keys.integration.ts": 12.0,
