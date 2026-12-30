@@ -15,9 +15,10 @@
   | [0081](0081-encryption-keys-deletion-and-retention.md) §10 | For a person's own copy, that person has the passphrase, and not whoever hands it over (§4) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §4 | An Account can be whom an entry is about (§3). The way to a person goes when the last record about them has gone, not before (§5) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §11, *After a restore* | No. 2: erasures are repeated **first**, and then the newest directories are taken over (§9) |
-  | [0156](0156-modules-say-what-they-know-about-people.md) §3 | A fourth kind of subject, columns that only name an Account, and from when a period counts (§3) |
+  | [0156](0156-modules-say-what-they-know-about-people.md) §2, §3 | A fourth kind of subject, columns that only name an Account, from when a period counts, which tasks are optional, and which fields are never about somebody else too (§3) |
 
-- The API's login gets `MAINTAIN` on two more of Core's tables than [0167](https://github.com/ZayinSoftware/Ekklesia/pull/435) §10 gives it (§8).
+- The API's login gets `MAINTAIN` on every one of Core's tables that can be about a person, and not only on the two of
+  [0167](https://github.com/ZayinSoftware/Ekklesia/pull/435) §10 (§8).
 - Rests on [0162](https://github.com/ZayinSoftware/Ekklesia/pull/448) for what two keyholders agree to, and on 0167 for the
   copies of the database. Neither is accepted yet.
 
@@ -95,8 +96,8 @@ opened ─► recognised ─► every module answers ─► looked over ─► h
 - **How they were recognised is chosen from a list:** I know them; they showed a document; they showed the registration's message. **No copy of a
   document is kept,** and a free note isn't asked for. The address a request came from proves nothing.
 - **The person is told at once** at every contact they have, also at one that was replaced in the last 30 days: "Example Church has a request in your
-  name. If you didn't make it, please tell the church", with the contact the church has confirmed. A word stops the request until somebody has looked. The
-  message says neither which kind of request it is nor what the church has.
+  name. If you didn't make it, please tell the church", with the contact the church has confirmed. A word stops the request until somebody has looked.
+  The message says neither which kind of request it is nor what the church has.
 - **Others may read along at such a contact,** for example a husband or a wife. Somebody who was recognised can ask that nothing goes there. Both who
   confirmed them agree to that, because it is also what somebody would say who only pretends.
 - **Two people who could be meant** get nothing until that is settled. If nothing is found, that is the answer.
@@ -119,23 +120,30 @@ privacy: {
   fails, or takes too long, is tried again, and the request names it.
 - **`copy` returns a description:** which record, which kind, and words for what is only an id, such as the team's name. For a sealed field it names
   the field, and Core opens it and puts it into the file. So the module's code doesn't get the sealed values, and this is **the only call that opens
-  without a permission.** It works only inside such a job, only for this person, and only into that file. A text that may be about others too is
-  marked by the module, and somebody looks at it (§4). **Core compares with the map,** and puts in as a plain field what the module didn't name.
+  without a permission.** It works only inside such a job, only for this person, and only into that file. **Core compares with the map,** and puts in as
+  a plain field what the module didn't name.
+- **What may be about others too, the map says and not the module** (0154 §8). Somebody looks at it first (§4):
+  - every field that the manifest doesn't declare as only about this one person (below). So a text is looked at unless somebody said otherwise;
+  - everything in a row that is about more than one person or about a group, in what belongs to such a row, and in a file with several people;
+  - whatever Core put in because the module left it out, if one of these holds for it, and the same where there is no module's code any more (§7).
+
+  The other person's name or id in such a row never goes in by itself. It reads "another person". A module can ask for a look at more, and never at
+  less.
 - **`erase` runs in one transaction of the module's.** Before it commits, Core looks through the map, in the same transaction. If something about the
   person is left that the module didn't name, all of it is undone and the request says so.
 - **What stays needs a ground that Core can check:** a legal hold, or a record class whose basis is `legal` or `safeguarding` with a period that
   hasn't ended (0081 §8). `operational` and `consent` are none. Core refuses them.
 - **What would happen is shown first, by the same function:** it runs, Core counts, and the transaction is undone. So the preview can't say
   something else than what happens later.
-- **`restrict`** with `"all"` is what makes somebody disappear from every page while their erasure waits (§5). A module that is installed later
-  is told about every restriction before it opens its door.
+- **`restrict` tidies up in the module:** its lists and numbers leave the person out, or count them again. That nothing about them goes out doesn't
+  depend on it. Core holds that back itself (§5). A module that is installed, updated or switched on later gets every state before it opens its door.
 - **Core answers like a module** for what it has itself: the Account, sign-in methods without their secrets, devices, roles, messages that wait or
   were sent, requests, and what it made public: a page, and whom a file for a website names
   ([0174](https://github.com/ZayinSoftware/Ekklesia/pull/454)). Its own tables are on a list of the same form, and a test fails for one that isn't on
   it.
 - A module without kinds has none of these functions. Its `content` is on the request's list (§1).
 
-**The manifest gets three things,** in the version of 0156 §10 if no released Core reads that yet, otherwise in the next:
+**The manifest gets five things,** in the version of 0156 §10 if no released Core reads that yet, otherwise in the next:
 
 1. **`"is": "account"`.** Some records are about a member of staff or a board, whom the module knows by their Account and not from People.
    - Where such a row says something protected, it is about that Account. Core makes the reference from the Account's id: one for each Account, the
@@ -148,6 +156,10 @@ privacy: {
    module that is gone. For one that is there the module does it (0081 §8).
 3. **`"periodFrom"`** for a record class whose records end: the column its period counts from. An empty one means that it hasn't begun. Without it,
    nobody could end the records of a removed module (§7), and Core couldn't check the others.
+4. **`"optional": true`** for a task that the church could do without, such as a directory for members or a newsletter. Whoever is restricted is left
+   out of exactly these, by Core. The review before installing shows which they are.
+5. **`"onlyAbout": "person"`** for a field that never says something about somebody else, such as a name or a date of birth. Without it the field is
+   looked at before it goes into a copy. Core refuses it in a row that is about several, and the review shows it.
 
 ### 4. The copy
 
@@ -160,14 +172,16 @@ privacy: {
   sentence of 0155 §9;
 - the same once more in a form for other software, with the names of the kinds.
 
-**Who looks at it before.** Three things need somebody's eyes: `sensitive` kinds, texts that may be about others too, and safeguarding.
+**Who looks at it before.** Three things need somebody's eyes: `sensitive` kinds, what may be about others too, and safeguarding.
 
 | Part | Who | What they do |
 | --- | --- | --- |
-| `personal`, only about this person | Nobody | It goes in |
-| `sensitive`, or marked as "others too" | Somebody who may open that kind. Not alone the one who wrote it, if there is anybody else | Agrees, or leaves out a passage with a ground |
+| `personal`, and by the map only about this person (§3) | Nobody | It goes in |
+| `sensitive`, or by the map possibly about others too | Somebody who may open that kind. Not alone the one who wrote it, if there is anybody else | Agrees, or leaves out a passage with a ground |
 | `safeguarding`, and entries that are restricted | The two who oversee (0155 §9) | Decide, and what they say is recorded |
 
+- **Until somebody has looked, nothing goes out.** A copy with a part that nobody has decided about isn't finished, and Core doesn't hand it over.
+  There is no way to leave the question open and send it all the same.
 - **The grounds are a list:** it is about somebody else; somebody else said it in confidence; it would put somebody in danger; a law or a court asks
   for it. That it is embarrassing isn't one. The file says at that place that something was left out and which ground it was, unless saying so is
   itself restricted.
@@ -191,13 +205,28 @@ Only who begins it differs. A single record whose period ends isn't this: the mo
 
 | When | What happens |
 | --- | --- |
-| **At once** | Core tells every module `restrict("all")`. The person is on no page, in no search, and gets no messages. What will go and what will stay is on the person's own page, or in a closed file like the one of §4 |
+| **At once** | Core holds back everything about the person (below). They are on no page, in no search, and get no messages. What will go and what will stay is on the person's own page, or in a closed file like the one of §4 |
 | **For 30 days** | It can be brought back, by the person or by whoever may delete. Nothing else is possible with it |
 | **Then it is final** | First its entry (below). Then Core calls `erase` in every module, **People last,** because until then the others need People to say who it is. Keys are destroyed after 0083, with the hold check |
 | **When the last one is done** | The directory's row loses the id (0155 §4). The request says *deleted* |
 | **When every backup is proven free of it** | *Erased* (§8). What the person is told says which of the two it is, and never more than is known |
 
-- **What is public goes first.** A page that shows the person to visitors is taken down before anything else, and comes back without them.
+- **"At once" is Core's own doing, and no module's.** Core keeps one state for each person's reference: nothing, `optional`, or `all`. Only when that
+  is saved does anybody read that it is done. From that moment Core looks at it wherever something goes out:
+  - **at each opening,** in the step that saves its entry, and at each piece of a long answer. An opening that was saved earlier stays what it was,
+    and after this moment there is none;
+  - **at each answer** and each result for another module, by its cover (0156 §5). One that names the person is thrown away as a whole;
+  - **before a message leaves** (0148 §5), before a prepared file or an export is fetched, in every job, in Core's search, and on the page behind a
+    link;
+  - **what is public** is closed in the same step. A page or file that names the person isn't served any more, and comes back without them.
+- **Then the modules tidy up,** by `restrict`. Until one has confirmed it, its pages may fail where that person would have been. They can't show them.
+  The request says which module hasn't, and it is tried again. For a module that is off nothing goes out anyway, and for a removed one only Core
+  answers.
+- **`optional`** works in the same way for the tasks that the manifest names as optional (§3).
+- **Two things may still open something about somebody who is held back:** this request's own steps, and Core's page of those who wait, for whoever
+  may bring them back. What stays under a ground is opened only for that ground.
+- **What Core can't hold back:** what has left already, such as a printed page or an email, and what a module gives out without saying whom it is
+  about (0156 §9). The page says the first, and the review looks for the second.
 - **A person's own request doesn't wait for a keyholder and isn't counted** (0162 §3b). It is a kind of its own from its first step on, with how the
   person was recognised. A deletion can't be turned into one. If the office has already deleted somebody who then asks, the 30 days count from the
   first of the two.
@@ -267,25 +296,42 @@ can't correct anything: an objection is noted instead. The request says that the
 ### 8. When it is really gone
 
 **Deleting a row leaves its bytes in the file** until PostgreSQL writes over them, and a physical copy of the database takes them along (0167 §10).
-For keys 0167 has the answer. For what stands readable, this decision names the tables, the time and the login:
+For keys 0167 has the answer. For what stands readable, this decision says which tables, when, and by which login:
 
-- **Which:** each table of a module's map in which something about a person was deleted for good that day, and Core's directory and requests. Most of
-  what they hold is sealed. What is readable there are ids, links, times and states, and fields with an exception (0081 §5).
+- **Which tables, PostgreSQL says.** In each transaction that takes something about a person away for good, Core asks PostgreSQL from which tables it
+  deleted and which it changed, those that a cascade or a trigger reached included (tried), and notes them. A changed row leaves its old version
+  behind too. That holds for every module's tables and for all of Core's: the Account, sign-in methods, devices, roles, messages, what was public,
+  requests, and the directory. No list is kept by hand. Most of what they hold is sealed. Readable are ids, links, times and states, and fields with
+  an exception (0081 §5).
 - **When:** once a night, all of the day's together, and not right after each erasure. The order is fixed: the nightly dump has ended, then the tables
   are written anew, then 0167's starting point begins. A running dump is an open transaction, so nothing would be gone while it runs.
 - **One table after another.** Writing a table anew sends all of it through the change log, and the server keeps only so much of that for the copy
-  (0167). So the next table waits until the copy has caught up. For a table larger than that amount the copy ends first and begins again with that
-  night's starting point, on purpose and without a warning.
-- **By whom:** the module's own login, with PostgreSQL's right `MAINTAIN` on exactly the tables of its map. It can't read or change more with it than
-  before. For a removed module it is the same login (§7). Core's own two tables are written anew by the API's.
+  (0167). So the next table waits until the copy has caught up.
+- **A table larger than that amount can break the copy, and then that is a real gap.** It is shown like every other one (0167 §6): the last moment
+  that can be restored, since when nothing is protected, and the reason, "A table is being written anew". That it was planned hides nothing. Nothing
+  is called backed up before the night's starting point is whole and proven, and no moment in between is offered for a restore.
+- **By whom:** the module's own login, with PostgreSQL's right `MAINTAIN` on its own tables and no others. It can't read or change more with it than
+  before. For a removed module it is the same login (§7). Core's tables are written anew by the API's login.
 - **PostgreSQL's statistics keep samples too.** `ANALYZE` right after replaces them, and the old ones stay behind in the statistics' own table. Only
   the database's owner or the superuser can write that one anew. The server's nightly job does it.
 - **It counts only when PostgreSQL reports that no old row was left.** While an older transaction is open, the deleted row is copied along. Then it is
   tried again the next night, and the erasure stays *pending*.
-- **From there on it is 0167 §10:** the position after it is noted, and *erased* is said when every copy that is left begins after it, by the copies
-  themselves and never by their age.
-- **A server that dies in the middle of it** leaves a half-written file behind, and every later copy takes it along (0167 §10, condition 4). Doctor names
-  it, and erasures stay *pending* until it is gone.
+- **For each erasure Core keeps what has to be proven,** and says *erased* when all of it is:
+
+  | Where bytes can be left | Proven when |
+  | --- | --- |
+  | Each table that was noted, with its indexes and the part for long values | It was written anew, no old row was left, and the change log's position after it is noted |
+  | PostgreSQL's statistics | They were made again and their own table was written anew after that |
+  | Every starting point and every section of changes that is left | All of 0167 §10's conditions hold for it, by what stands in the stored files |
+  | Every other backup that Ekklesia knows: nightly dumps, those from before an update, copies elsewhere | It began after the erasure, or it is gone |
+  | Files in the storage, with their older versions | They are gone there and from every copy of the storage |
+  | Closed copies and exports that wait to be fetched | Fetched or run out, after 24 hours |
+
+  **If one proof is missing, or can't be read, it stays *pending*,** and the page says which one. Never by a time that has passed.
+- **What isn't promised:** the server's own disk. Freed blocks and old pieces of the change log can hold such bytes until they are written over. The
+  disk is encrypted (0102 §16), and a backup that Ekklesia doesn't know of can't be proven either. The page says both.
+- **A server that dies in the middle of it** leaves a half-written file behind, and every later copy takes it along (0167 §10, condition 4). Doctor
+  names it, and erasures stay *pending* until it is gone.
 - **Not the audit.** It is large, everything waits for it, and its entries hold no names. How a month's entries leave the disk is part of task 43.
 
 A table can't be used while it is written anew. A million rows took one second, 150,000 a quarter of one (below). At night nobody notices.
@@ -304,6 +350,10 @@ A table can't be used while it is written anew. A million rows took one second, 
   latest when the request is opened. So as long as a backup could bring somebody back, one of the two still knows whom.
 - **Core looks for people without one.** Each night it compares the ids on the map with the directory, gives a reference to whoever has none, and
   names the module that didn't report them.
+- **These entries end too,** after three or ten years (0155 §10), and so does what they prove. So a backup can be restored with people's information
+  only if the history still holds every entry from that backup's moment on, for each class: Core compares it with the oldest month that is whole. **If
+  it is older, nothing about people opens,** and the page says why. Ekklesia's own backups are weeks old and never get there. It is meant for a disk
+  that lay in a drawer. No period is lengthened for it, and no list is kept.
 - For the columns that name an Account no reference is needed: the audit's record of its deletion has the Account's id (0080).
 
 **The order,** with the door closed and before anybody can sign in, as the part of 0167 §11's step that repeats what was taken back:
@@ -322,9 +372,10 @@ A table can't be used while it is written anew. A million rows took one second, 
 - **A gap loses no erasure.** Each one was in every place off the server before it was final (§5), so a place that counts knows them all. Only a
   request, or a restriction, can be missing. Then every person's own page and the office's list say: "Requests between 3 March, 14:03 and 14:05 may be
   missing. Please ask again."
-- **Without a place that counts, nobody can tell who was erased.** Nobody is a keyholder then either, so nobody can accept that
-  (0162 §10): people's information stays closed until such a place can be read. When it can, the order above runs first. What opens nothing goes on
-  meanwhile: asking for an erasure or a restriction, carrying it out, and periods that end.
+- **Without a place that counts, or with a backup older than what the history still holds, nobody can tell who was erased.** People's information stays
+  closed until such a place can be read, or a newer backup is restored, and then the order above runs first. Nobody can accept the risk for the others,
+  and without such a place nobody counts as a keyholder either (0162 §10). What opens nothing goes on meanwhile: asking for an erasure or a restriction,
+  carrying it out, and periods that end.
 - **The same for every other way that brings back older rows:** going back after an update, an earlier moment (0167 §11), and putting things together
   from two histories.
 - **Two installations** of one church, while both exist, both erase (0162 §6a). A file from the old one names references, and what is erased under one
@@ -341,7 +392,7 @@ A table can't be used while it is written anew. A million rows took one second, 
 | Destroying keys, holds, periods | 0081, 0083, tasks 47 and 51 |
 | Finding a person's records | 0156's map |
 | Repeating after a restore | 0167 §11's step, 0155 §11's copy |
-| **New in Core** | The request, five actions in the audit ("asked", "called off", "erased", "restricted", "withdrawn"), and one narrow right: a function that takes the id out of a directory's row. Today nobody may change one |
+| **New in Core** | The request, the state that holds somebody back, five actions in the audit ("asked", "called off", "erased", "restricted", "withdrawn"), and one narrow right: a function that takes the id out of a directory's row. Today nobody may change one |
 | Many deletions at once | 0162 §3b's count, at the moment an erasure becomes final |
 
 ## For the maintainer
@@ -356,15 +407,15 @@ What the text above proposes, and what it means the other way round. Only no. 5 
 | **4. Who sees the answer, and who confirms the asker** | Whoever handles the request doesn't see it. For somebody without an Account two people confirm that it is them (§2, §4) | Handling requests would open everything about everybody, by one person's word |
 | **5. When a module is removed** | Keeping its information is the default, and Ekklesia goes on answering for it. Two keyholders agree to deleting it (§7) | Deleting is the default, or one person decides |
 | **6. How long a request is kept** | Three years after it was done. After an erasure without the name (§1) | Shorter. Then nobody can show that it was answered |
-| **7. After a restore without the history's copy** | People's information stays closed, because nobody can tell who was erased (§9). 0162 §10 closes it too, for a reason of its own | It opens with a warning that erased people may be back |
+| **7. After a restore without the history's copy,** or of a backup older than the history reaches back | People's information stays closed, because nobody can tell who was erased (§9). 0162 §10 closes it too, for a reason of its own | It opens with a warning that erased people may be back |
 | **8. No list of erased people** | An import can bring an erased person back, and Ekklesia can't notice (§9) | A list of those who wanted to be on none |
 
 ## Order
 
 | Slice | What | Needs |
 | --- | --- | --- |
-| 48a-1 | The three additions to the manifest (§3) and their checks | 53a. Together with it, if no release has that version yet |
-| 48a-2 | The functions, `copy` and `erase` by the map, Core's own list, and the test kit | 53b to 53d |
+| 48a-1 | The five additions to the manifest (§3) and their checks | 53a. Together with it, if no release has that version yet |
+| 48a-2 | The state that holds somebody back, at every way out, the functions, `copy` and `erase` by the map, Core's own list, and the test kit | 53b to 53d |
 | 48a-3 | Requests, recognising, looking over, and the closed file, handled by staff | 47, 48, 55 |
 | 48a-4 | Erasing in every module, 30 days, what stays, the history code | 47, 51 |
 | 48a-5 | Removing with the question, and answering for a module that is gone | 0162, 0153 |
@@ -381,6 +432,11 @@ Through the API, PostgreSQL with its roles, and real module packages. People are
 - **Two modules and a guest.** A copy holds every value that was put in, by the map and by the modules' own functions alike. Erased, no table, file or
   index has the id.
 - A module leaves one row and doesn't name it: nothing is erased, and the request says which module. One that names an `operational` ground is refused.
+- **Held back by Core:** a module's `restrict` fails, hangs, or does nothing. The request is saved, and from then on nothing about the person comes
+  out: not on a page, in a list, a search, a long answer that has begun, another module's result, a message that waited, a prepared export, a public
+  page or a cached copy of one. The same while the module is off, being updated, and just installed.
+- **Others in the same record:** a field about two people, a text that nobody marked, a field that the module left out, and the same for a removed
+  module: none of it goes into a copy before somebody has looked, and the copy can't be handed over until then.
 - The preview and what happens later agree, also when a hold was placed in between: then it says so.
 - **Handling opens nothing.** Whoever handles a request finds no value, number or time that differs between two people of whom one has a pastoral note.
 - **A false Anna.** Staff change her email address, set her a new password, and ask in her name. The old address is told, and neither the new address
@@ -397,8 +453,13 @@ Through the API, PostgreSQL with its roles, and real module packages. People are
   With an old transaction open it stays *pending*.
 - A place off the server can't be reached on the day an erasure becomes final: nothing is erased, and the person stays gone from every page. It goes
   on by itself once the place is back.
+- Something is deleted from Core's own tables, by a cascade and by a trigger too: each of these tables is written anew, and the bytes are searched for
+  in every file, index and statistic, and in every kind of copy of 0167. One proof is taken away: the erasure stays *pending* and names it.
 - The server dies while a table is written anew: every erasure stays *pending*, and Doctor says why. A table larger than what is kept for the copy is
-  written anew: the copy begins again with that night's starting point, and nobody is warned.
+  written anew, and the server dies before the new starting point is whole: the page shows the true gap, and no moment inside it can be chosen for a
+  restore.
+- **A disk from the drawer:** a backup from before the oldest month that the history still holds, and one where a single month is missing. Nothing
+  about people opens, and the page says why.
 - Thirty days pass by a confirmed time and not by the server's clock alone. Bringing back works until the last minute and not after it.
 - Somebody without the code asks after their erasure. The answer is that nothing can be found, and it is the same for somebody who was never there.
 
@@ -443,6 +504,9 @@ sign in. A login with the module's rights. One person's id in 4,000 of the rows.
 | After `VACUUM FULL pg_statistic` by the database's owner, who is no superuser | Nothing |
 | The same with an older transaction open | The table and its index. PostgreSQL reports one row that it couldn't remove |
 
+- `pg_stat_xact_all_tables` names every table that a transaction deleted from or changed, also one that only a cascade or a trigger reached. It can
+  name one too many, because it also counts what a savepoint took back. It needs PostgreSQL's `track_counts`, which is on unless somebody
+  changes it. With it off, erasures stay *pending*.
 - Without `MAINTAIN`, the login is refused with a warning and nothing happens. With it, it can't write another table or `pg_statistic` anew.
 - Writing the table anew took 0.24 s for 150,000 rows and 1.0 s for a million (141 MB with indexes), on a test machine.
 - **Not tried yet:** the closed file's format on Windows, macOS, iOS and Android without installing anything. The first part of 48a-3 does that before
