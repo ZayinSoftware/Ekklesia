@@ -220,7 +220,7 @@ export interface PlatformUpdate {
   /** The last one that ended, or didn't begin. */
   readonly last: EndedPlatformUpdate | null;
   /** Every one that was asked for and has ended, the oldest first, until the server is told that the audit has
-   * it (`PlatformUpdateRequests.recorded`). */
+   * it (`PlatformUpdateRequests.recorded`). Of very many, the oldest: the others are told once those are gone. */
   readonly ended: readonly PlatformUpdateEnd[];
 }
 

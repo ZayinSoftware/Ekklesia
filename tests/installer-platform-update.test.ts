@@ -160,8 +160,8 @@ class PlatformHost {
     const id = this.asked.toString(16).padStart(32, "a");
     const name = `${REQUESTS}/asked/${[id, ...words].join(".")}`;
     await this.modules.write(name, "");
-    // By this server's clock, which some tests put forward.
-    const now = Date.now() / 1000 + Number((await this.modules.read("skew")) ?? 0);
+    // By this server's clock, which some tests put forward; each a moment after the one before.
+    const now = (Date.now() + this.asked) / 1000 + Number((await this.modules.read("skew")) ?? 0);
     await utimes(this.modules.path(name), now, now);
     return id;
   }
@@ -1083,29 +1083,63 @@ command_maintenance_update_planned; kill "$(cat "$WORK/holder")"`,
     expect((await host.calls()).join("\n")).not.toContain("BEGAN");
   });
 
-  it("is given up for nothing: with too many of them, no more is planned", async () => {
+  it("is there for each of more than one pass takes, and more than is told at once", async () => {
     const host = await PlatformHost.create();
     const offer = await host.ready();
-    const ids = Array.from({ length: 64 }, (_, index) => index.toString(16).padStart(32, "0"));
-    await host.modules.write(
-      "state/update-offer/ended",
-      ids.map((id) => `${id} missed ${TO} OFF 2026-12-30T09:00:00Z\n`).join(""),
-    );
-    const id = await host.ask("platform-now", offer, "at-once");
-    expect(await host.serve()).toContain("until the security audit has how the last 64");
-    expect(await host.told(id)).toMatchObject({ state: "failed", reason: "FAILED" });
-    expect(await host.modules.read("state/update-offer/plan")).toBeUndefined();
-    expect((await host.ended()).map(([ended]) => ended)).toEqual(ids);
-    await host.recorded(ids[0] ?? "");
-    await host.plan("platform-at", offer, moment(3600));
-    // The end of what is planned always has its place.
-    await host.modules.write(
-      "state/update-offer/ended",
-      ids.map((each) => `${each} missed ${TO} OFF 2026-12-30T09:00:00Z\n`).join(""),
-    );
+    const asked: string[] = [];
+    for (let each = 0; each < 70; each += 1) {
+      asked.push(await host.ask("platform-at", offer, moment(3600)));
+    }
+    const pass = async () => {
+      const { code, output } = await host.run("update_take_requests");
+      expect(code, output).toBe(0);
+    };
+    await pass();
+    // What this one didn't take is still asked, for which systemd starts the next.
+    const waiting = await readdir(host.modules.path(`${REQUESTS}/asked`));
+    expect(waiting.map((name) => name.split(".")[0])).toEqual(asked.slice(64));
+    expect(await host.modules.read(`${REQUESTS}/told/${asked[64]}`)).toBeUndefined();
+    await pass();
+    expect(await readdir(host.modules.path(`${REQUESTS}/asked`))).toEqual([]);
+    // The first was planned, and doesn't begin; the others were refused.
     await host.later(3600 + 7201);
     await host.planned();
-    expect(await host.ended()).toHaveLength(65);
+    const seen: (readonly [string, string, string | null])[] = [];
+    for (let told = await host.ended(); told.length > 0; told = await host.ended()) {
+      expect(told.length).toBeLessThanOrEqual(64);
+      seen.push(...told);
+      for (const [id] of told) await host.recorded(id);
+      await pass();
+    }
+    expect(seen).toEqual([
+      ...asked.slice(1).map((id) => [id, "refused", "PLANNED"]),
+      [asked[0], "missed", "OFF"],
+    ]);
+  });
+
+  it("is written down, and another is planned, however many wait for the audit", async () => {
+    const host = await PlatformHost.create();
+    const offer = await host.ready();
+    const before = Array.from({ length: 200 }, (_, index) => index.toString(16).padStart(32, "0"));
+    await host.modules.write(
+      "state/update-offer/ended",
+      before.map((id) => `${id} missed ${TO} OFF 2026-12-30T09:00:00Z\n`).join(""),
+    );
+    const refused = await host.ask("platform-now", digest("0"), "at-once");
+    const planned = await host.plan("platform-at", offer, moment(3600));
+    await host.plan("platform-cancel", planned);
+    expect((await host.ended()).map(([id]) => id)).toEqual(before.slice(0, 64));
+    const kept = await host.modules.installation.lines("state/update-offer/ended");
+    expect(kept.slice(200).map((line) => line.split(" ").slice(0, 2))).toEqual([
+      [refused, "refused"],
+      [planned, "cancelled"],
+    ]);
+    // An answer to one that isn't told yet is as good.
+    await host.recorded(planned);
+    await host.recorded(before[0] ?? "");
+    await host.serve();
+    expect((await host.ended()).map(([id]) => id)).toEqual(before.slice(1, 65));
+    expect(await host.modules.installation.lines("state/update-offer/ended")).toHaveLength(200);
   });
 });
 

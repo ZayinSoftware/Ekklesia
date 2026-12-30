@@ -2889,7 +2889,8 @@ planned at all.
 
 **How each one ended** is kept in `update-offer/ended`, and told, until the API answers that the security audit has
 it: one that was installed, undone, missed, cancelled or refused, also when several end while the API or its
-database is away. With 64 of them nothing more is planned until the audit has some.
+database is away. None is given up, however many there are: the oldest 64 are told at once, and the next ones when
+the audit has those. One pass takes 64 requests; what is more stays asked, and systemd starts the next pass for it.
 
 **A release whose update was undone** isn't got ready again by itself, only when an owner asks, and at the soonest
 an hour later.

@@ -433,6 +433,34 @@ describe("recording how an update ended", () => {
     ]);
   });
 
+  it("has every one of more than the server tells at once", async () => {
+    let left = Array.from({ length: 150 }, (_, index) =>
+      end({
+        id: index.toString(16).padStart(32, "0"),
+        reason: "PLANNED",
+        result: "refused",
+        version: null,
+      }),
+    );
+    const all = left.map(({ id }) => [id, "planned"]);
+    await says({ ended: left.slice(0, 64) });
+    start();
+    // The server's part: it takes the answers, and tells of the next ones.
+    while (left.length > 0) {
+      await vi.waitFor(async () => expect((await asked()).length).toBeGreaterThan(0));
+      const answers = await asked();
+      left = left.filter(({ id }) => !answers.includes(`${id}.platform-recorded`));
+      await says({ ended: left.slice(0, 64) });
+      for (const answer of answers) await take(answer);
+    }
+    await meanwhile();
+    for (const answer of await asked()) await take(answer);
+    expect(ends()).toEqual(all);
+    expect(record).toHaveBeenCalledTimes(all.length);
+    await meanwhile();
+    expect(await asked()).toEqual([]);
+  });
+
   it("answers once more after a restart, and has it in the audit once", async () => {
     await says({ ended: [BUSY] });
     const first = start();

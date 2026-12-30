@@ -28974,9 +28974,11 @@ readonly UPDATE_NOTICE_SECONDS=120
 readonly UPDATE_AHEAD_SECONDS=$((48 * 3600))
 # From its moment on, how long a planned update waits for what is in the way: from 3 to 5 AM.
 readonly UPDATE_LATE_SECONDS=$((2 * 3600))
-# How many that ended can wait for the security audit. The API records each request before it makes it, so there are as many
-# only when something else asks. Nothing more is planned then: no end is ever given up for another.
-readonly UPDATE_ENDED_MOST=64
+# How many of those that ended are told at once, the oldest first. The others stay in `ended`, and are told once the
+# security audit has these: none is given up, however many there are.
+readonly UPDATE_ENDED_TOLD=64
+# How many requests one pass takes. The others stay asked, and the next pass takes them.
+readonly UPDATE_REQUESTS_MOST=64
 # After one was undone, how long until the same release is got ready again, at the soonest.
 readonly UPDATE_AGAIN_SECONDS=3600
 # How many releases a look asks about, from the newest.
@@ -29035,7 +29037,6 @@ update_plan_unlock() {
 
 # update_end_line <plan's id>: `<plan's id> <result> <version> <reason> <moment>`, with `-` for what there is none of.
 update_end_line() { grep -m 1 "^$1 " "$(update_offer_file ended)" 2>/dev/null || true; }
-update_ends_count() { { cat -- "$(update_offer_file ended)" 2>/dev/null || true; } | grep -c . || true; }
 
 # update_end <plan's id> <result> [<version>] [<reason>]: with the plan's lock held. One made at a terminal has no id.
 update_end() {
@@ -29134,7 +29135,7 @@ update_tell() {
   [[ ! -s "$file" ]] || while read -r id result entry reason at; do
     ended+="$(printf '%s{"id":"%s","version":%s,"result":"%s","reason":%s,"at":"%s"}' "${ended:+,}" "$id" \
       "$(json_or_null "${entry#-}")" "$result" "$(json_or_null "${reason#-}")" "$at")"
-  done <"$file"
+  done < <(head -n "$UPDATE_ENDED_TOLD" -- "$file")
   file="$(update_offer_file looked)"
   printf '{"format":1,"installed":"%s","lookedAt":%s,"completeAt":%s,"state":"%s","version":%s,"blockedBy":[%s],"offer":%s,"plan":%s,"running":%s,"last":%s,"ended":[%s]}\n' \
     "$(update_installed version)" "$(json_or_null "$(marker_get "$file" at)")" \
@@ -29184,19 +29185,20 @@ tell_platform_request() {
 
 # update_take_requests: what is asked about the platform's own version. It needs no more than the plan's lock, and so
 # is done also while a backup keeps everything else waiting: a plan can be cancelled until it begins. Each is
-# told before it is taken from what is asked; one a run is killed over is taken again, with the same end.
+# told before it is taken from what is asked; one a run is killed over is taken again, with the same end. What is more
+# than one pass takes stays there, and systemd starts the next one for it (module_unit_content).
 update_take_requests() {
   local entry name taken=0
   update_plan_lock
   update_plan_settle
   while IFS= read -r -d '' entry; do
     name="${entry#* }"
-    [[ "$name" =~ $PLATFORM_REQUEST_NAME ]] || continue
+    [[ "$name" =~ $PLATFORM_REQUEST_NAME ]] && ((taken < UPDATE_REQUESTS_MOST)) || continue
+    taken=$((taken + 1))
     if [[ "$name" == *.platform-recorded ]]; then
       update_end_recorded "${name%%.*}"
     else
-      ((taken >= MODULE_REQUESTS_MOST)) || update_take_request "$name" "${entry%%[. ]*}"
-      taken=$((taken + 1))
+      update_take_request "$name" "${entry%%[. ]*}"
     fi
     rm -rf -- "$(module_asked_directory)/${name:?}"
   done < <(find "$(module_asked_directory)" -mindepth 1 -maxdepth 1 -name '*.platform-*' -printf '%T@ %f\0' | sort -z -n)
@@ -29239,9 +29241,6 @@ update_take_request() {
     fi
   elif [[ "$(update_found state)" != ready || "$(update_offer_digest)" != "$first" ]]; then
     reason=OFFER_CHANGED
-  elif (($(update_ends_count) >= UPDATE_ENDED_MOST)); then
-    reason=FAILED
-    note "nothing more is planned until the security audit has how the last ${UPDATE_ENDED_MOST} updates ended that were asked for."
   else
     if [[ "$verb" == platform-now ]]; then
       at="$now"
@@ -29254,7 +29253,7 @@ update_take_request() {
     fi
     [[ -n "$reason" ]] || update_plan_make "$id" "$first" "$at" || reason=FAILED
   fi
-  if [[ -n "$reason" && "$verb" =~ ^platform-(now|at)$ ]] && (($(update_ends_count) < UPDATE_ENDED_MOST)); then
+  if [[ -n "$reason" && "$verb" =~ ^platform-(now|at)$ ]]; then
     update_end "$id" refused "" "$reason"
     update_tell
   fi
