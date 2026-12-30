@@ -10,7 +10,9 @@
     every entry that names people on a roster (§10);
   - **12:53:** many people look the roster up on their church's website and in its app during the month. That has to stay, and may get better (§6);
   - **13:27:** a parent can answer for their child through a link in an email that works for about a week, and everybody else can choose for
-    themselves in the same way (§3, §5).
+    themselves in the same way (§3, §5);
+  - **14:06:** the revised design is approved, the guardian's answers by link included, with the conditions of 0171 §7a: the mailbox is checked first,
+    answers are never shown again, every step is on record, and the security review and the safeguarding conditions stay (§11).
 - §3, §5 and §6 amended by [0174](0174-a-published-roster-can-have-a-public-page.md) (2026-12-30), once it is built: a setting *on the website*, and a
   guardian's yes for exactly that.
 - **Amends,** for young people who serve and for nothing else about children, each once the part it belongs to is built:
@@ -96,8 +98,11 @@ None of them brings another with it.
   "young". If only young people had limits, a limit would say it.
 - **Everybody chooses for themselves where their name appears.** Whoever serves gets one email the first time, with a link to their own choices (0171
   §7). It works for seven days and needs no Account. Whoever does nothing keeps the usual. Staff can set each limit in People too, and don't ask why.
+  A choice moves only inside what the church allows, here and for how much of the roster somebody gets by email (0171 §7).
 - **What staff have limited, only staff lift.** What somebody chose and what staff have set are kept apart, and the narrower of the two holds. A link
   changes only the first. Otherwise somebody who reads another person's mailbox could show where that person is.
+- **Each change is on record,** for everybody: who or which link, when, and that where the name appears was changed. People keeps beside the settings,
+  sealed like them, what it was and what it became.
 - **A new way out is "no" until somebody agrees to it,** for everybody who has a limit. That holds when a module or a release adds one.
 - **An update, an import, or a merge of two records never widens a setting.** Where two records differ, the narrower one stays.
 
@@ -163,12 +168,14 @@ church can switch the link off (0171 §11). The questions are the same:
   is information about a child that no guardian has agreed to. **It is deleted 30 days after the last email or the no, and at the latest 90 days after
   it was recorded, whatever was sent since.** Theo's record in People goes with it, and Naomi's too, each if the church keeps nothing else about them.
 
-**The link** is a use of 0171 that belongs to People:
+**The link** is the one exception of 0171 §7a: nothing else may take in `sensitive` answers through a link. **Core has the link** (making, checking
+and ending it, and the entries), **People has the agreement** (the questions, the sealed answers, who may open them, and what follows), **and Roster
+learns only the answers of §4.**
 
 - **It works for seven days.** In that time she can answer again. Later, "Change your choices" in every roster email sends a new one, always to the
   address that People has.
-- **A six-digit code comes before anything about Theo** (0171 §5). The email itself has his first name, the ministry and the question. It doesn't say
-  his age. That she is asked for him, anybody who reads this email can see.
+- **A six-digit code comes before anything about Theo,** shown or asked. It counts for 30 minutes (0171 §7a). The email itself has his first name, the
+  ministry and the question. It doesn't say his age. That she is asked for him, anybody who reads this email can see.
 - **Nothing that was answered is shown again,** not on the page, not in an email. The page says "Your answers are saved", in the same words for every
   answer, and answering again begins empty. Somebody else may read that mailbox, and it may be the very person who shouldn't learn it.
 - **What she answered she can change,** also what the office entered for her. What the office has limited on its own stays. The page has the same
@@ -177,7 +184,9 @@ church can switch the link off (0171 §11). The questions are the same:
   page says what it always says, and the name stays hidden.
 - **A second email confirms each answer,** always in the same words: that answers were saved, when, and whom to call if that wasn't her.
 - **What is kept,** in the sealed record: the words that were asked, in their version, the answers, when, and whether it was through the link or in
-  person. The history says "with the link sent to Naomi Fields" (0171 §8), and never that Naomi agreed.
+  person. An answer that replaces another doesn't erase it. The history says "agreed", "didn't agree", "changed", "taken back" or "ended", with when
+  and "with the link sent to Naomi Fields" (0171 §8), and never that it was Naomi. None of these is saved without its entry, and the entries stay when
+  the record is deleted (§10).
 
 **Who may begin it, send it, or enter answers given in person.** Whoever does is neither the guardian nor in the guardian's household. People
 compares, and refuses. So their Account has to be linked to their own record in People, which People can do before the first real agreement (ROADMAP
@@ -300,6 +309,7 @@ Gate D of the privacy plan has conditions for "anything about children". For thi
 | Somebody independent is named (0154 §5) | **Stays** | The sealed class is `sensitive` |
 | Somebody who knows the law of the place has looked first (0166) | **Stays** | The church's insurer or denomination can be that. They also say whether a guardian's yes through a link is enough there. If not, the church switches it off and asks in person |
 | Every use of a `sensitive` permission is recorded and shown (tasks 41, 42) | **Stays** | Comes with 0.2.23 |
+| The independent security test, before anybody real (0160) | **Stays** | It looks at a guardian's link by name (0171 §7a), and what it finds about it is closed first |
 | The safeguarding design (#202) is accepted | **This decision instead** | For this case and nothing else |
 | Showing an entry can be restricted (0155 §9) | Not needed | Nothing is recorded about somebody who shouldn't learn it (§5) |
 | The way for somebody's safety after the limit (0155 §11) | Not needed | Nobody's safety hangs on opening a roster, and the printed one is still there |

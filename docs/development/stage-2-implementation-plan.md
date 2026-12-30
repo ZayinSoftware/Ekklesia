@@ -515,6 +515,8 @@ security fixes from the maintainer's private register.
 - **0.2.19 is the fullest release.** If it is too full, Roster moves to 0.2.20, together with what it needs from
   Core: messages from modules, the look of emails, the contact, and the name and logos. The releases after it keep
   their numbers.
+- **Roster, and what it needs from People, Calendar and Core,** step by step with what each waits for, what has to be shown,
+  and what holds before real use, is in [the plan for Roster](roster-plan.md). It moves no release.
 - **Links in emails** come with 0.2.20, and with 0.2.21 at the latest, so that the rehearsal and the independent test
   have them. If one of these releases is too full, the links give way first, before keyholder recovery and the end of
   the owner's bypass.
@@ -2750,6 +2752,8 @@ into line later.
   once its first task starts (ADR 0160). Stage 2.6 is tracked by its own issue, outside this plan. A
   `stage/2.6` label, if wanted, needs an organization owner, because the automation account cannot create
   organization labels.
+- **Roster's plan** ([roster-plan.md](roster-plan.md)) has one issue with its twenty steps, once its decisions are accepted.
+  It is outside this plan's milestones, as Stage 2.6 is.
 - **D7 and D8:** one decision issue each, for task 21a's design and ADR (#270) and for task 24a's
   policy and ADR (#271), in the style of A1–A8 (#142–#149), linked from #150's milestone list.
   Implementation of both is tracked under M4, as for every other task.

@@ -7,7 +7,8 @@
   can also say `"serving"`, for young people who serve. Core then refuses every way out that has no setting of its
   own, and its search leaves out whoever isn't to be found.
 - §2, §5 and §8 amended by [0171](0171-links-in-emails-without-an-account.md) (2026-12-30), once it is built: a module
-  can declare that something ordinary is reached by a link in an email, without a permission of the reader's.
+  can declare that something ordinary is reached by a link in an email, without a permission of the reader's. Core has
+  one use of its own that takes in `sensitive` answers, a guardian's, and no manifest can declare one.
 - §2 amended by [0172](0172-a-printout-can-be-saved-as-an-open-pdf.md) (2026-12-30), once it is built: a task with the
   effect `export` can say that it makes a printout.
 - §2 and §5 amended by [0174](0174-a-published-roster-can-have-a-public-page.md) (2026-12-30), once it is built: a

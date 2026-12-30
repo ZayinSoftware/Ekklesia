@@ -8,7 +8,9 @@
   - **13:15:** the design is approved, and one should also be able to see the whole month. Once Ekklesia's own app is out and people are signed in
     there, that church no longer needs the page;
   - **13:27:** everybody chooses for themselves the first time through a link in an email that works for about a week, and a parent for their child
-    (0169 §5, 0171 §7).
+    (0169 §5, 0171 §7);
+  - **14:06:** the revised design is approved, this decision included. The page helps churches until people sign in in Ekklesia's app, and **stays an
+    optional capability for other churches afterwards** (§10).
 - **Amends,** each once the part it belongs to is built:
 
   | Decision | What changes |
@@ -105,9 +107,11 @@ If that's fine, you don't need to do anything." If the page is turned on later, 
   settings. What staff have set stays, whatever a link says. No update, import or merge ever turns a no into a yes (0169 §3).
 - **Whoever has a limit says yes where the limit was set.** If they chose it through a link, their email says that they aren't on the website, and
   they can say yes there. If staff set it, they tell the staff.
-- **It is People's own use of 0171.** The module that made the roster learns nothing of it.
+- **It is People's own use of 0171.** The module that made the roster learns nothing of it. Each telling, each no and each yes has its entry (0171 §7,
+  0169 §3).
 
-**A guardian is asked together with the other questions of 0169 §5,** through the link and after the code, or in person:
+**A guardian is asked together with the other questions of 0169 §5,** through the link and after the code, or in person. It is one more question of
+the exception in 0171 §7a, and no use of its own:
 
 - The website is one place of three, by itself, and starts at no. It is there once the owner has turned the page on. If that happens later, a new
   email asks about it.
@@ -233,11 +237,12 @@ For a church without a public address, and in case a website or an app doesn't t
 - **The team's printout says at the bottom that it isn't for the website,** on paper and as a PDF. A guardian who agreed to paper didn't agree to this
   (0169 §6).
 
-### 10. It is a bridge, and stays small
+### 10. It is optional, and stays small
 
-The pilot church needs the page until its people are signed in in Ekklesia's app. So it does what stands here and no more: no answers, no comments, no
-older months, no search across months. **One switch turns it off.** The copy is destroyed, and the box says that there is no roster here. A church
-that wants to keep the page can.
+For the pilot church it is a bridge until its people are signed in in Ekklesia's app. So it does what stands here and no more: no answers, no
+comments, no older months, no search across months. **One switch turns it off.** The copy is destroyed, and the box says that there is no roster here.
+**For every other church it stays what it is, a choice:** off until the owner turns it on, needed by nothing else, and not taken away when the app is
+there. Roster doesn't wait for that app.
 
 **The page comes with 0.2.21, and the PDF for a website with task 55 in 0.2.22,** both before Roster is used for real in 0.2.23 (0169 §11). For that,
 one of the two is enough. No release changes its number.
