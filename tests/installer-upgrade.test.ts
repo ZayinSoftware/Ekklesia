@@ -90,7 +90,9 @@ const SETUP = [
   // and the build, from the clone it is given, of the commit verified.
   "docker() {",
   '  local file="$WORK/images/${!#}"',
-  '  case "$1 $2" in',
+  '  case "$1 ${2-}" in',
+  // Docker answers: the run asks which images it is without, and which its containers have.
+  '  "version " | "ps --all" | "volume ls") ;;',
   '  "image inspect") [[ -f "$file" ]] || return 1; [[ "$*" == *org.ekklesia.build* ]] && cat "$file" || cut -d " " -f 1 "$file" ;;',
   '  "image rm") contacted "image rm $3"; [[ ! -f "$WORK/image-rm-fails" ]] && rm -f "$file" ;;',
   // Object storage's volume, measured: $WORK/objects KiB (2048 unless it says), the arguments kept.
@@ -156,8 +158,9 @@ async function plan(
   return target.run([SETUP, SNAPSHOT, before, script].join("\n"), { answers: {} });
 }
 
+/** What was asked of anyone, but for which Docker it is that answers (docker_known). */
 async function contacted(target: Installation): Promise<string[]> {
-  return target.lines("contacted");
+  return (await target.lines("contacted")).filter((line) => !line.startsWith("docker info "));
 }
 
 async function leftovers(target: Installation): Promise<string[]> {
@@ -1986,7 +1989,7 @@ describe("rolling an upgrade back (ADR 0102 §5, slice S9-3)", () => {
       [
         "journal database; kept; switched",
         "confirm_name=main; command_rollback",
-        "this rollback restores the upgrade's restore point in place, which is attended: it asks for R and R′ from recovery record 1, which are never kept on a host. Run it at a terminal; nothing was changed.",
+        "this rollback restores the upgrade's restore point in place, which is attended: it asks for R and R′ from recovery record 1, never kept on a host. Run it at a terminal; nothing was changed.",
       ],
     ] as const) {
       const target = await installation();

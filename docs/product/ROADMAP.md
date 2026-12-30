@@ -556,9 +556,11 @@ Updates that request additional access must explicitly call out the new access b
 
 The platform's own update is shown in Settings → System, beside its version, and a managed device's on that device's own page ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)).
 
+*Updated 2026-12-28 ([ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)):* the owner also starts the platform's own update there, **Now** or **Tonight**. The server prepares it while everyone keeps working, makes a backup first, and checks the new version before anyone can use it. An update that fails until then brings the old version back by itself; once it is decided, it only goes forward. While the Dashboard is away, a page at the same address says how far it is. The terminal keeps working, with the same steps.
+
 Automatic updates are deferred until update/rollback behavior is proven.
 
-This deferral covers **modules**. Software on **managed devices** (classroom computers, players, and other on-site agents) keeps a channel-based automatic update model (#297, decision 4), as Classroom already uses, subject to: independently signed releases, whose release-authoring signing key neither the on-site node nor Ekklesia holds; Preview and Stable channels; installation outside services and active device use; verified rollback; administrator approval of new access requirements; and no arbitrary remote command execution. These are requirements for a future implementation, not a scheduled task.
+This deferral covers **modules** and the **platform**: a planned update is one update the owner approved, not permission for the next. Software on **managed devices** (classroom computers, players, and other on-site agents) keeps a channel-based automatic update model (#297, decision 4), as Classroom already uses, subject to: independently signed releases, whose release-authoring signing key neither the on-site node nor Ekklesia holds; Preview and Stable channels; installation outside services and active device use; verified rollback; administrator approval of new access requirements; and no arbitrary remote command execution. These are requirements for a future implementation, not a scheduled task.
 
 *Owner's addition, 2026-11-29 (#303):* administrators can adjust updates **per computer**: the update timing (days and times), still never during services or active use; the channel, **Stable or Preview** (release or pre-release); and **rollback** to the previously installed version, which stays installed for that purpose, as one deliberate action. Each computer shows its version, channel, update timing, and last result. Also, confirmed by the owner: room or group defaults; holding updates until a date, or pinning the current version; and an update history on each computer. **Switching back to Stable:** a computer that went onto Preview by mistake can be switched to Stable and return to Stable's version, even when that is older, but only behind a safeguard. Each release declares the oldest version a computer may safely return to from it: a small fix that leaves stored data and settings readable allows it; a release that changes too much, such as Classroom 0.3.0, does not. When a return is not safe, the computer stays where it is, says why, and waits for a Stable release that supersedes it (a fix forward). The same rule protects rollback. The exact safeguard is for the device-updates design.
 
@@ -620,7 +622,7 @@ there, and nothing here interrupts it. **Owner** is the repository that implemen
 | Exit criterion | State | What remains | Owner | Intended stage |
 | --- | --- | --- | --- | --- |
 | A responsive Dashboard design system exists | Met | — | — | — |
-| Settings is a real platform surface | Partly met: Settings, its hierarchy, Displays, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)), and so does Branding, with the church's name since General joined it (Stage 2.5a slice S4, [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md); [ADR 0129](../architecture/decisions/0129-settings-general-joins-branding.md)) and Email (slice S5, [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)); Settings → System shows the version, the modules, and whether backups and certificates are fine ([ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)) | The rest of Settings → System, and Discover's Installed page with module updates ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)) | Core | Stage 1 completion milestone, in Track A (below) |
+| Settings is a real platform surface | Partly met: Settings, its hierarchy, Displays, Navigation, Accounts and Roles & Access exist ([ADR 0061](../architecture/decisions/0061-settings-hierarchy-and-module-settings-routes.md)), and so does Branding, with the church's name since General joined it (Stage 2.5a slice S4, [ADR 0102 §9](../architecture/decisions/0102-stage-2-5a-installation-and-operational-setup.md); [ADR 0129](../architecture/decisions/0129-settings-general-joins-branding.md)) and Email (slice S5, [ADR 0107](../architecture/decisions/0107-dashboard-mail-settings.md)); Settings → System shows the version, the modules, and whether backups and certificates are fine ([ADR 0130](../architecture/decisions/0130-settings-system-reads-the-installation-report.md)) | The rest of Settings → System, with the platform's own update ([ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)), and Discover's Installed page with module updates ([ADR 0127](../architecture/decisions/0127-installed-modules-and-their-updates-are-one-page.md)) | Core | Stage 1 completion milestone, in Track A (below) |
 | Displays are globally owned and paired in Settings | Met: Settings → Displays and `/display/setup` ([ADR 0064](../architecture/decisions/0064-stage-1-shell-review-corrections.md), [ADR 0065](../architecture/decisions/0065-display-setup-phone-forms-and-drawer-scroll-lock.md)) | — | — | — |
 | Signage consumes displays instead of owning pairing identity | Partly met: pairing is in Settings → Displays, but Signage keeps its own roster and labels | Modules can read a display's platform identity and name ([#12](https://github.com/ZayinSoftware/Ekklesia/issues/12)) | Core | A shared Core capability for Track B's Signage work, delivered in a Core release first (§23) |
 | | | Signage selects existing platform displays and stops naming its own | Signage | Track B, Signage, once Core 0.2.12 is published (§23) |
@@ -647,7 +649,11 @@ runs **next in Track A, before Stage 2 resumes at M4** (§23). Its scope:
 
 It reuses Core's verified release, artifact-validation and migration infrastructure. All existing
 0.3.0 gates are unchanged. The platform's own update in Settings → System comes after the module
-installer.
+installer, in release 0.2.15 (the maintainer's decision of 2026-12-28,
+[ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)). A database user for each
+module comes before it in the same release, and Windowlight follows in 0.2.16. Before 0.2.15 is
+published, the owner updates between two test versions on a real server, with one update that is made to
+fail.
 
 ---
 
@@ -824,7 +830,7 @@ The architecture is decided in ADRs 0074–0081. The order of implementation, it
 
 Milestones M0–M3 are complete. Stage 2 **pauses before task 20** while Stage 2.5a and Stage 2.6 bring Ekklesia into real operational use at the church, then **resumes at M4** and completes M4–M9. No Stage 2 requirement is removed, weakened, or abandoned. Task 24a (the password security policy) is the one Stage 2 task moved forward, into Stage 2.5a; it needed only tasks 8 and 9, and it is complete (2026-11-30), before task 25. The 0.3.0 foundation release remains gated on Stage 2, Stage 2.5 (both parts), and the Signage compatibility requirements.
 
-*Updated 2026-12-01 (parallel tracks, §23):* once Stage 2.5a is complete and released, the rest of Stage 2 resumes at M4 as **Track A**, in parallel with **Track B**'s operational modules and supporting infrastructure, instead of waiting for Stage 2.6 to finish. *Updated 2026-12-25 (§23):* Track B starts earlier, once Core 0.2.11 is published. *Updated 2026-12-26 (§23):* 0.2.11 was never published, so that is 0.2.12, a pre-release, and Core's encryption tasks 50, 51 and 53 start with it, ahead of the rest of Track A.
+*Updated 2026-12-01 (parallel tracks, §23):* once Stage 2.5a is complete and released, the rest of Stage 2 resumes at M4 as **Track A**, in parallel with **Track B**'s operational modules and supporting infrastructure, instead of waiting for Stage 2.6 to finish. *Updated 2026-12-25 (§23):* Track B starts earlier, once Core 0.2.11 is published. *Updated 2026-12-26 (§23):* 0.2.11 was never published, so that is 0.2.12, a pre-release, and Core's encryption tasks 50, 51 and 53 start with it, ahead of the rest of Track A. *Updated 2026-12-28 (§23, [ADR 0160](../architecture/decisions/0160-people-and-roster-come-first-on-the-way-to-0-3-0.md)):* the rest of Track A no longer waits for Stage 2.5a. Which release carries which task, up to 0.3.0, is in the [Stage 2 implementation plan](../development/stage-2-implementation-plan.md#the-releases-up-to-030). The privacy work of [ADR 0154](../architecture/decisions/0154-privacy-is-a-property-of-the-platform.md) and the ADRs that follow it is part of Stage 2 too.
 
 ## Exit criteria
 
@@ -855,7 +861,7 @@ This stage closes the gap between a developer-built platform and a supportable i
 Stage 2.5 is carried out in two parts around the Stage 2 interruption:
 
 - **Stage 2.5a — Installation and operational setup** runs **now**, after Stage 2's M3. It produces a supported, repeatable installation for a single-human operational instance (Stage 2.6).
-- **Stage 2.5b — Governance establishment and protected-data activation** runs **after Stage 2 resumes and completes**, because it depends on M4–M9.
+- **Stage 2.5b — Governance establishment and protected-data activation** runs **as soon as the Stage 2 tasks it builds on are done** *(updated 2026-12-28, [ADR 0160](../architecture/decisions/0160-people-and-roster-come-first-on-the-way-to-0-3-0.md); before, after all of M9)*. It ends in the installation's own activation, and what waits for activation, such as invitations and public registration, comes after it.
 
 Every requirement below is marked **[2.5a]**, **[2.5b]**, or **[both]** (basic operational form in 2.5a, protected-data or governance form in 2.5b). Nothing in the original Stage 2.5 is removed. The [Stage 2 implementation plan](../development/stage-2-implementation-plan.md) (§5) records the same assignment against each requirement and its prerequisites.
 
@@ -977,6 +983,7 @@ Stage 2 builds encryption, the security audit, and deletion, but leaves turning 
 
   *Progress, 2026-12-02:* slice **S8a**, restore classification, is complete (Core PR #329, merged with `main`'s CI passing). After a restore, an acknowledgement now excuses only the expected loss of the newest records; a restored history that disagrees with the anchors stays a failure, and every limit on what Doctor reads fails closed. Core issue #331, which lifts those limits, must be resolved before the restore slice (S8). *(Resolved 2026-12-07: it is #59 on GitHub, closed by Core PR #123.)*
 - **[2.5b]** The audit signing key's fingerprint in the kit.
+- **[2.5b]** An encrypted copy of the audit's **entries**, not only their anchors, in at least one place off this server that it can add to and not delete from. One in the building and one outside it are recommended, and a cloud is never required. After 72 hours in which no place has every entry, protected information isn't opened. And a restore drill that brought back entries the backup didn't have. *Added 2026-12-28 at the maintainer's direction; designed in ADR 0155 §11.*
 - **[2.5b]** A key-set backup kept apart from data backups, including the destroyed-key ledger.
 - **[both]** Backup tooling with an inventory of every backup, a supported restore procedure, and restore drills. 2.5a: operational backups and a verified restore; 2.5b: the inventory, drills, and protected-data restore.
 - **[both]** Separate database roles for the API, migrations, and the audit. 2.5a: the installer provisions them; 2.5b: activation records them.
@@ -1020,7 +1027,7 @@ Stage 3 — Azure Production Foundation begins from **0.3.0** and continues on t
 
 # 7A. Stage 2.6 — Operational deployment, Devices and Production
 
-*Added 2026-11-29 by an approved, intentional stage reorder (#303).* It runs after Stage 2.5a. *Updated 2026-12-01 (§23):* it no longer comes before Stage 2 resumes at M4. Its module and infrastructure work (the Site Node and Fleet Agent, and Production) is part of **Track B**, which starts once Core 0.2.12 is published *(updated 2026-12-25 and 2026-12-26, §23)* and runs in parallel with Stage 2's M4 onward in **Track A**. Installing Ekklesia for a church, and moving its displays there, still waits until Stage 2.5a is complete. Settings → Devices is a shared Core capability, coordinated between the tracks and delivered through Core's releases. Stage numbers no longer give the execution order strictly during this planned interruption; §23 gives the order.
+*Added 2026-11-29 by an approved, intentional stage reorder (#303).* It runs after Stage 2.5a. *Updated 2026-12-01 (§23):* it no longer comes before Stage 2 resumes at M4. Its module and infrastructure work (the Site Node and Fleet Agent, and Production) is part of **Track B**, which starts once Core 0.2.12 is published *(updated 2026-12-25 and 2026-12-26, §23)* and runs in parallel with Stage 2's M4 onward in **Track A**. *Updated 2026-12-28 (§23, ADR 0160):* that work now comes after People, Roster and the other modules, and 0.3.0 doesn't wait for it. Installing Ekklesia for a church, and moving its displays there, still waits until Stage 2.5a is complete. Settings → Devices is a shared Core capability, coordinated between the tracks and delivered through Core's releases. Stage numbers no longer give the execution order strictly during this planned interruption; §23 gives the order.
 
 ## Goal
 
@@ -1029,9 +1036,9 @@ Bring Ekklesia into real operational use at the church now, instead of after the
 ## The interim installation
 
 - **Location.** The church's existing control server, as an **independent Docker Compose deployment**: dedicated containers, networks, and persistent volumes; its own PostgreSQL and object storage; resource limits; and its own backup, update, and rollback procedures. No dedicated VM, extra server, or hardware purchase is required. Restarting or upgrading Ekklesia must not interrupt existing AV operations unnecessarily. Sharing one physical machine is an accepted interim limitation.
-- **Private.** Reachable only on the church's local network and through a VPN. No public ingress or public Cloudflare Tunnel until the relevant Stage 2 requirements are complete. Browser certificates are publicly trusted, through DNS validation. All existing PostgreSQL and object-storage TLS requirements stay. Private DNS and routing let Signage displays and other authorized building devices reach their endpoints. Local-only deployment limits exposure; it does not replace security controls.
+- **Private.** Reachable only on the church's local network and through a VPN. No public ingress or public Cloudflare Tunnel until the conditions for one are met on that installation: ADR 0160 §3 lists them, and ADR 0161 decides how they are checked *(updated 2026-12-28)*. A tunnel by itself meets none of them. Browser certificates are publicly trusted, through DNS validation. All existing PostgreSQL and object-storage TLS requirements stay. Private DNS and routing let Signage displays and other authorized building devices reach their endpoints. Local-only deployment limits exposure; it does not replace security controls.
 - **Encrypted storage.** Every relevant local storage location is confirmed encrypted before the installation is used, whether the host detects it or it is independently verified at the storage layer or the hypervisor (Core ADR 0102, decision C1). This is this deployment's gate, not a rule in the installer for every installation.
-- **Single human.** Nobody but the owner uses the Dashboard during this stage. The existing platform-owner model suffices temporarily. Multi-user enrollment, governance, and keyholder work do not move forward; administrative recovery and owner retirement stay in M4. Volunteers keep using the existing AV controls. Managed devices keep their own independent credentials.
+- **Single human.** Nobody but the owner uses the Dashboard during this stage. The existing platform-owner model suffices temporarily. Multi-user enrollment, governance, and keyholder work do not move forward; administrative recovery and owner retirement stay in M4. *Updated 2026-12-28 (ADR 0160 §3):* once staff can have Accounts, and until the owner is retired, an installation has either those Accounts or a public Dashboard, not both. Volunteers keep using the existing AV controls. Managed devices keep their own independent credentials.
 - **Data.** Operational AV and Signage data only, apart from the minimum identity information the existing authentication needs. No protected module permissions, protected personal-data workflows, public registration, or invitations are enabled. No child-related data enters it, and Parent Call's current behaviour does not change.
 - **Modules.** Only reviewed first-party modules are installed, because modules remain trusted code. The migration runner's safety checks (database trust boundaries P3, complete 2026-12-01) refuse specific dangerous changes, but they are not isolation.
 - **Upgrade path.** The installation will later upgrade through M4–M9 and Stage 2.5b with its owner Account, operational data, module settings, device records, and audit history intact. It is recorded as a supported upgrade-path fixture for the owner-retirement and activation work; discarding and recreating it is not the normal upgrade procedure.
@@ -1075,7 +1082,7 @@ Before Stage 2.6 is complete:
 - A practical rollback procedure exists.
 - The existing Signage displays are moved over when ready.
 
-Stage 2 does not wait for this: it resumes at M4 in Track A once Stage 2.5a is complete and released (§23).
+Stage 2 does not wait for this, nor for Stage 2.5a's open checks *(updated 2026-12-28, §23)*.
 
 ## Dependencies on unfinished Stage 2 work
 
@@ -1979,7 +1986,7 @@ Unless a release-blocking requirement changes:
 
 1. **Stage 0 — Signage production** — complete
 2. **Stage 1 — Dashboard, UX, Settings, and Platform Management Foundation** — foundation implemented; remaining acceptance criteria pending (§5)
-3. **Stage 2 — Data, Identity, Authorization, and Security Foundations** — in progress: M0–M3 complete; resumes at M4 after Stage 2.5a
+3. **Stage 2 — Data, Identity, Authorization, and Security Foundations** — in progress: M0–M3 complete; resumes at M4 *(updated 2026-12-28)*
 4. **Stage 2.5 — Installer and Bootstrap** (carried out as 2.5a and 2.5b) — 2.5a in progress
    - **Stage 2.6 — Operational deployment, Devices and Production** (#303; its module work runs in Track B once Core 0.2.12 is published, in parallel with Stage 2's M4 onward; a church's own installation waits until 2.5a is complete)
 5. **Stage 3 — Azure Production Foundation**
@@ -2002,17 +2009,18 @@ This order can be changed intentionally, but downstream dependencies must be rev
 Stage numbers give **scope**; they no longer give **execution order**. Task numbers and milestone identifiers are unchanged. Work proceeds:
 
 1. Stage 2, M0–M3 — complete.
-2. Stage 2.5a — Installation and operational setup, including task 24a, moved forward (24a complete, 2026-11-30). It is **completed and released** before Track A begins, except Stage 2 tasks 50, 51 and 53, which begin once Core 0.2.12 is published, and the Dashboard module installer, which comes next *(updated 2026-12-26)*. Track B begins once Core 0.2.12 is published *(updated 2026-12-25 and 2026-12-26)*. Its current status is in the [Stage 2 implementation plan](../development/stage-2-implementation-plan.md).
+2. Stage 2.5a — Installation and operational setup, including task 24a, moved forward (24a complete, 2026-11-30). It is **completed and released** before Track A begins, except Stage 2 tasks 50, 51 and 53, which begin once Core 0.2.12 is published, and the Dashboard module installer, which comes next *(updated 2026-12-26)*. *Updated 2026-12-28:* the rest of Track A doesn't wait for it either. Its open checks stay due before a church uses an installation. Track B begins once Core 0.2.12 is published *(updated 2026-12-25 and 2026-12-26)*. Its current status is in the [Stage 2 implementation plan](../development/stage-2-implementation-plan.md).
 3. Two tracks, in parallel:
-   - **Track A — Core.** First the Stage 1 completion milestone, the Dashboard module installer (§5; moved up 2026-12-26, [ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)); then Stage 2 resumes at M4 and completes M4–M9; then Stage 2.5b (governance establishment and protected-data activation); the existing 0.3.0 release gates; then Stage 3.
-   - **Track B — operational modules and supporting infrastructure,** in this priority order:
+   - **Track A — Core.** First the Stage 1 completion milestone, the Dashboard module installer (§5; moved up 2026-12-26, [ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md)); after it, in the same milestone, the platform's own update from Settings → System in release 0.2.15 (added 2026-12-28, [ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)); Stage 2 from M4 on, beside and after those two; Stage 2.5b (governance establishment and protected-data activation) as soon as the tasks it builds on are done, with what waits for activation after it *(updated 2026-12-28, [ADR 0160](../architecture/decisions/0160-people-and-roster-come-first-on-the-way-to-0-3-0.md))*; the existing 0.3.0 release gates; then Stage 3.
+   - **Track B — operational modules and supporting infrastructure,** in this priority order *(changed 2026-12-28, ADR 0160: People and Roster come right after Signage)*:
      1. Signage
-     2. Site Node and Fleet Agent
-     3. Production
-     4. People
-     5. Roster, with the first version of Communications developed beside it (§3.3, decided 2026-12-27; neither's release waits for the other)
-     6. Calendar
-     7. Announcements
+     2. People
+     3. Roster
+     4. Calendar
+     5. Announcements
+     6. Communications: its first version is developed beside Roster (§3.3, decided 2026-12-27), and neither's release waits for the other
+     7. Site Node and Fleet Agent
+     8. Production
 4. Stages not named in either track keep their place in the canonical order above, after Stage 3. When they start relative to Track B is decided later.
 
 ### Parallel development tracks (decided 2026-12-01)
@@ -2022,16 +2030,16 @@ Operational module development no longer waits for all of Stage 2 to finish.
 - **When** *(updated 2026-12-25, Core ADR 0137, and 2026-12-26, Core ADR 0140)*:
   - **Module work, Track B, starts once Core 0.2.12 is published.** 0.2.11 was never published, and a pre-release counts. It does not wait for Stage 2.5a's open checks. Nothing here authorizes module implementation before that release.
   - **The open Stage 2.5a checks are due before the first real church installation goes into use.** §7 lists them. Until they are done, no installation holds a church's real data or runs its services, whatever modules are ready.
-  - **Track A is unchanged, except for three tasks and the module installer:** Stage 2 resumes at M4 once Stage 2.5a is complete and released. The Dashboard module installer comes before it, and doesn't wait for Stage 2.5a *(updated 2026-12-26, Core ADR 0143)*. Core's encryption tasks 50, 51 and 53, which People needs, start once Core 0.2.12 is published, and stay dormant in production until activation.
+  - **Track A doesn't wait for Stage 2.5a's open checks** *(updated 2026-12-28, Core ADR 0160)*. The Dashboard module installer comes first *(updated 2026-12-26, Core ADR 0143)*. Core's encryption tasks, which People needs, stay dormant in production until activation.
 - **What Track B builds against:**
   - the **latest published compatible Core release**, through the published `@ekklesia/*` SDK and capability contracts;
   - no divergent Core distribution, and no unpublished Core build in operational use;
   - no bypassing of release verification. Core releases come only from the release workflow and its package proofs.
 - **Shared Core capabilities** that a Track B item needs are **coordinated between the tracks.** Settings → Devices, for the Site Node, Fleet Agent and Production, is one. Each is designed by its own accepted ADR in Core, delivered in a Core release, and then consumed by the module, never copied into it. Stage 2.6's requirement for an accepted Devices ADR before implementation stands.
 - **Order within Track B:**
-  - People must precede Roster.
+  - People must precede Roster: a Roster that builds on People is released after it.
   - The other items follow the priority order, and may overlap where capacity allows.
-- **Protected data:** protected-data activation requirements are unchanged. Development and testing with synthetic data may precede Stage 2.5b's activation; protected operational use may not. People, Roster and any other module holding protected personal data run on real people's data only after activation.
+- **Protected data:** protected-data activation requirements are unchanged. Development and testing with synthetic data may precede Stage 2.5b's activation; protected operational use may not. People, Roster and any other module holding protected personal data run on real people's data only after activation, and only when every check that applies has passed on that installation: the installation's own, the module's, the workflow's, governance, privacy, and the independent security review *(2026-12-28, Core ADR 0160 §2)*. A published release never opens anything by itself. **Core 0.2.22 is the earliest release a church's staff could use with real people's information, and 0.2.23 the one to plan with.**
 - **Unchanged:** Stage 2.6's goal, operational acceptance and exit criteria, now met through Track B, with Settings → Devices from Core.
 
 **Development concurrency, corrected 2026-12-04** (ADR 0106). The two tracks mean that Core and modules are developed concurrently after Stage 2.5a. They do not limit the project to two implementation pull requests at a time, and ADR 0102's cap of two open slices is withdrawn.
@@ -2047,7 +2055,7 @@ Operational module development no longer waits for all of Stage 2 to finish.
 
 This is not authorization to begin Stage 2.6 module implementation before Core 0.2.12 is published *(updated 2026-12-25, Core ADR 0137, and 2026-12-26, Core ADR 0140)*. The two tracks start separately:
 
-- **Track A:** Core, beginning with Stage 2 M4, once Stage 2.5a is complete and released. Stage 2 tasks 50, 51 and 53 begin earlier, once Core 0.2.12 is published, and so does the Dashboard module installer (Core ADR 0143).
+- **Track A:** Core, with the Dashboard module installer (Core ADR 0143) and Stage 2 tasks 50, 51 and 53 since Core 0.2.12, and the rest of Stage 2 from M4 on since 2026-12-28 (Core ADR 0160).
 - **Track B:** operational modules and their supporting infrastructure, beginning with Signage, once Core 0.2.12 is published.
 
 ---

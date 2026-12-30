@@ -1,0 +1,15 @@
+{
+  "name": "@ekklesia/setup-connector",
+  "version": "0.0.0",
+  "type": "module",
+  "dependencies": {
+    "@ekklesia/core": "workspace:*",
+    "@ekklesia/setup-link": "workspace:*"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "ekklesia": {
+    "layer": "app"
+  }
+}

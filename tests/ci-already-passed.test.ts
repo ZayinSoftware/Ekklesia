@@ -28,7 +28,7 @@ import { repositoryRoot } from "./release-test-support.ts";
 const GUARD = "needs.queue-reuse.outputs.reuse != 'true'";
 const REUSED = "needs.queue-reuse.outputs.reuse == 'true'";
 /** The required checks that only judge their parts, which run after the decision themselves. */
-const AGGREGATES = ["installer", "storage-encryption"];
+const AGGREGATES = ["verify", "installer", "storage-encryption"];
 
 interface Step {
   id?: string;
@@ -127,6 +127,10 @@ describe("the workflow takes the verdict only from the decision", () => {
     expect(jobs["storage-encryption"]?.if).toBe("always()");
     expect(needsOf(jobs["storage-encryption"] as Job)).toEqual(["storage-part"]);
     expect(needsOf(jobs["storage-part"] as Job)).toEqual([QUEUE_REUSE_JOB]);
+    // `verify` likewise, through the parts of its gate.
+    expect(jobs.verify?.if).toBe("always()");
+    expect(needsOf(jobs.verify as Job)).toEqual(["verify-part"]);
+    expect(needsOf(jobs["verify-part"] as Job)).toEqual([QUEUE_REUSE_JOB]);
   });
 
   it("runs every step of every other job unless the decision said `true`, and then only says so", async () => {

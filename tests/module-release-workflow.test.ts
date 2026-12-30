@@ -48,6 +48,8 @@ const jobOf = async (name: string) => {
   if (job === undefined) throw new Error(`no job ${name}`);
   return job;
 };
+/** The environment of a job that holds no secret: the approval's, or none. */
+const waits = (name: string) => (APPROVALS.includes(name) ? "release" : undefined);
 /** Where the only step whose script or action matches stands in its job. */
 function at(job: Job, wanted: string | RegExp): number {
   const found = job.steps.flatMap((step, index) => {
@@ -69,9 +71,9 @@ const ATTEST = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6";
 const FETCH_TOOL = "bash ci/fetch-platform.sh ci/release-tool.env build/release-tool";
 const VERIFIER = 'node "$AUTHORIZATION" acquire';
 const phase = (name: string) => new RegExp(`release\\.py" ${name}\\b`, "u");
-/** The jobs that hold the release App's token, and with `authorize` the ones that need approval. */
+/** The jobs that hold the release App's token, and the ones that wait for the maintainer (ADR 0159). */
 const WRITERS = ["record", "finalize", "abandon"];
-const APPROVED = ["record", "authorize", "finalize", "abandon"];
+const APPROVALS = ["approve", "approve-abandon"];
 
 describe("the release workflow every first-party module runs", () => {
   it("is started only by hand, never overlaps, and is never cancelled part way", async () => {
@@ -100,10 +102,13 @@ describe("the release workflow every first-party module runs", () => {
       Object.fromEntries(Object.entries(jobs).map(([name, job]) => [name, job.permissions])),
     ).toEqual({
       prepare: { ...read, checks: "read", actions: "read" },
+      approve: {},
       record: read,
       verify: read,
       authorize: { ...read, "id-token": "write", attestations: "write" },
       finalize: read,
+      "check-abandon": { ...read, actions: "read" },
+      "approve-abandon": {},
       abandon: read,
     });
   });
@@ -112,7 +117,7 @@ describe("the release workflow every first-party module runs", () => {
     const { jobs } = await workflow();
     for (const [name, job] of Object.entries(jobs)) {
       const writes = WRITERS.includes(name);
-      expect(job.environment, name).toBe(APPROVED.includes(name) ? "release" : undefined);
+      expect(job.environment, name).toBe(writes ? "release-app" : waits(name));
       const holding = job.steps.filter((step) => JSON.stringify(step).includes("secrets."));
       expect(holding.map((step) => step.uses, name)).toEqual(writes ? [MINT] : []);
       if (!writes) {
@@ -129,6 +134,36 @@ describe("the release workflow every first-party module runs", () => {
       expect(using, name).toHaveLength(1);
       expect(using[0]?.env?.RELEASE_TOKEN).toBe(APP_TOKEN);
       expect(using[0]?.run).toMatch(phase(name));
+    }
+  });
+
+  it("asks the maintainer once, after everything is proven and before anything is written or signed", async () => {
+    const { jobs } = await workflow();
+    const needs = (name: string) => [jobs[name]?.needs ?? []].flat();
+    for (const name of ["record", "verify", "authorize", "finalize"]) {
+      expect(needs(name), name).toContain("approve");
+      expect(needs(name), name).not.toContain("approve-abandon");
+    }
+    expect(needs("approve")).toEqual(["prepare"]);
+    expect(needs("abandon")).toEqual(["approve-abandon"]);
+    expect(needs("approve-abandon")).toEqual(["check-abandon"]);
+    // An approval holds nothing and runs nothing of the module's: the environment is all it is for.
+    for (const name of APPROVALS) {
+      const job = jobs[name] as Job;
+      expect(job.permissions).toEqual({});
+      expect(JSON.stringify(job)).not.toMatch(/secrets\.|vars\.|github\.token/u);
+      for (const step of job.steps) {
+        expect(step.uses, step.name).toBeUndefined();
+        expect(step.run, step.name).toMatch(/^echo ".*"$/u);
+      }
+    }
+    // The settings those two environments need are the maintainer's to make, so the guide names both.
+    const guide = await readFile(
+      path.join(repositoryRoot, "docs/module-development/releasing.md"),
+      "utf8",
+    );
+    for (const environment of ["`release`", "`release-app`"]) {
+      expect(guide).toContain(`| Environment ${environment} |`);
     }
   });
 
@@ -277,30 +312,52 @@ describe("the release workflow every first-party module runs", () => {
       Object.fromEntries(Object.entries(jobs).map(([name, job]) => [name, job.needs])),
     ).toEqual({
       prepare: undefined,
-      record: "prepare",
-      verify: ["prepare", "record"],
-      authorize: ["prepare", "record", "verify"],
-      finalize: ["prepare", "record", "verify", "authorize"],
-      abandon: undefined,
+      approve: "prepare",
+      record: ["prepare", "approve"],
+      verify: ["prepare", "approve", "record"],
+      authorize: ["prepare", "approve", "record", "verify"],
+      finalize: ["prepare", "approve", "record", "verify", "authorize"],
+      "check-abandon": undefined,
+      "approve-abandon": "check-abandon",
+      abandon: "approve-abandon",
     });
     expect(jobs.prepare?.if).toBe("${{ !inputs.abandon }}");
-    expect(jobs.record?.if).toBe(
+    expect(jobs.approve?.if).toBe(
       "needs.prepare.outputs.mode == 'release' && github.ref == 'refs/heads/main'",
     );
     // No condition of their own: GitHub skips each when a job it needs was skipped or failed.
-    for (const name of ["verify", "authorize", "finalize"]) {
+    for (const name of [
+      "record",
+      "verify",
+      "authorize",
+      "finalize",
+      "approve-abandon",
+      "abandon",
+    ]) {
       expect(jobs[name]?.if, name).toBeUndefined();
     }
-    expect(jobs.abandon?.if).toBe("${{ inputs.abandon && github.ref == 'refs/heads/main' }}");
-    expect(jobs.abandon?.steps[0]?.if).toBe("${{ inputs.dry_run }}");
-    expect(jobs.abandon?.steps[0]?.run).toContain("exit 1");
+    // An abandon is refused, a dry run among them, before the maintainer is asked and with a token
+    // that can only read.
+    const checked = jobs["check-abandon"] as Job;
+    expect(checked.if).toBe("${{ inputs.abandon && github.ref == 'refs/heads/main' }}");
+    inOrder(checked, FETCH_TOOL, phase("check-abandon"));
+    const check = checked.steps[at(checked, phase("check-abandon"))];
+    expect(check?.if).toBeUndefined();
+    expect(check?.env).toMatchObject({
+      RELEASE_TOKEN: "${{ github.token }}",
+      RELEASE_DRY_RUN: "${{ inputs.dry_run }}",
+    });
   });
 
   it("trusts what an earlier job handed on only at the digest that job reported", async () => {
-    const digest = "${{ needs.prepare.outputs.release_manifest_sha256 }}";
-    expect((await jobOf("prepare")).outputs?.release_manifest_sha256).toBe(
-      "${{ steps.seal.outputs.release_manifest_sha256 }}",
-    );
+    const digests = {
+      RELEASE_MANIFEST_SHA256: "${{ needs.prepare.outputs.release_manifest_sha256 }}",
+      RELEASE_NOTES_SHA256: "${{ needs.prepare.outputs.release_notes_sha256 }}",
+    };
+    expect((await jobOf("prepare")).outputs).toMatchObject({
+      release_manifest_sha256: "${{ steps.seal.outputs.release_manifest_sha256 }}",
+      release_notes_sha256: "${{ steps.seal.outputs.release_notes_sha256 }}",
+    });
     for (const [name, call] of [
       ["record", phase("record")],
       ["verify", phase("verify")],
@@ -309,7 +366,7 @@ describe("the release workflow every first-party module runs", () => {
       ["finalize", phase("finalize")],
     ] as const) {
       const job = await jobOf(name);
-      expect(job.steps[at(job, call)]?.env?.RELEASE_MANIFEST_SHA256, `${call}`).toBe(digest);
+      expect(job.steps[at(job, call)]?.env, `${call}`).toMatchObject(digests);
     }
     const finalize = await jobOf("finalize");
     expect(finalize.steps[at(finalize, phase("finalize"))]?.env).toMatchObject({

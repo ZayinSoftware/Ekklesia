@@ -1222,19 +1222,63 @@ owner's alone**, through the one owner gate, behind the cross-site refusal, and 
 | --- | --- |
 | `version`, `channel` | The build (ADR 0082): a release's version, or a development build's with its revision, and which it is. |
 | `modules` | Each installed module's `id`, `name`, `version`, `state` (`running`, `disabled` or `blocked`, as this process left it) and `restartRequired`, by name. |
-| `backups` | `state`: `ok`, `attention`, `not-set-up` or `not-reported`; `lastSuccessAt` when a backup has succeeded. |
+| `backups` | `state` (below); `problem`, `backup` or `check`, with `failed` and `overdue`; `lastSuccessAt` when a backup has succeeded. |
 | `certificates` | `state`: `ok`, `attention` or `not-reported`; `validUntil`, the earliest expiry, when known. |
+| `setup` | Whether this server opens the guided setup for an owner who asks here ([below](#opening-the-guided-setup)). |
 
-The two states come from Core's `installationSystemSummary`, which reads the installer's report with
-Doctor's own checks (`backup.recent`, `certificates.internal`, `certificates.public`), so System never
-says something Doctor doesn't. The API reads the report named by `EKKLESIA_INSTALLATION_REPORT_FILE`
-on each request, mounted read-only by the installer; with none, both are `not-reported`, and an
-unreadable one is `attention`. Nothing of the report itself, no reason, path or run, is in the answer.
+**The six states of backups** (ADR 0135 §9). Only a backup that was restored once to check it protects
+the installation:
+
+| `state` | Means |
+| --- | --- |
+| `not-set-up` | There is no backup place. |
+| `place-set` | There is one, and no backup has started. |
+| `first-running` | The first backup is being made, has not been checked yet, or waits for that copy (below), which takes a few minutes. |
+| `backed-up` | The newest backup succeeded and is recent, a backup was restored to check it, and a copy of an audit checkpoint is beside it. A restore stops without one. |
+| `failed` | The newest backup, or the newest check of one, failed. |
+| `overdue` | No backup, or no check of one, has succeeded for longer than it may. |
+
+`not-reported` and `unreadable` say nothing about backups: there is no report, as in a manual
+deployment, or there is one that can't be read.
+
+Both parts come from Core's `installationSystemSummary`, which reads the installer's report as Doctor
+does. One function, `backupStanding`, judges backups for System and for Doctor's `backup.recent`, and
+certificates are judged by Doctor's own checks (`certificates.internal`, `certificates.public`), so
+System never says something Doctor doesn't. The API reads the report named by
+`EKKLESIA_INSTALLATION_REPORT_FILE` on each request, mounted read-only by the installer; with none,
+both are `not-reported`, and with an unreadable one backups are `unreadable` and certificates
+`attention`. Nothing of the report itself, no reason, path or run, is in the answer.
 A failure to read the module records is `503 INSTALLATION_SYSTEM_READ_FAILED`.
 
 `apps/api/tests/installation-system-routes.test.ts` covers each answer, and
 `installation-http.integration.ts` the real composition; the shell's `system-settings.test.tsx` covers
 the page.
+
+### Opening the guided setup
+
+A platform owner can have the server open its guided setup from the Dashboard (ADR 0135 §8).
+
+`POST /api/v1/installation/setup` takes `{"password"}`, the owner's own again, and answers `202` with
+the request's `id`. `GET /api/v1/installation/setup/:id` answers `{"state":"waiting"}`,
+`{"state":"failed"}`, or `{"state":"opened","link","code"}`, where `link` is `code`'s own. Only the
+owner who asked is told, and only until somebody has used the code or a newer request replaces it.
+
+| Refused with | When |
+| --- | --- |
+| `400 INVALID_REQUEST` | The body is anything but a password. |
+| `403 AUTHORIZATION_DENIED` | Not an active platform owner, or not from the Dashboard's own origin. |
+| `403 PASSWORD_WRONG` | Five of these in 15 minutes, and the account waits: `429 TOO_MANY_TRIES`. |
+| `409 SETUP_UNAVAILABLE` | This server doesn't listen: a manual deployment, or one installed before. |
+| `503 SETUP_REQUEST_FAILED` | The request could not be recorded in the audit, or left for the server. |
+
+`settings.setup.open` is recorded before the server is asked, and for a refused password with its
+reason, never with anything typed. The API leaves an empty file named by the request's `id` in
+`EKKLESIA_SETUP_DIR`'s `asked`, and reads `told`, which only root writes; `deploy/ekklesia-setup`'s
+`dashboard` does the rest ([deployment](../../deploy/README.md)). It gives the API no way to answer for
+the owner: the setup's page asks for the password or the recovery kit again for what it does.
+
+`apps/api/tests/installation-setup-routes.test.ts`, `core/tests/setup-opener.test.ts` and
+`tests/installer-setup.test.ts` cover the three sides.
 
 ## Outbound email
 
