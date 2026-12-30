@@ -498,14 +498,18 @@ security fixes from the maintainer's private register.
   [privacy plan's gates](../architecture/privacy/implementation-plan.md#when-real-information-may-go-in) have to be
   met on that installation.
 - **0.2.16's first parts of 26a and 26d** need neither 21a nor recovery (25): the sign-in asked for again
-  before the critical changes that ADR 0165 names, and authenticator-app and recovery codes. What needs them comes
-  with 0.2.18 and 0.2.19.
-- **The Dashboard's public address:** no installation gets a new one until ADR 0161 is built and its
-  conditions are met there. One that is public already is the only exception (ADR 0160 §3 has its exact
-  limits), and it ends with 0.2.16: from then on it meets the same conditions, or closes. Until 27b, an
-  installation has either a public Dashboard with the owner's Account alone, or staff Accounts and a
-  private one. A public name that answers nothing but the pages behind links in emails isn't the Dashboard, and has
-  conditions of its own ([ADR 0171](../architecture/decisions/0171-links-in-emails-without-an-account.md) §9). What is tested:
+  before the critical changes that [ADR 0165](../architecture/decisions/0165-the-sign-in-is-asked-for-again-before-critical-changes.md)
+  names, and authenticator-app and recovery codes. What needs them comes with 0.2.18 and 0.2.19.
+- **The Dashboard's public address:** no installation gets a new one until
+  [ADR 0161](../architecture/decisions/0161-when-the-dashboard-may-have-a-public-address.md) is built and its
+  conditions are met there. That ADR has the order of the work: first the routes that answer without a sign-in,
+  app codes, and the sign-in asked for again; then the conditions in Core, the public address beside the inside
+  one in the installer, and setup's pages. Its last pull request ends the refusal. One that is public already
+  is the only exception (ADR 0160 §3 has its exact limits), and it ends with 0.2.16: from then on it meets the
+  same conditions, or closes. Until 27b, an installation has either a public Dashboard with the owner's
+  Account alone, or staff Accounts and a private one. A public name that answers nothing but the pages behind
+  links in emails isn't the Dashboard, and has conditions of its own
+  ([ADR 0171](../architecture/decisions/0171-links-in-emails-without-an-account.md) §9). What is tested:
   - **With 0.2.14,** the installer's own tests, with stand-ins for Cloudflare and for the certificate
     authority: an installation that is recorded as public goes on through every way in, and a restore opens at
     exactly its names. Another name, a private installation that becomes public, a private one's backup restored
@@ -531,7 +535,7 @@ security fixes from the maintainer's private register.
   | --- | --- | --- |
   | **56b**, first part, 0.2.22 | 34, for the addresses that enrollment stores | Its first part covers the columns that exist then, and needs only 51. Its test fails when any task, 31 and 34 included, adds a plaintext personal column that isn't in the register |
   | **35**, first part, 0.2.23 | 34 | Its first part offers the steps to an Account from an accepted invitation (32), as ADRs 0075 §6 and 0079 §5 already say. After public registration they come with 34 |
-  | **29 and 30**, 0.2.18, and all of enrollment after them | 26d | They need 26d's first part and the administrator's removal, not passkeys. ADR 0131 is still Proposed, and says so in §13 before it is accepted. The one-time link for staff changes ADRs 0079 and 0083 §2: a decision of its own |
+  | **29 and 30**, 0.2.18, and all of enrollment after them | 26d | They need 26d's first part and the administrator's removal, not passkeys (ADR 0131 §13). The one-time link for staff changes ADRs 0079 and 0083 §2: a decision of its own |
   | **37 and 38**, 0.2.20 | 27b | Built before it, and refused in production until 27b and activation. That changes ADR 0078's order: a decision of its own |
 
 - **What stays refused in production, whatever the numbers say:** invitations and public registration until
@@ -1678,7 +1682,8 @@ enrollable through `admin:enroll-initial`.
   assertion with user verification. Governance credentials themselves are task 26b's.
 - **In two parts (ADR 0160):** the first, with ADR 0165, asks for the sign-in again before critical
   changes, for the owner too. It needs neither 21a nor recovery (25), and comes with 0.2.16. The rest
-  follows both, and adds to the first without replacing it.
+  follows both, and adds to the first without replacing it. An answer to the first never counts for the
+  step-up above (ADR 0165 §5).
 - **Areas:** `core/src/identity/`, `apps/api/src/`.
 - **Needs:** tasks 21a and 25.
 - **Database:** none, or a session-creation timestamp if Better Auth's is unsuitable.
@@ -1744,10 +1749,12 @@ enrollable through `admin:enroll-initial`.
     seam, and the rule that no password shorter than 15 ever stands without a second step;
   - single-use app codes, the sign-in path tripwire, the administrator's removal, the terminal reset's
     explicit option, the audit actions, and what rotation and compromise recovery do to second steps.
-- **Several pull requests,** for example: app codes, recovery codes, the minimum and the
-  short-password rule; passkeys; the administrator's removal and the terminal option.
-- **The first part (ADR 0160)** is app codes and recovery codes, required for the owner while the
-  Dashboard has a public address (ADR 0161). It needs only 24a, and comes with 0.2.16.
+- **In three parts (ADR 0131 §13):**
+  1. app codes, recovery codes, the minimum, the short-password rule and the terminal option, with 0.2.16. It
+     needs only 24a and 26a's first part. The owner needs it while the Dashboard has a public address
+     (ADR 0161);
+  2. the administrator's removal, with 0.2.18;
+  3. passkeys, with 0.2.19.
 - **Areas:** `core/src/identity/`, `core/src/audit/`, `core/src/cli/`, `apps/api/src/`, the shell's
   Your account, `core/src/diagnostics/` (the clock check).
 - **Needs:** tasks 21 (the permission that manages Accounts), 21a (the WebAuthn library and protected
@@ -1757,7 +1764,7 @@ enrollable through `admin:enroll-initial`.
 - **Tests:** ADR 0131 §14.
 - **Ships separately:** yes, each pull request. Tasks 29–34 (enrollment) come after its first part and the
   administrator's removal, so they offer two-step from their first version. Passkeys add to it
-  (ADR 0160; ADR 0131 §13, still Proposed, says so before it is accepted).
+  (ADR 0131 §13).
 
 #### 27. The cutover, in two pull requests
 

@@ -158,6 +158,7 @@ async function applyCoreMigrations(database: RestrictedDatabase): Promise<void> 
       "core:0026_security_audit_mail_applied",
       "core:0027_password_reset_stored_hashed",
       "core:0028_encryption_keys",
+      "core:0029_installation_time_zone",
     ]);
     await applyModuleMigrations({
       aggregate,

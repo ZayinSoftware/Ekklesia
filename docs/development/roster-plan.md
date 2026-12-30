@@ -50,6 +50,7 @@ is built around it.
 | **T5** | An empty test page in a box on the pilot church's real website and in its app. **Needs the maintainer** | Step 17 |
 | **T6** | The same page's sandbox in older phones and in the browsers of apps | Step 17 |
 | **T7** | A PDF made without a browser on the server, with names in many scripts | Step 18 |
+| **T8** | Two public names on one way in, on each of 0161's three ways: does the gate tell them apart, and does closing one leave the other's connections alone? | Step 12 |
 
 ## 3. The steps
 
@@ -69,7 +70,7 @@ the Core release it names. Everything is built and shown with made-up people.
 | **9** | Roster | Ministries, positions, the month as a draft, regular turns, warnings, publishing, one volunteer's month, days away | 2, 3, 4, 5 | 0.2.19 |
 | **10** | Roster | The email, as blocks, with **the most that it may hold** (0171 §7) | 7, 8, 9 | 0.2.19 |
 | **11** | Roster | The printed page | 8, 9 | 0.2.19 |
-| **12** | Core | **Links:** the public name, the secret, the code, the page, the limits, how links end, and Settings (0171 §2 to §6, §8 to §12). Public events may bring the public name earlier (0.2.17) | 7, 8, 0161 built, T1 to T3 | 0.2.20 |
+| **12** | Core | **Links:** the public name, the secret, the code, the page, the limits, how links end, and Settings (0171 §2 to §6, §8 to §12). Public events may bring the public name earlier (0.2.17) | 7, 8, 0161 built, T1 to T3, T8 | 0.2.20 |
 | **13** | Core, Roster | **Answers:** the ticket, the answer with its entry, and "I can't make it", for one task, a date or several, with the spots marked and those told who plan (0171 §7) | 10, 12 | 0.2.20 |
 | **14** | People | **One's own choices** through a link, inside what the church allows (0171 §7) | 4, 13 | 0.2.20 |
 | **15** | Core, People | **A guardian's answers** through a link: the one exception, with its own switch (0171 §7a, 0169 §5) | 6, 14 | 0.2.21 |
@@ -111,8 +112,8 @@ Each line waits for the ones above it:
 
 ## 4. Before anything is built
 
-1. ADRs 0169 to 0172 (pull request #452) and 0174 (#454) are accepted by the maintainer. They wait for the pull requests of 0161 (#432) and 0162
-   (#448). 0148 and 0150 are on `main` as proposed, and steps 7, 10 and 12 begin only when they are accepted.
+1. ADRs 0169 to 0172 (pull request #452) and 0174 (#454) are accepted by the maintainer. They wait for the pull request of 0162 (#448). 0148 and 0150
+   are on `main` as proposed, and steps 7, 10 and 12 begin only when they are accepted.
 2. The repositories for People and Roster exist, made from the module template, with the same rules as the others. **Done.**
 3. The tracking issue for this plan exists, with the steps of §3 as its list (Stage 2 plan, §9). Each step is then a pull request of its own, or a
    few.

@@ -26,7 +26,7 @@
 
 - **Leaves unchanged:** no module's route answers without a sign-in (0161 §7). Nothing `sensitive` or `safeguarding` gets such a page, and nothing
   about children except what 0169 allows.
-- Waits for 0161 and for 0169 to 0172, which are in review.
+- Waits for 0169 to 0172, which are in review.
 
 ## Context
 
