@@ -9,6 +9,8 @@
     dates (option B), which needs the installer's report in the API, not version and modules alone.
   - **Amended by [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md) (2026-12-25):** the
     Backups card and the route's `state` have six states in place of the first three (§1, §3).
+  - **Amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md) (2026-12-28), once it
+    is built:** System also updates the platform, and shows the update's state and a history (§1, §3).
 - Date: 2026-12-20
 - **Amends [0102](0102-stage-2-5a-installation-and-operational-setup.md) §3** ("Doctor reads a copy
   the installer writes for it": the API reads it too) **and §16** (where slice S10c mounted that copy:

@@ -1408,18 +1408,32 @@ check(
   ),
   "the phone header keeps the menu in reach after scrolling, with no horizontal overflow",
 );
-const scrolledTo = await evaluate("scrollY");
-await evaluate(`${selector("mobile-navigation-trigger")}.click()`);
+// ADR 0065: the page behind the open drawer is locked where it was, and only the drawer scrolls. Read
+// in the same moment as the click that opens it: while the page is still being told what to show, a
+// line that arrives above moves the scroll position, so that what is on the screen stays where it is,
+// and that is not the lock's doing (#61).
+const lock = await evaluate(`(async () => {
+  const before = scrollY;
+  ${selector("mobile-navigation-trigger")}.click();
+  // The page draws a click at once, before anything else it is waiting for.
+  await Promise.resolve();
+  const root = getComputedStyle(document.documentElement);
+  return {
+    drawer: Boolean(${selector("navigation-drawer")}),
+    moved: scrollY - before,
+    overflow: root.overflowY,
+    overscroll: root.overscrollBehaviorY,
+  };
+})()`);
+const locked =
+  lock.drawer && lock.moved === 0 && lock.overflow === "hidden" && lock.overscroll === "none";
+check(
+  locked,
+  `opening the phone drawer locks the page behind it in place${locked ? "" : `: ${JSON.stringify(lock)}`}`,
+);
 await waitFor(
   `${selector("navigation-drawer")}?.querySelector('[data-testid="select-settings-system"]')`,
   "Settings in the phone drawer",
-);
-// ADR 0065: the page behind the open drawer is locked where it was, and only the drawer scrolls.
-check(
-  await evaluate(
-    `getComputedStyle(document.documentElement).overflowY === "hidden" && getComputedStyle(document.documentElement).overscrollBehaviorY === "none" && scrollY === ${Number(scrolledTo)}`,
-  ),
-  "opening the phone drawer locks the page behind it in place",
 );
 await evaluate(`${selector("select-settings-system")}.click()`);
 check(

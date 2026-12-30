@@ -72,6 +72,7 @@ const ADMINISTRATOR: DashboardSettings = {
     { available: true, id: "signage", name: "Signage" },
   ],
   sections: ["branding", "displays", "discover", "system"],
+  updates: 0,
 };
 
 const DEVICES = [
@@ -142,12 +143,13 @@ async function settle(): Promise<void> {
 
 /** What `GET /api/v1/installation/system` answers the owner: a release, with nothing to worry about. */
 const SYSTEM = {
-  backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "ok" },
+  backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "backed-up" },
   certificates: { state: "ok", validUntil: "2027-03-01T00:00:00Z" },
   channel: "release",
   modules: [
     { id: "signage", name: "Signage", restartRequired: false, state: "running", version: "0.3.0" },
   ],
+  setup: false,
   version: "0.2.11",
 };
 
@@ -361,6 +363,7 @@ describe("the Settings landing page", () => {
         access: NO_SETTINGS_ACCESS,
         modules: [{ available: true, id: "signage", name: "Signage" }],
         sections: [],
+        updates: 0,
       },
     });
     await settle();
@@ -381,7 +384,7 @@ describe("the Settings landing page", () => {
 
   it("says plainly when there is nothing for this person to change", async () => {
     await render("/settings", {
-      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: [] },
+      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: [], updates: 0 },
     });
 
     expect(query("settings-home")?.textContent).toContain(
@@ -412,11 +415,8 @@ describe("the platform sections", () => {
     const { history, titles } = await render("/settings/discover");
 
     expect(history.entries).toEqual(["/settings/discover"]);
-    expect(query("settings-discover-browse")?.querySelector("h1")?.textContent).toBe(
-      "Discover modules",
-    );
-    expect(query("settings-discover-browse")?.textContent).toContain("Find and install modules.");
-    expect(titles.at(-1)).toBe("Discover modules");
+    expect(query("settings-discover-browse")?.querySelector("h1")?.textContent).toBe("Discover");
+    expect(titles.at(-1)).toBe("Discover");
     // Discover is the current page; it is not a parent of some separate Browse page.
     expect(current()).toEqual(["select-settings-discover"]);
     expect(query("select-settings-discover")?.getAttribute("href")).toBe("/settings/discover");
@@ -446,15 +446,24 @@ describe("the platform sections", () => {
     expect(query("select-settings-general")).toBeNull();
   });
 
-  it("has Installed and Updates — and no Browse — beneath Discover, each speaking of modules", async () => {
+  it("respells the earlier /settings/discover/updates in place, as Installed (ADR 0127)", async () => {
+    const { history } = await render("/settings/discover/updates?return=%2Fsignage");
+
+    expect(history.entries).toEqual(["/settings/discover/installed?return=%2Fsignage"]);
+    expect(query("settings-discover-installed")).not.toBeNull();
+    expect(current()).toEqual(["select-discover-installed"]);
+    // Nothing links to the alias.
+    expect(container.querySelector('a[href^="/settings/discover/updates"]')).toBeNull();
+  });
+
+  it("has Installed alone beneath Discover", async () => {
     const { history } = await render("/settings/discover");
 
     const children = required("discover-subnavigation");
     const views = [...children.querySelectorAll("a")];
-    expect(views.map((view) => view.textContent)).toEqual(["Installed", "Updates"]);
+    expect(views.map((view) => view.textContent)).toEqual(["Installed"]);
     expect(views.map((view) => view.getAttribute("href"))).toEqual([
       "/settings/discover/installed",
-      "/settings/discover/updates",
     ]);
     // Children: text only, marked as children, and listed beneath Discover by name.
     expect(children.getAttribute("aria-label")).toBe("Discover");
@@ -467,24 +476,34 @@ describe("the platform sections", () => {
 
     await click(required("select-discover-installed"));
     expect(query("settings-discover-installed")?.querySelector("h1")?.textContent).toBe(
-      "Installed modules",
+      "Installed",
     );
     // The child is the current page and Discover is marked as its parent, never also current.
     expect(current()).toEqual(["select-discover-installed"]);
     expect(required("select-settings-discover").dataset.navAncestor).toBe("");
-    await click(required("select-discover-updates"));
-    expect(query("settings-discover-updates")?.querySelector("h1")?.textContent).toBe(
-      "Module updates",
-    );
     await click(required("select-settings-discover"));
     expect(current()).toEqual(["select-settings-discover"]);
     expect(required("select-settings-discover").dataset.navAncestor).toBeUndefined();
     expect(history.entries).toEqual([
       "/settings/discover",
       "/settings/discover/installed",
-      "/settings/discover/updates",
       "/settings/discover",
     ]);
+  });
+
+  it("says how many updates there are beside Installed, or beside Discover while that is hidden", async () => {
+    const settings: DashboardSettings = { ...ADMINISTRATOR, updates: 2 };
+    await render("/settings/discover", { settings });
+    expect(query("select-settings-discover-count")).toBeNull();
+    expect(required("select-discover-installed-count").textContent).toBe("2");
+    expect(required("select-discover-installed").textContent).toBe("Installed2, 2 updates");
+    await click(required("select-settings-branding"));
+    expect(required("select-settings-discover-count").textContent).toBe("2");
+
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render("/settings/discover", { settings: { ...settings, updates: 0 } });
+    expect(required("select-discover-installed").textContent).toBe("Installed");
   });
 
   it("shows Discover closed, with no children, while another Settings page is open", async () => {
@@ -512,7 +531,7 @@ describe("the platform sections", () => {
 
   it("says a section is unavailable to someone who may not see it, rather than showing it", async () => {
     await render("/settings/discover/installed", {
-      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["displays"] },
+      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["displays"], updates: 0 },
     });
 
     expect(query("settings-no-access")).not.toBeNull();
@@ -759,6 +778,7 @@ describe("Settings in the navigation", () => {
         access: NO_SETTINGS_ACCESS,
         modules: [{ available: true, id: "signage", name: "Signage" }],
         sections: ["displays"],
+        updates: 0,
       },
     });
 
@@ -770,7 +790,9 @@ describe("Settings in the navigation", () => {
   });
 
   it("is not offered at all to someone with nothing to change", async () => {
-    await render("/", { settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: [] } });
+    await render("/", {
+      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: [], updates: 0 },
+    });
 
     expect(query("select-settings")).toBeNull();
   });
@@ -980,7 +1002,7 @@ describe("the phone header (ADR 0064)", () => {
     await click(required("mobile-navigation-trigger"));
     await click(required("select-settings-discover"));
     expect(query("navigation-drawer")).toBeNull();
-    expect(required("mobile-header-title").textContent).toBe("Discover modules");
+    expect(required("mobile-header-title").textContent).toBe("Discover");
     expect(document.activeElement).toBe(required("host-main-region"));
   });
 });

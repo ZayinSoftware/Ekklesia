@@ -12,6 +12,8 @@
     (2026-12-27): in the Dashboard, on its sign-in pages and in the browser tab, the product's name and
     icon stand in for the church's until it sets its own.
 - Date: 2026-10-03; revised 2026-11-30
+- Amended by [0145](0145-windowlight-materials-backgrounds-and-accessibility.md): once it is built, a church's visual identity also has a background and an amount
+  of glass. The principle is unchanged.
 - Related: [ADR 0021](0021-modules-as-hostable-products.md),
   [ADR 0034](0034-host-owned-browser-authentication.md),
   [ADR 0037](0037-host-provided-outbound-email.md),

@@ -149,12 +149,15 @@ async function inModuleTransaction<T>(
 export interface ModuleRelationshipGrantsOptions {
   readonly moduleId: ModuleId;
   readonly writer: RelationshipGrantWriter;
+  /** Resolves when this module may give or take away access: a change of modules that is not decided
+   * holds it (`ModuleHold`, ADR 0143 §6). */
+  readonly untilChangeable?: () => Promise<void>;
 }
 
 export function createModuleRelationshipGrants(
   options: ModuleRelationshipGrantsOptions,
 ): ModuleRelationshipGrants {
-  const { moduleId, writer } = options;
+  const { moduleId, untilChangeable = () => Promise.resolve(), writer } = options;
   return Object.freeze({
     grant: async (
       transaction: unknown,
@@ -168,6 +171,7 @@ export function createModuleRelationshipGrants(
         ...(scope === undefined ? {} : { scope }),
         sourceRef: sourceRefOf(fields.sourceRef),
       };
+      await untilChangeable();
       const outcome = await inModuleTransaction(transaction, moduleId, (session) =>
         writer.grant(session, moduleId, input),
       );
@@ -191,6 +195,7 @@ export function createModuleRelationshipGrants(
           : { permission: permissionOf(fields.permission, moduleId) }),
         sourceRef: sourceRefOf(fields.sourceRef),
       };
+      await untilChangeable();
       const outcome = await inModuleTransaction(transaction, moduleId, (session) =>
         writer.revoke(session, moduleId, input),
       );

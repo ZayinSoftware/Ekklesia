@@ -6,6 +6,8 @@
     People, starting right after the first release;
   - on 2026-12-26 ([#357](https://github.com/ZayinSoftware/Ekklesia/issues/357)), that a pre-release
     such as 0.2.12 counts as published.
+  - **Amended by [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) (2026-12-28):** in §4,
+    the rest of Track A no longer waits for Stage 2.5a.
 - Date: 2026-12-26
 - Amends:
   - [0137](0137-module-work-starts-once-0-2-11-is-published.md) §1: what "published" means for when

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { createHash, generateKeyPairSync } from "node:crypto";
 import { chmod, copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -28,6 +29,13 @@ export const SEALED = "rw,vers=3.1.1,username=backup,uid=0,forceuid,gid=0,forceg
 export const SHARE_PASSWORD = "Share-Passw0rd-x9";
 const SECRET = /[0-9a-f]{64}/g;
 
+/** The audit signing key, as create-audit-key.sh makes one, and the fingerprint its line names. */
+const signingKeys = generateKeyPairSync("ed25519");
+export const SIGNING_KEY = signingKeys.privateKey.export({ type: "pkcs8", format: "pem" });
+export const SIGNING_KEY_FINGERPRINT = createHash("sha256")
+  .update(signingKeys.publicKey.export({ type: "spki", format: "der" }).subarray(-32))
+  .digest("hex");
+
 /** Where the share's backup directory is, under an installation's scratch directory. */
 export const SHARE_DIRECTORY = "state-root/.backup/main/ekklesia-backups";
 
@@ -41,6 +49,8 @@ export interface RunOptions {
   typed?: string[];
   /** The values the installer generates for recovery, in order, instead of random ones. */
   values?: string[];
+  /** The recovery kit's code the installer makes, instead of a random one. */
+  kit?: string;
 }
 
 export class Installation {
@@ -68,10 +78,7 @@ export class Installation {
       path.join(work, "state", "installation.json"),
       '{\n  "format": 1,\n  "storageEncryption": null,\n  "backups": null,\n  "steps": []\n}\n',
     );
-    await writeFile(
-      path.join(work, "etc", "audit-key", "signing-key.pem"),
-      "-----BEGIN PRIVATE KEY-----\nTEST-SIGNING-KEY\n-----END PRIVATE KEY-----\n",
-    );
+    await writeFile(path.join(work, "etc", "audit-key", "signing-key.pem"), SIGNING_KEY);
     const installation = new Installation(work);
     await installation.mount("cifs", SHARE, SEALED);
     return installation;
@@ -87,6 +94,7 @@ export class Installation {
 
   /** The destination step's records: the share, as mounted and recorded, and its account's file. */
   async recordDestination(): Promise<void> {
+    await mkdir(path.join(this.work, "state-root", ".backup", "main"), { recursive: true });
     await mkdir(path.join(this.work, "etc", "backup"), { recursive: true });
     await writeFile(
       path.join(this.work, "etc", "backup", "destination"),
@@ -132,10 +140,13 @@ export class Installation {
       options.values === undefined
         ? ""
         : 'new_recovery_value() { local n; n="$(cat "$WORK/values-used" 2>/dev/null || echo 0)"; echo $((n + 1)) >"$WORK/values-used"; sed -n "$((n + 1))p" "$WORK/values" | tr -d "\\n"; }',
+      options.kit === undefined
+        ? ""
+        : `new_kit_code() { echo made >>"$WORK/kits-made"; printf '%s' ${JSON.stringify(options.kit)}; }`,
       ...Object.entries(answers).map(([key, value]) => `answers[${key}]=${JSON.stringify(value)}`),
       "chown() { :; }",
       'ensure_directory() { mkdir -p -- "$3"; }',
-      "require_root() { :; }; take_lock() { :; }; owned_directory() { :; }",
+      'require_root() { :; }; take_lock() { lock_file="$WORK/lock"; }; owned_directory() { :; }',
       'require_local_docker() { printf "%s\\n" "$*" >>"$WORK/locality"; }',
       `installation_id() { printf '%s' "$install_id"; }`,
       'PATH="$WORK/bin:$PATH"',

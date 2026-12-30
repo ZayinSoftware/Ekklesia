@@ -31,6 +31,7 @@ const BROWSER_SOURCE_ROOTS = [
   path.join("packages", "ui", "src"),
   path.join("packages", "module-ui-sdk", "src"),
   path.join("packages", "module-ui-host", "src"),
+  path.join("packages", "setup-link", "src"),
   path.join("templates", "module", "src"),
 ];
 

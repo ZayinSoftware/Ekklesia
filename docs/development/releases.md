@@ -130,7 +130,7 @@ could not be downloaded, finishes nothing either, until a run can check it.
 | | Publish the release | Reads the kept copy, checks every package and asset again, attaches exactly the files the authorization covers and its bundle, publishes the release, and reads it back, anonymously, until it is public, immutable and complete |
 
 The version is set in the root and every platform package, and in the standalone fixture's
-`@ekklesia/*` ranges and exact `module-pack` pin: fifteen files, the release commit's only change.
+`@ekklesia/*` ranges and exact `module-pack` pin: eighteen files, the release commit's only change.
 Nothing is written to `main`, and nothing follows the release.
 
 ### What becomes public, and when
@@ -375,9 +375,10 @@ root is authenticated by the archive's SHA-256. gh renews it through TUF from
 `tuf-repo-cdn.sigstore.dev`, where each new root must be signed by a threshold of the previous root's
 keys and expired metadata is refused, into `--trust-state`. Keep that directory with the
 installation, so the next run renews from the last trusted root. gh reaches no other host: every
-other connection it would open goes to a proxy that does not exist. A renewal that fails or cannot
-be verified refuses (`TRUST_ROOT_UNAVAILABLE`). There is no option to supply another root, skip a
-check or name another identity.
+other connection it would open goes to a proxy that does not exist. For that one connection it gets
+Node's list of public certificate authorities, because the image that the installer runs it in holds
+none for the system. A renewal that fails or cannot be verified refuses (`TRUST_ROOT_UNAVAILABLE`).
+There is no option to supply another root, skip a check or name another identity.
 
 The verifier is never code from the release it verifies: the installed release's copy checks an
 upgrade, and a first install uses `main`'s, through `ekklesia-install verify-release`, which checks the
@@ -397,7 +398,7 @@ shown to refuse the same bundles.
 | **What a release is** | The release commit: `main`'s tip plus the version edit, under the tag. Its packages, manifests, and image state the exact version | The workflow, from the version it was given |
 | **What `main` states** | `<line>.0-development` in every versioned file (today `0.2.0-development`): the line it is developed in, never a release | A reviewed pull request, only when a new minor line starts (`pnpm release:set-line 0.3`) |
 | **A development build** | That development version plus its Git revision, shown as `0.2.0-development+<revision>` by `pnpm doctor` | The build: the checkout's commit, or the image's `REVISION` build argument |
-| **What a development build is checked as** | `DEVELOPMENT_COMPATIBILITY_TARGET` (today `0.2.12`): the release whose capabilities it provides | A reviewed change adding those capabilities; `pnpm release:set-line` with the line |
+| **What a development build is checked as** | `DEVELOPMENT_COMPATIBILITY_TARGET` (today `0.2.13`): the release whose capabilities it provides | A reviewed change adding those capabilities, or one after the release that carries them; `pnpm release:set-line` with the line |
 
 The workflow finds the latest release from the tags, the earlier-releases file and the registry, never
 from `main`'s files, and never with `git describe` (release tags are on release commits, which are not
@@ -408,10 +409,12 @@ knows its version from its own files.
 **Module compatibility in a development build.** A development version is not a release, so a
 module's `compatibility.platform` and `compatibility.moduleSdk` are checked against the development
 build's explicit **compatibility target**, `DEVELOPMENT_COMPATIBILITY_TARGET` in
-`packages/contracts/src/versions.ts` (today `0.2.12`): the release whose capabilities this source is
+`packages/contracts/src/versions.ts` (today `0.2.13`): the release whose capabilities this source is
 known to provide. A `0.2.0-development` build runs Signage (`>=0.2.10 <0.3.0`) and the template
-(`>=0.2.12 <0.3.0`), and refuses a module that needs `>=0.2.99 <0.3.0`, `>=0.2.13`, or `^0.3.0`. Raise the
-target only in the reviewed change that adds the capabilities a later release will carry; it must stay
+(`>=0.2.12 <0.3.0`), and refuses a module that needs `>=0.2.99 <0.3.0`, `>=0.2.14`, or `^0.3.0`. Raise the
+target in the reviewed change that adds the capabilities a later release will carry. **When a release is
+published and the target still names an earlier one, raise it to that release** in a pull request of its
+own: `main` has everything in it, and until then refuses the modules that start there (#397). It must stay
 a release of the development line (`pnpm release:set-line` moves it to `<line>.0`), and without a valid
 one a development build accepts no module. A release is always checked as its own exact version. Where CI must test one exact release, it gives the build that version explicitly: the release
 gate (the release commit), and the deploy smoke (`smoke_platform_version`: the next release of `main`'s
@@ -598,7 +601,10 @@ at a SHA-256 the draft cannot set
 - **A rerun of the same run's failed jobs:** it keeps the run's first inputs, so it needs nothing
   from you. Each attempt also keeps its evidence as the run's own artifact
   (`release-staging-kept`), which nothing outside the run can write, and a rerun uses that copy's
-  SHA-256. A release whose `main` has moved on is finished this way
+  SHA-256. An attempt keeps that copy even when it could not keep its evidence on the draft, so a
+  rerun first puts the copy back on the draft, under the same rules as any push of the evidence,
+  then restores from it ([#396](https://github.com/ZayinSoftware/Ekklesia/issues/396)). A release
+  whose `main` has moved on is finished this way
   ([Provenance verification](#provenance-verification)).
 
 Without one, or when the draft's copy has other bytes, the run stops before it stages anything, and
@@ -615,7 +621,8 @@ states no SHA-256 for that copy.
 | **Record**: "describes another release" | the draft of an earlier run | Run again with that run's inputs (such as **Pre-release**), or resolve the version ([below](#a-release-that-cannot-be-completed)) |
 | **Stage the packages** (network, registry, interruption) | the draft, the tag, some staged packages | Run again with **Staging evidence** (above): it restores the evidence from the draft and stages only what is missing |
 | **Restore the staging evidence**: "from an earlier run" | the draft, staged packages | Run again with **Staging evidence** (above) |
-| **Restore the staging evidence**: "is not the one the earlier run kept", or "someone removed it" | a draft whose evidence was changed | Stop: someone changed the draft. Look at it. To go on without that evidence, delete it from the draft, reject every pending submission of the version on npm, and start a new run with **Staging evidence** empty: it stages again whatever is not published. If `main` has moved on since the release's base, nothing can be staged again: resolve the version ([below](#a-release-that-cannot-be-completed)) |
+| **Keep the staging evidence** (a refused read, the network) | the draft, staged packages | Re-run this run's failed jobs: the rerun puts the evidence this run kept back on the draft, then goes on. A new run needs **Staging evidence** set to the last SHA-256 the summaries state |
+| **Restore the staging evidence** in a new run: "is not the one the earlier run kept", or "someone removed it" | a draft whose evidence was changed | Stop: someone changed the draft. Look at it. To go on without that evidence, delete it from the draft, reject every pending submission of the version on npm, and start a new run with **Staging evidence** empty: it stages again whatever is not published. If `main` has moved on since the release's base, nothing can be staged again: resolve the version ([below](#a-release-that-cannot-be-completed)) |
 | **Stage the packages**: "burned version" | a package with other bytes | Stop. That version can never be completed: resolve it ([below](#a-release-that-cannot-be-completed)) and release the next one. Never delete the package |
 | **Wait for approval**: still waiting (exit 75) | staged packages | Approve them on npm, then re-run the run's failed jobs: the wait resumes from the evidence the run kept. A new run works too, with **Staging evidence** (above) |
 | **Stage the packages**: "only a rejected submission is staged again" | staged packages | A package named in **Restage** still has its submission on npm. Approve it, or reject it on npm, and run again with **Staging evidence** (and that package in **Restage** only if you rejected it) |
@@ -637,6 +644,8 @@ When the cause is outside the release:
 | GitHub or npm failed, or did not answer | The step stops. An answer it cannot read is never taken for "absent": only a 404 is | Re-run the failed jobs, or run again, later |
 | GitHub or npm did the work, but its answer was lost | The next attempt finds the work: the draft, branch or tag at the release commit, the asset with its bytes, the authorization in the attestation store, the published release. A submission npm took but whose stage ID never reached the evidence stops the run: "npm already holds a staged submission ... that this release did not record" | Re-run. For that message: reject that submission on npm (`npm stage reject <id>`), then run again with **Staging evidence**: the package is staged again, with the sealed bytes |
 | `NPM_STAGE_TOKEN` expired (the first publication only) | **Stage the packages** or **Promote the packages** fails with npm's refusal; nothing else changes | Make a new one-day stage-only token, replace the secret, then re-run the failed jobs: a job reads its secrets when it starts |
+| `NPM_STAGE_TOKEN` is still set (a later release) | The run uses the token, not trusted publishing, and npm refuses it once it has expired; nothing else changes | Delete the secret, then re-run the failed jobs |
+| npm refuses trusted publishing (a later release) | **Stage the packages** stages nothing more, or **Promote the packages** moves no tag | On npmjs.com, check the package's trusted publisher: `ZayinSoftware`, `Ekklesia`, `release.yml`, environment `release`, and, for promoting, Allow npm dist-tag. Then re-run the failed jobs |
 | Only some packages are approved | **Wait for approval** ends with exit 75, naming what still waits | Approve the rest, then re-run the failed jobs (or run again with **Staging evidence**) |
 | You approved a submission the inspection said to reject | Other bytes are public under the version: `verify` refuses them, nothing is authorized, and no dist-tag moves | The version is spent: withdraw it and release the next ([below](#a-release-that-cannot-be-completed)) |
 | You approved a submission of another version | That version is public outside any release, and every new release is refused until it is resolved | Withdraw that version ([below](#a-release-that-cannot-be-completed)), then go on |
@@ -790,7 +799,7 @@ leftover draft and nothing else: no package is deprecated and nothing is named t
 | --- | --- | --- |
 | `.github/release-maintainers.txt` | who may run or re-run a release | a reviewed change to `main` |
 | Release environment secret `NPM_STAGE_TOKEN` | staging the first publication's packages | npm's one-day, stage-only token for `@ekklesia` ([below](#credentials-1)). Only the staging and promoting steps receive it; later releases use trusted publishing and no token |
-| The Actions job token | reading in `prepare` (contents, checks, actions and pull requests, read only); `contents: read` in every other job; in `authorize` alone, also `attestations: write`, with which `actions/attest` stores the authorization and `authorization find` reads the store | nothing to configure. No job can write the repository's contents with it |
+| The Actions job token | reading in `prepare` (contents, checks, actions and pull requests, read only); `contents: read` in every other job, with which the release tool's steps in `prepare`, `publish`, `approval` and `abandon` read this repository's attestation store (`RELEASE_STORE_TOKEN`: without a credential, GitHub allows 60 requests an hour per address, which a hosted runner shares with other jobs); in `authorize` alone, also `attestations: write`, with which `actions/attest` stores the authorization and `authorization find` reads the store | nothing to configure. No job can write the repository's contents with it |
 | The Actions ID token | `id-token: write` in `publish` and `finalize` (npm's provenance and trusted publishing) and in `authorize` (Sigstore signs the authorization with the job's identity) | nothing to configure |
 | Release environment secret `EKKLESIA_RELEASE_APP_PRIVATE_KEY` | minting the release App's token in `publish`, `approval`, `finalize` and `abandon`: the draft release, `release/v*`, the tag, the evidence, the kept copy of the authorization, publishing the release, and deleting a draft | the release App's private key. The token is minted per job, for one hour, with `contents: write` on this repository only, and revoked when the job ends |
 | Repository variables `EKKLESIA_RELEASE_APP_CLIENT_ID` and `EKKLESIA_RELEASE_APP_ID` | minting the token; finding the App among the rulesets' bypass actors | the App's client ID and numeric ID, from its settings page. Neither is a secret |
@@ -949,7 +958,10 @@ day and deleted afterwards (below). A dry run needs none of them; a release need
 - **npm:** the `@ekklesia` organization; for the first publication, the one-day stage-only token,
   made on the release day after the last dry run and just before the release run, since a dry run
   needs no credential; then a trusted publisher for each package naming this repository,
-  `release.yml` and the `release` environment, with tokens disallowed.
+  `release.yml` and the `release` environment, with **Allow npm dist-tag** on and direct publishing
+  off, and tokens disallowed. npm leaves Allow npm dist-tag off, and promoting needs it. Add them on
+  the day of the first release that uses them: a new one that has not published within two days
+  expires.
 
 ### Verifying the rulesets
 
@@ -1457,12 +1469,14 @@ tag it moved (`latest` or `next`), what happened to it (`moved`, `already-curren
   once the last dry run is green, just before the release run: a dry run needs no credential, and
   nothing is configured ahead of the step that needs it (ADR 0108 §19). Only the staging
   step in `publish` and the promoting step in `finalize` receive it. It cannot publish a version:
-  the maintainer's approval does. Like every stage-only token, it may still move dist-tags and
-  deprecate versions, which is what promoting needs ([The release App's key, and the npm
-  token](#the-release-apps-key-and-the-npm-token)).
+  the maintainer's approval does. Made with **Bypass two-factor authentication**, as a stage-only
+  token it may still move dist-tags and deprecate versions, which is what promoting needs. Without
+  it, npm asks for a one-time password and promoting fails with `EOTP`, as 0.2.12's did at first
+  ([The release App's key, and the npm token](#the-release-apps-key-and-the-npm-token)).
 - **Every later release:** npm trusted publishing. Each package trusts this repository's
-  `release.yml` in the `release` environment, and npm exchanges the job's own ID token for a
-  short-lived token for that one package. No npm token is stored at all.
+  `release.yml` in the `release` environment, with Allow npm dist-tag on, and npm exchanges the
+  job's own ID token for a short-lived token for that one package. No npm token is stored at all,
+  and `NPM_STAGE_TOKEN` must not exist: the workflow uses the token whenever that secret is set.
 - **No token in git or in an `.npmrc`.** The tool writes a temporary npm configuration that refers to
   the variable (`_authToken=${NPM_STAGE_TOKEN}`), ignores every user, global, and project npm
   configuration, and removes it afterwards. Reads carry no credential.

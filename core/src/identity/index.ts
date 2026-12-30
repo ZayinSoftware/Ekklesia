@@ -6,6 +6,7 @@ export * from "./client-address.js";
 export * from "./config.js";
 export * from "./database.js";
 export * from "./notifications.js";
+export { isPasswordOf } from "./owner-sign-in-check.js";
 export * from "./password-enforcement.js";
 export * from "./password-policy.js";
 export * from "./runtime.js";

@@ -421,7 +421,7 @@ describe("a failure", () => {
 
 describe("Settings → System (ADR 0130)", () => {
   const SYSTEM = {
-    backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "ok" },
+    backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "backed-up" },
     certificates: { state: "ok", validUntil: "2027-03-01T00:00:00Z" },
     channel: "release",
     modules: [
@@ -433,6 +433,7 @@ describe("Settings → System (ADR 0130)", () => {
         version: "0.3.0",
       },
     ],
+    setup: false,
     version: "0.2.11",
   };
 
@@ -450,7 +451,11 @@ describe("Settings → System (ADR 0130)", () => {
     for (const [backups, certificates] of [
       [{ state: "not-reported" }, { state: "not-reported" }],
       [{ state: "not-set-up" }, { state: "attention" }],
-      [{ state: "attention" }, { state: "attention", validUntil: "2026-12-21T00:00:00Z" }],
+      [{ state: "place-set" }, { state: "attention", validUntil: "2026-12-21T00:00:00Z" }],
+      [{ state: "first-running" }, { state: "ok" }],
+      [{ problem: "backup", state: "failed" }, { state: "ok" }],
+      [{ problem: "check", state: "overdue" }, { state: "ok" }],
+      [{ state: "unreadable" }, { state: "attention" }],
     ] as const) {
       expect(refusedSystem({ ...SYSTEM, backups, certificates })).toBe("accepted");
     }
@@ -463,6 +468,7 @@ describe("Settings → System (ADR 0130)", () => {
       null,
       [],
       { ...SYSTEM, extra: true },
+      { ...SYSTEM, setup: "yes" },
       { ...SYSTEM, channel: "nightly" },
       { ...SYSTEM, version: "" },
       { ...SYSTEM, version: "x".repeat(201) },
@@ -471,8 +477,11 @@ describe("Settings → System (ADR 0130)", () => {
       { ...SYSTEM, modules: [{ ...module, restartRequired: "no" }] },
       { ...SYSTEM, modules: [{ ...module, path: "/srv/modules/signage" }] },
       { ...SYSTEM, backups: { state: "fine" } },
-      { ...SYSTEM, backups: { state: "ok", run: "20261220T031500Z" } },
-      { ...SYSTEM, backups: { lastSuccessAt: "2026-12-20 03:15", state: "ok" } },
+      { ...SYSTEM, backups: { state: "backed-up", run: "20261220T031500Z" } },
+      { ...SYSTEM, backups: { lastSuccessAt: "2026-12-20 03:15", state: "backed-up" } },
+      { ...SYSTEM, backups: { state: "failed" } },
+      { ...SYSTEM, backups: { problem: "share", state: "failed" } },
+      { ...SYSTEM, backups: { problem: "check", state: "backed-up" } },
       { ...SYSTEM, certificates: { state: "not-set-up" } },
       { ...SYSTEM, certificates: { state: "ok", validUntil: "2027-03-01T00:00:00+01:00" } },
     ]) {

@@ -82,7 +82,7 @@ describe("development infrastructure", () => {
       jobs?: Record<string, WorkflowJob>;
       name?: string;
     };
-    const verify = workflow.jobs?.verify;
+    const verify = workflow.jobs?.["verify-part"];
     const infrastructure = workflow.jobs?.["infrastructure-smoke"];
     const migration = workflow.jobs?.["migration-smoke"];
     const commands = verify?.steps?.flatMap((step) => step.run ?? []) ?? [];
@@ -94,10 +94,13 @@ describe("development infrastructure", () => {
     expect(workflow.name).toBe("CI");
     expect(verify).toBeDefined();
     expect(commands).toContain("pnpm install --frozen-lockfile");
-    expect(commands).toContain("pnpm ci:verify");
-    // verify takes 10 to 12 minutes, most of them the root test suite. On a busy runner it passed 15,
-    // where its old limit cancelled runs with every test passing (#244). No coverage is reduced for time.
+    expect(commands).toContain("pnpm ci:verify:code");
+    // The gate took 14 to 21 minutes as one job, most of them the root test suite, and on a slow runner
+    // it passed 25, where its limit cancelled a run with every test passing (#244). So it runs as three
+    // parts at once (tests/ci-verify-parts.test.ts), the longest 8 to 12 minutes; the limit stays. No
+    // coverage is reduced for time. `verify` itself only judges the parts.
     expect(verify?.["timeout-minutes"]).toBe(25);
+    expect(workflow.jobs?.verify?.["timeout-minutes"]).toBe(5);
     expect(infrastructureCommands).toContain("bash scripts/smoke-infrastructure.sh");
     // Beside verify, on a runner of its own: it waits for no job but the queue's reuse verdict
     // (ADR 0120, tests/ci-independence.test.ts).

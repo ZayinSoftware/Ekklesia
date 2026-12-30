@@ -2962,6 +2962,22 @@ describe.sequential("live API — explicit-grant invariants over real HTTP", () 
   });
 });
 
+/** A role holding restricted module permissions that are active now: a suspended permission waits for
+ * a decision only while something gives it (ADR 0143 §8). */
+async function roleHolding(
+  db: Parameters<typeof createRoleStore>[0],
+  permissions: readonly string[],
+): Promise<void> {
+  const ids = permissions.map(parsePermissionId);
+  const roles = createRoleStore(db, {
+    registry: createPermissionRegistry([
+      ...CORE_PERMISSION_DECLARATIONS,
+      ...ids.map((id) => ({ baseline: "restricted" as const, description: `${id}.`, id })),
+    ]),
+  });
+  await roles.createRole({ actor: SYSTEM_ACTOR, name: "Holds them", permissions: ids });
+}
+
 /**
  * Doctor's `permissions.review` and the review route agree (task 19d, ADR 0097 design §10): on one
  * migrated database with a real installed module, each waiting permission's kind, module, and first
@@ -3013,6 +3029,7 @@ describe.sequential("live API — Doctor's permission review agrees with the rou
           declared("chores.tasks.edit"),
         ],
       });
+      await roleHolding(db, ["boards.removed", "boards.back", "chores.tasks.edit"]);
       await reconcilePermissionRecords(db, {
         actor: { kind: "system" },
         observed: [...base, declared("boards.removed"), declared("boards.view")],
@@ -3022,7 +3039,7 @@ describe.sequential("live API — Doctor's permission review agrees with the rou
     }
     // Installed now: `boards.back` again, `boards.view` with a looser baseline, and no
     // `boards.removed`, which the installed module no longer declares. The `chores` module is
-    // removed altogether.
+    // removed altogether, so its permission waits for nobody: it comes back with the module.
     modulesDirectory = await createFixtureModulesDirectory();
     await createFixtureModule(
       modulesDirectory,
@@ -3051,7 +3068,6 @@ describe.sequential("live API — Doctor's permission review agrees with the rou
       ["boards.back", "returned", ["reactivate", "start-fresh"]],
       ["boards.removed", "dormant", []],
       ["boards.view", "expansion", ["accept-expansion"]],
-      ["chores.tasks.edit", "dormant", []],
     ]);
 
     const versions = async (file: string) =>
@@ -3078,13 +3094,11 @@ describe.sequential("live API — Doctor's permission review agrees with the rou
     });
     const review = report.checks.find((entry) => entry.id === "permissions.review");
     expect(review?.status).toBe("pass");
-    expect(review?.summary).toBe("Permission review: 4 waiting (information only)");
-    // A removed module's permission and one an installed module no longer declares read alike,
-    // and neither as a removal: the review can't tell the two apart.
+    expect(review?.summary).toBe("Permission review: 3 waiting (information only)");
+    // One an installed module no longer declares isn't called a removal.
     expect(review?.details).toEqual(
       expect.arrayContaining([
         "dormant boards.removed: module boards: no longer declared — http://127.0.0.1:5173/settings/access/review/boards.removed",
-        "dormant chores.tasks.edit: module chores: no longer declared — http://127.0.0.1:5173/settings/access/review/chores.tasks.edit",
         "returned boards.back: module boards: declared again, waiting for recovery — host: permission-records.js --reactivate --permission boards.back — http://127.0.0.1:5173/settings/access/review/boards.back",
       ]),
     );
@@ -5129,13 +5143,16 @@ describe.sequential("live API — the shell's access client against the real rou
   let samId: string;
   let roleId: string;
   let ownerFetch: typeof fetch;
+  let modulesDirectory: string;
   const password = "correct horse battery staple";
   const samEmail = `sam-${randomBytes(6).toString("hex")}@example.test`;
 
   it("starts a migrated API with an owner and an ordinary Account, both signed in through the shell", async () => {
     database = await createDisposableDatabase("access_client");
     await applyCoreMigrations(database.url);
-    running = await startMigratedApi(database.url);
+    modulesDirectory = await createFixtureModulesDirectory();
+    await createFixtureModule(modulesDirectory, "boards", createEventRecorder());
+    running = await startMigratedApi(database.url, modulesDirectory);
     origin = apiOrigin(running);
     const ownerEmail = `owner-${randomBytes(6).toString("hex")}@example.test`;
     ownerId = (await signUp(origin, ownerEmail, password)).body.user.id;
@@ -5510,6 +5527,7 @@ describe.sequential("live API — the shell's access client against the real rou
           observed: [...base, ...observed],
         });
       await reconcile([removed, back, view]);
+      await roleHolding(db, ["boards.removed", "boards.back"]);
       await reconcile([back, wider]);
       await reconcile([wider]);
       await reconcile([back, wider]);
