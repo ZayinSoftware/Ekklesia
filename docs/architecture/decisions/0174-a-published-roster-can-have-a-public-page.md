@@ -13,7 +13,7 @@
   | --- | --- |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §3, §7 | A new way out: a page that anybody can open. Its entry comes first, with everybody on it. The finished page is kept on the server and shown again and again without a new entry, and whoever looks isn't recorded (§5) |
   | [0156](0156-modules-say-what-they-know-about-people.md) §2, §5 | A task can have the effect `public`, and an answer says `as: "public"`. Kinds of class `personal` only (§4) |
-  | [0161](0161-when-the-dashboard-may-have-a-public-address.md) §7, with [0171](0171-links-in-emails-without-an-account.md) §9 | One more entry on the list of what answers without a sign-in, at the public name of the links in emails. It is the only page there that another website may show in a box (§7) |
+  | [0161](0161-when-the-dashboard-may-have-a-public-address.md) §7, with [0171](0171-links-in-emails-without-an-account.md) §9 | One more entry on the list of what answers without a sign-in, at the public name of the links in emails. It is the only page there that another website may show in a box (§7). 0161 says that nothing on its list tells what is installed. This page does, as the pages behind links do: one sees that the church has a roster, and who is on it |
   | [0169](0169-young-people-serve-by-name.md) §3, §5, §6 | A setting *on the website*, which 0169 §6 asked for, and one more question for a guardian (§3) |
   | [0172](0172-a-printout-can-be-saved-as-an-open-pdf.md) §1, §2 | A second kind of printout, for a website. The one for the team says that it isn't (§9) |
 
@@ -159,8 +159,9 @@ their own decision describes.
 - **Settings has a few lines to copy** into the church's website, once: a frame with the page's address, and a small script that fits its height.
   Where a website takes the script out, the box has a fixed height and scrolls.
 - **The owner enters which websites may show it,** as exact `https` addresses, five at most and without a wildcard. Core sends them with the page as
-  `frame-ancestors`. Without any, the page opens only at its own address. A browser checks every frame around the page and not only the nearest, and
-  some website builders put such a box into a frame of their own. That is why it can be more than one address.
+  `frame-ancestors`. Without any, the page opens only at its own address. The older `X-Frame-Options`, which every other page also sends, has no way
+  to name addresses, so this page doesn't send it. A browser checks every frame around the page and not only the nearest, and some website builders
+  put such a box into a frame of their own. That is why it can be more than one address.
 - **Only pages that are made for a box have this.** The pages behind links in emails, everything else at this name, and the Dashboard go on refusing
   every frame.
 - **The page can't reach its neighbours.** For a browser all pages at one address belong together, and here that includes those behind links. So Core
@@ -176,7 +177,8 @@ their own decision describes.
 
 | What happened | In the box |
 | --- | --- |
-| The page is off or taken down, or no month is published there | "There is no roster here right now." It never says why |
+| The page was turned off or taken down, or no month is published there | "There is no roster here right now." It never says why |
+| The page was never turned on | The address answers like any other unknown one, so nobody learns that there could be a roster |
 | The public address is closed (0161 §6) | The box is empty, or shows a browser's or Cloudflare's own message. Settings and the Overview say so. The dates still stand in everybody's email |
 | Something is being updated | The same for these minutes, because the waiting page (0152) refuses frames too. It then comes back by itself |
 | The website isn't among those entered | The browser shows nothing. Settings says how to try it |
