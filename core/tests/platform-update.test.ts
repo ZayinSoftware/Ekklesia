@@ -464,25 +464,79 @@ describe("recording how an update ended", () => {
     ]);
   });
 
-  describe("that is in the audit, and of which the server has nothing", () => {
-    const NOT_ASKED = { outcome: "refused", reasonCode: "not-asked" };
+  describe("that is in the audit, and that the server has nothing more to tell of", () => {
+    const UNKNOWN = { outcome: "failed", reasonCode: "unknown" };
     const ask = () => requests.ask(PLAN, { digest: DIGEST, notice: false, verb: "platform-now" });
-
-    it("is given up as never asked by the next API, once: the one before ended in between", async () => {
+    /** What it is given, and that it is given it once: also when another API starts. */
+    const isGiven = async (how: object) => {
       requested.add(PLAN);
-      await says({ last: ended() });
       const first = start();
       await vi.waitFor(() => expect(audit.size).toBe(1));
-      expect([...audit.values()]).toEqual([expect.objectContaining(NOT_ASKED)]);
+      expect([...audit.values()]).toEqual([expect.objectContaining(how)]);
       await first.stop();
       start();
       await meanwhile();
       expect(record).toHaveBeenCalledOnce();
       // Nothing was asked for it, then or now.
       expect(await asked()).toEqual([]);
+    };
+
+    it.each([
+      null,
+      ended({ id: OTHER }),
+      ended({ id: null }),
+    ])("is unknown to the next API, once: the one before ended before it asked, or a restore came in between", async (last) => {
+      await says({ last });
+      await isGiven(UNKNOWN);
     });
 
-    it("is given up at once when asking failed, and nothing is when the audit hasn't got it", async () => {
+    it("is unknown as well while the server still has that it took it, when a restore brought an earlier audit back", async () => {
+      await tell(PLAN, "done");
+      await isGiven(UNKNOWN);
+    });
+
+    it.each<["with" | "without", Parameters<typeof ended>[0], Partial<SecurityAuditRecordInput>]>([
+      ["without", {}, {}],
+      ["with", {}, {}],
+      [
+        "without",
+        { reason: "NOT_STARTED", result: "undone" },
+        { outcome: "failed", reasonCode: "undone-not-started" },
+      ],
+    ])("ends as the last update did when it was that one, %s what the server has of the request for a week: %j", async (marker, change, how) => {
+      if (marker === "with") {
+        await tell(PLAN, "done");
+      }
+      await says({ last: ended(change) });
+      await isGiven({ ...how, metadata: { planId: PLAN, version: "0.2.16" } });
+      expect([...audit.values()][0]?.outcome).toBe(how.outcome);
+    });
+
+    it("is unknown when asking failed and the server couldn't be read, or this API ended before it wrote that down", async () => {
+      const first = start();
+      const failing = (id: string) =>
+        first.asking(id, async () => {
+          requested.add(id);
+          throw new Error("the disk is away");
+        });
+      await rm(path.join(directory, "asked"), { recursive: true });
+      await expect(failing(PLAN)).rejects.toThrow("the disk is away");
+      await mkdir(path.join(directory, "asked"));
+      await vi.waitFor(() => expect(ends()).toEqual([[PLAN, "unknown"]]));
+      away = () => true;
+      await expect(failing(OTHER)).rejects.toThrow("the disk is away");
+      await first.stop();
+      away = () => false;
+      start();
+      await vi.waitFor(() =>
+        expect(ends()).toEqual([
+          [PLAN, "unknown"],
+          [OTHER, "unknown"],
+        ]),
+      );
+    });
+
+    it("was never asked when asking failed, and is nothing when the audit hasn't got it", async () => {
       const results = start();
       await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
       await meanwhile();
@@ -493,6 +547,7 @@ describe("recording how an update ended", () => {
         }),
       ).rejects.toThrow("the disk is full");
       await vi.waitFor(() => expect(ends()).toEqual([[PLAN, "not-asked"]]));
+      expect([...audit.values()]).toEqual([expect.objectContaining({ outcome: "refused" })]);
       await expect(
         results.asking(OTHER, async () => {
           throw new Error("the database is away");
@@ -555,16 +610,6 @@ describe("recording how an update ended", () => {
       expect(audit.size).toBe(0);
     });
 
-    it("has an end that isn't known any more, when a restore brought an earlier audit back", async () => {
-      requested.add(PLAN);
-      await tell(PLAN, "done");
-      start();
-      await vi.waitFor(() => expect(audit.size).toBe(1));
-      expect([...audit.values()]).toEqual([
-        expect.objectContaining({ outcome: "failed", reasonCode: "unknown" }),
-      ]);
-    });
-
     it("is found once the audit can be read, and isn't lost when it can't be written", async () => {
       requested.add(PLAN);
       away = () => true;
@@ -574,7 +619,7 @@ describe("recording how an update ended", () => {
       await vi.waitFor(() => expect(record.mock.calls.length).toBeGreaterThan(2));
       expect(audit.size).toBe(0);
       away = () => false;
-      await vi.waitFor(() => expect(ends()).toEqual([[PLAN, "not-asked"]]));
+      await vi.waitFor(() => expect(ends()).toEqual([[PLAN, "unknown"]]));
     });
   });
 

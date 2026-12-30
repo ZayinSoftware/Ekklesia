@@ -448,12 +448,8 @@ describe("asking", () => {
         },
         requests: real(),
       });
-    const NEVER = (id: unknown) =>
-      expect.objectContaining({
-        metadata: { planId: id },
-        outcome: "refused",
-        reasonCode: "not-asked",
-      });
+    const given = (id: unknown, outcome: string, reasonCode: string) =>
+      expect.objectContaining({ metadata: { planId: id }, outcome, reasonCode });
 
     it("is said to have failed, and ends as never asked", async () => {
       const results = following();
@@ -462,7 +458,7 @@ describe("asking", () => {
       const { body, status } = await post("/plan", await now());
       expect([status, body]).toEqual([503, { code: "PLATFORM_UPDATE_REQUEST_FAILED" }]);
       const asked = records[0]?.metadata?.planId;
-      await vi.waitFor(() => expect(ends()).toEqual([NEVER(asked)]));
+      await vi.waitFor(() => expect(ends()).toEqual([given(asked, "refused", "not-asked")]));
       // The next one goes its way, and that one stays over.
       const next = await harness({ results }).post("/plan", await tonight());
       expect(next.status).toBe(202);
@@ -471,7 +467,7 @@ describe("asking", () => {
       await results.stop();
     });
 
-    it("ends as never asked by the next API, when this one ended in between", async () => {
+    it("ends as unknown by the next API, when this one ended in between", async () => {
       const killed = following();
       let recorded: () => void = () => undefined;
       const reached = new Promise<void>((resolve) => {
@@ -492,7 +488,9 @@ describe("asking", () => {
       for (let start = 0; start < 2; start += 1) {
         const results = following();
         results.follow();
-        await vi.waitFor(() => expect(ends()).toEqual([NEVER(records[0]?.metadata?.planId)]));
+        await vi.waitFor(() =>
+          expect(ends()).toEqual([given(records[0]?.metadata?.planId, "failed", "unknown")]),
+        );
         await results.stop();
       }
       expect(await asked()).toEqual([]);

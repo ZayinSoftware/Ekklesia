@@ -37,18 +37,19 @@ const recordOf = (id: string) =>
   }) as const;
 
 /**
- * The end of one that the audit has, and of which the server has nothing: neither the request, nor a plan, nor an end.
+ * The end of one that the audit has, and that the server neither has yet to take, nor plans, nor tells an end of. It
+ * isn't asked again: an update that begins long after the owner saw an error is none that they approved.
  *
- * - Never asked: the API ended between the two, or could not ask. Nobody was told that it was asked, so it isn't asked
- *   again: an update that begins long after the owner saw an error is none that they approved.
- * - Asked, and its end was answered as recorded: then the audit is an earlier one, which a restore brought back. The
- *   update isn't under way or planned; how it ended isn't known here any more.
+ * - `not-asked` only when this very API saw that asking failed, and that the server has nothing of it.
+ * - Otherwise `unknown`. It may never have been asked: the API ended in between. It may as well have been asked and
+ *   have ended, in an audit that a restore has since replaced, here or on another server. What the server still has of
+ *   a request goes after a week, so that nothing is there says nothing.
  */
-const lostRecord = (id: string, known: boolean): SecurityAuditRecordInput => ({
+const lostRecord = (id: string, neverAsked: boolean): SecurityAuditRecordInput => ({
   ...recordOf(id),
-  ...(known
-    ? { outcome: "failed", reasonCode: "unknown" }
-    : { outcome: "refused", reasonCode: "not-asked" }),
+  ...(neverAsked
+    ? { outcome: "refused", reasonCode: "not-asked" }
+    : { outcome: "failed", reasonCode: "unknown" }),
 });
 
 function resultRecord({
@@ -91,6 +92,8 @@ export function createPlatformUpdateResults(
   const open = new Set<string>();
   let openIsRead = false;
   const beingAsked = new Set<string>();
+  /** What this API could not ask, and the server had nothing of right then. */
+  const neverAsked = new Set<string>();
   let timer: NodeJS.Timeout | undefined;
   let following: Promise<void> | undefined;
   let wanted = false;
@@ -122,12 +125,8 @@ export function createPlatformUpdateResults(
     if (looked.length === 0) {
       return open.size > 0;
     }
-    const known = new Map<string, boolean>();
-    for (const id of looked) {
-      known.set(id, await requests.knows(id));
-    }
-    // After that: the server tells of a plan and of an end before it takes the request that is over with them. While it
-    // tells nothing, or of an update under way or an end that isn't recorded yet, there may be more to hear.
+    // In this order: the server tells of a plan and of an end before it takes the request that is over with them. While
+    // it tells nothing, or of an update under way or an end that isn't recorded yet, there may be more to hear.
     const waiting = await requests.waiting();
     const state = await requests.state();
     if (waiting || state === undefined || state.running !== null || state.ended.length > 0) {
@@ -135,8 +134,14 @@ export function createPlatformUpdateResults(
     }
     for (const id of looked) {
       if (id !== state.plan?.id && !stopped) {
-        await record(lostRecord(id, known.get(id) === true));
+        // The last one is told for good, also when its end was answered: an earlier audit gets it once more.
+        await record(
+          state.last?.id === id
+            ? resultRecord({ ...state.last, id })
+            : lostRecord(id, neverAsked.has(id)),
+        );
         open.delete(id);
+        neverAsked.delete(id);
       }
     }
     return [...open].some((id) => id !== state.plan?.id);
@@ -197,6 +202,9 @@ export function createPlatformUpdateResults(
         open.add(plan);
       } catch (error) {
         openIsRead = false;
+        if (!(await requests.knows(plan).catch(() => true))) {
+          neverAsked.add(plan);
+        }
         throw error;
       } finally {
         beingAsked.delete(plan);
