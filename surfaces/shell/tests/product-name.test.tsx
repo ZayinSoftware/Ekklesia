@@ -325,6 +325,8 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
       apiBaseUrl,
       fetch: (async () =>
         Response.json({
+          compactLogo: null,
+          compactLogoRevision: 0,
           logo: null,
           logoRevision: 0,
           name: null,
@@ -349,6 +351,8 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
       apiBaseUrl,
       fetch: (async () =>
         Response.json({
+          compactLogo: null,
+          compactLogoRevision: 0,
           logo: null,
           logoRevision: 0,
           name: null,
@@ -366,7 +370,7 @@ describe("every screen before sign-in, and the identity's own Settings, with no 
     // No card, no stand-in: the picture shows only the navigation, and the words say what's missing.
     expect(container.querySelector(".ek-shell-sidebar-preview .ek-shell-brand")).toBeNull();
     expect(container.querySelector('[data-testid="sidebar-choice-note"]')?.textContent).toBe(
-      "No name or logo yet",
+      "No name or icon yet",
     );
     expectNeutral(container.textContent ?? "");
   });

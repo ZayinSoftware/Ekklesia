@@ -20,15 +20,17 @@ import {
 } from "../src/installation-protocol.js";
 
 /**
- * The church identity's transport (ADR 0102 §9, slice S4c over S4b's routes): every request's shape,
- * the strict answers it accepts, a logo address that can only be the API's own, and the few fields a
- * failure carries.
+ * The church identity's transport (ADR 0102 §9, slice S4c over S4b's routes; ADR 0133's second
+ * logo): every request's shape, the strict answers it accepts, logo addresses that can only be the
+ * API's own, and the few fields a failure carries.
  */
 
 const apiBaseUrl = "https://api.example.test";
 const config = { apiBaseUrl };
 const DIGEST = "ab".repeat(32);
 const LOGO = { mediaType: "image/svg+xml", url: `/api/v1/installation/logo/${DIGEST}` };
+const COMPACT_DIGEST = "cd".repeat(32);
+const COMPACT_LOGO = { mediaType: "image/png", url: `/api/v1/installation/logo/${COMPACT_DIGEST}` };
 
 function fake(response: () => Response | Promise<Response>) {
   const calls: { url: string; init: RequestInit }[] = [];
@@ -40,6 +42,8 @@ function fake(response: () => Response | Promise<Response>) {
 }
 
 const SETTINGS = {
+  compactLogo: COMPACT_LOGO,
+  compactLogoRevision: 4,
   logo: LOGO,
   logoRevision: 3,
   name: "Grace Church",
@@ -67,39 +71,64 @@ function refusedSettings(value: unknown): unknown {
 }
 
 describe("the presentation", () => {
-  it("accepts every sidebar choice, with or without a name and a logo", () => {
+  it("accepts every sidebar choice, with or without a name and either logo", () => {
     for (const sidebar of SIDEBAR_CHOICES) {
-      expect(parseInstallationPresentation(config, { logo: null, name: null, sidebar })).toEqual({
+      expect(
+        parseInstallationPresentation(config, {
+          compactLogo: null,
+          logo: null,
+          name: null,
+          sidebar,
+        }),
+      ).toEqual({
+        compactLogo: null,
         logo: null,
         name: null,
         sidebar,
       });
     }
     expect(
-      parseInstallationPresentation(config, { logo: LOGO, name: "Grace Church", sidebar: "both" }),
+      parseInstallationPresentation(config, {
+        compactLogo: COMPACT_LOGO,
+        logo: LOGO,
+        name: "Grace Church",
+        sidebar: "both",
+      }),
     ).toEqual({
+      compactLogo: { mediaType: "image/png", url: `${apiBaseUrl}${COMPACT_LOGO.url}` },
       logo: { mediaType: "image/svg+xml", url: `${apiBaseUrl}${LOGO.url}` },
       name: "Grace Church",
       sidebar: "both",
     });
+    expect(
+      parseInstallationPresentation(config, {
+        compactLogo: COMPACT_LOGO,
+        logo: null,
+        name: null,
+        sidebar: "logo",
+      }).compactLogo?.url,
+    ).toBe(`${apiBaseUrl}${COMPACT_LOGO.url}`);
   });
 
   it("resolves the logo's address against the API, which may be another origin", () => {
     const presentation = parseInstallationPresentation(
       { apiBaseUrl: "https://api.example.test/" },
-      { logo: LOGO, name: null, sidebar: "logo" },
+      { compactLogo: COMPACT_LOGO, logo: LOGO, name: null, sidebar: "logo" },
     );
     expect(presentation.logo?.url).toBe(`https://api.example.test${LOGO.url}`);
+    expect(presentation.compactLogo?.url).toBe(`https://api.example.test${COMPACT_LOGO.url}`);
   });
 
   it("refuses an answer of any other shape", () => {
-    const valid = { logo: null, name: "Grace", sidebar: "name" };
+    const valid = { compactLogo: null, logo: null, name: "Grace", sidebar: "name" };
     for (const value of [
       null,
       [],
       "Grace",
       {},
-      { logo: null, name: "Grace" },
+      { compactLogo: null, logo: null, name: "Grace" },
+      // Before ADR 0133's second logo: an answer from an older server is refused, not guessed at.
+      { logo: null, name: "Grace", sidebar: "name" },
       { ...valid, extra: true },
       { ...valid, name: "" },
       { ...valid, name: "   " },
@@ -113,7 +142,7 @@ describe("the presentation", () => {
     }
   });
 
-  it("only takes a logo at the API's own address, by a lowercase digest, of an image type", () => {
+  it("only takes either logo at the API's own address, by a lowercase digest, of an image type", () => {
     for (const logo of [
       { mediaType: "image/png", url: `https://elsewhere.example.test/logo/${DIGEST}` },
       {
@@ -132,18 +161,24 @@ describe("the presentation", () => {
       { ...LOGO, digest: DIGEST },
       "/api/v1/installation/logo",
     ]) {
-      expect(refusedPresentation({ logo, name: null, sidebar: "logo" }), JSON.stringify(logo)).toBe(
-        "HOST_RESPONSE_INVALID",
-      );
+      expect(
+        refusedPresentation({ compactLogo: null, logo, name: null, sidebar: "logo" }),
+        JSON.stringify(logo),
+      ).toBe("HOST_RESPONSE_INVALID");
+      expect(
+        refusedPresentation({ compactLogo: logo, logo: null, name: null, sidebar: "logo" }),
+        JSON.stringify(logo),
+      ).toBe("HOST_RESPONSE_INVALID");
     }
   });
 
   it("is asked for with credentials, no redirect, and revalidated by its ETag on every load", async () => {
     const { calls, config: faked } = fake(() =>
-      Response.json({ logo: null, name: "Grace", sidebar: "hidden" }),
+      Response.json({ compactLogo: null, logo: null, name: "Grace", sidebar: "hidden" }),
     );
 
     expect(await readInstallationPresentation(faked)).toEqual({
+      compactLogo: null,
       logo: null,
       name: "Grace",
       sidebar: "hidden",
@@ -160,7 +195,12 @@ describe("the presentation", () => {
   });
 
   it("is neutral when nothing is set", () => {
-    expect(NEUTRAL_PRESENTATION).toEqual({ logo: null, name: null, sidebar: "name" });
+    expect(NEUTRAL_PRESENTATION).toEqual({
+      compactLogo: null,
+      logo: null,
+      name: null,
+      sidebar: "name",
+    });
     expect(Object.isFrozen(NEUTRAL_PRESENTATION)).toBe(true);
   });
 });
@@ -170,9 +210,11 @@ describe("the settings", () => {
     const settings = parseInstallationSettings(config, SETTINGS);
     expect(settings).toEqual({
       ...SETTINGS,
+      compactLogo: { mediaType: "image/png", url: `${apiBaseUrl}${COMPACT_LOGO.url}` },
       logo: { mediaType: "image/svg+xml", url: `${apiBaseUrl}${LOGO.url}` },
     });
     expect(presentationOf(settings)).toEqual({
+      compactLogo: settings.compactLogo,
       logo: settings.logo,
       name: "Grace Church",
       sidebar: "both",
@@ -184,6 +226,9 @@ describe("the settings", () => {
       { ...SETTINGS, nameRevision: undefined },
       { ...SETTINGS, nameRevision: -1 },
       { ...SETTINGS, logoRevision: 1.5 },
+      { ...SETTINGS, compactLogoRevision: undefined },
+      { ...SETTINGS, compactLogoRevision: -1 },
+      { ...SETTINGS, compactLogo: undefined },
       { ...SETTINGS, sidebarRevision: "1" },
       { ...SETTINGS, sidebarRevision: Number.MAX_SAFE_INTEGER + 1 },
       { ...SETTINGS, revision: 1 },
@@ -243,9 +288,14 @@ describe("the settings", () => {
       type: "image/svg+xml",
     });
 
-    await uploadInstallationLogo(faked, 3, file, "image/svg+xml");
+    await uploadInstallationLogo(faked, "logo", 3, file, "image/svg+xml");
+    await uploadInstallationLogo(faked, "compactLogo", 4, file, "image/svg+xml");
 
     expect(calls[0]?.url).toBe(`${apiBaseUrl}/api/v1/installation/settings/logo?revision=3`);
+    expect(calls[1]?.url).toBe(
+      `${apiBaseUrl}/api/v1/installation/settings/compact-logo?revision=4`,
+    );
+    expect(calls[1]?.init.headers).toEqual(calls[0]?.init.headers);
     expect(calls[0]?.init.method).toBe("PUT");
     expect(calls[0]?.init.body).toBe(file);
     expect(calls[0]?.init.headers).toEqual({
@@ -254,14 +304,22 @@ describe("the settings", () => {
     });
   });
 
-  it("removes the logo against its revision", async () => {
-    const { calls, config: faked } = fake(() => Response.json({ ...SETTINGS, logo: null }));
+  it("removes either logo against its own revision", async () => {
+    const { calls, config: faked } = fake(() =>
+      Response.json({ ...SETTINGS, compactLogo: null, logo: null }),
+    );
 
-    expect((await removeInstallationLogo(faked, 3)).logo).toBeNull();
+    expect((await removeInstallationLogo(faked, "logo", 3)).logo).toBeNull();
     expect([calls[0]?.init.method, calls[0]?.url, calls[0]?.init.body]).toEqual([
       "DELETE",
       `${apiBaseUrl}/api/v1/installation/settings/logo`,
       '{"revision":3}',
+    ]);
+    expect((await removeInstallationLogo(faked, "compactLogo", 4)).compactLogo).toBeNull();
+    expect([calls[1]?.init.method, calls[1]?.url, calls[1]?.init.body]).toEqual([
+      "DELETE",
+      `${apiBaseUrl}/api/v1/installation/settings/compact-logo`,
+      '{"revision":4}',
     ]);
   });
 });

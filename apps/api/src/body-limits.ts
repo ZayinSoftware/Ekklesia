@@ -23,8 +23,9 @@ import type { Context, MiddlewareHandler } from "hono";
  *   identifier), an optional `scope` (<=256 chars), and an optional ISO `expiresAt` string — every
  *   field individually bounded well under 1 KiB combined; 16 KiB leaves headroom without inviting
  *   abuse.
- * - `INSTALLATION_LOGO_MAX_BODY_BYTES` (256 KiB): the church's logo upload
- *   (`PUT /api/v1/installation/settings/logo`), whose body is the file itself. It is exactly Core's
+ * - `INSTALLATION_LOGO_MAX_BODY_BYTES` (256 KiB): the church's logo uploads
+ *   (`PUT /api/v1/installation/settings/logo` and `.../compact-logo`, ADR 0133), whose body is the
+ *   file itself. It is exactly Core's
  *   `INSTALLATION_LOGO_MAX_BYTES` (ADR 0102 §9), so a file the store would refuse for its size never
  *   reaches it. The route counts it `streamed`, so only its handler, which runs after the platform
  *   owner is authorized, reads the file (beyond the one piece `streamed` may hold, #111).

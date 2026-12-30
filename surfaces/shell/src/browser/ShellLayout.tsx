@@ -126,6 +126,7 @@ function Sidebar(props: {
   return (
     <aside
       className="ek-shell-sidebar"
+      data-branding={hidden ? "hidden" : undefined}
       data-sidebar={props.mode}
       data-testid="host-sidebar"
       style={{ width: SIDEBAR_WIDTH[props.mode] }}

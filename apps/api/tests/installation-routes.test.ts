@@ -15,6 +15,7 @@ import {
   checkInstallationLogo,
   INSTALLATION_LOGO_MAX_BYTES,
   type InstallationLogo,
+  type InstallationLogoSlot,
   type InstallationSettings,
   type InstallationStore,
   InstallationStoreError,
@@ -44,6 +45,7 @@ import {
 } from "../src/installation-routes.js";
 import {
   createInstallationSettingsRoutes,
+  INSTALLATION_SETTINGS_COMPACT_LOGO_PATH,
   INSTALLATION_SETTINGS_LOGO_PATH,
   INSTALLATION_SETTINGS_NAME_PATH,
   INSTALLATION_SETTINGS_PATH,
@@ -113,23 +115,39 @@ const platformOwners = {
 
 /** One recorded change: what the store was asked to do, as the route passed it. */
 interface Change {
-  readonly method: "setName" | "setLogo" | "removeLogo" | "setSidebar";
+  readonly method:
+    | "setName"
+    | "setLogo"
+    | "removeLogo"
+    | "setCompactLogo"
+    | "removeCompactLogo"
+    | "setSidebar";
   readonly input: Record<string, unknown>;
 }
 
 /** An in-memory store with the real store's contract for revisions, checks and records. */
 function fakeStore() {
   let name: string | null = null;
-  let logo: InstallationLogo | null = null;
+  let logos: Record<InstallationLogoSlot, InstallationLogo | null> = {
+    compactLogo: null,
+    logo: null,
+  };
   let sidebar: InstallationSettings["sidebar"] = "name";
-  let revisions = { logo: 0, name: 0, sidebar: 0 };
+  let revisions = { compactLogo: 0, logo: 0, name: 0, sidebar: 0 };
   let fail: "read" | "write" | "throw" | undefined;
   let logoReads = 0;
   const changes: Change[] = [];
   const records: { field: string; change: string }[] = [];
 
+  const shown = (slot: InstallationLogoSlot) => {
+    const logo = logos[slot];
+    return logo === null ? null : { digest: logo.digest, mediaType: logo.mediaType };
+  };
+
   const settings = (): InstallationSettings => ({
-    logo: logo === null ? null : { digest: logo.digest, mediaType: logo.mediaType },
+    compactLogo: shown("compactLogo"),
+    compactLogoRevision: revisions.compactLogo,
+    logo: shown("logo"),
     logoRevision: revisions.logo,
     name,
     nameRevision: revisions.name,
@@ -143,7 +161,7 @@ function fakeStore() {
 
   /** The real store's order: unchanged first, then the revision, then the write and its record. */
   const change = (
-    field: "name" | "logo" | "sidebar",
+    field: "name" | InstallationLogoSlot | "sidebar",
     expected: number,
     unchanged: boolean,
     write: () => void,
@@ -155,15 +173,57 @@ function fakeStore() {
     if (revisions[field] !== expected) throw new InstallationStoreError("INSTALLATION_CHANGED");
     write();
     revisions = { ...revisions, [field]: revisions[field] + 1 };
-    records.push({ change: kind, field });
+    records.push({ change: kind, field: field === "compactLogo" ? "compact-logo" : field });
     return settings();
+  };
+
+  /** One logo's upload, with the real checks, against that logo's own revision (ADR 0133). */
+  const setLogoIn = async (
+    slot: InstallationLogoSlot,
+    method: "setLogo" | "setCompactLogo",
+    input: SetInstallationLogoInput,
+  ) => {
+    changes.push({ input: { ...input }, method });
+    const check = checkInstallationLogo(input.mediaType, input.bytes);
+    if (!check.ok) throw new InstallationStoreError("INSTALLATION_LOGO_INVALID", check.code);
+    const bytes = Buffer.from(input.bytes);
+    const digest = installationLogoDigest(bytes);
+    const mediaType = input.mediaType;
+    if (!isInstallationLogoMediaType(mediaType)) throw new Error("unreachable");
+    const current = logos[slot];
+    return change(
+      slot,
+      input.expectedRevision,
+      current?.digest === digest && current.mediaType === mediaType,
+      () => {
+        logos = { ...logos, [slot]: { bytes, digest, mediaType } };
+      },
+      "set",
+    );
+  };
+
+  const removeLogoFrom = async (
+    slot: InstallationLogoSlot,
+    method: "removeLogo" | "removeCompactLogo",
+    input: { readonly expectedRevision: number },
+  ) => {
+    changes.push({ input: { ...input }, method });
+    return change(
+      slot,
+      input.expectedRevision,
+      logos[slot] === null,
+      () => {
+        logos = { ...logos, [slot]: null };
+      },
+      "cleared",
+    );
   };
 
   const store: InstallationStore = {
     async readPresentation() {
       read();
-      const { logo: shown, name: shownName, sidebar: shownSidebar } = settings();
-      return { logo: shown, name: shownName, sidebar: shownSidebar };
+      const { compactLogo, logo, name: shownName, sidebar: shownSidebar } = settings();
+      return { compactLogo, logo, name: shownName, sidebar: shownSidebar };
     },
     async readSettings() {
       read();
@@ -172,7 +232,7 @@ function fakeStore() {
     async readLogo(digest) {
       logoReads += 1;
       read();
-      return logo !== null && logo.digest === digest ? logo : undefined;
+      return [logos.logo, logos.compactLogo].find((logo) => logo?.digest === digest) ?? undefined;
     },
     async setName(input) {
       changes.push({ input: { ...input }, method: "setName" });
@@ -192,36 +252,10 @@ function fakeStore() {
         next === null ? "cleared" : "set",
       );
     },
-    async setLogo(input: SetInstallationLogoInput) {
-      changes.push({ input: { ...input }, method: "setLogo" });
-      const check = checkInstallationLogo(input.mediaType, input.bytes);
-      if (!check.ok) throw new InstallationStoreError("INSTALLATION_LOGO_INVALID", check.code);
-      const bytes = Buffer.from(input.bytes);
-      const digest = installationLogoDigest(bytes);
-      const mediaType = input.mediaType;
-      if (!isInstallationLogoMediaType(mediaType)) throw new Error("unreachable");
-      return change(
-        "logo",
-        input.expectedRevision,
-        logo?.digest === digest && logo.mediaType === mediaType,
-        () => {
-          logo = { bytes, digest, mediaType };
-        },
-        "set",
-      );
-    },
-    async removeLogo(input) {
-      changes.push({ input: { ...input }, method: "removeLogo" });
-      return change(
-        "logo",
-        input.expectedRevision,
-        logo === null,
-        () => {
-          logo = null;
-        },
-        "cleared",
-      );
-    },
+    setLogo: (input) => setLogoIn("logo", "setLogo", input),
+    removeLogo: (input) => removeLogoFrom("logo", "removeLogo", input),
+    setCompactLogo: (input) => setLogoIn("compactLogo", "setCompactLogo", input),
+    removeCompactLogo: (input) => removeLogoFrom("compactLogo", "removeCompactLogo", input),
     async setSidebar(input) {
       changes.push({ input: { ...input }, method: "setSidebar" });
       if (!isInstallationSidebar(input.sidebar)) {
@@ -341,6 +375,8 @@ function png(): Buffer {
 
 const logoPath = (revision: number | string) =>
   `${INSTALLATION_SETTINGS_LOGO_PATH}?revision=${revision}`;
+const compactLogoPath = (revision: number | string) =>
+  `${INSTALLATION_SETTINGS_COMPACT_LOGO_PATH}?revision=${revision}`;
 
 function expectNoLeak(response: { text: string }) {
   expect(response.text).not.toContain("s3cret");
@@ -365,6 +401,7 @@ describe("the public presentation (ADR 0102 §9)", () => {
     expect(response.status).toBe(200);
     expect(h.resolved()).toBe(before);
     expect(response.body).toEqual({
+      compactLogo: null,
       logo: {
         mediaType: "image/svg+xml",
         url: `${INSTALLATION_LOGO_PATH_PREFIX}${installationLogoDigest(SVG)}`,
@@ -380,7 +417,12 @@ describe("the public presentation (ADR 0102 §9)", () => {
   it("is neutral when nothing is set: no name and no logo", async () => {
     const h = harness();
     const response = await h.call("GET", INSTALLATION_PRESENTATION_PATH, { who: "anonymous" });
-    expect(response.body).toEqual({ logo: null, name: null, sidebar: "name" });
+    expect(response.body).toEqual({
+      compactLogo: null,
+      logo: null,
+      name: null,
+      sidebar: "name",
+    });
   });
 
   it("revalidates with a strong ETag that changes exactly when the presentation does", async () => {
@@ -565,6 +607,19 @@ const OWNER_ROUTES: readonly {
     path: INSTALLATION_SETTINGS_LOGO_PATH,
   },
   {
+    body: new Uint8Array(SVG),
+    headers: { "content-type": "image/svg+xml" },
+    label: "upload the compact logo",
+    method: "PUT",
+    path: compactLogoPath(0),
+  },
+  {
+    body: { revision: 0 },
+    label: "remove the compact logo",
+    method: "DELETE",
+    path: INSTALLATION_SETTINGS_COMPACT_LOGO_PATH,
+  },
+  {
     body: { revision: 0, sidebar: "logo" },
     label: "set the sidebar's choice",
     method: "PUT",
@@ -665,6 +720,8 @@ describe("the owner's settings", () => {
     const response = await h.call("GET", INSTALLATION_SETTINGS_PATH);
     expect(response.status).toBe(200);
     expect(response.body).toEqual({
+      compactLogo: null,
+      compactLogoRevision: 0,
       logo: null,
       logoRevision: 0,
       name: null,
@@ -791,7 +848,8 @@ describe("the church's name", () => {
 });
 
 describe("the sidebar's choice", () => {
-  it.each(["name", "logo", "both", "hidden"])("accepts %s", async (sidebar) => {
+  // ADR 0133: the compact logo alone joined the four; `logo` is the full logo alone.
+  it.each(["name", "compact-logo", "logo", "both", "hidden"])("accepts %s", async (sidebar) => {
     const h = harness();
     const response = await h.call("PUT", INSTALLATION_SETTINGS_SIDEBAR_PATH, {
       body: { revision: 0, sidebar },
@@ -808,6 +866,12 @@ describe("the sidebar's choice", () => {
     });
     expect(other.status).toBe(400);
     expect(other.body).toEqual({ code: "INSTALLATION_SIDEBAR_INVALID" });
+    for (const sidebar of ["compact", "full-logo", "compactLogo"]) {
+      const near = await h.call("PUT", INSTALLATION_SETTINGS_SIDEBAR_PATH, {
+        body: { revision: 0, sidebar },
+      });
+      expect(near.body).toEqual({ code: "INSTALLATION_SIDEBAR_INVALID" });
+    }
     await h.call("PUT", INSTALLATION_SETTINGS_SIDEBAR_PATH, {
       body: { revision: 0, sidebar: "both" },
     });
@@ -1050,6 +1114,174 @@ describe("removing the logo", () => {
       expect(response.body).toEqual({ code: "INVALID_REQUEST" });
     }
     expect(h.settings().logo).not.toBeNull();
+  });
+});
+
+describe("the compact logo, beside the full one (ADR 0133)", () => {
+  const putCompact = (
+    h: ReturnType<typeof harness>,
+    bytes: Uint8Array,
+    mediaType: string | undefined,
+    revision: number | string = 0,
+  ) =>
+    h.call("PUT", compactLogoPath(revision), {
+      body: bytes,
+      headers: mediaType === undefined ? {} : { "content-type": mediaType },
+    });
+
+  it("is saved on its own, against its own revision, recorded as the compact logo", async () => {
+    const h = harness();
+    const response = await putCompact(h, new Uint8Array(png()), "image/png");
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      compactLogo: {
+        mediaType: "image/png",
+        url: `${INSTALLATION_LOGO_PATH_PREFIX}${installationLogoDigest(png())}`,
+      },
+      compactLogoRevision: 1,
+      logo: null,
+      logoRevision: 0,
+    });
+    expect(h.changes).toEqual([
+      expect.objectContaining({
+        input: expect.objectContaining({
+          actor: { id: OWNER, kind: "account" },
+          expectedRevision: 0,
+          mediaType: "image/png",
+        }),
+        method: "setCompactLogo",
+      }),
+    ]);
+    expect(h.records).toEqual([{ change: "set", field: "compact-logo" }]);
+  });
+
+  it("leaves the full logo alone, and the presentation shows both", async () => {
+    const h = harness();
+    await h.call("PUT", logoPath(0), {
+      body: new Uint8Array(SVG),
+      headers: { "content-type": "image/svg+xml" },
+    });
+    expect((await putCompact(h, new Uint8Array(png()), "image/png")).status).toBe(200);
+
+    const shown = await h.call("GET", INSTALLATION_PRESENTATION_PATH, { who: "anonymous" });
+    expect(shown.body).toEqual({
+      compactLogo: {
+        mediaType: "image/png",
+        url: `${INSTALLATION_LOGO_PATH_PREFIX}${installationLogoDigest(png())}`,
+      },
+      logo: {
+        mediaType: "image/svg+xml",
+        url: `${INSTALLATION_LOGO_PATH_PREFIX}${installationLogoDigest(SVG)}`,
+      },
+      name: null,
+      sidebar: "name",
+    });
+
+    // Each logo is delivered at its own digest, with the same delivery headers.
+    for (const [bytes, mediaType] of [
+      [SVG, "image/svg+xml"],
+      [png(), "image/png"],
+    ] as const) {
+      const delivered = await h.call(
+        "GET",
+        `${INSTALLATION_LOGO_PATH_PREFIX}${installationLogoDigest(bytes)}`,
+      );
+      expect(delivered.status, mediaType).toBe(200);
+      expect(Buffer.from(delivered.bytes).equals(bytes)).toBe(true);
+      expect(delivered.headers.get("content-type")).toBe(mediaType);
+      expect(delivered.headers.get("content-security-policy")).toBe(
+        INSTALLATION_LOGO_CONTENT_SECURITY_POLICY,
+      );
+      expect(delivered.headers.get("cache-control")).toBe(INSTALLATION_LOGO_CACHE_CONTROL);
+    }
+
+    // Removing the compact logo keeps the full one, and its URL.
+    const removed = await h.call("DELETE", INSTALLATION_SETTINGS_COMPACT_LOGO_PATH, {
+      body: { revision: 1 },
+    });
+    expect(removed.status).toBe(200);
+    expect(removed.body).toMatchObject({ compactLogo: null, compactLogoRevision: 2 });
+    expect(h.settings().logo?.mediaType).toBe("image/svg+xml");
+    expect(h.records.at(-1)).toEqual({ change: "cleared", field: "compact-logo" });
+    expect(
+      (await h.call("GET", `${INSTALLATION_LOGO_PATH_PREFIX}${installationLogoDigest(png())}`))
+        .status,
+    ).toBe(404);
+    expect(
+      (await h.call("GET", `${INSTALLATION_LOGO_PATH_PREFIX}${installationLogoDigest(SVG)}`))
+        .status,
+    ).toBe(200);
+  });
+
+  it("keeps serving a file both logos share while either still holds it", async () => {
+    const h = harness();
+    await h.call("PUT", logoPath(0), {
+      body: new Uint8Array(SVG),
+      headers: { "content-type": "image/svg+xml" },
+    });
+    await putCompact(h, new Uint8Array(SVG), "image/svg+xml");
+    await h.call("DELETE", INSTALLATION_SETTINGS_LOGO_PATH, { body: { revision: 1 } });
+    const delivered = await h.call(
+      "GET",
+      `${INSTALLATION_LOGO_PATH_PREFIX}${installationLogoDigest(SVG)}`,
+    );
+    expect(delivered.status).toBe(200);
+  });
+
+  it("is refused for a stale revision of its own, whatever the full logo's revision", async () => {
+    const h = harness();
+    await h.call("PUT", logoPath(0), {
+      body: new Uint8Array(SVG),
+      headers: { "content-type": "image/svg+xml" },
+    });
+    // The full logo's revision is now 1; the compact logo's is still 0.
+    const stale = await putCompact(h, new Uint8Array(png()), "image/png", 1);
+    expect(stale.status).toBe(409);
+    expect(stale.body).toEqual({ code: "INSTALLATION_CHANGED" });
+    expect((await putCompact(h, new Uint8Array(png()), "image/png", 0)).status).toBe(200);
+    const staleRemove = await h.call("DELETE", INSTALLATION_SETTINGS_COMPACT_LOGO_PATH, {
+      body: { revision: 0 },
+    });
+    expect(staleRemove.status).toBe(409);
+    expect(h.settings().compactLogo).not.toBeNull();
+  });
+
+  it("has the full logo's rules: type, safety and size", async () => {
+    const h = harness();
+    const wrongType = await putCompact(h, new Uint8Array(SVG), "image/gif");
+    expect(wrongType.status).toBe(415);
+    expect(wrongType.body).toEqual({
+      code: "INSTALLATION_LOGO_INVALID",
+      refusal: "INSTALLATION_LOGO_UNSUPPORTED_TYPE",
+    });
+    const hostile = await putCompact(h, new Uint8Array(HOSTILE_SVG), "image/svg+xml");
+    expect(hostile.status).toBe(400);
+    expect(hostile.body).toEqual({
+      code: "INSTALLATION_LOGO_INVALID",
+      refusal: "INSTALLATION_LOGO_UNSAFE",
+    });
+    expect(hostile.text).not.toContain("alert");
+    const tooLarge = await putCompact(
+      h,
+      new Uint8Array(INSTALLATION_LOGO_MAX_BYTES + 1).fill(0x20),
+      "image/svg+xml",
+    );
+    expect(tooLarge.status).toBe(413);
+    expect(tooLarge.body).toEqual({ code: "REQUEST_BODY_TOO_LARGE" });
+    for (const path of [INSTALLATION_SETTINGS_COMPACT_LOGO_PATH, compactLogoPath("01")]) {
+      const invalid = await h.call("PUT", path, {
+        body: new Uint8Array(SVG),
+        headers: { "content-type": "image/svg+xml" },
+      });
+      expect(invalid.status, path).toBe(400);
+      expect(invalid.body).toEqual({ code: "INVALID_REQUEST" });
+    }
+    const badRemove = await h.call("DELETE", INSTALLATION_SETTINGS_COMPACT_LOGO_PATH, {
+      body: { revision: "0" },
+    });
+    expect(badRemove.status).toBe(400);
+    expect(h.settings().compactLogo).toBeNull();
+    expect(h.records).toEqual([]);
   });
 });
 

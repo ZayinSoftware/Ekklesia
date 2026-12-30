@@ -113,6 +113,37 @@ and writes its own tables, needs no change.
 
 No migration.
 
+## Settings → Branding: a Logo and an Icon, and five sidebar choices (ADR 0133)
+
+**For operators. Migration `core:0029_installation_compact_logo` is applied by
+`pnpm migrations:apply`** (and so by an install or upgrade run). It adds four columns to the
+branding table, empty, and their checks, and replaces the sidebar choice's check so it allows a
+fifth value. It changes no stored row. No new table, privilege, trigger or audit action.
+
+- **What changes for the church.** Settings → Branding takes two logos, side by side under the
+  church's name: the **Logo**, the church's full logo or wordmark (the logo an installation already
+  has, with nothing to do), and the **Icon**, a smaller emblem. Both are optional. Each is uploaded
+  and removed on its own, from its own tile, with the same rules as before (PNG or SVG, at most
+  256 KiB, checked by the server, only ever shown as an image). Once either is set, the Overview no longer lists the
+  church's logo as left to set up.
+- **Five sidebar choices,** at the top of Settings → Navigation: *Name*, *Logo*, *Icon* (new),
+  *Name and icon* (what *Name and logo* was: the Icon beside the name), and *Hidden*. An installation
+  keeps its choice and looks as it did. A choice whose logo isn't set uses the other logo, then the
+  name, so the sidebar is never blank unless *Hidden* is chosen. The collapsed sidebar shows the Icon
+  for every choice that shows a logo. Sign-in shows the Logo, or the Icon when it is the only one.
+- **The API.** The presentation and the owner's settings gain `compactLogo` (and the settings
+  `compactLogoRevision`); `sidebar` may be `compact-logo`. The compact logo's routes are `PUT` and
+  `DELETE` `/api/v1/installation/settings/compact-logo`, and it is delivered at
+  `/api/v1/installation/logo/<digest>` as the full logo is. `settings.identity.update` records name
+  the compact logo's changes `compact-logo`.
+- **A Dashboard tab left open across the upgrade** reads the new presentation as one it doesn't
+  know, and shows neutral wording until it is reloaded.
+- **Rolling back the Core release after applying it:** the earlier release's code reads and writes
+  only the columns it knows, so the Icon isn't shown and the Logo is, as before, and it shows *Icon*
+  as *Name only*. Its `migrations:apply` refuses a migration it doesn't
+  know (`MIGRATION_UNKNOWN_APPLIED`), as after any rollback across a migration. Roll forward to clear
+  it: nothing is applied again.
+
 ## The first backup always starts when the installer says so (#394)
 
 **For operators:** when backups are set up, the installer starts the first one as it ends. When another of

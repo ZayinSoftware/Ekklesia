@@ -211,8 +211,8 @@ export function OverviewPage(props: {
   readonly history: HostHistory;
   /** Offer Discover: the sidebar lists no module pages, and this person may open Discover. */
   readonly offerDiscover: boolean;
-  /** The church's name and logo, as the whole Dashboard shows them. */
-  readonly presentation: Pick<InstallationPresentation, "logo" | "name">;
+  /** The church's name and logos, as the whole Dashboard shows them. */
+  readonly presentation: Pick<InstallationPresentation, "compactLogo" | "logo" | "name">;
   /** The platform's settings this person may open. */
   readonly sections: readonly SettingsSection[];
   /** For tests: the clock "last backup" is measured against. */
@@ -235,9 +235,10 @@ export function OverviewPage(props: {
     modules,
     setup,
   } = overview.kind === "ready" ? overview.value : {};
-  const { logo, name } = presentation;
+  const { compactLogo, logo, name } = presentation;
+  // Either logo is enough: every place that shows one uses the other when it is the only one (ADR 0133).
   const left = [
-    ...(sections.includes("branding") && (name === null || logo === null)
+    ...(sections.includes("branding") && (name === null || (logo === null && compactLogo === null))
       ? [name === null ? { ...BRANDING, needed: true as const } : BRANDING]
       : []),
     ...others,

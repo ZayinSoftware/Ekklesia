@@ -19,6 +19,7 @@ import {
   type ReactElement,
   type ReactNode,
   type Ref,
+  type RefObject,
   useEffect,
   useRef,
   useState,
@@ -26,7 +27,9 @@ import {
 import type { EkklesiaHostConfig } from "../host-protocol.js";
 import {
   INSTALLATION_LOGO_MAX_BYTES,
+  type InstallationLogo,
   type InstallationLogoMediaType,
+  type InstallationLogoSlot,
   type InstallationSettings,
   removeInstallationLogo,
   saveInstallationName,
@@ -38,6 +41,7 @@ import {
   actionFailure,
   type FailureCopy,
   failureOf,
+  type IdentityAction,
   type SharedIdentity,
   useIdentitySettings,
 } from "./identity-settings.js";
@@ -47,8 +51,8 @@ import { ShellIcon, type ShellIconName } from "./shell-icons.js";
 import { carriesFiles, UploadDialog } from "./upload-dialog.js";
 
 /**
- * Settings → Branding (ADR 0102 §9, slice S4c; ADR 0129, ADR 0134): the church's name and its logo,
- * and later its colour (#297). What the top of the sidebar shows is set in Settings → Navigation
+ * Settings → Branding (ADR 0102 §9, slice S4c; ADR 0129, ADR 0133, ADR 0134): the church's name and
+ * its two logos, and later its colour (#297). What the top of the sidebar shows is set in Settings → Navigation
  * (ADR 0134). The platform owner's alone: Settings lists it for nobody else, and every route behind
  * it refuses anyone else. `/settings/general`, where the name had a page of its own, opens this page.
  *
@@ -63,14 +67,19 @@ import { carriesFiles, UploadDialog } from "./upload-dialog.js";
  *   stored. Saving, then Saved with Undo, show beside it; a name the server refuses stays in the
  *   field with the reason. None of that is spelled out on the page: Enter, Escape and leaving a field
  *   are what people already do.
- * - **The logo**, one PNG or SVG file of at most 256 KB, shown whole, centred in a tile, never
- *   cropped or stretched. Two round buttons float in the tile's corner, over the logo and never
- *   moving it: upload and remove. With a mouse they show while the pointer is on the tile or focus
+ * - **The logos** (ADR 0133), side by side, neither ranked above the other and either left unset: the
+ *   **Logo**, the church's full logo or wordmark, in a tile twice as wide as it is tall, and the
+ *   **Icon**, a smaller emblem, in a square tile as tall, each named beneath its tile. Wherever a
+ *   logo shows, the other stands in while it is the only one (`sidebarBrand`, `identityLogoUrl`).
+ *   Each is one PNG or SVG file of at most 256 KB, shown whole, centred in its tile, never cropped
+ *   or stretched. Two round buttons float in a tile's corner, over the logo and never moving it:
+ *   upload and remove. With a mouse they show while the pointer is on the tile or focus
  *   is in it; on a touch screen, always. Upload opens the shell's upload dialog, which is the only
- *   place that says which files it takes; a file can also be dropped straight on the tile. An empty
+ *   place that says which files it takes; a file can also be dropped straight on a tile. An empty
  *   tile is one button that opens the dialog. The server checks every file, and refuses an SVG that
- *   could run a script, load another file, or animate; the page says so only when that happens. The
- *   logo is only ever shown as an image, never placed in the page. Removing it asks first.
+ *   could run a script, load another file, or animate; the page says so only when that happens. A
+ *   logo is only ever shown as an image, never placed in the page. Removing one asks first, and says
+ *   what shows in its place.
  *
  * Each change names the revision of its own field that the page read, so two people can't overwrite
  * each other unseen, and the tab that saved it shows it at once. Whatever a change says about itself
@@ -114,15 +123,64 @@ export interface BrandingSettingsPageProps {
   readonly identity: SharedIdentity;
 }
 
-type Busy = "upload" | "remove";
+interface Busy {
+  readonly action: "upload" | "remove";
+  readonly slot: InstallationLogoSlot;
+}
 
 /** What the page last told the owner, after an action of theirs. A saved change is shown only while
  * the page still shows the revision it was made at. */
 type Outcome =
-  | { readonly kind: "logo-saved"; readonly revision: number }
-  | { readonly kind: "logo-removed"; readonly revision: number }
+  | {
+      readonly kind: "logo-saved";
+      readonly slot: InstallationLogoSlot;
+      readonly revision: number;
+    }
+  | {
+      readonly kind: "logo-removed";
+      readonly slot: InstallationLogoSlot;
+      readonly revision: number;
+    }
   | { readonly kind: "failed"; readonly copy: FailureCopy }
   | { readonly kind: "uncertain"; readonly copy: FailureCopy };
+
+/** Each logo's own words and parts on the page (ADR 0133), in the order the page shows them. */
+const LOGO_SLOT = Object.freeze({
+  compactLogo: {
+    actions: { remove: "remove-compact-logo", upload: "upload-compact-logo" },
+    alt: "Your church's icon",
+    /** The logo's name, as its caption and its buttons say it. */
+    label: "Icon",
+    word: "icon",
+    testId: "branding-compact-logo",
+  },
+  logo: {
+    actions: { remove: "remove-logo", upload: "upload" },
+    alt: "Your church's logo",
+    label: "Logo",
+    word: "logo",
+    testId: "branding-logo",
+  },
+} as const satisfies Readonly<
+  Record<
+    InstallationLogoSlot,
+    {
+      readonly actions: Readonly<Record<Busy["action"], IdentityAction>>;
+      readonly alt: string;
+      readonly label: string;
+      readonly word: string;
+      readonly testId: string;
+    }
+  >
+>);
+
+/** The Logo first, in the wider tile; the Icon beside it. */
+const LOGO_SLOTS: readonly InstallationLogoSlot[] = Object.freeze(["logo", "compactLogo"]);
+
+/** A logo's own revision in the settings. */
+function logoRevision(settings: InstallationSettings, slot: InstallationLogoSlot): number {
+  return slot === "logo" ? settings.logoRevision : settings.compactLogoRevision;
+}
 
 /** The type to send a file as: its own, or, when the browser gives none, its name's extension. The
  * server checks the bytes either way. */
@@ -167,7 +225,7 @@ function saved(outcome: Outcome | undefined, view: InstallationSettings | undefi
   switch (outcome.kind) {
     case "logo-saved":
     case "logo-removed":
-      return view.logoRevision === outcome.revision;
+      return logoRevision(view, outcome.slot) === outcome.revision;
     default:
       return true;
   }
@@ -313,18 +371,139 @@ function TileAction(props: {
   );
 }
 
+/**
+ * One logo's tile (ADR 0133), named beneath it with how its latest change went: the logo, centred,
+ * and a file dropped anywhere on it. Its buttons float over the logo and never move it. A file it
+ * can't use is named beneath both logos, where there is room for the words.
+ */
+function LogoTile(props: {
+  readonly slot: InstallationLogoSlot;
+  readonly logo: InstallationLogo | null;
+  /** Another change is on its way: the logo waits. */
+  readonly locked: boolean;
+  /** This logo's change on its way. */
+  readonly busy: Busy["action"] | undefined;
+  readonly chooseRef: RefObject<HTMLButtonElement | null>;
+  readonly status: ReactNode;
+  readonly onTake: (file: File | undefined) => void;
+  readonly onUpload: () => void;
+  readonly onRemove: () => void;
+}): ReactElement {
+  const { locked, logo, slot } = props;
+  const words = LOGO_SLOT[slot];
+  const [dragging, setDragging] = useState(false);
+
+  /** A file dropped on the tile. Always taken from the browser, so a drop while the logo waits never
+   * opens the file in place of the Dashboard; then ignored. */
+  const drop = (event: DragEvent<HTMLDivElement>): void => {
+    event.preventDefault();
+    setDragging(false);
+    if (!locked) {
+      props.onTake(event.dataTransfer.files[0]);
+    }
+  };
+  const dragOver = (event: DragEvent<HTMLDivElement>): void => {
+    if (!carriesFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = locked ? "none" : "copy";
+    setDragging(!locked);
+  };
+
+  return (
+    <div className="ek-shell-logo-slot" data-slot={slot} data-testid={words.testId}>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: only a drop target; everything done on it with a keyboard or a pointer is a button inside it. */}
+      <div
+        className="ek-shell-logo-tile"
+        data-busy={props.busy === "upload" ? "true" : undefined}
+        data-dragging={dragging ? "true" : undefined}
+        data-has-logo={logo === null ? undefined : "true"}
+        data-shape={slot === "logo" ? "full" : "compact"}
+        data-testid={`${words.testId}-tile`}
+        onDragEnter={dragOver}
+        onDragLeave={() => setDragging(false)}
+        onDragOver={dragOver}
+        onDrop={drop}
+      >
+        {logo === null ? (
+          // Never `disabled`, so a file dropped while the logo waits is still caught by the tile
+          // (see `drop`).
+          <button
+            aria-disabled={locked ? "true" : undefined}
+            className="ek-shell-logo-tile__empty ek-focusable"
+            data-testid={`${words.testId}-choose`}
+            onClick={() => {
+              if (!locked) {
+                props.onUpload();
+              }
+            }}
+            ref={props.chooseRef}
+            type="button"
+          >
+            <ShellIcon name="logoUpload" size={32} />
+            <span className="ek-shell-visually-hidden" data-testid={`${words.testId}-choose-label`}>
+              {props.busy === "upload" ? "Uploading…" : `Upload ${words.word}`}
+            </span>
+          </button>
+        ) : (
+          <>
+            <img
+              alt={words.alt}
+              className="ek-shell-logo-tile__image"
+              data-testid={`${words.testId}-preview`}
+              decoding="async"
+              src={logo.url}
+            />
+            <span className="ek-shell-logo-tile__actions">
+              <TileAction
+                buttonRef={props.chooseRef}
+                disabled={locked}
+                icon="logoChoose"
+                label={`Upload ${words.word}`}
+                onClick={props.onUpload}
+                testId={`${words.testId}-choose`}
+              />
+              <TileAction
+                disabled={locked}
+                icon="logoRemove"
+                label={`Remove ${words.word}`}
+                onClick={props.onRemove}
+                testId={`${words.testId}-remove`}
+                tone="danger"
+              />
+            </span>
+          </>
+        )}
+      </div>
+      <div className="ek-shell-logo-slot__caption">
+        <span className="ek-shell-logo-slot__label">{words.label}</span>
+        <span className="ek-shell-save-status" data-testid={`${words.testId}-status`}>
+          <span aria-live="polite" className="ek-shell-save-status__words" role="status">
+            {props.status}
+          </span>
+        </span>
+      </div>
+    </div>
+  );
+}
+
 export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactElement {
   const { config } = props;
   const { adopt, recover, retry, state } = useIdentitySettings(config, props.identity);
   const [outcome, setOutcome] = useState<Outcome | undefined>(undefined);
   const [busy, setBusy] = useState<Busy | undefined>(undefined);
-  const [logoError, setLogoError] = useState<string | undefined>(undefined);
-  const [removing, setRemoving] = useState(false);
-  const [uploading, setUploading] = useState(false);
-  const [dragging, setDragging] = useState(false);
-  const fileInput = useRef<HTMLInputElement>(null);
+  const [logoError, setLogoError] = useState<
+    { readonly slot: InstallationLogoSlot; readonly text: string } | undefined
+  >(undefined);
+  const [removing, setRemoving] = useState<InstallationLogoSlot | undefined>(undefined);
+  /** The logo whose upload dialog is open. */
+  const [uploading, setUploading] = useState<InstallationLogoSlot | undefined>(undefined);
+  const fullInput = useRef<HTMLInputElement>(null);
+  const compactInput = useRef<HTMLInputElement>(null);
   const outcomeRef = useRef<HTMLDivElement>(null);
-  const chooseButton = useRef<HTMLButtonElement>(null);
+  const fullChoose = useRef<HTMLButtonElement>(null);
+  const compactChoose = useRef<HTMLButtonElement>(null);
   const focusOutcome = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
@@ -333,9 +512,12 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
       mounted.current = false;
     };
   }, []);
+  const fileInput = (slot: InstallationLogoSlot) => (slot === "logo" ? fullInput : compactInput);
+  const chooseButton = (slot: InstallationLogoSlot) =>
+    slot === "logo" ? fullChoose : compactChoose;
 
   // The control that started an action may be gone with it, so focus lands on what happened: a
-  // failure at the top of the page, and a saved or removed logo on the tile's upload button, which
+  // failure at the top of the page, and a saved or removed logo on its tile's upload button, which
   // takes the next one.
   useEffect(() => {
     if (outcome === undefined || !focusOutcome.current) {
@@ -343,7 +525,9 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
     }
     focusOutcome.current = false;
     if (outcome.kind === "logo-saved" || outcome.kind === "logo-removed") {
-      chooseButton.current?.focus({ preventScroll: true });
+      (outcome.slot === "logo" ? fullChoose : compactChoose).current?.focus({
+        preventScroll: true,
+      });
     } else {
       outcomeRef.current?.focus({ preventScroll: true });
     }
@@ -369,7 +553,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
       const next = await change();
       adopt(next);
       if (mounted.current) {
-        setUploading(false);
+        setUploading(undefined);
         show(done(next));
       }
     } catch (caught) {
@@ -381,10 +565,10 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
       }
       const copy: ActionFailure = actionFailure(
         failure,
-        action === "remove" ? "remove-logo" : action,
+        LOGO_SLOT[action.slot].actions[action.action],
       );
       if (mounted.current) {
-        setUploading(false);
+        setUploading(undefined);
         show(copy.uncertain ? { copy, kind: "uncertain" } : { copy, kind: "failed" });
       }
       // Even once the page is gone: an outcome that isn't known is read for by the shell, and
@@ -393,7 +577,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
     } finally {
       if (mounted.current) {
         setBusy(undefined);
-        setRemoving(false);
+        setRemoving(undefined);
       }
     }
   };
@@ -419,35 +603,17 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
   });
   const nameSaving = name.status.kind === "saving";
 
-  // The logo waits while any change is on its way, the name's included.
+  // The logos wait while any change is on its way, the name's included.
   const logoLocked = busy !== undefined || nameSaving;
 
-  const upload = (event: ChangeEvent<HTMLInputElement>): void => {
+  const upload = (slot: InstallationLogoSlot, event: ChangeEvent<HTMLInputElement>): void => {
     const file = event.target.files?.[0];
     // Cleared at once, so choosing the same file again is a new choice.
     event.target.value = "";
-    take(file);
+    take(slot, file);
   };
 
-  /** A file dropped on the logo's tile. Always taken from the browser, so a drop while the logo
-   * waits never opens the file in place of the Dashboard; then ignored. */
-  const drop = (event: DragEvent<HTMLDivElement>): void => {
-    event.preventDefault();
-    setDragging(false);
-    if (!logoLocked) {
-      take(event.dataTransfer.files[0]);
-    }
-  };
-  const dragOver = (event: DragEvent<HTMLDivElement>): void => {
-    if (!carriesFiles(event)) {
-      return;
-    }
-    event.preventDefault();
-    event.dataTransfer.dropEffect = logoLocked ? "none" : "copy";
-    setDragging(!logoLocked);
-  };
-
-  const take = (file: File | undefined): void => {
+  const take = (slot: InstallationLogoSlot, file: File | undefined): void => {
     if (file === undefined || view === undefined || logoLocked) {
       return;
     }
@@ -462,17 +628,17 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
             : undefined;
     setOutcome(undefined);
     if (problem !== undefined || mediaType === undefined) {
-      setLogoError(problem);
+      setLogoError(problem === undefined ? undefined : { slot, text: problem });
       return;
     }
     void run(
-      "upload",
-      () => uploadInstallationLogo(config, view.logoRevision, file, mediaType),
-      (next) => ({ kind: "logo-saved", revision: next.logoRevision }),
+      { action: "upload", slot },
+      () => uploadInstallationLogo(config, slot, logoRevision(view, slot), file, mediaType),
+      (next) => ({ kind: "logo-saved", revision: logoRevision(next, slot), slot }),
       (failure) => {
         const words = logoRefusal(failure.code, failure.status, failure.refusal);
         if (words !== undefined) {
-          setLogoError(words);
+          setLogoError({ slot, text: words });
           return true;
         }
         return false;
@@ -481,19 +647,20 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
   };
 
   const remove = (): void => {
-    if (view === undefined || view.logo === null) {
+    const slot = removing;
+    if (slot === undefined || view === undefined || view[slot] === null) {
       return;
     }
     void run(
-      "remove",
-      () => removeInstallationLogo(config, view.logoRevision),
-      (next) => ({ kind: "logo-removed", revision: next.logoRevision }),
+      { action: "remove", slot },
+      () => removeInstallationLogo(config, slot, logoRevision(view, slot)),
+      (next) => ({ kind: "logo-removed", revision: logoRevision(next, slot), slot }),
     );
   };
 
-  const openUpload = (): void => {
+  const openUpload = (slot: InstallationLogoSlot): void => {
     setLogoError(undefined);
-    setUploading(true);
+    setUploading(slot);
   };
 
   const chooseName = (next: string): void => {
@@ -503,26 +670,51 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
   };
 
   const shown = saved(outcome, view) ? outcome : undefined;
-  // What a logo change says about itself, beneath the logo; anything else is said at the top.
+  // What a logo change says about itself, beneath that logo; anything else is said at the top.
   const logoShown =
     shown?.kind === "logo-saved" || shown?.kind === "logo-removed" ? shown : undefined;
   const pageShown = logoShown === undefined ? shown : undefined;
-  const logoStatus: ReactNode =
-    busy === "upload" ? (
-      <span>Uploading…</span>
-    ) : busy === "remove" ? (
-      <span>Removing…</span>
-    ) : logoShown?.kind === "logo-saved" ? (
-      <span className="ek-shell-save-status__saved" data-testid="branding-logo-saved">
+  /** How a logo's latest change went, beside its name beneath its tile. */
+  const logoStatus = (slot: InstallationLogoSlot): ReactNode => {
+    const { testId } = LOGO_SLOT[slot];
+    if (busy?.slot === slot) {
+      return <span>{busy.action === "upload" ? "Uploading…" : "Removing…"}</span>;
+    }
+    if (logoShown?.slot !== slot) {
+      return undefined;
+    }
+    const removed = logoShown.kind === "logo-removed";
+    return (
+      <span
+        className="ek-shell-save-status__saved"
+        data-testid={`${testId}-${removed ? "removed" : "saved"}`}
+      >
         <ShellIcon name="saved" size={16} />
-        Saved
+        {removed ? "Removed" : "Saved"}
       </span>
-    ) : logoShown?.kind === "logo-removed" ? (
-      <span className="ek-shell-save-status__saved" data-testid="branding-logo-removed">
-        <ShellIcon name="saved" size={16} />
-        Removed
-      </span>
-    ) : undefined;
+    );
+  };
+  // What stands in for a logo once it is removed, as the sidebar and sign-in will show it.
+  const removal: { readonly title: string; readonly description: string } | undefined =
+    removing === undefined || view === undefined
+      ? undefined
+      : removing === "logo"
+        ? {
+            description:
+              view.compactLogo === null
+                ? "The logo comes off the sign-in page, the sidebar, and everywhere else it shows. To use it again, upload the file again."
+                : "The icon shows in its place, on the sign-in page and wherever the sidebar showed the logo. To use it again, upload the file again.",
+            title: "Remove the logo?",
+          }
+        : {
+            description:
+              view.logo === null
+                ? "The icon comes off the sidebar, the sign-in page, and everywhere else it shows. To use it again, upload the file again."
+                : "The logo shows in its place, wherever the sidebar showed the icon. To use it again, upload the file again.",
+            title: "Remove the icon?",
+          };
+  const dialogError =
+    logoError !== undefined && logoError.slot === uploading ? logoError.text : undefined;
 
   return (
     <ShellPage testId="settings-section-branding" width="form">
@@ -545,7 +737,7 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
       {state.kind === "loading" ? <LoadingState label="Loading branding…" /> : undefined}
       {state.kind === "denied" ? (
         <EmptyState
-          description="If the church's name or logo needs to change, ask whoever owns this installation."
+          description="If the church's name or logos need to change, ask whoever owns this installation."
           title="These settings aren't available to you"
         />
       ) : undefined}
@@ -573,93 +765,43 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
             />
           </Panel>
 
-          <Panel className="ek-shell-branding-panel" title="Logo">
-            <div className="ek-shell-logos" data-testid="branding-logo">
-              <input
-                accept="image/png,image/svg+xml,.png,.svg"
-                className="ek-shell-visually-hidden"
-                data-testid="branding-logo-file"
-                disabled={logoLocked}
-                onChange={upload}
-                ref={fileInput}
-                tabIndex={-1}
-                type="file"
-              />
-              {/* The tile: the logo, centred, and a file dropped anywhere on it. Its buttons float
-                  over the logo and never move it. */}
-              {/* biome-ignore lint/a11y/noStaticElementInteractions: only a drop target; everything done on it with a keyboard or a pointer is a button inside it. */}
-              <div
-                className="ek-shell-logo-tile"
-                data-busy={busy === "upload" ? "true" : undefined}
-                data-dragging={dragging ? "true" : undefined}
-                data-has-logo={view.logo === null ? undefined : "true"}
-                data-testid="branding-logo-tile"
-                onDragEnter={dragOver}
-                onDragLeave={() => setDragging(false)}
-                onDragOver={dragOver}
-                onDrop={drop}
-              >
-                {view.logo === null ? (
-                  // Never `disabled`, so a file dropped while the logo waits is still caught by the
-                  // tile (see `drop`).
-                  <button
-                    aria-disabled={logoLocked ? "true" : undefined}
-                    className="ek-shell-logo-tile__empty ek-focusable"
-                    data-testid="branding-logo-choose"
-                    onClick={() => {
-                      if (!logoLocked) {
-                        openUpload();
-                      }
-                    }}
-                    ref={chooseButton}
-                    type="button"
-                  >
-                    <ShellIcon name="logoUpload" size={32} />
-                    <span
-                      className="ek-shell-visually-hidden"
-                      data-testid="branding-logo-choose-label"
-                    >
-                      {busy === "upload" ? "Uploading…" : "Upload logo"}
-                    </span>
-                  </button>
-                ) : (
-                  <>
-                    <img
-                      alt="Your church's logo"
-                      className="ek-shell-logo-tile__image"
-                      data-testid="branding-logo-preview"
-                      decoding="async"
-                      src={view.logo.url}
-                    />
-                    <span className="ek-shell-logo-tile__actions">
-                      <TileAction
-                        buttonRef={chooseButton}
-                        disabled={logoLocked}
-                        icon="logoChoose"
-                        label="Upload logo"
-                        onClick={openUpload}
-                        testId="branding-logo-choose"
-                      />
-                      <TileAction
-                        disabled={logoLocked}
-                        icon="logoRemove"
-                        label="Remove logo"
-                        onClick={() => setRemoving(true)}
-                        testId="branding-logo-remove"
-                        tone="danger"
-                      />
-                    </span>
-                  </>
-                )}
+          <Panel className="ek-shell-branding-panel" title="Logos">
+            <div className="ek-shell-logos" data-testid="branding-logos">
+              {LOGO_SLOTS.map((slot) => (
+                <input
+                  accept="image/png,image/svg+xml,.png,.svg"
+                  aria-label={`Upload ${LOGO_SLOT[slot].word}`}
+                  className="ek-shell-visually-hidden"
+                  data-testid={`${LOGO_SLOT[slot].testId}-file`}
+                  disabled={logoLocked}
+                  key={slot}
+                  onChange={(event) => upload(slot, event)}
+                  ref={fileInput(slot)}
+                  tabIndex={-1}
+                  type="file"
+                />
+              ))}
+              <div className="ek-shell-logos__row">
+                {LOGO_SLOTS.map((slot) => (
+                  <LogoTile
+                    busy={busy?.slot === slot ? busy.action : undefined}
+                    chooseRef={chooseButton(slot)}
+                    key={slot}
+                    locked={logoLocked}
+                    logo={view[slot]}
+                    onRemove={() => setRemoving(slot)}
+                    onTake={(file) => take(slot, file)}
+                    onUpload={() => openUpload(slot)}
+                    slot={slot}
+                    status={logoStatus(slot)}
+                  />
+                ))}
               </div>
-              <div className="ek-shell-save-status" data-testid="branding-logo-status">
-                <span aria-live="polite" className="ek-shell-save-status__words" role="status">
-                  {logoStatus}
-                </span>
-              </div>
-              {logoError === undefined || uploading ? undefined : (
+              {logoError === undefined || uploading !== undefined ? undefined : (
                 <InlineNotice title="This file can't be used" tone="danger">
-                  <span data-testid="branding-logo-error">{logoError}</span>
+                  <span data-testid={`${LOGO_SLOT[logoError.slot].testId}-error`}>
+                    {logoError.text}
+                  </span>
                 </InlineNotice>
               )}
             </div>
@@ -668,29 +810,37 @@ export function BrandingSettingsPage(props: BrandingSettingsPageProps): ReactEle
       )}
 
       <UploadDialog
-        busy={busy === "upload"}
-        {...(logoError === undefined ? {} : { error: logoError })}
-        onChoose={() => fileInput.current?.click()}
+        busy={busy?.action === "upload" && busy.slot === uploading}
+        {...(dialogError === undefined ? {} : { error: dialogError })}
+        onChoose={() => {
+          if (uploading !== undefined) {
+            fileInput(uploading).current?.click();
+          }
+        }}
         onDismiss={() => {
-          setUploading(false);
+          setUploading(undefined);
           setLogoError(undefined);
         }}
-        onDrop={take}
-        open={uploading && view !== undefined}
+        onDrop={(file) => {
+          if (uploading !== undefined) {
+            take(uploading, file);
+          }
+        }}
+        open={uploading !== undefined && view !== undefined}
         rules="PNG or SVG, up to 256 KB"
         testId="branding-upload"
-        title="Upload logo"
+        title={uploading === "compactLogo" ? "Upload icon" : "Upload logo"}
       />
 
       <ConfirmationDialog
-        busy={busy === "remove"}
-        confirmLabel="Remove logo"
+        busy={busy?.action === "remove"}
+        confirmLabel={removing === "compactLogo" ? "Remove icon" : "Remove logo"}
         data-testid="branding-remove-dialog"
-        description="The logo comes off the sign-in page, the sidebar, and everywhere else it shows. To use it again, upload the file again."
-        onCancel={() => setRemoving(false)}
+        description={removal?.description ?? ""}
+        onCancel={() => setRemoving(undefined)}
         onConfirm={remove}
-        open={removing}
-        title="Remove the logo?"
+        open={removal !== undefined}
+        title={removal?.title ?? ""}
         tone="destructive"
       />
     </ShellPage>

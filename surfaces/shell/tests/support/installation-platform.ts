@@ -2,7 +2,7 @@
  * A stateful stand-in for the church identity routes (ADR 0102 §9; slice S4b's
  * `apps/api/src/installation-routes.ts` and `installation-settings-routes.ts`), for shell tests that
  * drive the real `HostApp`: the public presentation, and the owner's settings with one revision per
- * field.
+ * field, each of the two logos (ADR 0133) a field of its own.
  *
  * It reproduces only the rules the shell depends on — a stale revision is `409 INSTALLATION_CHANGED`
  * and changes nothing, a change to one field leaves the others' revisions alone, the logo's address
@@ -10,11 +10,14 @@
  * proven against the real API and PostgreSQL (`apps/api/tests/installation-http.integration.ts`).
  */
 
-export type FakeSidebar = "name" | "logo" | "both" | "hidden";
+export type FakeSidebar = "name" | "compact-logo" | "logo" | "both" | "hidden";
 
 export interface FakeIdentity {
   readonly name?: string | null;
+  /** The full logo. */
   readonly logo?: boolean;
+  /** The compact logo (ADR 0133). */
+  readonly compactLogo?: boolean;
   readonly sidebar?: FakeSidebar;
 }
 
@@ -61,12 +64,24 @@ export interface InstallationPlatform {
     readonly sidebar: FakeSidebar;
     readonly logoDigest: string | null;
     readonly logoType: string | null;
+    readonly compactLogoDigest: string | null;
+    readonly compactLogoType: string | null;
     readonly nameRevision: number;
     readonly logoRevision: number;
+    readonly compactLogoRevision: number;
     readonly sidebarRevision: number;
   };
-  /** The logo's root-relative address, as the server builds it, or `null`. */
+  /** The full logo's root-relative address, as the server builds it, or `null`. */
   logoPath(): string | null;
+  /** The compact logo's root-relative address, or `null`. */
+  compactLogoPath(): string | null;
+}
+
+/** One logo's state: its content digest, its type and its own revision. */
+interface FakeLogo {
+  digest: string | null;
+  type: string | null;
+  revision: number;
 }
 
 function digestOf(count: number): string {
@@ -77,22 +92,35 @@ export function createInstallationPlatform(initial: FakeIdentity = {}): Installa
   let digests = 0;
   let name: string | null = initial.name ?? null;
   let sidebar: FakeSidebar = initial.sidebar ?? "name";
-  let logoDigest: string | null = initial.logo ? digestOf(++digests) : null;
-  let logoType: string | null = initial.logo ? "image/png" : null;
+  const logoAt = (present: boolean | undefined): FakeLogo => ({
+    digest: present ? digestOf(++digests) : null,
+    revision: present ? 1 : 0,
+    type: present ? "image/png" : null,
+  });
+  const logos: Record<"logo" | "compactLogo", FakeLogo> = {
+    compactLogo: logoAt(initial.compactLogo),
+    logo: logoAt(initial.logo),
+  };
   let nameRevision = 0;
-  let logoRevision = initial.logo ? 1 : 0;
   let sidebarRevision = 0;
   const calls: IdentityCall[] = [];
   const canned = new Map<string, CannedAnswer>();
 
-  const logoView = () =>
-    logoDigest === null
-      ? null
-      : { mediaType: logoType, url: `/api/v1/installation/logo/${logoDigest}` };
-  const presentation = () => ({ logo: logoView(), name, sidebar });
+  const pathOf = (logo: FakeLogo) =>
+    logo.digest === null ? null : `/api/v1/installation/logo/${logo.digest}`;
+  const logoView = (logo: FakeLogo) =>
+    logo.digest === null ? null : { mediaType: logo.type, url: pathOf(logo) };
+  const presentation = () => ({
+    compactLogo: logoView(logos.compactLogo),
+    logo: logoView(logos.logo),
+    name,
+    sidebar,
+  });
   const settings = () => ({
-    logo: logoView(),
-    logoRevision,
+    compactLogo: logoView(logos.compactLogo),
+    compactLogoRevision: logos.compactLogo.revision,
+    logo: logoView(logos.logo),
+    logoRevision: logos.logo.revision,
     name,
     nameRevision,
     sidebar,
@@ -113,10 +141,15 @@ export function createInstallationPlatform(initial: FakeIdentity = {}): Installa
         sidebar = change.sidebar;
         sidebarRevision += 1;
       }
-      if (change.logo !== undefined) {
-        logoDigest = change.logo ? digestOf(++digests) : null;
-        logoType = change.logo ? "image/png" : null;
-        logoRevision += 1;
+      for (const slot of ["logo", "compactLogo"] as const) {
+        const next = change[slot];
+        if (next !== undefined) {
+          logos[slot] = {
+            digest: next ? digestOf(++digests) : null,
+            revision: logos[slot].revision + 1,
+            type: next ? "image/png" : null,
+          };
+        }
       }
     },
     handle(url, init) {
@@ -174,12 +207,16 @@ export function createInstallationPlatform(initial: FakeIdentity = {}): Installa
         return result;
       })();
     },
-    logoPath: () => (logoDigest === null ? null : `/api/v1/installation/logo/${logoDigest}`),
+    compactLogoPath: () => pathOf(logos.compactLogo),
+    logoPath: () => pathOf(logos.logo),
     owner: true,
     state: () => ({
-      logoDigest,
-      logoRevision,
-      logoType,
+      compactLogoDigest: logos.compactLogo.digest,
+      compactLogoRevision: logos.compactLogo.revision,
+      compactLogoType: logos.compactLogo.type,
+      logoDigest: logos.logo.digest,
+      logoRevision: logos.logo.revision,
+      logoType: logos.logo.type,
       name,
       nameRevision,
       sidebar,
@@ -223,25 +260,34 @@ export function createInstallationPlatform(initial: FakeIdentity = {}): Installa
       }
       return Response.json(settings());
     }
-    if (method === "PUT" && url.pathname === "/api/v1/installation/settings/logo") {
-      if (url.searchParams.get("revision") !== String(logoRevision)) {
-        return Response.json({ code: "INSTALLATION_CHANGED" }, { status: 409 });
+    for (const [slot, path] of [
+      ["logo", "/api/v1/installation/settings/logo"],
+      ["compactLogo", "/api/v1/installation/settings/compact-logo"],
+    ] as const) {
+      if (url.pathname !== path) {
+        continue;
       }
-      logoDigest = digestOf(++digests);
-      logoType = contentType;
-      logoRevision += 1;
-      return Response.json(settings());
-    }
-    if (method === "DELETE" && url.pathname === "/api/v1/installation/settings/logo") {
-      if (record.revision !== logoRevision) {
-        return Response.json({ code: "INSTALLATION_CHANGED" }, { status: 409 });
+      const logo = logos[slot];
+      if (method === "PUT") {
+        if (url.searchParams.get("revision") !== String(logo.revision)) {
+          return Response.json({ code: "INSTALLATION_CHANGED" }, { status: 409 });
+        }
+        logos[slot] = {
+          digest: digestOf(++digests),
+          revision: logo.revision + 1,
+          type: contentType,
+        };
+        return Response.json(settings());
       }
-      if (logoDigest !== null) {
-        logoDigest = null;
-        logoType = null;
-        logoRevision += 1;
+      if (method === "DELETE") {
+        if (record.revision !== logo.revision) {
+          return Response.json({ code: "INSTALLATION_CHANGED" }, { status: 409 });
+        }
+        if (logo.digest !== null) {
+          logos[slot] = { digest: null, revision: logo.revision + 1, type: null };
+        }
+        return Response.json(settings());
       }
-      return Response.json(settings());
     }
     return Response.json({ code: "NOT_FOUND" }, { status: 404 });
   }

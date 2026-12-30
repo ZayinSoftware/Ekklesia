@@ -21,10 +21,12 @@ const PREVIEW_MODULES = 2;
  * navigation, Overview first and marked as the page shown, then the first modules.
  *
  * The card is the sidebar's own (`ShellBrand`, which decides what shows through `sidebarBrand`), with
- * this church's name and logo, so the picture shows what the choice really does: a long name wraps
- * and stops where it would, a wordmark goes above the name, and with no logo yet the logo choices
- * show the name, as the sidebar does, never a stand-in logo. Hidden shows no card and keeps no room
- * for one: the rows start at the top.
+ * this church's name and logos, so the picture shows what the choice really does: Logo and Icon show
+ * that logo, Name and icon the icon beside the name, each logo standing in for the other when it is
+ * the only one (ADR 0133); a long name wraps and stops where it would, a
+ * wordmark goes above the name, and with no logo yet the logo choices show the name, as the sidebar
+ * does, never a stand-in logo. Hidden shows no card and keeps no room for one: the rows start at the
+ * top.
  *
  * Decorative: the choices beside it name what it shows, so the page hides the whole picture from
  * assistive technology.
@@ -61,8 +63,8 @@ export function SidebarPreview(props: {
 /**
  * What the sidebar choice says beneath the choices, only when the one picked can't show what it names
  * yet: it is the same `sidebarBrand` the sidebar uses that decides, so the words match the picture.
- * The picture shows what stands in (Logo shows the name until there is a logo), so the words only say
- * what is missing, in a few words.
+ * The picture shows what stands in (the other logo, or the name until there is a logo), so the words
+ * only say what is missing, in a few words.
  */
 export function sidebarChoiceNote(
   presentation: InstallationPresentation,
@@ -73,17 +75,19 @@ export function sidebarChoiceNote(
   }
   const shown = sidebarBrand({ ...presentation, sidebar: choice }, false);
   const wantsName = choice === "name" || choice === "both";
-  const wantsLogo = choice === "logo" || choice === "both";
+  /** The logo this choice names; `both` names the compact one (the Icon), beside the name. */
+  const wanted = choice === "logo" ? "full" : choice === "name" ? undefined : "compact";
+  const word = wanted === "full" ? "logo" : "icon";
   const missingName = wantsName && shown?.name === undefined;
-  const missingLogo = wantsLogo && shown?.logoUrl === undefined;
+  const missingLogo = wanted !== undefined && shown?.logo !== wanted;
   if (missingName && missingLogo) {
-    return "No name or logo yet";
-  }
-  if (missingLogo) {
-    return "No logo yet";
+    return `No name or ${word} yet`;
   }
   if (missingName) {
     return "No name yet";
+  }
+  if (missingLogo) {
+    return `No ${word} yet`;
   }
   return undefined;
 }
