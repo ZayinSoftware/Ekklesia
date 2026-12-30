@@ -548,7 +548,7 @@ secret.
 | `backup-repositories` | With a share: the data and anchors repositories, made once and recorded by their identifiers. A repository there that this installation's key doesn't open is never touched | [The backup service](#the-backup-service) |
 | `backup-job` | With a share: what the backup job needs. Object storage's read-only backup identity (`Read` and `List`), made once and given to object storage in a file of its own, restic's binary copied out of its pinned image, and the Compose overlay that starts object storage with the identity and defines the export. With `later`, nothing, and object storage is left as it is | [The backup job](#the-backup-job) |
 | `backup-schedule` | With a share: the nightly backup's systemd timer and service, and the off-host anchors' own pair ([Off-host anchors](#off-host-anchors)), each written once this installation's claim names them, enabled, and checked to load from its files alone; `BACKUP_TIME`, `BACKUP_WARN_HOURS`, `BACKUP_CHECK` and the retention (`BACKUP_KEEP_*`) recorded. A unit by those names that this installation did not write is never changed. With `later`, its own units removed | [The nightly backup](#the-nightly-backup) |
-| `module-requests` | What adds, updates and removes modules when the owner asks in the Dashboard: a systemd path unit, a timer and their service, written once this installation's claim names them, enabled, and checked to load from its files alone. A unit by those names that this installation did not write is never changed. On a host without systemd, nothing, and the Dashboard says modules can't be added there. With them, the pair that opens [the guided setup](#setup-in-the-browser) for an owner | [Modules from the Dashboard](#modules-from-the-dashboard) |
+| `module-requests` | What adds, updates and removes modules when the owner asks in the Dashboard: a systemd path unit, a timer and their service, written once this installation's claim names them, enabled, and checked to load from its files alone. A unit by those names that this installation did not write is never changed. On a host without systemd, nothing, and the Dashboard says modules can't be added there. With them, the pair that opens [the guided setup](#setup-in-the-browser) for an owner, and for a release the two pairs that get an update ready and make it | [Modules from the Dashboard](#modules-from-the-dashboard), [Updating from the Dashboard](#updating-from-the-dashboard) |
 | `doctor` | `doctor.js --require database.roles,database.privileges,database.owner-rights,audit.privileges,audit.worker`: each of those checks must pass | First boot 9 |
 | `owner` | `create-initial-owner.js` for `OWNER_EMAIL`, only after Doctor's checks passed, the password from the terminal or standard input. Pending, with exit status 3, when none was given | [The initial owner](#the-initial-owner) |
 | `backup-recovery` | With a share, at a terminal: the recovery kit, shown on the terminal alone and its code typed back, the recovery keys it gives, and the keys repository holding the audit signing key. Pending, with exit status 3, without a terminal; with `later`, nothing | [The recovery kit](#the-recovery-kit) |
@@ -2276,8 +2276,8 @@ name (`--confirm <name>` in a script). It is how to start again after a failed i
   the report's reading of the share's transport is voided, and the voided reading is in the report
   before the unit is stopped.
 - It keeps the image. Remove it with `docker image rm` once nothing uses it.
-- It keeps the empty lock file, `<ETC_ROOT>/.<instance>.lock`. Removing it while holding its lock
-  could let two runs both believe they hold it.
+- It keeps the empty lock files, `<ETC_ROOT>/.<instance>.lock` and `.<instance>.prepare.lock`. Removing one while
+  holding its lock could let two runs both believe they hold it.
 
 #### Release compositions
 
@@ -2368,9 +2368,17 @@ ADR 0102 §5. `upgrade` upgrades the installation to a newer release. It plans t
 the plan; once you confirm it, it takes a restore point, starts the new release, applies its
 migrations and checks the installation with Doctor. `upgrade --plan` shows the plan alone, and
 changes nothing of the installation: it builds the new release's image beside the running one, and
-keeps it for the upgrade. An upgrade that stopped goes on when it is run again
-([An upgrade that stopped](#an-upgrade-that-stopped)), or is rolled back, until it has ended
-([Rolling an upgrade back](#rolling-an-upgrade-back)).
+keeps it for the upgrade.
+
+There are two kinds, and the plan says which one it is:
+- **An update that undoes itself** (ADR 0152), to a release that says it can be undone from the installed
+  one. It is tried before it stays, and whatever goes wrong until then ends with the installed release and
+  everything saved, by itself: [An update that undoes itself](#an-update-that-undoes-itself). A platform
+  owner can start the same one from Settings → System
+  ([Updating from the Dashboard](#updating-from-the-dashboard)).
+- **An attended upgrade,** to any other release. One that stopped goes on when it is run again
+  ([An upgrade that stopped](#an-upgrade-that-stopped)), or is rolled back by a person, until it has ended
+  ([Rolling an upgrade back](#rolling-an-upgrade-back)).
 
 ```sh
 sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --plan --instance main      # the plan alone
@@ -2457,7 +2465,7 @@ their digest, and the new release applies them, without asking again, only if it
 made just before, shows exactly those; otherwise it applies none and stops. `CONFIRM_MIGRATIONS=no`
 refuses an upgrade that has migrations to apply.
 
-**What it does then, in order** (ADR 0102 §5 steps 4 to 8):
+**What an attended upgrade does then, in order** (ADR 0102 §5 steps 4 to 8):
 1. **Its journal,** `<STATE_ROOT>/<instance>/upgrade`, root's, mode `600`: the release it upgrades
    from and the one it upgrades to, with their commits, the migrations confirmed, when it began, the
    restore point's run, and the step it is at. While the journal is there, the upgrade is under way.
@@ -2498,10 +2506,65 @@ It exits 0 once the upgrade has ended, and 1 when it stopped. A run that leaves 
 backups' recovery step pending (both need a terminal) has not ended the upgrade: run it again at a
 terminal.
 
+##### An update that undoes itself
+
+ADR 0152. `upgrade` makes one when the new release's authorization says that it can be reached from the
+installed release and be undone, and names nothing in it that needs a person
+([releases.md](../docs/development/releases.md)). It also needs the same PostgreSQL and object storage, or
+the release's word that the old one opens what the new one writes. `upgrade --plan` says which kind it is
+and, for an attended one, why.
+
+**The installed release's installer stays in charge until it is decided.** What it does, in order:
+1. **The restore point,** as in every upgrade: everything that writes is stopped, and a complete backup is
+   made and checked. The door is closed: from here on nobody is answered.
+2. **A copy on this host.** PostgreSQL is shut down, and its whole volume is copied into a volume of its own,
+   `<project>_postgres-data-before-<number>`; the installation's configuration and records go into
+   `<STATE_ROOT>/<instance>/upgrade-copy`. Both are compared with what they were copied from, and are on the
+   disk before the journal says that the copy is good. The plan has checked that there is room for it: the
+   database's size twice, and 1 GiB.
+3. **The new release is tried.** Its installer runs as a child of the installed one's, for an hour at most: it
+   provisions, applies the approved migrations, and starts the new API and audit worker behind the closed
+   door and without a way out of this host. Every module has to start, Doctor may find nothing that it did
+   not find before, and somebody who was signed in must still be.
+4. **It is decided,** by one line of the journal. Until that line is written, an error, a kill, Ctrl-C or a power
+   cut ends with the installed release. From there on it ends with the new one: nothing entered since is
+   ever replaced by an older database.
+5. **The copy goes, and only then the door opens.** Whatever reaches outside this host (the proxy, the tunnel,
+   the backup's own parts, the timers) follows, by the new release's installer.
+
+**Undoing it** needs nobody and no recovery code. The containers of the trial are removed, the database's
+volume, the configuration and the records are put back exactly as they were copied, the installed release's own
+install run checks and starts it, and the history gets an `undone` entry with the reason. **Nothing of the copy is
+deleted before everything is put back,** so it can be cut off and begun again at any point.
+
+**A run that was cut off** goes on by itself: this host looks when it starts, and every hour. At a terminal,
+the command that `status` names does it at once, and `rollback` undoes at once what isn't decided yet; both
+ask for no recovery code. An installation that couldn't be put back stays stopped, with everything kept, and
+is tried again every hour: `status` and the Dashboard's history say so, and `logs/update.log` says why.
+
+| In the journal (`step=`) | What runs | What a run that finds it does |
+| --- | --- | --- |
+| `restore-point`, `copying` | Nothing has been changed | Removes what is unfinished, starts the installed release |
+| `trial`, `undoing` | The copy is good | Puts it back |
+| `restored` | The installed release, as it was | Checks and starts it |
+| `decided`, `finishing` | The new release | Finishes it |
+
+Its log is `<STATE_ROOT>/<instance>/logs/update.log`. The terminal it was started at may be closed. **Don't
+remove `upgrade`, `upgrade-copy` or that volume by hand** while an update is under way. A copy that is left
+without one is reported by `status` and by Doctor (`platform.update`).
+
+**What a service of a release says for itself.** The installer that makes an update is older than the release it
+goes to, so it holds no list of services. A service's labels in `deploy/compose.yaml` say it:
+- `org.ekklesia.update-start: trial`: it starts while the release is tried. One without the label starts only
+  after the decision.
+- `org.ekklesia.update-stop: "<order> <seconds>"`: it stops, and its container goes, before the database is
+  copied: the lowest order first, each given that many seconds. The API and the audit worker have stopped by
+  then.
+
 ##### An upgrade that stopped
 
-An upgrade that stopped, for whatever reason (an error, a lost connection, a restart of the host),
-is still under way, and its journal says where: `ekklesia-install status` shows it (`Upgrade: UNDER
+This is about an attended upgrade: one that undoes itself goes on by itself, as said above. An upgrade that
+stopped, for whatever reason (an error, a lost connection, a restart of the host), is still under way, and its journal says where: `ekklesia-install status` shows it (`Upgrade: UNDER
 WAY`, the step, and the command that goes on with it), and every error names that command. It is
 the upgrade again, with the installation's installer:
 
@@ -2529,7 +2592,8 @@ sudo /path/to/its/checkout/deploy/ekklesia-install upgrade --instance main
 ##### Rolling an upgrade back
 
 ADR 0102 §5. `rollback` undoes an upgrade that has not ended, and returns the installation to the
-release it was upgraded from. Run it with that release's installer, the same one an upgrade that
+release it was upgraded from. For [an update that undoes itself](#an-update-that-undoes-itself) it does at once
+what this host would do by itself, until it is decided, and nothing below applies to it. Run it with that release's installer, the same one an upgrade that
 stopped goes on with (`status` names it, as `Roll back:`); any other installer is refused by its
 commit, and says which one to run:
 
@@ -2779,6 +2843,52 @@ sudo deploy/ekklesia-install maintenance modules --instance main   # the same, a
 
 **Backups.** A run holds the modules it was made with. A restore elsewhere brings those back. A restore
 [in place](#restoring-in-place) takes only a run made with the modules installed now.
+
+#### Updating from the Dashboard
+
+A platform owner updates Ekklesia itself in the Dashboard, under **Settings → System** (ADR 0152): now, or at a
+moment within the next 48 hours. It is asked for and answered as [modules](#modules-from-the-dashboard) are, in the
+same two directories, and made with the steps of
+[an update that undoes itself](#an-update-that-undoes-itself). Only an installation of a release, on a host with
+systemd, has it. Nothing updates by itself.
+
+| Name of the request, after its own 32 hexadecimal characters | What it asks |
+| --- | --- |
+| `.platform-look` | Look for a newer release now, and get it ready |
+| `.platform-now.<SHA-256 of the offer>.<notice or at-once>` | Update to exactly that offer: in two minutes, or at once |
+| `.platform-at.<SHA-256 of the offer>.<moment>` | Update to exactly that offer at that moment, such as `20261231T090000Z` |
+| `.platform-cancel.<the plan's id>` | Don't |
+
+**Getting it ready.** Once a day and when an owner asks, `ekklesia-<instance>-<id>-prepare.service` looks at the
+newest releases there are, takes the newest that the installed one can go to by itself, and, at low priority and
+with nothing stopped:
+- verifies it, clones it, builds its image and downloads every image it names;
+- asks everything that `upgrade --plan` asks: Doctor, the modules, the migrations, the room, the backup place.
+  The last backup must be a good one;
+- writes the **offer**, `update-offer/offer.json`: both releases with their commits and manifests, every image,
+  every installed module with its package, and every migration. Its SHA-256 is what the owner approves, the
+  migrations included.
+
+Neither a backup nor a change of the modules waits for the build. What stands in the way is told as a fixed word;
+`journalctl -u 'ekklesia-*-prepare.service'` has it in full.
+
+**The plan.** An approval is written to `update-offer/plan`, with its exact moment, and
+`ekklesia-<instance>-<id>-update.timer` is set to it: it doesn't depend on the API or on an open page. Until it
+begins, an owner can cancel it. Then everything is checked again and the offer is made again: unless it is the
+same, byte for byte, nothing is stopped and it is got ready anew. A backup or a change of modules that is under
+way is waited for. After two hours, or when the host was off for as long, it doesn't begin, and it isn't moved to
+another night: the history says `missed`, and why.
+
+**A release whose update was undone** isn't got ready again by itself, only when an owner asks, and at the soonest
+an hour later.
+
+**What is kept** in `<STATE_ROOT>/<instance>/update-offer`, root's: `looked`, `found`, `offer.json`, `plan`, `last`
+and `withdrawn`. An update that is undone doesn't touch it. The Dashboard is told of it in
+`module-requests/told/update.json`, in fixed words, versions, digests and moments. `status` has an `Update:` line,
+and the installation report has the last 20 entries of the history.
+
+**What whoever controls the API could do with it** is in the
+[security model](../docs/development/security.md#updating-the-platform-from-the-dashboard-names-an-offer-and-nothing-else).
 
 ### Networking: a proxy, host names of their own, and exposure
 

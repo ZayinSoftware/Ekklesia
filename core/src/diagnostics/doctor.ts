@@ -186,6 +186,11 @@ import {
   skippedPermissionReviewCheck,
   unreadablePermissionReviewCheck,
 } from "./permission-review-check.js";
+import {
+  type PlatformUpdateCheckId,
+  platformUpdateCheck,
+  unreadablePlatformUpdateCheck,
+} from "./platform-update-check.js";
 import { type ReleaseMigrationState, releaseMigrationState } from "./release-migrations.js";
 import { type RemoteProxyCheckId, remoteProxyCheck } from "./remote-proxy-check.js";
 import {
@@ -207,6 +212,7 @@ export type DoctorCheckId =
   | DatabaseRoleCheckId
   | "platform.build"
   | "platform.runtime"
+  | PlatformUpdateCheckId
   | "modules.discovery"
   | "modules.dependencies"
   | "modules.compatibility"
@@ -2345,6 +2351,7 @@ export async function diagnoseEkklesia(
   let certificates: DoctorCheck;
   let managedProxy: DoctorCheck;
   let publicCertificates: DoctorCheck;
+  let platformUpdate: DoctorCheck;
   if (installationReport === undefined) {
     storageEncryption = unreadableStorageEncryptionCheck();
     backupStorage = unreadableBackupStorageCheck();
@@ -2352,6 +2359,7 @@ export async function diagnoseEkklesia(
     remoteProxy = remoteProxyCheck({ kind: "unreadable", problem: "unreadable" });
     certificates = unreadableCertificatesCheck();
     [publicCertificates, managedProxy] = unreadableManagedProxyChecks();
+    platformUpdate = unreadablePlatformUpdateCheck();
   } else {
     storageEncryption = storageEncryptionCheck(installationReport);
     backupStorage = backupStorageCheck(installationReport);
@@ -2360,11 +2368,13 @@ export async function diagnoseEkklesia(
     certificates = certificatesCheck(installationReport);
     publicCertificates = publicCertificatesCheck(installationReport, Date.now());
     managedProxy = managedProxyCheck(installationReport);
+    platformUpdate = platformUpdateCheck(installationReport);
   }
 
   return publishReport([
     buildCheck,
     runtimeCheck,
+    platformUpdate,
     moduleCheck,
     dependencyCheck,
     compatibilityCheck,

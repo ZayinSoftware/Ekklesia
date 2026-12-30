@@ -342,8 +342,9 @@ describe("every other identifier field keeps the shared rule, byte for byte (ADR
     // added `account.password.operator-reset` and moved `auth.password.changed` and
     // `auth.password.reset.request` to the writer's list; 82 since ADR 0143 §3 added
     // `module.change.request`, `module.change.result` and `module.look`; 83 since ADR 0135 §8 added
-    // `settings.setup.open`.
-    expect(DEFINITIONS.length).toBe(83);
+    // `settings.setup.open`; 86 since ADR 0152 §2 added `platform.update.request`, `platform.update.result`
+    // and `platform.update.look`.
+    expect(DEFINITIONS.length).toBe(86);
     for (const definition of DEFINITIONS) {
       expect(attempt(minimal(definition)), definition.action).not.toBe("refused");
     }

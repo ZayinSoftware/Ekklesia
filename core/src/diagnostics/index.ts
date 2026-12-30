@@ -9,5 +9,6 @@ export * from "./doctor-report.js";
 export * from "./doctor-requirements.js";
 export * from "./installation-report.js";
 export * from "./managed-proxy-check.js";
+export * from "./platform-update-check.js";
 export * from "./storage-encryption-check.js";
 export * from "./system-summary.js";

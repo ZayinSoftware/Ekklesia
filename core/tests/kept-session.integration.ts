@@ -49,7 +49,10 @@ afterAll(async () => {
 
 const secretOf = (letter: string) => `${letter.repeat(8)}-kept-session-secret-0123456789abcdef`;
 const configOf = (baseUrl: string, secret = secretOf("a")): IdentityConfig =>
-  createIdentityConfig({ baseUrl, secret, trustedOrigins: [baseUrl] }, { environment: "development" });
+  createIdentityConfig(
+    { baseUrl, secret, trustedOrigins: [baseUrl] },
+    { environment: "development" },
+  );
 
 const AT_CHURCH = configOf("https://church.example.org");
 

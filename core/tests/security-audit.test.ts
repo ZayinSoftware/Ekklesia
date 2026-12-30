@@ -487,6 +487,16 @@ describe("Core's action schemas", () => {
       ],
       "permission.registered": ["moduleId:identifier"],
       "permission.returned": ["moduleId:identifier"],
+      // ADR 0152 §2: what an owner asked of the platform's own version, and what became of it.
+      "platform.update.look": [],
+      "platform.update.request": [
+        "planId:identifier",
+        "change:enum",
+        "version:identifier",
+        "offerSha256:identifier",
+        "at:identifier",
+      ],
+      "platform.update.result": ["planId:identifier", "version:identifier"],
       "platform_owner.grant": [],
       "platform_owner.revoke": [],
       // ADR 0087 §6: never a role's name or description, which are free text.

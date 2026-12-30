@@ -20,6 +20,10 @@
       "types": "./dist/modules/index.d.ts",
       "import": "./dist/modules/index.js"
     },
+    "./platform-update": {
+      "types": "./dist/platform-update/index.d.ts",
+      "import": "./dist/platform-update/index.js"
+    },
     "./storage": {
       "types": "./dist/storage/index.d.ts",
       "import": "./dist/storage/index.js"

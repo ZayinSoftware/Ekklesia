@@ -9071,7 +9071,10 @@ docker_downloads=/var/lib/ekklesia-docker-download
 
 # docker_work_file: where this installation's runs say it, with its lock held: beside that lock's file,
 # which says who holds it (note_lock_holder) and is written by whoever takes it next.
-docker_work_file() { printf '%s.docker-work' "${lock_file%.lock}"; }
+# The image of a release that is got ready is made without that lock, under one of its own (upgrade_image), and so
+# is said in a file of its own.
+docker_work_name=docker-work
+docker_work_file() { printf '%s.%s' "${lock_file%.lock}" "$docker_work_name"; }
 
 # docker_known: which Docker answers, in docker_id, once it is shown to be this server's own; and in docker_ctr,
 # how the containerd that has its images is asked, with that one's name in docker_containerd. DOCKER_HOST and
@@ -9592,14 +9595,18 @@ record_content() {
     printf '\n  ],\n  "history": ['
     first=1
     if [[ -f "$state_directory/history" ]]; then
-      # `install <at>`, `restore <at>`, `upgrade <at> <from> <to> <restore point run>`, or
-      # `restore-in-place <at> <run>`.
+      # `install <at>`, `restore <at>`, `upgrade <at> <from> <to> <restore point run>`,
+      # `restore-in-place <at> <run>`, or `undone` and `missed`, an update that didn't stay or didn't begin:
+      # `<at> <from> <to> <restore point run, or -> <why>`.
       while read -r entry history_line history_from history_to history_run; do
         ((first)) || printf ','
         printf '\n    { "action": %s, "at": %s' "$(json_string "$entry")" "$(json_string "$history_line")"
         if [[ "$entry" == upgrade ]]; then
           printf ', "from": %s, "to": %s, "restorePoint": %s' "$(json_string "$history_from")" \
             "$(json_string "$history_to")" "$(json_string "$history_run")"
+        elif [[ "$entry" == undone || "$entry" == missed ]]; then
+          printf ', "from": %s, "to": %s, "reason": %s' "$(json_string "$history_from")" \
+            "$(json_string "$history_to")" "$(json_string "${history_run##* }")"
         elif [[ "$entry" == restore-in-place ]]; then
           printf ', "run": %s' "$(json_string "$history_from")"
         fi
@@ -9987,15 +9994,17 @@ release_name() { printf '%s' "${1#"$RELEASE_HOST_PREFIX"}"; }
 
 # This run's working directory for release reads: beside the configuration root, where the Docker
 # daemon sees the same path (as the Docker probe's is), and removed when the run ends, whatever ends
-# it. One a killed run left is removed first: this run holds the instance's lock. Never called in a
-# subshell, so the directory and its removal belong to the run itself.
+# it. One a killed run left is removed first: this run holds the instance's lock, or the one of a release that
+# is got ready, whose directory has another name. Never called in a subshell, so the directory and its removal
+# belong to the run itself.
+release_work_name=release
 ensure_release_work() {
   local stale
   [[ -z "$release_work" ]] || return 0
-  for stale in "${etc_root}/.${instance}.release."*; do
+  for stale in "${etc_root}/.${instance}.${release_work_name}."*; do
     if [[ -e "$stale" ]]; then rm -rf -- "$stale"; fi
   done
-  release_work="$(mktemp -d "${etc_root}/.${instance}.release.XXXXXXXX")" ||
+  release_work="$(mktemp -d "${etc_root}/.${instance}.${release_work_name}.XXXXXXXX")" ||
     die "a working directory for the release check could not be made in ${etc_root}."
   chmod 711 -- "$release_work"
   trap remove_run_files EXIT
@@ -10204,6 +10213,16 @@ release_check() {
   }
   checked="$(printf '%s\n' "$output" | grep -E '^(authorization|repository|version|tag|commit|base|prerelease|manifest-sha256|update(-from|-attended|-opens)?|run|asset)=')"
   checked+=$'\n'"directory=${out}"
+}
+
+# release_unanswered: what release_check was refused with says nothing about the release: the network, GitHub,
+# Sigstore or this host gave no answer.
+release_unanswered() {
+  case "$checked" in
+  TLS_VERIFICATION_FAILED* | TRANSFER_FAILED* | UNEXPECTED_STATUS* | RATE_LIMITED* | REDIRECT_REFUSED* | \
+    TRUST_ROOT_UNAVAILABLE* | VERIFIER_* | WRITE_FAILED* | CA_UNREADABLE* | FAILED*) ;;
+  *) return 1 ;;
+  esac
 }
 
 # field_of <lines> <name>: one `name=value` line's value.
@@ -10813,10 +10832,10 @@ verify_module_release() {
     case "$checked" in
     ASSET_MISSING*) return 3 ;;
     RELEASE_NOT_FOUND*) return 4 ;;
-    # No answer, which says nothing about the release: the network, GitHub, Sigstore, or this host.
-    TLS_VERIFICATION_FAILED* | TRANSFER_FAILED* | UNEXPECTED_STATUS* | RATE_LIMITED* | REDIRECT_REFUSED* | \
-      TRUST_ROOT_UNAVAILABLE* | VERIFIER_* | WRITE_FAILED* | CA_UNREADABLE* | FAILED*) return 2 ;;
-    *) return 1 ;;
+    *)
+      ! release_unanswered || return 2
+      return 1
+      ;;
     esac
   }
   module_verified="$checked"
@@ -14217,7 +14236,7 @@ backup_section() {
 }
 
 # report_content <report>: an installation report with the backups section added, then the
-# certificates section, the managed proxy's, then the remote proxy's (with_remote_section). Every report the installer
+# certificates section, the managed proxy's, the updates', then the remote proxy's (with_remote_section). Every report the installer
 # writes goes through here, so whatever writes its storage-encryption part keeps these.
 report_content() {
   local section="" report
@@ -14226,6 +14245,8 @@ report_content() {
   [[ -z "$section" ]] || report="$(printf '%s,"certificates":%s}' "${report%\}}" "$section")"
   section="$(managed_report_content)"
   [[ -z "$section" ]] || report="$(printf '%s,"managedProxy":%s}' "${report%\}}" "$section")"
+  section="$(update_report_content)"
+  [[ -z "$section" ]] || report="$(printf '%s,"updates":%s}' "${report%\}}" "$section")"
   # The remote proxy's section last: refresh_remote_report replaces it at the end of the file.
   with_remote_section "$report"
 }
@@ -17325,6 +17346,8 @@ command_maintenance() {
   share) command_maintenance_share ;;
   leave-share) command_maintenance_leave_share ;;
   modules) command_maintenance_modules ;;
+  update-prepare) command_maintenance_update_prepare ;;
+  update-planned) command_maintenance_update_planned ;;
   *) usage ;;
   esac
 }
@@ -25383,6 +25406,7 @@ command_status() {
   cancelling) say "Move:          cancelled at $(recorded_move at), and coming back here did not finish: run ekklesia-install move --cancel --instance ${instance} again" ;;
   esac
   ! upgrade_under_way || say "Upgrade:       UNDER WAY, $(upgrade_status_words)"
+  update_offer_status
   ! module_change_open || say "Modules:       a change, $(module_change_words), was INTERRUPTED; to finish or undo it: $(module_change_next_command)"
   rollback_begun || ! rollback_possible || say "Roll back:     $(rollback_next_command)"
   if [[ -f "$(rotate_journal)" ]]; then
@@ -26877,6 +26901,10 @@ refuse_other_installer() {
 # upgrade_readiness: what an upgrade needs of the installation, each in plain words, as ready or blocked
 # (with what to do): its install finished, backups for its restore point, and the installed release's
 # Doctor passing, the audit's and the event log's protections included.
+#
+# Each that is blocked is also said as one word in update_blocks, which is what the Dashboard is told
+# (platform-update.ts): of a module, with which, `MODULE:<id>[,<id>...]`.
+update_blocks=()
 upgrade_readiness() {
   local step pending="" output status=0 failures
   upgrade_ready=() upgrade_blocked=()
@@ -26887,16 +26915,19 @@ upgrade_readiness() {
   if [[ -z "$pending" ]]; then
     upgrade_ready+=("Its install is finished.")
   else
+    update_blocks+=(UNFINISHED)
     upgrade_blocked+=("Its install is not finished:${pending} still to do. Run its install again with its installer (the owner's password, and the backups' recovery keys, are given at a terminal).")
   fi
   # A rollback past the database restores the restore point in place, which keeps aside what it
   # replaces: an earlier in-place restore's kept data is removed first.
   if in_place_holding; then
+    update_blocks+=(UNFINISHED)
     upgrade_blocked+=("What its in-place restore of run $(recorded_in_place run) replaced is still kept aside, and rolling an upgrade back may restore in place again: once you are satisfied with the restored installation, remove it first ($(in_place_next_command --remove-replaced)).")
   fi
   if backup_configured; then
     upgrade_ready+=("Its backups are set up: the upgrade starts from a restore point, a backup of everything, checked.")
   else
+    update_blocks+=(NO_BACKUPS)
     upgrade_blocked+=("Its backups are not set up (BACKUP_SHARE=later), and an upgrade starts from a restore point, a backup of everything: set up the backup share first (deploy/README.md, \"The backup destination\").")
   fi
   add_ingress_overlay
@@ -26911,6 +26942,7 @@ upgrade_readiness() {
   failures="$(printf '%s\n' "$output" | awk '
     /^  [^ ]/ { show = ($0 ~ /^  ✗ /) } /^[^ ]/ { show = 0 }
     show || /^(Result:|Required check)/ { print "    " $0 }')"
+  update_blocks+=(NOT_WELL)
   upgrade_blocked+=("The installed release's Doctor does not pass. An upgrade starts only from an installation whose checks pass, the audit's and the event log's protections included: its migrations replace protections, and with them the evidence of what they were. Follow Doctor's remediation first (ekklesia-install status shows its result):"$'\n'"${failures:-    (Doctor gave no result)}")
 }
 
@@ -26931,6 +26963,10 @@ upgrade_image_is_target() {
 upgrade_image() {
   local tag owner
   tag="$(upgrade_image_tag)"
+  # An update that is got ready makes it without the instance's lock.
+  take_prepare_lock ||
+    die "an update of instance ${instance} is being got ready for its Dashboard, which builds a release too. Try again in some minutes; nothing was changed."
+  docker_work_name=docker-upgrade
   docker_work_begins "$(docker_work_file)" "$tag"
   if docker image inspect "$tag" >/dev/null 2>&1; then
     owner="$(docker image inspect --format "{{index .Config.Labels \"${ID_LABEL}\"}}" "$tag" 2>/dev/null)" || owner=""
@@ -26938,6 +26974,7 @@ upgrade_image() {
       die "the image ${tag} was not built by this installation; nothing was built, and it was left as it is. Find out where it came from, remove it (docker image rm ${tag}), and plan again."
     if upgrade_image_is_target; then
       docker_work_done "$(docker_work_file)"
+      docker_work_name=docker-work
       upgrade_image_words="built by an earlier plan, as ${tag}"
       return 0
     fi
@@ -26948,7 +26985,20 @@ upgrade_image() {
   upgrade_image_is_target ||
     die "the image built for release ${release_version} is not labelled as that release's; it is not used."
   docker_work_done "$(docker_work_file)"
+  docker_work_name=docker-work
   upgrade_image_words="built, as ${tag}"
+}
+
+# take_prepare_lock: only one run at a time makes the image of the release an update goes to. Held to the run's end;
+# fails while another one has it.
+prepare_lock_fd=""
+take_prepare_lock() {
+  [[ -z "$prepare_lock_fd" ]] || return 0
+  exec {prepare_lock_fd}>>"${lock_file%.lock}.prepare.lock"
+  ! flock -n "$prepare_lock_fd" || return 0
+  exec {prepare_lock_fd}>&-
+  prepare_lock_fd=""
+  return 1
 }
 
 # upgrade_checks (step 3): with the target's image, changing nothing: every installed module, as the
@@ -26965,6 +27015,7 @@ upgrade_checks() {
   if ((status == 0)); then
     upgrade_checked+=("Release ${release_version} accepts every installed module.")
   else
+    update_blocks+=("MODULE:$(upgrade_modules_refused <<<"$output")")
     upgrade_check_blocked+=("Release ${release_version} refuses an installed module, and would not start with it. An upgrade changes Core only: stay on release ${installed_version} until that module has a version release ${release_version} accepts. Its check said:"$'\n'"$(printf '%s\n' "$output" | tail -n 20 | sed 's/^/      /')")
   fi
   status=0
@@ -26972,8 +27023,10 @@ upgrade_checks() {
   if ((status == 0)) && counts="$(printf '%s\n' "$output" | plan_counts)"; then
     read -r pending blocked <<<"$counts"
     upgrade_migrations="$(printf '%s\n' "$output" | upgrade_migrations_of)"
+    mapfile -t upgrade_migration_list < <(planned_migrations <<<"$output")
     shown="$(printf '%s\n' "$output" | awk '/^Migration plan \(|^- \[(pending|approval-blocked)\] / { print "      " $0 }')"
     if ((blocked > 0)); then
+      update_blocks+=(ATTENDED)
       upgrade_check_blocked+=("Release ${release_version}'s migration plan has ${blocked} migration(s) that need approval, which an upgrade never gives:"$'\n'"${shown}")
     elif ((pending > 0)); then
       upgrade_checked+=("Release ${release_version}'s migration plan for the database: ${pending} migration(s) to apply, which you confirm with the upgrade:"$'\n'"${shown}")
@@ -26981,13 +27034,17 @@ upgrade_checks() {
       upgrade_checked+=("Release ${release_version}'s migration plan for the database: nothing to apply.")
     fi
   else
+    # An installed module that it refuses stands in the way of the plan, too.
+    [[ " ${update_blocks[*]}" == *" MODULE:"* ]] || update_blocks+=(FAILED)
     upgrade_check_blocked+=("Release ${release_version}'s migration plan for the database could not be made, so what it would change is not known. It said:"$'\n'"$(printf '%s\n' "$output" | tail -n 20 | sed 's/^/      /')")
   fi
   backup_configured || return 0
   answers[BACKUP_SHARE]="$(recorded_backup share)"
   if ! verify_backup_service; then
+    update_blocks+=(BACKUP)
     upgrade_check_blocked+=("The backup service is not running as installed, or does not reach the backup repositories, and the restore point needs it: ekklesia-install status says what is wrong.")
   elif ! verify_backup_repositories; then
+    update_blocks+=(BACKUP)
     upgrade_check_blocked+=("A backup repository is missing, does not open with this host's key, or is not the one this installation recorded, so the upgrade could not take its restore point: ekklesia-install status shows each repository, and deploy/README.md (The backup service) says what to do.")
   else
     upgrade_checked+=("The backup service runs, and both backup repositories open with this host's keys, as the ones this installation recorded.")
@@ -26997,8 +27054,22 @@ upgrade_checks() {
   if blocked="$(update_copy_room)"; then
     upgrade_checked+=("This host has room for a copy of the database and the configuration, to put them back from if the upgrade doesn't work.")
   else
+    update_blocks+=(NO_SPACE)
     upgrade_check_blocked+=("${blocked^}. Then plan again.")
   fi
+}
+
+# upgrade_modules_refused: from what the release's own check of the installed modules said, which ones it refuses.
+upgrade_modules_refused() {
+  local installed
+  installed=" $(sed -n 's/^pin=\([^ ]*\) .*/\1/p' "$(modules_file)" | paste -sd ' ' -) "
+  sed -n -E 's/^\[MODULE[A-Z_]*\]( \[[^]]*\])? ([a-z0-9-]+)[ :].*/\2/p' | sort -u |
+    INSTALLED="$installed" awk 'index(ENVIRON["INSTALLED"], " " $0 " ")' | paste -sd ',' -
+}
+
+# planned_migrations: from a migration plan, the migrations it would apply, `<identity>@<SHA-256>` each.
+planned_migrations() {
+  sed -n -E 's/^- \[(pending|approval-blocked)\] ([a-z][a-z0-9-]*:[A-Za-z0-9_-]+) sha256=([0-9a-f]{64})$/\2@\3/p'
 }
 
 # size_words <KiB>: a size in plain words, in GiB to a tenth from 1 GiB on, in MiB below that.
@@ -27036,12 +27107,14 @@ upgrade_backup_room() {
   if ! need="$(backup_staged_size)" ||
     ! free="$(df -Pk -- "$state_directory" 2>/dev/null | awk 'NR == 2 { print $4 }')" ||
     [[ ! "$free" =~ ^[0-9]+$ ]]; then
+    update_blocks+=(NO_SPACE)
     upgrade_check_blocked+=("How much room the restore point needs under ${state_directory}, or has there, could not be measured (object storage's volume, module storage and the configuration, against what is free there), so whether it fits is not known. Check that the Docker daemon runs and that ${state_directory} can be read, then plan again.")
     return 0
   fi
   if ((free >= need + spare)); then
     upgrade_checked+=("This host has room for the restore point: $(size_words "$free") free under ${state_directory}, where a backup run first copies the objects, module storage and the configuration ($(size_words "$need"), with 1 GiB to spare). The backup share's own room is yours to keep (its capacity protection): a restore point it has no room for stops the upgrade before it changes anything.")
   else
+    update_blocks+=(NO_SPACE)
     upgrade_check_blocked+=("This host has $(size_words "$free") free under ${state_directory}, and a backup run first copies the objects, module storage and the configuration there: $(size_words "$need"), with 1 GiB to spare. Free $(size_words $((need + spare - free))) there, then plan again.")
   fi
 }
@@ -27120,10 +27193,14 @@ upgrade_command_words() {
 command_upgrade() {
   local installed_kind how version
   require_root
-  update_take_lock
+  ((update_preparing)) || update_take_lock
   set_installation_id "$(installation_id)"
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}; there is nothing to upgrade."
+  if ((update_preparing)); then
+    update_prepare
+    return
+  fi
   refuse_fenced_instance
   refuse_rotating_instance
   refuse_changing_modules
@@ -27153,6 +27230,7 @@ command_upgrade() {
   [[ "$installed_revision" =~ ^[0-9a-f]{40}$ ]] && valid_answer RELEASE "$installed_version" >/dev/null ||
     die "instance ${instance}'s composition record ($(composition_file)) names no release version and commit; nothing was contacted or changed."
   load_saved_answers
+  [[ -z "$update_planned" ]] || update_plan_given
   if [[ -n "$upgrade_to" ]]; then
     case "$(version_order "$upgrade_to" "$installed_version")" in
     0)
@@ -27199,6 +27277,11 @@ command_upgrade() {
   # Steps 2 and 3: the target's image beside the running one, and the checks with it.
   upgrade_image
   upgrade_checks
+  if [[ -n "$update_planned" ]]; then
+    update_approved
+    upgrade_begin
+    return 0
+  fi
   upgrade_plan_report "$how"
   ((${#upgrade_blocked[@]} + ${#upgrade_check_blocked[@]} == 0)) || exit 1
   ((upgrade_plan == 0)) || return 0
@@ -27240,6 +27323,7 @@ upgrading=0
 # audit worker write; the others write by their nature.
 readonly UPGRADE_DATABASE_STEPS=(cluster-isolation provision migrations superuser-password services owner)
 upgrade_migrations="0 none"
+upgrade_migration_list=()
 upgrade_begun_again=0
 
 upgrade_journal_file() { printf '%s/upgrade' "$state_directory"; }
@@ -27396,6 +27480,10 @@ upgrade_begin() {
     failed="$(module_doctor)" ||
       die "Doctor could not say how the installation is now, so the upgrade does not begin; nothing was changed."
   fi
+  # From here a plan can't be cancelled any more: it is this journal's. One that isn't what begins now doesn't run.
+  [[ -n "$update_planned" ]] || update_missed BUSY
+  update_plan_lock
+  [[ "$(update_planned_value id)" == "$update_planned" ]] || die "the planned update was cancelled; nothing was changed."
   {
     printf 'from=%s\nfrom-revision=%s\nfrom-manifest-sha256=%s\nfrom-installed-as-prerelease=%s\n' \
       "$installed_version" "$installed_revision" "$(recorded_composition manifest-sha256)" \
@@ -27404,7 +27492,11 @@ upgrade_begin() {
       "${release_prerelease:-false}" "$upgrade_migrations"
     printf 'started=%s\nstep=restore-point\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     [[ "$update_way" != trial ]] || printf 'way=trial\nto-manifest-sha256=%s\nfailed=%s\n' "$release_manifest_sha256" "$failed"
+    [[ -z "$update_planned" ]] || printf 'plan=%s\n' "$update_planned"
   } | write_file "$(upgrade_journal_file)" 600 root:root
+  fault_point update-plan taken
+  rm -f -- "$(update_offer_file plan)"
+  update_plan_unlock
   [[ -z "$upgrade_answers_file" ]] || write_file "$(upgrade_answers_copy)" 600 root:root <"$upgrade_answers_file"
   upgrade_keep_target
   [[ "$update_way" != trial ]] || update_run
@@ -27696,8 +27788,11 @@ upgrade_finish() {
     rm -rf -- "$kept"
   done
   fault_point upgrade finished
+  update_over installed
   rm -f -- "$(upgrade_journal_file)"
   sync -- "$state_directory"
+  update_tell_step
+  write_backup_report
   say ""
   say "Instance ${instance} is upgraded to release ${to}: $(composition_description)."
   say "Its restore point, backup run ${run}, is kept as long as BACKUP_KEEP_UPGRADE_DAYS says."
@@ -27726,7 +27821,7 @@ upgrade_finish() {
 # this server and answered; and the working places, logs and journals of the installer itself, the running
 # one's checkout among them. Everything else there goes back, also what this release has no name for.
 # tests/installer-update-copy.test.ts holds every name the installer uses there to one or the other.
-readonly -a UPDATE_STAYS=(upgrade upgrade.answers upgrade-copy upgrade-trial.lock releases logs quiesced backup-status
+readonly -a UPDATE_STAYS=(upgrade upgrade.answers upgrade-copy upgrade-trial.lock update-offer releases logs quiesced backup-status
   backup-staging backup-check backup-prune backup-keys anchors-staging anchors.lock build-context build-dns
   module-staging module-packages module-offers module-requests setup claims claims-server claims-waiting
   claims.lock start maintenance managed-proxy)
@@ -27824,6 +27919,7 @@ update_copy_make() {
   volume_exists "$live" || die "the volume ${live} is gone, and this installation's data with it, so nothing was copied."
   update_copy_drop
   upgrade_journal_set copy "$(openssl rand -hex 4)" step copying
+  update_tell_step
   fault_point update-copy named
   volume="$(update_copy_volume)"
   install -d -m 700 -o root -g root -- "$directory" "$directory/state"
@@ -28022,6 +28118,9 @@ readonly UPDATE_START_SECONDS=300
 
 # 1 in the new release's installer while it tries; the process that waits for it.
 update_trying=0
+# Which of `upgrade`'s two ways from the Dashboard this run is: --prepare, or --planned <id>.
+update_preparing=0
+update_planned=""
 update_parent=""
 update_way=attended
 
@@ -28077,8 +28176,11 @@ update_images() {
   while IFS= read -r image; do
     docker_on_disk "$image" ||
       die "the image ${image}, which release ${release_version} needs, could not be downloaded; nothing was changed."
-  done < <(sed -nE 's/^( *image:|FROM) +([^ ]+@sha256:[0-9a-f]{64})( .*)?$/\2/p' \
-    "$1"/deploy/compose*.yaml "$1/deploy/Dockerfile" | sort -u)
+  done < <(update_image_names "$1")
+}
+update_image_names() {
+  sed -nE 's/^( *image:|FROM) +([^ ]+@sha256:[0-9a-f]{64})( .*)?$/\2/p' "$1"/deploy/compose*.yaml "$1/deploy/Dockerfile" |
+    sort -u
 }
 
 # --- The installed release's part ---
@@ -28087,6 +28189,7 @@ update_images() {
 update_run() {
   local installer="${self_directory}/ekklesia-install"
   update_stand_by
+  update_tell_step
   say ""
   say "==> Updating instance ${instance} to release ${release_version}. The Dashboard and its API stop now."
   module_attempt update_ways_back
@@ -28211,6 +28314,7 @@ update_try() {
   fi
   mapfile -t -O "${#options[@]}" options < <(upgrade_answers_options)
   say "==> Trying release $(recorded_upgrade to), before anybody is answered."
+  update_tell_step
   # Every process of the trial inherits this lock, and so says how long there still is one.
   exec {trial_lock}>>"$(update_trial_lock_file)"
   if ! flock -n "$trial_lock"; then
@@ -28302,6 +28406,7 @@ update_keep() {
   fault_point update copy-gone
   update_ways_out
   fault_point update ways-out
+  update_tell_step
   update_ended decided
   module_open_door
   fault_point update answering
@@ -28549,6 +28654,7 @@ update_undo() {
   trap '' INT HUP
   update_because INTERRUPTED
   [[ -n "$(recorded_upgrade undone)" ]] || upgrade_journal_set undone "$(now_moment)"
+  update_tell_step
   say "==> The update of instance ${instance} to release $(recorded_upgrade to) stops here: $(update_reason_words "$(recorded_upgrade reason)"). Putting release $(recorded_upgrade from) back."
   update_trial_over || die "something that the trial of release $(recorded_upgrade to) began still runs."
   step="$(recorded_upgrade step)"
@@ -28643,6 +28749,7 @@ update_installed_answers() {
 # (ADR 0152 §8, "recovery required").
 update_stuck() {
   [[ -n "$(recorded_upgrade stuck)" ]] || upgrade_journal_set stuck "$(now_moment)" || true
+  update_tell_step
   printf 'ekklesia-install: release %s could not be put back yet. Nothing was deleted: the copy, the restore point and the journal stay, and this host tries again by itself when it starts and every hour. Once what is said above is put right, it can be done at once: %s\n' \
     "$(recorded_upgrade from)" "$(rollback_next_command)" >&2
 }
@@ -28668,8 +28775,11 @@ update_undone() {
     [[ ! -e "$kept" && ! -L "$kept" ]] || rm -rf -- "$kept"
   done
   fault_point update undone
+  update_over undone "$reason"
   rm -f -- "$(upgrade_journal_file)"
   sync -- "$state_directory"
+  update_tell_step
+  write_backup_report
   say ""
   say "Instance ${instance} runs release ${from} again, with everything that was saved. The update to release ${to} was undone: $(update_reason_words "$reason")."
   say "What was said meanwhile is in ${state_directory}/logs/update.log."
@@ -28744,6 +28854,845 @@ upgrade_answers_options() {
   elif [[ "$etc_root" != /etc/ekklesia || "$state_root" != /var/lib/ekklesia ]]; then
     printf '%s\n' --answers "$(saved_answers_file)"
   fi
+}
+
+# --- An update from the Dashboard (ADR 0152 §2, §3, §11) ---------------------------------------------
+# An owner updates the platform from the Dashboard with the steps of the terminal's upgrade. What differs is that
+# everything is got ready before anybody is asked, and that what is approved is an offer.
+#
+# **Getting ready** (`maintenance update-prepare`, once a day and when an owner has it look) finds the newest
+# release that says it can be reached from the installed one, verifies it, builds its image, and asks what
+# `upgrade --plan` asks. Nothing that runs is changed. It holds the instance's lock only to copy the verifier it
+# uses and for the checks at the end: neither a backup nor a change of the modules waits for a build. The
+# installed release's own installer does it, from its checkout, as it does every upgrade.
+#
+# **The offer** is one line of JSON (Core's platform-update.ts): both releases with their manifests, every image,
+# every installed module with its package, and each migration. The SHA-256 of its bytes is what an owner approves,
+# in the place of `--confirm`. Right before an update begins, the offer is made again from what there is then, and
+# unless its bytes are the same, nothing begins (update_approved).
+#
+# **The plan** is that approval: which offer, and the exact moment. There is at most one. `Now` is a plan too, for
+# this moment or, when others are told first, for two minutes later. A timer starts it (`maintenance
+# update-planned`), whatever becomes of the API or of a browser, and until it begins an owner can cancel it. It
+# begins within UPDATE_LATE_SECONDS of its moment or not at all: a night that was missed isn't made up for by day,
+# or in the next night, by itself.
+#
+# In <STATE_ROOT>/<instance>/update-offer, root's alone; an update that is undone doesn't touch it (UPDATE_STAYS):
+#   looked      when releases were last asked for, and when that last worked
+#   found       where the newest one stands, for which installed release: state, version, and what blocks it
+#   offer.json  the offer, while it is ready
+#   plan        the planned update: its id, version, offer and moment
+#   last        how the last one ended, or why it didn't begin
+#   withdrawn   the release whose update was undone, and when: nothing prepares it again until an owner asks
+#   looks/      who asked for the look that the next run answers
+#   refused     between a planned update's two runs of an installer: why it didn't begin
+# All of it that the Dashboard is told is in `module-requests/told/update.json` (update_tell), which has only fixed
+# words, versions, digests and moments.
+#
+# It has two locks of its own: one beside the instance's, for whoever builds the image (take_prepare_lock), and
+# `plan.lock` in this directory, held for a moment by whoever makes, cancels or begins the plan.
+
+# `<request id>.platform-look`                                look for a newer release now, and get it ready
+# `<request id>.platform-now.<offer's SHA-256>.<notice|at-once>`   update, and whether others are told first
+# `<request id>.platform-at.<offer's SHA-256>.<moment>`       update at that moment: 20261231T090000Z
+# `<request id>.platform-cancel.<plan's id>`                  don't
+# The id of a plan is the id of the request that made it.
+readonly PLATFORM_REQUEST_NAME='^[0-9a-f]{32}\.platform-(look|now\.[0-9a-f]{64}\.(notice|at-once)|at\.[0-9a-f]{64}\.[0-9]{8}T[0-9]{6}Z|cancel\.[0-9a-f]{32})$'
+readonly UPDATE_NOTICE_SECONDS=120
+readonly UPDATE_AHEAD_SECONDS=$((48 * 3600))
+# From its moment on, how long a planned update waits for what is in the way: from 3 to 5 AM.
+readonly UPDATE_LATE_SECONDS=$((2 * 3600))
+# After one was undone, how long until the same release is got ready again, at the soonest.
+readonly UPDATE_AGAIN_SECONDS=3600
+# How many releases a look asks about, from the newest.
+readonly UPDATE_RELEASES_TRIED=5
+# What of the history the report has.
+readonly UPDATE_REPORTED=20
+
+update_offer_file() { printf '%s/update-offer%s' "$state_directory" "${1:+/$1}"; }
+update_planned_value() { marker_get "$(update_offer_file plan)" "$1"; }
+
+# update_installed <version|revision>: of the installed release; while another is on trial that is still the one before.
+update_installed() {
+  if update_by_trial && ! update_decided; then
+    recorded_upgrade "from$([[ "$1" == version ]] || printf -- '-%s' "$1")"
+  else
+    recorded_composition "$1"
+  fi
+}
+
+# update_found <key>: what is known of the newest release, unless it was found for another installed one.
+update_found() {
+  [[ "$(marker_get "$(update_offer_file found)" installed)" == "$(update_installed revision)" ]] || return 0
+  marker_get "$(update_offer_file found)" "$1"
+}
+# update_found_set <state> [<version> [<what blocks it>]]
+update_found_write() {
+  printf 'state=%s\nversion=%s\nblocks=%s\ninstalled=%s\n' "$1" "${2-}" "${3-}" "$(update_installed revision)" |
+    write_file "$(update_offer_file found)" 600 root:root
+}
+update_found_set() {
+  [[ "$1" == ready ]] || rm -f -- "$(update_offer_file offer.json)"
+  update_found_write "$@"
+  update_tell
+}
+
+# update_plan_lock, update_plan_unlock: held for a moment, never while anything is waited for.
+update_plan_fd=""
+update_plan_lock() {
+  install -d -m 700 -o root -g root -- "$(update_offer_file)"
+  exec {update_plan_fd}>>"$(update_offer_file plan.lock)"
+  flock "$update_plan_fd"
+}
+update_plan_unlock() {
+  [[ -n "$update_plan_fd" ]] || return 0
+  exec {update_plan_fd}>&-
+  update_plan_fd=""
+}
+
+# --- What is told ---
+
+# json_strings <words with commas>: as the inside of a list.
+json_strings() {
+  local word list=""
+  while IFS= read -r word; do
+    [[ -z "$word" ]] || list+="${list:+,}$(json_string "$word")"
+  done <<<"${1//,/$'\n'}"
+  printf '%s' "$list"
+}
+
+# update_step_word: where the update under way stands (platform-update.ts).
+update_step_word() {
+  if [[ -n "$(recorded_upgrade undone)" ]]; then
+    if [[ -n "$(recorded_upgrade stuck)" ]]; then printf 'stuck'; else printf 'undoing'; fi
+    return 0
+  fi
+  case "$(recorded_upgrade step)" in
+  restore-point) printf 'backing-up' ;;
+  copying) printf 'copying' ;;
+  decided | finishing) printf 'finishing' ;;
+  *) printf 'trying' ;;
+  esac
+}
+
+# update_tell: all of it, for the Dashboard. A server that can't be asked is told nothing of.
+update_tells() { has_systemd && [[ "$(recorded_composition kind)" == release && -d "$(module_told_directory)" ]]; }
+update_told_file() { printf '%s/update.json' "$(module_told_directory)"; }
+update_tell() {
+  local state version entry blocks="" offer=null plan=null running=null last=null file digest
+  if ! update_tells; then
+    rm -f -- "$(update_told_file)"
+    return 0
+  fi
+  state="$(update_found state)" version="$(update_found version)"
+  for entry in $(update_found blocks); do
+    blocks+="${blocks:+,}{\"reason\":\"${entry%%:*}\",\"modules\":[$([[ "$entry" != *:* ]] || json_strings "${entry#*:}")]}"
+  done
+  file="$(update_offer_file offer.json)"
+  if [[ "$state" == ready ]]; then
+    digest="$(update_offer_digest)"
+    [[ -n "$digest" ]] || return 1
+    offer="{\"digest\":\"${digest}\",\"offer\":$(cat -- "$file")}"
+  fi
+  [[ -z "$(update_planned_value id)" ]] ||
+    plan="$(printf '{"id":"%s","version":"%s","digest":"%s","at":"%s"}' "$(update_planned_value id)" \
+      "$(update_planned_value version)" "$(update_planned_value digest)" "$(update_planned_value at)")"
+  ! update_by_trial || running="$(printf '{"version":"%s","step":"%s","since":"%s"}' "$(recorded_upgrade to)" \
+    "$(update_step_word)" "$(recorded_upgrade started)")"
+  file="$(update_offer_file last)"
+  [[ ! -f "$file" ]] ||
+    last="$(printf '{"id":%s,"version":"%s","result":"%s","reason":%s,"at":"%s"}' "$(json_or_null "$(marker_get "$file" id)")" \
+      "$(marker_get "$file" version)" "$(marker_get "$file" result)" "$(json_or_null "$(marker_get "$file" reason)")" \
+      "$(marker_get "$file" at)")"
+  file="$(update_offer_file looked)"
+  printf '{"format":1,"installed":"%s","lookedAt":%s,"completeAt":%s,"state":"%s","version":%s,"blockedBy":[%s],"offer":%s,"plan":%s,"running":%s,"last":%s}\n' \
+    "$(update_installed version)" "$(json_or_null "$(marker_get "$file" at)")" \
+    "$(json_or_null "$(marker_get "$file" complete)")" "${state:-current}" "$(json_or_null "$version")" "$blocks" \
+    "$offer" "$plan" "$running" "$last" | write_file "$(update_told_file)" 640 0:1000
+}
+# update_tell_step: while an update is made. Whether that can be told decides nothing about it.
+update_tell_step() { update_tell || note "where the update stands could not be told to the Dashboard."; }
+
+# update_report_content: the installation report's `updates` section (installation-report.ts), once there is
+# something to say: the last updates and how each ended, and whether something of one is left that shouldn't be. Core
+# reads a report whole or not at all, so one from before this section, which only a rollback comes back to, is given none.
+readonly UPDATE_REPORTED_SINCE=0.2.15-0
+update_report_content() {
+  local list="" stuck=false left=false entry at from to rest result reason
+  [[ "$(recorded_composition kind)" == release &&
+    "$(version_order "$(recorded_composition version)" "$UPDATE_REPORTED_SINCE")" != -1 ]] || return 0
+  [[ -z "$(recorded_upgrade stuck)" ]] || stuck=true
+  ! update_copy_left || left=true
+  while read -r entry at from to rest; do
+    reason="${rest##* }"
+    case "$entry" in
+    upgrade) result=installed reason="" ;;
+    rollback) result=undone reason=STOPPED ;;
+    *) result="$entry" ;;
+    esac
+    list+="${list:+,}{\"from\":\"${from}\",\"to\":\"${to}\",\"at\":\"${at}\",\"result\":\"${result}\",\"reason\":$(json_or_null "$reason")}"
+  done < <(grep -E '^(upgrade|rollback|undone|missed) ' "$state_directory/history" 2>/dev/null | tail -n "$UPDATE_REPORTED")
+  [[ -n "$list" || "$stuck" == true || "$left" == true ]] || return 0
+  printf '{"history":[%s],"copyLeft":%s,"stuck":%s}' "$list" "$left" "$stuck"
+}
+
+# update_copy_left: a copy that an update made, and no update that it belongs to (ADR 0152 §7).
+update_copy_left() {
+  ! upgrade_under_way || return 1
+  [[ ! -e "$(update_copy_directory)" ]] || return 0
+  [[ -n "$(docker volume ls --quiet --filter "name=^${project}_postgres-data-before-" 2>/dev/null)" ]]
+}
+
+# --- What is asked ---
+
+# tell_platform_request <id> <verb> <state> [<reason>]
+tell_platform_request() {
+  printf '{"format":1,"verb":"%s","state":"%s","reason":%s,"at":"%s"}\n' "$2" "$3" "$(json_or_null "${4-}")" "$(now_moment)" |
+    write_file "$(module_told_directory)/${1}" 640 0:1000
+}
+
+# update_take_requests: what is asked about the platform's own version. It needs no more than the plan's lock, and so
+# is done also while a backup keeps everything else waiting: a plan can be cancelled until it begins. Each is
+# told before it is taken from what is asked; one a run is killed over is taken again, with the same end.
+update_take_requests() {
+  local entry name taken=0
+  update_plan_lock
+  while IFS= read -r -d '' entry; do
+    name="${entry#* }"
+    [[ "$name" =~ $PLATFORM_REQUEST_NAME ]] || continue
+    ((taken >= MODULE_REQUESTS_MOST)) || update_take_request "$name"
+    taken=$((taken + 1))
+    rm -rf -- "$(module_asked_directory)/${name:?}"
+  done < <(find "$(module_asked_directory)" -mindepth 1 -maxdepth 1 -name '*.platform-*' -printf '%T@ %f\0' | sort -z -n)
+  update_plan_unlock
+}
+
+update_take_request() {
+  local id verb first second reason="" now at
+  IFS=. read -r id verb first second <<<"$1"
+  now="$(date +%s)"
+  if ! update_tells; then
+    reason=FAILED
+  elif upgrade_under_way; then
+    reason=BUSY
+  elif [[ "$verb" == platform-cancel ]]; then
+    if [[ "$(update_planned_value id)" == "$first" ]]; then
+      say "The update to release $(update_planned_value version), planned for $(update_planned_value at), was cancelled in the Dashboard."
+      update_plan_forget
+    else
+      reason=NOT_PLANNED
+    fi
+  elif [[ -n "$(update_planned_value id)" ]]; then
+    # The same one again, when the run that made the plan was killed over it: its timer may be missing.
+    if [[ "$(update_planned_value id)" != "$id" ]]; then reason=PLANNED; else update_plan_set || reason=FAILED; fi
+  elif [[ "$verb" == platform-look ]]; then
+    if update_too_soon "$now"; then
+      reason=TOO_SOON
+    else
+      install -d -m 700 -o root -g root -- "$(update_offer_file looks)"
+      tell_platform_request "$id" "$verb" working
+      : >"$(update_offer_file looks)/${id}"
+      systemctl start --no-block "$(prepare_unit_base).service" || note "$(prepare_unit_base).service could not be started."
+      return 0
+    fi
+  elif [[ "$(update_found state)" != ready || "$(update_offer_digest)" != "$first" ]]; then
+    reason=OFFER_CHANGED
+  else
+    if [[ "$verb" == platform-now ]]; then
+      at="$now"
+      [[ "$second" != notice ]] || at=$((now + UPDATE_NOTICE_SECONDS))
+    else
+      at="$(date -u -d "${second:0:4}-${second:4:2}-${second:6:2} ${second:9:2}:${second:11:2}:${second:13:2} UTC" +%s 2>/dev/null)" || at=0
+      ((at >= now && at <= now + UPDATE_AHEAD_SECONDS)) || reason=TIME
+    fi
+    [[ -n "$reason" ]] || update_plan_make "$id" "$first" "$at" || reason=FAILED
+  fi
+  tell_platform_request "$id" "$verb" "$([[ -n "$reason" ]] && printf 'failed' || printf 'done')" "$reason"
+}
+
+# update_too_soon <now>: an update was undone less than an hour ago: whoever controls the API could otherwise have
+# the platform away again and again (ADR 0152 §2).
+update_too_soon() {
+  local at
+  at="$(marker_get "$(update_offer_file withdrawn)" at)"
+  [[ -n "$at" ]] && (($1 - $(date -d "$at" +%s) < UPDATE_AGAIN_SECONDS))
+}
+
+update_offer_digest() { sha256sum -- "$(update_offer_file offer.json)" 2>/dev/null | awk '{ print $1 }'; }
+
+# update_plan_make <id> <offer> <moment, in seconds>: with the plan's lock held.
+update_plan_make() {
+  local moment
+  moment="$(date -u -d "@$3" +%Y-%m-%dT%H:%M:%SZ)" || return 1
+  printf 'id=%s\nversion=%s\ndigest=%s\nat=%s\n' "$1" "$(update_found version)" "$2" "$moment" |
+    write_file "$(update_offer_file plan)" 600 root:root || return 1
+  fault_point update-plan written
+  update_plan_set || return 1
+  say "Instance ${instance} is updated to release $(update_found version) at ${moment}, as an owner approved in the Dashboard: offer $2."
+}
+# update_plan_set: the timer for the plan there is. Fails, with nothing planned any more, when it can't be set.
+update_plan_set() {
+  if ! update_timer_set; then
+    update_plan_forget
+    return 1
+  fi
+  update_tell
+  # A moment that has come isn't one the timer waits for.
+  (($(date -d "$(update_planned_value at)" +%s) > $(date +%s))) || systemctl start --no-block "$(update_unit_base).service"
+}
+
+update_plan_forget() {
+  rm -f -- "$(update_offer_file plan)"
+  update_timer_set || note "the planned update's timer could not be set back; it finds nothing to do."
+  update_tell
+}
+
+# update_last <id> <version> <result> [<reason>]: how it ended, for the Dashboard and the audit there.
+update_last() {
+  install -d -m 700 -o root -g root -- "$(update_offer_file)"
+  printf 'id=%s\nversion=%s\nresult=%s\nreason=%s\nat=%s\n' "$1" "$2" "$3" "${4-}" "$(now_moment)" |
+    write_file "$(update_offer_file last)" 600 root:root
+}
+
+# update_missed <why>: the planned update doesn't begin (ADR 0152 §13, "Didn't run"). Nothing was stopped, and it isn't
+# moved to another night. One that was cancelled meanwhile isn't missed.
+update_missed() {
+  local id version
+  update_plan_lock
+  id="$(update_planned_value id)" version="$(update_planned_value version)"
+  if [[ -n "$id" ]]; then
+    update_last "$id" "$version" missed "$1"
+    note "the update to release ${version}, planned for $(update_planned_value at), didn't begin (${1}). Nothing was stopped or changed."
+    update_plan_forget
+  fi
+  update_plan_unlock
+}
+
+# update_history_settle: with the instance's lock held, an update that didn't begin is in the history too.
+update_history_settle() {
+  local history="$state_directory/history" file line content=""
+  file="$(update_offer_file last)"
+  [[ "$(marker_get "$file" result)" == missed ]] || return 0
+  line="missed $(marker_get "$file" at) $(recorded_composition version) $(marker_get "$file" version) - $(marker_get "$file" reason)"
+  ! grep -qE "^missed $(marker_get "$file" at) " "$history" 2>/dev/null || return 0
+  [[ ! -f "$history" ]] || content="$(cat -- "$history")"$'\n'
+  printf '%s%s\n' "$content" "$line" | write_file "$history" 600 root:root
+  write_record
+  write_backup_report
+}
+
+# update_over <installed|undone> [<why>]: the update the journal holds has ended, whoever asked for it. What was
+# offered and planned is over with it; a release whose update was undone is withdrawn.
+update_over() {
+  local to
+  to="$(recorded_upgrade to)"
+  update_plan_lock
+  update_last "$(recorded_upgrade plan)" "$to" "$1" "${2-}"
+  rm -f -- "$(update_offer_file plan)" "$(update_offer_file offer.json)" "$(update_offer_file found)" "$(update_offer_file withdrawn)"
+  if [[ "$1" == undone ]]; then
+    printf 'version=%s\nat=%s\n' "$to" "$(now_moment)" | write_file "$(update_offer_file withdrawn)" 600 root:root
+    update_found_write available "$to"
+  fi
+  update_plan_unlock
+  ! update_units_ours || update_timer_set || note "the planned update's timer could not be set back; it finds nothing to do."
+}
+
+# update_offer_status: `status`'s lines.
+update_offer_status() {
+  local blocks
+  if [[ -n "$(update_planned_value id)" ]]; then
+    say "Update:        release $(update_planned_value version) is planned for $(update_planned_value at), as approved in the Dashboard; it can be cancelled there."
+  else
+    blocks="$(update_found blocks)"
+    case "$(update_found state)" in
+    ready) say "Update:        release $(update_found version) is ready; an owner can update to it in the Dashboard." ;;
+    blocked) say "Update:        release $(update_found version) is out; in the way of updating to it from the Dashboard: ${blocks}." ;;
+    preparing) say "Update:        release $(update_found version) is being got ready." ;;
+    available) say "Update:        release $(update_found version) was tried and undone; it is got ready again when an owner asks in the Dashboard." ;;
+    esac
+  fi
+  ! update_copy_left ||
+    say "Update:        a copy of the database that an update made is still here, though no update is under way (volumes named ${project}_postgres-data-before-..., or $(update_copy_directory))."
+}
+
+# --- Its units ---
+# `...-prepare` gets releases ready, once a day and when asked, and `...-update` makes the planned update. Both run the
+# copy that the modules' units run. A development build is told nothing of releases, and has neither.
+
+prepare_unit_base() { printf 'ekklesia-%s-%s-prepare' "$instance" "${install_id:0:8}"; }
+prepare_units_claim_file() { printf '%s/prepare-units' "$(module_units_directory)"; }
+update_unit_base() { printf 'ekklesia-%s-%s-update' "$instance" "${install_id:0:8}"; }
+update_units_claim_file() { printf '%s/update-units' "$(module_units_directory)"; }
+update_units_ours() {
+  has_systemd && [[ "$(units_state "$(update_unit_base)" "$(update_units_claim_file)")" == ours ]]
+}
+
+prepare_service_content() {
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=Gets a new release ready for Ekklesia instance %s\n' "$instance"
+  printf 'Wants=network-online.target\nAfter=network-online.target docker.service\nStartLimitIntervalSec=0\n\n'
+  printf '[Service]\nType=oneshot\nUser=root\nNice=19\nIOSchedulingClass=idle\nCPUWeight=20\n'
+  printf 'ExecStart=%s maintenance update-prepare --answers %s\nTimeoutStartSec=12h\n' \
+    "$(systemd_path "$(module_runner_directory)/deploy/ekklesia-install")" "$(systemd_path "$(module_units_answers_file)")"
+}
+
+prepare_timer_content() {
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=Looks for a new release for Ekklesia instance %s\n\n' "$instance"
+  printf '[Timer]\nOnCalendar=daily\nRandomizedDelaySec=6h\nPersistent=true\nUnit=%s.service\n\n[Install]\nWantedBy=timers.target\n' \
+    "$(prepare_unit_base)"
+}
+
+update_service_content() {
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=The planned update of Ekklesia instance %s\n' "$instance"
+  printf 'Wants=network-online.target\nAfter=network-online.target docker.service\nStartLimitIntervalSec=0\n\n'
+  printf '[Service]\nType=oneshot\nUser=root\n'
+  printf 'ExecStart=%s maintenance update-planned --answers %s\nTimeoutStartSec=12h\n' \
+    "$(systemd_path "$(module_runner_directory)/deploy/ekklesia-install")" "$(systemd_path "$(module_units_answers_file)")"
+}
+
+# update_timer_content [<moment>]: shortly after the timer starts, as it does with the host, for a plan whose moment
+# the host was off at; and at that moment. Again while it may still begin, and once when it no longer may, should a run
+# have been killed.
+update_timer_content() {
+  local at later
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=When Ekklesia instance %s is updated, if that is planned\n\n[Timer]\nOnActiveSec=3min\n' "$instance"
+  if [[ -n "${1-}" ]]; then
+    at="$(date -d "$1" +%s)"
+    for later in 0 1800 3600 5400 $((UPDATE_LATE_SECONDS + 60)); do
+      printf 'OnCalendar=%s\n' "$(date -u -d "@$((at + later))" '+%Y-%m-%d %H:%M:%S UTC')"
+    done
+    printf 'AccuracySec=1s\n'
+  fi
+  printf 'Unit=%s.service\n\n[Install]\nWantedBy=timers.target\n' "$(update_unit_base)"
+}
+
+# update_timer_set: the timer as the plan has it.
+update_timer_set() {
+  local timer
+  timer="$(update_unit_base).timer"
+  update_timer_content "$(update_planned_value at)" | write_file "${systemd_directory}/${timer}" 644 root:root &&
+    systemctl daemon-reload && systemctl restart "$timer"
+}
+
+update_unit_content() {
+  case "$1" in
+  prepare.service) prepare_service_content ;;
+  prepare.timer) prepare_timer_content ;;
+  update.service) update_service_content ;;
+  update.timer) update_timer_content "$(update_planned_value at)" ;;
+  esac
+}
+
+# act_update_units: after the copy that they run is there.
+act_update_units() {
+  local kind base claim suffix
+  if [[ "$composition_kind" != release ]]; then
+    remove_update_units
+    return 0
+  fi
+  for kind in prepare update; do
+    base="$("${kind}_unit_base")"
+    claim="$("${kind}_units_claim_file")"
+    [[ "$(units_state "$base" "$claim")" != foreign ]] ||
+      die "a unit named ${base}.service or .timer exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere); it was left as it is. Remove it, then run the installer again."
+    write_if_changed "$claim" 600 root:root "$base"
+    for suffix in service timer; do
+      write_if_changed "${systemd_directory}/${base}.${suffix}" 644 root:root "$(update_unit_content "${kind}.${suffix}")"
+    done
+  done
+  systemctl daemon-reload
+  for kind in prepare update; do
+    base="$("${kind}_unit_base")"
+    units_loaded "$base" ||
+      die "systemd loads ${base}.service or .timer from somewhere other than this installation's files, or adds drop-ins to it; nothing was enabled. Remove the other unit or its drop-ins, then run the installer again."
+    systemctl enable --now --quiet "${base}.timer" || die "${base}.timer could not be started."
+  done
+}
+
+verify_update_units() {
+  local kind base suffix
+  if [[ "$composition_kind" != release ]]; then
+    [[ ! -e "$(prepare_units_claim_file)" && ! -e "$(update_units_claim_file)" && ! -e "$(update_told_file)" ]]
+    return
+  fi
+  for kind in prepare update; do
+    base="$("${kind}_unit_base")"
+    [[ "$(units_state "$base" "$("${kind}_units_claim_file")")" == ours ]] && units_loaded "$base" &&
+      [[ "$(systemctl is-enabled -- "${base}.timer" 2>/dev/null)" == enabled &&
+        "$(systemctl is-active -- "${base}.timer" 2>/dev/null)" == active ]] || return 1
+    for suffix in service timer; do
+      cmp -s -- "${systemd_directory}/${base}.${suffix}" <(update_unit_content "${kind}.${suffix}") || return 1
+    done
+  done
+  [[ -f "$(update_told_file)" ]]
+}
+
+remove_update_units() {
+  rm -f -- "$(update_told_file)"
+  remove_units "$(prepare_unit_base)" "$(prepare_units_claim_file)"
+  remove_units "$(update_unit_base)" "$(update_units_claim_file)"
+}
+
+# --- Getting ready ---
+
+# update_unfit: what of this installation stands in the way of any update now, as words in update_blocks.
+update_unfit() {
+  module_attempt update_refusals
+  if ((attempt_status != 0)); then
+    if [[ -f "$(fenced_file)" ]]; then update_blocks+=(ELSEWHERE); else update_blocks+=(UNFINISHED); fi
+    return 0
+  fi
+  module_attempt refuse_claimed_elsewhere "It isn't updated here."
+  ((attempt_status == 0)) || update_blocks+=(ELSEWHERE)
+}
+update_refusals() {
+  refuse_restored_instance
+  refuse_fenced_instance
+  refuse_upgrading_instance
+  refuse_rotating_instance
+  refuse_changing_modules
+}
+
+# update_backup_good: an update begins with a backup, but never as the first try of a backup place that didn't work.
+update_backup_good() {
+  ! backup_configured || [[ "$(marker_get "$(backup_status_file)" result)" == succeeded ]] || update_blocks+=(BACKUP)
+}
+
+# update_reachable: what a release's verified authorization states says that the Dashboard can update to it from the
+# installed one (ADR 0152 §14).
+update_reachable() {
+  [[ "$(field_of "$release_update" update)" == stated ]] && ! grep -q '^update-attended=' <<<"$release_update" &&
+    grep -qxF "update-from=${installed_version}" <<<"$release_update"
+}
+
+# update_look <file>: into it, the newest release this installation can go to from the Dashboard and, when there is none,
+# the newest there is. Dies when that can't be said.
+update_look() {
+  local versions version newest="" reachable="" tried=0
+  versions="$(release_versions "$release_repository" "$release_ca_file")" ||
+    die "the release repository's tags could not be read over verified HTTPS."
+  for version in $(newest_module_versions "$versions" "$installed_version"); do
+    ((tried < UPDATE_RELEASES_TRIED)) || break
+    release_check "$release_repository" "$version" "$release_ca_file" || {
+      ! release_unanswered || die "release ${version} could not be asked about (${checked})."
+      # A tag whose release isn't published yet, or not locked, is no release.
+      [[ "$checked" == RELEASE_NOT_FOUND* || "$checked" == RELEASE_NOT_IMMUTABLE* ]] || tried=$((tried + 1))
+      note "release ${version} is not one to update to (${checked})."
+      continue
+    }
+    tried=$((tried + 1))
+    [[ "$(field_of "$checked" authorization)" == verified && "$(field_of "$checked" version)" == "$version" ]] || continue
+    [[ "$(field_of "$checked" prerelease)" != true ]] || prerelease_modules || continue
+    [[ -n "$newest" ]] || newest="$version"
+    release_update="$(grep '^update' <<<"$checked")" || release_update=""
+    if update_reachable; then
+      reachable="$version"
+      break
+    fi
+  done
+  printf 'newest=%s\nreachable=%s\n' "$newest" "$reachable" >"$1"
+}
+
+# update_looked [complete]: this is the last look and, once releases could be asked for, the last that worked.
+update_looked() {
+  local at complete
+  at="$(now_moment)"
+  complete="$at"
+  [[ "${1-}" == complete ]] || complete="$(marker_get "$(update_offer_file looked)" complete)"
+  printf 'at=%s\ncomplete=%s\n' "$at" "$complete" | write_file "$(update_offer_file looked)" 600 root:root
+  update_tell
+}
+
+# update_offer_content: the offer, from the release that is got ready and this installation as it is now.
+update_offer_content() {
+  local images image modules="" migrations="" pin id version sha migration
+  image="$(docker image inspect --format '{{.Id}}' "$(upgrade_image_tag)")" || return 1
+  images="$(json_string "$image")"
+  while IFS= read -r image; do images+=",$(json_string "$image")"; done < <(update_image_names "$release_work/target")
+  while read -r id version _ _ sha _; do
+    modules+="${modules:+,}{\"id\":\"${id}\",\"version\":\"${version}\",\"sha256\":\"${sha}\"}"
+  done < <(sed -n 's/^pin=//p' "$(modules_file)" 2>/dev/null | sort)
+  for migration in "${upgrade_migration_list[@]}"; do
+    migrations+="${migrations:+,}{\"id\":\"${migration%%@*}\",\"sha256\":\"${migration##*@}\"}"
+  done
+  printf '{"format":1,"from":{"version":"%s","revision":"%s","manifest":"%s"},"to":{"version":"%s","revision":"%s","manifest":"%s"},"prerelease":%s,"images":[%s],"modules":[%s],"migrations":[%s]}\n' \
+    "$installed_version" "$installed_revision" "$(recorded_composition manifest-sha256)" "$release_version" "$source_revision" \
+    "$release_manifest_sha256" "${release_prerelease:-false}" "$images" "$modules" "$migrations"
+}
+
+# update_make_ready <version>: that release verified, built and checked, and what comes of it: an offer, or what
+# stands in its way.
+update_make_ready() {
+  local version blocks
+  release_version="$1"
+  verify_target=1
+  source_revision=""
+  verify_release_on_github
+  clone_verified_release "$release_work/target"
+  version="$(checkout_version "$release_work/target" "$source_revision")" && [[ "$version" == "$release_version" ]] ||
+    die "release ${release_version}'s files don't state its version."
+  update_choose_way "$release_work/target"
+  if [[ "$update_way" != trial ]]; then
+    note "release ${release_version} needs a person at this server: ${update_way_words}."
+    update_found_set blocked "$release_version" ATTENDED
+    return 0
+  fi
+  module_attempt docker_storage_check
+  if ((attempt_status != 0)); then
+    update_found_set blocked "$release_version" NO_SPACE
+    return 0
+  fi
+  upgrade_image
+  update_images "$release_work/target"
+  # Only now nothing else may change what is looked at. A command started meanwhile waits: it is soon done.
+  exec {lock_fd}>>"$lock_file"
+  wait_for_lock || die "another run of the installer has held instance ${instance}'s lock for hours."
+  note_lock_holder "$MODULES_RUN"
+  [[ "$(recorded_composition revision)" == "$installed_revision" ]] && ! upgrade_under_way ||
+    die "another release was installed meanwhile."
+  update_ask_everything
+  if ((${#update_blocks[@]} > 0)); then
+    # What it is told is each once; what stands in its way in words is in this run's log.
+    blocks="$(printf '%s\n' "${update_blocks[@]}" | awk '!seen[$0]++' | paste -sd ' ' -)"
+    update_found_set blocked "$release_version" "$blocks"
+    say "Release ${release_version} can't be updated to yet (${blocks})."
+    return 0
+  fi
+  update_offer_content | write_file "$(update_offer_file offer.json)" 600 root:root ||
+    die "the offer of release ${release_version} could not be made."
+  update_found_set ready "$release_version"
+  say "Release ${release_version} is ready: offer $(update_offer_digest)."
+}
+
+# update_ask_everything: with the instance's lock held, everything that can stand in the way of the release in hand, in
+# update_blocks.
+update_ask_everything() {
+  local line
+  update_blocks=()
+  update_unfit
+  ((${#update_blocks[@]} == 0)) || return 0
+  upgrade_readiness
+  upgrade_checks
+  update_backup_good
+  for line in "${upgrade_blocked[@]}" "${upgrade_check_blocked[@]}"; do say "  ✗ ${line}"; done
+}
+
+# update_prepare: `upgrade --prepare`, which `maintenance update-prepare` runs from the installed release's checkout.
+update_prepare() {
+  local found version
+  release_work_name=prepare
+  take_prepare_lock || die "another run is getting a release ready."
+  update_looked
+  composition_kind=release
+  installed_version="$(recorded_composition version)"
+  installed_revision="$(recorded_composition revision)"
+  load_saved_answers
+  if prerelease_modules; then answers[PRERELEASE]=yes; else answers[PRERELEASE]=no; fi
+  upgrade_release_answers
+  source_revision="$(installer_revision)" || exit 1
+  refuse_other_installer
+  resolve_builder_answers
+  ensure_release_work
+  # The verifier and its trust state are copied while nothing else renews them.
+  verify_target=1
+  verifier_ca_file="$release_ca_file"
+  exec {lock_fd}>>"$lock_file"
+  wait_for_lock || die "another run of the installer has held instance ${instance}'s lock for hours."
+  note_lock_holder "$MODULES_RUN"
+  release_verifier
+  exec {lock_fd}>&-
+  lock_fd=""
+  module_attempt update_look "$release_work/found"
+  ((attempt_status == 0)) || return 1
+  update_looked complete
+  found="$release_work/found"
+  version="$(marker_get "$found" reachable)"
+  if [[ -z "$version" ]]; then
+    version="$(marker_get "$found" newest)"
+    if [[ -z "$version" ]]; then
+      update_found_set current
+      say "Release ${installed_version} is the newest there is."
+    else
+      update_found_set blocked "$version" ATTENDED
+      say "Release ${version} needs a person at this server, or another release first."
+    fi
+    return 0
+  fi
+  # One whose update was undone isn't tried again by itself.
+  if [[ "$(marker_get "$(update_offer_file withdrawn)" version)" == "$version" ]]; then
+    if ! update_asked; then
+      update_found_set available "$version"
+      return 0
+    fi
+    rm -f -- "$(update_offer_file withdrawn)"
+  fi
+  # What is offered already stays so while it is looked at once more.
+  [[ "$(update_found state) $(update_found version)" == "ready ${version}" ]] || update_found_set preparing "$version"
+  release_checks=$((release_checks + 100))
+  module_attempt update_make_ready "$version"
+  ((attempt_status == 0)) || update_found_set blocked "$version" FAILED
+}
+update_asked() { [[ -n "$(find "$(update_offer_file looks)" -mindepth 1 -maxdepth 1 -type f -print -quit 2>/dev/null)" ]]; }
+
+# update_installer: the installed release's own installer, in its checkout. Only that one updates it.
+update_installer() {
+  local installer
+  installer="$(marker_get "$(installed_with_file)" installer)"
+  [[ -n "$installer" && -f "$installer" ]] ||
+    die "release $(recorded_composition version)'s installer isn't where it was (${installer:-it is not recorded}), and only that one can update instance ${instance}."
+  printf '%s' "$installer"
+}
+
+# --- Command: maintenance update-prepare ---
+command_maintenance_update_prepare() {
+  local pass
+  update_maintenance_begins || return 0
+  install -d -m 700 -o root -g root -- "$(update_offer_file)" "$(update_offer_file looks)"
+  # Who asks meanwhile wants to know how it is now: once more, but not for as long as somebody keeps asking.
+  for pass in 1 2 3; do
+    update_prepare_once
+    update_asked || break
+  done
+  # What went wrong is in this service's log, and what is told says that it did: the timer tries again.
+  return 0
+}
+
+update_prepare_once() {
+  local installer status=0 name
+  local -a options=() looks=()
+  mapfile -t looks < <(find "$(update_offer_file looks)" -mindepth 1 -maxdepth 1 -type f -printf '%f\n')
+  # Nothing is got ready while an update is planned: what was approved stays what it is.
+  if [[ -n "$(update_planned_value id)" ]] || upgrade_under_way; then
+    say "An update is planned or under way; nothing is looked for."
+  else
+    installer="$(update_installer)" || status=$?
+    if ((status == 0)); then
+      mapfile -t options < <(upgrade_answers_options saved)
+      bash "$installer" upgrade --prepare --instance "$instance" "${options[@]}" || status=$?
+    fi
+    [[ "$(update_found state)" != preparing ]] || update_found_set blocked "$(update_found version)" FAILED
+  fi
+  for name in "${looks[@]}"; do
+    if ((status == 0)); then tell_platform_request "$name" platform-look "done"; else tell_platform_request "$name" platform-look failed FAILED; fi
+    rm -f -- "$(update_offer_file looks)/${name:?}"
+  done
+}
+
+# update_maintenance_begins: what both commands ask first. Fails where there is nothing for them to do.
+update_maintenance_begins() {
+  require_root
+  claims_gate_wait
+  set_installation_id "$(installation_id)"
+  [[ -n "$install_id" ]] && owned_directory "$etc_directory" && owned_directory "$state_directory" ||
+    die "no installation named ${instance} under ${etc_root}."
+  module_request_directories_ready ||
+    die "instance ${instance}'s directories for the Dashboard's requests are not as this installer makes them: run its install again."
+  update_tells || {
+    say "Instance ${instance} isn't updated from a Dashboard."
+    return 1
+  }
+  if [[ -f "$checkout/.tree" && "$(marker_get "$(module_units_revision_file)" revision)" != "$(recorded_composition revision)" ]]; then
+    note "instance ${instance} runs another release than this copy of the installer is from; nothing was done. Its install writes it again."
+    return 1
+  fi
+}
+
+# --- Command: maintenance update-planned ---
+# The planned update, at its moment. What is in the way for a while (a backup, a change of the modules, a release that is got
+# ready) is waited for; what is wrong ends it before anything is stopped.
+command_maintenance_update_planned() {
+  local id at installer why waited=0
+  local -a options=()
+  update_maintenance_begins || return 0
+  id="$(update_planned_value id)"
+  [[ -n "$id" ]] || return 0
+  at="$(date -d "$(update_planned_value at)" +%s)"
+  if (($(date +%s) < at)); then
+    say "The planned update begins at $(update_planned_value at)."
+    return 0
+  fi
+  exec {lock_fd}>>"$lock_file"
+  while :; do
+    [[ "$(update_planned_value id)" == "$id" ]] || {
+      say "The planned update was cancelled."
+      return 0
+    }
+    if (($(date +%s) > at + UPDATE_LATE_SECONDS)); then
+      if ((waited)); then update_missed BUSY; else update_missed OFF; fi
+      ! flock -n "$lock_fd" || update_history_settle
+      return 0
+    fi
+    if flock -n "$lock_fd"; then
+      if take_prepare_lock; then break; fi
+      flock -u "$lock_fd"
+    fi
+    ((waited)) || say "Instance ${instance} is busy; the planned update waits for the other run of the installer to end."
+    waited=1
+    without_lock sleep 2
+  done
+  # Free, and with a plan nobody takes it: the run that begins the update does.
+  exec {prepare_lock_fd}>&-
+  prepare_lock_fd=""
+  note_lock_holder ""
+  # What a run left that was cut off comes first, and only an installation that is whole is updated.
+  if upgrade_under_way; then
+    note "an update is under way already."
+    return 0
+  fi
+  rm -f -- "$(update_refused_file)"
+  update_blocks=()
+  update_unfit
+  if ((${#update_blocks[@]} > 0)); then
+    printf '%s\n' "${update_blocks[0]}" >"$(update_refused_file)"
+  elif installer="$(update_installer)"; then
+    mapfile -t options < <(upgrade_answers_options saved)
+    say "==> The planned update of instance ${instance} to release $(update_planned_value version) begins."
+    bash "$installer" upgrade --planned "$id" --instance "$instance" --holding "$lock_fd" "${options[@]}" ||
+      note "that run of the installer ended with status $?."
+  fi
+  # Begun, it took the plan with it, and says itself how it ended.
+  [[ "$(update_planned_value id)" == "$id" ]] || return 0
+  why="$(cat -- "$(update_refused_file)" 2>/dev/null)" || why=""
+  rm -f -- "$(update_refused_file)"
+  update_missed "${why:-FAILED}"
+  update_history_settle
+  # What the owner approved isn't what there is: it is got ready again, and approved again.
+  [[ "$why" != CHANGED ]] || systemctl start --no-block "$(prepare_unit_base).service" || true
+}
+update_refused_file() { printf '%s' "$(update_offer_file refused)"; }
+
+# update_plan_given: `upgrade --planned <id>`: the release the plan names, as the owner approved it.
+update_plan_given() {
+  [[ -n "$update_holding" && "$(update_planned_value id)" == "$update_planned" ]] ||
+    die "no such update of instance ${instance} is planned; nothing was changed."
+  upgrade_to="$(update_planned_value version)"
+  if prerelease_modules; then answers[PRERELEASE]=yes; fi
+}
+
+# update_refuse <word> <why>: the planned update doesn't begin.
+update_refuse() {
+  printf '%s\n' "$1" >"$(update_refused_file)"
+  die "$2"
+}
+
+# update_approved: right before it begins, everything once more, as it is now (ADR 0152 §11): nothing stands in
+# the way, and the offer is still, byte for byte, the approved one.
+update_approved() {
+  local word digest
+  update_unfit
+  update_backup_good
+  [[ "$update_way" == trial ]] || update_blocks+=(ATTENDED)
+  for word in "${update_blocks[@]}"; do
+    upgrade_plan_report "as planned in the Dashboard"
+    update_refuse "${word%%:*}" "something stands in the way of the planned update (${update_blocks[*]}), so nothing was stopped or changed."
+  done
+  update_images "$release_work/target"
+  digest="$(update_offer_content | sha256sum | awk '{ print $1 }')"
+  [[ "$digest" == "$(update_planned_value digest)" ]] ||
+    update_refuse CHANGED "what the owner approved (offer $(update_planned_value digest)) isn't what there is now, so nothing was stopped or changed."
 }
 
 # --- Rolling an upgrade back (ADR 0102 §5, slice S9-3) ---------------------------------------------
@@ -28945,8 +29894,11 @@ rollback_finish() {
     if [[ -e "$kept" || -L "$kept" ]]; then rm -rf -- "$kept"; fi
   done
   fault_point rollback finished
+  update_over undone STOPPED
   rm -f -- "$(upgrade_journal_file)"
   sync -- "$state_directory"
+  update_tell_step
+  write_backup_report
   say ""
   say "Instance ${instance}'s upgrade to release ${to} is rolled back: it runs release ${from} again (commit ${from_revision})."
   if [[ "$way" == in-place ]]; then
@@ -29301,6 +30253,12 @@ inputs_module_requests() {
       module_service_content
       module_path_content
       module_timer_content
+      [[ "$composition_kind" != release ]] || {
+        prepare_service_content
+        prepare_timer_content
+        update_service_content
+        update_timer_content
+      }
       ! setup_openable || {
         setup_service_content
         setup_path_content
@@ -29339,7 +30297,9 @@ act_module_requests() {
     systemctl enable --now --quiet "${base}.${suffix}" || die "${base}.${suffix} could not be started."
   done
   act_setup_units
+  act_update_units
   printf 'ready\n' | write_file "$(module_told_directory)/ready" 640 0:1000
+  update_tell
   # Its first look, once this run releases the instance's lock.
   systemctl start --no-block "${base}.service" || die "${base}.service could not be started."
 }
@@ -29352,7 +30312,7 @@ verify_module_requests() {
     maintenance_runner_intact "$(module_runner_directory)" &&
     [[ "$(marker_get "$(module_units_revision_file)" revision)" == "$source_revision" ]] &&
     cmp -s -- "$(module_units_answers_file)" <(maintenance_answers_content) &&
-    [[ -f "$(module_told_directory)/ready" ]] && verify_setup_units || return 1
+    [[ -f "$(module_told_directory)/ready" ]] && verify_setup_units && verify_update_units || return 1
   for suffix in service path timer; do
     cmp -s -- "${systemd_directory}/${base}.${suffix}" <(module_unit_content "$suffix") &&
       [[ "$(systemctl is-enabled -- "${base}.${suffix}" 2>/dev/null)" == enabled ]] || return 1
@@ -29368,6 +30328,7 @@ remove_module_units() {
   local base
   base="$(module_unit_base)"
   remove_setup_units
+  remove_update_units
   rm -f -- "$(module_told_directory)/ready"
   # The service starts with the host too; its files are gone only once systemd no longer wants it.
   [[ "$(units_state "$base" "$(module_units_claim_file)" timer path)" != ours ]] || systemctl disable --quiet "${base}.service" ||
@@ -29421,6 +30382,9 @@ read_module_requests() {
     if [[ "$name" == started ]]; then
       # The API's answer to a closed door, no request; one that waits there says it again.
       rm -rf -- "${directory:?}/${name}"
+    elif [[ "$name" =~ $PLATFORM_REQUEST_NAME ]]; then
+      # Not about modules: update_take_requests takes it.
+      :
     elif [[ "$name" =~ $MODULE_REQUEST_NAME ]] && ((${#name} <= 200 && ${#module_requests[@]} < MODULE_REQUESTS_MOST)); then
       module_requests+=("$name")
     else
@@ -29582,7 +30546,7 @@ plan_module_set() {
       return 1
     }
     module_migrations+=("$line")
-  done < <(sed -n -E 's/^- \[(pending|approval-blocked)\] ([a-z][a-z0-9-]*:[A-Za-z0-9_-]+) sha256=([0-9a-f]{64})$/\2@\3/p' <<<"$output")
+  done < <(planned_migrations <<<"$output")
   module_plan=clean
 }
 
@@ -30448,6 +31412,11 @@ command_maintenance_modules() {
   local name changed changed_any="" looks resumed
   require_root
   claims_gate_wait
+  set_installation_id "$(installation_id)"
+  if [[ -n "$install_id" ]] && module_request_directories_ready; then
+    requests_taken=1
+    module_attempt update_take_requests
+  fi
   exec {lock_fd}>>"$lock_file"
   if ! wait_for_lock; then
     set_installation_id "$(installation_id)"
@@ -30490,6 +31459,9 @@ command_maintenance_modules() {
   [[ "$(recorded_module_change verb)" != restart ]] || resumed=""
   module_change_resume
   settle_told_requests
+  # An update that didn't begin joins the history, and what the Dashboard is told is what there is.
+  module_attempt update_history_settle
+  module_attempt update_tell
   if ((module_changes_failed)); then
     refuse_module_requests
     exit 1
@@ -30501,6 +31473,7 @@ command_maintenance_modules() {
     rm -f -- "$(module_told_directory)/modules.json"
   fi
   while :; do
+    module_attempt update_take_requests
     read_module_requests
     ((${#module_requests[@]} > 0)) || break
     changed="" looks=()
@@ -30536,6 +31509,7 @@ command_maintenance_modules() {
   [[ -z "$changed_any" ]] || module_wait_for "$MODULE_START_SECONDS" api ||
     note "the API is not healthy after the change. Look at: docker compose ${compose_args[*]} logs api"
   ! module_look_due || module_look
+  ! update_units_ours || ! update_asked || systemctl start --no-block "$(prepare_unit_base).service" || true
 }
 
 # refuse_module_command: what makes this no time, or no place, to change modules at all.
@@ -30570,6 +31544,7 @@ load_module_answers() {
   ((attempt_status != 0)) || resolve_module_ca
 }
 
+requests_taken=0
 # wait_for_lock: the instance's lock, once whoever holds it is done; fails when that takes too long.
 # Waits by trying again, rather than with `flock -w`, which BusyBox's flock lacks.
 wait_for_lock() {
@@ -30578,6 +31553,8 @@ wait_for_lock() {
   say "Instance ${instance} is busy; waiting for the other run of the installer to end."
   until flock -n "$lock_fd"; do
     ((waited < MODULE_LOCK_WAIT_SECONDS)) || return 1
+    # What may change while this waits: whether an update is planned.
+    ((!requests_taken)) || module_attempt update_take_requests
     without_lock sleep 2
     waited=$((waited + 2))
   done
@@ -30678,7 +31655,7 @@ main() {
     ;;
   backup | restore) ;;
   maintenance)
-    [[ "${1-}" =~ ^(certificates|due|prune|anchors|claims|keys|kit|share|leave-share|modules)$ ]] || usage
+    [[ "${1-}" =~ ^(certificates|due|prune|anchors|claims|keys|kit|share|leave-share|modules|update-prepare|update-planned)$ ]] || usage
     subject="$1"
     shift
     ;;
@@ -30870,6 +31847,17 @@ main() {
       [[ "$command" == move ]] && ((move_cancel == 0)) || usage
       move_cancel=1
       [[ "$option" == --cancel ]] || move_back=1
+      ;;
+    # From `maintenance update-prepare` and `maintenance update-planned` only: a release is got ready, and the
+    # planned update is made.
+    --prepare)
+      [[ "$command" == upgrade ]] || usage
+      update_preparing=1
+      ;;
+    --planned)
+      [[ "$command" == upgrade && $# -ge 2 && "$2" =~ ^[0-9a-f]{32}$ ]] || usage
+      update_planned="$2"
+      shift
       ;;
     # Between two runs of an installer only (update_exec, update_try): the lock's descriptor, and who waits.
     --holding | --trial)

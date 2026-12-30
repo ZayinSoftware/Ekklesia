@@ -1124,6 +1124,11 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
       'records="$([[ ! -d "$(kit_records_directory)" ]] || find "$(kit_records_directory)" -mindepth 1 -maxdepth 1 -printf \'%f\\n\' 2>/dev/null)" &&',
       // share_answers: only whether the share answers at all.
       'timeout -k 5 "$CLAIMS_READ_SECONDS" find "$(backup_mount_point)" -mindepth 1 -maxdepth 1 -print >/dev/null 2>&1',
+      // What the Dashboard asks about the platform itself, and who asked for a look (ADR 0152 §2): one that is
+      // empty means that nobody asked.
+      "done < <(find \"$(module_asked_directory)\" -mindepth 1 -maxdepth 1 -name '*.platform-*' -printf '%T@ %f\\0' | sort -z -n)",
+      'update_asked() { [[ -n "$(find "$(update_offer_file looks)" -mindepth 1 -maxdepth 1 -type f -print -quit 2>/dev/null)" ]]; }',
+      "mapfile -t looks < <(find \"$(update_offer_file looks)\" -mindepth 1 -maxdepth 1 -type f -printf '%f\\n')",
     ]);
     expect(code).toContain('[[ -d "$storage" && ! -L "$storage" ]] || return 1');
     for (const call of code

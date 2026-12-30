@@ -845,6 +845,14 @@ Installing, updating and removing modules from the Dashboard
 - `tests/installer-modules.test.ts` and `tests/installer-module-updates.test.ts` run the server's side
   against stand-ins for Docker, GitHub and systemd (`tests/fixtures/module-requests/host.sh`): what is
   refused, what an interruption at each step leaves, and that every failure puts everything back.
+- Updating the platform itself ([ADR
+  0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)) is proven the same way:
+  `tests/installer-update-copy.test.ts` (the copy, and putting it back),
+  `tests/installer-update-trial.test.ts` (the trial, the decision and the undo, with an end at every line of
+  the journal) and `tests/installer-platform-update.test.ts` (getting ready, what is asked, the plan and its
+  timer). That last one holds what the installer writes to the documents in
+  `core/tests/fixtures/platform-update/`, which `core/tests/platform-update.test.ts` and
+  `apps/api/tests/platform-update-routes.test.ts` read. `core/tests/kept-session.integration.ts` covers who stays signed in.
 - `apps/api/tests/permission-records-startup.integration.ts` proves that a start that fails suspends
   nobody's access. `core/tests/permission-review.integration.ts` and
   `core/tests/permission-recovery.integration.ts` cover what comes back with a module and what waits.

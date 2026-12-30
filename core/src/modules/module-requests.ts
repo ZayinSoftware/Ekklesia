@@ -117,7 +117,9 @@ export function createModuleRequests(directory: string | undefined): ModuleReque
     }
     // The server tells of a request before it takes it from `asked`. So one that is in neither was never
     // asked, or is long over, and one that was taken while this looked is told now.
-    const asked = (await names("asked")).find((name) => name.startsWith(`${id}.`));
+    const asked = (await names("asked")).find(
+      (name) => name.startsWith(`${id}.`) && ASKED.test(name),
+    );
     const stated = await status(id);
     if (stated !== undefined || asked === undefined) {
       return stated;
