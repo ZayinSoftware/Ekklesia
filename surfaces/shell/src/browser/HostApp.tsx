@@ -39,12 +39,14 @@ import {
   type HostBootstrap,
   HostProtocolError,
   loadDashboardNavigation,
+  loadDashboardSettings,
   loadHostPrincipal,
   NO_SETTINGS_ACCESS,
 } from "../host-protocol.js";
 import { type InstallationSettings, NEUTRAL_PRESENTATION } from "../installation-protocol.js";
 import { resolveModuleRoute } from "../module-navigation.js";
 import { parseReturnTarget } from "../return-target.js";
+import type { ServerPresence } from "../server-presence.js";
 import { AccountAccessPage } from "./AccountAccessPage.js";
 import { AccountLinkPage } from "./AccountLinkPage.js";
 import { AccountHomePage, AccountLoadFailedPage, AppearancePage } from "./AccountPages.js";
@@ -74,11 +76,12 @@ import { DisplaysSettingsPage } from "./DisplaysSettingsPage.js";
 import { dashboardBack } from "./dashboard-back.js";
 import { EmailSettingsPage } from "./EmailSettingsPage.js";
 import { ForgotPasswordForm } from "./ForgotPasswordForm.js";
-import { ModuleUnavailablePage, NotFoundPage, OverviewPage } from "./HostPages.js";
+import { ModuleUnavailablePage, NotFoundPage } from "./HostPages.js";
 import type { HostHistory } from "./host-history.js";
 import { createBrowserHostViewport, type HostViewport } from "./host-viewport.js";
 import { type SharedIdentity, useSharedIdentity } from "./identity-settings.js";
 import { LoginForm } from "./LoginForm.js";
+import { ModulesPage } from "./ModulesPages.js";
 import { ModuleUiFrame } from "./ModuleUiFrame.js";
 import { createModuleUiNavigation } from "./module-ui-navigation.js";
 import { NavigationSettingsPage } from "./NavigationSettingsPage.js";
@@ -86,13 +89,14 @@ import {
   createMemoryNavigationExpansion,
   type NavigationExpansionPreference,
 } from "./navigation-expansion.js";
+import { OverviewPage } from "./OverviewPage.js";
 import { PermissionReviewItemPage, PermissionReviewPage } from "./PermissionReviewPages.js";
 import { ResetPasswordForm } from "./ResetPasswordForm.js";
 import { RolesAccessPage } from "./RolesAccessPage.js";
 import { NewRolePage, RolePage, RolesPage } from "./RolesPages.js";
+import { ServerAwayStrip } from "./ServerAwayStrip.js";
 import { SystemReviewCard } from "./review-count.js";
 import {
-  DiscoverPage,
   ModuleSettingsPage,
   SettingsHomePage,
   SettingsLoadFailedPage,
@@ -218,6 +222,12 @@ export interface HostAppProps {
    * reference.
    */
   readonly appearance?: AppearancePreference;
+  /**
+   * Whether the server is answering, watched through {@link config}'s own requests. While it starts
+   * again the Dashboard says so, and then shows the modules there are. The entry point passes it; left
+   * unset, nothing is watched. Must be a stable reference.
+   */
+  readonly presence?: ServerPresence;
   /** Test-only seam, forwarded to {@link ModuleUiFrame}. Production composition leaves it unset. */
   readonly importModule?: ModuleUiImporter;
   /**
@@ -237,6 +247,7 @@ export interface HostAppProps {
  * The host's full-page messages (loading, failure, sign-out), in the platform's semantic tokens
  * (ADR 0039). The signed-in Dashboard's own frame is `ShellLayout` (ADR 0058).
  */
+const NO_SECTIONS: DashboardSettings["sections"] = [];
 const shellStyles = {
   actions: { display: "flex", gap: designToken("spacing.sm"), justifyContent: "center" },
   message: {
@@ -269,6 +280,11 @@ function SettingsPageView(props: {
   readonly history: HostHistory;
   readonly onRetry: () => void;
   readonly onNavigationChanged: () => void;
+  /** Modules were installed, removed, turned on or off: resolves once the Dashboard shows them. */
+  readonly onModulesChanged: () => Promise<void>;
+  readonly hasModulePage: (moduleId: string) => boolean;
+  /** How often the server was away and came back. */
+  readonly serverReturns: number;
   /** What Branding shares with the shell: what it reads or saves, and the shell's own read after a
    * change whose outcome isn't known. */
   readonly identity: SharedIdentity;
@@ -447,7 +463,18 @@ function SettingsPageView(props: {
         <NotFoundPage history={history} />
       );
     case "discover":
-      return <DiscoverPage history={history} returnTo={returnTo} view={page.view} />;
+      return (
+        <ModulesPage
+          back={settingsBack(history, returnTo)}
+          config={config}
+          hasPage={props.hasModulePage}
+          history={history}
+          onModulesChanged={props.onModulesChanged}
+          revision={props.serverReturns}
+          settings={page.settings}
+          view={page.view}
+        />
+      );
     case "module":
       return <ModuleSettingsPage history={history} module={page.module} returnTo={returnTo} />;
     case "unavailable":
@@ -737,6 +764,55 @@ export function HostApp(props: HostAppProps): ReactElement {
     );
   }, [config]);
   useEffect(() => () => navigationReload.current?.abort(), []);
+
+  /**
+   * There are other modules than before (ADR 0143): the sidebar and the settings are read again, and
+   * everything else stays as it is. What can't be read stays as it was.
+   */
+  const refreshModules = useCallback(async (): Promise<void> => {
+    navigationReload.current?.abort();
+    const controller = new AbortController();
+    navigationReload.current = controller;
+    const [navigation, settings] = await Promise.allSettled([
+      loadDashboardNavigation(config, controller.signal),
+      loadDashboardSettings(config, controller.signal),
+    ]);
+    if (controller.signal.aborted || !mountedRef.current) {
+      return;
+    }
+    if (navigation.status === "rejected" || settings.status === "rejected") {
+      console.error("[ekklesia] navigation could not be refreshed");
+    }
+    setState((current) =>
+      current.status === "ready"
+        ? {
+            ...current,
+            bootstrap: {
+              ...current.bootstrap,
+              ...(navigation.status === "fulfilled" ? { navigation: navigation.value } : {}),
+              ...(settings.status === "fulfilled" ? { settings: settings.value } : {}),
+            },
+          }
+        : current,
+    );
+  }, [config]);
+
+  const { presence } = props;
+  const [serverReturns, setServerReturns] = useState(0);
+  useEffect(() => {
+    if (presence === undefined) {
+      return;
+    }
+    let was = presence.state();
+    return presence.subscribe(() => {
+      const now = presence.state();
+      if (was !== "here" && now === "here") {
+        setServerReturns((count) => count + 1);
+        void refreshModules();
+      }
+      was = now;
+    });
+  }, [presence, refreshModules]);
 
   /** A saved preference, as the account answered, kept in the bootstrap's copy of the account. */
   const recordSavedPreferences = useCallback((preferences: HostAccountPreferences): void => {
@@ -1139,100 +1215,113 @@ export function HostApp(props: HostAppProps): ReactElement {
   });
 
   return (
-    <ShellLayout
-      history={history}
-      mainRef={mainRef}
-      account={bootstrap.account}
-      navigation={bootstrap.navigation}
-      navigationExpansion={navigationExpansion}
-      onSignOut={() => void signOut()}
-      pageTitle={pageTitle}
-      presentation={presentation}
-      returnTarget={usableReturnTarget(returnTargetFromSearch(search), allEntries(bootstrap))}
-      route={route}
-      settings={bootstrap.settings}
-      sidebarPreference={sidebarPreference}
-      viewport={viewport}
-    >
-      {({ moduleNavigation }) =>
-        settingsPage !== undefined ? (
-          <SettingsPageView
-            access={accessEnvironment}
-            config={config}
-            history={history}
-            settings={bootstrap.settings === "unavailable" ? undefined : bootstrap.settings}
-            onNavigationChanged={refreshNavigation}
-            identity={sharedIdentity}
-            onRetry={retryBootstrap}
-            page={settingsPage}
-            returnTo={{
-              moduleName: (moduleId) =>
-                allEntries(bootstrap).find((entry) => entry.descriptor.id === moduleId)?.name,
-              target: usableReturnTarget(returnTargetFromSearch(search), allEntries(bootstrap)),
-              moduleNavigation,
-            }}
-          />
-        ) : route.kind === "account" || route.kind === "account-section" ? (
-          bootstrap.account === "unavailable" ? (
-            <AccountLoadFailedPage onRetry={retryBootstrap} />
-          ) : route.kind === "account" ? (
-            <AccountHomePage
-              account={bootstrap.account}
-              history={history}
-              onSignOut={() => void signOut()}
-            />
-          ) : route.section === "access" ? (
-            <AccessEnvironmentProvider
-              value={accessEnvironment(
-                bootstrap.settings === "unavailable"
-                  ? { access: NO_SETTINGS_ACCESS, modules: [], sections: [] }
-                  : bootstrap.settings,
-              )}
-            >
-              <YourAccessPage />
-            </AccessEnvironmentProvider>
-          ) : (
-            <AppearancePage
-              account={bootstrap.account}
-              appearance={appearance}
+    <>
+      <ShellLayout
+        history={history}
+        mainRef={mainRef}
+        account={bootstrap.account}
+        navigation={bootstrap.navigation}
+        navigationExpansion={navigationExpansion}
+        onSignOut={() => void signOut()}
+        pageTitle={pageTitle}
+        presentation={presentation}
+        returnTarget={usableReturnTarget(returnTargetFromSearch(search), allEntries(bootstrap))}
+        route={route}
+        settings={bootstrap.settings}
+        sidebarPreference={sidebarPreference}
+        viewport={viewport}
+      >
+        {({ moduleNavigation }) =>
+          settingsPage !== undefined ? (
+            <SettingsPageView
+              access={accessEnvironment}
               config={config}
               history={history}
-              onSaved={recordSavedPreferences}
-              onSessionCheck={() => onAuthorizationResponse(403)}
+              settings={bootstrap.settings === "unavailable" ? undefined : bootstrap.settings}
+              hasModulePage={(moduleId) =>
+                allEntries(bootstrap).some((entry) => entry.descriptor.id === moduleId)
+              }
+              onModulesChanged={refreshModules}
+              onNavigationChanged={refreshNavigation}
+              serverReturns={serverReturns}
+              identity={sharedIdentity}
+              onRetry={retryBootstrap}
+              page={settingsPage}
+              returnTo={{
+                moduleName: (moduleId) =>
+                  allEntries(bootstrap).find((entry) => entry.descriptor.id === moduleId)?.name,
+                target: usableReturnTarget(returnTargetFromSearch(search), allEntries(bootstrap)),
+                moduleNavigation,
+              }}
             />
-          )
-        ) : route.kind === "overview" ? (
-          <OverviewPage
-            history={history}
-            offerDiscover={
-              allEntries(bootstrap).length === 0 &&
-              bootstrap.settings !== "unavailable" &&
-              bootstrap.settings.sections.includes("discover")
-            }
-          />
-        ) : route.kind === "module" ? (
-          openEntry === undefined ? (
-            // Installed but not running, or not known at all: never mounted, whatever the path.
-            <ModuleUnavailablePage history={history} />
-          ) : openModuleRoute === undefined ? (
+          ) : route.kind === "account" || route.kind === "account-section" ? (
+            bootstrap.account === "unavailable" ? (
+              <AccountLoadFailedPage onRetry={retryBootstrap} />
+            ) : route.kind === "account" ? (
+              <AccountHomePage
+                account={bootstrap.account}
+                history={history}
+                onSignOut={() => void signOut()}
+              />
+            ) : route.section === "access" ? (
+              <AccessEnvironmentProvider
+                value={accessEnvironment(
+                  bootstrap.settings === "unavailable"
+                    ? { access: NO_SETTINGS_ACCESS, modules: [], sections: [], updates: 0 }
+                    : bootstrap.settings,
+                )}
+              >
+                <YourAccessPage />
+              </AccessEnvironmentProvider>
+            ) : (
+              <AppearancePage
+                account={bootstrap.account}
+                appearance={appearance}
+                config={config}
+                history={history}
+                onSaved={recordSavedPreferences}
+                onSessionCheck={() => onAuthorizationResponse(403)}
+              />
+            )
+          ) : route.kind === "overview" ? (
+            <OverviewPage
+              config={config}
+              history={history}
+              offerDiscover={
+                allEntries(bootstrap).length === 0 &&
+                bootstrap.settings !== "unavailable" &&
+                bootstrap.settings.sections.includes("discover")
+              }
+              presentation={presentation}
+              sections={
+                bootstrap.settings === "unavailable" ? NO_SECTIONS : bootstrap.settings.sections
+              }
+            />
+          ) : route.kind === "module" ? (
+            openEntry === undefined ? (
+              // Installed but not running, or not known at all: never mounted, whatever the path.
+              <ModuleUnavailablePage history={history} />
+            ) : openModuleRoute === undefined ? (
+              <NotFoundPage history={history} />
+            ) : (
+              <MountedModule
+                bootstrap={bootstrap}
+                config={config}
+                entry={openEntry}
+                history={history}
+                {...(importModule ? { importModule } : {})}
+                // Keyed by module identity, not path: moving between its own pages never remounts it.
+                key={moduleKey(openEntry)}
+                onAuthorizationResponse={onAuthorizationResponse}
+                onReplace={onModuleReplace}
+              />
+            )
+          ) : (
             <NotFoundPage history={history} />
-          ) : (
-            <MountedModule
-              bootstrap={bootstrap}
-              config={config}
-              entry={openEntry}
-              history={history}
-              {...(importModule ? { importModule } : {})}
-              // Keyed by module identity, not path: moving between its own pages never remounts it.
-              key={moduleKey(openEntry)}
-              onAuthorizationResponse={onAuthorizationResponse}
-              onReplace={onModuleReplace}
-            />
           )
-        ) : (
-          <NotFoundPage history={history} />
-        )
-      }
-    </ShellLayout>
+        }
+      </ShellLayout>
+      {presence === undefined ? undefined : <ServerAwayStrip presence={presence} />}
+    </>
   );
 }

@@ -4,8 +4,8 @@ import path from "node:path";
 import {
   ANONYMOUS_PRINCIPAL,
   createAuthenticatedPrincipal,
-  EMPTY_MODULE_SECRET_SOURCE,
   type EkklesiaPrincipal,
+  EMPTY_MODULE_SECRET_SOURCE,
   parseModuleManifest,
 } from "@ekklesia/contracts";
 import {
@@ -123,6 +123,7 @@ const GOOD_REPORT = {
 function harness(
   options: {
     readonly report?: () => Promise<InstallationReportReading>;
+    readonly setup?: boolean;
     readonly store?: ModuleLifecycleStore;
     readonly version?: string;
     readonly revision?: string;
@@ -147,6 +148,7 @@ function harness(
       readInstallationReport:
         options.report ?? (async () => Object.freeze({ kind: "not-configured" as const })),
       runtime,
+      setup: { listens: async () => options.setup ?? false },
     }),
   );
   return async (who = "owner", headers: Record<string, string> = {}) => {
@@ -214,8 +216,13 @@ describe("what Settings → System shows (ADR 0130)", () => {
           version: "0.3.0",
         },
       ],
+      setup: false,
       version: "0.2.11",
     });
+  });
+
+  it("says when this server can open the guided setup from here (ADR 0135 §8)", async () => {
+    expect((await harness({ setup: true })()).body).toMatchObject({ setup: true });
   });
 
   it("never shows a development build as a release", async () => {
@@ -243,7 +250,7 @@ describe("what Settings → System shows (ADR 0130)", () => {
     let file = await reportFile(GOOD_REPORT);
     const get = harness({ report: () => readInstallationReportFile(file) });
     expect((await get()).body).toMatchObject({
-      backups: { lastSuccessAt: at(-0.4), state: "ok" },
+      backups: { lastSuccessAt: at(-0.4), state: "first-running" },
       certificates: { state: "ok", validUntil: at(80) },
     });
     file = await reportFile({ ...GOOD_REPORT, certificates: undefined, backups: undefined });
@@ -257,7 +264,7 @@ describe("what Settings → System shows (ADR 0130)", () => {
     const file = await reportFile({ format: "something-else" });
     const unusable = await harness({ report: () => readInstallationReportFile(file) })();
     expect(unusable.body).toMatchObject({
-      backups: { state: "attention" },
+      backups: { state: "unreadable" },
       certificates: { state: "attention" },
     });
     const failing = await harness({
@@ -267,7 +274,7 @@ describe("what Settings → System shows (ADR 0130)", () => {
     })();
     expect(failing.status).toBe(200);
     expect(failing.body).toMatchObject({
-      backups: { state: "attention" },
+      backups: { state: "unreadable" },
       certificates: { state: "attention" },
     });
     expect(failing.text).not.toContain("s3cret");

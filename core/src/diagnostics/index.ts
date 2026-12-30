@@ -1,4 +1,5 @@
 export * from "./backup-recent-check.js";
+export * from "./backup-state.js";
 export * from "./backup-storage-check.js";
 export * from "./build-identity.js";
 export * from "./certificates-check.js";

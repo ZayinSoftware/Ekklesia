@@ -9,6 +9,8 @@
   - **No unintended global access:** Everywhere is never substituted for a scope that cannot be
     chosen (§8);
   - **Option-safe host commands** (§12).
+- Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
+  §2: reading the Account list also records which Accounts it returned.
 
   The design is accepted; nothing in it is built yet. Task 19 is complete only when 19a–19d are each
   reviewed and merged (§15).

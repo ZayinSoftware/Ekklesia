@@ -317,6 +317,23 @@ describe("pnpm permissions:records / permissions:reactivate", () => {
     }
   });
 
+  it("says what is active of one named module, and of nothing else (ADR 0143 §8)", () => {
+    expect(parsePermissionRecordsArgs(["--active", "--module", "people"])).toMatchObject({
+      mode: "active",
+      selection: { core: false, moduleIds: ["people"], permissionIds: [] },
+    });
+    for (const more of [
+      [],
+      ["--module", "people", "--module", "signage"],
+      ["--module", "people", "--core"],
+      ["--module", "people", "--permission", "people.read"],
+      ["--module", "people", "--dry-run"],
+      ["--module", "people", "--reactivate"],
+    ]) {
+      expect(() => parsePermissionRecordsArgs(["--active", ...more])).toThrow();
+    }
+  });
+
   it("takes start-fresh and accept-expansion with named permissions only (ADR 0093)", () => {
     for (const mode of ["start-fresh", "accept-expansion"] as const) {
       expect(

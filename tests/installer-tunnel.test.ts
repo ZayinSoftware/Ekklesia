@@ -207,6 +207,8 @@ describe("the networking answers of PROXY=tunnel (ADR 0104 §2, §6, §9; ADR 01
         'mkdir -p "$etc_directory"',
         recorded ? `printf '%b\\n' ${JSON.stringify(recorded)} >"$etc_directory/network"` : "",
         "answers[HOSTNAME]=ekklesia.example.org; answers[STORAGE_HOSTNAME]=storage.example.org",
+        // A tunnel is a public path, which only a development build opens (ADR 0160 §3).
+        "composition_kind=development",
         `printf '%s' ${JSON.stringify(TOKEN)} >"$WORK/token"; chmod 600 "$WORK/token"`,
         // As root, with a local Docker daemon.
         `stat() { local out; out="$(command stat "$@")" || return; if [[ "$*" == *'%F|%u|'* ]]; then local k u r; IFS='|' read -r k u r <<<"$out"; printf '%s|0|%s\\n' "$k" "$r"; else printf '%s\\n' "$out"; fi; }`,
@@ -373,7 +375,9 @@ describe("what PROXY=tunnel writes (ADR 0113 §5)", () => {
 
   it("serves every site on the tunnel listener alone, HTTP/1.1 and HTTP/2, trusting a client address only from the gate", async () => {
     for (const origins of ["same", "split"] as const) {
-      const result = await withInstaller(`${setup(origins)}\nrouting_caddyfile_content`);
+      const result = await withInstaller(
+        `${setup(origins)}\nhost_identity() { echo sha256:this-server; }\nrouting_caddyfile_content`,
+      );
       expect(result.code, result.output).toBe(0);
       const config = result.output;
       const sites = [...config.matchAll(/^(\S+) \{$/gmu)].map((match) => match[1]);
@@ -388,7 +392,7 @@ describe("what PROXY=tunnel writes (ADR 0113 §5)", () => {
       ]);
       for (const site of expected) {
         expect(config).toContain(
-          `https://${site}:8443 {\n\tbind 10.249.222.62\n\ttls /etc/caddy/routing/routing.crt /etc/caddy/routing/routing.key\n`,
+          `https://${site}:8443 {\n\tbind 10.249.222.62\n\ttls /etc/caddy/routing/routing.crt /etc/caddy/routing/routing.key\n\theader Ekklesia-Server ${config.match(/Ekklesia-Server ([0-9a-f]{32})\n/u)?.[1]}\n`,
         );
       }
       expect(config).toContain("\t\ttrusted_proxies static 10.249.222.61/32\n");
@@ -625,9 +629,13 @@ describe("the steps (ADR 0109 §12, ADR 0113 §1)", () => {
     ].map((marker) => managed.indexOf(marker));
     expect(managedOrder.every((index) => index > 0)).toBe(true);
     expect([...managedOrder].sort((a, b) => a - b)).toEqual(managedOrder);
-    // Nothing but tunnel-provision removes a fence: C1's, and a managed tunnel's.
+    // Nothing but tunnel-provision removes a fence: C1's, and a managed tunnel's. And a cancelled move
+    // the one it made (ADR 0136 §5, tests/installer-move.test.ts).
     const fences = [...code.matchAll(/rm -f -- "\$\(tunnel_state_directory\)\/fence"/gu)];
-    expect(fences).toHaveLength(2);
+    expect(fences).toHaveLength(3);
+    expect(code.slice(code.indexOf("\nmove_lift_tunnel_fence() {")).split("\n}\n")[0]).toContain(
+      'rm -f -- "$(tunnel_state_directory)/fence"',
+    );
     expect(provision).toContain('rm -f -- "$(tunnel_state_directory)/fence"');
     expect(managed).toContain('rm -f -- "$(tunnel_state_directory)/fence"');
   });

@@ -5,9 +5,13 @@ import {
   moduleIdSchema,
   moduleManifestNavigation,
   namespaceOwnerOf,
+  permissionIdSchema,
+  scopeTypeIdSchema,
   semanticVersionRangeSchema,
   semanticVersionSchema,
 } from "@ekklesia/contracts";
+import type { ReadonlyModuleManifest } from "./discovery.js";
+import { type ModulePermission, modulePermissions } from "./permissions.js";
 
 /**
  * What the server found when it looked for modules, and what became of what it was asked (ADR 0143
@@ -56,6 +60,8 @@ export interface ModuleDescription extends ModuleIntroduction {
   readonly platform: string;
   readonly icon?: ModuleNavigationIcon;
   readonly access: readonly ModuleAccess[];
+  /** What it declares: who can use it once it is installed again follows from it (ADR 0143 §8). */
+  readonly permissions: readonly ModulePermission[];
 }
 
 export interface ModuleOffer {
@@ -69,6 +75,9 @@ export interface ModuleOffer {
   readonly replaces: string | null;
   /** The migrations installing it applies, in order. */
   readonly migrations: readonly { readonly id: string; readonly sha256: string }[];
+  /** The permissions given back with it: those that were active when it was removed here (ADR 0143 §8).
+   * Each works again as far as it still declares it; any other suspended one waits for review. */
+  readonly returns: readonly string[];
 }
 
 /**
@@ -96,6 +105,7 @@ export interface ModuleFindings {
 export const MODULE_REQUEST_VERBS = Object.freeze([
   "look",
   "install",
+  "update",
   "remove",
   "restart",
 ] as const);
@@ -164,7 +174,7 @@ export interface ModuleRequestStatus {
   readonly at: string;
 }
 
-export function moduleAccess(manifest: ModuleManifest): readonly ModuleAccess[] {
+export function moduleAccess(manifest: ReadonlyModuleManifest): readonly ModuleAccess[] {
   const access: ModuleAccess[] = [];
   if (manifest.storage.buckets.length > 0) {
     access.push({ kind: "files" });
@@ -215,6 +225,7 @@ export function describeModule(manifest: ModuleManifest, target: string): Module
     platform: manifest.compatibility.platform,
     ...(icon === undefined ? {} : { icon }),
     access: moduleAccess(manifest),
+    permissions: modulePermissions(manifest),
   };
 }
 
@@ -271,6 +282,7 @@ function listOf<T>(read: Read<T>): Read<readonly T[]> {
 const flag: Read<boolean> = (value) => (typeof value === "boolean" ? value : unreadable());
 const moduleId = contract(moduleIdSchema);
 const version = contract(semanticVersionSchema);
+const permission = contract(permissionIdSchema);
 const icon: Read<ModuleNavigationIcon> = (value) =>
   isModuleNavigationIcon(value) ? value : unreadable();
 
@@ -322,10 +334,29 @@ const readAccess: Read<ModuleAccess> = (value) => {
   };
 };
 
+const readPermission: Read<ModulePermission> = (value) => {
+  const given = record(value, [
+    "id",
+    "baseline",
+    "description",
+    "scopes",
+    "implies",
+    "relationshipGrantable",
+  ]);
+  return {
+    id: permission(given.id),
+    baseline: oneOf(["public", "authenticated", "restricted"])(given.baseline),
+    description: words(240)(given.description),
+    scopes: listOf(contract(scopeTypeIdSchema))(given.scopes),
+    implies: listOf(permission)(given.implies),
+    relationshipGrantable: flag(given.relationshipGrantable),
+  };
+};
+
 const readDescription: Read<ModuleDescription> = (value) => {
   const given = record(
     value,
-    [...INTRODUCTION_KEYS, "target", "platform", "access"],
+    [...INTRODUCTION_KEYS, "target", "platform", "access", "permissions"],
     ["description", "icon"],
   );
   return {
@@ -334,6 +365,7 @@ const readDescription: Read<ModuleDescription> = (value) => {
     platform: contract(semanticVersionRangeSchema)(given.platform),
     ...(given.icon === undefined ? {} : { icon: icon(given.icon) }),
     access: listOf(readAccess)(given.access),
+    permissions: listOf(readPermission)(given.permissions),
   };
 };
 
@@ -346,6 +378,7 @@ const readOffer: Read<ModuleOffer> = (value) => {
     "prerelease",
     "replaces",
     "migrations",
+    "returns",
   ]);
   return {
     format: readFormat(given.format),
@@ -361,6 +394,7 @@ const readOffer: Read<ModuleOffer> = (value) => {
         sha256: matching(DIGEST)(migration.sha256),
       };
     })(given.migrations),
+    returns: listOf(permission)(given.returns),
   };
 };
 
@@ -401,8 +435,7 @@ export function parseModuleFindings(text: string): ModuleFindings | undefined {
   return readDocument(text, (value) => {
     const given = record(value, ["format", "lookedAt", "completeAt", "modules"]);
     const modules = listOf(readFinding)(given.modules);
-    const ids = modules.map(findingModuleId);
-    return new Set(ids).size === ids.length
+    return new Set(modules.map(findingModuleId)).size === modules.length
       ? {
           format: readFormat(given.format),
           lookedAt: matching(INSTANT)(given.lookedAt),

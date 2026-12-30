@@ -504,6 +504,50 @@ describe("the routing service's configurations with private-ca", () => {
     expect(overlay).not.toContain("/run/ekklesia-dns");
   });
 
+  it("answer visitors on a private network alone, whichever site and port they ask", async () => {
+    const configured = async (...changes: string[]) =>
+      (await withInstaller([base(), stubs, ...changes, "managed_caddyfile_content"].join("\n")))
+        .output;
+    const refused = "\timport own_network\n";
+    const sites = (caddyfile: string) =>
+      caddyfile
+        .split(/^(?=\S.*\{$)/mu)
+        .filter((block) => /^[a-z0-9.-]+(?::\d+)? \{$/mu.test(block.split("\n")[0] ?? ""));
+    const own = await configured();
+    // Before Caddy looks at a path or a host name, and not only where a site's own handlers end.
+    expect(own).toContain("\torder abort first\n");
+    expect(own).toContain("http:// {\n\timport own_network\n}\n");
+    for (const mode of [
+      own,
+      await configured("dns_issuer_lines() { :; }", "answers[CERTIFICATES]=dns-01"),
+    ]) {
+      expect(sites(mode)).toHaveLength(2);
+      for (const site of sites(mode)) {
+        expect(site).toContain(refused);
+      }
+    }
+    const trial = await configured(
+      "answers[ADDRESS_ONLY]=yes; answers[STORAGE_PORT]=8443; answers[HOSTNAME]=192.168.1.10; answers[STORAGE_HOSTNAME]=192.168.1.10:8443",
+    );
+    expect(sites(trial)).toHaveLength(2);
+    for (const site of sites(trial)) {
+      expect(site).toContain(refused);
+    }
+    // The ranges are the ones LISTEN_ADDRESS itself has to be in (private_address).
+    const ranges = /not remote_ip (.*)$/mu.exec(own)?.[1]?.split(" ") ?? [];
+    const first = ranges.map((range) => range.split("/")[0]);
+    const { output } = await withInstaller(
+      `for address in ${first.join(" ")} 100.127.255.255 172.31.255.255; do private_address "$address" || echo "not $address"; done
+for address in 9.255.255.255 11.0.0.0 100.63.255.255 100.128.0.0 172.15.0.1 172.32.0.0 192.167.1.1 198.51.100.7 2001:db8::1; do ! private_address "$address" || echo "private $address"; done`,
+    );
+    expect(first).toContain("192.168.0.0");
+    expect(output).toBe("");
+    // A public installation answers everyone.
+    const open = await configured("answers[CERTIFICATES]=http-01; answers[PRIVATE]=no");
+    expect(open).not.toContain("own_network");
+    expect(open).not.toContain("abort");
+  });
+
   it("describe it as closed until publish, with nothing answering", async () => {
     const result = await withInstaller(
       [base(), stubs, "ingress_description; echo; managed_status_words"].join("\n"),
@@ -1213,6 +1257,58 @@ describe("the site CA at a takeover", () => {
         "u",
       ),
     );
+  });
+
+  it("is made for the new names when the takeover gets another web address: the run's vouches for none", async () => {
+    const work = await temporary();
+    const run = path.join(work, "run/etc/routing/site-ca");
+    const elsewhere = (compromised = "") =>
+      [
+        base(),
+        stubs,
+        'restore_staged_etc() { echo "$WORK/run/etc"; }',
+        `restore_mode=takeover; restore_new_address=1; restore_chosen[run]=20261207T023005Z-3c3c3c3c`,
+        `restore_compromised_from=${compromised}`,
+      ].join("\n");
+    const result = await withInstaller(
+      [
+        elsewhere(),
+        `mkdir -p ${JSON.stringify(run)}; echo old >${JSON.stringify(path.join(run, "ca.crt"))}`,
+        'restore_site_trust; echo "$(restore_site_kind)"',
+        '[[ ! -e "$(site_ca_directory)" ]] && restore_site_verified && echo left-out',
+        // With the record that says so, the install run that takes it over makes its own.
+        'restore_site_ca="$(restore_site_kind)"; write_restore_record taking-over key=x',
+        tls,
+        'damaged_material | grep "site CA" || echo no-site-damage',
+        made,
+        "recorded_restore new-address; echo; recorded_restore site-ca; echo",
+        "restore_site_verified || echo not-the-restore",
+      ].join("\n"),
+      work,
+    );
+    expect(result.code, result.output).toBe(0);
+    expect(result.output).toContain("none\nleft-out\n");
+    expect(result.output).toContain("no-site-damage\n");
+    expect(result.output).toMatch(/\nyes\n+made\n+not-the-restore\n/u);
+    // A run that should have one and has none is no reason to stop here: it would not be used.
+    const without = await withInstaller(
+      [
+        elsewhere(),
+        `rm -r ${JSON.stringify(run)}; cp "$etc_directory/network" "$WORK/run/etc/network"`,
+        "restore_site_lacking && restore_site_complete && echo goes-on",
+      ].join("\n"),
+      work,
+    );
+    expect(without.output).toContain("goes-on");
+    // A compromise recovery makes a new one, there as anywhere.
+    const recovery = await withInstaller(
+      [
+        elsewhere("2026-12-06T00:00:00Z"),
+        `mkdir -p ${JSON.stringify(run)}; restore_site_kind`,
+      ].join("\n"),
+      work,
+    );
+    expect(recovery.output).toBe("new");
   });
 
   it("finishes a site CA an interrupted takeover run began, from the key it made", async () => {

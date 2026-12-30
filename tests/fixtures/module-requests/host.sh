@@ -5,7 +5,7 @@
 #   ekklesia.package.json  its identity, `<id> <version> <target>`
 #   description.json       what the image's `describe-module-package` says of it
 #   suits                  `no` when it is made for a newer platform
-#   requires               the ids of the modules it needs
+#   requires               the modules it needs, `<id>` or `<id> <exact version>` each
 #   migrations             its migrations, `<identity>@<SHA-256>` each
 #   refused                the image's verifier refuses it
 #   clashes                the platform's checks refuse it beside the other modules
@@ -17,7 +17,8 @@
 # A release is a tar of that directory, in $WORK/releases/<id>/<version>/<file>.
 #
 # What a module has stored is $WORK/tables/<id>, a line for each thing that changed it: a migration, a
-# start beside the modules there were then, and what people entered.
+# start beside the modules there were then, and what people entered. Its permissions are in
+# $WORK/permissions, `<permission> active` or `<permission> waiting` each.
 
 lock_file="$WORK/lock"
 composition_kind=release
@@ -121,6 +122,11 @@ compose() {
   *" core/dist/cli/validate-modules.js") [[ -z "$(find "$storage" -name clashes -print -quit)" ]] ;;
   *" core/dist/cli/doctor.js --failures") host_doctor ;;
   *" core/dist/cli/apply-migrations.js "*) host_apply "${@:8}" ;;
+  *" core/dist/cli/permission-records.js --active --module "*)
+    [[ ! -e "$WORK/no-access" ]] || return 1
+    echo "Active permissions: $(host_permissions "${@: -1}" | paste -sd' ' | sed 's/^$/none/')"
+    ;;
+  *" core/dist/cli/permission-records.js --reactivate --permission "*) host_reactivate "${@:9}" ;;
   *" core/dist/cli/set-module-enabled.js --disable --module "*)
     printf '%s\n' "${@: -1}" >>"$WORK/turned-off"
     ;;
@@ -130,6 +136,11 @@ compose() {
     echo running >"$WORK/api"
     echo 0 >"$WORK/restarts"
     host_api || true
+    ;;
+  # The two that a change needs, on a server that had stopped.
+  "up --detach --wait --wait-timeout 300 --no-deps postgres object-storage")
+    [[ ! -e "$WORK/data-does-not-start" ]] || return 1
+    rm -f -- "$WORK/unhealthy-postgres" "$WORK/unhealthy-object-storage"
     ;;
   # What a quiesced backup stopped, started again.
   "up --detach --wait --wait-timeout 300 --no-deps --no-recreate "*)
@@ -155,8 +166,8 @@ docker() {
 }
 writer_state() { cat -- "$WORK/api"; }
 # host_api: what the API does while it runs. It starts every module that is on, or ends and is started
-# again; behind a closed door it then says so and nothing else, and otherwise somebody uses it: what they
-# enter is in $WORK/entered.
+# again; behind a closed door it then says so and nothing else. Otherwise the permissions of a module that
+# is away wait from now on, and somebody uses it: what they enter is in $WORK/entered.
 host_api() {
   local module
   [[ "$(cat -- "$WORK/api")" == running ]] || return 1
@@ -174,6 +185,9 @@ host_api() {
   fi
   printf 'with %s\n' "$(ls "$state_directory/modules" | paste -sd' ')" >>"$WORK/entered"
   for module in "$state_directory"/modules/*/; do host_stores "$module" "entered with"; done
+  while IFS=. read -r module _; do
+    [[ -d "$state_directory/modules/$module" ]] || sed -i "s/^\(${module}\..*\) active$/\1 waiting/" "$WORK/permissions"
+  done <<<"$(cat -- "$WORK/permissions" 2>/dev/null)"
 }
 # host_stores <module's directory> <what happened>: a line of the module's own, once.
 host_stores() {
@@ -181,6 +195,16 @@ host_stores() {
   [[ -f "$1/migrations" ]] || return 0
   line="$2 $(cat -- "$state_directory"/modules/*/ekklesia.package.json | awk '{ print $1 "@" $2 }' | paste -sd' ')"
   grep -qxF -- "$line" "$stored" 2>/dev/null || printf '%s\n' "$line" >>"$stored"
+}
+host_permissions() { sed -n "s/^\(${1}\..*\) active$/\1/p" "$WORK/permissions" 2>/dev/null; }
+# host_reactivate --permission <id>…: those the installed modules declare.
+host_reactivate() {
+  [[ ! -e "$WORK/no-access" ]] || return 1
+  while (($#)); do
+    [[ "$1" == --permission && -d "$state_directory/modules/${2%%.*}" ]] || return 1
+    sed -i "s/^${2} waiting$/${2} active/" "$WORK/permissions"
+    shift 2
+  done
 }
 healthy() {
   local service
@@ -216,13 +240,18 @@ host_pending() {
   done
 }
 host_plan() {
-  local module needed migration
+  local module needed version migration
   for module in "$1"/*/; do
     [[ -f "$module/requires" ]] || continue
-    while IFS= read -r needed; do
-      [[ ! -d "$1/$needed" ]] || continue
-      echo "[MODULE_DEPENDENCY_MISSING] $(basename -- "$module"): Required module ${needed} is not installed."
-      return 1
+    while read -r needed version; do
+      [[ -d "$1/$needed" ]] || {
+        echo "[MODULE_DEPENDENCY_MISSING] $(basename -- "$module"): Required module ${needed} is not installed."
+        return 1
+      }
+      [[ -z "$version" || "$(awk '{ print $2 }' "$1/$needed/ekklesia.package.json")" == "$version" ]] || {
+        echo "[MODULE_DEPENDENCY_INCOMPATIBLE] $(basename -- "$module"): Required module ${needed} is another version."
+        return 1
+      }
     done <"$module/requires"
   done
   echo "Migration plan ($(wc -l <"$WORK/applied") applied, $(host_pending "$1" | wc -l) pending, 0 approval-blocked, 0 retained):"
