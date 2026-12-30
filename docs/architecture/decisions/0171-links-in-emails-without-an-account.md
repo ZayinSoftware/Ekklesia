@@ -82,7 +82,8 @@ The link, the code, the page, the settings and the history are Core's. A module 
   what the link rests on. What the page may show is fixed when the email is sent, by what was chosen then. **It can never show more later.**
 - **People is asked at every opening** whether this is still this person at this address, and where names may appear (0169 §4). If People can't
   answer, nothing opens. At an answer Core looks only whether the reference of §10 still holds, which opens nothing.
-- **There is no field for text.** People would write about their health there. An answer is a choice among what the page offers.
+- **There is no field for text.** People would write about their health there. An answer is a choice among what the page offers. The one thing
+  somebody types is a young person's date of birth, as a date (0169 §5).
 
 ### 3. The secret
 
@@ -193,16 +194,18 @@ day.
 **What People does with it,** as the second use: **one's own choices.**
 
 - **Everybody who serves gets it once, the first time,** in an email of People's that staff send. Nothing is sent by itself. For somebody without an
-  email address staff enter what they say.
+  email address staff enter what they say. A young person reads like such a somebody to whoever sends it.
 - **Somebody chooses for themselves:** where their name appears (0169 §3), and how much of the roster they get by email. Whoever does nothing keeps
   what stands there.
 - **A guardian answers for a young person,** after the code. The questions, and what the page never shows again, are in 0169 §5.
 - **It works for seven days,** and can be changed in that time. Later, "Change your choices" in every roster email leads to the page behind that
   email, and from there a new link goes to the address that People has.
-- **Narrower is always possible. Wider only where a link had narrowed it,** and for what a guardian answers (0169 §5). What staff have limited says
-  "Set by the church" and can't be changed there (0169 §3). A guardian's page doesn't say that.
-- **At an address that several people use** each has a part of their own. Somebody whom staff have limited has none there, because the others would
-  read it. Staff ask them.
+- **What staff have limited stays, whatever is chosen here** (0169 §3), **and the page never says that something is limited.** It shows somebody their
+  own choice, not what holds in the end. Whoever reads that mailbox may be the one who shouldn't know. So every such page has the same two sentences,
+  whether they apply or not: "If the church has limited something, it stays. Ask the office." And, where somebody chooses for themselves: "If somebody
+  shouldn't learn when you serve, please tell the office. Then nobody can change it with a link."
+- **At an address that several people use** each has a part of their own. Somebody whom staff have limited has one that reads like the others: leaving
+  it out would tell the household.
 - **A guardian's questions come in an email of their own,** never with another part. So no value has to hide that two parts belong together.
 - **It is saved like every answer:** with the ticket, with its entry in the same transaction, or not at all. Where a name goes away, it is gone from
   every page at the next tap.
@@ -358,8 +361,9 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
   One part ends, and the other works. A copied database joins none of them, with 0156's test that follows equal values from row to row, times to the
   microsecond included.
 - An agreement for a young person is taken back while the guardian's page is open: the next tap shows nothing more of them.
-- **Choices:** a program that opens the link and taps everything once changes nothing. On the eighth day the link reads like every ended one. A
-  request that widens what staff have limited is refused, by hand too. Without the code no answer names the young person.
+- **Choices:** a program that opens the link and taps everything once changes nothing. On the eighth day the link reads like every ended one. Somebody
+  whom staff have limited chooses everything: it is saved, the page and the email read as for everybody, and nothing more of them is shown anywhere.
+  Without the code no answer names the young person.
 - What others are shown is compared with a plain list, for each choice of the email, before and after the code.
 - A manifest with a use for a `sensitive` kind, an export or a device is refused. A module without a use can't get a link.
 
