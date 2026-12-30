@@ -610,7 +610,7 @@ whole entry end by a schedule (0155 §10, 0080 §8). No person could have remove
 
 | | What is in it | How long |
 | --- | --- | --- |
-| **What happened** | One line in the list of its month: what was done, by which module, which kind of information, how it ended, about how many people, and which period the entry had | For good |
+| **What happened** | One line in the list of its month: what was done, in which module, with which kind of information, how it ended, whether it was about one person, up to ten or more, and which period the entry had | For good |
 | **The entry itself** | All of that, and: who acted, in which role, from which session and network, whom it was about, every free text, the exact time, its number among the others, the number that all entries of one request share, and a random value of its own | Until its period ends, then all of it at once |
 
 **The three conditions, and how each is met:**
@@ -642,10 +642,11 @@ whole entry end by a schedule (0155 §10, 0080 §8). No person could have remove
 
 - **An entry has one period.** Whoever opens a household and a pastoral note in one go makes two entries, one that ends after 3 years and one after 10.
   Neither has whom the other is about. So no name waits for the longer period of somebody else's.
-- **The exact time and the order end with the names.** Two entries of the same second were made by the same person, so the one that still has its
-  names would tell who made the other one. In an [invented church of three years](#what-was-tried) that would have been right for 85 of 100 entries.
-  With only the month it is 53, which is no better than always naming whoever works the most. **So what stays of an event says the month, and no
-  longer the minute.**
+- **What stays says little enough.** The entry that still has its names was made by the same person, at the same second, for the same task and often
+  about the same number of people. Whatever of these stays in the line leads from one to the other. In [an invented church](#what-was-tried) the name
+  was then guessed rightly for 100 of 100 entries with the exact time, for 88 with only the month, the task and the number, and for 46 with what is
+  proposed here. Always naming whoever did the most in that month gives 40. **So what stays of an event says the month and no longer the minute, and
+  not which task it was.**
 
 **The exact form** is in [a document of its own](../privacy/history-form.md): what stays in a line, the lists, the statements, the keys, and what the
 verifier says. It is proposed with this decision, because it can't be changed for months that are closed.
@@ -707,8 +708,8 @@ On 2026-12-30, at 20:54 UTC about the first version, and at 21:37 UTC about the 
 
 ### New here, to be looked at
 
-- **What stays of an event says the month, and no longer the exact time** (§12). That is the answer to the question of 22:42 UTC. If the time stayed, a
-  neighbouring entry could tell for some years who it was.
+- **What stays of an event says the month, and neither the exact time nor the task** (§12). That is the answer to the question of 22:42 UTC. If they
+  stayed, a neighbouring entry could tell for some years who it was.
 - **What else follows from the decision on the history** (§12): a church can't set any period any more, also not a longer one. Where no period is
   decided, names stay. Who created or gave something ends in Core's own rows at the same time.
 - 0177's [one choice that is left](0177-a-withdrawal-outlives-the-server.md#for-the-maintainer).
@@ -823,7 +824,8 @@ Through the API, PostgreSQL with its roles, and real module packages. People are
   the same day, **and still after its whole group has ended.** A whole month is ended early with a statement of its own; a line of a list is altered
   or taken out: found.
 - **A neighbour:** one request makes an entry for 3 years and one for 10. After 3 years nothing in the lists, the links, the places or the longer
-  entry says that the two belong together, or when the first was made.
+  entry says that the two belong together, when the first was made, or for which task. An answer that was lost names nobody, and is gone with its
+  opening.
 - The server's clock is set ten years ahead: no name ends. The names that ended are searched for in every file of the database, its statistics
   included: none is there, and what a hold covers still is. Meanwhile somebody opens something, and it is recorded. Whoever created a role eight years
   ago is nowhere in Core's own tables. An entry in the form of today's releases ends in the same way.
@@ -900,15 +902,20 @@ sign in. A login with the module's rights. One person's id in 4,000 of the rows.
   the same looked at only after its group had ended, a ten-year entry hidden among three-year ones, one under a hold, names exchanged, a line altered,
   a line taken out, a month ended early with a statement, and a statement altered. With one key for a whole group it can't be done: either the held
   ones are lost or the others stay readable.
-- **Whether a neighbour gives a name away** (§12): an invented church with 16,677 entries in three years, of which 2,414 have the longer period. How
-  often the one who made an entry without names is guessed rightly from the entries around it:
+- **Whether a neighbour gives a name away** (§12), by the thread that builds the entries, in 30 invented churches over three years, with six people in
+  the office and twelve tasks. For entries that were made in the same second as one with a longer period, and what is left of them, how often is the
+  name guessed rightly?
 
-  | What stays of the entry | Guessed rightly | As good as certain |
-  | --- | --- | --- |
-  | Nothing but the month | 53 of 100. Always naming the one who works most gives the same | None |
-  | The day | 68 | 37, and 81 of 100 of these are right |
-  | The exact time and the order | 85 | 15 |
+  | What stays of the entry | Guessed rightly |
+  | --- | --- |
+  | The exact time | 100 of 100 |
+  | The month, the task and the number of people | 88 |
+  | The month and the task | 78 |
+  | The month and the number of people | 60 |
+  | **The month, and one person, up to ten, or more** | **46** |
+  | Only the month: whoever did the most in it | 40 |
 
+  The figures belong to these churches. Their order doesn't.
 - **Whether names are really gone from the disk** (§12), on the same image, by the thread that builds the entries. Set to nothing in the entry's row,
   or deleted from a common table: the names were still in the files, after `VACUUM` too. In a part of its own for each period, with 3.65 million
   entries of ten years: one month ended in 0.7 s, writing the part anew took 2.2 s, and then they were in no file. Entries with another period were

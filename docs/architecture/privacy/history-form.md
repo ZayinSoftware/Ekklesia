@@ -19,30 +19,38 @@ As today ([0080](../decisions/0080-security-audit.md) §2 and §6): one record, 
 
 - **`retentionPeriod`,** so that the entry itself says when it ends;
 - **`random`,** 122 random bits. Today's entries have the same in their `id`, which goes with them;
-- **one period for each entry.** What is opened in one go and falls under two periods, such as a household and a pastoral note, is written as two entries
-  in one transaction. Each says for itself how many people it is about, and neither says that there is another, but for the number of the request that
-  both carry until they end.
+- **one period for each entry.** What is opened in one go and falls under two periods, such as a household and a pastoral note, is written as two entries.
+  - They are saved together or not at all.
+  - Each has the kinds, the people and their number that fall under its own period, and names only the permission, the roles and the way that these kinds
+    needed. Nothing in it says that there is another, but for the number of the request that both carry until they end.
+  - The same goes for a change, for a refusal, and for an answer that was lost.
 
-**An entry that names nobody** never ends and stays whole: that a module was updated, a checkpoint, a statement.
+**An entry that names nobody, and leads to none that ends,** never ends and stays whole: that a module was updated, a checkpoint, a statement. One that names
+nobody but has the number of a request or a pointer, such as "this answer was lost", ends together with what it belongs to. Otherwise it would keep the
+time that the other one lost.
 
 ## Its line
 
 One function of Core's makes it from the entry, always the same way:
 
 - the **month**, and no day or time;
-- `source`, `moduleId`, `category`, `action`, `actionVersion`, `outcome`, `reasonCode`, `authority`, `permissionId`, `protectionLevel`, `retentionClass`,
-  `retentionPeriod`;
+- **for an opening, a change or a refusal of information about people,** no more than: `source`, `moduleId`, `category`, `action`, `actionVersion`,
+  `outcome`, `reasonCode`, `retentionClass`, `retentionPeriod`, the `kinds`, what it was for in general (shown, exported, sent), and whether it was about **one
+  person, up to ten, or more.** Not which task or step it was, by which permission or way, and not the exact number. Few people have a task, and the longer
+  entry of the same moment has the same one;
+- **for everything else,** the same, and also `authority`, `permissionId` and `protectionLevel`;
 - **who, as a kind only:** `actor.kind`, so an Account, a device, a module, the system or an operator. `actor.id` only for a module, the system or
   the database, which is a program's name;
 - **what it was done to, as a kind only:** `target.kind`. `target.id` only for a role, a permission, a module, its configuration, the installation and the
   audit;
 - **`metadata`:** numbers, yes or no, fixed words, and names of things in the software, such as versions and checksums. The action says which fields these
-  are, and a test fails for one without an answer. What a module records itself (no module can yet): every id counts as leading to somebody;
-- **`people`,** how many, and **`kinds`,** which kinds of information.
+  are, and a test fails for one without an answer. What a module records itself (no module can yet): every id counts as leading to somebody.
 
 **Not in it, and gone with the entry:** the exact time, `id`, `random`, `idempotencyKey`, `correlationId`, `causedBy`, every Account, reference, session,
-network, scope and role of whoever acted, and every free text. One pointer stays: that of `audit.gap.acknowledge`, which says which restore was
-acknowledged, because signing goes on only with it. It leads to an entry that names nobody.
+network, scope and role of whoever acted, and every free text. Also whatever says the time or the place in the order in another way: when a role or a
+permission runs out, the numbers that two steps of one change share (`requestId`, `attemptId`, `changeId`, `jobId`, `pairingRequestId`, `revision` and
+`fromRevision`), and how far the chain was when somebody exported it. One pointer stays: that of `audit.gap.acknowledge`, which says which restore was
+acknowledged. It leads to an entry that names nobody.
 
 ## The month's list
 
@@ -92,6 +100,9 @@ anybody can sign in, without asking. The old keys are on the list of destroyed o
 The entries and the list of whom each is about are divided into one part for each period: 90 days, 1, 3, 7 and 10 years, and *not decided*. No statistics
 are kept of the columns with ids. The API's login reads them and writes nothing; only the function that appends does.
 
+A step that is repeated after a crash is still recorded once. PostgreSQL can keep `idempotencyKey` unique only within one part, and that is enough: the same
+step makes the same entry with the same period. If a new release has changed that step's period in between, the function looks in the other parts first.
+
 **Tried** with 3.65 million invented entries of ten years, for a table that held only the names (462 MB):
 
 | | |
@@ -115,13 +126,20 @@ Who created a role, gave a permission or approved a device stands in the row of 
 same run empties those columns when the entry that says the same has ended ([0157
 §12](../decisions/0157-a-person-asks-once-and-every-module-answers.md#12-the-history-entries-stay-names-end)).
 
+## What Core itself reads back
+
+Some of Core's code asks old entries for something that is still in force: mail for its last change of the settings, the signer for registered keys and
+acknowledged restores, the verifier for when each role and device was made. Once entries end, each of these gets a row of its own, and the history only
+says that it happened ([#468](https://github.com/ZayinSoftware/Ekklesia/issues/468)). Otherwise an installation would stop sending mail seven years after its
+last change. That comes with 43, before anything ends.
+
 ## What is built when
 
-- **43a,** before the first opening is recorded: the two new fields, one period for each entry, what each action's line keeps, the parts, the rights, tests.
-  Nothing ends yet, and no month is closed.
+- **43a,** before the first opening is recorded: the two new fields, one period for each entry, what each action's line keeps, tests. Nothing ends yet, and
+  no month is closed.
 - **53c** then adds only the actions about openings, the directories and what records them.
-- **43,** after the register of holds (47): the lists, both statements, the function that ends a group, the keys in the places, the verifier, the confirmed
-  time, and Core's own rows.
+- **43,** after the register of holds (47): the parts of the tables, the lists, both statements, the function that ends a group, the keys in the places, the
+  verifier, the confirmed time, Core's own rows, and what Core reads back.
 
 ## What was tried
 
