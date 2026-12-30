@@ -9,13 +9,15 @@
     email says about who else serves, its page says too;
   - **07:00:** the design is approved, with a six-digit code before other people's names and a young person's dates, a public address that shows only
     these pages, and 0.2.20 as its release;
-  - **13:27:** everybody chooses for themselves the first time through such a link, and a parent for their child. It works for about a week (§7).
+  - **13:27:** everybody chooses for themselves the first time through such a link, and a parent for their child. It works for about a week (§7);
+  - **14:06:** the revised design is approved. What a guardian answers is **one narrow exception**, with Core, People and Roster each owning their
+    part (§7a). What a volunteer chooses stays inside what the church allows (§7). The security review before real use stays (0169 §11).
 - **Amends,** each once the part it belongs to is built:
 
   | Decision | What changes |
   | --- | --- |
   | [0161](0161-when-the-dashboard-may-have-a-public-address.md) §1, §3, §6, §7 | A second public name, for pages without a sign-in. It has conditions of its own, stands behind the same gate with an entry of its own in the record and the permit, and has entries on the list of what answers without a sign-in (§9) |
-  | [0156](0156-modules-say-what-they-know-about-people.md) §2, §5, §8 | A module can declare that something is reached by a link. Core gives it out without a permission of the reader's. `personal` information only, and the review shows it (§2) |
+  | [0156](0156-modules-say-what-they-know-about-people.md) §2, §5, §8 | A module can declare that something is reached by a link. Core gives it out without a permission of the reader's. `personal` information only, and the review shows it (§2). One use of Core's own takes in more, and no manifest can ask for it (§7a) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §5 | A new "who": somebody with the link that was sent to a certain person (§8) |
 
 - [0148](0148-messages-are-delivered-through-core-routes.md) and [0150](0150-what-a-message-is-for-decides-how-it-may-be-sent.md) are still proposed.
@@ -45,9 +47,8 @@ email, and may only do what can be undone.
 | **The link** | See their own part as it is now, and what changed since the email. Answer, and take the answer back. Choose for themselves (§7) |
 | **The link and a six-digit code** (§5) | See what names others, if the email had it too. See a young person's part, and answer for them |
 
-**No link ever shows** a record in People, an address, a phone number, a draft, another month, or the Dashboard. And never anything `sensitive`: Core
-refuses that from any module. One use takes in answers that are, and shows none of them: a guardian's (§7). Core accepts that from the module that it
-asks about people, for this use, and from no other. The review says it.
+**No link ever shows** a record in People, an address, a phone number, a draft, another month, or the Dashboard. And never anything `sensitive`. **One
+use takes in answers that are, and shows none of them:** a guardian's (§7a).
 
 **An answer never changes who serves when.** It is a message to those who plan. They decide what happens. With the choices of §7 somebody decides only
 where their own name stands, or their child's, and what they get by email.
@@ -66,10 +67,10 @@ The link, the code, the page, the settings and the history are Core's. A module 
 }]
 ```
 
-- **Core refuses** a use with a kind above `personal` (the one exception is in §1), with a kind that no task to `show` has, or with an effect other
-  than showing: no export, no print, no device, no service. A use over a record class with `children: "serving"` has to name the setting for emails,
-  and Core leaves out whoever's isn't "yes" (0169 §6). A link is a way out like the others of 0156 §2, so it may name another module's kind, such as
-  People's names.
+- **Core refuses** a use with a kind above `personal`, from every module, People included (the exception of §7a isn't in a manifest), with a kind that
+  no task to `show` has, or with an effect other than showing: no export, no print, no device, no service. A use over a record class with `children:
+  "serving"` has to name the setting for emails, and Core leaves out whoever's isn't "yes" (0169 §6). A link is a way out like the others of 0156 §2,
+  so it may name another module's kind, such as People's names.
 - **The review before an install or an update shows it:** "Can show this to people without an Account, by a link in an email". A new use, or one that
   shows more, is shown as new. The church can switch each use off (§11).
 - **No module route is called.** Core's page asks the module by a function that it gives Core at `register`: this use, this person's id, what the
@@ -77,11 +78,12 @@ The link, the code, the page, the settings and the history are Core's. A module 
   is in them (0156 §5), and Core draws them. So no code of a module runs in the page.
 - **The module never gets** the address, the network, the secret, whether there was a code, or that another part belongs to the same email.
 - **Who allows it.** The reader has no permission. Whoever sent the email had the permission to give this information to this recipient, and that is
-  what the link rests on. What the page may show is fixed when the email is sent, by what was chosen then. **It can never show more later.**
+  what the link rests on. What the page may show is fixed when the email is sent, by what was chosen then. **It can never show more later,** and it
+  shows less as soon as the church allows less (§7).
 - **People is asked at every opening** whether this is still this person at this address, and where names may appear (0169 §4). If People can't
   answer, nothing opens. At an answer Core looks only whether the reference of §10 still holds, which opens nothing.
 - **There is no field for text.** People would write about their health there. An answer is a choice among what the page offers. The one thing
-  somebody types is a young person's date of birth, as a date (0169 §5).
+  somebody types is a young person's date of birth, as a date (§7a).
 
 ### 3. The secret
 
@@ -122,8 +124,8 @@ The link, the code, the page, the settings and the history are Core's. A module 
 | **A young person's part,** also a guardian's answers about them. People tells Core so, and the module isn't told | One's own choices |
 
 - **Six digits, valid for ten minutes, with five tries.** It goes to the same address, in an email of Core's with fixed words. It is remembered in
-  that browser for that link, until the link ends and for 30 days at most. So it is asked for once for each email on each phone, which is usually once
-  a month.
+  that browser for that link, until the link ends and for 30 days at most (a guardian's answers: 30 minutes, §7a). So it is asked for once for each
+  email on each phone, which is usually once a month.
 - **Until then the page doesn't hold the other names,** not even hidden. It asks for them only when somebody taps. If the email had a young person's
   part, it says only that there is more in this email, not whose.
 - **Why.** An email shows one moment. The page goes on showing every later change, to whoever has the email. For one's own dates that is a small risk.
@@ -195,9 +197,21 @@ day.
   email address staff enter what they say. A young person reads like such a somebody to whoever sends it.
 - **Somebody chooses for themselves:** where their name appears (0169 §3), and how much of the roster they get by email. Whoever does nothing keeps
   what stands there.
-- **A guardian answers for a young person,** after the code. The questions, and what the page never shows again, are in 0169 §5.
+- **A guardian answers for a young person** by the exception of §7a.
 - **It works for seven days,** and can be changed in that time. Later, "Change your choices" in every roster email leads to the page behind that
   email, and from there a new link goes to the address that People has.
+- **A choice stays inside what the church allows.** It is a wish, and no permission: nothing that checks a permission reads it, and it opens no page,
+  no draft and no other month. How much of the roster an email holds goes in steps: one's own dates; who serves with them; their ministries' month;
+  the whole roster.
+  - **The church sets the most that any roster email may hold,** in Settings → Email, beside that kind of email (0150 §1). It starts at "who serves
+    with them". It counts for whoever sends an email and for whoever chooses.
+  - **Somebody gets what they chose, but never more** than the church allows, than whoever sends it may send, or than each name on it allows (0169
+    §3). Whoever hasn't chosen gets what the sender picks. The sender reads before sending how many get which.
+  - **The page offers only what the church allows.** A request for more, made without the page, is refused, and nothing is saved.
+  - **If the church allows less later,** it holds from the next email on, and on the pages behind those already sent. Each larger choice is lowered
+    with it and stays there. If the church then allows more again, nobody gets more until they choose it.
+  - **People gives the module the step with the handle** (0150 §3), or that nothing was chosen. The module hands it over with each part, and Core
+    refuses a part above the church's limit. Nobody chooses it for a young person, so their part reads like that of everybody who hasn't chosen.
 - **What staff have limited stays, whatever is chosen here** (0169 §3), **and the page never says that something is limited.** It shows somebody their
   own choice, not what holds in the end. Whoever reads that mailbox may be the one who shouldn't know. So every such page has the same two sentences,
   whether they apply or not: "If the church has limited something, it stays. Ask the office." And, where somebody chooses for themselves: "If somebody
@@ -208,6 +222,42 @@ day.
 - **It is saved like every answer:** with the ticket, with its entry in the same transaction, or not at all. Where a name goes away, it is gone from
   every page at the next tap.
 - **An email confirms it,** and says whom to call if it was somebody else.
+
+### 7a. The one exception: what a guardian answers
+
+A guardian's questions about a young person who serves (0169 §5) take in what is `sensitive`: that she answers for him, his date of birth, and whether
+somebody shouldn't learn when he serves. Everything else in this decision is about ordinary information. **This one use may take in more** *(the
+maintainer, 2026-12-30, 14:06)*, **and nothing else gets it:**
+
+- **No manifest can ask for it.** It stands in Core's own code, in a list with one entry: this use, for the module `people`, which a church's
+  installation takes only from its own signed release (0141 §5). Every other module, every other use, and every other question for `sensitive`
+  information through a link is refused, People's too. A second entry needs a decision of its own, and a test holds the list against this one.
+- **The church can switch it off by itself** (§11), and then the office asks in person.
+
+| | Owns | Never has |
+| --- | --- | --- |
+| **Core** | **The link:** making it, checking it, its end, ending it early. The code. The page. The entry for every step | What was answered. It passes the answers on inside the transaction and keeps none: they are in no table, entry, log or error of Core's |
+| **People** | **The agreement:** who the guardian is, the questions, the sealed record of the answers, who may open it, and what follows from it, such as where his name appears and who may plan him | The secret, the code, the network, the device |
+| **Roster** | Who serves when. It gets the four answers of 0169 §4, in the same words as for everybody: a name or "Covered", may serve or "Ask the church office", can be reached or not | That there is a guardian, an agreement, a question, an answer or a link. Nothing tells it that one of them changed |
+
+- **The mailbox is checked before anything.** Until the code is given, the page says that a code is needed, and no more: no name, no ministry, no
+  question. It takes in nothing either. Core checks that at each request, the one that saves included.
+- **Here the code counts for 30 minutes** in that browser, and not until the link ends. Whoever answers again later shows again that they can open the
+  mailbox.
+- **The link and the code go only to the address that the office confirmed as hers** (0169 §5). A new address has neither until it is confirmed too.
+- **Nothing that was answered can come back.** What People gives Core for this page is the questions, in one of their fixed versions, with the names
+  and the ministries in them. It has no field for an answer, and Core refuses one. So a mistake in People can't show it. The email that confirms has
+  fixed words.
+- **The answers it takes are fixed too:** a choice among those shown, and one date. The ticket (§7) holds them only as a keyed hash, like the code
+  (§5).
+- **Every step is on record, or it didn't happen.** Agreeing, not agreeing, changing, taking back, ending, and each change of where the name appears:
+  each commits together with its own entry (§7), by a link, in person or by itself. The entry says which of these it was, when, and "with the link
+  sent to Naomi Fields", and never what she answered to the other questions. About the agreement it has the `sensitive` kind (§8). About where the
+  name appears it reads like everybody's. It stays ten years (0169 §10), also when the agreement is long deleted, and goes to the copies off the
+  server like every other.
+- **Being built opens nothing.** Core refuses to send this link until this workflow is ready on that installation, as for everything `sensitive` (0160
+  §2, and later 0164): the conditions of 0169 §11 are met and confirmed there. The independent security test looks at this use by name, and what it
+  finds is closed first.
 
 ### 8. What the history says
 
@@ -273,6 +323,8 @@ Both are still proposed. Their revision of 2026-12-30 has what this needs, and t
 
 This decision adds:
 
+- **The most that a roster email may hold,** beside the kind in Settings → Email (0150 §1), and the step that somebody chose, with the handle (0150
+  §3). §7 has the rule.
 - **One email for a shared address has one link with several parts.** Each is checked, answered and ended by itself. **No value in the database joins
   two of them.** Otherwise a copied one would say who lives together, and who somebody's guardian is. So:
 
@@ -292,9 +344,9 @@ This decision adds:
 
 ### 11. Settings
 
-**Settings → Email → Links in emails:** the public name and whether it is open, each module's uses in words with a switch, how many links work now,
-and a button that ends them all. Ending never asks for the sign-in again. Switching on does (0165), because it lets people see something without an
-Account.
+**Settings → Email → Links in emails:** the public name and whether it is open, each module's uses in words with a switch, a guardian's answers with a
+switch of its own, how many links work now, and a button that ends them all. Ending never asks for the sign-in again. Switching on does (0165),
+because it lets people see something without an Account, and so does allowing roster emails to hold more (§7).
 
 ### 12. When openings can't be recorded, or have stopped
 
@@ -314,6 +366,8 @@ Account.
   link. What must stay hidden, staff set (0169 §3).
 - **For a young person that isn't harmless.** Whoever can read the guardian's mailbox can answer in the guardian's place, the young person included.
   0169 §13 says what is done against it, and that in person is surer.
+- **The email itself can't wait for a code.** The one with a guardian's questions has the young person's first name, the ministry, and that the church
+  needs her answer. Who reads it can guess the rest. It has nothing that was answered, and neither his family name nor his date of birth.
 - **Some programs that check emails open pages as a person does,** and [run the scripts on
   them](https://berthub.eu/articles/posts/shifting-cyber-norms-microsoft-post/). They see one person's own dates. They get no other name, and an
   answer takes two taps on a page that says what they mean. A program that taps everything can't be ruled out.
@@ -362,7 +416,17 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
 - **Choices:** a program that opens the link and taps everything once changes nothing. On the eighth day the link reads like every ended one. Somebody
   whom staff have limited chooses everything: it is saved, the page and the email read as for everybody, and nothing more of them is shown anywhere.
   Without the code no answer names the young person.
-- What others are shown is compared with a plain list, for each choice of the email, before and after the code.
+- **What somebody gets by email** is compared with a plain list, before and after the code, for every combination of what the church allows, what the
+  sender may send and picks, what was chosen, and each name's setting. Somebody chooses "the whole roster" where the church allows less, also by a
+  request that the page never makes: refused, and nothing is saved. The church allows less while a page is open: the next tap shows less. It allows
+  more again: nobody gets more.
+- **The exception (§7a):** another module, a package with the id `people` that People's own release didn't sign, and People with a second such use are
+  each refused, when installed and when they call. A page asked for without the code, with one that is 31 minutes old, and with that of another link:
+  no name, no question, and an answer sent all the same isn't saved. People is made to give an answer back with the questions: Core refuses the page.
+- **The guardian's answers are nowhere but in People's sealed record:** the whole database, every log and every error are searched for them, for each
+  combination. For each step there is exactly one entry, and with its entry refused, there is no step. Roster's calls and database are the same before
+  and after, but for the name.
+- **On an installation where a condition of 0169 §11 isn't met,** the server refuses to send the link, also without the page.
 - A manifest with a use for a `sensitive` kind, an export or a device is refused. A module without a use can't get a link.
 
 ## Consequences
@@ -390,4 +454,11 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
   Accounts until the owner's bypass ends.
 - **Answer by replying to the email.** Rejected: the address is often read by nobody, and what people write there would be kept.
 - **An answer that takes the person off the roster at once.** Rejected: whoever has the email could empty a roster.
+- **Let any module declare that a link takes in `sensitive` answers,** with a warning in the review. Rejected by the maintainer: the exception is for
+  this one use.
+- **Call a guardian's answers ordinary,** so that no exception is needed. Rejected: a child's date of birth and who shouldn't know where they are
+  aren't.
+- **An email that names neither the young person nor the ministry,** until the code. Rejected: "somebody has a question, tap here" is what a fraud
+  looks like, and she couldn't tell that it is real.
+- **Let volunteers choose freely how much of the roster they get.** The first draft. Rejected by the maintainer: a wish isn't a permission.
 - **Write the entry shortly after the answer,** so that an answer is never lost. Rejected by the maintainer: no change without its entry.
