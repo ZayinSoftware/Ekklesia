@@ -670,11 +670,26 @@ trial_index_present() { # the migration that release 0.9.32 brings
   [[ "$(docker exec "$(instance_container postgres)" sh -c 'exec psql --no-psqlrc -Atq --username "$POSTGRES_USER" --dbname "$POSTGRES_DB" -c "$1"' sql \
     "SELECT count(*) FROM pg_indexes WHERE indexname = 'ekklesia_core_verification_trial_proof_idx'")" == 1 ]]
 }
+# without_container <id>: it is gone, or is within half a minute.
+without_container() {
+  local waited
+  for ((waited = 0; waited < 30; waited++)); do
+    [[ -n "$(docker ps --all --quiet --filter "id=$1")" ]] || return 0
+    sleep 1
+  done
+  return 1
+}
 # host_starts: as after a power cut. The containers that ran come back, and systemd starts what is enabled for
 # it: the unit that goes on with whatever was cut off.
 modules_unit="$(cd /etc/systemd/system && ls ekklesia-"${instance}"-*-modules.service)"
 host_starts() {
-  docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}" | xargs -r docker restart -t 5 >/dev/null
+  local id
+  # Nothing of systemd's runs on through a power cut, nor waits to be tried again.
+  systemctl stop "$modules_unit"
+  for id in $(docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${instance}"); do
+    # One that was being removed as the power went is gone.
+    docker restart -t 5 "$id" >/dev/null || without_container "$id" || fail "container ${id} did not start with the host."
+  done
   systemctl is-enabled --quiet "$modules_unit" || fail "${modules_unit} doesn't start with the host."
   systemctl start "$modules_unit" || {
     journalctl -u "$modules_unit" --no-pager -o short-iso | tail -n 60 >&2
