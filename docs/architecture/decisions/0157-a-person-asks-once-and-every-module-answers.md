@@ -19,7 +19,7 @@
   | [0081](0081-encryption-keys-deletion-and-retention.md) §10 | For a person's own copy, that person has the passphrase, and not whoever hands it over (§4) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §4 | An Account can be whom an entry is about (§3). The way to a person goes when the last record about them has gone, not before (§5) |
   | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §11, *After a restore* | No. 2: erasures are repeated **first**, and then the newest directories are taken over (§9) |
-  | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §10, [0080](0080-security-audit.md) §8 | *Only if the maintainer decides so:* what ends when an entry's period is over ([open](#open-does-the-history-ever-end)) |
+  | [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) §10, [0080](0080-security-audit.md) §2, §6 and §8 | When its period is over, an entry stays and the names in it end. No church sets a period any more. The form of an entry has a part that stays and a part that ends ([the history](#12-the-history-entries-stay-names-end)) |
   | [0156](0156-modules-say-what-they-know-about-people.md) §2, §3 | A fourth kind of subject, columns that only name an Account, from when a period counts, which tasks are optional, and which fields are never about somebody else too (§3) |
 
 - The API's login gets `MAINTAIN` on every one of Core's tables that can be about a person, and not only on the two of
@@ -96,7 +96,7 @@ opened ─► recognised ─► every module answers ─► looked over ─► h
 | **The request** | That somebody asked, what for, how they were recognised, how far it is | Three years after it was done. After an erasure without the name: "erased on 5 March, on their own request" | Core, on its day |
 | **A prepared copy or export** | The closed file (§4) | Until it is fetched, 24 hours at most | Core |
 | **The evidence that it was done** | Entries in the history: asked, recognised, each answer, handed over, final, and what was kept on which ground | As the history | Nobody |
-| **The history** | Who opened, changed or decided what (0080, 0155) | [Open](#open-does-the-history-ever-end) | **Nobody.** No administrator, no keyholder, no module, and nobody who runs the server for the church has a function for it. Whoever controls the server could destroy what lies on it. They can't do it unnoticed, nor to what is in a place outside (0155 §11, §13) |
+| **The history** | Who opened, changed or decided what (0080, 0155) | **For good.** The names in it end after their period ([below](#12-the-history-entries-stay-names-end)) | **Nobody.** No administrator, no keyholder, no module, and nobody who runs the server for the church has a function for it. Whoever controls the server could destroy what lies on it. They can't do it unnoticed, nor to what is in a place outside (0155 §11, §13) |
 
 ### 2. Who asks, and how they are recognised
 
@@ -292,7 +292,8 @@ Only who begins it differs. A single record whose period ends isn't this: the mo
   taken out, and the person stays gone from every page.
 - **What was erased and what was kept** is a second entry, before the id goes. The kinds in it may be those of a module that is gone: Core reads them
   from the table of names (0156 §8).
-- **Entries stay** (0155 §4), and so does what somebody did as staff until those entries end (0155 §5). The page says it.
+- **Entries stay** (0155 §4). Those about the person no longer lead to them. What they did themselves as staff keeps their name until its period ends
+  (0155 §5), so nobody can hide their own work by asking to be erased. The page says it.
 - **Deleting an Account is something else.** It ends the login (task 48). The page says "This doesn't remove what your church knows about you", and
   offers the request. An erasure asks separately about the Account.
 
@@ -317,7 +318,7 @@ Only who begins it differs. A single record whose period ends isn't this: the mo
 | **A legal hold** | Placed by whoever may do that (task 47), with what it covers and why | When it is released. It is looked at again on a date it states |
 | **A period that the law asks for,** such as giving records for the tax office | The module proposes the days and says what for. **It counts only once the church has confirmed it,** because Ekklesia doesn't know which law applies | After those days |
 | **Safeguarding** | The policy of its own design (#202), with a period in days. Until that is accepted no such module runs | At its end the two who oversee decide: delete it, or keep it until another date, with the reason. **"For ever" can't be chosen** |
-| **The history of who did what** | Nothing. It is Core's | [Open](#open-does-the-history-ever-end) |
+| **The history of who did what** | Nothing. It is Core's | It doesn't. The names in it end after their period ([the history](#12-the-history-entries-stay-names-end)) |
 
 - **The list is closed, and it is Core's.** A module names one of the first three for a record class and can't add another, nor can a church. A module
   that names something else, or no period, isn't installed.
@@ -464,7 +465,7 @@ A table can't be used while it is written anew. A million rows took one second, 
   latest when the request is opened. So as long as a backup could bring somebody back, one of the two still knows whom.
 - **Core looks for people without one.** Each night it compares the ids on the map with the directory, gives a reference to whoever has none, and
   names the module that didn't report them.
-- **Whom such an entry is about ends too,** after three or ten years (0155 §10; [what exactly ends is open](#open-does-the-history-ever-end)), and so
+- **Whom such an entry is about ends too,** after three or ten years ([the history](#12-the-history-entries-stay-names-end)), and so
   does what it proves. So a backup can be restored with people's information only if the history still says it for every entry from that backup's
   moment on: Core compares it with the oldest month that is whole. **If it is older, nothing about people opens,** and the page says why. Ekklesia's
   own backups are weeks old and never get there. It is meant for a disk that lay in a drawer. No period is lengthened for it, and no list is kept.
@@ -482,15 +483,27 @@ A table can't be used while it is written anew. A million rows took one second, 
 6. The restore's entry says how many of each, and Core has counted that none is left.
 
 - **To repeat them no new yes is needed,** from anybody (0162 §10). The holds that count are the newest ones known, not those of the backup. An
-  erasure that was waiting goes on waiting, and its 30 days don't begin again (after a gap: below).
+  erasure that was waiting goes on waiting (below).
 - **No erasure that was final is ever missing.** Each one was in every place off the server before (§5), so a place that counts knows them all.
-- **Whether anything else is missing, 0177 works out,** after every restore and by itself. It has three levels:
+- **Whether anything else can be missing, 0177 works out,** after every restore and by itself. It never calls a recovery complete without a proof of
+  the end:
 
   | | For requests, and for people |
   | --- | --- |
-  | **Complete.** An ordinary failure | Everything that was asked for, called off or taken back is there. Requests go on, their days too. **Nobody is asked anything** |
-  | **Trustworthy in part.** For example after a fire | The same up to the last sign of the recorder that is left. For the time after it the staff say what they entered, and whoever could have asked by themselves answers one question. Until then only those are held back |
-  | **Uncertain** | The rule below |
+  | **1a. Proven complete.** A planned stop, or the dead server's own disk is read | Everything that was asked for, called off or taken back is there. Requests go on, their days too. Nobody is asked anything |
+  | **1b. No sign of a gap.** An ordinary failure without the disk | The same up to the last sign of the recorders. What was taken back after it can be missing, and every page says so. People's information opens by itself, if the maintainer decides so (0177). What is final waits |
+  | **2. In part.** For example after a fire | The same up to the last sign of the recorder that is left. After it nothing counts by itself that somebody could have taken back: each has its own way to come back (0177 §5) |
+  | **3. Uncertain** | The rule below |
+
+- **An erasure that waits may have been called off without anybody knowing it now,** on every level but 1a. So it doesn't simply go on:
+  - Core tells the person once more, at every contact they have, that it waits and until when. **It is final seven days after that at the earliest,**
+    also if its 30 days are over. If they say in that time that they had called it off, or do it now, they are recognised as in §2, and it is called
+    off.
+  - **As long as nobody can show that they were told, it goes on waiting:** the message was refused, there is no address, or only one that they had
+    called unsafe. Then somebody who handles requests talks to them. Where the office or a period began it, somebody who may delete looks at it again.
+  - Meanwhile they stay held back, as they were. Nothing about them opens because of the restore.
+- **Whatever else can't be undone waits seven days too** on these levels (0177 §5): keys, a module's information, periods that end. So a hold that is
+  missing can be placed again.
 
 **When it is uncertain,** nobody can show what was taken back and since when. Then it doesn't count until it is verified or confirmed anew (0154 §11,
 0155 §11 no. 3). The door opens with all of this closed, also for work that the church needs:
@@ -518,10 +531,7 @@ A table can't be used while it is written anew. A million rows took one second, 
   guardian, and the address. Everything else about children waits for the safeguarding design, as in §2.
 - **A "no" settles the gap and nothing else.** An erasure that waits, a restriction, a hold or an ended agreement that the history shows stays as it
   is, and ends only in its own way (§5). With a "yes" the request is made anew, and they stay held back.
-- **An erasure that waits may have been called off in the gap.** So the message says that it waits, and it is final seven days after that at the
-  earliest, also if the 30 days are over. **As long as nobody can show that they were told, it goes on waiting:** the message couldn't be sent, or
-  there is no address. Then somebody who handles requests talks to them, or, where the office or a period began it, somebody who may delete looks at
-  it again.
+- **For an erasure that waits** the message above says that too, and the rule above holds.
 - **Besides that one message the exceptions of §5 hold, and no others.** So whoever handles requests, once confirmed, sees by name who hasn't
   answered yet, and nothing else about them. What stays under a ground is opened for that ground.
 - **As soon as something shows it after all,** a recorder that couldn't be read before or the old server's disk (0177 §6), all that it settles is back
@@ -533,7 +543,7 @@ closed** *(approved by the maintainer, 2026-12-30)*, until such a place can be r
 - **Nobody can accept the risk for the others.** There is no confirmation, no permission, no setting and no command for it, for an administrator or
   anybody else. Without such a place nobody counts as a keyholder either (0162 §10).
 - **All else goes on:** signs, screens, media, the calendar, the public page without names, one's own Account. So does what opens nothing: asking for
-  an erasure or a restriction, carrying it out, and periods that end.
+  an erasure or a restriction, and holding back whoever asked. What is final waits.
 
 **Also:**
 
@@ -585,11 +595,59 @@ open. They can see it in their history, if they have an Account, and ask again.
 | **New in Core** | The request, the state that holds somebody back, five actions in the audit ("asked", "called off", "erased", "restricted", "withdrawn"), the closed area for lists (People's, §10), and one narrow right: a function that takes the id out of a directory's row. Today nobody may change one |
 | Many deletions at once | 0162 §3b's count, at the moment an erasure becomes final |
 
+### 12. The history: entries stay, names end
+
+*Decided by the maintainer on 2026-12-30 (21:37 UTC): entries stay for good, and the names in them end, on three conditions.* Accepted decisions let the
+whole entry end by a schedule (0155 §10, 0080 §8). No person could have removed one, but a schedule would have.
+
+**An entry has two parts:**
+
+| | What is in it | How long |
+| --- | --- | --- |
+| **What happened** | What was done, when, by which module, of which kind and class, how it ended, about how many people, which period the entry has, and one digest over the other part | For good |
+| **Who** | Who acted, in which role, from which session and network. Whom it was about. Every Account, person or other id that leads to somebody, every free text such as a reason, and a random value of its own | Until its period ends, then all of it at once |
+
+**The three conditions, and how each is met:**
+
+1. **By itself, under one fixed rule of the platform. Nobody can choose an entry.**
+   - The periods are the platform's and are the same for every church: those of 0155 §10 and 0162, and for the rest of the audit the ones that 0080 §8
+     names as its defaults. **None is changed here.** What goes is a church's way to set them (0080 §8). A period belongs to the entry from the day it
+     was written, and no later change reaches back.
+   - Names end by groups: everything of one month under one rule, for everybody (0155 §10; a day where the period is under a year). One function of
+     Core's does it, on its schedule. It takes no entry, no person, no module and no date, and there is no button, command or permission for it.
+   - **The one thing that takes a name away earlier is that person's own erasure** (§5). It ends the way from the entries about them to them. It touches
+     no entry, and what they did themselves as staff keeps their name until its period ends.
+2. **A legal hold stops it.** What it covers keeps its names until the hold is released, and then they end with the next run. Nothing ends before the
+   register of holds is there (task 47), nor in the seven days after a restore in which a hold can be missing (§9).
+3. **The event can still be verified afterwards.** The chain, its signed checkpoints and the copies off the server cover *what happened*, which never
+   changes. So the same check gives the same result before and after: this was recorded, at this place in the order, and nothing was altered,
+   exchanged or taken out.
+   - While the names are there, the digest shows that they are the ones that were written.
+   - That names **ended by the rule** and weren't taken out is shown by the months' statements of 0155 §10: how many entries each group has, that it
+     ended, when, and what a hold kept. One entry without its names in a group that hasn't ended, or under a hold, is a finding.
+   - The random value goes with the names. Otherwise each member could be tried against the digest until one fits. **After that nobody can show who it
+     was,** not the church, not an authority, and not the one who did it.
+
+**What this changes besides:**
+
+- **0155 §10 cleared the links** of ended entries, because the entry was gone. Now the entry stays, and so do its links.
+- **The copy off the server** can't be altered. There *who* is under a key for its group, and that key is destroyed. *What happened* is under another
+  one that stays. It counts as erased when no backup holds the key any more (§8).
+- **The audit that runs today** has the ids of Accounts inside what is chained. Nobody can take them out and still verify it. So those entries keep
+  the id, which leads to a name only for as long as the Account exists (0080 §8). **From the release that brings this form on, every entry has it,**
+  sign-ins and changes too, and that comes before real people's information. Only installations that try Ekklesia now have old ones, and their page
+  says so.
+- **An entry without names is no person's any more.** It is on nobody's page. Whoever may read the audit can still see it.
+- **It isn't called anonymous.** "On a Tuesday in March something in pastoral care was opened, about one person" can still tell somebody something, if
+  they remember who was in the office that day. It names nobody, and nothing in Ekklesia leads from it to anybody.
+- **It grows for good,** by an estimated half a kilobyte for each entry: some 200 MB a year for a church with a thousand entries a day. Failed sign-ins
+  are bounded as they are today (0080 §5).
+
 ## For the maintainer
 
 ### Decided
 
-On 2026-12-30, 20:54 UTC, about the first version. What was asked for with it is in the text now.
+On 2026-12-30, at 20:54 UTC about the first version, and at 21:37 UTC about the history. What was asked for with it is in the text now.
 
 | | Decided | Where |
 | --- | --- | --- |
@@ -599,32 +657,18 @@ On 2026-12-30, 20:54 UTC, about the first version. What was asked for with it is
 | **4. Handling requests** | It opens nothing and needs no keyholder. Two people only where nothing else can be trusted | §2, §4 |
 | **5. A removed module** | Its information is kept unless two keyholders agree to delete it, and is part of every request. What it left in the database must not mislead Core | §7 |
 | **6. A request is kept three years** | Yes, apart from exports, evidence and history | §1 |
+| **The history** (21:37 UTC) | Entries stay for good, names end. By itself under a fixed rule of the platform, never for one entry; a legal hold stops it; the event stays verifiable | §12 |
 | **7. Without trustworthy evidence** | People's information stays closed, and nobody can override it. All else goes on | §9 |
 | **8. No list of erased people** | Yes, no hashes either. Lists are looked at before they act | §10 |
 | **9. After losing a server** | Not like the first version. Redesigned | 0177, §9 |
-
-### Open: does the history ever end?
-
-The maintainer asked for a history that can't be deleted. Accepted decisions let entries **end by a schedule:** those about openings after 3 or 10
-years (0155 §10), others after 90 days, one year or seven (0080 §8). These are two different things. In both, *no person* can remove an entry. But a
-schedule removes it all the same. Nothing does so today, and no code is written before this is decided.
-
-| | **A. Entries stay, names end** *(recommended)* | **B. Everything stays** | **C. Entries end, as accepted** |
-| --- | --- | --- | --- |
-| What is left after the period | That something was opened or changed, when, by which module, of which class, and how many people it was about. Not who, nor whose | All of it, for good | The number of entries, and the proof that no other is missing |
-| Can anybody hide what they did | No | No | No. After the period nobody can look it up any more |
-| What it means for people | Nobody's life in the church is on record for ever | Who looked at whom, about people who left decades ago too. That is itself among the most personal things a church would have | As A |
-| Its cost | The form of an entry changes a little before the first one is written, so that names can go and the proof still holds. For the audit that is running already only the name behind an Account's number can end, with the Account | The keys and the directories of the copy never end. §1's "nothing leads to the person" stays true only for whoever was erased | Nothing changes |
-| It amends | 0155 §10, 0080 §8 | 0155 §10, 0080 §8, and it needs a reason that holds against 0154's own rule to keep nothing for longer than it is needed | Nothing |
-
-**Recommended is A:** it is what "undeletable" is for, that nobody can conceal what was done, and it doesn't turn the protection of people into the
-longest record about them. The periods themselves aren't shortened by any of the three.
 
 ### New here, to be looked at
 
 - **One member of staff and a code** can take the place of two (§2).
 - **60 days** as the longest extension, once (§1).
 - **The rules for lists** (§10), which become a condition for People's import.
+- **What follows from the decision on the history** (§12): a church can't set any period any more, also not a longer one, and the audit that runs
+  today gets the new form before real people's information.
 - 0177's [four choices](0177-a-withdrawal-outlives-the-server.md#for-the-maintainer).
 
 ## Order
@@ -638,6 +682,7 @@ longest record about them. The periods themselves aren't shortened by any of the
 | 48a-5 | Removing with the question, switching off what a module left in the database, and answering for one that is gone | 0162, 0153 |
 | 48a-6 | Writing tables anew at night, and *erased* | 0167 |
 | 48a-7 | Repeating after a restore | Stage 2.5b with the history's copy, and 0177 |
+| 43 | The history's form with two parts (§12): for openings with 53c, for the rest of the audit in a slice of its own, then the function that ends names | 47, 53c |
 | 48a-8 | *Your account → Privacy*: asking there | 44, 45, Accounts linked to people |
 
 **All but the last come before the first real person's information** (0154 §16). Each is a pull request or more. The rules for lists (§10) are
@@ -700,7 +745,10 @@ Through the API, PostgreSQL with its roles, and real module packages. People are
     asked to be held back among them. One person answers, and only they are back. Their optional things wait for their own yes;
   - then the old disk is read: everybody else is back, and the six things that were taken back stay so.
 
-  The same restore where the recorders show that nothing is missing: all of it is there and open, and nobody is asked.
+  The same restore with the old disk read (0177 §6): all of it is there and open, and nobody is asked.
+- **An erasure that was called off in the last minute,** while no place answered, and the server is lost: on every level but 1a the person is told
+  again, and it isn't final before seven days after a message that was accepted. The same with its 30 days over on the day of the restore, with an
+  address that refuses, and with none: the last two go on waiting. The person says that they had called it off, and is recognised: it is called off.
 - **Who may give that answer:** with the link, a code from the mailbox, the password, a passkey, an app, a recovery code, or all of them together;
   with one person who confirms and no code; with two of whom one is from the same household; as a guardian whom nobody has confirmed again: no answer
   is saved, and nothing opens. With two who confirm, with one who confirms and the code to a contact that counts, and as a guardian who was confirmed
@@ -720,6 +768,10 @@ Through the API, PostgreSQL with its roles, and real module packages. People are
 - **An old list** with Anna, who was erased, Ben, whose erasure waits, and somebody new: the page shows all three alike, with the same sentence as for
   any other list. It gives no number. Nothing is in use before each was ticked. Ben isn't entered. A column "newsletter: yes" and one "role: planner"
   are left out. Anna, ticked by mistake, has nothing optional open.
+- **Names end:** the day after a period, by a confirmed time, every entry of that month and rule has lost all of *who* and nothing of *what happened*.
+  The chain, the checkpoints and an export from before still verify it. One entry loses its names earlier, one under a hold loses them, names are
+  exchanged, or put in afterwards: each is found. Every member is tried against the digest: none fits. No call, command, setting or permission ends
+  the names of one entry, one person or one month early, for an administrator or for two keyholders.
 - Somebody without the code asks after their erasure. The answer is that nothing can be found, and it is the same for somebody who was never there.
 
 ## Privacy
@@ -736,8 +788,10 @@ what is in the answer. **Where the entry is made:** in Core, at every step. **Wh
   that person doesn't look after the church's mail as well. Otherwise it takes a second one. That is a talk, and no work at the computer but one yes.
 - Somebody whose only contact is shared, new or unsafe has to come to the church, or be recognised by two people. That is meant.
 - Until 48a is released, no church can answer a request with Ekklesia. That is why it comes before real information.
-- **After losing a server without warning a church restores its backup and goes on** (0177). Only where nobody can show what was taken back does the
-  work with people come back person by person, and that is the last resort.
+- **After losing a server without warning a church restores its backup and goes on** (0177), and is told since when something can be missing. Work
+  with people comes back person by person only where nothing at all can show what was taken back, and that is the last resort.
+- **Nobody can take what they did out of the history, however long ago it was.** After its period nobody can find out any more who it was either, an
+  authority included.
 - **Bringing in a list takes longer:** somebody has to look at it, and with an old one at each new name.
 - Removing a module changes its tables, and installing it again changes them back. That is one more thing that has to be tested with every first-party
   module.
@@ -783,5 +837,10 @@ sign in. A login with the module's rights. One person's id in 4,000 of the rows.
   did nothing without an error, and a third left a copy elsewhere. Switched off by the tables' owner in one transaction, which took less than
   two milliseconds, the same work left nothing, foreign keys that cascade still worked, and the module's login couldn't turn anything on again or make a
   function.
+- **The form of an entry in two parts** (§12), as a small program with 3,000 invented entries over twelve years and links computed as Core does. The
+  names ended in 674 of them, by month and rule, and 40 were under a hold. Every event still verified. Eight ways of cheating were each found: names
+  ended early, ended under a hold, exchanged, or put in afterwards; an event or a number altered, an entry taken out, and the whole chain made anew.
+  Without the random value none of 420 guesses could be checked, and with it the right one was found. An entry in today's form doesn't verify any more
+  once the Account's id is taken out.
 - **Not tried yet:** the closed file's format on Windows, macOS, iOS and Android without installing anything. The first part of 48a-3 does that before
   it chooses.

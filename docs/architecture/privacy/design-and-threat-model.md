@@ -188,9 +188,9 @@ entry ─► sealed chain ─► hashes kept elsewhere
 Core asks People "which person is this Account?" ─► Your account → Privacy
 ```
 
-What is claimed about each step, from "refused" to "delivered", is in 0155 §3. When an entry ends, and what is left of it,
-is in 0155 §10. "Nobody can erase what happened" and "nothing is kept for ever" are both true, because an entry ends by a
-rule for all, and the proof that nothing was changed doesn't need its content.
+What is claimed about each step, from "refused" to "delivered", is in 0155 §3. How long is in 0155 §10, and what ends then in 0157 §12.
+"Nobody can erase what happened" and "no name is kept for ever" are both true: what happened stays, the names end by a rule for all, and the proof that
+nothing was changed doesn't need them.
 
 ## 6. What modules declare
 
@@ -245,12 +245,13 @@ opened ─► recognised ─► every module answers ─► looked over ─► h
   is looked at before anything in it is used.
 
 **When a server is lost** ([ADR 0177](../decisions/0177-a-withdrawal-outlives-the-server.md), proposed). What somebody takes back is written down in the building and
-outside *before* it takes effect. So a restore can work out by itself which of three it is:
+outside *before* it takes effect. So a restore can work out by itself how much of it can be shown:
 
 | | |
 | --- | --- |
-| **Complete.** The ordinary failure | Everything goes on by itself |
-| **Trustworthy in part.** A fire, a theft | A few people answer for a short time |
+| **Proven complete.** The dead server's own disk can be read, or it was a planned stop | Everything goes on by itself |
+| **No sign of a gap.** The ordinary failure without the disk | People's information opens by itself *(the maintainer's choice)*. Every page says since when something can be missing, authority over the church waits for two keyholders, and nothing is final for seven days |
+| **In part.** A fire, a theft | What somebody could have taken back since the last sign comes back only by a yes of whoever may give it |
 | **Uncertain.** The last resort | What is affected stays closed until each person has answered |
 
 | Event | What happens to people's information |

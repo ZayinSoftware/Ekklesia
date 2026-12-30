@@ -1920,7 +1920,9 @@ Each ships separately. Their database changes are additive, and rollback is supp
 **Added 2026-12-28, with ADR 0155:**
 
 - **43 and 47 are released together.** Entries end by whole months, a hold keeps an entry, and an entry that
-  ended can be told from one that is missing.
+  ended can be told from one that is missing. *(2026-12-30, once ADR 0157 is accepted:)* what ends is the names. The entry
+  stays, in a form with two parts, and no church sets a period (its §12). The rest of the audit gets that form in
+  a slice of its own, before the first real person's information.
 - **44** also gives a person the entries about them, handed out by the church before there is a page for it.
 - **45** also tells people when copying the history is interrupted, at the times ADR 0155 §11 sets. *Your
   account → Privacy* comes after it.
