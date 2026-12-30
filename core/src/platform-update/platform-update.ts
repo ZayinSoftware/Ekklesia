@@ -214,7 +214,14 @@ export interface PlatformUpdate {
   readonly version: string | null;
   readonly blockedBy: readonly PlatformUpdateBlock[];
   /** Exactly while it is `ready`. */
-  readonly offer: { readonly digest: string; readonly offer: PlatformUpdateOffer } | null;
+  readonly offer: {
+    readonly digest: string;
+    readonly offer: PlatformUpdateOffer;
+    /** About how many seconds nobody would be answered: an estimate, and no part of what is approved. */
+    readonly seconds: number;
+    /** Where its releases are, a web address: what is new in it is said there. */
+    readonly repository: string;
+  } | null;
   readonly plan: PlannedPlatformUpdate | null;
   readonly running: RunningPlatformUpdate | null;
   /** The last one that ended, or didn't begin. */
@@ -272,6 +279,11 @@ export interface PlatformUpdateRequestStatus {
 /** An image by its digest, or one that was built here by its id. */
 const IMAGE = /^(?:[a-z0-9][A-Za-z0-9._:/-]{0,200}@)?sha256:[0-9a-f]{64}$/u;
 
+/** Where an installation's releases come from, as the installer takes it (`RELEASE_REPOSITORY`). */
+const REPOSITORY = /^https:\/\/[A-Za-z0-9][A-Za-z0-9.-]{0,252}(?:\/[A-Za-z0-9._-]{1,100}){1,4}$/u;
+
+const whole: Read<number> = (value) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : unreadable();
 const none: Read<null> = (value) => (value === null ? null : unreadable());
 const refusal = oneOf(PLATFORM_UPDATE_REQUEST_REASONS);
 /** Why each that was planned ended as it did. */
@@ -395,8 +407,13 @@ export function parsePlatformUpdate(text: string): PlatformUpdate | undefined {
     const found = nullable(version)(given.version);
     const blockedBy = listOf(readBlock)(given.blockedBy);
     const offer = nullable((entry) => {
-      const { digest: approved, offer: offered } = record(entry, ["digest", "offer"]);
-      return { digest: digest(approved), offer: readOffer(offered) };
+      const given = record(entry, ["digest", "offer", "seconds", "repository"]);
+      return {
+        digest: digest(given.digest),
+        offer: readOffer(given.offer),
+        repository: matching(REPOSITORY)(given.repository),
+        seconds: whole(given.seconds),
+      };
     })(given.offer);
     if (
       (state === "current") !== (found === null) ||

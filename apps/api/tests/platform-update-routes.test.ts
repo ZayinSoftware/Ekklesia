@@ -20,6 +20,7 @@ import {
 } from "@ekklesia/core/platform-update";
 import { Hono } from "hono";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createPeopleAtWork, type PeopleAtWork } from "../src/people-at-work.js";
 import {
   createPlatformUpdateRoutes,
   PLATFORM_UPDATE_PATH,
@@ -52,6 +53,7 @@ const runtime: EkklesiaIdentityRuntime = {
 
 let directory: string;
 let records: SecurityAuditRecordInput[];
+let people: PeopleAtWork;
 const follow = vi.fn();
 const asking = vi.fn(async (_plan: string, ask: () => Promise<void>) => ask());
 
@@ -81,6 +83,7 @@ beforeEach(async () => {
   await writeFile(path.join(directory, "told", "ready"), "ready\n");
   await tell("update.json", await told("ready"));
   records = [];
+  people = createPeopleAtWork();
   follow.mockClear();
   asking.mockClear();
 });
@@ -100,6 +103,7 @@ function harness(
     createPlatformUpdateRoutes({
       moduleNames: new Map([["signage", "Signage"]]),
       now: () => new Date(NOW),
+      people,
       platformOwners: { isActivePlatformOwner: async (userId: string) => userId === "u_owner" },
       platformUpdate: {
         readInstallationReport: change.report ?? (async () => ({ kind: "not-configured" })),
@@ -157,6 +161,9 @@ describe("what there is", () => {
     );
     const report = async () =>
       parseInstallationReport({ format: "ekklesia-installation-report", updates, version: 1 });
+    for (const who of ["u_owner", "u_member", "u_other"]) {
+      people.seen(who);
+    }
     const response = await harness({ report }).get();
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
@@ -168,7 +175,14 @@ describe("what there is", () => {
       installed: "0.2.15",
       last: null,
       lookedAt: "2026-12-30T09:00:00Z",
-      offer: { digest: await digest(), migrations: expect.any(Number) },
+      offer: {
+        digest: await digest(),
+        migrations: expect.any(Number),
+        repository: "https://github.com/example-org/platform",
+        seconds: 90,
+      },
+      oldProxy: updates.oldProxy,
+      others: 2,
       plan: null,
       running: null,
       state: "ready",
@@ -220,6 +234,8 @@ describe("what there is", () => {
       last: null,
       lookedAt: null,
       offer: null,
+      oldProxy: false,
+      others: 0,
       plan: null,
       running: null,
       state: "current",

@@ -29425,7 +29425,8 @@ update_seconds() {
 #
 # In <STATE_ROOT>/<instance>/update-offer, root's alone; an update that is undone doesn't touch it (UPDATE_STAYS):
 #   looked      when releases were last asked for, and when that last worked
-#   found       where the newest one stands, for which installed release: state, version, and what blocks it
+#   found       where the newest one stands, for which installed release: state, version, what blocks it, and about
+#               how long an update to it would take
 #   offer.json  the offer, while it is ready
 #   plan        the planned update: its id, version, offer and moment
 #   last        how the last one ended, or why it didn't begin
@@ -29484,9 +29485,10 @@ update_found() {
   [[ "$(marker_get "$(update_offer_file found)" installed)" == "$(update_installed revision)" ]] || return 0
   marker_get "$(update_offer_file found)" "$1"
 }
-# update_found_set <state> [<version> [<what blocks it>]]
+# update_found_set <state> [<version> [<what blocks it> [<about how many seconds nobody would be answered>]]]
 update_found_write() {
-  printf 'state=%s\nversion=%s\nblocks=%s\ninstalled=%s\n' "$1" "${2-}" "${3-}" "$(update_installed revision)" |
+  printf 'state=%s\nversion=%s\nblocks=%s\nseconds=%s\ninstalled=%s\n' "$1" "${2-}" "${3-}" "${4-}" \
+    "$(update_installed revision)" |
     write_file "$(update_offer_file found)" 600 root:root
 }
 update_found_set() {
@@ -29585,7 +29587,7 @@ update_tells() { has_systemd && [[ "$(recorded_composition kind)" == release && 
 update_told_file() { printf '%s/update.json' "$(module_told_directory)"; }
 update_tell() {
   local state version entry blocks="" offer=null plan=null running=null last=null ended="" file digest
-  local id result reason at
+  local id result reason at seconds
   if ! update_tells; then
     rm -f -- "$(update_told_file)"
     return 0
@@ -29598,7 +29600,8 @@ update_tell() {
   if [[ "$state" == ready ]]; then
     digest="$(update_offer_digest)"
     [[ -n "$digest" ]] || return 1
-    offer="{\"digest\":\"${digest}\",\"offer\":$(cat -- "$file")}"
+    seconds="$(update_found seconds)"
+    offer="{\"digest\":\"${digest}\",\"offer\":$(cat -- "$file"),\"seconds\":${seconds:-$(update_seconds)},\"repository\":\"$(recorded_composition repository)\"}"
   fi
   [[ -z "$(update_planned_value id)" ]] ||
     plan="$(printf '{"id":"%s","version":"%s","digest":"%s","at":"%s"}' "$(update_planned_value id)" \
@@ -30100,7 +30103,7 @@ update_make_ready() {
   fi
   update_offer_content | write_file "$(update_offer_file offer.json)" 600 root:root ||
     die "the offer of release ${release_version} could not be made."
-  update_found_set ready "$release_version"
+  update_found_set ready "$release_version" "" "$(update_seconds)"
   say "Release ${release_version} is ready: offer $(update_offer_digest)."
 }
 

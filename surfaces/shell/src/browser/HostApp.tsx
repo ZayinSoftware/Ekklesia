@@ -1339,7 +1339,13 @@ export function HostApp(props: HostAppProps): ReactElement {
               <AccessEnvironmentProvider
                 value={accessEnvironment(
                   bootstrap.settings === "unavailable"
-                    ? { access: NO_SETTINGS_ACCESS, modules: [], sections: [], updates: 0 }
+                    ? {
+                        access: NO_SETTINGS_ACCESS,
+                        modules: [],
+                        sections: [],
+                        systemUpdate: false,
+                        updates: 0,
+                      }
                     : bootstrap.settings,
                 )}
               >

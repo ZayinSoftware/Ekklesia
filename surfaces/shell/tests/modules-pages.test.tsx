@@ -36,6 +36,7 @@ const SETTINGS: DashboardSettings = {
   access: { ...NO_SETTINGS_ACCESS, review: true },
   modules: [{ available: true, id: "signage", name: "Signage" }],
   sections: ["access", "discover"],
+  systemUpdate: false,
   updates: 0,
 };
 

@@ -72,6 +72,7 @@ const ADMINISTRATOR: DashboardSettings = {
     { available: true, id: "signage", name: "Signage" },
   ],
   sections: ["branding", "displays", "discover", "system"],
+  systemUpdate: false,
   updates: 0,
 };
 
@@ -361,6 +362,7 @@ describe("the Settings landing page", () => {
         access: NO_SETTINGS_ACCESS,
         modules: [{ available: true, id: "signage", name: "Signage" }],
         sections: [],
+        systemUpdate: false,
         updates: 0,
       },
     });
@@ -382,7 +384,13 @@ describe("the Settings landing page", () => {
 
   it("says plainly when there is nothing for this person to change", async () => {
     await render("/settings", {
-      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: [], updates: 0 },
+      settings: {
+        access: NO_SETTINGS_ACCESS,
+        modules: [],
+        sections: [],
+        systemUpdate: false,
+        updates: 0,
+      },
     });
 
     expect(query("settings-home")?.textContent).toContain(
@@ -503,6 +511,15 @@ describe("the platform sections", () => {
     expect(required("select-discover-installed").textContent).toBe("Installed");
   });
 
+  it("says beside System that there is an update of the platform", async () => {
+    await render("/settings/branding", { settings: { ...ADMINISTRATOR, systemUpdate: true } });
+    expect(required("select-settings-system").textContent).toBe("System1, 1 update");
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render("/settings/branding", { settings: ADMINISTRATOR });
+    expect(required("select-settings-system").textContent).toBe("System");
+  });
+
   it("shows Discover closed, with no children, while another Settings page is open", async () => {
     await render("/settings/branding");
 
@@ -528,7 +545,13 @@ describe("the platform sections", () => {
 
   it("says a section is unavailable to someone who may not see it, rather than showing it", async () => {
     await render("/settings/discover/installed", {
-      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["displays"], updates: 0 },
+      settings: {
+        access: NO_SETTINGS_ACCESS,
+        modules: [],
+        sections: ["displays"],
+        systemUpdate: false,
+        updates: 0,
+      },
     });
 
     expect(query("settings-no-access")).not.toBeNull();
@@ -775,6 +798,7 @@ describe("Settings in the navigation", () => {
         access: NO_SETTINGS_ACCESS,
         modules: [{ available: true, id: "signage", name: "Signage" }],
         sections: ["displays"],
+        systemUpdate: false,
         updates: 0,
       },
     });
@@ -788,7 +812,13 @@ describe("Settings in the navigation", () => {
 
   it("is not offered at all to someone with nothing to change", async () => {
     await render("/", {
-      settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: [], updates: 0 },
+      settings: {
+        access: NO_SETTINGS_ACCESS,
+        modules: [],
+        sections: [],
+        systemUpdate: false,
+        updates: 0,
+      },
     });
 
     expect(query("select-settings")).toBeNull();

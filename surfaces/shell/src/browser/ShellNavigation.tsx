@@ -959,6 +959,9 @@ function SettingsNavigation(props: {
                     />
                   ) : (
                     <NavigationItem
+                      {...(section === "system"
+                        ? { count: { label: "1 update", value: settings.systemUpdate ? 1 : 0 } }
+                        : {})}
                       // An Account's details sits beneath Accounts, which no item lists: Accounts
                       // is current there too (design §2.1).
                       current={

@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import {
   ANONYMOUS_PRINCIPAL,
   createAuthenticatedPrincipal,
@@ -30,6 +31,7 @@ import {
   type ModuleLifecycleConfiguration,
   type ModuleRequests,
 } from "@ekklesia/core/modules";
+import type { PlatformUpdate } from "@ekklesia/core/platform-update";
 import { describe, expect, it, vi } from "vitest";
 import type { AccountDirectoryAuthority } from "../src/account-directory-gate.js";
 import { createApiApp } from "../src/app.js";
@@ -62,6 +64,10 @@ import { readyHealth } from "./support/ready-health.js";
  * authority: every Settings data route keeps its own enforcement.
  */
 
+const UPDATE_STATES = new URL(
+  "../../../core/tests/fixtures/platform-update/states.jsonl",
+  import.meta.url,
+);
 const viewerId = parseEkklesiaUserId("44444444-4444-4444-8444-444444444444");
 const viewer = createAuthenticatedPrincipal(viewerId);
 
@@ -116,6 +122,8 @@ interface Options {
   readonly directoryAuthority?: AccountDirectoryAuthority;
   /** What the server found of modules' releases (ADR 0143). */
   readonly requests?: Pick<ModuleRequests, "findings" | "listens">;
+  /** What the server tells of the platform's own update (ADR 0152). */
+  readonly platformUpdate?: () => Promise<PlatformUpdate | undefined>;
 }
 
 /** No Roles & Access view. */
@@ -239,6 +247,23 @@ function build(options: Options = {}) {
             results: { follow: vi.fn() },
           },
         }),
+    ...(options.platformUpdate === undefined
+      ? {}
+      : {
+          platformUpdate: {
+            readInstallationReport: async () => ({ kind: "not-configured" }) as const,
+            record: vi.fn(),
+            requests: {
+              ask: vi.fn(),
+              knows: vi.fn(),
+              recorded: vi.fn(),
+              state: options.platformUpdate,
+              told: vi.fn(),
+              waiting: vi.fn(),
+            },
+            results: { asking: vi.fn(), follow: vi.fn() },
+          },
+        }),
     moduleRealtime: EMPTY_MODULE_REALTIME_REGISTRY,
     moduleRoutes: Object.freeze([]),
     moduleServices: Object.freeze({
@@ -266,7 +291,13 @@ describe("GET /api/v1/dashboard/settings", () => {
 
     expect(response.status).toBe(200);
     expect(response.headers.get("cache-control")).toBe("no-store");
-    expect(body).toEqual({ access: NO_ACCESS, modules: [], sections: [], updates: 0 });
+    expect(body).toEqual({
+      access: NO_ACCESS,
+      modules: [],
+      sections: [],
+      systemUpdate: false,
+      updates: 0,
+    });
   });
 
   it("refuses an anonymous viewer, like the navigation it sits beside", async () => {
@@ -305,6 +336,7 @@ describe("GET /api/v1/dashboard/settings", () => {
         "discover",
         "system",
       ],
+      systemUpdate: false,
       updates: 0,
     });
   });
@@ -352,22 +384,69 @@ describe("GET /api/v1/dashboard/settings", () => {
     expect((await settings({ grants, requests })).body?.updates).toBe(0);
   });
 
+  it("says to the platform owner alone that a newer platform is ready, until it is planned (ADR 0152)", async () => {
+    const line = (await readFile(UPDATE_STATES, "utf8"))
+      .split("\n")
+      .find(
+        (each) => each.includes('"state":"ready"') && each.includes('"plan":null,"running":null'),
+      );
+    const ready = JSON.parse(line ?? "") as PlatformUpdate;
+    const at = "2026-12-31T09:00:00Z";
+    const plan = { at, digest: "d".repeat(64), id: "a".repeat(32), version: "0.2.16" };
+    const says = async (platformUpdate: Options["platformUpdate"], owner = true) => {
+      const { body, response } = await settings({
+        ...(owner ? { owner } : { grants: [String(CORE_MODULES_LIFECYCLE_MANAGE)] }),
+        ...(platformUpdate === undefined ? {} : { platformUpdate }),
+      });
+      expect(response.status).toBe(200);
+      return body?.systemUpdate;
+    };
+    expect(await says(async () => ready)).toBe(true);
+    expect(await says(async () => ready, false)).toBe(false);
+    expect(await says(async () => ({ ...ready, plan }))).toBe(false);
+    const running = { since: at, step: "trying", version: "0.2.16" } as const;
+    expect(await says(async () => ({ ...ready, running }))).toBe(false);
+    expect(await says(async () => ({ ...ready, state: "preparing" }))).toBe(false);
+    expect(await says(async () => undefined)).toBe(false);
+    expect(await says(undefined)).toBe(false);
+    // What can't be read is System's to say.
+    expect(await says(() => Promise.reject(new Error("unreadable")))).toBe(false);
+  });
+
   it("shows Displays exactly to whoever may manage devices", async () => {
     const { body } = await settings({ grants: [String(CORE_DEVICES_MANAGE)] });
 
-    expect(body).toEqual({ access: NO_ACCESS, modules: [], sections: ["displays"], updates: 0 });
+    expect(body).toEqual({
+      access: NO_ACCESS,
+      modules: [],
+      sections: ["displays"],
+      systemUpdate: false,
+      updates: 0,
+    });
   });
 
   it("shows Navigation exactly to whoever may organize the Dashboard (ADR 0067)", async () => {
     const { body } = await settings({ grants: [String(CORE_DASHBOARD_NAVIGATION_MANAGE)] });
 
-    expect(body).toEqual({ access: NO_ACCESS, modules: [], sections: ["navigation"], updates: 0 });
+    expect(body).toEqual({
+      access: NO_ACCESS,
+      modules: [],
+      sections: ["navigation"],
+      systemUpdate: false,
+      updates: 0,
+    });
   });
 
   it("shows Discover — module lifecycle — exactly to whoever may manage which modules run", async () => {
     const { body } = await settings({ grants: [String(CORE_MODULES_LIFECYCLE_MANAGE)] });
 
-    expect(body).toEqual({ access: NO_ACCESS, modules: [], sections: ["discover"], updates: 0 });
+    expect(body).toEqual({
+      access: NO_ACCESS,
+      modules: [],
+      sections: ["discover"],
+      systemUpdate: false,
+      updates: 0,
+    });
   });
 
   it("lists modules' settings exactly to whoever may configure modules, flagging disabled ones", async () => {
@@ -383,6 +462,7 @@ describe("GET /api/v1/dashboard/settings", () => {
         { available: true, id: "signage", name: "Signage" },
       ],
       sections: [],
+      systemUpdate: false,
       updates: 0,
     });
   });
