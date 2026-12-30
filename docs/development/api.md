@@ -439,7 +439,8 @@ is therefore a requirement of that topology. The reference deployment provides b
 ([`deploy/README.md`](../../deploy/README.md#split-dashboard-and-api-origins)).
 
 **CORS request and response headers are deliberately narrow, and part of the module UI contract.**
-Beyond the CORS-safelisted request headers, only `Content-Type` is allowed. Beyond the safelisted
+Beyond the CORS-safelisted request headers, only `Content-Type` is allowed, and `Ekklesia-Account`, which only the
+Dashboard's own pages send ([a save that stays one person's](#what-an-open-dashboard-is-told)). Beyond the safelisted
 response headers, a trusted Dashboard origin may read exactly `Retry-After` and `X-Request-Id`
 ([ADR 0098](../architecture/decisions/0098-cors-exposes-retry-after-and-request-id.md)), so a
 split-origin Dashboard shows a rate limit's wait and a request's id as a same-origin one does; an
@@ -957,7 +958,11 @@ pages do with one:
 **Someone who picks twice quickly** has the second pick sent after the first one's answer, also when they have left the
 page by then. Right before that the server is asked who is signed in. For someone else it is dropped, and nothing of the
 first answer is shown. When the server was away since, or doesn't say, it stays with Retry, or the foot of the page they
-are on says that a change may not be saved.
+are on says that a change may not be saved. While it doesn't say, nothing of the first answer is shown either.
+
+Someone else can still sign in between that look and the change. So every save of these three says whom it is from, in
+`Ekklesia-Account`, and the owner gate takes it only in that account's session (`403 AUTHORIZATION_DENIED` otherwise, also
+in another owner's). It gives no permission: it can only have a request refused.
 
 Nothing a module sent is ever sent again by the shell: the module knows whether twice is the same as once
 ([A save that gets no answer](../module-development/README.md#a-save-that-gets-no-answer)). After the server was away, no
