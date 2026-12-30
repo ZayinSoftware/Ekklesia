@@ -16720,6 +16720,7 @@ move_cancelled() {
   say "Instance ${instance} comes back on this server: every step is checked, and what the move stopped starts again."
   fault_point move returning
   load_saved_answers
+  installed_release_consent
   resolve_install_answers
   if module_change_open; then
     module_attempt move_finish_modules
@@ -24113,6 +24114,7 @@ in_place_answers() {
   fi
   upgrade_answers_file="$in_place_answers_file"
   load_saved_answers
+  installed_release_consent
   resolve_install_answers
 }
 
@@ -26744,6 +26746,13 @@ load_saved_answers() {
   done
   upgrade_answers_words="the ones instance ${instance} was last installed with (${file})"
   [[ -z "$upgrade_answers_file" ]] || upgrade_answers_words+=", with those in ${upgrade_answers_file} in their place"
+}
+
+# installed_release_consent: the consent to a prerelease, for a command that brings back the very release
+# that is installed: it was given when that was installed, and what is saved leaves it out, as it holds for
+# one run (ONE_RUN_ANSWERS). Any other release than the recorded one is refused as ever (refuse_unintended_upgrade).
+installed_release_consent() {
+  [[ "$(recorded_composition installed-as-prerelease)" != true ]] || answers[PRERELEASE]=yes
 }
 
 # upgrade_release_answers: where releases come from, as recorded (an answer may only repeat it); the CA

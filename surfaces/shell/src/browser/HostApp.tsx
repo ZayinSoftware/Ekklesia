@@ -46,7 +46,7 @@ import {
 import { type InstallationSettings, NEUTRAL_PRESENTATION } from "../installation-protocol.js";
 import { resolveModuleRoute } from "../module-navigation.js";
 import { parseReturnTarget } from "../return-target.js";
-import type { ServerPresence } from "../server-presence.js";
+import { retryDelayMs, type ServerPresence } from "../server-presence.js";
 import { AccountAccessPage } from "./AccountAccessPage.js";
 import { AccountLinkPage } from "./AccountLinkPage.js";
 import { AccountHomePage, AccountLoadFailedPage, AppearancePage } from "./AccountPages.js";
@@ -576,6 +576,9 @@ function HostMessage(props: {
   );
 }
 
+/** An answer that hasn't come by then isn't coming: what the Dashboard opens with is asked for again. */
+const OPENING_LIMIT_MS = 30_000;
+
 /**
  * Principal first, navigation second. A 403 after an authenticated principal is authorization, not
  * evidence that the session vanished. Re-read the principal once only to close the narrow race where
@@ -854,37 +857,88 @@ export function HostApp(props: HostAppProps): ReactElement {
     };
   }, []);
 
+  /**
+   * Reads what the Dashboard opens with, and shows it. What it returns gives that up.
+   *
+   * The church's name and logo are asked for beside the principal, so a healthy API adds no wait, and
+   * the first screen already shows them. Signing in never depends on them: once the principal is
+   * known, they get at most IDENTITY_WAIT_MS more, and a failure or a stall is neutral wording.
+   */
+  const open = useCallback(
+    (onFailed: () => void): (() => void) => {
+      const { controller, generation } = beginTransition();
+      const reading = new AbortController();
+      const giveUp = (): void => reading.abort();
+      const limit = setTimeout(giveUp, OPENING_LIMIT_MS);
+      controller.signal.addEventListener("abort", giveUp, { once: true });
+      const principal = resolveBootstrapState(config, reading.signal);
+      const identity = startPresentationRead(config, controller.signal);
+      void principal
+        .finally(() => clearTimeout(limit))
+        .then(async (resolved) => ({ read: await identity.within(), resolved }))
+        .then(({ read, resolved }) => {
+          if (!isCurrent(controller, generation)) {
+            return;
+          }
+          activeTransitionRef.current = undefined;
+          setIdentityShown(shellIdentity(read));
+          if (resolved.status === "failed") {
+            onFailed();
+          } else {
+            commitResolvedState(resolved);
+          }
+        });
+      return () => {
+        if (activeTransitionRef.current === controller) {
+          controller.abort();
+          activeTransitionRef.current = undefined;
+        }
+      };
+    },
+    [beginTransition, commitResolvedState, config, isCurrent],
+  );
+
   useEffect(() => {
     // The value is an explicit manual-retry generation; reading it is what makes Retry re-run this
     // otherwise config-driven bootstrap effect.
     void bootstrapAttempt;
-    const { controller, generation } = beginTransition();
     setState({ status: "loading" });
-    // The church's name and logo are asked for beside the principal, so a healthy API adds no wait,
-    // and the first screen already shows them. Signing in never depends on them: once the principal
-    // is known, they get at most IDENTITY_WAIT_MS more, and a failure or a stall is neutral wording.
-    const principal = resolveBootstrapState(config, controller.signal);
-    const identity = startPresentationRead(config, controller.signal);
-    void principal
-      .then(async (resolved) => ({ read: await identity.within(), resolved }))
-      .then(({ read, resolved }) => {
-        if (!isCurrent(controller, generation)) {
-          return;
-        }
-        if (resolved.status === "failed") {
-          console.error("[ekklesia] host bootstrap failed");
-        }
-        setIdentityShown(shellIdentity(read));
-        commitResolvedState(resolved);
-        activeTransitionRef.current = undefined;
-      });
-    return () => {
-      if (activeTransitionRef.current === controller) {
-        controller.abort();
-        activeTransitionRef.current = undefined;
-      }
+    return open(() => {
+      console.error("[ekklesia] host bootstrap failed");
+      setState({ status: "failed" });
+    });
+  }, [bootstrapAttempt, open]);
+
+  // A Dashboard that couldn't open goes on trying, and opens once the server is back. Nothing is on the
+  // page then, so there is nothing to lose; one that is open is never opened again by itself.
+  const failed = state.status === "failed";
+  useEffect(() => {
+    if (!failed) {
+      return;
+    }
+    let tries = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let giveUp: (() => void) | undefined;
+    const again = (): void => {
+      clearTimeout(timer);
+      giveUp = open(later);
     };
-  }, [beginTransition, bootstrapAttempt, commitResolvedState, config, isCurrent]);
+    function later(): void {
+      timer = setTimeout(again, retryDelayMs(tries));
+      tries += 1;
+    }
+    later();
+    const stop = presence?.subscribe(() => {
+      if (presence.state() === "here") {
+        again();
+      }
+    });
+    return () => {
+      clearTimeout(timer);
+      stop?.();
+      giveUp?.();
+    };
+  }, [failed, open, presence]);
 
   const authenticate = useCallback(
     async (credentials: HostSignInCredentials, formSignal: AbortSignal): Promise<void> => {
@@ -1161,7 +1215,7 @@ export function HostApp(props: HostAppProps): ReactElement {
   if (state.status === "failed") {
     return (
       <HostMessage actions={<Button onClick={retryBootstrap}>Retry</Button>} testId="host-error">
-        The server could not be reached.
+        Can’t reach the server. Still trying.
       </HostMessage>
     );
   }
