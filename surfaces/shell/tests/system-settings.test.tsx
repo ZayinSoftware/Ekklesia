@@ -12,7 +12,8 @@ declare global {
 
 /**
  * Settings → System (ADR 0130): the version, the modules, and whether backups and certificates are
- * fine, each as one short line in plain words. Read-only, and never a word of how the server works.
+ * fine, each as one short line in plain words, and never a word of how the server works. What an owner
+ * can ask for from here is `backup-now.test.tsx`'s and `setup-dialog.test.tsx`'s.
  */
 
 const apiBaseUrl = "https://ekklesia.example.test";
@@ -35,6 +36,7 @@ afterEach(async () => {
 });
 
 const RELEASE: InstallationSystem = {
+  backupNow: { offered: false },
   backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "backed-up" },
   certificates: { state: "ok", validUntil: "2027-03-01T00:00:00Z" },
   channel: "release",
@@ -156,7 +158,7 @@ describe("Settings → System", () => {
       ["Stream", "0.1.0", "Can't start"],
     ]);
 
-    // Read-only: nothing to type, pick or press but Back.
+    // A server that takes no requests: nothing to type, pick or press but Back.
     expect(page.querySelector("input, select, textarea, form, button")).toBeNull();
   });
 

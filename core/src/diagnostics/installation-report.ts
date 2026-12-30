@@ -211,8 +211,12 @@ export interface BackupCheckPass {
 export interface BackupRuns {
   /** BACKUP_WARN_HOURS: how old the last successful backup may be before Doctor warns. */
   readonly warnAfterHours: number;
+  /** Since when the first backup of all is due; only until it has started (ADR 0167 §13). */
+  readonly firstDueAt?: string | undefined;
   /** When the first backup of all started; only until a run has ended (ADR 0135 §9). */
   readonly firstStartedAt?: string | undefined;
+  /** When the run that is under way now started, the first or any other; only while there is one. */
+  readonly startedAt?: string | undefined;
   /** Absent before the first run. */
   readonly last?: BackupRun | undefined;
   /** Absent before the first successful run; carried forward through runs that fail after it. */
@@ -1088,7 +1092,9 @@ function backupRuns(value: unknown): BackupRuns {
     value,
     ["warnAfterHours", "stagingLeft"],
     [
+      "firstDueAt",
       "firstStartedAt",
+      "startedAt",
       "last",
       "lastSuccess",
       "checkSchedule",
@@ -1131,10 +1137,15 @@ function backupRuns(value: unknown): BackupRuns {
     invalid("backups");
   }
   if (entry.stagingLeft && last === undefined) invalid("backups");
-  // The first backup is under way only while no run has ended.
+  // The first backup is due only until it has started, and under way only while no run has ended.
   if (entry.firstStartedAt !== undefined && last !== undefined) invalid("backups");
+  if (entry.firstDueAt !== undefined && (last ?? entry.firstStartedAt) !== undefined) {
+    invalid("backups");
+  }
+  const firstDueAt = entry.firstDueAt === undefined ? undefined : backupTimestamp(entry.firstDueAt);
   const firstStartedAt =
     entry.firstStartedAt === undefined ? undefined : backupTimestamp(entry.firstStartedAt);
+  const startedAt = entry.startedAt === undefined ? undefined : backupTimestamp(entry.startedAt);
   let checkSchedule: string | undefined;
   if (entry.checkSchedule !== undefined) {
     if (
@@ -1182,7 +1193,9 @@ function backupRuns(value: unknown): BackupRuns {
   }
   return Object.freeze({
     warnAfterHours: hours,
+    ...(firstDueAt === undefined ? {} : { firstDueAt }),
     ...(firstStartedAt === undefined ? {} : { firstStartedAt }),
+    ...(startedAt === undefined ? {} : { startedAt }),
     ...(last === undefined ? {} : { last }),
     ...(lastSuccess === undefined ? {} : { lastSuccess }),
     stagingLeft: entry.stagingLeft,

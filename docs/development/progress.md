@@ -1137,3 +1137,6 @@ Core records a version 10 module's role templates without acting on them, and
 refuses protected levels until the owner role is retired and encryption is activated.
 The cryptographic core of platform encryption is built and dormant (ADR 0081, task 50): nothing is
 encrypted yet, and no production installation can activate it ([encryption.md](encryption.md)).
+A platform owner can start a backup from the Dashboard (ADR 0167 §13, slice 15-1 of the
+[continuous backup plan](continuous-backup-plan.md)): the API leaves an empty file, a path unit starts the
+nightly backup's own service, and the report says since when a backup is under way.

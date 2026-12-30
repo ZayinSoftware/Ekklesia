@@ -12854,6 +12854,7 @@ act_compose() {
   ensure_installation_report
   ensure_setup_directory
   ensure_module_request_directories
+  ensure_backup_request_directories
   write_if_changed "$etc_directory/resources.yaml" 600 root:root "$(resources_content)"
 }
 
@@ -12872,6 +12873,7 @@ verify_compose() {
     cmp -s -- "$etc_directory/compose/compose.yaml" "$checkout/deploy/compose.yaml" &&
     cmp -s -- "$etc_directory/compose/postgres/pg_hba.conf" "$checkout/deploy/postgres/pg_hba.conf" &&
     [[ -f "$(report_directory)/$REPORT_NAME" && -d "$(setup_directory)/told" ]] && module_request_directories_ready &&
+    backup_request_directories_ready &&
     docker compose "${compose_args[@]}" --profile ops config --quiet >/dev/null 2>&1
 }
 
@@ -13137,6 +13139,7 @@ readonly STORAGE_INSPECTION_SECONDS=120
 readonly REPORT_TARGET=/run/ekklesia/report
 readonly REPORT_NAME=installation-report.json
 readonly SETUP_TARGET=/run/ekklesia/setup
+readonly BACKUP_REQUESTS_TARGET=/run/ekklesia/backup-requests
 readonly EMPTY_REPORT='{"format":"ekklesia-installation-report","version":1}'
 # What Doctor's report reader accepts for an operator's own words (installation-report.ts).
 readonly CONFIRMATION_BY_MAX=120
@@ -13153,13 +13156,14 @@ report_directory() { printf '%s/report' "$state_directory"; }
 # (ADR 0130), which shows the platform owner its backups' and certificates' states. Both load module
 # code, so each is given this credential-free file and no other part of the installer's state. A
 # changed report needs no restart: the directory is mounted, and the API reads the file afresh.
-# `api` alone also has the setup's directory (below), and what it asks of the server for modules with what
-# the server tells it (ADR 0143).
+# `api` alone also has the setup's directory (below), and what it asks of the server for modules and for a
+# backup, with what the server tells it (ADR 0143; ADR 0167 §13).
 report_mount_content() { # <service>
   printf '    environment:\n      EKKLESIA_INSTALLATION_REPORT_FILE: %s/%s\n' "$REPORT_TARGET" "$REPORT_NAME"
   [[ "$1" != api ]] || {
     printf '      EKKLESIA_SETUP_DIR: %s\n' "$SETUP_TARGET"
     printf '      EKKLESIA_MODULE_REQUESTS_DIR: %s\n' "$MODULE_REQUESTS_TARGET"
+    printf '      EKKLESIA_BACKUP_REQUESTS_DIR: %s\n' "$BACKUP_REQUESTS_TARGET"
   }
   printf '    volumes:\n      - type: bind\n        source: %s\n        target: %s\n' "$(report_directory)" "$REPORT_TARGET"
   printf '        read_only: true\n        bind:\n          create_host_path: false\n'
@@ -13167,6 +13171,7 @@ report_mount_content() { # <service>
     printf '      - type: bind\n        source: %s\n        target: %s\n        bind:\n          create_host_path: false\n' \
       "$(setup_directory)" "$SETUP_TARGET"
     module_requests_mount_content
+    backup_requests_mount_content
   }
 }
 
@@ -14200,10 +14205,11 @@ report_content() {
 # left it (nothing, while one is under way), and the backups section as it is now; then the record's.
 # backup_runs_json: the schedule's warning limit and the last run and last successful run, from the
 # status file, for Doctor's backup.recent and Settings → System; nothing before the schedule is set up.
-# Until a run has ended, since when the first has been under way. Only fixed words, run identifiers and
-# times: never a reason's text, which may name a path of this host.
+# Until a run has ended, since when the first is due, or has been under way; and while a run is under way,
+# any, since when. Only fixed words, run identifiers and times: never a reason's text, which may name a
+# path of this host.
 backup_runs_json() {
-  local status warn run result completed success_run success_at started left=false
+  local status warn run result completed success_run success_at started due left=false
   warn="$(recorded_schedule warn-hours)"
   [[ "$warn" =~ ^[1-9][0-9]{0,2}$ ]] || return 0
   status="$(backup_status_file)"
@@ -14217,9 +14223,16 @@ backup_runs_json() {
     [[ -z "$(marker_get "$status" staging-left)" ]] || left=true
   else
     started="$(marker_get "$(maintenance_state_file)" first-backup-started)"
-    [[ ! "$started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+    due="$(marker_get "$(maintenance_state_file)" first-backup-due)"
+    if [[ "$started" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
       printf ',"firstStartedAt":"%s"' "$started"
+    elif [[ "$due" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+      printf ',"firstDueAt":"%s"' "$due"
+    fi
   fi
+  read -r _ _ started <<<"$(marker_get "$(maintenance_state_file)" backup-under-way)" || true
+  [[ ! "${started-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] ||
+    printf ',"startedAt":"%s"' "$started"
   read -r success_run success_at <<<"$(marker_get "$status" last-success)" || true
   if [[ "${success_run-}" =~ ^[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}$ &&
     "${success_at-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
@@ -14334,6 +14347,9 @@ backup_runs_status() {
   if [[ -f "$(quiesced_file)" ]]; then
     say "  writers stopped     $(marker_get "$(quiesced_file)" stopped), by the quiesced backup $(marker_get "$(quiesced_file)" run): started again when it ends, or, if it was interrupted, by the next tick or backup"
   fi
+  read -r run _ completed <<<"$(marker_get "$(maintenance_state_file)" backup-under-way)" || true
+  [[ -z "$run" ]] || say "  under way           ${run}, since ${completed}"
+  ! backup_asked || say "  asked for           a backup, in the Dashboard: it starts as soon as this server is free"
   run="$(marker_get "$status" run)"
   if [[ -z "$run" ]]; then
     case "$(marker_get "$(maintenance_state_file)" first-backup)" in
@@ -16996,8 +17012,10 @@ systemd_path() {
 
 maintenance_service_content() {
   printf '%s\n' "$(backup_unit_header)"
+  # No start limit: whoever asks for a backup starts it too, and the night's would then be refused.
   printf '[Unit]\nDescription=Scheduled maintenance of Ekklesia instance %s: the nightly backup\n' "$instance"
-  printf 'Wants=network-online.target\nAfter=network-online.target docker.service %s\n\n' "$(recorded_backup unit)"
+  printf 'Wants=network-online.target\nAfter=network-online.target docker.service %s\nStartLimitIntervalSec=0\n\n' \
+    "$(recorded_backup unit)"
   # User=root, said outright, so systemd gives the run root's HOME, as Docker's client expects.
   printf '[Service]\nType=oneshot\nUser=root\n'
   printf 'ExecStart=%s maintenance due --answers %s\n' "$(systemd_path "$(maintenance_runner_installer)")" \
@@ -17011,6 +17029,16 @@ maintenance_timer_content() {
   printf '[Timer]\nOnCalendar=%s\nPersistent=true\nAccuracySec=1min\nUnit=%s.service\n\n' \
     "$MAINTENANCE_TICK" "$(maintenance_unit_base)"
   printf '[Install]\nWantedBy=timers.target\n'
+}
+
+# What an owner in the Dashboard asks for starts the same service (ADR 0167 §13): so there is one lock, and
+# never two backups at once.
+maintenance_path_content() {
+  printf '%s\n' "$(backup_unit_header)"
+  printf '[Unit]\nDescription=Whether an owner of Ekklesia instance %s wants a backup now\n\n' "$instance"
+  printf '[Path]\nDirectoryNotEmpty=%s\nUnit=%s.service\n\n' "$(systemd_path "$(backup_asked_directory)")" \
+    "$(maintenance_unit_base)"
+  printf '[Install]\nWantedBy=multi-user.target\n'
 }
 
 # The anchors' pair (slice S7): every 5 minutes (decision B4), `maintenance anchors`, with a lock of
@@ -17050,9 +17078,10 @@ backup_schedule_content() {
 # and each that exists is a regular file starting with this installation's header, which systemd
 # loads from there alone. `absent`: neither exists, and systemd loads neither from anywhere else.
 # `foreign`: anything else, which this installation never changes, starts, stops or removes.
-# maintenance_units_state and anchors_units_state: the nightly maintenance's pair, and the anchors'. The
-# modules' units (ADR 0143) have a third, a path unit, named after the claim.
-maintenance_units_state() { units_state "$(maintenance_unit_base)" "$(maintenance_claim_file)"; }
+# maintenance_units_state and anchors_units_state: the nightly maintenance's three, and the anchors' pair.
+# The third is a path unit, named after the claim, as the modules' units (ADR 0143) have it.
+readonly MAINTENANCE_STARTERS=(timer path)
+maintenance_units_state() { units_state "$(maintenance_unit_base)" "$(maintenance_claim_file)" "${MAINTENANCE_STARTERS[@]}"; }
 anchors_units_state() { units_state "$(anchors_unit_base)" "$(anchors_claim_file)"; }
 units_state() {
   local base="$1" suffix unit file first claim state=absent suffixes=(service "${@:3}")
@@ -17092,11 +17121,12 @@ units_loaded() {
   done
 }
 
-# remove_maintenance_units: the three pairs, the nightly maintenance's, the anchors' and the claims',
-# each only if it is this installation's.
+# remove_maintenance_units: the nightly maintenance's, the anchors' and the claims' units, each only if it is
+# this installation's. The Dashboard no longer offers a backup from here on.
 remove_maintenance_units() {
+  rm -f -- "$(backup_told_directory)/ready" "$(backup_request_file)"
   remove_units "$(anchors_unit_base)" "$(anchors_claim_file)"
-  remove_units "$(maintenance_unit_base)" "$(maintenance_claim_file)"
+  remove_units "$(maintenance_unit_base)" "$(maintenance_claim_file)" "${MAINTENANCE_STARTERS[@]}"
   remove_units "$(claims_unit_base)" "$(claims_units_file)"
   rm -f -- "$(maintenance_answers_file)"
   rm -rf -- "$(maintenance_runner_directory)" "$(maintenance_runner_directory).next" "$(maintenance_runner_directory).previous"
@@ -17121,6 +17151,8 @@ remove_units() {
   case "$(units_state "$base" "$claim" "${@:3}")" in
   ours)
     for suffix in "${starters[@]}"; do
+      # One that this installation's release had no need of yet.
+      [[ -e "${systemd_directory:?}/${base}.${suffix}" ]] || continue
       systemctl disable --now --quiet "${base}.${suffix}" ||
         die "${base}.${suffix} could not be stopped and disabled; it, its service and this installation's claim on them stay, so running this again removes them. Nothing more was removed."
       unit_stopped "${base}.${suffix}" ||
@@ -17162,6 +17194,7 @@ inputs_backup_schedule() {
     {
       maintenance_service_content
       maintenance_timer_content
+      maintenance_path_content
       anchors_service_content
       anchors_timer_content
       claims_service_content
@@ -17174,6 +17207,7 @@ inputs_backup_schedule() {
 
 act_backup_schedule() {
   local base named anchors claims owned
+  local -a starters
   if [[ "${answers[BACKUP_SHARE]}" == later ]]; then
     ! command -v systemctl >/dev/null 2>&1 || remove_maintenance_units
     return 0
@@ -17182,17 +17216,19 @@ act_backup_schedule() {
   anchors="$(anchors_unit_base)"
   claims="$(claims_unit_base)"
   for named in "$base" "$anchors" "$claims"; do
+    starters=(timer)
     case "$named" in
-    "$base") owned="$(maintenance_claim_file)" ;;
+    "$base") owned="$(maintenance_claim_file)" starters=("${MAINTENANCE_STARTERS[@]}") ;;
     "$anchors") owned="$(anchors_claim_file)" ;;
     *) owned="$(claims_units_file)" ;;
     esac
-    [[ "$(units_state "$named" "$owned")" != foreign ]] ||
-      die "a unit named ${named}.timer or .service exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere); it was left as it is. Remove it, then run the installer again."
+    [[ "$(units_state "$named" "$owned" "${starters[@]}")" != foreign ]] ||
+      die "a unit named ${named}.timer$([[ "$named" != "$base" ]] || printf ', .path') or .service exists that this installation did not write (in ${systemd_directory}, or loaded by systemd from elsewhere); it was left as it is. Remove it, then run the installer again."
   done
   # Called plainly, before anything is written: a die inside the units' $(...) would end only that.
   systemd_path "$(maintenance_runner_installer)" >/dev/null
   systemd_path "$(maintenance_answers_file)" >/dev/null
+  systemd_path "$(backup_asked_directory)" >/dev/null
   # A schedule set up, or given another time, starts from now: its first night is the next BACKUP_TIME.
   # The first backup of all does not wait for it (first_backup_wanted). Recorded before the schedule,
   # so an interrupted run records it again.
@@ -17217,6 +17253,7 @@ act_backup_schedule() {
   write_if_changed "$(maintenance_claim_file)" 600 root:root "$base"
   write_if_changed "${systemd_directory}/${base}.service" 644 root:root "$(maintenance_service_content)"
   write_if_changed "${systemd_directory}/${base}.timer" 644 root:root "$(maintenance_timer_content)"
+  write_if_changed "${systemd_directory}/${base}.path" 644 root:root "$(maintenance_path_content)"
   write_if_changed "$(anchors_claim_file)" 600 root:root "$anchors"
   write_if_changed "${systemd_directory}/${anchors}.service" 644 root:root "$(anchors_service_content)"
   write_if_changed "${systemd_directory}/${anchors}.timer" 644 root:root "$(anchors_timer_content)"
@@ -17225,12 +17262,18 @@ act_backup_schedule() {
   write_if_changed "${systemd_directory}/${claims}.timer" 644 root:root "$(claims_timer_content)"
   systemctl daemon-reload
   for named in "$base" "$anchors" "$claims"; do
-    units_loaded "$named" ||
+    starters=(timer)
+    [[ "$named" != "$base" ]] || starters=("${MAINTENANCE_STARTERS[@]}")
+    units_loaded "$named" "${starters[@]}" ||
       die "systemd loads ${named}.timer or .service from somewhere other than this installation's files, or adds drop-ins to it; nothing was enabled. Remove the other unit or its drop-ins, then run the installer again."
   done
   systemctl enable --now --quiet "${base}.timer" || die "the nightly backup's timer (${base}.timer) could not be started."
   systemctl enable --now --quiet "${anchors}.timer" || die "the anchors' timer (${anchors}.timer) could not be started."
   systemctl enable --now --quiet "${claims}.timer" || die "the claims' timer (${claims}.timer) could not be started."
+  ensure_backup_request_directories
+  systemctl enable --now --quiet "${base}.path" || die "${base}.path could not be started."
+  # From here on the Dashboard offers it.
+  printf 'ready\n' | write_file "$(backup_told_directory)/ready" 640 0:1000
 }
 
 verify_backup_schedule() {
@@ -17246,7 +17289,8 @@ verify_backup_schedule() {
   anchors="$(anchors_unit_base)"
   claims="$(claims_unit_base)"
   [[ "$(maintenance_units_state)" == ours && "$(anchors_units_state)" == ours && "$(claims_units_state)" == ours ]] &&
-    units_loaded "$base" && units_loaded "$anchors" && units_loaded "$claims" || return 1
+    units_loaded "$base" "${MAINTENANCE_STARTERS[@]}" && units_loaded "$anchors" && units_loaded "$claims" || return 1
+  [[ -f "$(backup_told_directory)/ready" ]] || return 1
   claims_begun || claims_too_early || return 1
   # Told that no other server runs, this one claims above what can't be read.
   ((!claims_old_off)) || [[ -z "$(recorded_claims unchecked)" ]] || return 1
@@ -17255,14 +17299,138 @@ verify_backup_schedule() {
     cmp -s -- "$(maintenance_answers_file)" <(maintenance_answers_content) &&
     cmp -s -- "${systemd_directory}/${base}.service" <(maintenance_service_content) &&
     cmp -s -- "${systemd_directory}/${base}.timer" <(maintenance_timer_content) &&
+    cmp -s -- "${systemd_directory}/${base}.path" <(maintenance_path_content) &&
     cmp -s -- "${systemd_directory}/${anchors}.service" <(anchors_service_content) &&
     cmp -s -- "${systemd_directory}/${anchors}.timer" <(anchors_timer_content) &&
     cmp -s -- "${systemd_directory}/${claims}.service" <(claims_service_content) &&
     cmp -s -- "${systemd_directory}/${claims}.timer" <(claims_timer_content) || return 1
-  for named in "$base" "$anchors" "$claims"; do
-    [[ "$(systemctl is-enabled -- "${named}.timer" 2>/dev/null)" == enabled &&
-      "$(systemctl is-active -- "${named}.timer" 2>/dev/null)" == active ]] || return 1
+  for named in "$base".{timer,path} "$anchors".timer "$claims".timer; do
+    [[ "$(systemctl is-enabled -- "$named" 2>/dev/null)" == enabled &&
+      "$(systemctl is-active -- "$named" 2>/dev/null)" == active ]] || return 1
   done
+}
+
+# --- "Back up now" (ADR 0167 §13; #429) -----------------------------------------------------------
+# An owner in the Dashboard can ask for a backup. The API can ask for that one thing: whatever it puts in
+# `asked`, the one directory of this that it can write, starts the nightly's own service, which makes it as it
+# makes the night's. `told` is root's, and the API only reads it: `ready` while that service listens, and
+# `request`, where what was asked stands, until a backup begins:
+#   waiting   taken, and made as soon as this server is free: by this tick, or the next that finds it so;
+#   refused   not made, with the reason in a word, for the Dashboard to say: another server is in charge
+#             (elsewhere), something on this one has to be finished first (unfinished), or there is no
+#             recovery kit, without which nobody could open it (no-kit). A tick that is not refused clears it.
+# Then the report says that a run is under way (backup_runs_json), and how the last one ended.
+
+backup_requests_directory() { printf '%s/backup-requests' "$state_directory"; }
+backup_asked_directory() { printf '%s/asked' "$(backup_requests_directory)"; }
+backup_told_directory() { printf '%s/told' "$(backup_requests_directory)"; }
+backup_request_file() { printf '%s/request' "$(backup_told_directory)"; }
+
+ensure_backup_request_directories() {
+  ensure_directory 755 root:root "$(backup_requests_directory)"
+  ensure_directory 700 1000:1000 "$(backup_asked_directory)"
+  ensure_directory 750 0:1000 "$(backup_told_directory)"
+}
+
+backup_request_directories_ready() {
+  [[ "$(stat -c '%F %u %a' -- "$(backup_asked_directory)" 2>/dev/null)" == "directory 1000 700" &&
+    "$(stat -c '%F %u:%g %a' -- "$(backup_told_directory)" 2>/dev/null)" == "directory 0:1000 750" ]]
+}
+
+backup_requests_mount_content() {
+  printf '      - type: bind\n        source: %s\n        target: %s/asked\n' "$(backup_asked_directory)" "$BACKUP_REQUESTS_TARGET"
+  printf '        bind:\n          create_host_path: false\n'
+  printf '      - type: bind\n        source: %s\n        target: %s/told\n' "$(backup_told_directory)" "$BACKUP_REQUESTS_TARGET"
+  printf '        read_only: true\n        bind:\n          create_host_path: false\n'
+}
+
+# tell_backup_request <waiting|refused> [<reason>]
+tell_backup_request() {
+  printf '{"format":1,"state":"%s","reason":%s,"at":"%s"}\n' "$1" "$(json_or_null "${2-}")" "$(now_moment)" |
+    write_file "$(backup_request_file)" 640 0:1000
+}
+backup_request_is() { [[ "$(head -c 200 -- "$(backup_request_file)" 2>/dev/null)" == '{"format":1,"state":"'"$1"'",'* ]]; }
+backup_asked() { backup_request_is waiting; }
+
+# take_backup_requests: a tick's first act, whatever becomes of it. What is in `asked` is gone before anything
+# can refuse, or fail, or it would start the service again at once, for ever; and it is told before it is gone,
+# so one that this run is killed over is still asked or told. Several are one, and only that something is there
+# counts: nothing of it is read. What can't be removed would ask again and again. So nothing listens any more
+# then, also after this server has started again, and the Dashboard no longer offers it, until an install run
+# sets this up again (verify_backup_schedule).
+take_backup_requests() {
+  local listening
+  listening="$(backup_told_directory)/ready"
+  [[ -n "$(find "$(backup_asked_directory)" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]] || return 0
+  if [[ -f "$listening" ]] && ! backup_asked; then
+    tell_backup_request waiting ||
+      note "a backup was asked for in the Dashboard, and that could not be written down, so none is made: this server's disk may be full."
+  fi
+  ! drop_backup_requests || return 0
+  systemctl stop --no-block "$(maintenance_unit_base).path" || true
+  [[ -f "$listening" ]] || return 0
+  note "a request for a backup could not be removed from $(backup_asked_directory), so the Dashboard can't ask for one until the installer has run again."
+  rm -f -- "$listening" "$(backup_request_file)" || true
+}
+drop_backup_requests() {
+  [[ ! -d "$(backup_asked_directory)" ]] ||
+    find "$(backup_asked_directory)" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null
+}
+
+# answer_refused_request: an asked backup that this tick is about to refuse is told why. After a module change
+# that was cut off it waits: this server finishes or undoes that by itself.
+answer_refused_request() {
+  backup_asked || return 0
+  module_attempt maintenance_refusals
+  if [[ -f "$(fenced_file)" ]]; then
+    tell_backup_request refused elsewhere
+  elif ((attempt_status != 0)) && ! module_change_open; then
+    tell_backup_request refused unfinished
+  fi
+}
+maintenance_refusals() {
+  {
+    refuse_fenced_instance moving
+    refuse_upgrading_instance
+    refuse_rotating_instance
+  } 2>/dev/null
+}
+
+# A run says that it is under way from its first act to its last, as `backup-under-way` in the maintenance
+# state: `<run> <kind> <since>`. One that was asked for has begun with it, whoever started it.
+backup_begins() { # <run> <kind> <since>
+  maintenance_record backup-under-way "$1 $2 $3"
+  write_backup_report
+  rm -f -- "$(backup_request_file)"
+}
+# backup_ends: before its result is told. What was asked while it was under way is this same backup.
+backup_ends() {
+  drop_backup_requests || true
+  rm -f -- "$(backup_request_file)"
+  maintenance_record backup-under-way ""
+}
+
+# settle_stopped_backup: with the instance's lock held, a run that is still under way was stopped: this server
+# lost its power, say, or the run was killed. It has failed, like any run that did not end.
+settle_stopped_backup() {
+  local run="" kind="" started=""
+  read -r run kind started <<<"$(marker_get "$(maintenance_state_file)" backup-under-way)" || true
+  [[ -n "$run" ]] || return 0
+  if [[ "$(marker_get "$(backup_status_file)" run)" != "$run" ]]; then
+    note "backup run ${run} was stopped before it ended."
+    {
+      printf 'run=%s\nkind=%s\nstarted=%s\ncompleted=%s\n' "$run" "$kind" "$started" "$(now_moment)"
+      printf 'result=failed\nreason=the run was stopped before it ended: this server went off, or the run was killed\n'
+      backup_carried_forward "$(marker_get "$(backup_status_file)" last-success)" "$(backup_last_parts)"
+    } | write_file "$(backup_status_file)" 600 root:root
+  fi
+  maintenance_record backup-under-way ""
+  write_backup_report
+}
+# backup_carried_forward <last success> <its parts>: the last successful run, in the next one's result.
+backup_carried_forward() {
+  [[ -z "$1" ]] || printf 'last-success=%s\n' "$1"
+  [[ -z "$2" ]] || printf 'last-parts=%s\n' "$2"
 }
 
 # --- Command: maintenance due (the timer's tick; slices S6b, S6c) ---------------------------------
@@ -17303,14 +17471,15 @@ maintenance_due() {
   local wait=0 waited=0
   require_root
   set_installation_id "$(installation_id)"
+  take_backup_requests
   [[ -n "$install_id" ]] && owned_directory "$etc_directory" ||
     die "no installation named ${instance} under ${etc_root}."
   exec {lock_fd}>>"$lock_file"
   # The first backup starts when the install run says so, not at the next quarter hour: the anchors' tick
   # may hold the lock just then, for the moment it writes the report (#394), and the first look for modules,
-  # which starts then too, for minutes. Any other work waits for the next tick, so that none gets in between
-  # an operator's commands.
-  ! first_backup_due || wait="$FIRST_BACKUP_LOCK_SECONDS"
+  # which starts then too, for minutes. So does one that somebody asked for. Any other work waits for the next
+  # tick, so that none gets in between an operator's commands.
+  ! { first_backup_due || backup_asked; } || wait="$FIRST_BACKUP_LOCK_SECONDS"
   until flock -n "$lock_fd"; do
     ((wait == 0)) || [[ "$(cat -- "$lock_file")" != "$MODULES_RUN" ]] || wait="$MODULES_RUN_WAIT_SECONDS"
     if ((waited >= wait)); then
@@ -17321,10 +17490,13 @@ maintenance_due() {
     waited=$((waited + 1))
   done
   note_lock_holder ""
+  answer_refused_request
   refuse_fenced_instance moving
   refuse_upgrading_instance
   refuse_rotating_instance
+  ! backup_request_is refused || rm -f -- "$(backup_request_file)"
   backup_configured && [[ -f "$(backup_schedule_file)" ]] || return 0
+  settle_stopped_backup
   # Each called plainly: inside an `if` or `||`, bash would ignore errexit for all they call.
   resume_interrupted
   ((resume_failed == 0)) || maintenance_failed=1
@@ -17348,6 +17520,8 @@ backups_set_up() { [[ -f "$(backup_repositories_file)" ]] && backup_recovery_enr
 # installation set up before this has neither, and nothing starts by itself there.
 first_backup_wanted() {
   local first
+  # Since when, so that somebody is told when it doesn't come (backup-state.ts).
+  [[ -n "$(marker_get "$(maintenance_state_file)" first-backup)" ]] || maintenance_record first-backup-due "$(now_moment)"
   for first in first-backup first-check; do
     [[ -n "$(marker_get "$(maintenance_state_file)" "$first")" ]] || maintenance_record "$first" due
   done
@@ -17371,7 +17545,7 @@ start_first_backup() {
 }
 
 maintenance_backup() {
-  local slot time first=0
+  local slot time first=0 asked=0
   time="$(recorded_schedule time)"
   [[ "$time" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] ||
     die "the nightly backup's schedule ($(backup_schedule_file)) is damaged; run the installer again to rewrite it."
@@ -17386,21 +17560,29 @@ maintenance_backup() {
       write_backup_report
     fi
   fi
-  ((first)) || backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" backup-slot)" || return 0
-  # Recorded before the run: one attempt a slot, whatever becomes of it. The first backup is also that
-  # of a night that is due.
+  ! backup_asked || asked=1
+  ((first || asked)) || backup_slot_due "$slot" "$(marker_get "$(maintenance_state_file)" backup-slot)" || return 0
+  # Recorded before the run: one attempt a slot, whatever becomes of it. The first backup, or one that was
+  # asked for, is also that of a night that is due, and leaves the next night to come.
   maintenance_record backup-slot "$slot"
   if ! backups_set_up; then
     say "The nightly backup of ${slot} waits for the installer to finish setting backups up (the recovery kit is made at a terminal); nothing was backed up."
+    ((!asked)) || tell_backup_request refused no-kit
     return 0
   fi
-  if ((first)); then
+  if ((asked)); then
+    say "The backup that was asked for in the Dashboard."
+  elif ((first)); then
     say "The first backup, now that backups are set up (then nightly, at BACKUP_TIME ${time}, local time)."
   else
     say "The nightly backup of ${slot} (BACKUP_TIME ${time}, local time)."
   fi
   backup_now
   ((backup_failed == 0)) || maintenance_failed=1
+  # It looked who is in charge itself, just now (backup_ready).
+  if ((asked && backup_failed)) && claims_expected && [[ "$(recorded_claims result)" == elsewhere ]]; then
+    tell_backup_request refused elsewhere
+  fi
 }
 
 # maintenance_certificates_nightly: the certificates' daily task, once a night, after that night's
@@ -19782,6 +19964,7 @@ backup_now() {
   # Beside the state directory's other files until staging exists: root's, read by nothing else.
   reason="${state_directory}/.backup-${run}.reason"
   result="${state_directory}/.backup-${run}.result"
+  backup_begins "$run" "$backup_kind" "$started"
   # In a subshell of its own, so whatever stops it, staging is removed and the result recorded. Run
   # as a plain command with errexit on inside it: in an `||` list bash would ignore errexit for
   # everything the run calls, and an unchecked failure (a file that could not be staged) would pass.
@@ -19834,10 +20017,10 @@ backup_now() {
       fi
     fi
     [[ -z "$leftover" ]] || printf 'staging-left=%s\n' "$leftover"
-    [[ -z "$last_success" ]] || printf 'last-success=%s\n' "$last_success"
-    [[ -z "$last_parts" ]] || printf 'last-parts=%s\n' "$last_parts"
+    backup_carried_forward "$last_success" "$last_parts"
   } | write_file "$(backup_status_file)" 600 root:root
   rm -f -- "$reason" "$result" "${result}.leftover"
+  backup_ends
   write_backup_report
   backup_failed=0
   if ((status != 0)); then

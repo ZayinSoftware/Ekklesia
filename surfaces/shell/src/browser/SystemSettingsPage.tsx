@@ -8,13 +8,22 @@ import {
   PageHeader,
   type PageHeaderBack,
 } from "@ekklesia/ui";
-import { type ReactElement, type ReactNode, useCallback, useEffect, useId, useState } from "react";
+import {
+  type ReactElement,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import type { EkklesiaHostConfig } from "../host-protocol.js";
 import {
   HostInstallationError,
   type InstallationSystem,
   readInstallationSystem,
 } from "../installation-protocol.js";
+import { BackupDone, BackupNow, backupLookAgainMs } from "./BackupNow.js";
 import { SetupDialog } from "./SetupDialog.js";
 import { ShellIcon, type ShellIconName } from "./shell-icons.js";
 import {
@@ -31,6 +40,9 @@ type SystemState =
   | { readonly kind: "denied" }
   | { readonly kind: "failed" };
 
+/** How soon the page asks again when it could not read what it shows. */
+const UNREAD_MS = 10_000;
+
 /** One fact about the installation, as a Settings summary card: a heading, a badge or a plain
  * value, and a line. */
 function FactCard(props: {
@@ -38,6 +50,8 @@ function FactCard(props: {
   readonly icon: ShellIconName;
   readonly title: string;
   readonly fact: SystemFact | { readonly value: string; readonly detail?: string };
+  /** What can be done about it here. */
+  readonly children?: ReactNode;
 }): ReactElement {
   const headingId = useId();
   const badge = "badge" in props.fact ? props.fact.badge : undefined;
@@ -73,6 +87,7 @@ function FactCard(props: {
           </p>
         ) : undefined}
       </div>
+      {props.children}
     </section>
   );
 }
@@ -143,11 +158,13 @@ function ModulesCard(props: { readonly system: InstallationSystem }): ReactEleme
   );
 }
 
+const systemClock = (): Date => new Date();
+
 /**
  * `/settings/system` (ADR 0130): what this installation runs, and whether its backups and
- * certificates are fine, as the installer last recorded them. Nothing here changes anything: what an
- * owner does with the server itself is done in its guided setup, which this can open (ADR 0135 §8).
- * Permission review's card stays on top when something waits (design §3.15).
+ * certificates are fine, as the installer last recorded them. An owner can ask for a backup here
+ * (ADR 0167 §13): what else is done with the server itself is done in its guided setup, which this can
+ * open (ADR 0135 §8). Permission review's card stays on top when something waits (design §3.15).
  */
 export function SystemSettingsPage(props: {
   readonly back: PageHeaderBack;
@@ -164,27 +181,47 @@ export function SystemSettingsPage(props: {
     setState({ kind: "loading" });
     setAttempt((value) => value + 1);
   }, []);
+  const readAgain = useCallback(() => setAttempt((value) => value + 1), []);
 
+  const clock = props.now ?? systemClock;
+  /** Whether something is shown, which stays when it can't be read again. */
+  const shown = useRef(false);
   useEffect(() => {
     void attempt;
     const controller = new AbortController();
-    readInstallationSystem(config, controller.signal).then(
-      (value) => {
-        if (!controller.signal.aborted) setState({ kind: "ready", value });
-      },
-      (error: unknown) => {
-        if (controller.signal.aborted) return;
-        setState(
-          error instanceof HostInstallationError && error.failure.status === 403
-            ? { kind: "denied" }
-            : { kind: "failed" },
-        );
-      },
-    );
-    return () => controller.abort();
-  }, [config, attempt]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const read = (): void => {
+      const again = (after: number | undefined): void => {
+        if (after !== undefined) timer = setTimeout(read, after);
+      };
+      readInstallationSystem(config, controller.signal).then(
+        (value) => {
+          if (controller.signal.aborted) return;
+          shown.current = true;
+          setState({ kind: "ready", value });
+          again(backupLookAgainMs(value, clock()));
+        },
+        (error: unknown) => {
+          if (controller.signal.aborted) return;
+          if (error instanceof HostInstallationError && error.failure.status === 403) {
+            shown.current = false;
+            setState({ kind: "denied" });
+          } else if (shown.current) {
+            again(UNREAD_MS);
+          } else {
+            setState({ kind: "failed" });
+          }
+        },
+      );
+    };
+    read();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [config, attempt, clock]);
 
-  const now = props.now?.() ?? new Date();
+  const now = clock();
   return (
     <div
       data-testid="settings-section-system"
@@ -233,7 +270,9 @@ export function SystemSettingsPage(props: {
               icon="systemBackups"
               testId="system-backups"
               title="Backups"
-            />
+            >
+              <BackupNow config={config} now={now} onAsked={readAgain} system={state.value} />
+            </FactCard>
             <FactCard
               fact={certificatesFact(state.value.certificates)}
               icon="systemCertificates"
@@ -245,6 +284,7 @@ export function SystemSettingsPage(props: {
           <ModulesCard system={state.value} />
         </>
       ) : undefined}
+      <BackupDone system={state.kind === "ready" ? state.value : undefined} />
     </div>
   );
 }

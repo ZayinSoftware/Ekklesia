@@ -850,10 +850,10 @@ pass "a run whose database cannot be read fails, is recorded as failed with why,
 # 8. The nightly backup's timer (decision B4, slice S6b), on real systemd. The timer ticks every 15
 # minutes; the tests start its service, as a tick does, rather than wait for one.
 # A tick of its own, or of the anchors' timer every 5 minutes, would do first what a step here starts, or
-# hold the instance's lock meanwhile (#304, #393). This section takes about a minute and removes both
-# timers, so it begins only with two minutes left before they could tick.
+# hold the instance's lock meanwhile (#304, #393). This section takes about a minute and a half and removes
+# both timers, so it begins only with two and a half minutes left before they could tick.
 to_next_tick=$((300 - $(date +%s) % 300))
-((to_next_tick >= 120)) || sleep "$to_next_tick"
+((to_next_tick >= 150)) || sleep "$to_next_tick"
 maintenance="ekklesia-service-0f3c2a1b-maintenance"
 slot_file="$work/ekklesia-backup-share/service/maintenance"
 installer service //127.0.0.1/backups "${installation}; compose_up postgres-again postgres" >/dev/null 2>&1 ||
@@ -1039,6 +1039,45 @@ systemctl start "${maintenance}.service" || fail "a second tick failed."
 [[ "$(sed -n 's/^run=//p' "$status_file")" == "$ticked" ]] || fail "a second tick ran the night again."
 pass "a tick runs the night's backup under systemd and records the night; the next tick finds nothing due"
 
+# "Back up now" (ADR 0167 §13): what the API puts in `asked` has the path unit start the same service at once.
+# Two people ask at the same moment, and a third while that backup runs: it is one backup.
+requests="$work/ekklesia-backup-share/service/backup-requests"
+report="$work/ekklesia-backup-share/service/report/installation-report.json"
+ask_for_a_backup() { install -o 1000 -g 1000 -m 600 /dev/null "$requests/asked/$1" || fail "a backup could not be asked for."; }
+under_way() { jq -e '.backups.runs.startedAt' "$report" >/dev/null 2>&1; }
+systemctl is-enabled --quiet "${maintenance}.path" && systemctl is-active --quiet "${maintenance}.path" ||
+  fail "what listens for the Dashboard's request is not enabled and active."
+[[ "$(systemctl show -p FragmentPath --value "${maintenance}.path")" == "/etc/systemd/system/${maintenance}.path" &&
+  "$(systemctl show -p StartLimitIntervalUSec --value "${maintenance}.service")" == 0 ]] ||
+  fail "the path unit is not the installation's alone, or its service could be asked for too often to start."
+[[ -f "$requests/told/ready" && "$(stat -c '%a %u' -- "$requests/asked")" == "700 1000" &&
+  "$(stat -c '%a %u:%g' -- "$requests/told")" == "750 0:1000" ]] ||
+  fail "the Dashboard is not told that it can ask, or its directories are not as they should be."
+asked_since="$(date +%s)"
+ask_for_a_backup one
+ask_for_a_backup two
+for _ in $(seq 1 600); do ! under_way || break; sleep 0.1; done
+under_way || fail "the backup that was asked for did not start: $(journalctl -u "${maintenance}.service" --no-pager -o cat | tail -n 30)"
+# In this order: at every moment one of the two says it.
+for _ in $(seq 1 50); do [[ -e "$requests/told/request" ]] || break; sleep 0.1; done
+[[ ! -e "$requests/told/request" ]] || fail "the request is still told of once its backup is under way."
+ask_for_a_backup three
+for _ in $(seq 1 1200); do
+  under_way || [[ "$(systemctl show -p ActiveState --value "${maintenance}.service")" != inactive ]] || break
+  sleep 0.1
+done
+asked_run="$(sed -n 's/^run=//p' "$status_file")"
+[[ "$asked_run" != "$ticked" ]] && grep -qx 'result=succeeded' "$status_file" ||
+  fail "the backup that was asked for was not made: $(cat "$status_file")"
+[[ -z "$(ls -A "$requests/asked")" && ! -e "$requests/told/request" ]] || fail "a request is left after its backup."
+# The path unit looks again once the service has ended.
+sleep 2
+[[ "$(journalctl -u "${maintenance}.service" --since "@${asked_since}" --no-pager -o cat | grep -c '^Backed up: run ')" == 1 &&
+  "$(sed -n 's/^run=//p' "$status_file")" == "$asked_run" && "$(slot backup)" == "$now_slot" ]] ||
+  fail "three requests did not make one backup, or it was taken for a night's: $(cat "$slot_file")"
+ticked="$asked_run"
+pass "what is asked for in the Dashboard starts the nightly's own service at once, three requests make one backup, and the night's still comes"
+
 # While the instance's lock is held, a due tick does nothing, and leaves the night for the next tick.
 night_missed
 flock "$work/etc/.service.lock" systemctl start "${maintenance}.service" || fail "a tick while the lock was held failed."
@@ -1078,12 +1117,14 @@ pass "the next tick reruns nothing and clears the unit's failure, and status sti
 # Removing them stops the timer and removes both units and the claim.
 installer service //127.0.0.1/backups 'remove_maintenance_units' >/dev/null 2>&1 || fail "the timer could not be removed."
 [[ ! -e "/etc/systemd/system/${maintenance}.timer" && ! -e "/etc/systemd/system/${maintenance}.service" &&
+  ! -e "/etc/systemd/system/${maintenance}.path" && ! -e "$requests/told/ready" &&
   ! -e "$work/etc/service/backup/maintenance-units" && ! -e "$runner" ]] || fail "the timer's units, claim or runner remain."
 [[ ! -e "/etc/systemd/system/${anchors_unit}.timer" && ! -e "/etc/systemd/system/${anchors_unit}.service" &&
   ! -e "$work/etc/service/backup/anchors-units" ]] || fail "the anchors' units or claim remain."
 [[ ! -e "/etc/systemd/system/${claims_unit}.timer" && ! -e "/etc/systemd/system/${claims_unit}.service" &&
   ! -e "$work/etc/service/backup/claims-units" ]] || fail "the claims' units, or the record of them, remain."
 ! systemctl is-active --quiet "${maintenance}.timer" || fail "the removed timer is still active."
+! systemctl is-active --quiet "${maintenance}.path" || fail "what listened for the Dashboard's request is still active."
 ! systemctl is-active --quiet "${anchors_unit}.timer" || fail "the removed anchors' timer is still active."
 ! systemctl is-active --quiet "${claims_unit}.timer" || fail "the removed claims' timer is still active."
 pass "removing the timer stops it and removes its units and claim"

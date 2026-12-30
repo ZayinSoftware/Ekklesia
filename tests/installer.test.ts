@@ -1115,6 +1115,9 @@ describe("the installer's first use (ADR 0102 §8, S2b)", () => {
       'seen="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf "%Ts")" || exit 1',
       'find "$1" -mindepth 1 -maxdepth 1 -name "*.alive" ! -name "$2.alive" -printf "%Ts\\n" || exit 1',
       'there="$(find "$1" -mindepth 1 -maxdepth 1 -name "$2.alive" -printf x)" || exit 1',
+      // take_backup_requests: what the Dashboard asked for (ADR 0167 §13), as with the modules' below.
+      '[[ -n "$(find "$(backup_asked_directory)" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]] || return 0',
+      'find "$(backup_asked_directory)" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} + 2>/dev/null',
       'found="$(find "$1" -mindepth 1 -maxdepth 1 -type f -print 2>/dev/null)" || return 1',
       // keys_places: the keys repositories' places.
       "found=\"$(find \"$1\" -mindepth 1 -maxdepth 1 -name 'ekklesia*' -printf '%f\\n' 2>/dev/null)\" || return 1",
@@ -1365,29 +1368,34 @@ function withMailDirectory(golden: string, instances: readonly string[]): string
 }
 
 /**
- * What modules added in the Dashboard give `api` (ADR 0143): where it asks, which it may write, and where
- * it is told, which it may only read. Applied to golden output from before it, with the report mount
- * already added (withReportMount), once for each instance's `api` and to nothing else.
+ * What the Dashboard's requests give `api`, for modules (ADR 0143) and for a backup now (ADR 0167 §13):
+ * where it asks, which it may write, and where it is told, which it may only read. Applied to golden
+ * output from before them, with the report mount already added (withReportMount), once for each instance's
+ * `api` and to nothing else.
  */
-function withModuleRequests(golden: string, count: number): string {
+function withRequests(golden: string, count: number): string {
   const api =
     /^( {2}api:\n(?: {4}.*\n)*? {4}environment:\n {6}EKKLESIA_INSTALLATION_REPORT_FILE: .*\n(?: {6}.*\n)*)( {4}volumes:\n {6}- type: bind\n {8}source: <work>\/state\/([a-z]+)\/report\n(?: {6,}.*\n)*)/gmu;
   expect(golden.match(api) ?? []).toHaveLength(count);
+  const mounts = (instance: string, name: string) => [
+    "      - type: bind",
+    `        source: <work>/state/${instance}/${name}/asked`,
+    `        target: /run/ekklesia/${name}/asked`,
+    "        bind:",
+    "          create_host_path: false",
+    "      - type: bind",
+    `        source: <work>/state/${instance}/${name}/told`,
+    `        target: /run/ekklesia/${name}/told`,
+    "        read_only: true",
+    "        bind:",
+    "          create_host_path: false",
+  ];
   return golden.replaceAll(
     api,
     (_, environment: string, volumes: string, instance: string) =>
-      `${environment}      EKKLESIA_MODULE_REQUESTS_DIR: /run/ekklesia/module-requests\n${volumes}${[
-        "      - type: bind",
-        `        source: <work>/state/${instance}/module-requests/asked`,
-        "        target: /run/ekklesia/module-requests/asked",
-        "        bind:",
-        "          create_host_path: false",
-        "      - type: bind",
-        `        source: <work>/state/${instance}/module-requests/told`,
-        "        target: /run/ekklesia/module-requests/told",
-        "        read_only: true",
-        "        bind:",
-        "          create_host_path: false",
+      `${environment}      EKKLESIA_MODULE_REQUESTS_DIR: /run/ekklesia/module-requests\n      EKKLESIA_BACKUP_REQUESTS_DIR: /run/ekklesia/backup-requests\n${volumes}${[
+        ...mounts(instance, "module-requests"),
+        ...mounts(instance, "backup-requests"),
         "",
       ].join("\n")}`,
   );
@@ -1411,10 +1419,10 @@ describe("an installation made before S3a, re-run by this installer (ADR 0102 S3
     // Three differences are intended, and are the only ones allowed, each applied here rather than by
     // editing golden.txt, so the evidence stays exactly what that installer printed: `migrate`'s and
     // `api`'s report mount, with the setup's directory for `api` (withReportMount), what `api` asks of
-    // the server for modules (withModuleRequests), and Dashboard mail's host directory in compose.env (withMailDirectory).
+    // the server (withRequests), and Dashboard mail's host directory in compose.env (withMailDirectory).
     const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
     expect(stdout).toBe(
-      withMailDirectory(withModuleRequests(withReportMount(golden, 2), 2), ["main", "main"]),
+      withMailDirectory(withRequests(withReportMount(golden, 2), 2), ["main", "main"]),
     );
   });
 });
@@ -1435,12 +1443,10 @@ describe("an installation made with an existing proxy by S3a part 1, re-run by t
     // have its networking record, its ingress network, its proxy's routes, or its steps' inputs changed
     // by the next run. The differences allowed are `migrate`'s and `api`'s report mount, with the setup's
     // directory for `api` (withReportMount), what `api` asks of the server for modules
-    // (withModuleRequests), and Dashboard mail's host directory in compose.env (withMailDirectory), once
+    // (withRequests), and Dashboard mail's host directory in compose.env (withMailDirectory), once
     // for each instance.
     const golden = await readFile(path.join(fixture, "golden.txt"), "utf8");
-    expect(stdout).toBe(
-      withMailDirectory(withModuleRequests(withReportMount(golden, 2), 2), ["x", "m"]),
-    );
+    expect(stdout).toBe(withMailDirectory(withRequests(withReportMount(golden, 2), 2), ["x", "m"]));
   });
 });
 

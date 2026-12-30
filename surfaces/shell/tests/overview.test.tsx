@@ -80,6 +80,7 @@ async function render(
       Response.json({ editable: true, revision: null, settings: null, ...it.mail }),
     "/api/v1/installation/system": () =>
       Response.json({
+        backupNow: { offered: false },
         backups: it.backups,
         certificates: { state: "ok" },
         channel: "release",

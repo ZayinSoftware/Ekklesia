@@ -1,5 +1,6 @@
 import type { ModuleRuntimeState, ModuleSecretSource } from "@ekklesia/contracts";
 import type { AuthorizationPlatformOwnerPort } from "@ekklesia/core/authorization";
+import type { BackupRefusal, BackupRequests } from "@ekklesia/core/backup";
 import {
   type BuildIdentity,
   describeBuildIdentity,
@@ -33,6 +34,8 @@ import { requirePlatformOwner } from "./platform-owner-gate.js";
  *   Doctor's own checks and reduced to a state and a date (`installationSystemSummary`). The report is
  *   read on each request, so it is as current as the installer's last record of it. Without one, as in
  *   a manual deployment, both say they are not reported.
+ * - **A backup that was asked for** (ADR 0167 §13): whether this server makes one when it is asked, and, until
+ *   one begins, that it waits, or why it was refused.
  *
  * Only fixed states, dates, versions and module names leave here: no reason, path, run identifier or
  * caught error, so the Dashboard owns every word it shows.
@@ -56,6 +59,16 @@ export interface InstallationSystemResponse extends InstallationSystemSummary {
   readonly modules: readonly InstallationSystemModuleView[];
   /** Whether this server can open the guided setup from here (ADR 0135 §8). */
   readonly setup: boolean;
+  readonly backupNow: InstallationSystemBackupNow;
+}
+
+/** "Back up now" (ADR 0167 §13), which `installation-backup-routes.ts` asks for. */
+export interface InstallationSystemBackupNow {
+  /** Whether this server makes one when it is asked. */
+  readonly offered: boolean;
+  /** Since when one that was asked for has not begun. */
+  readonly waitingSince?: string;
+  readonly refused?: BackupRefusal;
 }
 
 export interface CreateInstallationSystemRoutesOptions {
@@ -74,8 +87,23 @@ export interface CreateInstallationSystemRoutesOptions {
   };
   readonly moduleStorage: ModuleStorageAvailability;
   readonly setup: Pick<SetupOpener, "listens">;
+  readonly backupRequests: Pick<BackupRequests, "listens" | "state">;
   /** For tests: the clock the report's dates are judged against. */
   readonly now?: () => Date;
+}
+
+async function readBackupNow(
+  requests: CreateInstallationSystemRoutesOptions["backupRequests"],
+): Promise<InstallationSystemBackupNow> {
+  if (!(await requests.listens())) {
+    return { offered: false };
+  }
+  const request = await requests.state();
+  return {
+    offered: true,
+    ...(request.state === "waiting" ? { waitingSince: request.since } : {}),
+    ...(request.state === "refused" ? { refused: request.reason } : {}),
+  };
 }
 
 function compareText(left: string, right: string): number {
@@ -129,6 +157,8 @@ export function createInstallationSystemRoutes(
     } catch {
       return c.json({ code: "INSTALLATION_SYSTEM_READ_FAILED" }, 503);
     }
+    // Before the report, which says that a backup is under way before the request for it is gone.
+    const backupNow = await readBackupNow(options.backupRequests);
     // The reader never throws for a missing, unusable or unreadable report: each is a reading. Anything
     // else it could throw is read as a report that can't be used, never as one that is fine.
     const reading: InstallationReportReading = await options
@@ -137,6 +167,7 @@ export function createInstallationSystemRoutes(
     return c.json(
       {
         ...installationSystemSummary(reading, now()),
+        backupNow,
         channel: options.build.channel,
         modules,
         setup: await options.setup.listens(),
