@@ -11,6 +11,8 @@
   to §6), and the audit worker learns the door.
 - Amended by [0153](0153-a-database-user-for-each-module.md) §6 (2026-12-28): a change of modules also makes, or
   closes, the module's own database user, and an undone change hands the tables back to it.
+- Amended by [0167](0167-changes-reach-the-backup-within-seconds.md) §12 (2026-12-30), once it is built: a change
+  of modules is marked in the copy of changes, so that a restore never lands in the middle of one.
 - Date: 2026-12-26
 - Amends:
   - [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) rule 9 and ROADMAP §23: when
