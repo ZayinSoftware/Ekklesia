@@ -48,6 +48,7 @@ in_place_volume_digest() { sha256sum <"$WORK/volume-$1" | awk '{ print $1 }'; }
 in_place_volume_empty() { : >"$WORK/volume-$1"; }
 in_place_volume_copy() { cp -- "$WORK/volume-$1" "$WORK/volume-$2"; volume_copied="$(in_place_volume_digest "$2")"; }
 update_modules_kept="$state_directory/update-offer/modules"
+release_work="$WORK/release-work"; mkdir -p -- "$release_work"
 modules_for "$update_modules_kept" "$WORK/next" ${NEXT_REVISION} ${NEXT}
 `;
 
