@@ -364,10 +364,10 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
 ### 10. After a restore
 
 - **Restoring after a disaster needs no keyholder.** It needs the kit, as today.
-- **A restored backup never brings back an authority that ended.** What two keyholders decided is numbered, signed, and in the copy off the
-  server before it counts as done (0155 §11). Before anybody can sign in, Ekklesia applies again what the backup doesn't know: administrators
-  and keyholders who ended, sign-ins, keys and pages that were replaced, marks, the name, lowered or raised protections, and what was
-  destroyed. No new yes is needed for that.
+- **A restored backup never brings back an authority whose end was safe for a restore** (below). An end that wasn't yet can be missing, and the
+  page never says otherwise. What two keyholders decided is numbered, signed, and in the copy off the server before it counts as done (0155
+  §11). Before anybody can sign in, Ekklesia applies again what the backup doesn't know: administrators and keyholders who ended, sign-ins,
+  keys and pages that were replaced, marks, the name, lowered or raised protections, and what was destroyed. No new yes is needed for that.
 - **The history only grows.** What came after the backup is added from the copy. It isn't replaced by the older one.
 - **Who counts as a keyholder has to be shown, both ways** (0160 §4): that they were one, and that nothing has ended it since. Only a place
   off the server (0155 §11) shows that, and only when all of this holds:
@@ -376,11 +376,11 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
     (0155 §11).
 - **What gives authority, lowers a protection or destroys counts only once it is in every place that is set up,** read back. While one can't be
   reached, nothing of that kind happens.
-- **What takes authority away is *in effect here* at once:** an administrator's end or pause, a key on hold, the key of a keyholder who is
-  being replaced, and giving up one's own administration. From that second nobody can do anything with it on this server, whether a place can
+- **What takes authority away is *in effect here* at once:** an administrator's end or pause, a key on hold, the key of a keyholder whom two
+  others replace, and giving up one's own administration. From that second nobody can do anything with it on this server, whether a place can
   be reached or not. **It is done only when it is *safe for a restore*,** which is when every place has it. Until then the page says that it
   isn't yet, and why, and nothing else of §2 is carried out, except to take more away. That exception holds wherever this section says that
-  nothing protected changes.
+  nothing protected changes. A change that was on its way at that moment is stopped, and is void unless every place had it before.
 - **Why that proves it.** Whatever was reported as done is in the place. When the old server stopped doesn't matter, and nobody's word for it
   counts.
 - **What can be missing** is an end that was in effect here and not safe for a restore when the server was lost. Whoever asked for it was told
@@ -391,7 +391,7 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
   three that is two, and never fewer than two), and that counts after 30 days.
 - **Only one installation can go on from there, as long as the places can be reached.** A restore takes over by writing the next number into
   each place, and a place gives each number once. What the old installation had brought into every place before that is included. What it
-  hadn't can't take effect any more, except what takes authority away, and that in the old one only. If two restores begin at once, the one
+  hadn't is void on both sides, except what takes authority away, which stays in effect in the old one. If two restores begin at once, the one
   that comes second stops. **Until a restore has every place that is set up, nothing protected changes in it.** A trial of a restore only
   reads. It takes nothing over, and nobody counts in it.
 - **A place that is gone for good is the one exception** *(decided by the maintainer, 2026-12-30, 20:50 UTC)*, for a restore and for a server

@@ -290,16 +290,28 @@ managers](https://developers.google.com/identity/passkeys/supported-environments
   go on without it. That counts after 30 days, and only if it hasn't answered until then. Any keyholder can stop it until then. The request
   says what it means if the place is only out of sight (0162 §10). More than half, because two such groups always share somebody: a second
   installation can go on only if that person says yes twice. If it answers later, it gets the entry first.
-- **What takes authority away has another order:** an administrator's end or pause, a key on hold, the key of a keyholder who is being
-  replaced, and giving up one's own administration, which needs nobody's yes (0162 §3).
+- **What takes authority away has another order:** an administrator's end or pause, a key on hold, the key of a keyholder whom two others
+  replace, and giving up one's own administration, which needs nobody's yes (0162 §3). Whoever leaves and agrees to who comes next keeps their
+  key until that one counts. Where a request does both, the end is an entry of its own and comes first.
   1. **In effect here:** one transaction in the database, with the yeses where any are needed. From its commit on, the person or the key is
      refused in every check, open sessions and open requests included.
   2. It gets the next number and goes into every place, before anything else does. It is tried again until it is there.
   3. **Safe for a restore,** and done, once it was read back from every place. Until then the page says "in effect here, not safe for a restore
      yet: the storage hasn't answered since 14:03", and nothing that gives, lowers or destroys is carried out for anybody. More can be taken
      away, here and wherever §6 says that nothing protected changes.
-- A change whose number is already in a first place goes on before it: it was agreed before. A yes that isn't in any place yet no longer counts
-  once its key is on hold.
+- **A change that is on its way when an end takes effect here** is stopped, whatever it is. Changes go one by one, so there is one at most, and
+  it is in some places and not yet in others. Nothing of it is carried out. The process writes **"void"** under its number into each place that
+  lacks it. A place gives a number once, so the places decide:
+  - **One takes the "void":** the change counts nowhere, though another place has it. One "void" is stronger than the change in all the others,
+    for this server and for every restore. Whoever still wants the change asks again, once the end is safe for a restore, with new yeses.
+  - **Each of them has the change after all:** then it had counted before the end. It comes first in the row and the end after it. It is
+    carried out once the end is safe for a restore, together with the end, so it brings nothing back that the end took.
+  - **One can't be reached, and none has taken the "void":** the change stays open, and isn't carried out until that is settled.
+
+  The end takes the next number after that. Finishing the earlier number never waits for a yes, and never uses one again.
+- **An end is never void.** One place that has it is enough for it to hold in a restore, and the others get it from there.
+- **Each sign of life says up to which number every place has everything.** A change that gives, lowers or destroys is called done only once
+  each place has that too. So whichever place is left shows it, and nothing that was called done can turn out to be void.
 - **If a newer generation has taken the places meanwhile,** the old installation can't bring its ends there. It shows them as in effect here
   only, and says that they have to be asked for again in the new one.
 - After each change of the list every keyholder gets it by mail, with its signatures.
@@ -340,8 +352,9 @@ it. The restored one can't know of it, so it says from when on something can be 
 
 - **Everybody on the list is told at once and asked.** An end is asked for again in the usual way. One key alone agrees to nothing.
 - **An administrator's authority over the church rests** until two keyholders who count confirm them by name, once. Everyday work goes on.
-- **Unless it is shown that nothing is missing.** 0177 says how, for every kind of withdrawal. What its recorder in the building or the old
-  server's disk shows is taken over, because it only takes away. Neither ever shows who is a keyholder.
+- **Unless it is shown that nothing is missing.** 0177 says how, for every kind of withdrawal, and when one question to two keyholders is
+  enough for all administrators together. What its recorder in the building or the old server's disk shows is taken over, because it only takes
+  away. Neither ever shows who is a keyholder.
 
 ### Taking over
 
@@ -350,14 +363,19 @@ which number it has read. Every later entry is signed with the key of its genera
 
 1. **One place after the other, in the order in which the list names them,** the restore reads to the end and writes its entry as the next number.
    If the old installation was faster, it reads what came and takes the number after that. If another restore was, it stops there.
-2. **What stands before its entry in a place it has taken, with two right yeses, is included.** Whatever had counted is in every place, so it is
-   in this one, before the entry. What isn't there can't count any more: the place gives the old installation no number that would come before,
-   and an entry of an older generation after a newer one has begun is ignored and shown as a finding.
+2. **A change counts if every place had it, with two right yeses, before the restore's entry.** Only the last one before it can be in some
+   places and not in others. Under its number the restore writes "void" into each place that lacks it, as in §5. If the old installation was
+   faster there, the change is in every place and is included. If not, it counts nowhere, and the old one can't finish it: the place refuses it
+   the number. Whoever asked for it is told and asks again. While such a place can't be reached the change is open, and nothing of it is
+   carried out. An end isn't void: it holds, and is copied to the places that lack it. An entry of an older generation after a newer one has
+   begun is ignored and shown as a finding.
 3. **It is complete when its entry is in every place that is set up.** Then it writes one more into each, which says what it begins with: the
-   list, and everything that was included. From there on it can carry out protected changes, and only it.
+   list, everything that was included, and what is void. From there on it can carry out protected changes, and only it.
 4. **Until then** it shows who counts, from a place that is complete in the sense above, and everyday work goes on. No protected change is
    carried out, except to go on without a place that is gone (§5): more than half of the keyholders, and 30 days without an answer from it.
 
+- **If a place is given up as gone** (§5) while a change is open, that change is void. The request says so, and the list from before it
+  decides. A change that was called done is never open.
 - **The old installation,** if it still runs, is refused the next number in the first place that was taken. It can't finish the change it was
   in the middle of, nor begin another. It reads why, says "taken over on …", and carries out nothing protected from then on. It can't go on
   without that place either: the place answers.
@@ -403,10 +421,17 @@ test fails for one that isn't.
      first thing in it, in their order. The server is lost before that: the restored one names the time, asks everybody on the list, and the
      administrators' authority rests until two keyholders confirm them. With the recorder of 0177 at hand the end is in effect again without a
      question;
-   - **taking over in the middle of a change:** the old installation is stopped, and continued, at each step: before its first place, between two
-     places, after the last one and before the database, after the database, while a restore takes over between any two of these. Each time
-     the change is in the new generation, or it takes effect nowhere, and the old one carries out nothing afterwards. The same with a key
-     put on hold in place of the change;
+   - **an end in the middle of a change:** somebody is to become an administrator, and that is in the first of two and of three places. Then a
+     key that agreed to it is put on hold, or whoever asked for it is ended, or somebody quite different is. Each time: nothing of the change
+     is carried out from then on; the next place takes the "void", and the person is no administrator here and in no restore, from whichever
+     place; or the change was in the last place already, and then it is carried out after the end is safe, and the end still holds. The same
+     with a church's name and with a lowered protection. The place is away and answers again, before and after a restart. The server stops
+     after each single step, and is restored from the first place alone, from the second alone, and from all: never does what was stopped take
+     effect, and never does what the end took come back once the end was safe;
+   - **taking over in the middle of a change:** the old installation is stopped, and continued, at each step: before its first place, between
+     two places, after the last one and before the database, after the database, while a restore takes over between any two of these. Each time
+     the change was in every place and is in the new generation, or it is void on both sides, and the old one carries out nothing afterwards.
+     The same with a key put on hold in place of the change, which stays in effect on the old one;
    - **two restores at once,** from the same backup, with every order in which they reach two and three places: exactly one is complete. With
      each reaching only a place the other can't: neither is, and after 30 days only the one to which more than half agreed;
    - **two overlapping groups of more than half, one on each side, with one person in both:** the request on each side names the limit, one keyholder
