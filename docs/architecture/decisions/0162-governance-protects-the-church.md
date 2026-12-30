@@ -220,8 +220,8 @@ Telling the person doesn't prevent it, and neither does a wait. So the two are p
   service is needed. Several keys of one person are one person.
 - **The printed page** agrees to nothing, opens no backup and signs nobody in. It only helps that same person to a new key, together with
   somebody else.
-- **Two different keyholders agree to each protected change.** One needs more than half of them: to go on without a place that is gone (§10). A keyholder who asks for it on the keyholders' page gives the first yes with
-  it. An administrator who asks in the Dashboard gives none.
+- **Two different keyholders agree to each protected change.** One needs more than half of them: to go on without a place that is gone (§10). A
+  keyholder who asks for it on the keyholders' page gives the first yes with it. An administrator who asks in the Dashboard gives none.
 - **Who would gain by it doesn't count:** nobody agrees to their own administration, or for somebody they are linked to. Who gives up
   something of their own may count.
 - **No answer isn't a yes,** however long it takes. Until both have agreed everything stays as it was. A request ends after 7 days.
@@ -380,7 +380,8 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
   others replace, and giving up one's own administration. From that second nobody can do anything with it on this server, whether a place can
   be reached or not. **It is done only when it is *safe for a restore*,** which is when every place has it. Until then the page says that it
   isn't yet, and why, and nothing else of §2 is carried out, except to take more away. That exception holds wherever this section says that
-  nothing protected changes. A change that was on its way and not carried out at that moment is void.
+  nothing protected changes. A change that wasn't marked as complete at that moment is void. One that was comes before the end, and is carried
+  out only once the end is safe.
 - **Why that proves it.** Whatever was reported as done is in the place. When the old server stopped doesn't matter, and nobody's word for it
   counts.
 - **What can be missing** is an end that was in effect here and not safe for a restore when the server was lost. Whoever asked for it was told

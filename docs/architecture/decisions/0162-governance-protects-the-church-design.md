@@ -245,9 +245,9 @@ settings work all along. Where somebody else can confirm, no keyholder is asked.
    - the signature is right, and the challenge is this change's digest, made again from the database;
    - `ends` isn't over.
 4. The yes is stored with its whole answer, so anybody can check it later, a restore too.
-5. With the second yes the change is on its way: announced, completed, carried out (§5). At the second and at the third step all of 3 is done
-   again for **both** yeses, under a lock on the head and the target. The third one carries the change out, writes the audit entries and marks
-   the id as used, in one transaction. What takes authority away goes the other way round: here first (§5).
+5. With the second yes the change is on its way: announced, completed, carried out (§5). Before it is completed all of 3 is done again for
+   **both** yeses, under a lock on the head and the target. Carrying it out uses no yes any more: one transaction writes what was completed and
+   the audit entries, and marks the id as used. What takes authority away goes the other way round: here first (§5).
 
 - **An administrator's request** carries no yes. **A keyholder's own** is made on the keyholders' page and is the first one.
 - A synced passkey has no counter that means anything. One that goes backwards is recorded and stops nothing.
@@ -284,19 +284,22 @@ managers](https://developers.google.com/identity/passkeys/supported-environments
 - **Order of a change:**
   1. **Announced:** checked, written into every place that is set up, one after the other in the order of the list, and read back from each.
   2. **Completed:** a transaction under the lock on the head checks everything again and signs a **completion mark.** The mark goes into every
-     place in the same order, and is read back from each.
-  3. **Carried out:** a second transaction under the same lock carries the change out in the database. Only now it is called done.
+     place in the same order, and is read back from each. **It is the one point that decides:** a change with a mark counts, for this server
+     and for every restore, and nothing makes it void any more.
+  3. **Carried out:** once every place has the mark, a second transaction under the same lock carries the change out in the database. Only now
+     it is called done.
 
   If a place refuses a number, the process reads what stands there first. If the server stops in between, it goes on from what the places have.
-  **Without its mark a change counts nowhere,** however many places have it and however recent they are.
+  **Without its mark a change counts nowhere,** however many places have it and however recent they are. It is the same for all seven things,
+  the list of the keyholders included.
 - **The history is what is settled,** and nothing else: completion marks, ends, and what each generation begins with (§6). Each of these is
   signed with its generation's key, the first of which stands in the first list, and names the digest of **the settled entry before it,** not
-  of whatever stands before it in that place. A mark also names the digest of its change. An end also names the change that it makes void, and
-  follows on what was settled before that one, as if its mark had never been. So two places can differ in what was only announced and still
-  show the same history, digest by digest. Nothing in a place is ever rewritten.
+  of whatever stands before it in that place. A mark also names the digest of its change. An end also names the change that it makes void, if
+  one was only announced. So two places can differ in what was only announced and still show the same history, digest by digest. Nothing in a
+  place is ever rewritten.
 - **One function reads it,** for the running server, a restore and the verifier. It takes what is settled from every place that can be read,
-  puts it in the order of the digests, leaves out a mark whose change an end has made void, and shows what is left over as "never counted". Any
-  other two entries that follow the same one are a contradiction (§6).
+  puts it in the order of the digests, and shows what is left over as "never counted". Two entries that follow the same one are a contradiction
+  (§6).
 - **The head** is one row in the database. Three transactions lock it for a moment: the one that signs a mark, the one that carries a change
   out, and the one by which an end takes effect. Nobody holds it while something is written to a place. So there is one order among the three,
   and it decides, not when something arrives in a place.
@@ -309,20 +312,20 @@ managers](https://developers.google.com/identity/passkeys/supported-environments
   replace, and giving up one's own administration, which needs nobody's yes (0162 §3). Whoever leaves and agrees to who comes next keeps their
   key until that one counts. Where a request does both, the end is an entry of its own and comes first.
   1. **In effect here:** one transaction under the lock on the head, with the yeses where any are needed. From its commit on, the person or the
-     key is refused in every check, open sessions and open requests included. **If a change is on its way and not carried out yet, the same
-     transaction makes it void,** whatever it is.
-  2. It goes into every place, before anything else does. It is tried again until it is there.
+     key is refused in every check, open sessions and open requests included. **A change that is on its way and has no mark yet is made void by
+     the same transaction,** whatever it is.
+  2. It goes into every place, before anything else but the mark that it follows. It is tried again until it is there.
   3. **Safe for a restore,** and done, once it was read back from every place. Until then the page says "in effect here, not safe for a restore
      yet: the storage hasn't answered since 14:03", and nothing that gives, lowers or destroys is carried out for anybody. More can be taken
      away, here and wherever §6 says that nothing protected changes.
-- **What an end has made void stays void:**
-  - No mark is signed for it from then on, and it isn't carried out, also not where its mark was signed a moment before.
-  - A write that was held up on its way may arrive in a place late, even after the end. It is an announcement without a mark, or a mark that
-    the end names. Neither counts for anything.
-  - Its yeses are used up. Whoever still wants the change asks again once the end is safe for a restore, with new ones.
-  - What was carried out before the end is over, and the end comes after it.
+- **A change that an end met on its way:**
+  - **Without a mark** it is void. No mark is ever signed for it, because the signing takes the same lock and sees the end. A write of it that
+    was held up may arrive in a place late, even after the end. It is an announcement without a mark, and counts for nothing. Whoever still
+    wants it asks again once the end is safe for a restore, with new yeses.
+  - **With a mark** it was complete before the end: every place had it, and both yeses held. So it comes first, in every place and in each
+    restore, and the end follows on it. It is carried out only once the end is safe for a restore, in one transaction with what the end took,
+    so it brings nothing back. If a key was put on hold that had agreed to it, everybody on the list is told which change that was.
 - **An end is never void.** One place that has it is enough for it to hold in a restore, and the others get it from there.
-- **Each sign of life names the last change that was carried out.**
 - **If a newer generation has taken the places meanwhile,** the old installation can't bring its ends there. It shows them as in effect here
   only, and says that they have to be asked for again in the new one.
 - After each change of the list every keyholder gets it by mail, with its signatures.
@@ -364,9 +367,7 @@ it. The restored one can't know of it, so it says from when on something can be 
 - **Everybody on the list is told at once and asked.** An end is asked for again in the usual way. One key alone agrees to nothing.
 - **An administrator's authority over the church rests** until two keyholders who count confirm the administrators, once and all together.
   Everyday work goes on.
-- **A completed change that no sign of life names as carried out waits for the same two,** because an end may have stopped it. Only a change of
-  the list counts by its mark: who may agree has to be certain, and one key alone agrees to nothing.
-- **Only a proof of the end makes both unnecessary** (0177): a planned stop, whose last line is in every place, or the very disk that the
+- **Only a proof of the end makes that unnecessary** (0177): a planned stop, whose last line is in every place, or the very disk that the
   server ran on last. Recorders that fell silent in the same minute are no proof, and nobody's word is.
 - **What a recorder in the building, or that disk, shows** is taken over, because it only takes away. Neither ever shows who is a keyholder.
 
@@ -389,6 +390,18 @@ which number it has read in that place. Every later entry is signed with the key
 4. **Until then** it shows who counts, from a place that is complete in the sense above, and everyday work goes on. No protected change is
    carried out, except to go on without a place that is gone (§5): more than half of the keyholders, and 30 days without an answer from it.
 
+- **What one place shows is exact about what was carried out,** because that needs the mark in every place. If the mark is there, the change
+  counts. If only the announcement is there, the change was carried out nowhere, also if a place that can't be read has the mark: then the list
+  and everything else from before it count, until that place is read or given up. Nothing protected changes in the meantime.
+- **The boundary between the two servers is the mark's number in a place that both can reach.** The lock on the head can't reach that far.
+  - **The restore's entry was first there:** the old one's mark is refused. So it never has the mark in every place, and carries out nothing.
+  - **The mark was first there:** the change is part of what the new generation begins with. The old one may have read its mark back from every
+    place and stood still before its transaction. Directly before that transaction it reads the newest number in every place again, and carries
+    out nothing if another generation has begun. If it stands still after that look too, it can still write this one change, which the new one
+    has as well. It can write nothing that the new one didn't begin with, and no second one. At its next look, within a minute, it knows that
+    it was taken over.
+  - **Without a place that both can reach** there is no such boundary. That is the limit of 0162 §10, after a place was given up, and it exists
+    nowhere else.
 - **If a place is given up as gone** (§5), the mark decides there too: a change whose mark is in one of the others counts, and one without is
   void. The request names it.
 - **The old installation,** if it still runs, is refused the next number in the first place that was taken. It can't finish the change it was
@@ -437,22 +450,30 @@ test fails for one that isn't.
      administrators' authority rests until two keyholders confirm them. With the recorder of 0177 at hand the end is in effect again without a
      question;
    - **a change that was only announced,** in one place, in some, in all: it counts in no restore, also not with a single place that is whole
-     and a minute old. With its mark in one place it counts, and the others get the mark. If no sign of life names it as carried out, it waits
-     for two keyholders, unless it changes the list;
+     and a minute old. With its mark in one place it counts, and the others get the mark;
+   - **the list itself, changed halfway:** a keyholder is replaced, with three and with two on the list. The server stops at each point below,
+     with and without a hold right after it that no place has yet, and is restored from each place alone, with the others out of reach, and
+     from all. Each time exactly one list counts, and it is the new one if and only if a place that can be read has the mark. No restore finds
+     a list that differs from what was called done, and none has fewer than two who count because of it;
    - **an end in the middle of a change:** somebody is to become an administrator. At each point (announced in the first of one, two and three
      places, announced in all, mark signed and nowhere yet, mark in the first, mark in all, carried out) a key that agreed to it is put on
-     hold, or whoever asked for it is ended, or somebody quite different is. Before "carried out" the person is no administrator here at any
-     later moment. After it the end holds. The same with the church's name and with a lowered protection. Then the server stops, and is
-     restored from each place alone and from all: what no mark completed takes effect nowhere, and nothing comes back whose end was safe;
-   - **a write that arrives late:** the announcement, and the mark, are held up and arrive after the end took effect, after the end is in that
-     place, and after the next change is done. Nothing counts by them;
+     hold, or whoever asked for it is ended, or somebody quite different is. Without a mark the person never becomes one. With it they do once
+     the end is safe, not before, and the end still holds. The same with the church's name and with a lowered protection. Then the server
+     stops, and is restored from each place alone and from all: what has no mark takes effect nowhere, and nothing comes back whose end was
+     safe;
+   - **a write that arrives late:** the announcement is held up and arrives after the end took effect, after the end is in that place, and
+     after the next change is done. Nothing counts by it. A mark that is held up is in that place before the end is, or the end isn't written
+     there;
    - **the same moment:** an end against the signing of a mark, and against carrying out, many times over: always one order, and never a change
      carried out after an end that isn't safe yet;
-   - **the next entry after such a leftover:** one place has the announcement, another one doesn't, a third has the mark too. The end, the next
-     change and a restore's beginning have the same digest in all three, and the verifier shows one history and the leftovers beside it;
+   - **the next entry after such a leftover:** one place has the announcement and another one doesn't. The end, the next change and a restore's
+     beginning name the same digest in both, and the verifier shows one history and the leftovers beside it;
    - **taking over in the middle of a change:** the old installation is stopped, and continued, at each of the same points, while a restore
-     takes over between any two of them. Each time the change is completed and in the new generation, or it is void on both sides, and the old
-     one carries out nothing afterwards. The same with a key put on hold in place of the change, which stays in effect on the old one;
+     takes over between any two of them. Each time the change has its mark and is in the new generation, or it is void on both sides. **In the
+     interval after the mark was read back from every place and before the transaction:** the restore takes over, completes and changes more,
+     and the old one goes on. It looks, and carries out nothing. Stopped once more between that look and the transaction, it writes this one
+     change, which the new one has, and nothing after it. The same with a key put on hold in place of the change, which stays in effect on the
+     old one;
    - **two restores at once,** from the same backup, with every order in which they reach two and three places: exactly one is complete. With
      each reaching only a place the other can't: neither is, and after 30 days only the one to which more than half agreed;
    - **two overlapping groups of more than half, one on each side, with one person in both:** the request on each side names the limit, one keyholder
