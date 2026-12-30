@@ -168,8 +168,9 @@ kinds isn't `personal`, or if the kind that holds the names doesn't say which se
 - **When openings have stopped** (0155 §11), there is no new copy. **The page that is there stays only if the entry for exactly this copy is among
   those that were copied elsewhere and checked.** Otherwise it goes with everything else, and comes back when openings do. Core looks at this for each
   visit, as 0155 asks for every release. It is the same where openings stop earlier than after 72 hours, because somebody took something back while
-  nothing outside the server answered (0177 §4). The reason for the stop is that openings pile up whose entries could die with the server. Here
-  nothing piles up: the one opening is the publication, and its entry is safe. The page can still be taken down, and then it stays away.
+  nothing outside the server answered (0177 §4). If even that can't be noted anywhere, the page closes too. The reason for the stop is that openings
+  pile up whose entries could die with the server. Here nothing piles up: the one opening is the publication, and its entry is safe. The page can
+  still be taken down, and then it stays away.
 
 ### 6. Taking a name off
 
@@ -193,15 +194,13 @@ and Core draws it anew. The public name itself opens again only by the owner (01
 
 - **What was taken back, stays taken back:** a no since the backup, and a yes that was taken back since. Both are on the list of what is taken back
   again (0167 §11).
-- **It can show everything,** as after an ordinary failure: everybody else is named as before, and nobody is asked.
-- **It can show everything but a short time,** for example after a fire: whoever could have said no in that time by themselves, through a link that
-  worked then, isn't named until they say yes to exactly this, an adult as well as a guardian. For a no that somebody told the church, the staff
-  answer (0177 §5). Everybody else is named as before.
-- **It can't show what is missing, or since when: nobody is named,** not even an adult who had been told. Each of them needs a yes of their own to
-  exactly this: through a new link, or by telling the church. A young person needs the guardian's again.
-- **Where a yes is needed, telling somebody and waiting a week isn't enough,** because somebody may have said no already, and silence can't show that.
-  The email says why it comes: "We had to restore Ekklesia, and can't know whether you said no since January 3. So your name stays off our website
-  until you say yes."
+- **The restore can prove that nothing is missing,** for example after a broken disk: everybody else is named as before, and nobody is asked.
+- **It can't: nobody is named,** not even an adult who had been told. That nobody knows of a no is no proof. Each of them needs a yes of their own to
+  exactly this, through a new link, or in person where somebody at the church recognises them (0157 §2). A young person needs the guardian's, once she
+  counts again (0169 §12). Nobody on staff can say it for them.
+- **Then telling somebody and waiting a week isn't enough,** because somebody may have said no already, and silence can't show that. The email says
+  why it comes: "We had to restore Ekklesia, and can't know whether you said no since January 3. So your name stays off our website until you say
+  yes."
 - Whoever is new after it is told as in §3. Until 0177 is built, nobody is named wherever the history's copy can't show everything.
 
 ### 7. The box on a website
@@ -223,8 +222,9 @@ their own decision describes.
   church, allowed by its hash, and holds no name.
 - **It works without the script too.** Then the whole month is there, without choosing a date or a name.
 - **It tells the website around it one thing,** its height as a number.
-- **It says `noindex` and `no-store`.** Search engines are asked to stay away, and nothing on the way keeps it. It has limits as 0161 §7 asks, and
-  they have to allow a whole church behind one Wi-Fi on a Sunday.
+- **It says `noindex` and `no-store`.** Search engines are asked to stay away, and nothing on the way keeps it. A page that stays open looks again
+  when somebody comes back to it, and once a minute (0177 §3). It has limits as 0161 §7 asks, and they have to allow a whole church behind one Wi-Fi
+  on a Sunday.
 
 ### 8. When there is nothing to show
 
@@ -293,10 +293,10 @@ Before anything is built on it, with an empty test page:
   visit. Neither gets a new copy. A no takes the first one away, and it stays away.
 - **The module** is removed, switched off, and not started because of a finding: the page is gone. While it is updated, the page stays.
 - **A restore, a move, an earlier moment:** the page is closed. Put there again, it doesn't have a name that was taken off after the backup.
-- **With a short time missing:** whoever had a link that worked then isn't named without a new yes, and everybody else is. With everything there,
-  nobody gets an email about it.
-- **With nothing that can show it:** an adult's no, a limited adult's taken back yes and a guardian's taken back yes were lost. After a new telling
-  and after seven days, and after thirty, none of them is named, nor is anybody else who hasn't said yes again.
+- **Where the restore can prove that nothing is missing,** nobody gets an email about it, and everybody else is named as before.
+- **Where it can't,** also if only a minute is missing: an adult's no, a limited adult's taken back yes and a guardian's taken back yes were lost.
+  After a new telling and after seven days, and after thirty, none of them is named, nor is anybody else who hasn't said yes again. Staff who try to
+  say it for them are refused.
 - **Neighbours:** a script that a test puts into the page reads no cookie, opens no page behind a link, and sends nothing. The Dashboard and every
   other path refuse to be framed, by an allowed website too. A website that isn't entered can't show the box.
 - **The month ends** at midnight in the church's time zone, with every job stopped, while the module is being updated, and when the clocks change.
@@ -327,7 +327,7 @@ Before anything is built on it, with an empty test page:
 - **Short names for young people only.** Rejected: the short name would then say who is young.
 - **Name everybody without telling them.** Rejected: a website reaches everybody, and the safe setting has to be the one at first (0154 §2).
 - **Wait for a yes from every adult.** Rejected: most never answer, and the page would stay empty. It holds for whoever has a limit, and after a
-  restore for whoever may have said no without anybody knowing (§6).
+  restore that can't prove that nobody said no since (§6).
 - **Close the page whenever openings have stopped.** Simpler, and without an exception to 0155 §11. Rejected: it protects nothing once the entry is
   safe elsewhere, and people would lose the roster because a storage in the building is broken.
 - **Leave it to a list of words** to find positions that say an age. Rejected: no list has all of them in every language, and "Kids' check-in" is done
