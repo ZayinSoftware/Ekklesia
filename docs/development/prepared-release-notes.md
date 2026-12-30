@@ -27,6 +27,16 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## The sign-in library's telemetry can't be switched on
+
+**For operators:** Better Auth, the library behind sign-in, can report how it is set up to an address
+given in its environment. It sends nothing unless both a switch and an address are set there, and
+Ekklesia sets neither, so this repairs no leak. Now it can't be switched on either: the server, and the
+two commands that create the first owner and reset an owner's password, ignore every
+`BETTER_AUTH_TELEMETRY…` variable. A test keeps it so when the library is upgraded. Nothing to do.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Upgrading from 0.2.13, not from 0.2.12
 
 **For operators:** an installation of 0.2.13 upgrades to this release with 0.2.13's own installer:

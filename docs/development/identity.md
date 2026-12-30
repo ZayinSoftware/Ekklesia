@@ -559,6 +559,11 @@ wrote working:
   through `console` contains SQL or bound values, only Ekklesia's sanitized identity message
   (#159; releases up to 1.7.18 also printed the raw Drizzle error). A release that brings the raw
   print back fails this test.
+- **Telemetry stays off.** `core/tests/identity-telemetry.test.ts` fails if the installed release
+  reports anything from Core's identity runtime. Its control fails if the release reports another way
+  than the test watches; then read the release's telemetry source again, and check that both halves of
+  `core/src/identity/telemetry.ts` still switch it off
+  ([Security](security.md#the-sign-in-librarys-telemetry-stays-off)).
 - **Release age.** pnpm refuses packages younger than its minimum release age. Adopting a release
   on its first day therefore needs exact-version entries under `minimumReleaseAgeExclude` in
   `pnpm-workspace.yaml`, with a comment saying why. Never exclude by package name or range.

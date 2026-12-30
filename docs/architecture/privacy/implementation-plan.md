@@ -104,7 +104,7 @@ gate below gets easier because of that.
 | --- | --- | --- |
 | 0.1 This design, `PRINCIPLES.md` §17B and the pointers to it | Done | #413, and the pull request that accepts 0154 and 0155 |
 | 0.2 **Task 56a:** shorten the network address and browser text kept with a sign-in, and delete expired sign-ins daily | Approved for 0.2.15 | Core, its own pull request, under way in its own thread |
-| 0.3 **A check that the sign-in library's telemetry stays off** | Approved for 0.2.15 | Core, its own pull request, the same |
+| 0.3 **A check that the sign-in library's telemetry stays off** | Built, for 0.2.15 | `core/tests/identity-telemetry.test.ts` |
 | 0.4 The register of outside connections, with its tests | 0154 | Core |
 | 0.5 A test that looks for forbidden words (0154 §12) in the product's texts | 0154 | Core |
 | 0.6 Module repositories point to §17B in their `CLAUDE.md` | 0154 | One small pull request each |

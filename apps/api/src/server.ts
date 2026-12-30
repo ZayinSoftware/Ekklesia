@@ -50,6 +50,7 @@ import {
   type PasswordBreachChecker,
   PasswordBreachCheckSettingError,
   passwordListStatus,
+  switchOffIdentityTelemetry,
 } from "@ekklesia/core/identity";
 import { createInstallationStore, readInstallationName } from "@ekklesia/core/installation";
 import {
@@ -1262,6 +1263,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
 }
 
 export async function main(): Promise<void> {
+  switchOffIdentityTelemetry(process.env);
   // Before anything is written: no line of the API's log, whoever writes it, carries an encrypted
   // value (ADR 0081 §12).
   guardLogStream(process.stdout);
