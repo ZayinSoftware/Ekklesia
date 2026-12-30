@@ -15,8 +15,10 @@
 #             backup had. The old server, switched on after all, stops by itself, and then takes its
 #             place again, for somebody who has nothing but the kit's printed page. Last, it is lost too,
 #             and a backup from before the new kit comes back on the second.
-#   move      A server is set up without backups, and updates itself meanwhile. Backups are set up later,
-#             from the Dashboard, then get a new recovery kit, another place, and another password there.
+#   move      A server is set up from a release of this commit, which was published as an early version as
+#             every one is so far (lab_github, as in `upgrade`). It has no backups, and updates itself
+#             meanwhile. Backups are set up later, from the Dashboard, then get a new recovery kit, another
+#             place, and another password there.
 #             Everything moves to a new server, whose power fails halfway; the move is cancelled, and the
 #             old server goes on.
 #             The new one, on again, takes nothing over. The second move brings it what was added in
@@ -234,10 +236,12 @@ no_later() {
 
 move() {
   local person="" old later_password="harbor 7, \"geese\" $(openssl rand -hex 4)"
+  # What a church has is a release. A development build is not asked whether it is an early version.
+  lab_github "$published"
   lab_reads[hope.local]=yes
   lab_server first
-  lab_code first
-  lab_setup first
+  lab_to_github first
+  lab_setup first line
   lab_person phone install --link "$lab_link" --code "$lab_shown_code" --name hope \
     --certificate /devices/phone/hope.crt &
   person=$!
@@ -268,8 +272,8 @@ move() {
   lab_person phone move --link "$old"
   lab_wait 5 "the old server is off" is_off first
   lab_server second
-  lab_code second
-  lab_setup second
+  lab_to_github second
+  lab_setup second line
   lab_person new-phone restore --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-4.pdf \
     --until "Can't reach the server" &
   person=$!
@@ -325,7 +329,7 @@ cut_off() {
   # Longer than a sign of life counts for.
   sleep 240
   in_charge "$1" grace.local
-  lab_setup "$2"
+  lab_setup "$2" line
   lab_person phone back --link "$lab_link" --code "$lab_shown_code" --kit /kits/kit-4.pdf \
     --until "The other server is still running"
   lab_run "$2" 'grep -qx old=running /var/lib/ekklesia-setup/state' </dev/null ||
