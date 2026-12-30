@@ -1,0 +1,144 @@
+import { APPEARANCE_CACHE_KEY, parseAppearanceCache } from "../browser/appearance-cache.js";
+
+/**
+ * The waiting page's only script (ADR 0152 §9). It puts this browser's light or dark in place, asks what
+ * the server does now, and goes on to the Dashboard, or to whatever address this is, once the server
+ * itself answers again.
+ *
+ * It never guesses how an update ended. It says so only when it saw the last of it: a phone that was in
+ * a pocket meanwhile loads the page again, and shows what there is.
+ */
+const NOW_PATH = "/assets/ekklesia-waiting/now";
+/** Public, and cheap: what the Dashboard asks, too, to know that the server is back. */
+const BACK_PATH = "/api/v1/installation/presentation";
+const ASK_MS = 2_000;
+const ANSWER_MS = 8_000;
+/** What was seen longer ago than this says nothing about how it ended. */
+const SEEN_MS = 15_000;
+const DONE_MS = 1_500;
+/** A screen on a wall has nobody to press the button. */
+const UNDONE_MS = 60_000;
+
+function applyAppearance(): void {
+  try {
+    const choice = parseAppearanceCache(window.localStorage.getItem(APPEARANCE_CACHE_KEY));
+    if (choice) {
+      const root = document.documentElement;
+      root.setAttribute("data-ekklesia-appearance", choice.appearance);
+      root.setAttribute("data-ekklesia-motion", choice.motion);
+      if (choice.appearance !== "system") {
+        document
+          .querySelector('meta[name="color-scheme"]')
+          ?.setAttribute("content", choice.appearance);
+      }
+    }
+  } catch {
+    // Storage blocked: as the system has it.
+  }
+}
+
+const main = document.querySelector("main");
+const said = document.querySelector('[role="status"]');
+let shown = main?.innerHTML ?? "";
+let seenAt = Date.now();
+let ended = false;
+
+function show(content: string): void {
+  if (main === null || content === shown) {
+    return;
+  }
+  const before = main.querySelector<HTMLElement>("[data-waiting]")?.dataset.said;
+  const open = main.querySelector("details")?.open ?? false;
+  main.innerHTML = content;
+  shown = content;
+  const card = main.querySelector<HTMLElement>("[data-waiting]");
+  const details = main.querySelector("details");
+  if (details !== null) {
+    details.open = open;
+  }
+  document.title = main.querySelector("h1")?.textContent ?? document.title;
+  // Another stage is told; another number of minutes isn't.
+  if (said !== null && card?.dataset.said !== before) {
+    said.textContent = card?.dataset.said ?? "";
+  }
+}
+
+function again(): void {
+  window.location.reload();
+}
+
+/** The server itself answers. */
+function back(): void {
+  ended = true;
+  const last = main?.querySelector<HTMLElement>("[data-waiting]")?.dataset.waiting;
+  const fresh = Date.now() - seenAt < SEEN_MS;
+  const ending =
+    fresh && last === "updating"
+      ? "done"
+      : fresh && (last === "undoing" || last === "stuck")
+        ? "undone"
+        : undefined;
+  const template = ending && document.querySelector<HTMLTemplateElement>(`template#${ending}`);
+  if (!template) {
+    again();
+    return;
+  }
+  show(template.innerHTML);
+  main?.querySelector("[data-open]")?.addEventListener("click", again);
+  window.setTimeout(again, ending === "done" ? DONE_MS : UNDONE_MS);
+}
+
+async function ask(path: string): Promise<Response | undefined> {
+  const stop = new AbortController();
+  const timer = window.setTimeout(() => stop.abort(), ANSWER_MS);
+  try {
+    const response = await fetch(path, {
+      cache: "no-store",
+      redirect: "error",
+      signal: stop.signal,
+    });
+    // Read whole within the same time: an answer that stops halfway is none.
+    const body = await response.text();
+    return new Response(body, { headers: response.headers, status: response.status });
+  } catch {
+    return undefined;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function look(): Promise<void> {
+  const now = await ask(NOW_PATH);
+  // The page's own server marks its answer. The API, a proxy or a tunnel answers without.
+  if (now?.ok && now.headers.has("ekklesia-waiting")) {
+    show(await now.text());
+    seenAt = Date.now();
+    return;
+  }
+  const presentation = await ask(BACK_PATH);
+  if (
+    presentation?.ok &&
+    (presentation.headers.get("content-type") ?? "").includes("application/json")
+  ) {
+    back();
+  }
+}
+
+let looking = false;
+async function lookOnce(): Promise<void> {
+  if (looking || ended) {
+    return;
+  }
+  looking = true;
+  await look().finally(() => {
+    looking = false;
+  });
+}
+
+applyAppearance();
+window.setInterval(() => void lookOnce(), ASK_MS);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") {
+    void lookOnce();
+  }
+});
