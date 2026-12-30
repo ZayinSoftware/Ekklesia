@@ -121,17 +121,24 @@ export function createServerPresence(
     known = who === viewer;
     return known || who === null;
   };
+  const tell = (): void => {
+    for (const listener of listeners) {
+      listener();
+    }
+  };
   const become = (next: ServerPresenceState): void => {
     if (state !== next) {
       state = next;
-      for (const listener of listeners) {
-        listener();
-      }
+      tell();
     }
   };
-  /** Whoever slept through the notice learns it from what answers in the server's place. */
+  /** Whoever slept through the notice learns it from what answers in the server's place, which may not be there yet
+   * when the first request fails. */
   const lookAt = (response: Response): void => {
-    updating ||= response.headers.has(WAITING_UPDATE_HEADER);
+    if (!updating && response.headers.has(WAITING_UPDATE_HEADER)) {
+      updating = true;
+      tell();
+    }
   };
   const isBack = async (): Promise<boolean> => {
     try {
@@ -139,13 +146,7 @@ export function createServerPresence(
         cache: "no-store",
         redirect: "error",
       });
-      const was = updating;
       lookAt(response);
-      if (updating && !was) {
-        for (const listener of listeners) {
-          listener();
-        }
-      }
       return response.ok;
     } catch {
       return false;
@@ -205,8 +206,8 @@ export function createServerPresence(
           throw error;
         }
         if (answeredForTheServer(response)) {
-          lookAt(response);
           wentAway(change);
+          lookAt(response);
         }
         return response;
       },
