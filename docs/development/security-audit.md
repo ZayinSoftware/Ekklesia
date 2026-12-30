@@ -1059,7 +1059,7 @@ every audited change, sign-ins included, because restore detection cannot run.
   identity row, under the privileges the row already has. No function, no trigger, no capture, and no
   digest: a change is described by its service record, `settings.identity.update` with the field
   `time-zone`, in the same transaction.
-  - **Shown with the earlier release's own code** (pre-PR `main`, `b7ac817`) by
+  - **Shown with the earlier release's own code** (pre-PR `main`, `0ad5369`) by
     `core/tests/earlier-release-0029.integration.ts`: it runs, reads and saves the church's name, seals
     and verifies this release's records, passes its role checks, and leaves the time zone alone. It
     cannot migrate (`MIGRATION_UNKNOWN_APPLIED`). Rolling forward applies nothing new and loses nothing.

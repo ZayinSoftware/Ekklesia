@@ -30,7 +30,7 @@ import {
  * loaded from `EKKLESIA_EARLIER_CORE_DIST` (its `core/dist`), run against a database this release
  * migrated through 0029 and on which the owner has set the church's time zone. Skipped when the
  * variable is unset, so CI does not need a second build; run it by building the earlier commit
- * (`b7ac817`) in a worktree and pointing the variable at it (docs/development/testing.md, *Historical
+ * (`0ad5369`) in a worktree and pointing the variable at it (docs/development/testing.md, *Historical
  * compatibility*).
  *
  * 0029 adds two columns to the church's identity row, which the earlier release already reads and
