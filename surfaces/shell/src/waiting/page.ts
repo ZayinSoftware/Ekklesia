@@ -1,5 +1,12 @@
 import { designToken, ekklesiaDesignTokenStylesheet } from "@ekklesia/design-tokens";
-import type { UndoStage, UpdateStage, WaitingState } from "./state.js";
+import {
+  STAGE_WORDS,
+  UNDO_STAGES,
+  type UndoStage,
+  UPDATE_STAGES,
+  type UpdateStage,
+  type WaitingState,
+} from "./state.js";
 
 /**
  * The page people see while this server is updated (ADR 0152 §9), made here as text: the server that
@@ -35,17 +42,6 @@ export interface WaitingPageParts {
   readonly now: number;
 }
 
-const UPDATE_STEPS: readonly (readonly [UpdateStage, string])[] = [
-  ["backup", "Making a backup"],
-  ["installing", "Installing"],
-  ["checking", "Checking"],
-];
-const UNDO_STEPS: readonly (readonly [UndoStage, string])[] = [
-  ["stopping", "Stopping"],
-  ["putting-back", "Putting back"],
-  ["checking", "Checking"],
-];
-
 const LONGER = "This is taking longer than usual.";
 
 export function escapeHtml(text: string): string {
@@ -70,11 +66,11 @@ function icon(name: keyof typeof ICONS): string {
 }
 
 /** The steps, `at` the one that runs now: one past the last when all are done. */
-function steps(names: readonly (readonly [string, string])[], at: number): string {
-  const items = names.map(([, name], index) => {
+function steps(stages: readonly (UndoStage | UpdateStage)[], at: number): string {
+  const items = stages.map((stage, index) => {
     const state = index < at ? "done" : index === at ? "now" : "next";
     const current = state === "now" ? ' aria-current="step"' : "";
-    return `<li class="step step--${state}"${current}>${icon(state)}<span>${name}<span class="hidden">: ${STEP_WORDS[state]}</span></span></li>`;
+    return `<li class="step step--${state}"${current}>${icon(state)}<span>${STAGE_WORDS[stage]}<span class="hidden">: ${STEP_WORDS[state]}</span></span></li>`;
   });
   return `<ol class="steps">${items.join("")}</ol>`;
 }
@@ -99,24 +95,22 @@ interface Card {
 }
 
 function updating(stage: UpdateStage, readyAt: number | null, now: number): Card {
-  const at = UPDATE_STEPS.findIndex(([name]) => name === stage);
   const time = remaining(readyAt, now);
   const words =
     time === LONGER
       ? LONGER
       : [time, "You can close this page."].filter((part) => part !== undefined).join(" ");
   return {
-    body: `<p>${words}</p>${steps(UPDATE_STEPS, at)}`,
-    said: `Updating. ${UPDATE_STEPS[at]?.[1] ?? ""}`,
+    body: `<p>${words}</p>${steps(UPDATE_STAGES, UPDATE_STAGES.indexOf(stage))}`,
+    said: `Updating. ${STAGE_WORDS[stage]}`,
     title: "Updating",
   };
 }
 
 function undoing(stage: UndoStage): Card {
-  const at = UNDO_STEPS.findIndex(([name]) => name === stage);
   return {
-    body: `<p>The update didn’t work. Everything saved is still there.</p>${steps(UNDO_STEPS, at)}`,
-    said: `Putting the old version back. ${UNDO_STEPS[at]?.[1] ?? ""}`,
+    body: `<p>The update didn’t work. Everything saved is still there.</p>${steps(UNDO_STAGES, UNDO_STAGES.indexOf(stage))}`,
+    said: `Putting the old version back. ${STAGE_WORDS[stage]}`,
     title: "Putting the old version back",
   };
 }
@@ -140,7 +134,7 @@ function restarting(readyAt: number | null, now: number): Card {
 // templates, which `client.ts` puts in place only after the first.
 function updated(words: string): Card {
   return {
-    body: `<p>${words}</p>${steps(UPDATE_STEPS, UPDATE_STEPS.length)}`,
+    body: `<p>${words}</p>${steps(UPDATE_STAGES, UPDATE_STAGES.length)}`,
     said: `All done. ${words}`,
     title: "All done",
   };

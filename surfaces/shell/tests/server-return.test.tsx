@@ -26,8 +26,8 @@ declare global {
 
 /**
  * People who are working while the platform is updated (ADR 0152 §10): they are told before the Dashboard goes away,
- * what they typed stays, a change that got no answer is never called saved before that is known, it is sent again
- * only when that is the same as once and for the same person, and the page is reloaded only by them.
+ * what they typed stays, a change that got no answer is never called saved before that is known, only they send it
+ * again, and only they reload the page.
  */
 
 const apiBaseUrl = "https://dashboard.example.test";
@@ -67,6 +67,11 @@ describe("a setting that saves by itself, when the server goes away", () => {
   let saves: unknown[];
   /** What the page told the owner about a failure. */
   let told: string[];
+  /** What was read of the settings after the server was back, and what happens right after it was. */
+  let reads: number;
+  let onRead: () => void;
+  /** …and right after the server said who is signed in. */
+  let onWho: () => void;
   let field: AutosavedField<string | null>;
 
   const gone = () => new Response("Bad gateway", { status: 502 });
@@ -86,14 +91,18 @@ describe("a setting that saves by itself, when the server goes away", () => {
         answers = "gone";
         return gone();
       }
+    } else if (pathname === ZONE) {
+      reads += 1;
+      const found = Response.json(stored);
+      onRead();
+      return found;
     }
-    return Response.json(
-      pathname === ZONE
-        ? stored
-        : pathname === "/api/v1/principal"
-          ? { kind: "authenticated", userId: who }
-          : {},
-    );
+    if (pathname === "/api/v1/principal") {
+      const answer = Response.json({ kind: "authenticated", userId: who });
+      onWho();
+      return answer;
+    }
+    return Response.json(pathname === ZONE ? stored : {});
   };
 
   function Page(props: { readonly config: Parameters<typeof saveTimeZone>[0] }) {
@@ -119,6 +128,9 @@ describe("a setting that saves by itself, when the server goes away", () => {
     answers = "here";
     saves = [];
     told = [];
+    reads = 0;
+    onRead = () => undefined;
+    onWho = () => undefined;
     presence = createServerPresence({ apiBaseUrl, fetch: send as unknown as typeof fetch }, TIMING);
     const { config } = presence;
     await act(async () =>
@@ -138,7 +150,12 @@ describe("a setting that saves by itself, when the server goes away", () => {
     await pass(TIMING.retryMs);
   };
 
-  it("keeps the choice, and sends it again once the server is back: twice is the same as once", async () => {
+  const NOT_SAVED = {
+    copy: { text: "The server went away before this was saved.", title: "Not saved yet" },
+    kind: "failed",
+  };
+
+  it("keeps the choice, and leaves it to the owner to send it again once the server is back", async () => {
     answers = "gone";
     await choose("America/Chicago");
     await pass(300_000);
@@ -147,9 +164,15 @@ describe("a setting that saves by itself, when the server goes away", () => {
     expect(presence.changes.state()).toBe("trying");
     expect(saves).toEqual([]);
     await comesBack();
+    await pass(60_000);
+    expect(saves).toEqual([]);
+    expect(field.value).toBe("America/Chicago");
+    expect(field.status).toEqual(NOT_SAVED);
+    expect(presence.changes.state()).toBe("none");
+    await act(async () => field.retry());
+    await pass(0);
     expect(saves).toEqual([{ revision: 1, timeZone: "America/Chicago" }]);
     expect(field.status).toEqual({ kind: "saved", revision: 2, undo: null });
-    expect(presence.changes.state()).toBe("saved");
     expect(told).toEqual([]);
   });
 
@@ -174,38 +197,132 @@ describe("a setting that saves by itself, when the server goes away", () => {
     expect(presence.changes.state()).toBe("none");
   });
 
-  it("never sends it for someone else", async () => {
+  it("neither sends nor shows it to someone else", async () => {
     answers = "gone";
     await choose("America/Chicago");
     who = "u_other";
     await comesBack();
+    await pass(60_000);
     expect(saves).toEqual([]);
-    expect(told).toEqual(["It isn't known whether the time zone was saved"]);
+    expect(reads).toBe(0);
+    expect(field.value).toBeNull();
+    expect(field.status.kind).toBe("idle");
+    expect(told).toEqual([]);
     expect(presence.changes.state()).toBe("none");
   });
 
-  it("sends only the newest of two choices, after what became of the first is known", async () => {
+  it("does neither when someone else signs in while it finds out", async () => {
+    answers = "gone";
+    await choose("America/Chicago");
+    // Kept or not, what is read by now was read for another person.
+    stored = { revision: 2, timeZone: "America/Chicago" };
+    onRead = () => {
+      who = "u_other";
+    };
+    await comesBack();
+    await pass(60_000);
+    expect(reads).toBe(1);
+    expect(saves).toEqual([]);
+    expect(field.value).toBeNull();
+    expect(field.status.kind).toBe("idle");
+    expect(presence.changes.state()).toBe("none");
+  });
+
+  it("does nothing more once the page is left, at any point of finding out", async () => {
+    answers = "gone";
+    await choose("America/Chicago");
+    expect(presence.changes.state()).toBe("trying");
+    await act(async () => root.render(null));
+    await pass(0);
+    expect(presence.changes.state()).toBe("none");
+    await comesBack();
+    await pass(60_000);
+    expect([reads, saves]).toEqual([0, []]);
+  });
+
+  it("does nothing with what it read when the page was left meanwhile", async () => {
+    answers = "gone";
+    await choose("America/Chicago");
+    onRead = () => root.render(null);
+    await comesBack();
+    await pass(60_000);
+    expect([reads, saves]).toEqual([1, []]);
+    expect(presence.changes.state()).toBe("none");
+  });
+
+  it("tells whoever left the page before the server went away that it may not be saved", async () => {
+    let end = (): void => undefined;
+    const slow = createServerPresence(
+      {
+        apiBaseUrl,
+        fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          if (init?.method === "PUT") {
+            await new Promise<void>((resolve) => {
+              end = resolve;
+            });
+          }
+          return gone();
+        }) as typeof fetch,
+      },
+      TIMING,
+    );
+    await act(async () =>
+      root.render(
+        <ServerReturnContext.Provider value={createServerReturn(slow, "u_owner")}>
+          <Page config={slow.config} />
+        </ServerReturnContext.Provider>,
+      ),
+    );
+    await choose("America/Chicago");
+    await act(async () => root.render(null));
+    await act(async () => end());
+    expect(slow.changes.state()).toBe("unsaved");
+  });
+
+  it("leaves the newest of two choices to the owner, after what became of the first is known", async () => {
     answers = "keeps-it-and-goes";
     await choose("America/Chicago");
     await choose("America/Denver");
     await comesBack();
-    expect(saves).toEqual([
-      { revision: 1, timeZone: "America/Chicago" },
-      { revision: 2, timeZone: "America/Denver" },
-    ]);
+    await pass(60_000);
+    expect(saves).toEqual([{ revision: 1, timeZone: "America/Chicago" }]);
     expect(field.value).toBe("America/Denver");
-    expect(field.status).toMatchObject({ kind: "saved", undo: null });
+    expect(field.status).toEqual(NOT_SAVED);
+    await act(async () => field.retry());
+    await pass(0);
+    expect(saves[1]).toEqual({ revision: 2, timeZone: "America/Denver" });
+    expect(field.status).toMatchObject({ kind: "saved", undo: "America/Chicago" });
   });
 
-  it("waits as often as the server goes away", async () => {
-    answers = "gone";
-    await choose("America/Chicago");
+  it("finds out as often as the server goes away", async () => {
     answers = "keeps-it-and-goes";
-    await pass(TIMING.retryMs);
+    await choose("America/Chicago");
+    // Back, and away again before what is there was read.
+    onWho = () => {
+      answers = "gone";
+      onWho = () => undefined;
+    };
+    await comesBack();
     expect(field.status.kind).toBe("saving");
+    expect(presence.changes.state()).toBe("trying");
     await comesBack();
     expect(saves).toHaveLength(1);
     expect(field.status.kind).toBe("saved");
+  });
+
+  it("says that it isn't known when what is there can't be read", async () => {
+    answers = "gone";
+    await choose("America/Chicago");
+    onRead = () => {
+      throw new TypeError("Failed to fetch");
+    };
+    await comesBack();
+    expect(field.value).toBe("America/Chicago");
+    expect(field.status).toMatchObject({
+      copy: { text: "The server went away before it said whether this was saved." },
+      kind: "failed",
+    });
+    expect(presence.changes.state()).toBe("none");
   });
 
   it("does nothing by itself when the server is there and an answer was only lost", async () => {
@@ -286,6 +403,119 @@ describe("the order of the navigation, when the server goes away", () => {
     });
     expect(asked).toBe(1);
     expect(first()).toContain("Signage");
+  });
+});
+
+describe("the owner who updates it", () => {
+  it("keeps the whole Dashboard as it was, with what is typed in it, until they reload it", async () => {
+    const DIGEST = "d".repeat(64);
+    const UPDATE = "/api/v1/platform-update";
+    const ready = {
+      available: true,
+      blockedBy: [],
+      completeAt: null,
+      history: [],
+      installed: "0.2.15",
+      last: null,
+      lookedAt: null,
+      offer: {
+        digest: DIGEST,
+        migrations: 0,
+        repository: "https://github.com/example-org/platform",
+        seconds: 330,
+        updates: [],
+        without: [],
+      },
+      oldProxy: false,
+      only: null,
+      others: 0,
+      plan: null,
+      running: null,
+      state: "ready",
+      version: "0.2.16",
+    };
+    let server: "here" | "new" | "updating" = "here";
+    const pages: Readonly<Record<string, () => unknown>> = {
+      [UPDATE]: () =>
+        server === "here"
+          ? ready
+          : { ...ready, installed: "0.2.16", offer: null, state: "current", version: null },
+      "/api/v1/dashboard/navigation": () => ({ groups: [], ungrouped: [] }),
+      "/api/v1/dashboard/settings": () => ({
+        modules: [],
+        sections: ["system"],
+      }),
+      "/api/v1/installation/presentation": () => ({ logo: null, name: null, sidebar: "name" }),
+      "/api/v1/installation/settings/time-zone": () => ({ revision: 1, timeZone: null }),
+      "/api/v1/installation/system": () => ({
+        backups: { lastSuccessAt: "2026-12-30T09:00:00Z", state: "backed-up" },
+        certificates: { state: "ok", validUntil: "2027-03-01T00:00:00Z" },
+        channel: "release",
+        modules: [],
+        setup: false,
+        version: server === "here" ? "0.2.15" : "0.2.16",
+      }),
+      "/api/v1/principal": () => ({ kind: "authenticated", userId: "u_owner" }),
+      "/api/v1/server-notice": () => ({ away: null, dashboard: server }),
+    };
+    const send = async (input: RequestInfo | URL, init?: RequestInit) => {
+      const { pathname } = new URL(String(input), apiBaseUrl);
+      if (server === "updating") {
+        return pathname === "/assets/ekklesia-waiting/now"
+          ? new Response("", { headers: { "ekklesia-waiting": "updating installing" } })
+          : new Response("", { headers: { "ekklesia-updating": "1" }, status: 503 });
+      }
+      if (init?.method === "POST") {
+        server = "updating";
+        return Response.json({ id: "r1" }, { status: 202 });
+      }
+      const page = pages[pathname];
+      return page === undefined
+        ? Response.json({ code: "NOT_FOUND" }, { status: 404 })
+        : Response.json(page());
+    };
+    const reload = vi.fn();
+    const ways = (["assign", "reload", "replace"] as const).map((way) =>
+      vi.spyOn(window.location, way).mockImplementation(() => undefined),
+    );
+    const presence = createServerPresence({ apiBaseUrl, fetch: send as typeof fetch }, TIMING);
+    await act(async () =>
+      root.render(
+        <HostApp
+          config={presence.config}
+          history={createMemoryHostHistory("/settings/system")}
+          presence={presence}
+          reload={reload}
+        />,
+      ),
+    );
+    await pass(1_000);
+    // What another part of the Dashboard has, which nothing here knows of.
+    const typed = document.createElement("textarea");
+    container.querySelector('[data-testid="settings-section-system"]')?.append(typed);
+    typed.value = "Potluck after the service";
+    const card = () => container.querySelector('[data-testid="platform-update"]')?.textContent;
+    expect(card()).toBe("Version 0.2.16 is readyUpdate");
+    await press("platform-update-ask");
+    await pass(100);
+    await act(async () =>
+      document.querySelector<HTMLElement>('[data-testid="platform-update-confirm"]')?.click(),
+    );
+    await pass(300_000);
+    expect(card()).toBe("Updating to 0.2.16Installing");
+    expect(words()).toBe("Back in a few minutes");
+    server = "new";
+    await pass(60_000);
+    expect(card()).toBeUndefined();
+    expect(container.querySelector('[data-testid="system-version"]')?.textContent).toContain(
+      "0.2.16",
+    );
+    expect(words()).toBe("There’s a new version");
+    expect(container.contains(typed) && typed.value).toBe("Potluck after the service");
+    expect([reload, ...ways].flatMap(({ mock }) => mock.calls)).toEqual([]);
+    await press("server-away-reload");
+    expect(reload).toHaveBeenCalledOnce();
+    vi.restoreAllMocks();
   });
 });
 
@@ -379,10 +609,10 @@ describe("everyone who has the Dashboard open", () => {
     build = "two";
     await pass(1_500);
     expect(words()).toBe("Check your last changeIt may not be saved.");
-    // The person saves again.
+    // The person saves again. That says nothing of the first one, which may be another.
     await save();
-    expect(words()).toBe("Back, and saved");
-    await pass(6_000);
+    expect(words()).toBe("Check your last changeIt may not be saved.");
+    await press("server-away-checked");
     expect(words()).toBe("There’s a new version");
     await pass(600_000);
     expect(reload).not.toHaveBeenCalled();
@@ -417,9 +647,10 @@ describe("everyone who has the Dashboard open", () => {
     gone = false;
     await save();
     expect(saves()).toBe(2);
-    expect(words()).toBe("Back in a moment");
+    expect(words()).toBe("Back in a momentNot saved yet. Keep this page open.");
     await pass(1_500);
-    expect(words()).toBe("Back, and saved");
+    // The one before it was never answered.
+    expect(words()).toMatch(/^Check your last change/u);
     // Asked once who it is, not with every change.
     const before = asked.length;
     await save();

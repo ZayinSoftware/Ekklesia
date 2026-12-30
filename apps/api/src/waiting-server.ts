@@ -5,6 +5,7 @@ import {
   parseWaitingState,
   WAITING_FONT_PATHS,
   WAITING_LOGO_PATH,
+  WAITING_NOW_HEADER,
   WAITING_NOW_PATH,
   WAITING_STATE_MAX_BYTES,
   WAITING_STATE_UNKNOWN,
@@ -12,6 +13,7 @@ import {
   WAITING_UPDATE_HEADER,
   type WaitingState,
   waitingCard,
+  waitingNow,
   waitingPage,
 } from "@ekklesia/shell/waiting-page";
 import { INSTALLATION_LOGO_CONTENT_SECURITY_POLICY } from "./installation-paths.js";
@@ -115,12 +117,13 @@ export function createWaitingServer(options: WaitingServerOptions): Server {
     const pathname = (request.url ?? "/").split("?", 1)[0] ?? "/";
     const reads = request.method === "GET" || request.method === "HEAD";
     if (reads && pathname === WAITING_NOW_PATH) {
+      const state = await options.state();
       const headers = {
         "Cache-Control": "no-store",
         "Content-Type": PAGE_TYPE,
-        "Ekklesia-Waiting": "page",
+        [WAITING_NOW_HEADER]: waitingNow(state),
       };
-      send(request, response, 200, headers, waitingCard(await options.state(), now()));
+      send(request, response, 200, headers, waitingCard(state, now()));
       return;
     }
     if (reads && pathname === WAITING_LOGO_PATH) {

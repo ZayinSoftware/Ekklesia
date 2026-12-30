@@ -1,6 +1,7 @@
 import type { EkklesiaStatusTone } from "@ekklesia/ui";
 import type { PastPlatformUpdate, PlatformUpdateView } from "../platform-update-protocol.js";
 import type { NamedModule } from "../protocol-values.js";
+import { STAGE_WORDS, type WaitingNow } from "../waiting/state.js";
 import { calendarDate } from "./display-time.js";
 import { daysAgo, NEEDS_HELP, timeOfDay, together } from "./module-installer-copy.js";
 import type { ShellIconName } from "./shell-icons.js";
@@ -184,6 +185,13 @@ export interface UpdateCard {
   };
 }
 
+const STUCK: UpdateCard = Object.freeze({
+  attention: true,
+  icon: "warning",
+  text: `The last update didn’t work. ${NEEDS_HELP}`,
+  title: "The server needs help",
+});
+
 const CHECK_AGAIN = Object.freeze({ kind: "look", label: "Check again" } as const);
 
 /** Whether that was in the night that just ended, here. */
@@ -197,19 +205,32 @@ export function updateCard(
     readonly timeZone: string | undefined;
     /** This page asked for it now, and the server went off to do it before it could say so. */
     readonly leaving?: boolean;
+    /** What stands in the server's place says of it, while the server is away. */
+    readonly meanwhile?: WaitingNow | undefined;
     readonly locale?: string;
   },
 ): UpdateCard | undefined {
   const { last, plan, running, version } = view;
+  if (options.meanwhile !== undefined) {
+    const { name, stage } = options.meanwhile;
+    const text = stage === undefined ? {} : { text: STAGE_WORDS[stage] };
+    const to = running?.version ?? plan?.version ?? version;
+    switch (name) {
+      case "stuck":
+        return STUCK;
+      case "undoing":
+        return { icon: "busy", ...text, title: "Putting the old version back" };
+      case "updating":
+        return { icon: "busy", ...text, title: to === null ? "Updating" : `Updating to ${to}` };
+      default:
+        // How it ended is only said by the server itself.
+        return { icon: "busy", title: "Back in a moment" };
+    }
+  }
   if (running !== null) {
     switch (running.step) {
       case "stuck":
-        return {
-          attention: true,
-          icon: "warning",
-          text: `The last update didn’t work. ${NEEDS_HELP}`,
-          title: "The server needs help",
-        };
+        return STUCK;
       case "undoing":
         return { icon: "busy", title: "Putting the old version back" };
       case "finishing":

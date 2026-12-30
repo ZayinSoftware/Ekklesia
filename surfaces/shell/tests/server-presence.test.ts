@@ -177,7 +177,7 @@ describe("what the page sent meanwhile", () => {
   const EVENTS = "/api/v1/modules/calendar/events";
   const POST = { body: "{}", method: "POST" };
 
-  it("isn't known to be saved until the same request is answered", async () => {
+  it("isn't known to be saved, whatever is answered at the same address later", async () => {
     let answer: () => Response = PROXY;
     const { ask, presence } = watched((path) =>
       path === PRESENTATION ? Response.json({}) : answer(),
@@ -191,8 +191,65 @@ describe("what the page sent meanwhile", () => {
     answer = () => Response.json({}, { status: 201 });
     await ask(EVENTS);
     expect(presence.changes.state()).toBe("unsaved");
+    // With the same in it or something else: this may be another one, and the first one may not be there.
     await ask(EVENTS, POST);
-    expect(presence.changes.state()).toBe("saved");
+    await ask(EVENTS, { body: '{"title":"Another"}', method: "POST" });
+    expect(presence.changes.state()).toBe("unsaved");
+    presence.changes.forget();
+    expect(presence.changes.state()).toBe("none");
+  });
+
+  it("is one when a page asks with a Request of its own, too", async () => {
+    const send = vi.fn(async () => PROXY());
+    const presence = createServerPresence(
+      { apiBaseUrl, fetch: send as unknown as typeof fetch },
+      TIMING,
+    );
+    const { fetch: ask } = presence.config;
+    await ask?.(new Request(`${apiBaseUrl}${EVENTS}`));
+    expect([presence.state(), presence.changes.state()]).toEqual(["away", "none"]);
+    // What `fetch` is given beside it comes before what the request says of itself.
+    await ask?.(new Request(`${apiBaseUrl}${EVENTS}`, POST), { body: null, method: "GET" });
+    expect(presence.changes.state()).toBe("none");
+    await ask?.(new Request(`${apiBaseUrl}${EVENTS}`, POST));
+    expect(presence.changes.state()).toBe("unsaved");
+  });
+
+  it("isn't sent for someone else, however the page asks", async () => {
+    let who = "u_one";
+    let away = false;
+    const { presence, send } = watched((path) =>
+      away
+        ? PROXY()
+        : Response.json(path === "/api/v1/principal" ? { kind: "authenticated", userId: who } : {}),
+    );
+    presence.openFor("u_one");
+    away = true;
+    await presence.config.fetch?.(`${apiBaseUrl}${EVENTS}`);
+    away = false;
+    who = "u_other";
+    await tries(1);
+    expect(presence.state()).toBe("here");
+    send.mockClear();
+    const answer = await presence.config.fetch?.(new Request(`${apiBaseUrl}${EVENTS}`, POST));
+    expect(answer?.status).toBe(503);
+    expect(send.mock.calls.map(([input]) => String(input))).toEqual([
+      `${apiBaseUrl}/api/v1/principal`,
+    ]);
+    expect(presence.changes.state()).toBe("unsaved");
+  });
+
+  it("says nothing of the server when a page gives its own Request up", async () => {
+    const { presence } = watched(() => {
+      throw new TypeError("Failed to fetch");
+    });
+    presence.expect({ inSeconds: 0, seconds: 90 });
+    const given = new Request(`${apiBaseUrl}${EVENTS}`, { ...POST, signal: AbortSignal.abort() });
+    await presence.config.fetch?.(given)?.catch(() => undefined);
+    expect([presence.state(), presence.changes.state()]).toEqual(["here", "none"]);
+    // `null` beside it: this one isn't given up with that signal.
+    await presence.config.fetch?.(given, { signal: null })?.catch(() => undefined);
+    expect([presence.state(), presence.changes.state()]).toEqual(["away", "unsaved"]);
   });
 
   it("is its page's own business when the server is there", async () => {

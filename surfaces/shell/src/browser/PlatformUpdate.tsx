@@ -19,7 +19,7 @@ import {
   TOO_SOON,
   updateCard,
 } from "./platform-update-copy.js";
-import type { PlatformUpdateControls } from "./platform-update-state.js";
+import type { PlatformUpdateControls, UpdateQuestion } from "./platform-update-state.js";
 import { ShellIcon } from "./shell-icons.js";
 import { TimeZoneDialog } from "./TimeZoneCard.js";
 import { deviceTimeZone, placeOf } from "./time-zones.js";
@@ -45,6 +45,7 @@ export function PlatformUpdateCard(props: Shown): ReactElement | null {
   const headingId = useId();
   const card = updateCard(view, now, {
     leaving: controls.leaving,
+    meanwhile: controls.meanwhile,
     timeZone: props.timeZone ?? undefined,
   });
   if (card === undefined) {
@@ -129,26 +130,51 @@ function Everything(props: {
   );
 }
 
+/** Instead of the button that would approve what isn't there any more. */
+function LookAnew(props: Pick<Shown, "controls">): ReactElement {
+  return (
+    <Button
+      data-testid="platform-update-look-anew"
+      disabled={props.controls.asking}
+      onClick={props.controls.askAnew}
+      variant="primary"
+    >
+      Look again
+    </Button>
+  );
+}
+
+function Problem(props: { readonly code: string | undefined }): ReactElement | null {
+  return props.code === undefined ? null : (
+    <InlineNotice tone={props.code === "OFFER_CHANGED" ? "info" : "danger"}>
+      <span data-testid="platform-update-problem">{askProblem(props.code)}</span>
+    </InlineNotice>
+  );
+}
+
 /** Before an update that would leave a module behind: it says not to. */
 function WarnDialog(
-  props: Pick<Shown, "controls"> & {
-    readonly offer: PlatformUpdateOffer;
-    readonly version: string;
-  },
+  props: Pick<Shown, "controls"> & { readonly question: UpdateQuestion },
 ): ReactElement {
-  const { controls, version } = props;
-  const { without } = props.offer;
+  const { controls } = props;
+  const { changed, view } = props.question;
+  const { without } = view.offer;
+  const version = view.version ?? "";
   return (
     <Dialog
       actions={
         <>
-          <Button
-            data-testid="platform-update-anyway"
-            onClick={() => controls.open("ask")}
-            variant="danger"
-          >
-            Update anyway
-          </Button>
+          {changed ? (
+            <LookAnew controls={controls} />
+          ) : (
+            <Button
+              data-testid="platform-update-anyway"
+              onClick={() => controls.open("ask")}
+              variant="danger"
+            >
+              Update anyway
+            </Button>
+          )}
           <Button data-testid="platform-update-wait" onClick={controls.close} variant="primary">
             Wait
           </Button>
@@ -160,6 +186,7 @@ function WarnDialog(
       open
       title={`Update without ${together(without)}?`}
     >
+      <Problem code={changed ? "OFFER_CHANGED" : undefined} />
       <InlineNotice title="Better wait" tone="warning">
         {notYet(without, version)}
       </InlineNotice>
@@ -174,20 +201,25 @@ function WarnDialog(
   );
 }
 
-/** What asks: to exactly that version, and when. */
-function AskDialog(props: Shown & { readonly offer: PlatformUpdateOffer }) {
-  const { controls, now, offer, view } = props;
-  const { only } = view;
+/** What asks: to exactly that version, and when. What it shows is what is asked for, and it stays as it is until the
+ * owner looks at what has taken its place. */
+function AskDialog(props: Shown & { readonly question: UpdateQuestion }) {
+  const { controls, now, question } = props;
+  const { changed, since, view } = question;
+  const { offer, only } = view;
   const { updates, without } = offer;
   const all = updates.length > 0;
   const version = view.version ?? "";
+  // Who else is there now isn't part of the offer, so that is said as it is.
+  const { others } = props.view;
+  const problem = changed ? "OFFER_CHANGED" : controls.problem;
   const [when, setWhen] = useState<"now" | "tonight">("now");
   const [chosen, setChosen] = useState<string | undefined>(deviceTimeZone);
   const [choosing, setChoosing] = useState(false);
   const zoneLabel = useId();
   const isNew = typeof props.timeZone !== "string";
   const timeZone = props.timeZone ?? chosen;
-  const night = timeZone === undefined ? undefined : comingNight(now, timeZone);
+  const night = timeZone === undefined ? undefined : comingNight(since, timeZone);
   const tonight = when === "tonight";
   if (choosing) {
     return (
@@ -202,17 +234,19 @@ function AskDialog(props: Shown & { readonly offer: PlatformUpdateOffer }) {
       />
     );
   }
-  const unable = controls.asking || (tonight && timeZone === undefined);
+  const unable = controls.asking || (tonight && night === undefined);
   const update = (digest: string) =>
     controls.update(
       digest,
-      tonight && timeZone !== undefined ? { isNew, kind: "tonight", timeZone } : { kind: "now" },
+      tonight && timeZone !== undefined && night !== undefined
+        ? { at: night, isNew, kind: "tonight", timeZone }
+        : { kind: "now", notice: others > 0 },
     );
   return (
     <Dialog
       actions={
         <>
-          {only !== null ? (
+          {only !== null && problem !== "OFFER_CHANGED" ? (
             <Button
               className="ek-shell-update-only"
               data-testid="platform-update-only"
@@ -226,14 +260,18 @@ function AskDialog(props: Shown & { readonly offer: PlatformUpdateOffer }) {
           <Button data-testid="platform-update-close" onClick={controls.close}>
             Cancel
           </Button>
-          <Button
-            data-testid="platform-update-confirm"
-            disabled={unable}
-            onClick={() => update(offer.digest)}
-            variant={without.length > 0 ? "danger" : "primary"}
-          >
-            {all && without.length === 0 ? "Update all" : "Update"}
-          </Button>
+          {problem === "OFFER_CHANGED" ? (
+            <LookAnew controls={controls} />
+          ) : (
+            <Button
+              data-testid="platform-update-confirm"
+              disabled={unable}
+              onClick={() => update(offer.digest)}
+              variant={without.length > 0 ? "danger" : "primary"}
+            >
+              {all && without.length === 0 ? "Update all" : "Update"}
+            </Button>
+          )}
         </>
       }
       className="ek-shell-module-dialog"
@@ -248,11 +286,7 @@ function AskDialog(props: Shown & { readonly offer: PlatformUpdateOffer }) {
             : `Update to ${version}?`
       }
     >
-      {controls.problem === undefined ? undefined : (
-        <InlineNotice tone={controls.problem === "OFFER_CHANGED" ? "info" : "danger"}>
-          <span data-testid="platform-update-problem">{askProblem(controls.problem)}</span>
-        </InlineNotice>
-      )}
+      <Problem code={problem} />
       {without.length > 0 ? (
         <InlineNotice tone="warning">{notYet(without, version)}</InlineNotice>
       ) : undefined}
@@ -302,9 +336,9 @@ function AskDialog(props: Shown & { readonly offer: PlatformUpdateOffer }) {
           {`That’s ${timeThere(night, timeZone)} in ${placeOf(timeZone)}.`}
         </Note>
       ) : undefined}
-      {!tonight && view.others > 0 ? (
+      {!tonight && others > 0 ? (
         <Note icon="accessNames" testId="platform-update-others">
-          {othersLine(view.others)}
+          {othersLine(others)}
         </Note>
       ) : undefined}
       {view.installed === null ? undefined : (
@@ -363,13 +397,15 @@ function HistoryDialog(props: Shown): ReactElement {
 
 /** The window that is open, if one is. */
 export function PlatformUpdateDialog(props: Shown): ReactElement | null {
-  const { controls, view } = props;
+  const { controls } = props;
   switch (controls.dialog) {
     case "ask":
-      return view.offer === null ? null : <AskDialog {...props} offer={view.offer} />;
+      return controls.question === undefined ? null : (
+        <AskDialog {...props} question={controls.question} />
+      );
     case "warn":
-      return view.offer === null || view.offer.without.length === 0 ? null : (
-        <WarnDialog controls={controls} offer={view.offer} version={view.version ?? ""} />
+      return controls.question === undefined ? null : (
+        <WarnDialog controls={controls} question={controls.question} />
       );
     case "history":
       return <HistoryDialog {...props} />;

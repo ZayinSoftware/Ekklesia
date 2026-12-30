@@ -3,13 +3,23 @@ import type { ServerPresence } from "../server-presence.js";
 
 /**
  * How a page of the shell finds out what became of a change that got no answer because the server went away
- * (ADR 0152 §10). The page compares what is there with what it sent, and may send it again only when that is the same as
- * sending it once; and only for the same person, in a session that is still good. A module's requests are never
- * repeated: that is the module's to do, or the person's.
+ * (ADR 0152 §10): it reads what is there now and compares it with what it sent. **Nothing is sent again by itself.**
+ * Who is signed in can change between any look and any request, so only the person can say that it is still theirs
+ * to send, by pressing the button. A module's requests are the module's.
  */
+export type ReadBack<View> =
+  | { readonly kind: "read"; readonly view: View }
+  /** Someone else is signed in by now, or nobody, and nothing here is theirs to see. */
+  | { readonly kind: "other" }
+  /** The page was left meanwhile. */
+  | { readonly kind: "left" }
+  /** It couldn't be read, or not who is signed in. */
+  | { readonly kind: "unknown" };
+
 export interface MissedChange {
-  /** Once the server answers again: whether whoever made the change is still the one who is signed in. */
-  readonly back: () => Promise<boolean>;
+  /** Reads what is there once the server answers again, for as long as the page is there, and only for whoever made
+   * the change: they are still the one who is signed in before it is read, and after. */
+  readonly read: <View>(read: () => Promise<View>, left: AbortSignal) => Promise<ReadBack<View>>;
   /** The page knows what became of it, and says so itself when it isn't saved. */
   readonly settled: (saved: boolean) => void;
 }
@@ -22,29 +32,63 @@ export interface ServerReturn {
 export const ServerReturnContext = createContext<ServerReturn | undefined>(undefined);
 
 export function createServerReturn(presence: ServerPresence, viewerId: string): ServerReturn {
-  const untilHere = (): Promise<void> =>
+  const isHere = (): boolean => presence.state() === "here";
+  const untilHere = (left: AbortSignal): Promise<void> =>
     new Promise((resolve) => {
-      if (presence.state() === "here") {
+      if (isHere() || left.aborted) {
         resolve();
         return;
       }
+      const done = (): void => {
+        stop();
+        left.removeEventListener("abort", done);
+        resolve();
+      };
       const stop = presence.subscribe(() => {
-        if (presence.state() === "here") {
-          stop();
-          resolve();
+        if (isHere()) {
+          done();
         }
       });
+      left.addEventListener("abort", done);
     });
+  const someoneElse = async (): Promise<"other" | "unknown" | undefined> => {
+    const who = await presence.signedIn();
+    return who === viewerId ? undefined : who === undefined ? "unknown" : "other";
+  };
+  const readOnce = async <View>(read: () => Promise<View>): Promise<ReadBack<View>> => {
+    const before = await someoneElse();
+    if (before !== undefined) {
+      return { kind: before };
+    }
+    try {
+      const view = await read();
+      const after = await someoneElse();
+      return after === undefined ? { kind: "read", view } : { kind: after };
+    } catch {
+      return { kind: "unknown" };
+    }
+  };
   return {
-    missed: (request) =>
-      presence.state() !== "here" && presence.changes.claim(request)
-        ? {
-            back: async () => {
-              await untilHere();
-              return (await presence.signedIn()) === viewerId;
+    missed: (request) => {
+      const change = isHere() ? undefined : presence.changes.claim(request);
+      return change === undefined
+        ? undefined
+        : {
+            read: async (read, left) => {
+              for (;;) {
+                await untilHere(left);
+                const found = left.aborted ? undefined : await readOnce(read);
+                if (found === undefined || left.aborted) {
+                  return { kind: "left" };
+                }
+                // It went away again meanwhile.
+                if (found.kind !== "unknown" || isHere()) {
+                  return found;
+                }
+              }
             },
-            settled: (saved) => presence.changes.answered(request, saved),
-          }
-        : undefined,
+            settled: change.settle,
+          };
+    },
   };
 }

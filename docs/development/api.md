@@ -953,15 +953,17 @@ asks about twice a minute:
 
 **What becomes of a save** that the server didn't answer because it went away
 (`surfaces/shell/src/unanswered-changes.ts`): the page says that it isn't saved yet, and never that it is before that is
-known. What the shell's own pages do with one, and why:
+known. Each save is one of its own: one that is answered later at the same address says nothing of it. **The shell sends
+none again by itself,** because someone else could sign in in that browser between any check and the request. What its own
+pages do with one:
 
-| Saved from | Sent again by itself? |
+| Saved from | Once the server is back |
 | --- | --- |
-| The church's name, what the sidebar shows, the time zone | Yes, once: each names the revision it was based on. What is there is read first. The same value is saved, the same revision means that nothing happened, and anything else is someone's newer choice, which stays (`autosave-field.ts`) |
-| The order of the navigation | No. It is read again, and shows what is there |
-| The logo, email, a navigation group, someone's own appearance | No. The page says that it isn't known, or shows what was stored before |
-| Roles, assignments, permissions, accounts, displays | No. A person decides about each, and it is recorded who did |
-| Installing or updating anything | No. The installer keeps what it was asked for, and the page follows that |
+| The church's name, what the sidebar shows, the time zone | What is there is read, for the same person and while the page is open. The same value is saved. Anything newer is someone's choice, which stays. Otherwise the pick stays on screen with Retry (`autosave-field.ts`) |
+| The order of the navigation | It is read again, and shows what is there |
+| The logo, email, a navigation group, someone's own appearance | The page says that it isn't known, or shows what was stored before |
+| Roles, assignments, permissions, accounts, displays | A person decides about each, and it is recorded who did |
+| Installing or updating anything | The installer keeps what it was asked for, and the page follows that |
 
 Nothing a module sent is ever sent again by the shell: the module knows whether twice is the same as once
 ([A save that gets no answer](../module-development/README.md#a-save-that-gets-no-answer)). After the server was away, no
