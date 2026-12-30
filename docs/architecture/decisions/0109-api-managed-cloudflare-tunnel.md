@@ -23,7 +23,8 @@
     until ADR 0161 is built, no supported installation opens a new public path to the Dashboard. One
     that is public already keeps its own until then (0160 §3).
   - **Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md)
-    (2026-12-29; §8), once it is built:** a path that its checks closed opens again when they pass.
+    (2026-12-29; §8), once it is built:** a path that its checks closed opens again when they pass, the clearance
+    has an end and says what runs, and the gate also stands in front of the managed proxy.
 - Date: 2026-12-04
 - Builds on [0104](0104-installer-networking-proxy-paths-and-exposure.md):
   - §3, C2 as its own capability;

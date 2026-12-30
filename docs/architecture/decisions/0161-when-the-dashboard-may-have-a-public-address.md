@@ -19,11 +19,16 @@
     address that was added this way);
   - [0109](0109-api-managed-cloudflare-tunnel.md) §8 and
     [0113](0113-existing-cloudflare-tunnel-c1.md) §4 (only `tunnel-provision` reopens a
-    closed path: one that these checks closed opens again when they pass, §6);
+    closed path: one that these checks closed opens again when they pass, §6), and 0109 §8's clearance, which gets
+    an end and says what runs, and its gate, which also stands in front of the managed proxy (§6);
   - [0112](0112-certificate-management-managed-proxy-and-dns-01.md) §3a (one certificate mode for an
     installation: the inside address and the public one may each have their own), and 0112 §2 with
     [0126](0126-attended-client-address-check-for-the-managed-proxy.md) §4 and §6 (the listener stays open
-    whether or not visitors' addresses are known: not for visitors from outside);
+    whether or not visitors' addresses are known: not for visitors from outside), and 0112 §2, "no forwarding
+    header is trusted": the gate in front of the proxy hands on the visitor's address (§6);
+  - [0143](0143-modules-are-installed-from-the-dashboard.md) §5 and
+    [0152](0152-the-platform-is-updated-from-the-dashboard.md) §5: when the door opens after a change, the public
+    address opens only once what runs then has passed the checks (§6);
   - [0135](0135-guided-setup-in-the-browser-and-one-recovery-kit.md) §6 (what *Anywhere* means, and which ways
     it has);
   - [0130](0130-settings-system-reads-the-installation-report.md) §3 (System also says where the installation is
@@ -93,9 +98,9 @@ account has a certificate for it.
 tells the truth about who a visitor is, depends on a program that Ekklesia doesn't run. It stays possible for the
 church's own network (0104 §12, §13). When a church needs it for a public address, that is a decision of its own.
 
-What a router or another program opens on its own, Ekklesia can't see. The managed proxy closes a connection from
-outside unless the public address is open, whatever a router forwards. Only the checks that a certificate needs
-get an answer.
+What a router or another program opens on its own, Ekklesia can't see. The gate in front of the managed proxy (§6)
+closes a connection from outside unless the public address is open, whatever a router forwards. Only the checks
+that a certificate needs get an answer.
 
 ### 3. The conditions, and who answers for each
 
@@ -111,8 +116,20 @@ can't become a release's.
 | **No module with people's information before that installation is ready** | Core doesn't start one before then (0160 §2), public address or not | The check confirms that none runs |
 | **Each visitor's real address is known** | A trial of the way itself (§5) | Repeated each day or each week, and each request without one is refused |
 | **Every route that answers without a sign-in is on one reviewed list, each with its limit** | The release: the API doesn't start with a route that has neither a gate nor an entry (§7) | A test in Core |
-| **Stage 2.5a's open checks** | Those shown once, with published releases, are recorded in the repository before the release that ends 0160's refusal. The two that belong to one server are looked at there: Doctor finds the server's disk encrypted, or somebody's record that it is (0103 §3), and the nightly backup off the server works and was restored once to check it (0135 §9) | Asked when the address is opened. A backup that fails later is a warning, and doesn't close it |
+| **The server's disks are encrypted** (0160 §3, Stage 2.5a's checks) | Doctor looks at every place where Ekklesia's data lies (0102 §16). Each is *detected* as encrypted now, or *independently verified*: somebody's record for exactly this storage | Each hour. One place that is *not encrypted*, or *cannot be confirmed*, closes it. A record ends with the storage it was made for, and with a restore or a move |
+| **The installation could be brought back from outside the server** (the same) | A backup off the server that is complete, was checked, and is at most seven days old; and one that was restored to check it (0135 §9), at most 15 days ago | Each hour. What only warns, and what closes, is below |
+| **Stage 2.5a's other open checks** | They are shown once, with published releases, and recorded in the repository before the release that ends 0160's refusal | A later release that breaks one is a finding, and the list of §4 names it |
 | **Doctor's required checks** (0109 §6, 0113 §1), and database users that are separate | Doctor | Each hour |
+
+**A backup that fails isn't yet a loss.** The backup off the server is what remains when somebody has got in, so a
+public address needs it all the time, and not only on the day it opens. One bad night doesn't take it away:
+
+| What is known | The public address |
+| --- | --- |
+| A nightly run failed, or several did, or the place can't be reached. The newest good backup is at most seven days old | Stays open. System and an email say what is wrong, and from when on it closes |
+| The newest good backup is older than seven days, or none was restored to check it for 15 days | Closes |
+| A check finds the backups damaged, or the last try to restore one failed and none has worked since. The place was removed, or replaced and has no good backup yet. No confirmed recovery kit belongs to them | Closes at once |
+| Doctor can't tell, for example because what the backup reports is missing or can't be read | Closes: not known counts as no |
 
 **What applies later** changes with the platform owner. When 0077's administrators take the owner's place
 (task 27b), the condition about two-step sign-in is about every administrator, and the one about a single Account
@@ -121,17 +138,33 @@ ends. What a staff Account needs for a public address is decided before the rele
 ### 4. How an installation learns that its version isn't fit for a public address
 
 - **One list,** a file on `main` that only the maintainer approves (indicatively
-  `.github/not-public.json`). An entry says: the platform or a module, below which version, and from when. It
-  gives no reason, and names no finding.
-- **Each release carries the list as it was,** and an installation with a public address reads the newest one
-  each hour. It is a plain file, fetched like any visitor of the page would. The installation sends nothing about
-  itself.
+  `.github/not-public.json`). It has a number, which goes up by one with each change. An entry has an id that is
+  never used again, and says: the platform or a module, below which version, and the moment from which on it has
+  to be closed. It gives no reason, and names no finding.
 - **The list can only close.** It can't open an address, name a file, or run anything. Somebody who could change
   it on the way could close a public address, and no more. An entry that was read once counts until the installed
   version is past it, whatever a later list says.
-- **When it can't be read,** System says so after a day. After seven days without it the address closes, because
-  nobody could tell the installation any more.
-- **When an entry is made:**
+- **Each release carries the list as it was.** Its number is the lowest that this release accepts.
+
+**What counts as reading it.** Each hour, an installation with a public address asks GitHub over a verified
+connection which commit `main` is at now, and reads the file at exactly that commit. So an older copy that is kept
+somewhere on the way can't pass for the newest. It is fetched like any visitor of the page would, and the
+installation sends nothing about itself. A reading is good only if
+
+- both answers came whole and in the same run, from the repository that the installer knows for releases, by its
+  number and not only by its name (0108 §18);
+- the time in GitHub's answers and the server's own differ by ten minutes at most;
+- the list's number isn't below the highest that this installation has seen, nor below its release's, and a list
+  with a number it has seen is the same list, byte for byte;
+- it understands all of it.
+
+| | While the address is open | To open it: the first time, by the owner, or after a restore or a move |
+| --- | --- | --- |
+| **A good reading** | Its entries count at once | Needed from this same run. An earlier one, or the release's copy, isn't enough |
+| **No good reading:** GitHub can't be reached, or one of the first three points above isn't met | The last good one goes on counting, until seven days after it was made and never longer. System says so after a day, and at once if something was wrong and not only missing. Then the address closes | Refused |
+| **The list is genuine, and this version doesn't understand it** | Closes at once. It may say "close" in a way that this version doesn't know | Refused |
+
+**When an entry closes:**
 
 | | What the entry says |
 | --- | --- |
@@ -139,6 +172,21 @@ ends. What a staff Account needs for a public address is decided before the rele
 | It lets somebody in without a sign-in, or it is being used | Closed at once, whether or not a fix exists |
 | Any other that applies | Closed at once while there is no fix. With the release that has the fix, installations that haven't updated get **up to 72 hours**, so that an owner who isn't in the building can still update from outside. Then it closes |
 
+- **The 72 hours are one fixed moment for everybody.** They begin when the first release with the fix was
+  published. The entry names their end as a date and time, and a check on its pull request compares that with the
+  release. They never begin when an installation reads the entry: one that was switched off, or couldn't reach
+  GitHub, has what is left, or nothing.
+- **They are for updating, not for opening.** An address that is closed when the entry is read stays closed until
+  the update.
+- **The moment can come earlier, and never later.** For each id the earliest one that was seen counts. If a fix
+  turns out not to be enough, the entry names the next version and closes at once. There is no second 72 hours for
+  the same finding.
+- **What the installation keeps,** in root's own record: the highest number and that list's digest, each entry
+  with its earliest moment, when the last good reading was made, and the latest time that it has known. A restore
+  or a move may bring back an older record. That is why the address then comes back closed and needs a good
+  reading first.
+- **A clock that was set back gives no time.** If the server's clock is more than ten minutes behind the latest
+  time it has known, it doesn't know the time, and the address closes until the clock is right.
 - **The owner is told** by email and in the Dashboard, with the time: "Update by Friday 8:00, or the web address
   closes." The Dashboard leads to the update (0152).
 - **The maintainer's private register** stays the place where findings are described. Before each release somebody
@@ -157,7 +205,8 @@ one tunnel.
   that isn't the server's, the router's or Docker's. So nobody needs a second computer or a terminal for it.
   0126's attended check stays for the church's own network.
 - **When:** before the address opens, then once a day through Cloudflare and once a week through the router,
-  whose certificates can't be tried without end, and always after Docker or the way in changed.
+  whose certificates can't be tried without end, and always after Docker or the way in changed. The gate and the
+  proxy answer it, not the application, so it can run while only the waiting page is there (§6).
 - **In between, each request decides for itself.** One that comes through a public way and doesn't say who the
   visitor is gets refused, as today (0017).
 - **No visitor can choose the answer.** The address is taken from Ekklesia's own gate or proxy alone.
@@ -166,11 +215,42 @@ one tunnel.
 
 ### 6. Opening, closing, and opening again
 
-**Nothing is open without a permit that ends.** The permit is a small file of root's that says until when. The
-installer writes it when every check passes, for six hours, and the hourly task renews it. The tunnel's gate and
-the proxy each look at it by themselves and let nobody in from outside without a valid one. So if the task, the
-database or the installer stops working, the address closes by itself within six hours. A check that says *no*
+**Nothing is open without a permit that ends.** The permit is a small file of root's. It names the installation,
+the public address and its way in, **exactly what runs there** (the platform's release and every module that is on,
+each with its version and digest), and from when until when it holds. The installer writes it when every check has
+passed for exactly that: for six hours, or for less if §4 ends sooner. The hourly task renews it. So if the task,
+the database or the installer stops working, the address closes by itself within six hours. A check that says *no*
 takes the permit away at once.
+
+**Two look at it, each by itself:**
+
+- **The gate, the same one for all three ways.** Today 0109 §8's gate stands in front of the tunnel. From now on it
+  also stands in front of the managed proxy, for whatever comes from outside through the router, and hands on each
+  visitor's address. Outside is every address that isn't a private one (0112 §2), and a router that hides where
+  visitors come from is found by §5's trial. It looks every second. A permit that is missing, unreadable, another
+  installation's, not yet begun or ended is none. It also counts by a clock of its own that nobody can set, so no
+  permit holds longer than it says.
+- **The API.** It compares the permit with itself, and answers nobody at the public address unless the permit names
+  exactly the release and the modules that it has started. So a change that somebody forgot to close for opens
+  nothing.
+
+**When the permit ends or is taken away, nothing stays connected.** Within two seconds (0109 §8's bound) the gate
+refuses every new connection from outside and **ends each one that it carries:** pages, live updates, WebSockets,
+downloads and uploads. Refusing the next request isn't enough, because a stream never asks again. That is the same
+through the router and through both tunnels. If the gate itself stops, its connections end with it. Connections at
+the inside address go on. After it opens again, nobody has an old connection back: each new one passes the gate, and
+each request on it the sign-in.
+
+**While what runs is being changed, only the waiting page answers.** That is every time the platform is updated or
+put back, and a module is installed, updated, taken back, turned on or off, or removed:
+
+1. Before the API stops, the installer takes the permit away and writes one that leads to 0152's waiting page and to
+   nothing else, for six hours at most: not to the API, and not to the file storage.
+2. The change is made, tried behind its closed door, and decided (0143 §5, 0152 §5).
+3. What runs now passes every check itself, from inside, also after an undo. The last good reading of §4's list
+   counts, looked up for the versions that run now. Only then does it get a permit of its own. One that was written
+   for what ran before never counts again.
+4. If a check says *no*, the change stays as it was decided, the public address stays closed, and System says why.
 
 **To open it,** a platform owner opens setup, from the Dashboard with the sign-in asked for again (0165), or with
 the line on the server. The page:
@@ -186,6 +266,7 @@ the line on the server. The page:
 | --- | --- | --- |
 | A condition is no longer met | At once when the check sees it, at most an hour later. What Core itself could change is refused before it happens (§3) | By itself, when every check passes again |
 | The checks couldn't run | Within six hours | By itself, when they run and pass |
+| What runs is being changed | Before it stops. Only the waiting page answers | By itself, when what runs then has passed every check |
 | The owner pressed *Close* | At once. No password: closing is never the dangerous direction | Only when the owner opens it, with the sign-in asked for again |
 | A restore or a move | It comes back closed. The new server passes every check itself, and the way in is bound to it (0123, 0136) | When the owner opens it in setup, at the names the backup had |
 | It was removed | For good, at Cloudflare too (0109 §8) | Set up again |
@@ -197,8 +278,8 @@ the line on the server. The page:
 - **What the owner sees:** System names both addresses, says *Open* or *Closed*, and gives the reason in one
   sentence with what to do. An email says the same when it closes or opens by itself, if mail is set up. Both
   are in the audit history.
-- **While an update runs,** 0152's waiting page answers at both addresses. The permit outlasts an update, and is
-  renewed after it by the new release's own checks.
+- **While an update runs,** 0152's waiting page answers at both addresses. Inside, the Dashboard comes back when the
+  update is decided. At the public address it comes back a little later, after the checks.
 
 ### 7. What the internet may ask without a sign-in
 
@@ -224,11 +305,15 @@ the line on the server. The page:
   router's way has nobody in the middle.
 - **A flood of requests.** Limits keep the installation working for others as far as the church's connection
   allows. They can't make a connection larger.
+- **Up to seven days without the list.** Somebody who keeps an installation from reaching GitHub can keep a new
+  entry from it for that long. System says so after a day, and the address closes at the end (§4).
 
 ## Consequences
 
 - An owner who isn't in the building can lose the way in when the address closes, and then somebody has to be
   there. The 72 hours in §4, the email and the terminal's way remain.
+- Backups off the server that fail for a week close it too, and so does a change after which a check says *no*. An
+  owner who changes something from outside is told so before it starts.
 - The Dashboard in the building no longer needs the internet, for any installation.
 - An installation can start on the church's own network and get its public address later, without installing
   again.
@@ -244,11 +329,30 @@ the line on the server. The page:
 - **For each condition:** an installation where only that one isn't met refuses to open, and an open one closes,
   keeps its settings, answers inside, and opens again when it is met. The refusals in Core are called directly,
   not only through the interface.
-- **The permit:** missing, ended, unreadable, too long, or of another installation closes both kinds of way. With
+- **What stays true:** encryption that ends or can't be confirmed for one place; one nightly run that fails, then a
+  newest good backup of seven days and one minute; a restore check that fails; a backup place that is removed; a
+  report that is missing. Each does what §3 says, and the warning alone closes nothing.
+- **The permit:** missing, ended, unreadable, too long, or of another installation closes all three ways. With
   the hourly task stopped, the address closes by itself. With the server's clock set back, it isn't open longer
   than a valid permit allows.
-- **The list:** an entry for the platform, for a module, with a later time, with no fix; a list that can't be
-  read, is damaged, or no longer has an entry that was seen.
+- **Connections really end.** On each of the three ways a page that loads slowly, a live update, a WebSocket, a
+  download and an upload are open while the permit ends by its time, is taken away by a check, and can't be read
+  any more. The test counts them at the visitor's end: all are gone within two seconds, new ones are refused, and
+  one at the inside address goes on.
+- **The permit belongs to what runs:** the API started with another release, another module, another digest of the
+  same version, or one module more or less than the permit names answers nobody at the public address. During an
+  update, an undo, and each kind of module change, every path at the public address leads to the waiting page, the
+  file storage's too, until the new checks passed. A check that fails afterwards leaves it closed. The server is
+  switched off at each step, and nothing but the waiting page has answered in between.
+- **The list:** an entry for the platform, for a module, with a later time, with no fix, and one whose moment passed
+  before it was first read. A lower number than one seen, and than the release's. The same number with other content.
+  A commit that isn't `main`'s. Half an answer, another repository, an unknown format. An entry that is gone, and one
+  whose moment was moved back. None of them opens an address or gives more time, and each does what §4's tables say.
+- **Its times,** each one minute before and one after: a day and seven days after the last good reading, the end of
+  the 72 hours, and ten minutes between the clocks. The clock is set back an hour, a week, and to before the permit
+  began, and forward past its end.
+- **The first opening,** and the one after a restore from a backup made before an entry: refused without a good
+  reading from the same run, also when the release's own copy has no entry.
 - **Visitors:** two visitors from two networks are two, on every way. A made-up address in a header changes
   nothing. A hidden address stops the opening.
 - **Routes:** the API doesn't start with a route that isn't on the list and has no gate, and every entry's limits
@@ -272,7 +376,8 @@ the line on the server. The page:
 
 **Tried first,** because the design rests on them and they are read from documentation so far:
 
-- the pinned Caddy looks at the permit's end at each request, and lets nobody in when it can't read it;
+- 0109's gate stands in front of the pinned Caddy too, hands on each visitor's address, which Caddy takes from the
+  gate alone, and ends every kind of connection within two seconds while those from inside go on;
 - the server's own request to its web address comes back through Cloudflare with the server's public address;
 - Let's Encrypt's staging check arrives through a real router with an address that is neither the router's nor
   Docker's.
@@ -320,6 +425,13 @@ Then, each a pull request of its own, or several. The refusal of 0160 §3 is tak
 - **Let the owner waive a condition.** Not chosen: each of them protects against something that the owner can't
   see at that moment, and a person who took over the owner's session would waive it first.
 - **Check only when an address is opened.** Not chosen: that is today, and conditions change afterwards.
+- **A signature on the list, made again each day** by a workflow. Not chosen: the signature would say that GitHub
+  ran it for `main` (0108 §18), and what GitHub answers about `main` over a verified connection says the same. It
+  would need a second workflow that may sign, and one that stops running would close every address.
+- **Let the proxy look at the permit at each request.** Not chosen: a connection that is open already isn't asked
+  again.
+- **Keep the address open through an update,** with the old permit. Not chosen: it says something about a version
+  that no longer runs.
 - **Install the fixing release by itself instead of closing.** Not chosen here: nothing updates without the
   owner's approval (0152). It could be offered later as a setting.
 - **A sign-in page of Cloudflare's in front of the Dashboard.** Not required: it ties Ekklesia to one company, and
@@ -327,9 +439,10 @@ Then, each a pull request of its own, or several. The refusal of 0160 §3 is tak
 
 ## Sources
 
-- [Caddy's placeholders](https://caddyserver.com/docs/conventions), read on 2026-12-29: a file's content and the
-  present time can be read at each request, so the proxy can look at the permit's end by itself. To be proved
-  with the pinned version when it is built.
+- [Caddy's options](https://caddyserver.com/docs/caddyfile/options), read on 2026-12-30: its listener can take a
+  visitor's address from a program in front of it, only from the addresses that are named (`proxy_protocol`). By
+  itself it doesn't end a connection that is in use when its settings change, which is why the gate does it. To be
+  proved with the pinned version when it is built.
 - [Cloudflare's request headers](https://developers.cloudflare.com/fundamentals/reference/http-headers/), read on
   2026-12-29: which header names the visitor, and that an account can remove or replace it.
 - [What Cloudflare's own certificates cover](https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/limitations/),

@@ -13,6 +13,8 @@
   closes, the module's own database user, and an undone change hands the tables back to it.
 - Amended by [0165](0165-the-sign-in-is-asked-for-again-before-critical-changes.md) (2026-12-29), once it
   is built: installing, updating, taking back or removing a module asks for the sign-in again (§3, §4).
+- Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md) (2026-12-29), once it is built: after a
+  change, a public address opens only once what runs then has passed its checks (§5).
 - Date: 2026-12-26
 - Amends:
   - [0106](0106-dependencies-decide-order-not-a-pull-request-limit.md) rule 9 and ROADMAP §23: when

@@ -13,6 +13,8 @@
     password again (§2).
 - Amended by [0165](0165-the-sign-in-is-asked-for-again-before-critical-changes.md) (2026-12-29), once it
   is built: an update asks for the sign-in again (§2).
+- Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md) (2026-12-29), once it is built: after an
+  update or an undo, a public address opens only once what runs then has passed its checks (§5).
 - Date: 2026-12-28
 - Amends (each keeps its text and has a cross-reference to this ADR):
   - [0102](0102-stage-2-5a-installation-and-operational-setup.md) §5: who confirms an upgrade, which

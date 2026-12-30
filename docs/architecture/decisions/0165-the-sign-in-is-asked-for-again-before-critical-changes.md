@@ -39,12 +39,19 @@ a protection away.
 
 | Asks | Doesn't ask |
 | --- | --- |
-| Installing, updating, taking back or removing a module | Looking for updates; turning a module on or off; restarting |
+| Installing, updating, taking back or removing a module | Looking for updates; restarting; turning a module off, or on again if it is unchanged (below) |
 | Updating the platform, now or at a planned time | Cancelling a planned update |
 | Changing or removing the mail server, because it carries password resets | Sending a test message |
 | Setting up another authenticator app, or making new recovery codes | Turning two-step sign-in on or off: 0131 §3 and §4 ask more, each time |
-| Opening a public address that the owner had closed | Closing it, or signing out other devices: making something safer never waits |
+| Adding a public address, and each time the owner opens one: a new one, one that they had closed, and after a restore or a move | Closing it, or signing out other devices: making something safer never waits |
 
+- **A public address that its checks closed** opens again by itself when they pass (0161 §6). Nobody opens it, so
+  nobody is asked. Setup, and the line on the server, keep what they ask for each time (0135 §8).
+- **Turning a module on asks as well, unless it is unchanged:** the same version with the same digest that an answer
+  let in here, that ran here last, and that was only turned off since. That brings in no code. With another version
+  or digest, after a restore or a move, or if any of this isn't known, it asks. This says only when the same person
+  has to prove again who they are. Who may let code run, and whether one person is enough, is 0163's to decide for
+  installing, updating and turning on alike (0160 §5), and 0163 can ask more than this table does.
 - **Roles, permissions and Accounts** follow with the rest of 26a, when there are Accounts of other people to
   give them to. What needs a second person is 0162's.
 - **Every route that changes something is on one list in Core** that says whether it asks, and why. A new one
@@ -55,7 +62,7 @@ a protection away.
 - **With two-step sign-in on: the six digits from the authenticator app,** and nothing else. The phone is what
   somebody at an open computer doesn't have. A password may be filled in by the browser itself.
 - **Without two-step sign-in: the password.**
-- **Never a recovery code,** with the one exception in §3, and never a code by email.
+- **Never a recovery code,** and never a code by email. For a lost app a recovery code has one use of its own (§3).
 - **It is asked in the action's own window** (0059), after the review of what will happen: the module's access, the
   update's changes. Confirming and proving is one step, not two windows.
 
@@ -63,12 +70,27 @@ a protection away.
 
 - **One answer counts for ten minutes,** for this sign-in in this browser, and for every action in the table. So
   somebody who installs three modules in a row is asked once.
-- **It ends earlier** when the person signs out, when the password or a second step changes, or when the sign-in
-  is ended from elsewhere.
+- **It ends earlier** when the person signs out, or when the sign-in is ended from elsewhere. When the password or
+  a second step changes, every answer of that Account ends, in all its sign-ins and in the same transaction, the one
+  that was given for the change included.
 - **Core keeps it in the database** with the sign-in it belongs to, because installing a module restarts the API.
 - **Planned updates** ask when they are planned, not at night when they run.
-- **Losing the app:** a person who signed in with a recovery code may use another one to set up a new app, and
-  for nothing else. Otherwise the codes would let them in and leave them stuck.
+
+**Losing the app.** Somebody who signed in with a recovery code can't give the six digits, so they can do nothing in
+the table until they have a new app. For that alone they may use another recovery code:
+
+- **It isn't an answer, and it doesn't count for ten minutes.** It is given in the window where the new app is set
+  up, and lets in exactly one thing: replacing this Account's app, in this sign-in, by the secret that this window
+  shows. It is spent when it is accepted, whether or not the replacement is finished. Nothing else can be done with it.
+- **The replacement waits ten minutes at most.** It ends earlier when the person signs out, when the password or a
+  second step of the Account changes in any way, or when another replacement begins. A later one needs another code.
+- **The old app stays until the new one has proved itself.** With the first right code from the new app, one
+  transaction puts the new secret in the place of the old one, ends every other replacement, every answer, and every
+  other sign-in of that Account, and writes the audit entry. If anything of it fails, nothing has changed. There
+  is never a moment with both apps, or with none.
+- **It answers nothing afterwards either.** The next action in the table asks for six digits from the new app.
+- **The person is told** by email that their app was replaced with a recovery code, where mail is set up. The codes
+  that are left stay valid, and the page offers to make new ones.
 
 ### 4. Wrong answers
 
@@ -104,9 +126,16 @@ a protection away.
 - Each action in the left column, called directly: refused without an answer, with a wrong one, with one that is
   too old, with one from another sign-in of the same person, and with one from before the password changed.
   Allowed with a right one, and again within ten minutes, also after the API restarted.
+- Adding a public address, opening one that was closed, and opening it after a restore and after a move: each
+  refused without an answer. Turning a module on: without one only where it is unchanged, and refused with
+  another version, with another digest of the same version, after a restore, and after a move.
 - Each route that changes something is on the list, and the test fails when one is added without.
-- With two-step on, the password alone, a recovery code and a code that was used already are refused. A recovery
-  code sets up a new app, and does nothing else.
+- With two-step on, the password alone, a recovery code and a code that was used already are refused.
+- **A recovery code for a lost app:** with it accepted, every other action in the table is still refused, before,
+  during and after the replacement. It can't be used from another sign-in, for another secret, after ten minutes,
+  or twice. Two replacements at once: one wins, and the other is refused. The API is stopped at each step of the change:
+  afterwards exactly one app works. Answers and other sign-ins from before are refused.
+- Changing the password, the app or the recovery codes in one browser ends an answer given in another.
 - Five wrong answers, here and at setup together, stop the next one, and the person stays signed in. Failed
   sign-ins from elsewhere stop nothing here.
 - The audit records, without the password or a code in them.

@@ -19,7 +19,8 @@
     one).
   - **Amended by [0161](0161-when-the-dashboard-may-have-a-public-address.md)**
     (2026-12-29; §2, §3a, once it is built: the inside and the public address may each have their own certificate mode, and
-    nobody from outside is let in while visitors' addresses aren't known).
+    nobody from outside is let in while visitors' addresses aren't known. 0109's gate stands in front of the listener and hands
+    on the visitor's address).
 - Date: 2026-12-06
 - **Amends [0104](0104-installer-networking-proxy-paths-and-exposure.md):**
   - §2, the answers for `PROXY=caddy`;

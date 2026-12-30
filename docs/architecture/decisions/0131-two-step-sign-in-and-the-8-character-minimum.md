@@ -182,8 +182,9 @@ complete without a second step.** Every path that ends two-step keeps this:
 - **Setting up:** the person gives their password. Better Auth makes the secret. It is shown once, as a QR
   code and as text, and two-step is on only after the person enters a code from their app.
 - **Another app,** for a new phone, replaces the one before. 0165 asks for a code of the old one first. A
-  person who has lost it and signed in with a recovery code may use another recovery code for this, and for
-  nothing else (0165 §3).
+  person who has lost it and signed in with a recovery code may use another recovery code for this one
+  replacement, and for nothing else. The new app takes the old one's place in one step, which ends every other
+  sign-in of the Account (0165 §3).
 - **Stored** encrypted with the identity secret, as Better Auth does (§11 for rotation and compromise).
 - **Each code is accepted once.** Core refuses a code already accepted for that Account while it is
   still valid. The mechanism, for example a short-lived record of accepted codes checked before Better
