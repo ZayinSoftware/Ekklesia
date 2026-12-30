@@ -155,6 +155,8 @@ disk, that can only go up. It is needed only while no place answers.
 | Prepared files, exports, links in emails, calendars that others have subscribed to | Looked at when they are fetched |
 | Jobs and other modules | By the cover of each answer (0156 §5). What a module keeps for later is on its map |
 
+**It holds on this server.** An old one that was replaced and still runs without reaching any place is the one exception (§6).
+
 **What has left can't be called back:** an email that was sent, a printed list, what somebody saw or saved, an event that a phone has already fetched.
 The page says that, with what it was if Ekklesia knows it.
 
@@ -278,6 +280,12 @@ one. So all of this has to hold, and otherwise it counts only for what is on it:
 
 - **The chip shows the end if** it is the same chip, and its number is the one in the newest sign of a place, with every place that counted read. A chip
   that was cleared or exchanged has no such number, and shows nothing.
+- **If the old server is still running somewhere,** it closes as soon as one place shows it that it was replaced: nobody can sign in, and nothing
+  about people is opened or sent. Each place is asked once a minute, an answer holds for 5 minutes, and a restore lets nobody in before the last one
+  has run out, except after a planned stop ([0162](https://github.com/ZayinSoftware/Ekklesia/pull/448) §10 and its companion §6). **The limit:** an
+  old server that reaches no place can't know it. It works on with what it had, with people's information for 72 hours at most, and a withdrawal made
+  on the new one doesn't hold there. So a restore asks whether the old one is switched off, and the Overview names it until somebody has said so. The
+  three proofs above need its disk, its drive or the computer itself, so with them it isn't running.
 - *Not tried yet with real machines:* whether the installed product can reach the chip, how often a chip can count, whether ordinary disks give a number
   that can be relied on, and all of it with a killed server. That comes before anything is built. Where one of them can't be relied on, it is the second
   level there, and setup says so.
@@ -405,6 +413,8 @@ With real storages, a real chip, a killed server, and invented people.
   module's table was changed by hand: the door stays closed.
 - The repeating runs twice, and after an ordinary restore, a nightly one, an earlier moment and the old disk. The result is the same.
 - After a break-in neither the chip, the drive nor the disk is believed.
+- **The replaced server is switched on again,** with a place in reach: it closes before it opens anything. Without one: what the new one took away still
+  counts there for 72 hours at most, and the new one's Overview has named it since the restore.
 - A stolen drive or place shows no name, no reference that leads anywhere, and no kind of withdrawal.
 - **Setup and Doctor** name each case of §2's table rightly, with two folders on one storage, a storage that lets itself be deleted from, one that
   hasn't answered for a day, and a virtual server.
