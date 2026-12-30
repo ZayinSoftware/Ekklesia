@@ -96,8 +96,13 @@ M
 echo "== An owner, in a browser"
 status=0
 node "$here/scripts/try-module-release.mjs" "https://${address}" "$out" <"$work/password" || status=$?
-unit_log >"$out/modules.log"
-tail -n 25 "$out/modules.log"
+journalctl --no-pager --output=short-precise -u 'ekklesia-main-*-modules.service' >"$out/modules.log"
+tail -n 60 "$out/modules.log"
+date -u +%FT%T.%3NZ
+stat -c '%y %s %n' "$told" /var/lib/ekklesia/main/module-offers/* /var/lib/ekklesia/main/module-offers/*/*
+jq -c '[.lookedAt, .completeAt, (.modules[] | [.state, (.offer.module.id // .module.id), .offer.returns])]' "$told"
+((status == 0)) || docker compose ls && docker ps --all --format '{{.Names}} {{.Status}}'
+((status == 0)) || docker logs --timestamps --tail 60 ekklesia-main-api-1 2>&1 | cut -c1-400
 deploy/ekklesia-install status --instance main >"$out/status.log" 2>&1 || true
 tail -n 30 "$out/status.log"
 chmod -R a+rX "$out"

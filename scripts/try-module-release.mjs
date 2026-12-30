@@ -20,6 +20,18 @@ const browser = await chromium.launch(process.env.CHANNEL ? { channel: process.e
 const context = await browser.newContext({ deviceScaleFactor: 2, ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
 const page = await context.newPage();
 page.setDefaultTimeout(30_000);
+// What the page was told, for when something doesn't appear.
+const told = [];
+const tell = (line) => told.push(`[${new Date().toISOString().slice(11, 23)}] ${line}`);
+page.on("response", async (response) => {
+  const { pathname } = new URL(response.url());
+  if (!pathname.startsWith("/api/") || (pathname.includes("/requests/") && response.ok())) return;
+  const body = await response.json().catch(() => undefined);
+  tell(`${response.status()} ${response.request().method()} ${pathname}${body?.found === undefined ? "" : ` found: ${body.found.map((module) => `${module.id} ${module.state}`).join(", ")}; installed: ${body.installed.map((module) => module.id).join(", ")}; open: ${JSON.stringify(body.open)}; looked: ${body.lookedAt}`}`);
+});
+page.on("requestfailed", (request) => tell(`failed ${request.method()} ${new URL(request.url()).pathname} ${request.failure()?.errorText}`));
+page.on("framenavigated", (frame) => frame === page.mainFrame() && tell(`opened ${frame.url()}`));
+page.on("console", (message) => ["error", "warning"].includes(message.type()) && tell(`${message.type()} ${message.text().slice(0, 200)}`));
 page.on("pageerror", (error) => check(false, `the page has no error of its own (${error.message.slice(0, 200)})`));
 const shot = async (name, of = page) => {
   await of.waitForTimeout(500);
@@ -54,7 +66,9 @@ const follow = async (what) => {
 const install = async (name, module, title) => {
   // After a change the server looks at what there is now, which takes it some seconds.
   await page.goto(`${address}/settings/discover`);
-  await id(`install-${module}`).waitFor({ timeout: 40_000 });
+  const opened = Date.now();
+  await id(`install-${module}`).waitFor({ timeout: 60_000 });
+  console.log(`     Discover offers ${title} ${((Date.now() - opened) / 1000).toFixed(1)} s after it was opened`);
   if (name === "first") await shot(`1-discover-${module}`);
   await id(`install-${module}`).click();
   await id("module-change-install").waitFor();
@@ -69,6 +83,16 @@ const install = async (name, module, title) => {
   await id("module-container").waitFor();
   await page.waitForTimeout(2500);
   check((await id("module-error").count()) === 0, `${title}'s page opens`);
+};
+
+const remove = async () => {
+  await page.goto(`${address}/settings/discover/installed`);
+  await id("installed-actions-calendar").click();
+  await id("remove-calendar").click();
+  await id("module-change-remove").waitFor();
+  await shot("5-remove");
+  await id("module-change-confirm").click();
+  await follow("Calendar is removed");
 };
 
 try {
@@ -89,17 +113,18 @@ try {
   check(await page.getByText(EVENT).first().waitFor().then(() => true, () => false), "an event is made, published, and stands in the month");
   await shot("4-calendar");
 
-  await page.goto(`${address}/settings/discover/installed`);
-  await id("installed-actions-calendar").click();
-  await id("remove-calendar").click();
-  await id("module-change-remove").waitFor();
-  await shot("5-remove");
-  await id("module-change-confirm").click();
-  await follow("Calendar is removed");
+  await remove();
   check((await (await context.request.get(`${address}/api/v1/modules/calendar/church`)).status()) === 404, "nothing answers for Calendar any more");
 
   await install("again", "calendar", "Calendar");
   check(await page.getByText(EVENT).first().waitFor().then(() => true, () => false), "the event is still there after Calendar was removed and installed again");
+
+  for (let round = 1; round <= 4; round += 1) {
+    await remove();
+    await install(`round ${round}`, "calendar", "Calendar");
+  }
+  await page.goto(`${address}/calendar`);
+  check(await page.getByText(EVENT).first().waitFor().then(() => true, () => false), "the event is still there after four more rounds");
 
   await install("first", "signage", "Signage");
   console.log(`     Signage: ${page.url()} / ${(await page.locator("nav").first().innerText()).replace(/\s*\n\s*/g, " / ")}`);
@@ -120,6 +145,10 @@ try {
 } catch (error) {
   await shot("stopped").catch(() => {});
   check(false, error.message.slice(0, 1000));
+  console.log(`What the page says, at ${new Date().toISOString()}, ${page.url()}:\n${(await page.locator("body").innerText().catch(String)).slice(0, 2500)}`);
+  const now = await context.request.get(`${address}/api/v1/module-installer`);
+  console.log(`What the server says now: ${now.status()} ${(await now.text()).slice(0, 4000)}`);
+  console.log(`What the page was told:\n${told.slice(-80).join("\n")}`);
 }
 await browser.close();
 if (failures.length > 0) process.exitCode = 1;
