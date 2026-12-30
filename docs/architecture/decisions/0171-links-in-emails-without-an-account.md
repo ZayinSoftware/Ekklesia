@@ -116,8 +116,8 @@ The link, the code, the page, the settings and the history are Core's. A module 
 | **Whatever names somebody else,** also only those who serve beside the reader | One's own part, and answering for oneself |
 | **A young person's part.** People tells Core so, and the module isn't told | |
 
-- **Six digits, valid for ten minutes, with five tries.** It goes to the same address, in an email of Core's with fixed words. It is remembered on
-  that device for that link, until the link ends and for 30 days at most. So it is asked for once for each email on each phone, which is usually once
+- **Six digits, valid for ten minutes, with five tries.** It goes to the same address, in an email of Core's with fixed words. It is remembered in
+  that browser for that link, until the link ends and for 30 days at most. So it is asked for once for each email on each phone, which is usually once
   a month.
 - **Until then the page doesn't hold the other names,** not even hidden. It asks for them only when somebody taps. If the email had a young person's
   part, it says only that there is more in this email, not whose.
@@ -126,6 +126,21 @@ The link, the code, the page, the settings and the history are Core's. A module 
   email doesn't.
 - The entry says which part asked for the code, and names no other part.
 - It isn't a password, and signs nobody in.
+
+**Six digits are few, so everything around them is strict:**
+
+| | |
+| --- | --- |
+| **How it is made** | By the system's cryptographic random source, each of the million equally likely |
+| **How it is kept** | Only as a keyed hash (HMAC-SHA-256) over the code, the link, the browser's session on this page and the code's end. The key is Core's, for this and nothing else, and stands sealed under the installation's root key (0081 §3), never readable in the database. With a plain hash, whoever copied the database could try all million at once |
+| **Where it counts** | In the browser session that asked for it, for this link. A new code ends the one before |
+| **How often it can be tried** | Core counts a try in one step before it compares, so tries at the same moment can't get around it. **A new code or another device doesn't begin the count again:** 15 wrong tries and ten codes a day for one link, over all browsers. After that there is no code until the next day. In a link's whole life that is a chance of less than one in a thousand. The limits for a network and for all together (§9) come on top |
+| **How it is used up** | Once. The step that accepts it also ends it and makes the grant. Of two right answers at the same moment one gets it |
+| **What it gives** | A grant for each part of this email, one by one: for that part, that browser session, and until its end. Nothing for another link, not even one to the same address. Each ends with its part |
+| **What it says** | Wrong, too late, used up and ended by a new one all read the same |
+
+Whoever has only the email can use up a day's tries. Then the volunteer still sees and answers their own part, and the other names wait until the next
+day.
 
 ### 6. Looking
 
@@ -137,12 +152,21 @@ The link, the code, the page, the settings and the history are Core's. A module 
 
 ### 7. Answering
 
-- **Two taps,** by two calls. The question gives a ticket, good for one answer and for ten minutes. The ticket gives no information out.
+- **Two taps,** by two calls. The question gives a ticket, good for one answer and for ten minutes. It belongs to one part, one browser session, one
+  use, and exactly the choice that the question named. With anything else in the answer it is refused. The ticket gives no information out.
 - **One answer can hold several things,** such as one task, a whole date, or three dates. All of it is saved, or nothing.
 - **No change without its entry, and no entry without its change** *(the maintainer, 2026-12-30)*. Core opens the transaction as the module's database
-  user (0153). In it the module writes the answer, the ticket is used up, and Core writes the entry by the function of 0155 §2. All of it commits, or
-  none. **Nothing is written later, there is no list of entries to catch up on, and no setting turns this off.** The same holds for taking an answer
-  back, and for each way in which it ends.
+  user (0153). In it the module writes the answer, and Core's own functions (0153 §4) use up the ticket and write the entry (0155 §2). All of it
+  commits, or none. **Nothing is written later, there is no list of entries to catch up on, and no setting turns this off.** The same holds for taking
+  an answer back, and for each way in which it ends.
+- **Everything that allows the answer is checked again in that same transaction,** under a lock on the part, and not only when the page was opened:
+  the part hasn't ended or run out, the installation's value is the current one (§4), this session's cookie holds, and for a young person's part its
+  grant (§5), the module runs, and the use and this answer are on, People's reference hasn't ended (§10), and the ticket is unused and fits. If one of
+  them isn't so, nothing is saved, and the page says what it says for every ended link.
+- **Whatever ends a link takes the same lock.** People writes the end of its reference, by a function of Core's (0153 §4), in the very transaction in
+  which the address changes, somebody leaves, or an agreement ends. Switching off a use or a module waits for answers that have the lock, and refuses
+  those that come after. So one of the two is first, for certain: an end that was saved before the answer refuses it, and an answer that was saved
+  before the end counts, with its entry.
 - **"Saved" is said only when it is known.** If the connection breaks, the page asks again with the same ticket and learns what was saved. The same
   answer twice counts once.
 - **If it can't be saved,** nobody is told anything, and the page says that it wasn't saved, and names the church's contact (0148 §3).
@@ -228,11 +252,11 @@ This decision adds:
   | What would join them | Instead |
   | --- | --- |
   | The secret's hash | One for each part, made from the secret and the part's number |
-  | The devices that gave the code, the provider's id for the email, the number of the try | Sealed, or kept once for the email, with nothing that leads to a part |
+  | The code, the browsers that gave it, the provider's id for the email, the number of the try to send it | Sealed, or kept once for the email, with nothing that leads to a part |
   | The number of a request, which entries of one request share (0155 §3) | The page asks for each part in a request of its own |
   | The recipient among those who acted (0155 §5) | A row for each part, with the name sealed in it |
   | The exact time | Whole minutes in everything readable. If all parts end together, only the day |
-  | What counts the limits for a link | Counts by a part's own hash |
+  | What counts the tries and limits for a link | Kept once for the email as well, under a value that stands nowhere else |
   | The order of the rows | Random ids (0156 §3) |
 
   In a small church the times still hint at it, as 0156 §3 says.
@@ -287,6 +311,12 @@ If the first fails, the design comes back to the maintainer. The secret doesn't 
   request to the waiting page.
 - No log of the server, the proxy or the tunnel holds a secret or a code. The whole database, searched for both, holds only hashes.
 - The process is ended at each step of sending: no email has left whose link is dead, and no link works whose email certainly didn't leave.
+- **The code:** with a copied database and without the key, trying all million finds nothing. A hundred wrong tries at the same moment count as a
+  hundred. A new code, another browser and a second link don't begin a count again or open anything of the first. A used code, one from another
+  session, and one that a newer one ended are refused.
+- **An answer is on its way, and at each step** the link is ended by the volunteer, by the church and by its time; the address is changed; an
+  agreement is taken back; the use and the module are switched off; the installation is restored. Each time there is either no answer and no entry, or
+  both and the end after them. A ticket with another choice, part or session is refused.
 - Each way of §4 to end a link, also while the page is open: the next tap shows nothing. All ended ones and an invented one answer the same, in words,
   status and about the same time.
 - A backup is restored, a move is made, an earlier moment is brought back: no link from before works, also one that was ended after the backup.

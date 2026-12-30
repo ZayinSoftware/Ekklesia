@@ -160,6 +160,12 @@ With it **Core refuses:**
 - the mark for somebody's safety after the limit (0155 §11);
 - a way from this value to `true` or to `false`, once something is stored (0156 §8's rule for ids).
 
+**There is no public roster,** neither a page that anybody can open nor a screen in the hall. The maintainer approved it so on 2026-12-30. Whoever
+serves has the email, its page, and paper. If a church needs a public one later, before or with its app, that takes a decision of its own. It has to
+bring a permission of its own for publishing it, one way of showing names that is the same for everybody and says nothing about age, a setting of its
+own that starts at "no" for whoever has a limit, a guardian's yes for exactly that, and what taking it back can still reach. The conditions of §11
+come before it as well.
+
 `children: true` stays refused as it was. The review before an install or an update shows the value in words: **"Can hold young people who serve, by
 name"**, and an update that adds it is shown as new (0156 §8).
 
@@ -315,5 +321,7 @@ The guardian can see, correct and have deleted what they agreed to. 0157 says ho
   It belongs to the safeguarding design's contact restrictions.
 - **Let a parent record the agreement for their own child,** because in a small church the one who plans often is the parent. Rejected: nobody else
   would then have heard what was agreed to.
+- **A public page with the roster,** for whoever has no email. Put off, with what it would need (§6): anybody could then read where a child is, and
+  when.
 - **Send the dates to the young person as well.** Rejected: messages to children wait for their own rules.
 - **Three years for these entries, as for other ordinary information.** Rejected by the maintainer.

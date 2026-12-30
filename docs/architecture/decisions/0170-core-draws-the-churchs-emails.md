@@ -22,8 +22,8 @@
 ## Context
 
 Roster will send the first email that comes from a module: each volunteer's dates, once a month. Calendar, People and Communications follow. DESIGN
-§18A.3 asks for the church's central branding in all of them. ADR 0148 lets a module hand over finished HTML. Then each module would bring a design of
-its own, and test it, or not, in the many programs that show emails, each of which drops something else.
+§18A.3 asks for the church's central branding in all of them. ADR 0148, as first proposed, lets a module hand over finished HTML. Then each module
+would bring a design of its own, and test it, or not, in the many programs that show emails, each of which drops something else.
 
 A module that brings HTML also decides what else is in it: a picture from another server that tells when somebody reads it, a link that looks like
 another one, a color in which nobody can read.
@@ -65,6 +65,11 @@ A small, closed set with a version number:
   each part keeps its own.
 - **A new block, or a new field, is a new version.** Core goes on drawing the versions before it for as long as it runs modules that use them.
 - The blocks are part of `@ekklesia/contracts`. Roster's set was enough for all of its emails. The names are settled when it is built.
+
+**No module hands over HTML.** Core refuses it, whatever a manifest says. The design that was approved had an exception: a finished message, for a
+module that declares it. **It is put off** until Communications has a designer, and is part of that decision. It has to say how the promises of this
+one hold there too: nothing loaded from elsewhere, no tracking, the church's look, and the preview that is what is sent. Until then every email of a
+module comes from the blocks.
 
 ### 3. One function
 
@@ -147,7 +152,7 @@ build on it wait for that:
 | --- | --- |
 | The contact, how it is confirmed, and that replies go to it | 0148 §3 |
 | Pictures inside a message as a capability of the provider. Opens and clicks are not tracked | 0148 §4 |
-| Blocks, or a finished message if the manifest says so. The look's id at the handover. A mailing that is closed when it is complete | 0148 §5 |
+| Blocks. The look's id at the handover. A mailing that is closed when it is complete | 0148 §5 |
 | Several parts in one email. Each keeps its own delivery, its own last check and its own result, and joining changes none of them | 0148 §6 |
 | People tells Core, never the module, who shares an address and whom to greet | 0150 §3 |
 
@@ -164,8 +169,8 @@ for everybody (§2).
 2. The blocks, the function, the look in Branding, and the contact, with the messages of 0148 (0.2.19). Roster is the first to use them.
 3. **Core's own emails about accounts** take the same look later, in a step of their own. They never depend on it: if the look can't be read or drawn,
    they go out as text, as they are now.
-4. **Communications** builds its designer beside this: columns, pictures, headers of its own. That is a second layer, and a decision of its own. What
-   Roster hands over can be put into it as a section, without a change in Roster.
+4. **Communications** builds its designer beside this: columns, pictures, headers of its own. That is a second layer, and a decision of its own (§2).
+   What Roster hands over can be put into it as a section, without a change in Roster.
 
 ## What has to be shown
 
@@ -174,6 +179,8 @@ for everybody (§2).
 - Every example in light, dark, recolored, without pictures, without style rules, and at 320 pixels: nothing is cut off or overlaps, and the order
   stays. With no logo, a very long name, and nothing filled in.
 - Every text has 4.5 to 1 or more, for colors from the whole range.
+- A module hands over HTML instead of blocks, or inside a block's field: the first is refused, and the second arrives as the text that it is. A
+  picture, a style, a script and a form can't come in by any field.
 - Text that looks like HTML, like a link, or like a line of a mail's header arrives as text. A link that isn't HTTPS, an unknown block and an unknown
   field are refused.
 - Nothing in any email names an address from which something would be loaded, except behind words that somebody taps.
@@ -187,7 +194,7 @@ for everybody (§2).
 ## Consequences
 
 - Each new module's emails look right from the first day, and Roster's first one doesn't wait for Communications.
-- A module can't have an email that looks like nothing else. That is intended. Whoever needs that uses Communications, or declares finished HTML.
+- A module can't have an email that looks like nothing else. That is intended. Whoever needs that waits for Communications.
 - What a mail program breaks is repaired once.
 - Core gets a design to look after, with a version. Each change to it is looked at in the examples, as pictures.
 - An email is a little larger, by the size of the logo.
@@ -198,6 +205,8 @@ for everybody (§2).
   would be each one's own promise.
 - **Wait for Communications' designer.** Rejected: Roster would wait for the largest part of another module. The maintainer decided on 2026-12-27 that
   it doesn't.
+- **Take finished HTML from a module that declares it.** The approved design had it. Put off (§2): no module needs it before Communications, and it
+  would need a second set of checks that keeps every promise of the first.
 - **Let a church write the HTML of a template.** Rejected here: it belongs to the designer, with its checks.
 - **Load the logo from the installation.** Rejected: many have no public address, and it would tell who reads when.
 - **Make the PNG on the server.** Rejected: a new program that opens uploaded files, for a picture that the browser can already draw.
