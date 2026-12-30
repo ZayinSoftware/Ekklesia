@@ -5876,8 +5876,8 @@ stand_in_client() {
   address="$(ingress_address "$instance")"
   # The edge checks exhaust the sign-in limiter for their own address on purpose. The session check
   # signs in from a fixed address of its own, outside the range Docker hands out, as the deploy smoke's
-  # does, so its limiter bucket is its own.
-  [[ "$mode" != session ]] || own=(--ip "${address%.254}.252")
+  # does, so its limiter bucket is its own. The API itself is at .252 (ADR 0152 §10).
+  [[ "$mode" != session ]] || own=(--ip "${address%.254}.250")
   image="$(docker image ls --filter "label=org.ekklesia.install.instance=${instance}" --format '{{.Repository}}:{{.Tag}}')" ||
     fail "${instance}'s image could not be listed."
   hosts=(--add-host "${instance}.installer.test:${address}" --add-host "storage.${instance}.installer.test:${address}")
