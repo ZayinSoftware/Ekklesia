@@ -50,6 +50,8 @@ side.
 - **All of these only take away or hold still.** So an older state can only allow *too much*. If something that *gives* is lost, such as a new role,
   nobody is harmed, and it is given again. Calling off an erasure is on the list all the same, because an erasure can't be undone.
 - **Sessions and links from emails need nothing.** Every restore ends all of them (0167 §11).
+- **One step in Core makes all of these changes,** for modules too: a module says which of its tables hold such things (0167 §11), and asks Core to
+  write the line before it saves the change.
 - **It isn't for lost work.** A new address or a changed roster comes back as far as the backup goes, and 0167 §5 says what may be missing.
 
 ### 2. Recorders
@@ -74,7 +76,11 @@ same program. No second system is added.
   - one that comes back, or a new one, first gets everything it lacks. **It counts again only when one that already counts has that in writing.**
     Otherwise two recorders could each believe to be the only one;
   - a recorder never takes a line while an earlier one is missing.
-- Each minute every one gets a sign of life, which names the others that count (0155 §11).
+- Each minute every one gets a sign of life, which names the others that count (0155 §11). The number of the newest line goes along with the seals
+  that leave by other ways, such as the warning mails (0155 §11). So a recorder that was itself put back to an earlier state shows, also if it is the
+  only one.
+- **A server that was replaced** gets no answer from any recorder any more, because each number is given once (0162 §10). If it runs on somewhere, §4
+  closes it.
 
 ### 3. Written down first
 
@@ -87,7 +93,8 @@ same program. No second system is added.
 1. **The line first.** It says what is being taken back, for which reference, and all that is needed to do it again. It is numbered, chained to the line
    before, signed, and encrypted by Core like an entry. Nobody's name is in it. A recorder has it only when it was read back from there.
 2. **Then the withdrawal itself,** in any case, at the latest after 3 seconds. A drive or a storage in the building should answer in some hundredths
-   of a second. The 3 seconds are a first number, to be settled with a real storage.
+   of a second. The 3 seconds are a first number, to be settled with a real storage. The copying program does the writing and Core only waits for it,
+   so a storage that hangs holds nothing up.
 3. **Two statements, never mixed up:**
    - ***In effect here*** comes at once, always;
    - ***Safe for a restore*** comes when **every** recorder that is set up has the line. Until then the page says which has it: "Kept in the building
@@ -115,7 +122,8 @@ take something away with it.
 ### 5. Three ways back
 
 Every restore reads all recorders it can reach, before anybody can sign in, and does again whatever the database lacks (0157 §9 has the order). It can
-run twice without harm. Then Core works out which of the three it is. **Nobody chooses it, and nobody can raise it.**
+run twice without harm. Then Core works out which of the three it is. **Nobody chooses it, and nobody can raise it.** As 0155 has it, nothing about
+people opens after a restore before one place was checked. A drive of the server's own doesn't replace that.
 
 | | 1. Complete | 2. Trustworthy in part | 3. Uncertain |
 | --- | --- | --- | --- |
@@ -146,8 +154,8 @@ What came after that is the **open time**, often a minute. Whatever was taken ba
 | --- | --- |
 | Keyholders and administrators | By 0162 §10 |
 | **Staff,** for themselves or for others | An administrator who counts goes through the list of who may do what, and confirms each by name. Each of them has signed in and was recognised by one other person (0162 §3c). Then each says **for themselves** what they took back for anybody in the open time, or that it was nothing |
-| **Whoever has no Account** and no link that was open | Nothing. Only staff could have entered it for them, and those have answered |
-| **Whoever could do it themselves,** with an Account or an open link | They answer one question, from home: "Did you take anything back after 18:40?" It takes their sign-in **and** a code to a contact that has been theirs for 90 days, or somebody who recognises them (0157 §2). Whoever had a link gets a new one at the same address, a guardian after the office has confirmed them again. Until then they are held back, each on their own. All others are back |
+| **Whoever has no Account** | Nothing. Only staff could have entered it for them, and those have answered. If they had a link by which they could take one thing back, such as a subscription or a guardian's agreement, just that one thing stays off until they say yes again |
+| **Whoever has an Account** | They answer one question, from home: "Did you take anything back after 18:40?" It takes their sign-in **and** a code to a contact that has been theirs for 90 days, or somebody who recognises them (0157 §2). Until then they are held back, each on their own. All others are back |
 
 - **Only what gives too much is affected:** what the restored state allows and somebody could have ended in the open time.
 - **The answer only ends the wait.** It doesn't open the person's own page or their copy. Those rest like after a changed sign-in, until 0162 §3c is
@@ -202,9 +210,9 @@ one that is restarted without the server can't begin (Signage ADR 0006). Childre
 | | **A. The storage outside is there** (and one in the building) | **B. It is unavailable:** no internet since 17:10. The one in the building is there | **C. It is stale:** the one in the building broke in autumn, and the outer one has refused its password since Wednesday | **D. A fire:** the building's is gone, the outer one is sure until 18:40 | **E. All of it is lost,** only an old backup is left |
 | --- | --- | --- | --- | --- | --- |
 | **Level** | 1, by itself | 1, after two keyholders have said "no" once | 3, since Wednesday. The pages had been closed since the first withdrawal after that, and everybody knew | 2, with an open time from 18:40 | None. Stays closed |
-| **Sunday's roster** | There, Ben can change it | The same | Its dates and gaps are there. Names come back with each answer | Names of the 42 after six short answers. The other 28 with their own | Without names |
+| **Sunday's roster** | There, Ben can change it | The same | Its dates and gaps are there. Names come back with each answer | Names of the 42 after six short answers, but for a young volunteer's (below). The other 28 with their own | Without names |
 | **The directory** | There, without Anna | The same | Closed. Fills person by person | The 42 are back on Sunday morning. The 28 as they answer | Closed |
-| **Children, and who their guardians are** | As they were, less what was taken back. What Check-In needs is its own design's, and until then no such module runs | The same | Closed. The office confirms each guardian first. Printed lists | Back with the staff's answers. A guardian with an Account answers for what only they could take back | Closed. Printed lists |
+| **Children, and who their guardians are** | As they were, less what was taken back. What Check-In needs is its own design's, and until then no such module runs | The same | Closed. The office confirms each guardian first. Printed lists | Back with the staff's answers. What a guardian could take back by a link or their Account, such as a young volunteer's name on the roster, waits for the guardian | Closed. Printed lists |
 | **What staff may do** | As it was | The same | Each confirmed by name | Six confirmations and six answers | Nothing about people |
 | **Screens and media** | Go on | Go on | Go on | Go on | Go on |
 | **Anna's request** | Waits as before, and she is on no page. She had read "safe for a restore" | The same. She had read "kept in the building, not in the other place yet" | Lost with the server. She had read "kept nowhere else, please ask again". She is held back like everybody, and is asked | Her line is in the outer one, so it waits as before. Had it come after the last sign: held back until she answers | Lost. Nothing about her can be opened |
@@ -220,7 +228,7 @@ lost, for example because all of them were in one building.
 | --- | --- | --- | --- |
 | **0155 §11: the line before the withdrawal** | After an ordinary failure nobody has to be asked | Each withdrawal takes up to 3 seconds when the outer place is slow. Openings don't get slower | Everybody is asked after every failure, or withdrawals can be lost without a word |
 | **0155 §11: a drive of the server's own as a recorder** | A church without a storage in the building gets the first level for the price of a USB stick, and an internet failure closes nothing | One more thing that can break. It doesn't help against theft, and never counts for the 72 hours | Such a church closes at the first withdrawal during an internet failure |
-| **0155 §11: closing when nothing answers and somebody withdraws** | What is lost then is known to everybody, and one question settles it | People's information can close before the 72 hours, by one person's withdrawal. It takes two failures at once | The 72 hours run as they do. After such a failure nobody can say whether something is missing, and the third level applies to all |
+| **0155 §11: closing when nothing answers and somebody withdraws** | What is lost then is known to everybody, and one question settles it | People's information can close before the 72 hours, by one person's withdrawal. With two recorders it takes two failures at once, with only one it takes one | The 72 hours run as they do. After such a failure nobody can say whether something is missing, and the third level applies to all |
 | **0155 §11: a place beside every backup** | No fire leaves a backup that can't be opened | A second locked storage for a church that has a backup elsewhere | As today: recommended |
 | **0155 §11 no. 3: three levels** | "Everybody confirms anew" is left for the cases in which nothing else is honest | More cases to build and to test | After every failure the third level |
 | **0167 §11: repeating after every way back, and the old disk** | A line that isn't in the backup yet isn't lost | It has to be safe to run twice | A gap of seconds between the two copies |
@@ -230,8 +238,8 @@ lost, for example because all of them were in one building.
 | | Proposed | Otherwise |
 | --- | --- | --- |
 | **1. Closing when nothing answers** (§4) | From the first withdrawal on, nothing about people opens until a recorder answers | Nothing closes before the 72 hours, and after a loss in that time everybody is asked |
-| **2. One question instead of many** (§5) | If only one recorder was left at the end, two keyholders say whether the notice was on the pages | Then it is the second level: staff and everybody with an Account answer |
-| **3. After a fire or a theft** (§5) | Staff answer for what they entered, up to 24 hours back. Whoever has an Account answers for themselves | Everybody answers for themselves, those without an Account too, with somebody at the church |
+| **2. When nobody is asked, and when two are** (§5) | If two recorders stopped in the same minute, nobody is asked, though one last withdrawal could be missing if both were cut off at once and the server ran on. If only one was left at the end, two keyholders say whether the notice was on the pages | The question is always asked. Or, with one recorder, it is the second level at once: staff and everybody with an Account answer |
+| **3. After a fire or a theft** (§5) | Staff answer for what they entered, up to 24 hours back. That is their word, no proof. Whoever has an Account answers for themselves from home, with their sign-in and a code. Somebody who holds both could answer in their name, and would learn nothing by it | Everybody answers for themselves, those without an Account too, and is recognised by somebody at the church |
 | **4. A place beside every backup, and nothing left** (§2, §5) | It becomes a condition for real people's information. If all is lost anyway, people's information stays closed for good in that installation | Recommended only, as today. Or: a second place in another building is asked of every church |
 
 ## Order
@@ -270,6 +278,9 @@ With real recorders, a killed server, and invented people.
 - After a break-in the server's own drive isn't believed.
 - Somebody answers the question of the second level with the old, stolen password: refused without the code. With both: the wait ends, and their own
   page stays closed.
+- A storage hangs in the middle of a line: the withdrawal takes effect after 3 seconds all the same.
+- The replaced server is switched on again: no recorder answers it, and at the first withdrawal it closes.
+- The only recorder is put back to last week's state: the number in the newest warning mail shows it, and nothing is called complete.
 
 ## Privacy
 
