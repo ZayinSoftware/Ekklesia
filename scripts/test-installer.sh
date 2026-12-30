@@ -5475,8 +5475,8 @@ m_database() { # m_database <SQL>: as the superuser, through the container's own
     sh -c 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "$1"' x "$1"
 }
 m_api() { docker ps --quiet --filter "label=com.docker.compose.project=ekklesia-${m}" --filter "label=com.docker.compose.service=api"; }
-m_answers() { # whether the API answers anyone
-  docker exec "$(m_api)" node -e "fetch('http://127.0.0.1:3000/api/v1/health/live').then(() => process.exit(0), () => process.exit(1))"
+m_answers() { # whether the API answers anyone; the waiting page, which stands in its place meanwhile, says 503
+  docker exec "$(m_api)" node -e "fetch('http://127.0.0.1:3000/api/v1/health/live').then((answer) => process.exit(answer.ok ? 0 : 1), () => process.exit(1))"
 }
 m_waits_unanswered() { # m_waits_unanswered <when>: every module has started, and the API answers nobody
   for _ in $(seq 1 60); do
