@@ -11,6 +11,8 @@
 #   refused                the image's verifier refuses it
 #   clashes                the platform's checks refuse it beside the other modules, and name nobody
 #   clashes-with-signage   the same, where Signage is
+#   broken                 the platform's checks refuse it by itself, and not because it doesn't fit
+#   changed                it isn't what was installed any more
 #   does-not-start         the API ends again and again with it
 #   makes-doctor-fail      Doctor fails `module.tables` with it
 #   ends-while-checked     the API ends while Doctor looks at the installation with it
@@ -116,6 +118,11 @@ module_package_command() {
     printf 'suits=yes\nmodule=%s\n' "$(cat -- "$staging/module/description.json")"
   fi
 }
+validate_module_set() {
+  printf 'image validate-modules %s\n' "${1#"$WORK/"}" >>"$WORK/calls"
+  host_validate "$1"
+}
+installed_module_check() { [[ ! -e "$state_directory/modules/$1/changed" ]]; }
 module_package_identity() { cat -- "$1/ekklesia.package.json"; }
 module_introduction() { sed -E 's/,"target".*$/}/' "$1/description.json"; }
 
@@ -126,7 +133,6 @@ compose() {
   [[ "$1" != run && "$1" != stop && "$1" != up ]] || printf 'compose %s\n' "$*" >>"$WORK/calls"
   case "$*" in
   "run --rm --no-deps -T migrations") host_plan "$storage" ;;
-  *" core/dist/cli/validate-modules.js") host_validate "$storage" ;;
   *" core/dist/cli/doctor.js --failures") host_doctor ;;
   *" core/dist/cli/apply-migrations.js "*) host_apply "${@:8}" ;;
   *" core/dist/cli/permission-records.js --active --module "*)
@@ -253,8 +259,12 @@ host_validate() {
   for module in "$1"/*/; do
     [[ -d "$module" ]] || continue
     id="$(basename -- "$module")"
-    ! grep -qxF -- "${EKKLESIA_IMAGE-}" "$module/refused-by" 2>/dev/null || {
+    ! grep -qxF -- "${modules_image:-$image_tag}" "$module/refused-by" 2>/dev/null || {
       echo "[MODULE_PLATFORM_INCOMPATIBLE] ${id} (compatibility.platform): ${id} requires another platform."
+      refused=1
+    }
+    [[ ! -e "$module/broken" ]] || {
+      echo "[MODULE_MANIFEST_INVALID] ${id} (name): Invalid input: expected string."
       refused=1
     }
   done

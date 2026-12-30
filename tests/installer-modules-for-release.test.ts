@@ -163,6 +163,49 @@ describe("which version of each module goes with another release", () => {
     expect((await host.installed()).sort()).toEqual(installed.map(({ id }) => id).sort());
   });
 
+  it.each<[string, readonly FakeModule[], readonly FakeModule[]]>([
+    [
+      "an installed module is refused for more than not fitting",
+      [old(SIGNAGE), { ...CALENDAR, flags: ["broken"] }],
+      [newer(SIGNAGE, "0.5.0"), newer(CALENDAR, "0.2.0")],
+    ],
+    [
+      "an installed module isn't what was installed",
+      [old(SIGNAGE), { ...CALENDAR, flags: ["changed"] }],
+      [newer(SIGNAGE, "0.5.0")],
+    ],
+    [
+      "the one version that fits is refused for something else",
+      [old(SIGNAGE), CALENDAR],
+      [newer(SIGNAGE, "0.5.0", { flags: ["broken"] })],
+    ],
+    [
+      "the installed modules clash with that release, though each fits",
+      [old(SIGNAGE), { ...CALENDAR, flags: ["clashes"] }],
+      [],
+    ],
+  ])("leaves nobody behind, and says nothing, when %s", async (_label, installed, releases) => {
+    const host = await installedWith(installed, releases);
+    await run(host, "modules_look");
+    const { code } = await host.run([FOR, "modules_fit"].join("\n"));
+    expect(code).not.toBe(0);
+    expect(await fit(host)).toEqual([]);
+    expect((await host.installed()).sort()).toEqual(installed.map(({ id }) => id).sort());
+  });
+
+  it("goes on without a new version that is refused for something else, where the installed one fits", async () => {
+    const host = await installedWith(
+      [old(SIGNAGE), CALENDAR, PEOPLE],
+      [
+        newer(SIGNAGE, "0.5.0"),
+        newer(CALENDAR, "0.2.0", { flags: ["broken"] }),
+        newer(PEOPLE, "0.2.0"),
+      ],
+    );
+    await run(host, "modules_look", "modules_fit");
+    expect(await fit(host)).toEqual(["signage update 0.5.0", "calendar keep", "people keep"]);
+  });
+
   it("goes without a module that it is told to, and without who requires it", async () => {
     const host = await installedWith(
       [SIGNAGE, { ...CALENDAR, requires: ["signage"] }],

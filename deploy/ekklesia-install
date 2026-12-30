@@ -30695,6 +30695,17 @@ in_module_set() {
   compose run --rm --no-deps -T "$service" "$@" 2>&1
 }
 
+# validate_module_set <set>: the checks that the image starts with, or the release's in hand (modules_for), on that
+# set. They load what each module says of its tables, and that may be a package nobody has approved. So they are
+# alone with the set, as module_package_command is with a package: no network, no capability, a read-only root, and
+# nothing of the installation, neither its files nor its credentials.
+validate_module_set() {
+  docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,noexec,size=64m \
+    --cap-drop ALL --security-opt no-new-privileges \
+    -e EKKLESIA_MODULES_DIR=/modules -v "$1:/modules:ro" \
+    --entrypoint node "${modules_image:-$image_tag}" core/dist/cli/validate-modules.js 2>&1
+}
+
 # plan_module_set <module>: what the set of a change means for the database, by the owner role's
 # read-only plan, which reads no module's code. Sets `module_plan` to `clean`, with `module_migrations` the
 # module's migrations it would apply, each `<identity>@<SHA-256>`; or to `needs`, with `module_blocked` the
@@ -31096,7 +31107,7 @@ module_room_for() {
 # they share.
 module_check_set() {
   module_set "$(module_set_directory)" "${module_name}=$(module_change_directory)/incoming/${module_name}"
-  in_module_set "$(module_set_directory)" migrate node core/dist/cli/validate-modules.js >"$state_directory/logs/module-set.log" || {
+  validate_module_set "$(module_set_directory)" >"$state_directory/logs/module-set.log" || {
     tail -n 20 -- "$state_directory/logs/module-set.log" >&2
     module_refuse CHECK_FAILED "" "the installed modules with module ${module_name} ${1} were refused by the platform's own checks."
   }
@@ -31689,19 +31700,28 @@ modules_look() {
 }
 
 # modules_refused <set>: what the release's own checks refuse of that set, a line each: `platform <module>` for one
-# that it doesn't run, `needs <module> <other>` for one whose requirement of another isn't met, or `unclear` alone when
-# it names none. Nothing when it accepts them all.
+# that it doesn't run, `needs <module> <other>` for one whose requirement of another isn't met. Or `unclear` alone, when
+# they refuse anything else of it too: one that is broken, there twice or in a circle, or that isn't an installed one,
+# is no module to go without (ADR 0176 §5). Nothing when they accept it all.
 modules_refused() {
-  local output status=0 refused installed
-  output="$(in_module_set "$1" migrate node core/dist/cli/validate-modules.js)" || status=$?
+  local output status=0 refused what id
+  output="$(validate_module_set "$1")" || status=$?
   printf '%s\n' "$output" >"$state_directory/logs/modules-fit.log"
   ((status != 0)) || return 0
-  installed=" $(sed -n 's/^pin=\([^ ]*\) .*/\1/p' "$(modules_file)" | paste -sd ' ' -) "
+  # Each of its findings is a line that begins with its code (validate-modules.ts).
   refused="$(sed -n -E \
-    -e 's/^\[MODULE_(DEPENDENCY|CAPABILITY)_(MISSING|INCOMPATIBLE)\] ([a-z0-9-]+) \(dependencies\.(modules|capabilities)\.(required|optional)\.([a-z][a-z0-9-]*).*/needs \3 \6/p' -e t \
-    -e 's/^\[MODULE[A-Z_]*\]( \[[^]]*\])? ([a-z0-9-]+)[ :].*/platform \2/p' <<<"$output" | sort -u |
-    INSTALLED="$installed" awk 'index(ENVIRON["INSTALLED"], " " $2 " ")')"
-  printf '%s\n' "${refused:-unclear}"
+    -e 's/^\[MODULE_(PLATFORM|SDK)_INCOMPATIBLE\] ([a-z0-9-]+) \(compatibility\.(platform|moduleSdk)\): .*/platform \2/p' -e t \
+    -e 's/^\[MODULE_(DEPENDENCY|CAPABILITY)_(MISSING|INCOMPATIBLE)\] ([a-z0-9-]+) \(dependencies\.(modules|capabilities)\.required\.([a-z][a-z0-9-]*)[.a-z0-9-]*\): .*/needs \3 \5/p' -e t \
+    -e 's/^\[.*/unclear/p' <<<"$output" | sort -u)"
+  while read -r what id _; do
+    [[ "$what" != unclear && -n "$id" && -n "$(installed_module_pin "$id")" ]] || refused=unclear
+  done <<<"$refused"
+  printf '%s\n' "$refused"
+}
+
+modules_unclear() {
+  tail -n 5 -- "$state_directory/logs/modules-fit.log" >&2
+  note "the modules are refused together, and not only because one doesn't fit (${state_directory}/logs/modules-fit.log)."
 }
 
 # modules_fit [<module>...]: what becomes of each installed module with the release, from what is kept and what is
@@ -31713,7 +31733,8 @@ modules_refused() {
 #   <module> out asked             the one asked for
 # and `set`, a directory with all of them, which the release's own checks accept. No update pushes another module
 # out: the one that isn't accepted beside the others falls back to the version installed, or theirs do. Fails when it
-# can't be said.
+# can't be said, and when what is installed isn't what was, or is refused for more than not fitting: nothing is left
+# behind for that.
 modules_fit() {
   local asked=" $* " kept catalog refused id version installed repository why needed moved introduction
   local ids=() places=()
@@ -31722,7 +31743,12 @@ modules_fit() {
   catalog="$(module_catalog)" || return 1
   [[ -d "$kept" ]] || install -d -m 700 -o root -g root -- "$kept"
   rm -rf -- "$kept/fit" "$kept/left"
+  verify_modules || return 1
   refused="$(modules_refused "$state_directory/modules")"
+  [[ "$refused" != unclear ]] || {
+    modules_unclear
+    return 1
+  }
   while read -r id _ _ repository _; do
     [[ -n "$id" ]] || continue
     ids+=("$id")
@@ -31758,26 +31784,23 @@ modules_fit() {
     # needs it follows from that.
     read -r why id needed <<<"$(sort -r <<<"$refused" | sed -n 1p)"
     moved=""
-    if [[ "$why" != unclear && "${becomes[$id]}" == update* && -n "${accepted[$id]-}" ]]; then
+    if [[ "$why" == unclear ]]; then
+      # Then without the new versions, where the release accepts the installed ones, which it was asked about alone.
+      # One that it doesn't accept isn't left behind for this.
+      for id in "${ids[@]}"; do
+        [[ "${becomes[$id]}" != update* || -z "${accepted[$id]-}" ]] || becomes["$id"]=keep moved=1
+      done
+    elif [[ "${becomes[$id]}" == update* && -n "${accepted[$id]-}" ]]; then
       becomes["$id"]=keep moved=1
     elif [[ "$why" == needs && "${becomes[$needed]-}" == update* && -n "${accepted[$needed]-}" ]]; then
       becomes["$needed"]=keep moved=1
     elif [[ "$why" == needs ]]; then
       becomes["$id"]="out needs $needed" moved=1
-    elif [[ "$why" != unclear && "${becomes[$id]}" == update* ]]; then
+    elif [[ "${becomes[$id]}" == update* ]]; then
       becomes["$id"]="out platform" moved=1
-    else
-      # Not accepted beside what is new, though each is by itself: then nothing of that.
-      for id in "${ids[@]}"; do
-        [[ "${becomes[$id]}" != update* ]] || {
-          moved=1
-          if [[ -n "${accepted[$id]-}" ]]; then becomes["$id"]=keep; else becomes["$id"]="out platform"; fi
-        }
-      done
     fi
     [[ -n "$moved" ]] || {
-      tail -n 5 -- "$state_directory/logs/modules-fit.log" >&2
-      note "the installed modules aren't accepted together, and why isn't clear (${state_directory}/logs/modules-fit.log)."
+      modules_unclear
       return 1
     }
   done
@@ -31933,7 +31956,7 @@ command_maintenance_modules() {
     rm -f -- "$(module_told_directory)/modules.json"
   fi
   # What an update of the platform left behind is listed from now on, not only once that look is over.
-  [[ -f "$(module_told_directory)/modules.json" || -z "$(ls -A -- "$(modules_left_directory)" 2>/dev/null)" ]] ||
+  [[ -f "$(module_told_directory)/modules.json" || -z "$(find "$(modules_left_directory)" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]] ||
     module_attempt tell_module_findings
   while :; do
     module_attempt update_take_requests
