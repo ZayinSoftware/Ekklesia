@@ -1198,6 +1198,10 @@ does is decided by one question: is doing it twice the same as doing it once?
 | Sets one value, whatever was there before | Only if nobody else can have changed it meanwhile. Otherwise name the version. |
 | Creates something under an id that the server chooses; counts, adds, sends, or starts something | **Never send it again by yourself.** Keep what was typed, read what is there now, and let the person decide. |
 
+- **Only a refusal (4xx) says that nothing was saved.** Your server may fail (5xx) after it kept the change, for example
+  while it reads it back for the answer. Treat that as an answer that was lost.
+- **Uploads too.** Say that a file may be there, not that it was not added, and find out by something of the file's own,
+  such as its SHA-256.
 - **Keep what is on the page.** When reading something again fails, go on showing what you had. Never replace a page that
   someone types on with an error.
 - **Try again unhurriedly:** every five seconds is enough.
