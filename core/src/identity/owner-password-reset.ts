@@ -23,6 +23,7 @@ import {
 } from "./reset-token.js";
 import { identityAdapterSchema } from "./schema.js";
 import { normalizeSignInEmail } from "./sign-in-email.js";
+import { identityTelemetryOptions } from "./telemetry.js";
 
 /**
  * The host operator's reset of a platform owner's password at the server's terminal (ADR 0117).
@@ -270,6 +271,7 @@ function transactionInstance(
     rateLimit: { enabled: false },
     // Never signs anything: this instance mints no session, and is discarded with the process.
     secret: randomBytes(32).toString("base64url"),
+    telemetry: identityTelemetryOptions(),
     // The reset row this instance writes and consumes is stored as the API's are (ADR 0121).
     verification: identityVerificationOptions(),
   });
