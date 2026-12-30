@@ -260,7 +260,7 @@ describe("an incompatible module never runs", () => {
 });
 
 describe("a development build (ADR 0082)", () => {
-  it("of the 0.2 line, checked as its target 0.2.13, runs every module that admits 0.2.13", async () => {
+  it("of the 0.2 line, checked as its target 0.2.14, runs every module that admits 0.2.14", async () => {
     for (const manifest of [
       await released("released-v8-signage-0.1.5.module.json"),
       await released("released-v9-signage-0.2.0.module.json"),
@@ -268,7 +268,7 @@ describe("a development build (ADR 0082)", () => {
       // What a module declares that starts at the newest release (#397).
       {
         ...(await template()),
-        compatibility: { moduleSdk: ">=0.2.13 <0.3.0", platform: ">=0.2.13 <0.3.0" },
+        compatibility: { moduleSdk: ">=0.2.14 <0.3.0", platform: ">=0.2.14 <0.3.0" },
       },
     ]) {
       const directory = await modulesDirectory();
@@ -279,7 +279,7 @@ describe("a development build (ADR 0082)", () => {
   });
 
   it("refuses a module that needs a future release's capabilities (>=0.2.99 <0.3.0), naming its target", async () => {
-    for (const platform of [">=0.2.99 <0.3.0", ">=0.2.14"]) {
+    for (const platform of [">=0.2.99 <0.3.0", ">=0.2.15"]) {
       const manifest = await template();
       const directory = await modulesDirectory();
       const { importedMarker } = await install(directory, {
@@ -289,7 +289,7 @@ describe("a development build (ADR 0082)", () => {
       const issues = await refusal(directory, "0.2.0-development");
       const refusedPlatform = issues.find((issue) => issue.code === "MODULE_PLATFORM_INCOMPATIBLE");
       expect(refusedPlatform?.message, platform).toContain(
-        `requires platform ${platform}; this platform is 0.2.0-development (a development build, checked as 0.2.13).`,
+        `requires platform ${platform}; this platform is 0.2.0-development (a development build, checked as 0.2.14).`,
       );
       // Refused before any of its code runs.
       await expect(readFile(importedMarker)).rejects.toThrow();

@@ -187,12 +187,12 @@ describe("development versions (ADR 0082)", () => {
 
   it("are checked as their explicit compatibility target, exactly as that release would be", () => {
     const development = "0.2.0-development";
-    expect(developmentCompatibilityTarget(development)).toBe("0.2.13");
+    expect(developmentCompatibilityTarget(development)).toBe("0.2.14");
     // Modules that start at the newest release, the template, Signage 0.3.0, Signage 0.2.0 (manifest
     // 9), and SDK ranges.
     for (const range of [
-      ">=0.2.13 <0.3.0",
-      "^0.2.13",
+      ">=0.2.14 <0.3.0",
+      "^0.2.14",
       ">=0.2.12 <0.3.0",
       ">=0.2.10 <0.3.0",
       ">=0.2.10",
@@ -206,9 +206,9 @@ describe("development versions (ADR 0082)", () => {
     // exact other version.
     for (const range of [
       ">=0.2.99 <0.3.0",
-      ">=0.2.14",
-      ">0.2.13",
-      "0.2.14",
+      ">=0.2.15",
+      ">0.2.14",
+      "0.2.15",
       "^0.3.0",
       ">=0.3.0",
       "^0.1.0",
@@ -232,7 +232,7 @@ describe("development versions (ADR 0082)", () => {
   it("say what a development build is checked as", () => {
     expect(describeCompatibilityVersion("0.2.11")).toBe("0.2.11");
     expect(describeCompatibilityVersion("0.2.0-development")).toBe(
-      "0.2.0-development (a development build, checked as 0.2.13)",
+      "0.2.0-development (a development build, checked as 0.2.14)",
     );
     expect(describeCompatibilityVersion("0.3.0-development")).toBe(
       "0.3.0-development (a development build with no valid compatibility target)",
