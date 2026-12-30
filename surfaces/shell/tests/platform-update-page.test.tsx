@@ -446,12 +446,16 @@ describe("now", () => {
       ["updating backup", "Updating to 0.2.16Making a backup"],
       ["updating installing", "Updating to 0.2.16Installing"],
       ["updating something-new", "Updating to 0.2.16"],
-      ["undoing putting-back", "Putting the old version backPutting back"],
-      ["stuck", "The server needs helpThe last update didn’t work."],
+      ["undoing putting-back", "Putting the old version back"],
+      ["undoing checking", "Putting the old version backChecking"],
+      [
+        "stuck",
+        "The server needs helpThe last update didn’t work. Ask the person who looks after it.",
+      ],
       ["undone", "Back in a moment"],
     ] as const) {
       waiting = says;
-      await until(() => expect(card()).toContain(shows));
+      await until(() => expect(card()).toBe(shows));
     }
     // For a moment neither of the two answers.
     waiting = undefined;
