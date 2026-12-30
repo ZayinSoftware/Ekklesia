@@ -28765,7 +28765,9 @@ update_session_kept() {
 #   old          they were put back, since the new ones didn't answer as they did. They run until another install run
 #                or update replaces them; System says so (update_report_content)
 readonly -a UPDATE_PROXY_SERVICES=(routing routing-remote tunnel-gate tunnel-guard tunnel announce)
+# How long one may take to be healthy, and one that is healthy to answer as it should: people wait for it.
 readonly UPDATE_PROXY_SECONDS=60
+readonly UPDATE_PROXY_ANSWER_SECONDS=15
 update_proxy_directory() { printf '%s/upgrade-proxy' "$state_directory"; }
 update_proxy_kept() { [[ -s "$(update_proxy_directory)/proxy.yaml" ]]; }
 update_proxy_old() { update_proxy_kept && [[ -e "$(update_proxy_directory)/old" ]]; }
@@ -28934,7 +28936,7 @@ update_new_proxy() {
     return 1
   }
   [[ " $* " != *" tunnel "* ]] || act_connector
-  until=$((SECONDS + UPDATE_PROXY_SECONDS))
+  until=$((SECONDS + UPDATE_PROXY_ANSWER_SECONDS))
   while :; do
     said="$(update_proxy_says running)"
     [[ -z "$said" ]] || { grep -q '^failed' <<<"$said" && [[ "$said" != "$(cat -- "$(update_proxy_directory)/said")" ]]; } || return 0
