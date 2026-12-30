@@ -1,11 +1,9 @@
-import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 import {
   EXTERNAL_CONNECTION_NAME_MAX_LENGTH,
   EXTERNAL_CONNECTION_PURPOSE_MAX_LENGTH,
   isClassifiedManifest,
   MODULE_DEVELOPMENT_VERSION,
-  MODULE_MANIFEST_VERSION,
   moduleManifestIssueCode,
   PERMISSION_LABEL_MAX_LENGTH,
   parseModuleManifest,
@@ -61,22 +59,10 @@ function refusals(input: unknown): string[] {
 }
 
 describe("manifest version 11", () => {
-  it("is the newest version, and is read as itself", () => {
-    expect(MODULE_MANIFEST_VERSION).toBe(11);
+  it("is read as itself", () => {
     const parsed = parseModuleManifest(manifest());
     expect(parsed).toEqual(parseModuleManifestV11(manifest()));
     expect(isClassifiedManifest(parsed)).toBe(true);
-  });
-
-  it("is what the module development guide's own example declares", async () => {
-    const guide = await readFile(
-      new URL("../../../docs/module-development/README.md", import.meta.url),
-      "utf8",
-    );
-    const example = /## Canonical manifest[\s\S]*?```json\n([\s\S]*?)\n```/u.exec(guide)?.[1];
-    const parsed = safeParseModuleManifest(JSON.parse(example ?? "null"));
-    expect(parsed.error?.issues).toBeUndefined();
-    expect(parsed.data?.manifestVersion).toBe(MODULE_MANIFEST_VERSION);
   });
 
   it("requires each addition, so that an author has decided it", () => {

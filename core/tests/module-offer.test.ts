@@ -69,7 +69,8 @@ const manifest = {
   entrypoints: { server: "./dist/server/index.js" },
 };
 
-/** The same module as each manifest version states it. Version 11's own fields say nothing here. */
+/** The same module as each manifest version states it. The fields that versions 11 and 12
+ * added say nothing here. */
 const versions = [
   { manifest, permission: {}, version: 10 },
   {
@@ -82,6 +83,18 @@ const versions = [
     },
     permission: { access: "read", label: "Screens" },
     version: 11,
+  },
+  {
+    manifest: {
+      ...manifest,
+      manifestVersion: 12,
+      compatibility: { platform: ">=0.2.17 <0.3.0", moduleSdk: ">=0.2.17 <0.3.0" },
+      content: [],
+      dataReadableBy: [],
+      externalConnections: [],
+    },
+    permission: { access: "read", label: "Screens" },
+    version: 12,
   },
 ] as const;
 

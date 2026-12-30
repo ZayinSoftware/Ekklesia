@@ -84,10 +84,10 @@ describe("module template", () => {
     expect(manifest.id).toBe("example");
     expect(manifest.database).toEqual({ abi: 1 });
     expect(manifest.capabilities).toEqual([{ id: "example.records", version: "1.0.0" }]);
-    // Manifest version 11: every permission is classified, and has its row and box in the matrix a
+    // Manifest version 12: every permission is classified, and has its row and box in the matrix a
     // role is edited as (ADR 0128). All are `internal`, the level of ordinary church data; a
     // protected level would be refused by Core today (ADR 0078).
-    expect(manifest.manifestVersion).toBe(11);
+    expect(manifest.manifestVersion).toBe(12);
     expect(manifest.permissions).toEqual([
       {
         id: "example.records.read",
@@ -136,12 +136,15 @@ describe("module template", () => {
         scopes: ["example.board"],
       },
     ]);
-    expect(manifest.manifestVersion === 11 ? manifest.scopeTypes : []).toEqual([
+    expect(manifest.manifestVersion === 12 ? manifest.scopeTypes : []).toEqual([
       { id: "example.board", description: "One board of example notes." },
     ]);
     // It talks to no outside service, and no earlier version is proven to read this one's data.
-    expect(manifest.manifestVersion === 11 ? manifest.externalConnections : null).toEqual([]);
-    expect(manifest.manifestVersion === 11 ? manifest.dataReadableBy : null).toEqual([]);
+    expect(manifest.manifestVersion === 12 ? manifest.externalConnections : null).toEqual([]);
+    expect(manifest.manifestVersion === 12 ? manifest.dataReadableBy : null).toEqual([]);
+    // It keeps nothing about people, and nobody writes anything here that could name somebody (ADR 0156 §7).
+    expect(manifest.manifestVersion === 12 ? manifest.content : null).toEqual([]);
+    expect(manifest.manifestVersion === 12 ? manifest.data.kinds : null).toEqual([]);
     // The template declares **no** logical storage bucket, deliberately. Since ADR 0030 a declared
     // bucket is a real requirement: a module that declares one is blocked on an installation with no
     // object-storage provider. A starting point that could not run without S3 configured would be a

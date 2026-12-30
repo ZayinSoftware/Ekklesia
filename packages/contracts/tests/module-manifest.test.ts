@@ -258,10 +258,26 @@ describe("module manifest contract", () => {
     expect(safeParseModuleManifest(version6Manifest).success).toBe(false);
   });
 
-  it("accepts exactly versions 8 to 11, each as itself, so no document is read as two versions", () => {
-    expect(MODULE_MANIFEST_VERSION).toBe(11);
-    expect(SUPPORTED_MODULE_MANIFEST_VERSIONS).toEqual([8, 9, 10, 11]);
-    for (const manifestVersion of [1, 2, 3, 4, 5, 6, 7, 12, "8", "9", "10", "11", 8.5, null]) {
+  it("accepts exactly versions 8 to 12, each as itself, so no document is read as two versions", () => {
+    expect(MODULE_MANIFEST_VERSION).toBe(12);
+    expect(SUPPORTED_MODULE_MANIFEST_VERSIONS).toEqual([8, 9, 10, 11, 12]);
+    for (const manifestVersion of [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      13,
+      "8",
+      "9",
+      "10",
+      "11",
+      "12",
+      8.5,
+      null,
+    ]) {
       expect(safeParseModuleManifest({ ...validManifest(), manifestVersion }).success).toBe(false);
     }
     for (const manifestVersion of [8, 9] as const) {
@@ -271,7 +287,7 @@ describe("module manifest contract", () => {
     }
     // Version 10 classifies every permission and bucket, so the same document is not a valid
     // version 10 manifest until it does: no version 8 or 9 document is read as version 10.
-    for (const manifestVersion of [10, 11]) {
+    for (const manifestVersion of [10, 11, 12]) {
       expect(safeParseModuleManifest({ ...validManifest(), manifestVersion }).success).toBe(false);
     }
     const classified = safeParseModuleManifest({

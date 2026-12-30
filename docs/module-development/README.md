@@ -132,17 +132,17 @@ import it yourself, because what it exports is the platform's, not a supported a
     "build": "tsc --project tsconfig.build.json && ekklesia-build-module-ui"
   },
   "dependencies": {
-    "@ekklesia/module-database": "^0.2.15",
-    "@ekklesia/module-sdk": "^0.2.15",
-    "@ekklesia/module-ui-sdk": "^0.2.15",
-    "@ekklesia/ui": "^0.2.15",
+    "@ekklesia/module-database": "^0.2.17",
+    "@ekklesia/module-sdk": "^0.2.17",
+    "@ekklesia/module-ui-sdk": "^0.2.17",
+    "@ekklesia/ui": "^0.2.17",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
   "devDependencies": {
-    "@ekklesia/module-pack": "0.2.15",
-    "@ekklesia/module-ui-build": "^0.2.15",
-    "@ekklesia/typescript-config": "^0.2.15",
+    "@ekklesia/module-pack": "0.2.17",
+    "@ekklesia/module-ui-build": "^0.2.17",
+    "@ekklesia/typescript-config": "^0.2.17",
     "typescript": "7.0.2"
   }
 }
@@ -186,20 +186,20 @@ range, when you add them; never add them without one.
 - **An exact version** installs exactly that release:
 
   ```bash
-  pnpm add @ekklesia/module-sdk@0.2.15
-  npm install --save-exact @ekklesia/module-sdk@0.2.15
+  pnpm add @ekklesia/module-sdk@0.2.17
+  npm install --save-exact @ekklesia/module-sdk@0.2.17
   ```
 
   Pin `@ekklesia/module-pack` this way.
 - **`next`** is the newest pre-release. pnpm and npm write the version it resolved to into your
-  `package.json`, as `^0.2.15`:
+  `package.json`, as `^0.2.17`:
 
   ```bash
   pnpm add @ekklesia/module-sdk@next
   ```
-- **A range** such as `^0.2.15` or `>=0.2.15 <0.3.0` selects the newest release inside it,
+- **A range** such as `^0.2.17` or `>=0.2.17 <0.3.0` selects the newest release inside it,
   pre-releases included, whatever `latest` names. Ekklesia's pre-releases have ordinary numeric
-  versions such as `0.2.15`, not semver pre-release suffixes such as `-rc.1`, so a range matches
+  versions such as `0.2.17`, not semver pre-release suffixes such as `-rc.1`, so a range matches
   them like any other version.
 - **`latest`** is the newest full release. Until the first one exists, it names `0.0.0-stage`. That
   is an empty placeholder npm made when the packages were first staged. It is deprecated, and it is
@@ -513,13 +513,13 @@ without executing module code:
 
 ```json
 {
-  "manifestVersion": 11,
+  "manifestVersion": 12,
   "id": "calendar",
   "name": "Calendar",
   "version": "0.1.0",
   "compatibility": {
-    "platform": ">=0.2.15 <0.3.0",
-    "moduleSdk": ">=0.2.15 <0.3.0"
+    "platform": ">=0.2.17 <0.3.0",
+    "moduleSdk": ">=0.2.17 <0.3.0"
   },
   "dependencies": {
     "modules": {
@@ -596,6 +596,14 @@ without executing module code:
     }
   ],
   "dataReadableBy": [],
+  "content": [
+    {
+      "id": "events",
+      "name": "Events and their descriptions",
+      "where": "Calendar → Events",
+      "notFor": "Health, prayer requests, or anything else that isn't meant for everyone"
+    }
+  ],
   "navigation": {
     "icon": "calendar",
     "pages": [
@@ -643,9 +651,11 @@ module release. Capability dependencies use semantic-version ranges. Optional me
 may be absent; if it is installed, its capability version must be compatible.
 
 `manifestVersion` (`packages/contracts/src/module-manifest.ts`) is required and selects exactly one
-strict schema: **11**, the current version and what a new module declares, or **10**, **9** or **8**,
+strict schema: **12**, the current version and what a new module declares, or **11**, **10**, **9** or **8**,
 which stay accepted so released modules keep working unchanged
-([ADR 0063](../architecture/decisions/0063-module-navigation-contract-manifest-v9.md)). Version 11
+([ADR 0063](../architecture/decisions/0063-module-navigation-contract-manifest-v9.md)). Version 12
+is version 11 plus what your module knows about people
+([Manifest version 12](#manifest-version-12-what-your-module-knows-about-people)). Version 11
 is version 10 plus the additions described in
 [Manifest version 11](#manifest-version-11-rows-outside-services-and-going-back). Version 10
 classifies every permission and bucket and adds the declarations described in
@@ -681,6 +691,141 @@ owner (or anyone they delegate `core.authorization.grants.manage` to) already us
 module's own HTTP routes ([HTTP routes](#http-routes)) and creating relationship-derived grants from a
 module's own business logic ([Relationship grants](#relationship-grants)) are described below; this
 section only makes a declared permission *usable* through Core's existing, generic surface.
+
+### Manifest version 12: what your module knows about people
+
+**Manifest version 12** is version 11 with what your module knows about people, and what it does with it
+([ADR 0156](../architecture/decisions/0156-modules-say-what-they-know-about-people.md)). Core reads it from
+**0.2.17**. Nothing else about version 11 changes.
+
+**Most modules add one line.** `content` is required: where people can appear in what users write or upload.
+Use `[]` when they can't.
+
+| Field of `content[]` | Meaning |
+| --- | --- |
+| `id`, `name` | What it is, such as "Slides and their pictures" |
+| `where` | Where in the Dashboard. When a person asks what the church has about them, somebody looks there |
+| `notFor` | What it isn't for. It is shown to whoever writes there |
+
+To move from version 11: take the `@ekklesia/*` packages of 0.2.17 or newer, change `11` to `12`, start both
+ranges at `0.2.17`, and add `content`. If your module keeps a record about a person, it needs `data` too.
+
+#### `data`: a module that keeps records about people
+
+```json
+{
+  "kinds": [
+    {
+      "id": "contact-details",
+      "name": "Contact details",
+      "dataClass": "personal",
+      "purpose": "So that the church can reach you",
+      "optional": true,
+      "readPermission": "people.contact.view",
+      "recordClass": "person"
+    }
+  ],
+  "tasks": [
+    {
+      "id": "see-contact-details",
+      "name": "See contact details",
+      "kinds": ["contact-details"],
+      "effect": "show"
+    }
+  ],
+  "subjects": [{ "type": "person", "is": "person-in-people" }],
+  "recordClasses": [
+    {
+      "id": "person",
+      "description": "What the church knows about somebody.",
+      "basis": "operational",
+      "subjects": "single",
+      "children": false,
+      "deletionMode": "shred",
+      "tables": [
+        {
+          "table": "people_person",
+          "recordIdColumn": "id",
+          "about": [{ "subject": "person", "column": "id", "kind": "contact-details" }],
+          "columns": [{ "column": "language", "kind": "contact-details", "name": "Language" }]
+        }
+      ]
+    }
+  ],
+  "aboutNobody": ["people_setting"],
+  "fields": [
+    {
+      "id": "person.phone",
+      "name": "Phone number",
+      "kind": "contact-details",
+      "keyScope": "subject:person",
+      "equalityLookup": true,
+      "storedIn": [{ "table": "people_person", "column": "phone", "tokenColumn": "phone_token" }]
+    }
+  ]
+}
+```
+
+- **A kind** is one sort of information about people. It is what a permission allows, what a person reads in their
+  history, and what decides the period. It needn't be a field: who is on a team is a kind too. What needs another
+  permission, class, or period is another kind. **Its id, its class and its record class stay for good** once something
+  was stored or recorded: another class is another kind, with an upgrade step that moves the values.
+- **A task** is what you open it for, with exactly one `effect`: `show` to somebody, `use` inside the software, give to
+  another `module`, `export`, `print`, or send to a `{ "service": "<externalConnections id>" }`. It gives no
+  permission. `device` is refused until its design is accepted.
+- **A subject** is whom a record can be about: a person People knows, an `own-person` that only your module knows, or a
+  `group`, which is never a person by itself. A group can name the `memberField` in which a person's record says
+  which one they belong to.
+- **A record class** has one period and one end, and lists its tables. For each table, say whom a row is
+  `about`, or which record it is `partOf`. `columns` are the readable ones that say something about the person:
+  ids, links, times, states, and numbers that queries need. A readable name, text, or address is a field with an
+  exception.
+- **Every other table of your module** goes in `aboutNobody`, so that a forgotten one stops you, and isn't found out when
+  somebody asks for their information.
+- **A field** is a column that Ekklesia encrypts. Its kind says its class and its permission, and the map says the
+  record's id and whose it is. Only where a row names two subjects of the key's type, `keyOf` says whose key it is.
+- **`"search": true`** lets Core's own search open a field in memory. It is for `personal` information under a person's
+  key, in one column, and a task has to name everything a hit says: the field's kind and those of `about`.
+- **`passesOn`** lists kinds of other modules that your answers can hold, as `people:name`. A copy that you store is a kind
+  of your own, with `copyOf`.
+- **`encryptionExceptions`** asks for a field to be stored readable. An administrator decides.
+- **`upgradeSteps`** are the steps that open and seal stored values again after an update.
+
+**A link that says something sensitive by itself never stands readable.** "Is in the recovery group" says it all without
+any text. So where the kind of `about` is `sensitive` or `safeguarding`, it names a `field` in place of a `column`:
+
+```json
+{
+  "table": "care_member",
+  "recordIdColumn": "id",
+  "about": [{ "subject": "person", "field": "member.person", "kind": "recovery-group" }]
+}
+```
+
+- The field has the same kind, stands in the same table, and has `equalityLookup`. Your module finds its rows by the token.
+- All links of the record class are then sealed and have that one kind, and nothing in it has a lower class. What may stand
+  readable goes into another record class.
+- A task that names another kind of this record class names the link's kind too, because whoever opens a note there
+  also learns that the person is in the group.
+- Nothing in it is searched, and no exception exists for the link.
+
+**Outside services** say more in version 12. A task that sends and what the service `receives` must agree, and a service
+that receives a kind says its `countries` and how long it `keeps` it, or `"unknown"`.
+
+| Field of `externalConnections[]` | Meaning |
+| --- | --- |
+| `receives` | The kinds it gets, your own or passed on. `[]` when it gets nothing about a person |
+| `alsoLearns` | What it learns besides, such as "When somebody opens the message" |
+| `countries` | Two-letter codes, or `"unknown"` |
+| `keeps` | How long, such as "30 days", or `"unknown"` |
+| `optional` | Whether your module works without it |
+
+**Refused until they are built:** files about people (`files`, and a `kind` on a storage bucket), records about
+children, and `device`.
+
+**What loading means today.** Core checks and keeps all of this. No call opens protected information yet, so declaring a
+kind opens nothing. Each rule is refused with a stable code from `MODULE_DATA_ISSUE_CODES`, and with the place in the
+manifest.
 
 ### Manifest version 11: rows, outside services, and going back
 
@@ -926,11 +1071,12 @@ So the range is a promise to every installation:
   | 9 | 0.2.6 |
   | 10 | 0.2.10 |
   | 11 | 0.2.15 |
+  | 12 | 0.2.17 |
 
-  A version 10 or 11 manifest that admits anything older is refused. Versions 8 and 9 are not refused for
+  A manifest of version 10 or later that admits anything older is refused. Versions 8 and 9 are not refused for
   this, because modules made from earlier templates declared `^0.2.0`, but `pnpm doctor` names them.
 - **End it before the next minor release, until you have tested on it.** Before 1.0 a minor release
-  may break modules, so write `>=0.2.15 <0.3.0` and widen it in a release you have tested on the next
+  may break modules, so write `>=0.2.17 <0.3.0` and widen it in a release you have tested on the next
   minor line. `pnpm doctor` names each installed module whose range excludes the next minor
   (`modules.compatibility`), and Ekklesia's release workflow refuses to release a version that a
   first-party module's latest release excludes (#153).
