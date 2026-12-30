@@ -106,7 +106,8 @@ If that's fine, you don't need to do anything." If the page is turned on later, 
 - **A church can tell everybody at once,** a week before its first month there. Then the page begins complete. Who is new later is told the same way:
   whoever has the permission of §4 is reminded, and starts it. Nothing is sent by itself.
 - **No is always possible:** with the link, later with "Change your choices" in every roster email, or by telling somebody who looks after these
-  settings. What staff have set stays, whatever a link says. No update, import or merge ever turns a no into a yes (0169 §3).
+  settings. What staff have set stays, whatever a link says. No update, import or merge ever turns a no into a yes (0169 §3). Whoever asked to be
+  deleted and calls it off (0157 §5) is named only after a yes to exactly this, whatever stood there before.
 - **Whoever has a limit says yes where the limit was set.** If they chose it through a link, their email says that they aren't on the website, and
   they can say yes there. If staff set it, they tell the staff.
 - **It is People's own use of 0171.** The module that made the roster learns nothing of it. Each telling, each no and each yes has its entry (0171 §7,
@@ -166,8 +167,9 @@ kinds isn't `personal`, or if the kind that holds the names doesn't say which se
   §7 a visitor's address is kept in memory for a short time, and in no log.
 - **When openings have stopped** (0155 §11), there is no new copy. **The page that is there stays only if the entry for exactly this copy is among
   those that were copied elsewhere and checked.** Otherwise it goes with everything else, and comes back when openings do. Core looks at this for each
-  visit, as 0155 asks for every release. The reason for the stop is that openings pile up whose entries could die with the server. Here nothing piles
-  up: the one opening is the publication, and its entry is safe. The page can still be taken down, and then it stays away.
+  visit, as 0155 asks for every release. It is the same where openings stop earlier than after 72 hours, because somebody took something back while
+  nothing outside the server answered (0177 §4). The reason for the stop is that openings pile up whose entries could die with the server. Here
+  nothing piles up: the one opening is the publication, and its entry is safe. The page can still be taken down, and then it stays away.
 
 ### 6. Taking a name off
 
@@ -186,15 +188,21 @@ While Roster is only being updated the page stays, because the copy is Core's. T
 into the copy when it makes it.
 
 **After a restore, a move, or going back to an earlier moment,** the page stays closed until somebody with the permission puts the roster there again,
-and Core draws it anew. The public name itself opens again only by the owner (0161 §6). A backup may not know who said no since, so the history's copy
-decides (0155 §11), and a no to the website is on the list of what is taken back again (0167 §11):
+and Core draws it anew. The public name itself opens again only by the owner (0161 §6). Who is named then depends on what the restore can show (0155
+§11, and 0169 §12 with [0177](https://github.com/ZayinSoftware/Ekklesia/pull/457), still proposed):
 
-- **What it shows, holds:** a no since the backup, and a yes that was taken back since.
-- **If it can't show everything that changed, nobody is named,** not even an adult who had been told. Each of them needs a yes of their own to exactly
-  this: through a new link, or by telling the church. A young person needs the guardian's again. **Telling them and waiting a week isn't enough
-  here,** because somebody may have said no already, and silence can't show that. The email says why it comes: "We had to restore Ekklesia, and can't
-  know whether you said no since January 3. So your name stays off our website until you say yes."
-- This takes two failures at once. Whoever is new after it is told as in §3.
+- **What was taken back, stays taken back:** a no since the backup, and a yes that was taken back since. Both are on the list of what is taken back
+  again (0167 §11).
+- **It can show everything,** as after an ordinary failure: everybody else is named as before, and nobody is asked.
+- **It can show everything but a short time,** for example after a fire: whoever could have said no in that time by themselves, through a link that
+  worked then, isn't named until they say yes to exactly this, an adult as well as a guardian. For a no that somebody told the church, the staff
+  answer (0177 §5). Everybody else is named as before.
+- **It can't show what is missing, or since when: nobody is named,** not even an adult who had been told. Each of them needs a yes of their own to
+  exactly this: through a new link, or by telling the church. A young person needs the guardian's again.
+- **Where a yes is needed, telling somebody and waiting a week isn't enough,** because somebody may have said no already, and silence can't show that.
+  The email says why it comes: "We had to restore Ekklesia, and can't know whether you said no since January 3. So your name stays off our website
+  until you say yes."
+- Whoever is new after it is told as in §3. Until 0177 is built, nobody is named wherever the history's copy can't show everything.
 
 ### 7. The box on a website
 
@@ -285,8 +293,10 @@ Before anything is built on it, with an empty test page:
   visit. Neither gets a new copy. A no takes the first one away, and it stays away.
 - **The module** is removed, switched off, and not started because of a finding: the page is gone. While it is updated, the page stays.
 - **A restore, a move, an earlier moment:** the page is closed. Put there again, it doesn't have a name that was taken off after the backup.
-- **The same without the history's copy:** an adult's no, a limited adult's taken back yes and a guardian's taken back yes were lost. After a new
-  telling and after seven days, and after thirty, none of them is named, nor is anybody else who hasn't said yes again.
+- **With a short time missing:** whoever had a link that worked then isn't named without a new yes, and everybody else is. With everything there,
+  nobody gets an email about it.
+- **With nothing that can show it:** an adult's no, a limited adult's taken back yes and a guardian's taken back yes were lost. After a new telling
+  and after seven days, and after thirty, none of them is named, nor is anybody else who hasn't said yes again.
 - **Neighbours:** a script that a test puts into the page reads no cookie, opens no page behind a link, and sends nothing. The Dashboard and every
   other path refuse to be framed, by an allowed website too. A website that isn't entered can't show the box.
 - **The month ends** at midnight in the church's time zone, with every job stopped, while the module is being updated, and when the clocks change.
@@ -317,7 +327,7 @@ Before anything is built on it, with an empty test page:
 - **Short names for young people only.** Rejected: the short name would then say who is young.
 - **Name everybody without telling them.** Rejected: a website reaches everybody, and the safe setting has to be the one at first (0154 §2).
 - **Wait for a yes from every adult.** Rejected: most never answer, and the page would stay empty. It holds for whoever has a limit, and after a
-  restore that can't show who said no.
+  restore for whoever may have said no without anybody knowing (§6).
 - **Close the page whenever openings have stopped.** Simpler, and without an exception to 0155 §11. Rejected: it protects nothing once the entry is
   safe elsewhere, and people would lose the roster because a storage in the building is broken.
 - **Leave it to a list of words** to find positions that say an age. Rejected: no list has all of them in every language, and "Kids' check-in" is done

@@ -104,7 +104,8 @@ Each line waits for the ones above it:
   test (S9). The same holds for the PDF, if the page is there first.
 - **What somebody takes back stays taken back after a restore.** Each step that brings such a thing puts it on the list of 0167 §11, in the same
   release, or with 0.2.20, which brings that list: agreements that ended and settings made narrower (4, 6, 14, 15), the church's limit for an email
-  (10), and a no to the website (16, 17).
+  (10), and a no to the website (16, 17). How much a restore can show, and who is asked again, comes with 0177 (#457), before real people's
+  information. Until then the strictest row of 0169 §12 holds.
 - **Changes to shared contracts have one owner each:** the manifest and the protection calls (1), messages (7), the email blocks (8), and links with
   the public name (12). The others wait for the release, and copy nothing.
 - **Not part of this:** the native app, an Account for a volunteer (31 to 33 bring that with 0.2.23 by themselves), lists that take turns by
@@ -112,8 +113,9 @@ Each line waits for the ones above it:
 
 ## 4. Before anything is built
 
-1. ADRs 0169 to 0172 (pull request #452) and 0174 (#454) are accepted by the maintainer. They wait for the pull request of 0162 (#448). 0148 and 0150
-   are on `main` as proposed, and steps 7, 10 and 12 begin only when they are accepted.
+1. ADRs 0169 to 0172 (pull request #452) and 0174 (#454) are accepted by the maintainer. They wait for the pull request of 0162 (#448), and for the
+   maintainer's answer to 0157 and 0177 (#457), because 0169 §12, 0171 §4 and 0174 §6 say what a restore means here. 0148 and 0150 are on `main` as
+   proposed, and steps 7, 10 and 12 begin only when they are accepted.
 2. The repositories for People and Roster exist, made from the module template, with the same rules as the others. **Done.**
 3. The tracking issue for this plan exists, with the steps of §3 as its list (Stage 2 plan, §9). Each step is then a pull request of its own, or a
    few.
@@ -161,7 +163,7 @@ page comes.
 | **P3** | **Nothing without its entry:** agreeing, not agreeing, changing, taking back, ending, a choice, a no to the website, and also the email with a guardian's questions and the page that asks them. The entry is refused at each step, and nothing is saved, sent or asked | 13 to 17 | Core |
 | **P4** | **A choice gives nothing more:** every combination of what the church allows, what the sender may send, what was chosen, and each name's setting, against a plain list. Somebody the sender adds by name gets no more than the setting's second line, and a group is never a name. A request for more that the page never makes is refused | 10, 14 | Core, module |
 | **P5** | What staff limited, no link widens. An update, an import, a merge and a restore widen nothing either | 4, 14 | Module |
-| **P6** | An agreement is taken back: the name is gone from every roster, page and new email at the next tap, past months included. The same when the guardian leaves People, and after a restore. If a PDF for a website names him, whoever may put it there is asked to replace it | 6, 15, 17 or 18 | Real |
+| **P6** | An agreement is taken back: the name is gone from every roster, page and new email at the next tap, past months included. The same when the guardian leaves People, and after a restore, for each row of 0169 §12's table. A deletion that is called off brings neither the agreement nor a name on the website back. If a PDF for a website names him, whoever may put it there is asked to replace it | 6, 15, 17 or 18 | Real |
 | **P7** | Without a yes, everything the office recorded is gone after 30 days, and after 90 at the latest | 6 | Module |
 | **P8** | On the website nobody is named who wasn't told seven days before, who said no, or who has a limit without a yes of their own, neither on the page nor in the PDF | 16, 17 or 18 | Core, module |
 | **P9** | A copy of the database tells nobody who is young, who is whose guardian, who has a limit, or who shares an address. Nor does the audit tell it to an administrator without the permission for protected entries, also not by who acted | 6, 7, 12, 15 | Core, module |
