@@ -9,7 +9,9 @@
     and governing are three rights; is a stand-in needed at all?
   - **06:45:** the answers to these four are approved (§3, §3a, §3b, §4 to §6). A new installation after the keyholders are lost gets around
     no permission, shows nobody what they couldn't see before, and loses no history without saying so (§6a).
-- Stricter since then, on the independent review of the same day, so that 0154 §5 and 0160 §4 hold as they were accepted: a sign-in that
+  - **20:50:** where a place for the history is gone for good, more than half of the keyholders may go on without it, with the limit that §10
+    names.
+- Stricter since 06:45, on the independent review of the same day, so that 0154 §5 and 0160 §4 hold as they were accepted: a sign-in that
   somebody else changed (§3c), and who counts after a restore (§10)
 - Design companion: [0162-governance-protects-the-church-design.md](0162-governance-protects-the-church-design.md) (the authorization
   matrix, threats, how a yes is checked, restores, tests, order of the work)
@@ -375,12 +377,12 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
   each place, and a place gives each number once. What the old installation had brought into every place before that is included. What it
   hadn't can't take effect any more. If two restores begin at once, the one that comes second stops. **Until a restore has every place that is
   set up, nothing protected changes in it.** A trial of a restore only reads. It takes nothing over, and nobody counts in it.
-- **A place that is gone for good is the one exception,** for a restore and for a server that runs on after its storage broke. More than half
-  of the keyholders agree to go on without it, as above. Everyone on the list is told, and any one of them can stop it during the 30 days.
-  **Its limit, said plainly:** if the place isn't gone but only out of sight, somebody could run a second copy of the installation on it. If a
-  keyholder then says yes on both sides, both can go on. Nobody gets any authority by that without two real keyholders. But what was changed on
-  one side meanwhile isn't undone by itself on the other. When the places meet it shows, nothing protected changes on either side any more, and
-  two of those on the last list they share say which one is right.
+- **A place that is gone for good is the one exception** *(decided by the maintainer, 2026-12-30, 20:50 UTC)*, for a restore and for a server
+  that runs on after its storage broke. More than half of the keyholders agree to go on without it, as above. Everyone on the list is told, and
+  any one of them can stop it during the 30 days. **Its limit, said plainly:** if the place isn't gone but only out of sight, somebody could
+  run a second copy of the installation on it. If a keyholder then says yes on both sides, both can go on. Nobody gets any authority by that
+  without two real keyholders. But what was changed on one side meanwhile isn't undone by itself on the other. When the places meet it shows,
+  nothing protected changes on either side any more, and two of those on the last list they share say which one is right.
 - **What nobody can show doesn't count, and nothing stands in for it.** If there is no such place, or the time can't be confirmed, nobody is a
   keyholder: not by the backup's list, however genuine it is, not when everybody on it confirms with the right key or page, and not after any
   wait. All of them may have been replaced since. A newer signed list out of somebody's mail shows that the backup's is old. It doesn't show
