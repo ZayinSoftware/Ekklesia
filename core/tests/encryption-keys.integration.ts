@@ -10,6 +10,7 @@ import { encryptionKey } from "../src/encryption/cipher.js";
 import { diagnoseEncryption } from "../src/encryption/diagnosis.js";
 import {
   coreEncryptionDomain,
+  type EncryptionDomain,
   createEncryptionService,
   createLocalKeyProvider,
   moduleEncryptionDomain,
@@ -20,7 +21,7 @@ import { createLedgerFile, LEDGER_FILE } from "../src/encryption/ledger-file.js"
 import { createRootKey } from "../src/encryption/root-key.js";
 import { formatRootKeyFile, rootKeyFingerprint } from "../src/encryption/root-key-file.js";
 import { createServiceKeyring } from "../src/encryption/service.js";
-import { readRootKeys, readStoredKeys } from "../src/encryption/store.js";
+import { type KeyTarget, readRootKeys, readStoredKeys } from "../src/encryption/store.js";
 import {
   attempt,
   auditRecords,
@@ -487,13 +488,17 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
   const keyringWith = (limits: Partial<KeyringLimits> = {}) => {
     connections = 0;
     vi.useFakeTimers({ toFake: ["Date", "clearTimeout", "setTimeout"] });
-    return createServiceKeyring({
+    const keyring = createServiceKeyring({
       connect: connectTo(site.database.runtimeUrl, () => (connections += 1)),
       environment: "development",
       ledger: createLedgerFile(site.directory),
       limits,
       provider: createLocalKeyProvider(site.directory),
     });
+    /** Encrypts one value for `target` and says which key that was. */
+    const use = (domain: EncryptionDomain, target: KeyTarget) =>
+      keyring.encrypt(domain, target, ({ id }) => id);
+    return { ...keyring, use };
   };
   const reservedIn = async (domain: string) =>
     Number(
@@ -504,7 +509,7 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
 
   it("leave on time from a domain nobody uses again, with the uses reserved under them", async () => {
     const keyring = keyringWith();
-    await keyring.encryptingKey(notes, shared);
+    await keyring.use(notes, shared);
     expect(keyring.held()).toEqual({ keys: forLedger + 2, reservations: 1 });
     vi.advanceTimersByTime(KEYRING_LIMITS.keyLifetimeMs - 1_000);
     expect(keyring.held()).toEqual({ keys: forLedger + 2, reservations: 1 });
@@ -512,7 +517,7 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
     expect(keyring.held()).toEqual({ keys: 0, reservations: 0 });
     // The 127 uses left are spent, not given back or used later.
     const before = await reservedIn("audit.notes");
-    await keyring.encryptingKey(notes, shared);
+    await keyring.use(notes, shared);
     expect(await reservedIn("audit.notes")).toBe(before + KEYRING_LIMITS.block);
   });
 
@@ -522,25 +527,25 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
       coreEncryptionDomain(`many.d${index}`, "personal"),
     );
     for (const domain of domains) {
-      await keyring.encryptingKey(domain, shared);
+      await keyring.use(domain, shared);
       const { keys, reservations } = keyring.held();
       expect(keys).toBeLessThanOrEqual(forLedger + 6);
       expect(reservations).toBeLessThanOrEqual(3);
     }
     // The first one's key left, and what was left of its block with it.
     expect(await reservedIn("many.d0")).toBe(KEYRING_LIMITS.block);
-    await keyring.encryptingKey(domains[0] as (typeof domains)[0], shared);
+    await keyring.use(domains[0] as (typeof domains)[0], shared);
     expect(await reservedIn("many.d0")).toBe(2 * KEYRING_LIMITS.block);
     // All at once, more domains than fit still each get a key.
-    const all = await Promise.all(domains.map((domain) => keyring.encryptingKey(domain, shared)));
-    expect(new Set(all.map(({ id }) => id)).size).toBe(domains.length);
+    const all = await Promise.all(domains.map((domain) => keyring.use(domain, shared)));
+    expect(new Set(all).size).toBe(domains.length);
     expect(keyring.held().reservations).toBeLessThanOrEqual(3);
   });
 
   it("are bounded when every record has a key of its own, under its subject's", async () => {
     const keyring = keyringWith({ cachedDataKeys: 4 });
     const seal = (index: number) =>
-      keyring.encryptingKey(contact, {
+      keyring.use(contact, {
         purpose: "record",
         recordId: `r${index}`,
         subject: { id: `p${index % 3}`, type: "person" },
@@ -556,8 +561,8 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
         .map((row) => `${row.id} ${row.uses_reserved}`)
         .sort();
     const before = await reserved();
-    const { id } = await seal(9);
-    expect((await seal(9)).id).toBe(id);
+    const id = await seal(9);
+    expect(await seal(9)).toBe(id);
     expect(await reserved()).toEqual(before);
     vi.advanceTimersByTime(KEYRING_LIMITS.keyLifetimeMs);
     expect(keyring.held()).toEqual({ keys: 0, reservations: 0 });
@@ -565,21 +570,19 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
 
   it("encrypt no longer than they may be kept, whatever uses are left", async () => {
     const first = keyringWith();
-    const { id } = await first.encryptingKey(notes, shared);
+    const id = await first.use(notes, shared);
     const keyring = keyringWith();
     await keyring.decryptingKey(notes, id);
     vi.advanceTimersByTime(KEYRING_LIMITS.keyLifetimeMs - 1_000);
     // A block reserved just before the key's own time is up does not make it last longer.
-    await keyring.encryptingKey(notes, shared);
+    await keyring.use(notes, shared);
     const used = connections;
-    await keyring.encryptingKey(notes, shared);
+    await keyring.use(notes, shared);
     expect(connections).toBe(used);
     vi.advanceTimersByTime(2_000);
     const file = path.join(site.directory, "root-1.key");
     await rename(file, `${file}.kept`);
-    expect(await refusal(keyring.encryptingKey(notes, shared))).toBe(
-      "ENCRYPTION_UNAVAILABLE root-missing",
-    );
+    expect(await refusal(keyring.use(notes, shared))).toBe("ENCRYPTION_UNAVAILABLE root-missing");
     expect(keyring.held()).toEqual({ keys: 0, reservations: 0 });
     await rename(`${file}.kept`, file);
   });

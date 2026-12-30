@@ -84,19 +84,29 @@ After the deletion has committed (0083 §1, step 2):
 2. **Destroy.** Only then does it write the ledger's entries, flush them, and erase the keys. A process that
    stops in between is followed by one that goes on from here, and doesn't ask again.
 
-**Placing a hold** takes the same lock and asks, in the transaction that saves the hold, what it can still keep:
+**Placing a hold** takes the same lock and asks, in the transaction that saves the hold, what it can still
+keep. **The answer speaks only of what still exists:**
 
 | Answer | When | Then |
 | --- | --- | --- |
-| In time | Every key that protects the data is there, and none is being destroyed | The hold counts, and the keys stay |
-| Partly | The destruction of some was decided, as of one record of a person | The hold keeps the rest, and whoever places it is told what it doesn't |
+| What remains | Keys for the data exist, and none of them is being destroyed | The hold counts, and those keys stay. It says nothing about what was destroyed before |
+| Partly | The destruction of some of them was decided, as of one record of a person | The hold keeps the rest, and whoever places it is told so |
 | Too late | The destruction of all of them was decided | The hold keeps nothing, and whoever places it is told so |
-| Missing | No key protects the data: it was destroyed, or there never was one | The same. The hold may count only for what the data's owner finds in that same transaction, readable or under a key shared by the domain |
+| Missing | No key for the data exists: it was destroyed, or there never was one | The same. The hold may count only for what the data's owner finds in that same transaction, unencrypted or under a key shared by the domain |
 
-- So there is never both a hold that was accepted and a key that is gone, however long ago it went.
-- Core can't tell why a key is missing, and doesn't pretend to. Nothing it keeps says whose a destroyed key was.
-- **After a restore** the ledger is applied first, and only then is the question answered. A key that a backup
-  brought back is no key that a hold can keep.
+- So a hold is never accepted for a key that is gone, however long ago it went.
+- **No answer says that nothing was lost.** Core can't tell why a key is missing, or that one is missing at all
+  among many: nothing it keeps says whose a destroyed key was. When one of a person's records was destroyed
+  last month, the answer for that person is "what remains", and it is true for the other records only. Whoever
+  places the hold is told that it covers what is there now, never that it covers everything there was.
+- **Every record a hold names is asked for by itself,** and gets its own answer. The answer for a person
+  stands for no particular record. A record whose values are under its person's key has no key of its own, so
+  the person is asked for as well.
+- **The ledger is read again for every such question,** whole, even if that was done a moment before (§2). What a
+  restore brought back is erased first, and a key that the ledger lists doesn't count as existing, whatever
+  its row says. If the ledger can't be trusted, there is no answer, and no hold is accepted.
+- The transaction must see what others commit while it waits for the lock (`READ COMMITTED`). In any other there
+  is no answer either.
 - Task 47's registry has to do this, and may not merge without the tests for it.
 
 **The decision is the one place where something else can still stop a destruction.** A rule that wants
@@ -107,16 +117,21 @@ the first that may add one. This decision adds none.
 ### 4. Nothing new is encrypted past a deletion
 
 - **From the moment a deletion commits, nothing new is encrypted for what it covers**, in any process. A process
-  may hold the key in memory, and uses of it that it reserved before. So before every use of a key that belongs
-  to one person, one record, or one file, it asks the database whether a deletion covers it and whether the key
-  still exists.
+  may hold the key in memory, and uses of it that it reserved before, or be in the middle of encrypting. So
+  the question is asked **last**: once a value for one person, one record, or one file is encrypted, and
+  before anybody gets it, the process asks the database whether a deletion covers it and whether its key still
+  exists. If so, the encrypted value is thrown away and the call is refused.
+- That holds for every value, however the process came by the key. An earlier answer doesn't count, also not one
+  given while the key was made or its uses were reserved: a deletion can commit in between.
+- So the promise is exact. **Whatever Core hands out was encrypted completely before any deletion that covers it
+  committed.** The question takes no lock, and no deletion waits for it.
 - **This goes on for at least an hour after the keys are destroyed**, which is far longer than a request runs or a key
   stays in memory. So nobody who was still working with the data makes a new key for it. For that long, the
   deletion's row keeps the keyed token that such a request is recognized by, and nothing else about the data.
 - After that hour the same id can be written about anew, under a new key. A church may erase what it noted
   about somebody who stays, and note something later. The old key stays destroyed.
-- What was encrypted just before the deletion committed, and stored just after, is under a key that the
-  deletion destroys.
+- What was encrypted before the deletion committed can still reach its owner, and be stored, just after. It is
+  under a key that the deletion destroys, and goes with it.
 - Keys that a whole domain shares belong to nobody's deletion, and are not asked about.
 
 ### 5. What this does not do
@@ -144,6 +159,8 @@ the first that may add one. This decision adds none.
   worker's next pass.
 - Encrypting something for one person or record takes a question to the database each time, some
   milliseconds. Values that are encrypted together are asked about together. Reading takes none.
+- A hold is asked about rarely, so it can afford to read the whole ledger. A hold on much data asks for all of it
+  at once.
 
 ## Alternatives considered
 
@@ -159,7 +176,11 @@ the first that may add one. This decision adds none.
 - **Refuse new values for a deleted id for good.** Not chosen: the token would then have to stay for ever, and
   would show whoever holds the keys that this very person was deleted. It would also refuse what is written
   rightly later about somebody who stayed.
-- **Keep who a hold came too late for.** A hold could then be told "destroyed" instead of "missing". Not
-  chosen for the same reason: the list says what was destroyed, and never whose it was.
+- **Keep who a hold came too late for.** A hold could then be told "destroyed" instead of "missing", and that a
+  part of a person's data is gone. Not chosen for the same reason: the list says what was destroyed, and never
+  whose it was. It would also mark somebody who stays for good, for one note that was rightly erased.
+- **Make a deletion wait until nobody encrypts any more.** A lock for each value would do it, held by every
+  process that writes. Not chosen: asking after the encryption promises the same, and a process that hangs
+  can't keep a deletion waiting.
 - **Keep the check and the erasure in one transaction.** The file isn't part of a transaction. A hold placed
   after the entry was flushed would be accepted, and the next start would destroy the key.

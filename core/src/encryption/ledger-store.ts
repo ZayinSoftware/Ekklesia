@@ -232,7 +232,7 @@ export async function holdDestruction(db: EncryptionQueryable, id: string): Prom
 }
 
 /** Decides a destruction, for good, and marks the keys it covers, so that whoever places a hold on
- * anything they protect finds that out (`readHoldCoverage`). */
+ * anything they protect finds that out (`readKeysToHold`). */
 export async function decideDestruction(
   db: EncryptionQueryable,
   id: string,
@@ -362,29 +362,52 @@ export async function readKeysToDestroy(
 }
 
 /**
- * What a legal hold placed now would still keep (ADR 0168 §3):
+ * What a legal hold placed now would still keep of one thing (ADR 0168 §3). **It speaks only of the keys
+ * that still exist**, and of no key that was destroyed before:
  *
- * - `in-time`: every key that protects this data is here, and none is being destroyed;
- * - `partly`: some are, and the destruction of others was decided: the hold keeps the rest;
- * - `too-late`: the destruction of all of them was decided;
- * - `missing`: no key protects this data. It was destroyed, or there never was one. Core cannot tell
- *   which, because nothing it keeps says whose a destroyed key was.
+ * - `what-remains`: every key that still exists for it, and none of them is being destroyed;
+ * - `partly`: some of them. The destruction of the others was decided;
+ * - `too-late`: none. The destruction of all of them was decided;
+ * - `missing`: no key exists for it. It was destroyed, or there never was one. Core cannot tell which,
+ *   because nothing it keeps says whose a destroyed key was.
+ *
+ * So `what-remains` for a person never says that all of their records are still there. A record that
+ * matters is asked about by itself.
  */
-export type HoldCoverage = "in-time" | "partly" | "too-late" | "missing";
+export type HoldCoverage = "what-remains" | "partly" | "too-late" | "missing";
+
+/** A key that still exists for something a hold is asked for. */
+export interface KeyToHold {
+  readonly id: string;
+  /** Its destruction was decided. */
+  readonly decided: boolean;
+}
 
 /** The transaction holds the hold registry's lock, so no destruction is decided meanwhile. */
-export async function readHoldCoverage(
+export async function readKeysToHold(
   db: EncryptionQueryable,
   data: { readonly domain: EncryptionDomain; readonly target: DestructionTarget },
-): Promise<HoldCoverage> {
+): Promise<readonly KeyToHold[]> {
   const { condition, values } = keysOf(data.domain, data.target);
   const { rows } = await db.query(
-    `SELECT count(*)::integer AS keys, count(destroying_at)::integer AS decided FROM ekklesia_core_key WHERE ${condition}`,
+    `SELECT id, destroying_at IS NOT NULL AS decided FROM ekklesia_core_key WHERE ${condition}`,
     [...values],
   );
-  const keys = Number(rows[0]?.keys ?? 0);
-  const decided = Number(rows[0]?.decided ?? 0);
-  if (keys === 0) return "missing";
-  if (decided === 0) return "in-time";
-  return decided === keys ? "too-late" : "partly";
+  return rows.map((row) => ({ decided: row.decided === true, id: row.id as string }));
+}
+
+/** What a hold keeps of one thing for which `existing` keys are left, `lost` of them being destroyed. */
+export function holdCoverageOf(existing: number, lost: number): HoldCoverage {
+  if (existing === 0) return "missing";
+  if (lost === 0) return "what-remains";
+  return lost === existing ? "too-late" : "partly";
+}
+
+/** Whether each statement of this transaction sees what was committed before that statement. In a
+ * stricter one, waiting for a lock does not show what was decided meanwhile. */
+export async function seesWhatCommits(db: EncryptionQueryable): Promise<boolean> {
+  const { rows } = await db.query(
+    "SELECT current_setting('transaction_isolation') = 'read committed' AS sees",
+  );
+  return rows[0]?.sees === true;
 }

@@ -166,9 +166,9 @@ export interface KeyLedger {
    * compared anew first, and nothing is entered when they cannot be trusted.
    */
   enter(db: EncryptionQueryable, keys: readonly DestroyedKey[]): Promise<readonly LedgerKeyEntry[]>;
-  /** Which key was destroyed under this id, by the entries this process verified and nothing else, or
-   * `undefined` when none lists it. */
-  destroyed(keyId: string): DestroyedIdentity | undefined;
+  /** The destroyed keys, by the entries this process verified and nothing else. What it returns stays
+   * what it was, whatever is compared meanwhile. Throws while nothing is verified. */
+  destroyed(): ReadonlyMap<string, DestroyedIdentity>;
 }
 
 /** What an entry says a destroyed key was. */
@@ -380,6 +380,9 @@ export function createKeyLedger(options: KeyLedgerOptions): KeyLedger {
       return Object.freeze(result);
     },
 
-    destroyed: (keyId: string) => verified?.destroyed.get(keyId),
+    destroyed(): ReadonlyMap<string, DestroyedIdentity> {
+      if (verified === undefined) throw encryptionUnavailable("ledger-missing");
+      return verified.destroyed;
+    },
   });
 }

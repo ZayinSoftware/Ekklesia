@@ -40,7 +40,7 @@ export {
   type EncryptionUnavailableReason,
   isEncryptionError,
 } from "./errors.js";
-export type { HoldCheck } from "./holds.js";
+export type { HeldData, HoldCheck } from "./holds.js";
 export type { ConnectEncryptionKeys, EncryptionKeyClient } from "./key-connection.js";
 export type { LedgerFile } from "./ledger-file.js";
 export type { DestructionTarget, HoldCoverage } from "./ledger-store.js";

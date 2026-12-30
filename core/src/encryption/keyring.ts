@@ -28,7 +28,7 @@ import {
   encryptionUnavailable,
   isEncryptionError,
 } from "./errors.js";
-import type { HoldCheck } from "./holds.js";
+import type { HeldData, HoldCheck } from "./holds.js";
 import { createKeyCache, type KeyCache } from "./key-cache.js";
 import { type ConnectEncryptionKeys, createKeyConnection } from "./key-connection.js";
 import {
@@ -47,9 +47,11 @@ import type { LedgerFinding, LedgerProblem } from "./ledger-reconcile.js";
 import {
   type DestructionTarget,
   type HoldCoverage,
+  holdCoverageOf,
   lockHolds,
   readEncryptionBoundary,
-  readHoldCoverage,
+  readKeysToHold,
+  seesWhatCommits,
   type StoredDestruction,
 } from "./ledger-store.js";
 import { type EncryptionKeyProvider, EncryptionProviderError } from "./provider.js";
@@ -94,9 +96,9 @@ import {
  * whatever a restored backup brought back. Each time the root key is looked at again, so are the copies,
  * and if either changed, all of that is done again.
  *
- * **Nothing new is encrypted past a deletion** (ADR 0168 §4). A key for one person or record is asked
- * about in the database before every use, also one this process holds and reserved uses of: only the
- * database knows what another process deleted.
+ * **Nothing new is encrypted past a deletion** (ADR 0168 §4). Whatever was encrypted for one person or
+ * record is handed out only after the database said that no deletion that covers it had committed, asked
+ * **once it was encrypted**, whichever process deletes and wherever the key came from.
  *
  * **It never replaces a key.** A domain gets its first key once, when it is first used. A key that is
  * missing, damaged, or wrapped by a root key this host does not hold makes its domain unavailable,
@@ -157,7 +159,7 @@ interface Reservation {
   remaining: number;
 }
 
-/** One new value to be encrypted for one person or record, under a key this process holds. */
+/** One new value, encrypted for one person or record and not handed out yet. */
 interface KeyUse {
   readonly domain: EncryptionDomain;
   readonly target: KeyTarget;
@@ -178,9 +180,17 @@ export interface DomainRotation {
 export interface Keyring {
   /** Resolves when encrypted data can be read and written, and otherwise throws why it cannot. */
   assertAvailable(): Promise<void>;
-  /** The key to encrypt one value with, for what the value belongs to. One use of it is already
-   * counted. */
-  encryptingKey(domain: EncryptionDomain, target: KeyTarget): Promise<UsableKey>;
+  /**
+   * Encrypts one value: `work` gets the key for what the value belongs to, with one use of it counted, and
+   * what it returns is handed out only if no deletion that covers the value had committed by then (ADR
+   * 0168 §4). Otherwise it is thrown away and this rejects with `ENCRYPTION_KEY_DESTROYED`. The key is for
+   * `work` alone, and for that one value: whatever is encrypted with it elsewhere is not asked about.
+   */
+  encrypt<T>(
+    domain: EncryptionDomain,
+    target: KeyTarget,
+    work: (key: UsableKey) => T | Promise<T>,
+  ): Promise<T>;
   /** The key an envelope names, or that it was destroyed. `undefined` when it belongs to another
    * domain, or never encrypts. */
   decryptingKey(
@@ -197,11 +207,11 @@ export interface Keyring {
   requestDestruction(transaction: EncryptionQueryable, request: DestructionRequest): Promise<void>;
   /** Phase two, for every deletion that has committed. */
   completeDestructions(): Promise<DestructionPass>;
-  /** What a legal hold placed in this transaction still keeps (`holds.ts`). */
+  /** What a legal hold placed in this transaction still keeps of each thing (`holds.ts`). */
   holdCoverage(
     transaction: EncryptionQueryable,
-    data: Pick<DestructionRequest, "domain" | "target">,
-  ): Promise<HoldCoverage>;
+    data: readonly HeldData[],
+  ): Promise<readonly HoldCoverage[]>;
   /**
    * Gives a domain a new domain key and wraps the domain's keys again under it. `replaceKeys` also
    * retires every key that encrypts there, after a suspected compromise: what is written next gets new
@@ -740,9 +750,15 @@ export function createKeyring(options: KeyringOptions): Keyring {
     }
   };
 
-  /** Refuses to encrypt under a key this process holds, once a deletion that covers it has committed or
-   * the key is gone, whichever process did that. What is encrypted at one moment is asked about in one
-   * statement, which starts after each of them was asked for. */
+  /**
+   * Refuses to hand out what was just encrypted, when a deletion that covers it has committed or its key
+   * is gone, whichever process did that. **Asked after the encryption and never before:** a deletion can
+   * commit between any earlier answer and the end of the encryption. So whatever is handed out was
+   * encrypted, to its last byte, before such a deletion committed. No lock is held for it, and no deletion
+   * waits.
+   *
+   * What is encrypted at one moment is asked about in one statement, which starts after all of it was.
+   */
   const refusePastDeletion = async (use: KeyUse): Promise<void> => {
     if (asking === undefined) {
       const uses: KeyUse[] = [];
@@ -780,7 +796,8 @@ export function createKeyring(options: KeyringOptions): Keyring {
     }
     asking.uses.push(use);
     if (!(await asking.refused).has(use)) return;
-    // Nothing more is encrypted under it here. If a hold keeps it, it can still be read with.
+    // It is thrown away, and nothing more is encrypted under that key here. If a hold keeps the key, it
+    // can still be read with.
     reservations.delete(targetName(use.domain, use.target));
     throw new EncryptionError("ENCRYPTION_KEY_DESTROYED");
   };
@@ -788,8 +805,6 @@ export function createKeyring(options: KeyringOptions): Keyring {
   const keyToEncrypt = (domain: EncryptionDomain, target: KeyTarget): Promise<UsableKey> =>
     guarded(async () => {
       const name = targetName(domain, target);
-      // No deletion covers the domain's shared key.
-      let asked = target.purpose === "data";
       for (;;) {
         // As for decrypting: a key is used only while the root key's check is recent.
         if (recentRoot() === undefined) await connection.run(root);
@@ -798,14 +813,11 @@ export function createKeyring(options: KeyringOptions): Keyring {
         if (reservation !== undefined && reservation.remaining > 0 && key !== undefined) {
           // Counted here, with no await since the check.
           reservation.remaining -= 1;
-          if (!asked) await refusePastDeletion({ domain, keyId: key.id, target });
           return key;
         }
         // One refill at a time for each target; everyone waiting then takes from what it reserved.
         let refilling = refills.get(name);
         if (refilling === undefined) {
-          // It asks what was deleted, after this call began.
-          asked = true;
           refilling = connection
             .run((db) => refill(db, domain, target))
             .finally(() => refills.delete(name));
@@ -814,6 +826,20 @@ export function createKeyring(options: KeyringOptions): Keyring {
         await refilling;
       }
     });
+
+  const encrypt = async <T>(
+    domain: EncryptionDomain,
+    target: KeyTarget,
+    work: (key: UsableKey) => T | Promise<T>,
+  ): Promise<T> => {
+    const key = await keyToEncrypt(domain, target);
+    const result = await work(key);
+    // No deletion covers the domain's shared key.
+    if (target.purpose !== "data") {
+      await guarded(() => refusePastDeletion({ domain, keyId: key.id, target }));
+    }
+    return result;
+  };
 
   const ownLookupKey = (domain: EncryptionDomain, field: string): Promise<UsableKey> =>
     guarded(async () => {
@@ -897,7 +923,7 @@ export function createKeyring(options: KeyringOptions): Keyring {
         if (recentRoot() === undefined) await connection.run(root);
       }),
 
-    encryptingKey: keyToEncrypt,
+    encrypt,
 
     decryptingKey: (domain: EncryptionDomain, id: string) =>
       guarded(async () => {
@@ -910,7 +936,7 @@ export function createKeyring(options: KeyringOptions): Keyring {
           if (stored === undefined) {
             // A backup of the files can be newer than the database's: the ledger still knows the key.
             // Only what was verified of it counts, never what a row says now (ADR 0168 §2).
-            const listed = usableLedger().destroyed(id);
+            const listed = usableLedger().destroyed().get(id);
             if (listed === undefined) throw new EncryptionError("ENCRYPTION_KEY_MISSING");
             return belongs(domain, listed) ? KEY_DESTROYED : undefined;
           }
@@ -966,18 +992,36 @@ export function createKeyring(options: KeyringOptions): Keyring {
         }),
       ),
 
-    holdCoverage: async (
-      transaction: EncryptionQueryable,
-      data: Pick<DestructionRequest, "domain" | "target">,
-    ) => {
-      assertDestructionTarget(data.target);
-      // What a restored database brought back is erased first, so it is not taken for something a hold
-      // could still keep.
-      await guarded(async () => {
-        if (recentRoot() === undefined) await connection.run(root);
-      });
+    holdCoverage: async (transaction: EncryptionQueryable, data: readonly HeldData[]) => {
+      for (const { target } of data) assertDestructionTarget(target);
+      // The ledger is read again for this answer, however recently that was done: what a restored
+      // database brought back is erased first, and never taken for something a hold could still keep.
+      // Before the lock, because nothing under it waits for the key connection. Whatever is entered
+      // after this was decided first, and the decision is seen below.
+      const destroyed = await guarded(() =>
+        connection.run(async (db) => {
+          readiness = undefined;
+          await root(db);
+          return usableLedger().destroyed();
+        }),
+      );
       await lockHolds(transaction);
-      return readHoldCoverage(transaction, data);
+      if (!(await seesWhatCommits(transaction))) {
+        throw new EncryptionError("ENCRYPTION_INPUT_INVALID");
+      }
+      const answers: HoldCoverage[] = [];
+      for (const one of data) {
+        const keys = await readKeysToHold(transaction, one);
+        // A key that the ledger lists is no key a hold can keep, whatever its row says.
+        const lost = keys.filter(({ decided, id }) => decided || destroyed.has(id));
+        if (lost.some(({ decided }) => !decided)) {
+          // Somebody put it back while this process runs: it is erased before anything else is read.
+          reconciled = false;
+          readiness = undefined;
+        }
+        answers.push(holdCoverageOf(keys.length, lost.length));
+      }
+      return Object.freeze(answers);
     },
 
     rotateDomain: (

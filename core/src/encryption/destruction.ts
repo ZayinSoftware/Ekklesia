@@ -38,7 +38,7 @@ import { type EncryptionQueryable, inKeyTransaction, readActiveDomainKey } from 
  *    file, which is flushed to disk, and only then is its material erased.
  *
  * Deciding is the one point of no return, and it comes before the ledger. So a hold is either there in
- * time, and nothing was entered, or its placing finds the decision (`readHoldCoverage`) and says that it
+ * time, and nothing was entered, or its placing finds the decision (`readKeysToHold`) and says that it
  * came too late. Never both a hold that was accepted and a key that is gone. Both take the hold registry's
  * lock here, in Core, whatever a registry does itself.
  *

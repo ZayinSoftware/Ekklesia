@@ -4,6 +4,7 @@ import path from "node:path";
 import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DESTRUCTION_DOMAIN } from "../src/encryption/destruction-seal.js";
+import { sealEnvelope } from "../src/encryption/envelope.js";
 import {
   type DestructionTarget,
   type EncryptionService,
@@ -11,6 +12,7 @@ import {
   type KeyScope,
   startKeyDestructionWorker,
 } from "../src/encryption/index.js";
+import { KEYRING_LIMITS } from "../src/encryption/keyring.js";
 import {
   formatLedgerHead,
   type LedgerEntry,
@@ -19,6 +21,7 @@ import {
 } from "../src/encryption/ledger-format.js";
 import { rotateRootKey } from "../src/encryption/root-key.js";
 import {
+  agesDeletions,
   contact,
   databaseCopy,
   deletePerson,
@@ -42,6 +45,7 @@ import {
   runningService,
   sealsOf,
   stateOf,
+  stoppable,
   writingProcess,
 } from "./support/encryption-destruction.js";
 import {
@@ -68,13 +72,6 @@ import {
  */
 
 afterAll(removeEncryptionInstallations, 120_000);
-
-/** As if every deletion had been completed an hour before. */
-const agesDeletions = (site: Installation) =>
-  query(
-    site.database.adminUrl,
-    "UPDATE ekklesia_core_key_destruction SET completed_at = completed_at - interval '61 minutes'",
-  );
 
 describe.sequential("destroying the keys of what was deleted", () => {
   let site: Installation;
@@ -656,6 +653,125 @@ describe.sequential("what a process still holds when another deletes (ADR 0168 Â
     await deletePerson(site, "dan", service);
     await service.completeDestructions();
     expect(await reads(site, again)).toBe("shredded");
+  });
+
+  describe("when the deletion commits in the middle of encrypting something", () => {
+    const place = (id: string) => ({ field: "text", owner: contact.owner, recordId: id });
+    const target = (id: string) => ({ purpose: "subject", subject: person(id) }) as const;
+    const reservedFor = async (id: string) =>
+      Number(
+        (
+          await query<{ uses: string }>(
+            site.database.adminUrl,
+            "SELECT coalesce(sum(uses_reserved), 0) AS uses FROM ekklesia_core_key WHERE subject_id = $1",
+            [id],
+          )
+        )[0]?.uses,
+      );
+    let deleting: EncryptionService;
+
+    beforeAll(async () => {
+      deleting = await runningService(site);
+    });
+
+    it.each([
+      ["before a byte of it was encrypted", "before"],
+      ["when all of it was encrypted", "after"],
+    ] as const)("%s, under a key and uses held in memory: it is thrown away", async (_, when) => {
+      const id = `memory-${when}`;
+      const keyring = site.keyring();
+      const encrypting = (gate?: { reach: () => void; released: Promise<void> }) =>
+        keyring.encrypt(contact, target(id), async ({ id: keyId, key }) => {
+          const seal = () => sealEnvelope(key, keyId, place(id), "x");
+          if (when === "before") {
+            gate?.reach();
+            await gate?.released;
+            return seal();
+          }
+          const sealed = seal();
+          gate?.reach();
+          await gate?.released;
+          return sealed;
+        });
+      expect(await refusal(encrypting())).toBe("accepted");
+      const reserved = await reservedFor(id);
+      const reached = Promise.withResolvers<void>();
+      const released = Promise.withResolvers<void>();
+      const meanwhile = refusal(encrypting({ reach: reached.resolve, released: released.promise }));
+      await reached.promise;
+      await deletePerson(site, id, deleting);
+      released.resolve();
+      expect(await meanwhile).toBe("ENCRYPTION_KEY_DESTROYED");
+      // It had needed no new uses: nothing but the last question could have stopped it.
+      expect(await reservedFor(id)).toBe(reserved);
+      expect(await refusal(encrypting())).toBe("ENCRYPTION_KEY_DESTROYED");
+      await deleting.completeDestructions();
+    });
+
+    it.each([
+      // Each stops after its own look at the deletions, which found none.
+      ["uses are reserved", "SET uses_reserved", true],
+      ["the person's first key is made", "INSERT INTO ekklesia_core_key", false],
+    ] as const)("while %s: whoever asked for that and whoever joined are refused", async (_, statement, known) => {
+      const id = known ? "refill" : "first";
+      if (known) await keep(site, id, personal(id));
+      const stop = stoppable();
+      const holding = await runningService(site, { opened: stop.opened });
+      // The domain's own keys are there, so that it stops at this person's.
+      expect(await writing(holding, `${id}-other`)).toBe("accepted");
+      const before = await reservedFor(id);
+      const { reached, release } = stop.at(statement);
+      const both = Promise.all([writing(holding, id), writing(holding, id)]);
+      await reached;
+      await deletePerson(site, id, deleting);
+      release();
+      expect(await both).toEqual(["ENCRYPTION_KEY_DESTROYED", "ENCRYPTION_KEY_DESTROYED"]);
+      // One of them reserved for both.
+      expect(await reservedFor(id)).toBe(before + KEYRING_LIMITS.block);
+      expect(await writing(holding, `${id}-other`)).toBe("accepted");
+      await deleting.completeDestructions();
+      expect(await keysOf(id)).toEqual([]);
+    });
+
+    it("after the last question was answered: it is handed out, and goes with the key", async () => {
+      const stop = stoppable();
+      const holding = await runningService(site, { opened: stop.opened });
+      expect(await writing(holding, "last")).toBe("accepted");
+      const { reached, release } = stop.at("AS deleted", { answered: true });
+      const value = { domain: contact, field: "text", recordId: "last-new" };
+      const sealing = holding.seal({ ...value, scope: personal("last"), value: "x" });
+      await reached;
+      // The answer was given before this, and the value was encrypted before the question.
+      await deletePerson(site, "last", deleting);
+      release();
+      const envelope = await sealing;
+      await deleting.completeDestructions();
+      expect(await reads(site, { ...value, envelope })).toBe("shredded");
+      expect(await writing(holding, "last")).toBe("ENCRYPTION_KEY_DESTROYED");
+    });
+
+    it("and is rolled back in the end: nothing was deleted, and nothing is refused", async () => {
+      const stop = stoppable();
+      const holding = await runningService(site, { opened: stop.opened });
+      expect(await writing(holding, "undone")).toBe("accepted");
+      const { reached, release } = stop.at("AS deleted");
+      const sealing = writing(holding, "undone");
+      await reached;
+      const client = await site.pool.connect();
+      try {
+        await client.query("BEGIN");
+        await deleting.requestDestruction(client, {
+          deletionId: randomUUID(),
+          domain: contact,
+          target: { kind: "subject", subject: person("undone") },
+        });
+        release();
+        expect(await sealing).toBe("accepted");
+        await client.query("ROLLBACK");
+      } finally {
+        client.release();
+      }
+    });
   });
 
   it("holds for processes that go on writing while the person is deleted", async () => {

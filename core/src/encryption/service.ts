@@ -15,7 +15,7 @@ import {
 } from "./domains.js";
 import { openEnvelope, parseEnvelope, sealEnvelope } from "./envelope.js";
 import { EncryptionError, type EncryptionUnavailableReason, isEncryptionError } from "./errors.js";
-import { type HoldCheck, holdsNotRegistered } from "./holds.js";
+import { type HeldData, type HoldCheck, holdsNotRegistered } from "./holds.js";
 import type { ConnectEncryptionKeys } from "./key-connection.js";
 import { createKeyring, type Keyring, type KeyringLimits } from "./keyring.js";
 import type { LedgerFile } from "./ledger-file.js";
@@ -122,13 +122,18 @@ export interface EncryptionService {
   completeDestructions(): Promise<DestructionPass>;
   /**
    * What a legal hold still keeps when it is placed **in this transaction** (ADR 0168 §3), which holds the
-   * hold registry's lock from here to its end: no destruction is decided meanwhile. Only `in-time` means
-   * that everything is kept. Refused while encrypted data is unavailable: then nobody can tell.
+   * hold registry's lock from here to its end: no destruction is decided meanwhile. One answer for each
+   * thing, in the order given, and never one for all of them. An answer speaks only of what still exists:
+   * `HoldCoverage` says how to read it, and `HoldCheck` what to ask for. Ask for everything in one call.
+   *
+   * The ledger is read again for every call. Refused while encrypted data is unavailable, because then
+   * nobody can tell, and in a transaction that is not `READ COMMITTED`, which would not see a decision
+   * made while it waited for the lock.
    */
   holdCoverage(
     transaction: EncryptionQueryable,
-    data: Pick<DestructionRequest, "domain" | "target">,
-  ): Promise<HoldCoverage>;
+    data: readonly HeldData[],
+  ): Promise<readonly HoldCoverage[]>;
   /** Whether encrypted data can be read and written now, and if not, why. Never throws. */
   status(): Promise<EncryptionStatus>;
   /** As `status`, and tries every domain's key against its check value (ADR 0081 §3). A damaged one
@@ -224,8 +229,9 @@ export function createEncryptionService(options: EncryptionServiceOptions): Encr
     assertEncryptionRecordId(recordId);
     const target = keyTarget(input.scope, recordId);
     const value = sealableValue(input.value);
-    const { id, key } = await keyring.encryptingKey(domain, target);
-    return sealEnvelope(key, id, { field, owner: domain.owner, recordId }, value);
+    return keyring.encrypt(domain, target, ({ id, key }) =>
+      sealEnvelope(key, id, { field, owner: domain.owner, recordId }, value),
+    );
   };
 
   const open = async (input: OpenInput): Promise<Protected<string> | Shredded> => {

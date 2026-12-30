@@ -82,11 +82,57 @@ export async function deletion(
 export const deletePerson = (site: Installation, id: string, by?: EncryptionService) =>
   deletion(site, { kind: "subject", subject: person(id) }, by);
 
+/** As if every deletion had been completed an hour before. */
+export const agesDeletions = (site: Installation) =>
+  query(
+    site.database.adminUrl,
+    "UPDATE ekklesia_core_key_destruction SET completed_at = completed_at - interval '61 minutes'",
+  );
+
 /** A process that has been running for a while. */
 export async function runningService(site: Installation, choices: ServiceChoices = {}) {
   const service = site.service(choices);
   expect(await service.status()).toEqual({ state: "available" });
   return service;
+}
+
+/**
+ * Lets a test stop a process at one statement of its key work and do something meanwhile. Give `opened` to
+ * the process. `at` stops it the next time it is about to run a statement with this text, or, with
+ * `answered`, when the database has answered it and the process does not know yet.
+ */
+export function stoppable() {
+  let next:
+    | {
+        readonly statement: string;
+        readonly answered: boolean;
+        readonly reach: () => void;
+        readonly released: Promise<void>;
+      }
+    | undefined;
+  return {
+    opened(client: Client): void {
+      const query = client.query.bind(client) as (...given: unknown[]) => Promise<unknown>;
+      const stopping = async (...given: unknown[]) => {
+        const stop = next;
+        if (stop === undefined || !String(given[0]).includes(stop.statement)) {
+          return query(...given);
+        }
+        next = undefined;
+        const answer = stop.answered ? await query(...given) : undefined;
+        stop.reach();
+        await stop.released;
+        return answer ?? query(...given);
+      };
+      Object.assign(client, { query: stopping });
+    },
+    at(statement: string, { answered = false } = {}) {
+      const reached = Promise.withResolvers<void>();
+      const released = Promise.withResolvers<void>();
+      next = { answered, reach: reached.resolve, released: released.promise, statement };
+      return { reached: reached.promise, release: released.resolve };
+    },
+  };
 }
 
 export const sealsOf = (site: Installation) =>

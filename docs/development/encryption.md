@@ -240,24 +240,32 @@ finishes at its first use of a key, before it reads anything.
 
 **From the moment the deletion commits, nothing new is encrypted for what was deleted** (ADR 0168 §4), in any
 process: `ENCRYPTION_KEY_DESTROYED`. So sealing something for one person, record, or object asks the database
-each time, also when the key is in memory; that takes some milliseconds. Seal the values of one form
-together, with `Promise.all`: they are asked about in one statement. The refusal lasts for at least an hour
+each time, also when the key is in memory, and asks **after** the value was encrypted: a deletion can commit
+at any moment before that. What was encrypted for nothing is thrown away. That takes some milliseconds. Seal
+the values of one form together, with `Promise.all`: they are asked about in one statement. The refusal lasts for at least an hour
 after the keys are gone, so that nobody still at work with the data makes a new key for it. After that, the
 same id can be written about anew.
 
 **A legal hold is in time until the decision, and never after it** (ADR 0168 §3). Whoever places one asks
-`holdCoverage` for the same data, in the transaction that saves the hold. It takes the hold registry's lock,
-which every destruction is decided under, and says what the hold can still keep:
+`holdCoverage` for all of the same data at once, in the transaction that saves the hold. It takes the hold
+registry's lock, which every destruction is decided under, and says for each thing what the hold can still
+keep:
 
 | Answer | Meaning |
 | --- | --- |
-| `in-time` | Everything. The keys stay until the hold is released |
-| `partly` | Some of the keys: the destruction of others was decided. Say so |
-| `too-late` | Nothing: the destruction of every key was decided. Say so |
-| `missing` | No key protects this data: it was destroyed, or there never was one. The hold may count only for what the data's owner finds in the same transaction, readable or under the domain's shared key |
+| `what-remains` | Every key that still exists for it stays until the hold is released. **It says nothing about what was destroyed before** |
+| `partly` | Some of those keys: the destruction of the others was decided. Say so |
+| `too-late` | None: the destruction of all of them was decided. Say so |
+| `missing` | No key for it exists: it was destroyed, or there never was one. The hold may count only for what the data's owner finds in the same transaction, unencrypted or under the domain's shared key |
 
-It is refused while encrypted data is unavailable, because then nobody can tell. The registry is plan task 47;
-until then only the tests place holds.
+- **Ask for each record that the hold names, beside the person.** The answer for a person is about the keys that
+  are there, and doesn't show that one of their records is gone. A record under its person's key has none of
+  its own, and says `missing`: there the person's answer counts.
+- Never tell anybody that a hold covers everything. It covers what is there now.
+- It reads the ledger again each time. It is refused while encrypted data is unavailable, because then nobody can
+  tell, and in a transaction that isn't `READ COMMITTED`.
+
+The registry is plan task 47; until then only the tests place holds.
 
 **What waits says nothing of whose it is.** A hold can keep a request for years, in every backup. Its row
 shows that something waits, since when, and whether it is held; what is to be destroyed and the
@@ -424,6 +432,7 @@ Evidence, in `core/tests/`: `encryption-*.test.ts` for the formats, `Protected`,
 ledger, activation, and Doctor; `encryption-keys.integration.ts` for keys on a real database, with
 several processes at once and one killed; `encryption-rotation.integration.ts` for changing keys at
 every level, interrupted and finished; `encryption-destruction.integration.ts` for deletions, processes
-killed in the middle of one, restored backups, and a ledger that is lost, old, or forked;
+killed in the middle of one, restored backups, a ledger that is lost, old, or forked, and a deletion that
+commits at each point of encrypting something;
 `encryption-ledger.integration.ts` for entries somebody else wrote, in every copy, and for holds placed while a key
 is being destroyed. And `apps/api/tests/encryption-startup.integration.ts` for the API without its key or its ledger.

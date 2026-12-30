@@ -129,6 +129,8 @@ export interface ServiceChoices {
   readonly now?: () => number;
   readonly holds?: HoldCheck;
   readonly records?: unknown[];
+  /** Told of each connection that key work opens (`stoppable`). */
+  readonly opened?: (client: Client) => void;
 }
 
 export interface Installation {
@@ -144,7 +146,7 @@ export interface Installation {
 /** An installation on `database`, with the key directory `directory`. */
 export function installationOn(database: RestrictedDatabase, directory: string): Installation {
   const options = (given: ServiceChoices): EncryptionServiceOptions => ({
-    connect: connectTo(database.runtimeUrl),
+    connect: connectTo(database.runtimeUrl, given.opened),
     environment: given.environment ?? "development",
     ledger: given.directory === null ? undefined : createLedgerFile(given.directory ?? directory),
     provider:
