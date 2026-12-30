@@ -1082,6 +1082,15 @@ the platform owner: what there is, what stands in the way, *now* or *tonight* at
 history. Whoever else has the Dashboard open is told before it goes away, keeps what they typed, and is told what became of
 a save that got no answer ([What an open Dashboard is told](api.md#what-an-open-dashboard-is-told)).
 
+**An update brings the modules along** ([ADR
+0176](../architecture/decisions/0176-an-update-brings-the-modules-along.md)). *Update all* installs each module's newest
+version that the new release accepts together with it, with one backup, one trial and one undo, and `upgrade
+--with-modules` does so at a terminal. No module stands in the way of an update: the page advises to wait for one that has
+no version yet, and an owner can go without it until it has one, with everything it keeps. A module that fits and doesn't
+start with the new release, or whose migration fails there, is named, and that version isn't tried with that release
+again. An optional dependency on a version that doesn't fit only turns that link off, where it refused the whole set
+before ([The modules in an update](../../deploy/README.md#the-modules-in-an-update)).
+
 ## Stage 2: accounts, access, and data protection
 
 Stage 2 (accounts, roles, administration without a permanent owner, protected content, enrollment,

@@ -34,6 +34,10 @@ church's time zone. The server makes a backup first, tries the new version, and 
 is wrong. A planned update can be cancelled until it begins, and **History** says how each one ended. Nothing updates by
 itself.
 
+**Update all** brings the modules along, in the same few minutes (ADR 0176). A module never keeps you from updating: when
+one doesn't work with the new version yet, the page advises you to wait, and you can update without it. It is off until it
+has its own update, and nothing in it is lost.
+
 **For everyone who has the Dashboard open:** it says when the Dashboard goes away and for about how long: two minutes
 ahead for *now*, a quarter of an hour ahead for a planned update. The page stays open with everything that was typed, and
 says whether the last change was saved. Afterwards a small line says that there is a new version. It never reloads by
@@ -44,7 +48,8 @@ itself.
 - **The first update made this way is the one after this release.**
 
 **For module authors:** what a module's UI does with a save that got no answer is decided by whether twice is the same as
-once ([A save that gets no answer](../module-development/README.md#a-save-that-gets-no-answer)).
+once ([A save that gets no answer](../module-development/README.md#a-save-that-gets-no-answer)). An optional dependency on a
+version that doesn't fit no longer refuses the installed modules: `resolve()` returns `undefined`, as when it isn't there.
 
 No migration.
 
@@ -57,6 +62,8 @@ puts the old version back by itself, with everything that was saved, and asks fo
 decided that the new version stays, nothing is ever put back over what people entered
 ([An update that undoes itself](../../deploy/README.md#an-update-that-undoes-itself)).
 
+- `--with-modules` brings each module's newest version along, and says which ones would be taken out for now
+  ([The modules in an update](../../deploy/README.md#the-modules-in-an-update)).
 - It needs free space of twice the database's size and 1 GiB for as long as it runs. `upgrade --plan` says so
   when there is too little.
 - **This release itself is still installed the old way,** by the installer of the release before. The first

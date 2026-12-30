@@ -884,7 +884,7 @@ owner's alone, reading included.
 | `GET /api/v1/platform-update` | What there is; see below |
 | `GET …/requests/<id>` | Where one request stands: `waiting`, `working`, `done`, or `failed` with a `reason` |
 | `POST …/look` | Looks for a newer version now |
-| `POST …/plan` | `{"digest", "at", "notice"}`: updates to exactly the offer with that digest. `at` is `null` for now, with two minutes' `notice` for whoever is working or without; or a moment within 48 hours, and then `notice` is `false` |
+| `POST …/plan` | `{"digest", "at", "notice"}`: updates to exactly the offer with that digest, `offer`'s or `only`'s. `at` is `null` for now, with two minutes' `notice` for whoever is working or without; or a moment within 48 hours, and then `notice` is `false` |
 | `POST …/cancel` | `{"id"}`: takes back the plan with that id, until it begins |
 
 Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and is refused with:
@@ -903,8 +903,13 @@ Each `POST` needs a trusted `Origin`, answers `202` with the request's `id`, and
 **What `GET` answers.** `available`, `installed`, `lookedAt` and `completeAt`; `state` (`current`, `available`,
 `preparing`, `ready` or `blocked`) of the newer `version`, with what it is `blockedBy`; `offer`, the digest
 to approve, how many changes it makes to the database, about how many `seconds` the Dashboard would be away
-(measured at the last backup and update), and the `repository` its releases are in; `plan`; `running`, the step
-an update is at; `last`, how the last one ended or why it didn't begin; `others`, how many other people have the
+(measured at the last backup and update), the `repository` its releases are in, and what becomes of the modules
+([ADR 0176](../architecture/decisions/0176-an-update-brings-the-modules-along.md)): `updates`, those that are updated
+along with it, each with its new version, package and `newAccess`, and `without`, those that have no version for it and
+would be off, each with whether it shows something on `screens`; `only`, the digest, changes and seconds of the same
+version with every module as it is, or `null` where that can't be chosen; `plan`; `running`, the step
+an update is at; `last`, how the last one ended or why it didn't begin, with the `modules` it was undone over;
+`others`, how many other people have the
 Dashboard open ([below](#what-an-open-dashboard-is-told)); and out of the installation report `history`, the last
 updates, also those made at a terminal, and `oldProxy`, whether the proxy from before the last one still runs.
 

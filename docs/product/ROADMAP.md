@@ -558,6 +558,8 @@ The platform's own update is shown in Settings → System, beside its version, a
 
 *Updated 2026-12-28 ([ADR 0152](../architecture/decisions/0152-the-platform-is-updated-from-the-dashboard.md)):* the owner also starts the platform's own update there, **Now** or **Tonight**. The server prepares it while everyone keeps working, makes a backup first, and checks the new version before anyone can use it. An update that fails until then brings the old version back by itself; once it is decided, it only goes forward. While the Dashboard is away, a page at the same address says how far it is. The terminal keeps working, with the same steps.
 
+*Updated 2026-12-30 ([ADR 0176](../architecture/decisions/0176-an-update-brings-the-modules-along.md)):* the platform's update brings the modules along, as one change: **Update all**. A module never blocks it. Where one has no version for the new release yet, the page advises to wait, and an owner can update without it until it has one.
+
 Automatic updates are deferred until update/rollback behavior is proven.
 
 This deferral covers **modules** and the **platform**: a planned update is one update the owner approved, not permission for the next. Software on **managed devices** (classroom computers, players, and other on-site agents) keeps a channel-based automatic update model (#297, decision 4), as Classroom already uses, subject to: independently signed releases, whose release-authoring signing key neither the on-site node nor Ekklesia holds; Preview and Stable channels; installation outside services and active device use; verified rollback; administrator approval of new access requirements; and no arbitrary remote command execution. These are requirements for a future implementation, not a scheduled task.
