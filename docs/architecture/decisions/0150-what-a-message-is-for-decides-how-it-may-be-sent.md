@@ -4,11 +4,14 @@
   with points for this ADR to settle: the recipient's handle and what changes after an approval (§3), one
   last check on every path (§4), and a real way to collect consent for texts (§5). It is accepted only by
   its own later approval, and nothing here is built before that.
-- Date: 2026-12-27
+- Date: 2026-12-27. **Revised on 2026-12-30, still Proposed,** for the first email a module will send:
+  one email for people who share an address, what a personal link needs from People, and what a test holds
+  (§3), and messages while openings are stopped (§4).
 - Records the maintainer's decisions of 2026-12-27: every path to the outside follows the platform's
   rules, also a module that sends without Communications; account security is not a label a module can
   pick; consent and opt-outs survive a change of provider; and Core gets no directory of the church
-  through its delivery records.
+  through its delivery records. And of 2026-12-30, with the design of Roster's monthly email: people who
+  share an address get one email with a part for each, and no module and no preview says who does.
 - **Would amend, once accepted:**
   - [0074](0074-account-and-person-boundary.md), "What People owns and Core never stores", and
     [0075](0075-account-contracts-for-modules.md) §1. Both stay true: Core stores no address, number, or
@@ -21,8 +24,11 @@
   - [0080](0080-security-audit.md) §3: new actions (§6).
 - **Needs beside it:** [0148](0148-messages-are-delivered-through-core-routes.md) (routes, states, queue).
 - **Changes the approved People design,** where People itself fills in the address and sends. Here People
-  answers Core's question for the address at the moment of sending. People's own ADR records its part.
-- Related: [0078](0078-protected-content-and-emergency-access.md) §6 and DESIGN §18.4 (safeguarding),
+  answers Core's question for the address at the moment of sending, says which messages go to the same one,
+  and gives a reference for a personal link (§3). People's own ADR records its part.
+- Related: [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (openings are recorded, and when
+  they stop), and two that are not written yet: ADR 0169 (young people who serve) and ADR 0171 (personal
+  links); [0078](0078-protected-content-and-emergency-access.md) §6 and DESIGN §18.4 (safeguarding),
   [#300](https://github.com/ZayinSoftware/Ekklesia/issues/300) (roles with Read and Write).
 
 ## Context
@@ -56,9 +62,9 @@ church ever needs one, it is a decision of its own.
 
 ### 2. Kinds, senders, and who may send
 
-- **A module declares its kinds of messages** in its manifest, each with a name people understand and a
-  class: "Monthly schedule", service. The review before installing shows them, and an update that adds one
-  or changes its class is asked about again.
+- **A module declares its kinds of messages** in its manifest, each with a name people understand, a class,
+  and whether its messages hold information about people: "Monthly schedule", service, yes. The review before
+  installing shows them, and an update that adds one or changes it is asked about again.
 - **In Settings → Email the owner sees every kind,** with its module, its sender, and how much was sent.
   The owner can switch a kind off, or treat a service kind as an announcement, never the other way round.
 - **A sender is given to a module** by the owner (ADR 0148 §3).
@@ -77,7 +83,7 @@ scope directory does (0095 §1).
 | --- | --- |
 | What it is | A long random value without a meaning. Only People can tell what it stands for |
 | When it is made | When the message is approved, for everyone it covers then. With a rule as its audience, people who are new get theirs when the rule is worked out before sending |
-| What it is bound to | One person, one channel, one kind, one message by the module's key (0148 §5), the module it was made for, and the address the person had at that moment |
+| What it is bound to | One person, one channel, one kind, one message by the module's key and its mailing (0148 §5), the module it was made for, and the address the person had at that moment |
 | How long it is valid | Until the message's deadline. An approval that waits longer than 90 days needs new handles, and so a new look |
 | What may be repeated | Core may ask again for **the same delivery,** as often as it tries. Nothing else |
 | What is refused | A second delivery with it, by Core. Another module, kind, or channel, by People. "Send again" and "send it as a text instead" need a new one |
@@ -105,8 +111,9 @@ pair no longer holds, private content doesn't follow by itself:
 | The person has another address or number now | *Nothing personal in the message* (`personal: false`): the new one, where the person's choices allow it. *Personal content:* the new one only if the person confirmed it themselves. Otherwise "address changed" |
 | Another phone number, for a text | As above, and only with consent recorded for **that** number |
 | The address was removed, or now belongs to someone else | "Address changed". It never goes to the new holder |
-| Several people share an address, as a household does | The address. That it is also someone else's isn't a change |
+| Several people share an address, as a household does | The address. That it is also someone else's isn't a change. In a mailing they get one email (below) |
 | Consent or a preference was taken back, or the person may no longer be contacted | "Don't", from that moment |
+| Somebody else gets the person's messages now, such as another guardian (ADR 0169) | "Address changed" |
 | Two records of one person were merged | The address, if the remaining record has the same one. Otherwise as a changed address |
 | The person was archived or deleted | "No longer there" |
 | The person's **Account** was deactivated | No difference. An Account isn't a Person (0074), and Core passes nothing on about it |
@@ -120,16 +127,38 @@ person; a permanent failure marks the address (§5), and People then shows it as
 has confirmed it again; and the new owner's STOP counts at once, for everyone's messages to that number.
 
 **No duplicates.** One key makes one delivery (0148 §5), one handle serves one delivery, and Core repeats
-nothing that may have gone out (0148 §6). Several people at one address is the sending module's question:
-People tells it which recipients share one, without showing it, so that a newsletter arrives once and
-personal schedules arrive for each.
+nothing that may have gone out (0148 §6).
+
+**People who share an address get one email,** with a part for each of them. A newsletter that is the same for
+everybody arrives once.
+
+- **People says so, not Core and not the module.** Core asks about one handle, as always. For a message of a
+  mailing, People also names the other handles of that mailing that lead to the same address now, and answers
+  for each of them. It gives the name to greet, and says which part is the reader's own. Core uses that for
+  this one try and keeps it no longer than the address. It still compares nothing.
+- **The sending module never learns it,** and neither do the staff who send it. For a young person whose dates go
+  to their guardian, it would say who that is. What the module gets for them looks like everybody else's: a
+  handle, or "can't be reached", and a result.
+- **So the preview shows one person's part at a time** and greets that person, for everybody alike. It adds that
+  people who share an address get one email.
+- **Each part comes with two headings,** such as "Your January" and the person's name. Core takes the first when
+  the part is the reader's own and the only one in the email, and the name otherwise. Every module hands over
+  both, always, so it can't tell the cases apart.
+- What joining does to the parts, their results, and Core's own records is in 0148 §6.
+
+**A personal link outlives the handle.** The handle ends when the delivery leaves the queue, and the link in the
+email works for longer (ADR 0171). So People gives Core a second reference with its answer, for this person,
+this address, the module, and what the link is for. It ends with the link. Core asks People with it **each time
+the link is used,** so somebody who was deleted, or whose address is no longer theirs, is gone from the page at
+once. It is no more a directory than a handle is. In a joined email each part has its own.
 
 **Who the content is for.** Core can't check that a personal text belongs to the handle beside it: it
-knows neither. The sending module renders a message and names its handle in one step, from the same
+knows neither. The sending module makes a message and names its handle in one step, from the same
 recipient, and Core seals the two together (0148 §5). Each sending module proves its half with a test.
 
-The one other recipient is a staff member's own Account, for a test message to themselves. Accounts as
-recipients in general come with Notifications (Stage 10).
+The one other recipient is a staff member's own Account, for a test message to themselves. **It holds their own
+details or a made-up person's, never somebody else's,** because it would put them into another mailbox. A link in
+it opens an example. Accounts as recipients in general come with Notifications (Stage 10).
 
 ### 4. The check just before sending
 
@@ -140,15 +169,20 @@ whatever was checked before:
 | Check | Service and announcement | Contact check | Test to oneself | Account security |
 | --- | --- | --- | --- | --- |
 | 1. This installation may send (0148 §9), and the route is ready | Yes | Yes | Yes | Yes |
-| 2. The module still runs, its kind is on, and it still has the sender | Yes | Yes | Yes | Core's own mail |
+| 2. The module still runs, its kind is on, it still has the sender, and the contact and the links are as approved (0148 §3) | Yes | Yes | Yes | Core's own mail |
 | 3. The deadline hasn't passed (0148 §7) | Yes | Sent at once or not at all | Yes | The link's own life |
 | 4. The sending module says that the approval still holds (0148 §5) | Yes | No approval | No approval | No approval |
 | 5. People says yes, with preferences, consent, and safeguarding as they are now | Yes | Yes, except consent | The Account's own email | Doesn't depend on People |
 | 6. The address carries no mark of Core's for this class (§5) | Yes | Yes | Yes | **A mark never stops it** |
 | 7. No limit is reached | Yes | Its own (0151 §3) | Yes | Its own, never those of church mail (0148 §8) |
+| 8. Openings aren't stopped (0155 §11), if its kind holds information about people (§2) | Yes | Holds none | Yes | Holds none |
 
 - **A check can only take a recipient away or hold the message.** It never adds someone, and never changes
   the text. A question without an answer holds it, too.
+- **Filling in isn't a check.** The greeting and a personal link go into the places that were approved for them,
+  after all checks have passed. Setting parts for one address below one another changes none of them.
+- **While openings are stopped,** nothing about people is given out, and an email would do that. So a schedule
+  waits, until its deadline at most, and a newsletter without anybody's details still goes.
 - **A mark doesn't stop account security,** because someone who unsubscribed from a newsletter must still
   be able to reset a password. Such mail leaves only when someone enters that address to sign in, to
   register, or to invite, or to warn its owner.
@@ -213,20 +247,21 @@ and every provider:
 **Every announcement carries a working way to stop,** visible in the message and in the form that mail
 programs show as their own button. It works without signing in. A service message carries a link to
 choose what to receive. Core adds both, so no module can leave them out. The preview gets them from Core as
-well, so what is approved already contains them.
+well, so what is approved already contains them. In a joined email that choice is for each person in it.
 
 ### 6. What Core records
 
 | Recorded | Not recorded |
 | --- | --- |
-| Delivery id, module, kind, class, route, provider, sender, the states and their times, the reason, size or number of text segments, estimated cost | The address or number, a name, the person, the household, the subject, the text |
+| Delivery id, mailing, module, kind, class, route, provider, sender, the states and their times to the minute, the reason, size or number of text segments, estimated cost | The address or number, a name, the person, the household, which messages went out as one (0148 §6), the subject, the text, whether the email was opened |
 
 - **Who can connect it to a person:** only the sending module, which keeps "this delivery was for this
   person" with its own record and under its own permission. Core can't answer "what did this person get".
 - **Who can see it:** the owner sees totals and problems in Settings → Email. A module sees its own
   deliveries.
-- **The security audit** records what changes the rules: a route, a sender, a kind switched, a limit, a
-  message to many approved, and by whom. It holds counts, never recipients or text.
+- **The security audit** records what changes the rules: a route, a sender, the contact, the owner's word that a
+  mail service leaves links alone (0148 §4), a kind switched, a limit, a message to many approved, and by
+  whom. It holds counts, never recipients or text.
 - **How long:** a recommendation is below. After it, only counts for each day and kind stay.
 
 ### 7. What a message may contain
@@ -236,15 +271,18 @@ well, so what is approved already contains them.
   permissions, for the staff member who prepares the message and for the recipient.
 - **Never a `sensitive` or `safeguarding` value** (0078). The message says that there is something to
   read, and leads to it.
-- **Nothing about a child** until the safeguarding design that DESIGN §18.4 asks for exists.
-- An email can be forwarded. That is why a personal calendar link can be replaced.
+- **Nothing about a child** until the safeguarding design that DESIGN §18.4 asks for exists. ADR 0169 will propose
+  one exception: the name, ministry, duty, and time of a young person who serves. Until it is accepted there is
+  none.
+- An email can be forwarded. That is why a personal link can be replaced and ended.
 
 ## What is approved, and what is not decided
 
 **Approved by the maintainer:** rules on every path; account security outside the module contract;
 consent and opt-outs kept across providers; the same last check on every path; a checked number is not
 consent; no directory in Core; private content never follows a changed address in silence; a practical way to
-collect consent in the first release of texting; two-way texts planned, not built.
+collect consent in the first release of texting; two-way texts planned, not built. On 2026-12-30, with the Roster
+design: one email for a shared address, a preview of one person at a time, and what a test holds.
 
 **Not decided, with what is recommended:**
 
@@ -258,6 +296,7 @@ collect consent in the first release of texting; two-way texts planned, not buil
 | Someone who signs up on a public form and isn't in People | People keeps them as a contact waiting to be matched. For People's design |
 | Who can see an opt-out reason | The staff who may see that person's contact details |
 | How a church writes to people when People isn't installed | It can't at first, apart from tests |
+| When the entry "sent to" (0155 §7) is made for the people a message names | In the same step that records that the submission begins (0148 §6). The module hands the entry over with the message. Made earlier, it would also stand there for an email that never left. To be settled with the calls that 0155 brings |
 
 ## Consequences
 
@@ -274,6 +313,12 @@ collect consent in the first release of texting; two-way texts planned, not buil
 - A test sends from a module without Communications, once for each reason, and each time nothing leaves.
 - Consent is taken back between approval and sending, and again between two tries: nothing leaves.
 - Every row of the table in §3 is a test, with a personal message and with one that isn't.
+- **Two invented people at one address, and two who have nothing to do with each other:** what the module gets, the
+  preview, every error, and the results read the same. So do an adult and a young person whose guardian gets
+  the email.
+- People names a handle of another mailing or another module: Core doesn't use it.
+- Openings are stopped: a schedule waits and leaves when they go on, or ends at its deadline. A newsletter and a
+  password reset go.
 - A handle is used by another module, for another kind, for a second delivery, and after its deadline: each
   is refused, and nothing leaves.
 - Someone with a mark for "complained" asks for a password reset, and gets it.
@@ -290,6 +335,10 @@ collect consent in the first release of texting; two-way texts planned, not buil
   protect a message that doesn't come from People.
 - **Fix the address at approval.** The module or Core would then hold addresses, and mail would go to an
   address the person has since given up.
+- **Core compares the addresses it gets.** It would have to hold many of them at once, and would find out by itself
+  who lives with whom.
+- **The module asks People who shares an address.** An earlier version of this ADR had that. For a young person
+  it tells the module, and whoever plans with it, who the guardian is.
 - **Always use the newest address.** Simpler, but a typing mistake or a wrong merge would then send
   somebody's private details to a stranger, and nobody would notice.
 - **Core gets Person identifiers.** Rejected: its delivery records would become a history of who the
