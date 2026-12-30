@@ -24,10 +24,12 @@ a module for each job, such as digital signage, announcements or a calendar.
   six-digit code it shows.
 - **Modules:** the owner installs, updates and removes them from the Dashboard.
 - **Email:** sent through your own mail server, set up in the Dashboard.
-- **Installer:** installs, upgrades and rolls back, and gets HTTPS certificates. It works with a proxy
-  you already run, a Cloudflare Tunnel, or your local network alone.
+- **Setup in the browser:** one line on a new server, and the rest on your phone. The same page moves
+  everything to another server.
 - **Backups:** encrypted, made every night to a network share, with a weekly check that the newest one
-  restores.
+  restores. One recovery kit, a page to print or keep as a file, brings everything back on a new server.
+- **Installer:** the same work in the terminal. It installs, upgrades and rolls back, gets HTTPS
+  certificates, and works with a proxy you already run.
 - **Security audit:** a sealed, signed record of sign-ins and access changes.
 
 **Not there yet:** inviting other people to sign in. The [roadmap](docs/product/ROADMAP.md) says what
@@ -35,42 +37,43 @@ comes when.
 
 ## Modules
 
-Each module is its own repository, with its own versions. None has a release to install yet.
+Each module is its own repository, with its own versions. An owner installs one in the Dashboard, under
+Settings → Discover.
 
 | Module | What it is for | State |
 | --- | --- | --- |
-| [Signage](https://github.com/ZayinSoftware/Signage) | What is on each screen, and when | Working; its first public release is being prepared |
+| [Signage](https://github.com/ZayinSoftware/Signage) | What is on each screen, and when | Working; an early version is out |
 | [Announcements](https://github.com/ZayinSoftware/Announcements) | Writing, scheduling and publishing announcements | Being built |
-| [Calendar](https://github.com/ZayinSoftware/Calendar) | One-time and repeating events, public or internal | Being built |
+| [Calendar](https://github.com/ZayinSoftware/Calendar) | One-time and repeating events, public or internal | Working; an early version is out |
 
 People, scheduling, media, groups and chat, check-in and a website builder are planned.
 
-## Try it
+## Set it up
 
-You need a spare Linux server with:
+You need a computer that stays on, with nothing else on it:
 
-- Docker, with Compose 2.24 or later and the buildx plugin;
-- OpenSSL and git;
-- 4 GiB of memory for building, and about 10 GiB of free disk space.
+- Ubuntu 22.04 or later, or Debian 12 or later, 64-bit;
+- 6 GB of memory and 12 GB of free disk space;
+- for backups, a shared folder on your network storage, with its address and login. It can wait.
 
-You need no domain name to look around: a trial can answer on the server's own address on your network.
-
-1. **Write your answers file.** Start from the example in
-   [Trying it on your own network](deploy/README.md#trying-it-on-your-own-network-reached-by-its-address-alone).
-2. **Get the release.** [Before a first install](deploy/README.md#before-a-first-install) has the commands.
-   They check the release's signature before any of its code reaches your server.
-3. **Run its installer,** which asks for the first owner's password:
+1. **Run one line on it.** It installs what is missing, checks the newest release's signature before any
+   of that release's code runs, and shows a QR code
+   ([what it does, step by step](deploy/README.md#setup-in-the-browser)).
 
    ```bash
-   sudo ekklesia-<version>/deploy/ekklesia-install install --answers answers.env
+   curl -fsSL https://raw.githubusercontent.com/ZayinSoftware/Ekklesia/main/setup | sudo bash
    ```
 
-4. **Trust the installation's certificate** on your own device, as the trial guide shows, then open
-   `https://<the server's address>/` and sign in.
+2. **Scan the code** with a phone on the same network, or open the link on a computer there. The page
+   asks for a few things and does the rest, in about ten minutes.
+3. **Keep the recovery kit** it gives you. If the server is ever lost, run the same line on a new one:
+   the kit and your backups bring everything back.
 
-A trial can't be turned into a real installation later. For one with its own host names, backups and
-upgrades, read the [deployment guide](deploy/README.md). Each release's
-[notes](https://github.com/ZayinSoftware/Ekklesia/releases) begin with what has not been tried yet.
+For now a new installation is reached on your own network or VPN only. The
+[deployment guide](deploy/README.md) has everything else: installing in the terminal, upgrades, and
+[a trial without host names](deploy/README.md#trying-it-on-your-own-network-reached-by-its-address-alone).
+Each release's [notes](https://github.com/ZayinSoftware/Ekklesia/releases) begin with what has not been
+tried yet.
 
 ## Build a module
 

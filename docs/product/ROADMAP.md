@@ -955,7 +955,7 @@ Support clear paths for:
 
 The installer should collect the public origin/domain information Ekklesia needs without forcing a specific DNS or proxy provider.
 
-The command-line installer is the supported installation path for 2.5a. Longer term, it becomes the installation engine behind a browser-based setup experience, for self-hosted and hosted installations alike: see Stage 3, "Future installation experience" (decided 2026-12-03). That is not 2.5a work, and it changes neither 2.5a's scope nor its acceptance criteria.
+The command-line installer is the supported installation path for 2.5a, and the installation engine behind the setup in the browser: see Stage 3, "Future installation experience" (decided 2026-12-03; built for self-hosted installations in 0.2.14, Core ADR 0135). That is not 2.5a work, and it changes neither 2.5a's scope nor its acceptance criteria.
 
 ### First-run setup [both]
 
@@ -1155,15 +1155,17 @@ Set up Cloudflare R2 for small public files/images/PDFs used by the church and f
 
 This provides the small public-file use case without carrying a full Nextcloud-style file platform into production and without forcing the final video-storage decision early.
 
-## Future installation experience (decided 2026-12-03; not scheduled)
+## Future installation experience (decided 2026-12-03; self-hosted built in 0.2.14, hosted not scheduled)
 
-Future installation-experience work, associated with this stage and with hosted infrastructure. **Not implemented now:** it changes neither Stage 2.5a's scope nor its acceptance criteria. When it is scheduled is a later decision, and §22's deferral of hosted automatic church provisioning is unchanged.
+Associated with this stage and with hosted infrastructure. It changes neither Stage 2.5a's scope nor its acceptance criteria.
 
-- **The command-line installer** (`deploy/ekklesia-install`, Core ADR 0102) is the supported path for Stage 2.5a. Longer term, it is the **installation engine** behind a browser-based setup experience; it stays usable on its own.
+*Updated 2026-12-30:* **self-hosted installations have it since 0.2.14** (Core ADRs [0135](../architecture/decisions/0135-guided-setup-in-the-browser-and-one-recovery-kit.md) and [0136](../architecture/decisions/0136-one-installation-in-charge-move-cancel-and-return.md)). One line on a new server opens a page for the phone, which sets the server up, brings a lost installation back with one recovery kit, and moves an installation to another server. On 2026-12-29 the maintainer set up a server and restored it on a second one alone, with a phone, from a development build. **Hosted installations are not scheduled:** when they are is a later decision, and §22's deferral of hosted automatic church provisioning is unchanged.
+
+- **The command-line installer** (`deploy/ekklesia-install`, Core ADR 0102) is the supported path for Stage 2.5a. It is the **installation engine** behind the setup in the browser, and stays usable on its own.
 - **Self-hosted installations:** an **initially private setup interface**, which securely establishes the first owner **before** networking, the proxy, DNS and the permanent domain are configured.
 - **Hosted installations:** an **initial provider-managed address** (for example a subdomain of the hosting provider's domain) with an **authenticated setup flow**. The church may then connect a **custom domain**, or keep the hosted address.
 - **Both reuse what exists:** the installer's mechanisms, state, verification and security boundaries. That means the same composition verification, steps, records, Doctor gate and first-use rules, not a second installation path.
-- **Privilege boundary:** the ordinary Ekklesia API is **never** given root privileges or access to the Docker socket. Whatever drives the engine from a browser does so through its own, narrowly privileged boundary, to be designed when this is scheduled.
+- **Privilege boundary:** the ordinary Ekklesia API is **never** given root privileges or access to the Docker socket. Whatever drives the engine from a browser does so through its own, narrowly privileged boundary: for self-hosted installations, the one of Core ADR 0135 §3.
 
 ## Explicitly not part of this stage
 
