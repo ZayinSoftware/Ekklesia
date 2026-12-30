@@ -114,7 +114,8 @@ fifth value. It changes no stored row. No new table, privilege, trigger or audit
   church's name: the **Logo**, the church's full logo or wordmark (the logo an installation already
   has, with nothing to do), and the **Icon**, a smaller emblem. Both are optional. Each is uploaded
   and removed on its own, from its own tile, with the same rules as before (PNG or SVG, at most
-  256 KiB, checked by the server, only ever shown as an image).
+  256 KiB, checked by the server, only ever shown as an image). Once either is set, the Overview no longer lists the
+  church's logo as left to set up.
 - **Five sidebar choices,** at the top of Settings → Navigation: *Name*, *Logo*, *Icon* (new),
   *Name and icon* (what *Name and logo* was: the Icon beside the name), and *Hidden*. An installation
   keeps its choice and looks as it did. A choice whose logo isn't set uses the other logo, then the

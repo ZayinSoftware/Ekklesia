@@ -46,10 +46,12 @@ const left = () =>
   ]);
 
 const LOGO = { mediaType: "image/png", url: `${apiBaseUrl}/api/v1/installation/logo/a` } as const;
+const ICON = { mediaType: "image/png", url: `${apiBaseUrl}/api/v1/installation/logo/b` } as const;
 /** An installation that has everything. */
 const DONE = {
   backups: { lastSuccessAt: "2026-12-20T03:15:00Z", state: "backed-up" } as Record<string, unknown>,
   devices: [{ id: "device-1", name: "Foyer TV", permissions: [], revoked: false }],
+  compactLogo: null as typeof ICON | null,
   logo: LOGO as typeof LOGO | null,
   mail: { source: "dashboard", status: "ready" },
   modules: [
@@ -143,6 +145,20 @@ describe("the Overview", () => {
     // A server that can't send email has nothing to set up there.
     await render({ mail: { source: "none", status: "unavailable" } });
     expect(query("overview-finish")).toBeNull();
+  });
+
+  it("takes either logo as the church's logo: an Icon alone leaves nothing to do there", async () => {
+    // Email still needs setting up, so the list of what is left is shown.
+    const email = { mail: { source: "dashboard", status: "not-configured" } };
+    await render({ ...email, compactLogo: ICON, logo: null });
+    expect(left()).toEqual([["Email", "/settings/email"]]);
+    await render({ ...email, compactLogo: null, logo: LOGO });
+    expect(left()).toEqual([["Email", "/settings/email"]]);
+    await render({ ...email, compactLogo: null, logo: null });
+    expect(left()).toEqual([
+      ["Church name and logo", "/settings/branding"],
+      ["Email", "/settings/email"],
+    ]);
   });
 
   it("says that nothing is protected while there are no backups, and names no kit", async () => {
