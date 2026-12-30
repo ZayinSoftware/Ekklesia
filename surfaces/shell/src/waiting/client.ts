@@ -5,15 +5,17 @@ import { APPEARANCE_CACHE_KEY, parseAppearanceCache } from "../browser/appearanc
  * the server does now, and goes on to the Dashboard, or to whatever address this is, once the server
  * itself answers again.
  *
- * It never guesses how an update ended. It says so only when it saw the last of it: a phone that was in
- * a pocket meanwhile loads the page again, and shows what there is.
+ * It never guesses how an update ended. That the server is back says nothing of it, and neither does the
+ * last stage that was seen: what came after may have taken less time than there is between two looks. Only
+ * the installer says it, in the same small file, and what it said is shown once the server answers. A page
+ * that didn't see that goes on to the Dashboard, and shows what there is.
  */
 const NOW_PATH = "/assets/ekklesia-waiting/now";
 /** Public, and cheap: what the Dashboard asks, too, to know that the server is back. */
 const BACK_PATH = "/api/v1/installation/presentation";
 const ASK_MS = 2_000;
 const ANSWER_MS = 8_000;
-/** What was seen longer ago than this says nothing about how it ended. */
+/** What was seen longer ago than this may be of another update: a phone was in a pocket meanwhile. */
 const SEEN_MS = 15_000;
 const DONE_MS = 1_500;
 /** For whoever looks again later. */
@@ -77,21 +79,15 @@ function back(): void {
     return;
   }
   const last = main?.querySelector<HTMLElement>("[data-waiting]")?.dataset.waiting;
-  const fresh = Date.now() - seenAt < SEEN_MS;
-  const ending =
-    fresh && last === "updating"
-      ? "done"
-      : fresh && (last === "undoing" || last === "stuck")
-        ? "undone"
-        : undefined;
-  const template = ending && document.querySelector<HTMLTemplateElement>(`template#${ending}`);
-  if (!template) {
+  const how = last === "updated" || last === "undone" ? last : undefined;
+  const template = how && document.querySelector<HTMLTemplateElement>(`template#${how}`);
+  if (!template || Date.now() - seenAt >= SEEN_MS) {
     again();
     return;
   }
   show(template.innerHTML);
   main?.querySelector("[data-open]")?.addEventListener("click", again);
-  window.setTimeout(again, ending === "done" ? DONE_MS : UNDONE_MS);
+  window.setTimeout(again, how === "updated" ? DONE_MS : UNDONE_MS);
 }
 
 async function ask(path: string): Promise<Response | undefined> {

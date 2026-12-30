@@ -28511,6 +28511,7 @@ update_go_on() {
 # older database could be put over what they entered (ADR 0152 §5 step 8).
 update_keep() {
   [[ "$(recorded_upgrade step)" == decided ]] || return 0
+  waiting_page waiting_page_say updated
   update_proxy_keep
   update_copy_drop
   fault_point update copy-gone
@@ -28835,8 +28836,19 @@ update_proxy_keep() {
 # update_proxy_files <noted services>: what they read of the configuration, one a line.
 update_proxy_files() { sed -n 's/^ *source: //p' "$1" | grep "^${etc_directory}/" | sort -u; }
 
-# update_proxy_says <running|tried>: what the readiness check through that one says; it names no address.
+# update_proxy_says <running|tried>: what the readiness check through that one says; it names no address. Fails
+# unless that is an answer: the check ran to its end, and says of both that it asks for what the proxy answered. A
+# proxy that doesn't answer, or a check that couldn't ask, is never the same as another one.
 update_proxy_says() {
+  local said status=0
+  said="$(update_proxy_asked "$1")" || status=$?
+  printf '%s\n' "$said"
+  ((status < 2)) && [[ "$(grep -c '' <<<"$said")" == 2 ]] && ! grep -qvE "$UPDATE_PROXY_ANSWER" <<<"$said"
+}
+# As deploy/scripts/ingress-check.mjs says it. A certificate that can't be verified is an answer, too: where the one
+# that runs has the same trouble, an update may be what puts it right.
+readonly UPDATE_PROXY_ANSWER='^(ok     .+|failed .+: (it answered [1-5][0-9][0-9]( .*)?|the certificate could not be verified))$'
+update_proxy_asked() {
   case "${answers[PROXY]}:$1" in
   caddy:running) managed_ingress_check ;;
   caddy:tried) ingress_check "$(ingress_network)" "$(update_try_address)" "$(managed_test_roots)" ;;
@@ -28844,7 +28856,8 @@ update_proxy_says() {
   other:tried) ingress_check socket "$release_work/proxy" ;;
   tunnel:running) check_tunnel_listener ;;
   tunnel:tried) tunnel_ingress_check "$(ingress_network)" "$(update_try_address)" ;;
-  esac || true
+  *) return 2 ;;
+  esac
 }
 
 # update_try_address: on the ingress network, beside the API's own; Docker never hands it out.
@@ -28876,48 +28889,69 @@ update_try_overlay() {
   esac
 }
 
-# update_try_proxy: the new release's routing service, beside the one that runs: it has to say of the installation's
-# host names what that one says, whatever that is while nobody is answered. It stays for a moment only.
+# update_tried_name, update_tried_proxy: the name that the new release's proxy is tried under, and the containers that
+# have it, one id a line. A name proves nothing, so none is removed that doesn't say that it is this installation's.
+update_tried_name() { printf '%s-routing-tried' "$project"; }
+update_tried_proxy() { docker ps --all --quiet --no-trunc --filter "name=^$(update_tried_name)\$"; }
+update_tried_remove() {
+  local ids id
+  ids="$(update_tried_proxy)" || die "Docker could not list what the new release's proxy is tried as."
+  for id in $ids; do
+    if update_ours container "$id"; then
+      docker rm --force "$id" >/dev/null 2>&1 || true
+      ! update_there "$id" || die "the new release's proxy, tried, could not be removed."
+    elif update_there "$id"; then
+      die "container ${id:0:12}, which doesn't say that it is this installation's, has the name $(update_tried_name). It was left as it is: rename it, or remove it."
+    fi
+  done
+}
+
+# update_try_proxy: the new release's routing service, beside the one that runs: it has to answer, and to say of the
+# installation's host names what that one says, whatever that is while nobody is answered. It stays for a moment only.
 update_try_proxy() {
-  local name="${project}-routing-tried" said="" waited=0 same=0
+  local id="" said="" waited=0 ready=0 same=0 running
   case "${answers[PROXY]}" in other | tunnel) ;; caddy) managed_published || return 0 ;; *) return 0 ;; esac
   ensure_release_work
   rm -rf -- "$release_work/proxy" && install -d -m 700 -o root -g root -- "$release_work/proxy" &&
     update_try_overlay >"$release_work/trial-proxy.yaml" || die "the new release's proxy could not be got ready to be tried."
   images_on_disk compose routing
-  docker rm --force "$name" >/dev/null 2>&1 || true
-  if compose --file "$release_work/trial-proxy.yaml" run --detach --no-deps --name "$name" routing \
-    >"$state_directory/logs/proxy.log" 2>&1; then
-    until docker exec "$name" wget -q -O /dev/null http://127.0.0.1:2020/ >/dev/null 2>&1; do
+  update_tried_remove
+  if compose --file "$release_work/trial-proxy.yaml" run --detach --no-deps --name "$(update_tried_name)" routing \
+    >"$state_directory/logs/proxy.log" 2>&1 && id="$(update_tried_proxy)" && [[ -n "$id" ]]; then
+    while :; do
+      ! docker exec "$id" wget -q -O /dev/null http://127.0.0.1:2020/ >/dev/null 2>&1 || {
+        ready=1
+        break
+      }
       ((waited < UPDATE_PROXY_SECONDS)) || break
-      [[ "$(docker inspect --format '{{.State.Status}}' "$name" 2>/dev/null)" == running ]] || break
+      [[ "$(docker inspect --format '{{.State.Status}}' "$id" 2>/dev/null)" == running ]] || break
       without_lock sleep 1
       waited=$((waited + 1))
     done
+    ((ready)) || printf 'it was not ready within %s seconds\n' "$waited" >>"$state_directory/logs/proxy.log"
     for _ in 1 2 3 4 5; do
-      said="$(update_proxy_says tried)"
-      [[ "$said" != "$(update_proxy_says running)" ]] || {
+      ((ready)) || break
+      if said="$(update_proxy_says tried)" && running="$(update_proxy_says running)" && [[ "$said" == "$running" ]]; then
         same=1
         break
-      }
+      fi
       without_lock sleep 2
     done
-    docker logs --tail 20 "$name" >>"$state_directory/logs/proxy.log" 2>&1 || true
+    docker logs --tail 20 "$id" >>"$state_directory/logs/proxy.log" 2>&1 || true
   fi
-  docker rm --force "$name" >/dev/null 2>&1 || true
+  update_tried_remove
   rm -rf -- "$release_work/proxy"
   ((same)) || {
     tail -n 20 -- "$state_directory/logs/proxy.log" >&2
     [[ -z "$said" ]] || sed 's/^/  /' <<<"$said" >&2
     update_unwell NOT_WELL "release ${release_version}'s own proxy does not answer as the one that runs does."
   }
-  [[ -z "$(docker ps --all --quiet --filter "name=^${name}\$")" ]] || die "the new release's proxy, tried, could not be removed."
 }
 
 # update_replace_proxy: everything but the proxy's services runs, and then those of the new release take the place of
 # the ones before. When they don't answer as those did, those are put back, and stay: people come first.
 update_replace_proxy() {
-  local directory services service proxy=() others=()
+  local directory services service said proxy=() others=()
   directory="$(update_proxy_directory)"
   services="$(compose config --services 2>/dev/null)" || die "Compose could not list the services."
   for service in $services; do
@@ -28925,9 +28959,12 @@ update_replace_proxy() {
   done
   compose_up services "${others[@]}" || die "the services did not become healthy."
   if ! update_proxy_old; then
-    # Asked once: a run after this one may find the new ones there.
-    [[ -s "$directory/said" ]] || update_proxy_says running | write_file "$directory/said" 600 root:root ||
-      die "what the proxy that runs answers could not be written down."
+    # Asked once: a run after this one may find the new ones there. What is no answer is written down as none.
+    if [[ ! -e "$directory/said" ]]; then
+      said="$(update_proxy_says running)" || said=""
+      printf '%s\n' "$said" | write_file "$directory/said" 600 root:root ||
+        die "what the proxy that runs answers could not be written down."
+    fi
     if update_new_proxy "${proxy[@]}"; then
       update_proxy_forget
       return 0
@@ -28939,7 +28976,8 @@ update_replace_proxy() {
   update_old_proxy || die "the proxy that ran before could not be put back."
 }
 
-# update_new_proxy <services>: they run, and what they say is what those before them said, or that all is well.
+# update_new_proxy <services>: they run, and what they say is that all is well, or what those before them said. Fails,
+# whatever of it does: those before them are put back then, and the log says why.
 update_new_proxy() {
   local log="$state_directory/logs/proxy.log" said="" until services=()
   mapfile -t services < <(printf '%s\n' "$@" | grep -vx tunnel)
@@ -28948,11 +28986,19 @@ update_new_proxy() {
     tail -n 20 -- "$log" >&2
     return 1
   }
-  [[ " $* " != *" tunnel "* ]] || act_connector --timeout "$UPDATE_PROXY_STOP_SECONDS"
+  if [[ " $* " == *" tunnel "* ]]; then
+    module_attempt act_connector --timeout "$UPDATE_PROXY_STOP_SECONDS"
+    ((attempt_status == 0)) || {
+      tail -n 20 -- "$state_directory/logs/services.log" >&2
+      return 1
+    }
+  fi
   until=$((SECONDS + UPDATE_PROXY_ANSWER_SECONDS))
   while :; do
-    said="$(update_proxy_says running)"
-    [[ -z "$said" ]] || { grep -q '^failed' <<<"$said" && [[ "$said" != "$(cat -- "$(update_proxy_directory)/said")" ]]; } || return 0
+    if said="$(update_proxy_says running)" &&
+      { ! grep -q '^failed' <<<"$said" || [[ "$said" == "$(cat -- "$(update_proxy_directory)/said")" ]]; }; then
+      return 0
+    fi
     ((SECONDS < until)) || break
     without_lock sleep 1
   done
@@ -29036,6 +29082,9 @@ update_answers_again() {
   if waiting_page_stands; then
     waiting_page waiting_page_say undoing checking
     module_start_api_unseen || die "release $(recorded_upgrade from)'s API did not start."
+    # Whoever is waiting reads it: an open page asks every two seconds, and once the server is back it can't know.
+    waiting_page waiting_page_say undone
+    without_lock sleep 2
   fi
   update_went_back
 }
@@ -29273,9 +29322,10 @@ waiting_page() {
 }
 
 # waiting_page_containers [place]: this installation's, one a line: `own`, with the API's name and address, or
-# `api`, in the API's network place.
+# `api`, in the API's network place. Only what says all of it: this installation, its instance and its project.
 waiting_page_containers() {
-  docker ps --all --quiet --no-trunc --filter "label=${WAITING_LABEL}${1:+=$1}" --filter "label=${ID_LABEL}=${install_id}"
+  docker ps --all --quiet --no-trunc --filter "label=${WAITING_LABEL}${1:+=$1}" --filter "label=${ID_LABEL}=${install_id}" \
+    --filter "label=${INSTANCE_LABEL}=${instance}" --filter "label=${PROJECT_LABEL}=${project}"
 }
 waiting_page_stands() {
   local list
@@ -29330,7 +29380,8 @@ waiting_page_prepare() {
   waiting_page_say "$1" "${2-}" && waiting_page_make_own >/dev/null
 }
 
-# waiting_page_say <updating|undoing|stuck|restarting> [stage]: what the page says from now on.
+# waiting_page_say <updating|undoing|stuck|restarting|updated|undone> [stage]: what the page says from now on. How an
+# update ended is said here alone, once that is so: a page that finds the server back hasn't seen what became of it.
 waiting_page_say() {
   local seconds
   [[ -f "$(waiting_directory)/about" ]] || return 0
@@ -29338,7 +29389,7 @@ waiting_page_say() {
   {
     printf '{"format":"ekklesia-waiting","version":1,"state":"%s"' "$1"
     [[ -z "${2-}" ]] || printf ',"stage":"%s"' "$2"
-    [[ "$1" != updating && "$1" != restarting ]] ||
+    [[ "$1" != updating && "$1" != restarting && "$1" != updated ]] ||
       printf ',"since":"%s","seconds":%s' "$(waiting_about since)" "${seconds:-null}"
     printf '}\n'
   } | write_file "$(waiting_directory)/page/state.json" 640 0:1000

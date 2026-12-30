@@ -74,8 +74,11 @@ describe("the waiting page, open in a browser", () => {
     expect(page.reload).not.toHaveBeenCalled();
   });
 
-  it("says that it is done, and goes on by itself to the address it stands at", async () => {
+  it("says that it is done once the installer said so, and goes on by itself to the address it stands at", async () => {
     const page = await open(updating);
+    page.answers.now = card({ name: "updated", readyAt: null });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(page.said()).toBe("All done. Back in a moment.");
     // The API answers for the page's own address, too: with an error, or with a page of its own.
     page.answers.now = () => new Response("<!doctype html>", { status: 200 });
     page.answers.api = home;
@@ -91,11 +94,15 @@ describe("the waiting page, open in a browser", () => {
   });
 
   it("says that the update didn't work, until somebody goes on or a minute has passed", async () => {
-    const page = await open({ name: "undoing", stage: "checking" });
+    const page = await open({ name: "stuck" });
+    page.answers.now = card({ name: "undone" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(page.title()).toBe("The update didn’t work");
+    // Nothing to press while nobody is answered.
+    expect(page.main.querySelector("button")).toBeNull();
     page.answers.now = away;
     page.answers.api = home;
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(page.title()).toBe("The update didn’t work");
     page.main.querySelector<HTMLButtonElement>("button")?.click();
     expect(page.reload).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(60_000);
@@ -103,7 +110,7 @@ describe("the waiting page, open in a browser", () => {
   });
 
   it("goes on at once on a screen, however the update ended: nobody there presses a button", async () => {
-    for (const state of [updating, { name: "undoing", stage: "checking" }] as const) {
+    for (const state of [{ name: "updated", readyAt: null }, { name: "undone" }] as const) {
       const page = await open(state, "/display/setup");
       page.answers.now = away;
       page.answers.api = home;
@@ -113,14 +120,31 @@ describe("the waiting page, open in a browser", () => {
     }
   });
 
-  it("guesses nothing about an update whose end it didn't see", async () => {
-    const page = await open(updating);
+  it.each<[string, WaitingState]>([
+    // It may have been undone since, all of it between two looks.
+    ["was being checked", { name: "updating", readyAt: null, stage: "checking" }],
+    ["was being put back", { name: "undoing", stage: "checking" }],
+    // Whatever brought the server back meanwhile.
+    ["needed help", { name: "stuck" }],
+  ])("guesses nothing when the server is back and the update %s", async (_, state) => {
+    const page = await open(state);
+    const before = page.main.innerHTML;
+    page.answers.now = away;
+    page.answers.api = home;
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(page.main.innerHTML).toBe(before);
+    expect(page.said()).toBe("");
+    expect(page.reload).toHaveBeenCalledTimes(1);
+  });
+
+  it("guesses nothing from an end that it saw long ago: that may be another update's", async () => {
+    const page = await open({ name: "updated", readyAt: null });
     page.answers.now = () => Promise.reject(new TypeError("offline"));
     page.answers.api = () => Promise.reject(new TypeError("offline"));
     await vi.advanceTimersByTimeAsync(20_000);
     page.answers.api = home;
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(page.title()).toBe("Updating");
+    expect(page.said()).toBe("");
     expect(page.reload).toHaveBeenCalledTimes(1);
   });
 
