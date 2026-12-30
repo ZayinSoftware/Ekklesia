@@ -1,7 +1,6 @@
 import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { parseWaitingState, type WaitingState } from "../surfaces/shell/src/waiting/state.js";
 import {
   INSTALLATION,
   Installation,
@@ -32,10 +31,13 @@ const fails = (made: Installation, what: string) =>
   writeFile(path.join(made.work, `fails-${what}`), "");
 const works = (made: Installation, what: string) => rm(path.join(made.work, `fails-${what}`));
 
-/** What the page would say: read as the page reads it. */
-const says = async (made: Installation): Promise<WaitingState> => {
+/** Every state the installer writes, one a line, at a moment of the examples' own. The page's test reads each. */
+const TOLD = path.join(repositoryRoot, "surfaces/shell/tests/fixtures/waiting-states.jsonl");
+const MOMENT = "2026-12-30T09:00:00Z";
+const says = async (made: Installation) => {
   const text = await readFile(path.join(made.work, "state/waiting/page/state.json"), "utf8");
-  return parseWaitingState(text);
+  const since = /"since":"([^"]+)"/u.exec(text)?.[1];
+  return { since, text: since === undefined ? text : text.replace(since, MOMENT) };
 };
 
 describe("the page in the API's place (ADR 0152 §9)", () => {
@@ -184,29 +186,30 @@ describe("the page in the API's place (ADR 0152 §9)", () => {
 });
 
 describe("what the installer has it say", () => {
-  it("is what the page can read, each of them", async () => {
+  it("is what the page's own test reads, each of them and nothing else", async () => {
     const installer = await readFile(path.join(repositoryRoot, "deploy/ekklesia-install"), "utf8");
     const said = [
       ...installer.matchAll(
         /waiting_page waiting_page_(?:say|prepare) ([a-z]+)(?: ("[^"]*"|[a-z-]+))?/gu,
       ),
-    ].map(([, state = "", stage = ""]) => [state, stage.replaceAll('"', "")]);
-    expect(said.length).toBeGreaterThan(7);
+    ].map(([, state = "", stage = ""]) => `${state} ${stage.replaceAll('"', "")}`.trim());
     const made = await Installation.create();
-    for (const [state = "", stage = ""] of said) {
+    const told: string[] = [];
+    for (const [each, seconds] of [
+      ...[...new Set(said)].map((state) => [state, "120"]),
+      ["updating backup", ""],
+    ]) {
       const { code, output } = await run(
         made,
-        `api_runs; waiting_page_prepare updating backup 120; waiting_page_say ${state} ${stage}`,
+        `api_runs; waiting_page_prepare updating backup ${seconds}; waiting_page_say ${each}`,
       );
       expect(code, output).toBe(0);
-      const read = await says(made);
-      expect(read.name).toBe(state);
-      if (stage !== "") expect(read).toMatchObject({ stage });
-      if ("readyAt" in read) {
-        expect((read.readyAt ?? 0) - Date.now()).toBeGreaterThan(60_000);
-        expect((read.readyAt ?? 0) - Date.now()).toBeLessThan(121_000);
-      }
+      const { since, text } = await says(made);
+      if (since !== undefined)
+        expect(Math.abs(Date.now() - Date.parse(since))).toBeLessThan(60_000);
+      told.push(text);
     }
+    expect(told.join("")).toBe(await readFile(TOLD, "utf8"));
   });
 
   it("is how long a backup and a copy of this database take, and what an update always takes", async () => {

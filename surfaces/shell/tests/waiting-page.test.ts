@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { readFile } from "node:fs/promises";
 import { designToken, ekklesiaDesignTokens } from "@ekklesia/design-tokens";
 import { describe, expect, it } from "vitest";
 import {
@@ -39,6 +40,22 @@ describe("what the installer says", () => {
       name: "restarting",
       readyAt: began + 60_000,
     });
+  });
+
+  it("is each of the files that the installer's own test had it write", async () => {
+    const told = await readFile(new URL("fixtures/waiting-states.jsonl", import.meta.url), "utf8");
+    const ready = { readyAt: began + 120_000 };
+    expect(told.trimEnd().split("\n").map(parseWaitingState)).toEqual([
+      { name: "updating", stage: "backup", ...ready },
+      { name: "updating", stage: "installing", ...ready },
+      { name: "updating", stage: "checking", ...ready },
+      { name: "undoing", stage: "stopping" },
+      { name: "undoing", stage: "putting-back" },
+      { name: "undoing", stage: "checking" },
+      { name: "stuck" },
+      { name: "restarting", ...ready },
+      { name: "updating", stage: "backup", readyAt: null },
+    ]);
   });
 
   it.each([
