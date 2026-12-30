@@ -20,7 +20,8 @@
   - [0109](0109-api-managed-cloudflare-tunnel.md) §8 and
     [0113](0113-existing-cloudflare-tunnel-c1.md) §4 (only `tunnel-provision` reopens a
     closed path: one that these checks closed opens again when they pass, §6), and 0109 §8's clearance, which gets
-    an end and says what runs, and its gate, which also stands in front of the managed proxy (§6);
+    an end and says what runs, and its gate, which also stands in front of the managed proxy and chooses between two
+    entrances behind it (§6);
   - [0112](0112-certificate-management-managed-proxy-and-dns-01.md) §3a (one certificate mode for an
     installation: the inside address and the public one may each have their own), and 0112 §2 with
     [0126](0126-attended-client-address-check-for-the-managed-proxy.md) §4 and §6 (the listener stays open
@@ -208,6 +209,9 @@ one tunnel.
 - **When:** before the address opens, then once a day through Cloudflare and once a week through the router,
   whose certificates can't be tried without end, and always after Docker or the way in changed. The gate and the
   proxy answer it, not the application, so it can run while only the waiting page is there (§6).
+- **If the address is closed,** a trial needs a way in for a moment. Only while the owner is opening the address, or
+  while the record says *open* and a check closed it (§6), the installer writes a permit for the trial alone: for
+  five minutes at most, and nothing but the trial gets an answer, not even the waiting page.
 - **In between, each request decides for itself.** One that comes through a public way and doesn't say who the
   visitor is gets refused, as today (0017).
 - **No visitor can choose the answer.** The address is taken from Ekklesia's own gate or proxy alone.
@@ -250,6 +254,12 @@ changes that, and no update, undo, module change or restart:
   visitors come from is found by §5's trial. It looks every second. A permit that is missing, unreadable, another
   installation's, not yet begun or ended is none. It also counts by a clock of its own that nobody can set, so no
   permit holds longer than it says.
+
+  The gate passes the encrypted connection on and can't read what is asked for (0109 §8). So it decides by
+  entrance. Ekklesia's own proxy behind it, the managed one or the tunnel's routing service, has two for the public
+  address: one for the application and its files, and one that knows the waiting page and §5's trial and nothing
+  else. The permit says which of them. When that changes, the gate ends every connection that it carries, so none
+  goes on through the entrance it had before.
 - **The API.** It compares the permit with itself, and answers nobody at the public address unless the permit names
   exactly the release and the modules that it has started. So a change that somebody forgot to close for opens
   nothing.
@@ -266,11 +276,12 @@ That is every time the platform is updated or put back, and a module is installe
 or off, or removed:
 
 1. Before the API stops, the installer replaces the permit, in one step, with one that leads to 0152's waiting page
-   and to nothing else: not to the API, and not to the file storage. **Only an address that is open at that moment
-   gets it:** the record says *open*, and the permit that is replaced still holds. The new one ends when that one
-   would have ended. Without one to replace there is none, whatever the reason: the owner closed or removed the
-   address, a condition isn't met, an entry of §4's list closed it, its permit ended, or it wasn't opened since a
-   restore. Then nobody gets an answer there the whole time, not even the waiting page.
+   and to nothing else, by the proxy's second entrance: not to the API, and not to the file storage. **Only an
+   address that is open at that moment gets it:** the record says *open*, and the permit that is replaced still
+   holds. The new one ends when that one would have ended. Without one to replace there is none, whatever the
+   reason: the owner closed or removed the address, a condition isn't met, an entry of §4's list closed it, its
+   permit ended, or it wasn't opened since a restore. Then nobody gets an answer there the whole time, not even the
+   waiting page.
 2. The change is made, tried behind its closed door, and decided (0143 §5, 0152 §5). If the server was switched off
    in between, the change goes on with the permit that is there, and never writes another one for the waiting page.
 3. What runs now passes every check itself, from inside, also after an undo. The last good reading of §4's list
@@ -367,9 +378,9 @@ the line on the server. The page:
   the hourly task stopped, the address closes by itself. With the server's clock set back, it isn't open longer
   than a valid permit allows.
 - **Connections really end.** On each of the three ways a page that loads slowly, a live update, a WebSocket, a
-  download and an upload are open while the permit ends by its time, is taken away by a check, and can't be read
-  any more. The test counts them at the visitor's end: all are gone within two seconds, new ones are refused, and
-  one at the inside address goes on.
+  download and an upload are open while the permit ends by its time, is taken away by a check, is replaced by the
+  waiting page's, and can't be read any more. The test counts them at the visitor's end: all are gone within two
+  seconds, new ones are refused or get only the waiting page, and one at the inside address goes on.
 - **The permit belongs to what runs:** the API started with another release, another module, another digest of the
   same version, or one module more or less than the permit names answers nobody at the public address. During an
   update, an undo, and each kind of module change, every path at an open public address leads to the waiting page,
@@ -394,7 +405,8 @@ the line on the server. The page:
 - **The first opening,** and the one after a restore from a backup made before an entry: refused without a good
   reading from the same run, also when the release's own copy has no entry.
 - **Visitors:** two visitors from two networks are two, on every way. A made-up address in a header changes
-  nothing. A hidden address stops the opening.
+  nothing. A hidden address stops the opening. While a trial runs at a closed address, every other path answers
+  nobody, and its permit is gone after five minutes, also if the installer was ended in between.
 - **Routes:** the API doesn't start with a route that isn't on the list and has no gate, and every entry's limits
   hold for one network and for many.
 - **The inside address:** sign-in, pictures, a module and a paired screen work there with the public address
@@ -419,7 +431,8 @@ the line on the server. The page:
 **Tried first,** because the design rests on them and they are read from documentation so far:
 
 - 0109's gate stands in front of the pinned Caddy too, hands on each visitor's address, which Caddy takes from the
-  gate alone, and ends every kind of connection within two seconds while those from inside go on;
+  gate alone, leads to one of the proxy's two entrances, and ends every kind of connection within two seconds while
+  those from inside go on;
 - the server's own request to its web address comes back through Cloudflare with the server's public address;
 - Let's Encrypt's staging check arrives through a real router with an address that is neither the router's nor
   Docker's.
@@ -437,7 +450,8 @@ Then, each a pull request of its own, or several. The refusal of 0160 §3 is tak
    visitors are known. This is the largest, because the installer has one way in for each installation today. Its
    record and the permit hold a list of public names, each opened and closed by itself, though there is only one
    now. A second one, for a page that isn't the Dashboard, takes a decision of its own and stands behind the same
-   gate, checks and list.
+   gate, checks and list. The gate can tell it apart by the name that a connection asks for before it is encrypted,
+   and leads it to an entrance of its own, where the proxy refuses a request for any other name.
 6. Setup's pages for adding, opening and closing it, and the owner's *Close* and *Open* in System.
 7. The runs for real, with the maintainer's Cloudflare account and on virtual servers.
 
