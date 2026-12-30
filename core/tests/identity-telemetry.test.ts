@@ -1,8 +1,12 @@
+import { execFile } from "node:child_process";
 import dns from "node:dns";
-import { readdir, readFile } from "node:fs/promises";
-import net from "node:net";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
+import http from "node:http";
+import net, { type AddressInfo } from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { betterAuth } from "better-auth";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -116,6 +120,78 @@ describe("Better Auth reports nothing about an installation", () => {
   });
 });
 
+/**
+ * What the pinned Better Auth CLI reports while it generates the identity schema from this
+ * configuration, as `identity:schema:generate` and `identity:schema:validate` run it, with every
+ * telemetry variable on and a collector of this test's own as the address.
+ */
+async function reportedByTheGenerator(configuration: string): Promise<string[]> {
+  const reported: string[] = [];
+  const collector = http.createServer((request, response) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk: string) => {
+      body += chunk;
+    });
+    request.on("end", () => {
+      reported.push((JSON.parse(body) as { readonly type: string }).type);
+      response.writeHead(204).end();
+    });
+  });
+  await new Promise<void>((resolve) => collector.listen(0, "127.0.0.1", resolve));
+  const { port } = collector.address() as AddressInfo;
+  const output = await mkdtemp(path.join(os.tmpdir(), "ekklesia-identity-telemetry-"));
+  const core = path.join(repositoryRoot, "core");
+  const cli = path.join(core, "node_modules", "auth");
+  try {
+    const { bin } = JSON.parse(await readFile(path.join(cli, "package.json"), "utf8")) as {
+      readonly bin: { readonly auth: string };
+    };
+    const schema = path.join(output, "schema.ts");
+    await promisify(execFile)(
+      process.execPath,
+      [
+        path.join(cli, bin.auth),
+        "generate",
+        `--config=${path.join(core, configuration)}`,
+        `--output=${schema}`,
+        "-y",
+      ],
+      {
+        cwd: core,
+        // Nothing of the test runner's: the library is silent under one, whatever it is told.
+        env: {
+          ...everythingOn,
+          BETTER_AUTH_TELEMETRY_ENDPOINT: `http://127.0.0.1:${port}/collect`,
+          HOME: output,
+          NODE_ENV: "production",
+          PATH: process.env.PATH,
+        },
+      },
+    );
+    // It did its work: a generator that stopped early would have had nothing to report.
+    expect(await readFile(schema, "utf8")).toContain("pgTable(");
+  } finally {
+    collector.closeAllConnections();
+    await new Promise((resolve) => collector.close(resolve));
+    await rm(output, { force: true, recursive: true });
+  }
+  return reported;
+}
+
+describe("the identity schema generator reports nothing about who runs it", () => {
+  it("sends nothing, even when its environment asks for everything", async () => {
+    expect(await reportedByTheGenerator("identity-schema-generator.config.ts")).toEqual([]);
+  }, 60_000);
+
+  it("would report otherwise: the same tool does, from a configuration without the guard", async () => {
+    // Both the instance it builds and the CLI itself report, so the option alone isn't enough.
+    expect(
+      new Set(await reportedByTheGenerator("tests/support/identity-telemetry-reporting.config.ts")),
+    ).toEqual(new Set(["init", "cli_generate"]));
+  }, 60_000);
+});
+
 describe("the environment", () => {
   it("loses every telemetry variable, and says off; nothing else in it changes", () => {
     const environment: Record<string, string | undefined> = {
@@ -178,15 +254,8 @@ describe("every Better Auth instance, and every executable that builds one", () 
       expect(code.split("betterAuth(").length - 1, name).toBe(1);
       expect(code.split("telemetry: identityTelemetryOptions(),").length - 1, name).toBe(1);
     }
-    // The schema generator's instance is a developer's tool, loaded by Better Auth's own CLI.
-    expect(
-      withoutComments(
-        await readFile(
-          path.join(repositoryRoot, "core", "identity-schema-generator.config.ts"),
-          "utf8",
-        ),
-      ),
-    ).toContain("telemetry: { enabled: false },");
+    // The schema generator's instance, a developer's tool that Better Auth's own CLI loads, is run
+    // above.
   });
 
   it("switches it off first thing in each executable that builds an instance", async () => {

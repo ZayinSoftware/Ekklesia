@@ -835,9 +835,12 @@ repair of a leak.
   `accounts:reset-owner-password`) first removes the `BETTER_AUTH_TELEMETRY…` variables from its own
   environment and sets `BETTER_AUTH_TELEMETRY=0`. An operator can't switch it on, and one left in the
   environment file never stops the API.
+- **The developer's schema generator** (`identity:schema:generate` and `identity:schema:validate`) does
+  the same in its configuration, `core/identity-schema-generator.config.ts`. Better Auth's command-line
+  tool also reports by itself, and it loads that file first.
 - **Tests hold both.** `core/tests/identity-telemetry.test.ts` runs Core's identity runtime as in
   production with those variables set, and nothing leaves the process, while an instance that is told to
-  report does. It also finds any new instance or executable that lacks its half, and an upgrade whose
+  report does. It runs the schema generator the same way, beside one without the guard. It also finds any new instance or executable that lacks its half, and an upgrade whose
   instances report without being asked fails it.
 
 ### Outbound email is host-owned, and cannot be turned into a relay
