@@ -2391,7 +2391,7 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
   bash scripts/test-migrations-integration.sh core/tests/earlier-release-0025.integration.ts
 ```
 
-### The church's name and branding (migrations 0025 and 0028)
+### The church's name and branding (migrations 0025 and 0029)
 
 - **`core/tests/installation-store.integration.ts`**: the seeded rows, which the runtime role can
   change but not add to or remove; the database's own checks on the logo's type, size, and digest
@@ -2401,8 +2401,8 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
   override) neither shown nor delivered. Each of the five sidebar choices is taken and stored as
   chosen, and a value outside them is refused by the store and by the database's own check (ADR
   0133); the compact logo has the full logo's checks, revision and audit record, on its own.
-- **`core/tests/installation-sidebar.test.ts`** reads migrations 0025 and 0028 and their snapshots:
-  0025 allows the four choices it shipped with, and 0028 replaces that check with the five, without
+- **`core/tests/installation-sidebar.test.ts`** reads migrations 0025 and 0029 and their snapshots:
+  0025 allows the four choices it shipped with, and 0029 replaces that check with the five, without
   changing a stored row.
 - **The checks themselves** are unit tests: `installation-name.test.ts`,
   `installation-logo-png.test.ts`, and `installation-logo-svg.test.ts`. The PNG and SVG suites also

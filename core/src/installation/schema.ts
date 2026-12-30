@@ -41,7 +41,7 @@ export const ekklesiaCoreInstallationIdentity = pgTable(
  *
  * Two logos, each optional and neither ranked above the other: the full logo (`logo_*`, the church's
  * full logo or wordmark, and the one logo installations had before ADR 0133) and the compact logo
- * (`compact_logo_*`, a smaller emblem or icon, added by migration 0028). Each is its bytes, its media
+ * (`compact_logo_*`, a smaller emblem or icon, added by migration 0029). Each is its bytes, its media
  * type, and the SHA-256 of its bytes, all present or all absent; the digest names the logo in its URL
  * (`/api/v1/installation/logo/<digest>`), so a changed logo is a new URL and an unchanged one stays
  * cached. The database itself holds each digest to its bytes, and each size to ADR 0102's 256 KiB.

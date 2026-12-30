@@ -1126,7 +1126,7 @@ own `/display/setup` and `/display/<module-id>` routes are.
 ## Church identity and branding (ADR 0102 §9)
 
 The church's name, its two logos, and how the sidebar shows them are stored in Core (migration 0025,
-and 0028 for the compact logo, `@ekklesia/core/installation`) and delivered at run time: a change in
+and 0029 for the compact logo, `@ekklesia/core/installation`) and delivered at run time: a change in
 Settings appears without a restart, and the Dashboard page's own bytes and `ETag` never change with it
 ([ADR 0046](../architecture/decisions/0046-installation-owned-branding.md) as revised). The church
 has a **full logo**, its full logo or wordmark, which the Dashboard calls its **Logo**, and a

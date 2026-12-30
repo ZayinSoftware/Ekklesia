@@ -105,7 +105,7 @@ No migration.
 
 ## Settings → Branding: a Logo and an Icon, and five sidebar choices (ADR 0133)
 
-**For operators. Migration `core:0028_installation_compact_logo` is applied by
+**For operators. Migration `core:0029_installation_compact_logo` is applied by
 `pnpm migrations:apply`** (and so by an install or upgrade run). It adds four columns to the
 branding table, empty, and their checks, and replaces the sidebar choice's check so it allows a
 fifth value. It changes no stored row. No new table, privilege, trigger or audit action.
@@ -283,3 +283,16 @@ make its `release-app` environment and put the release App's key there: *Moving 
 one* in `docs/module-development/releasing.md`. Without it, a release stops before anything is built.
 
 No migration, and no API, permission, or module contract changes.
+
+## The groundwork for encrypting private records (ADR 0081, Stage 2 plan task 50)
+
+**For operators. Migration `core:0028_encryption_keys` is applied by `pnpm migrations:apply`**, as every
+migration is. It adds two empty tables. **Nothing is encrypted yet, and there is nothing to do:** this is
+the part that later releases build on, and no installation can turn it on in this one. Don't create an
+encryption key or set `EKKLESIA_ENCRYPTION_KEY_DIR`: outside development, the command refuses.
+
+Doctor has three new checks, for the root key, the stored keys, and the recovery kit, which pass because
+there are none. When Doctor can't reach the database, it now reports encryption as not checked. The API
+logs one more line when it starts: "Encryption is not activated, and nothing is encrypted".
+
+No HTTP API, permission, or module contract changes.

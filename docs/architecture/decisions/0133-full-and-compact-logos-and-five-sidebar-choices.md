@@ -64,7 +64,7 @@ wordmark, others with the emblem.
   migrated:** an installation with one logo has it as its full logo.
 - **The compact logo**, which people see named **Icon**, is a smaller emblem for constrained
   spaces. Core stores it beside the
-  full logo, in the same branding row (migration `0028_installation_compact_logo`:
+  full logo, in the same branding row (migration `0029_installation_compact_logo`:
   `compact_logo_media_type`, `compact_logo_bytes`, `compact_logo_digest`, and
   `compact_logo_revision`, with the full logo's checks on type, size, and digest).
 - **Both are optional, and the same rules apply to both** (ADR 0102 §9): PNG or SVG, at most
@@ -101,7 +101,7 @@ order, each stored as one value:
   had one logo, which is its full logo, so it shows exactly what it showed. *Name*, *Hidden*, and
   `both` (*Name and logo* while there was one logo, now *Name and icon*) keep their values and
   their meaning too.
-- **`compact-logo` is new.** Migration 0028 replaces the choice's check constraint with one that
+- **`compact-logo` is new.** Migration 0029 replaces the choice's check constraint with one that
   allows the five values; it changes no stored row. Core refuses any other value
   (`INSTALLATION_SIDEBAR_INVALID`), as before.
 - **No second control picks the logo.** The choice itself says which logo the sidebar shows.
@@ -159,7 +159,7 @@ Settings → Branding holds the name and both logos, and Settings → Navigation
 
 - **Existing installations** keep their one logo as the full logo and their sidebar choice, and need
   do nothing. With no compact logo, every place shows what it did.
-- **Rolling back** across migration 0028: the earlier release's code reads and writes only the
+- **Rolling back** across migration 0029: the earlier release's code reads and writes only the
   columns it knows, so it shows the full logo and ignores the compact one, and it reads a sidebar
   choice it doesn't know (`compact-logo`) as *Name only*, as it already did for any unknown value.
   Its `migrations:apply` refuses a migration it doesn't know, as after any rollback across a

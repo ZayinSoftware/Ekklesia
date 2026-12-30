@@ -35,7 +35,7 @@ import {
  * field's revision stops a stale change without blocking another field's; concurrent changes from
  * the same revision commit one; each change and its audit record commit together and never carry a
  * value; and a row written outside the store is checked before it is shown or delivered. The compact
- * logo (ADR 0133, migration 0028) sits beside the full one with its own revision and record.
+ * logo (ADR 0133, migration 0029) sits beside the full one with its own revision and record.
  */
 
 const here = path.dirname(fileURLToPath(import.meta.url));

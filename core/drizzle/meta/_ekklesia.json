@@ -171,7 +171,13 @@
       }
     },
     {
-      "tag": "0028_installation_compact_logo",
+      "tag": "0028_encryption_keys",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0029_installation_compact_logo",
       "destructive": {
         "mode": "none"
       }

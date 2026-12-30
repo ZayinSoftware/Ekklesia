@@ -1,8 +1,7 @@
--- The compact logo and the sidebar's fifth choice (ADR 0133). The compact logo is optional, beside the
--- full logo, which keeps the `logo_*` columns and every installation's existing logo. It starts empty,
--- so an upgraded installation shows exactly what it showed before until its owner adds one. Its rules
--- are the full logo's. The sidebar gains `compact-logo` (the compact logo alone); every stored choice
--- keeps its meaning, `logo` now named "Full logo only".
+-- The compact logo, the Icon, and the sidebar's fifth choice (ADR 0133). The Icon is optional, beside the
+-- Logo, which keeps the `logo_*` columns and every installation's existing logo. It starts empty, so an
+-- upgraded installation shows exactly what it showed before until its owner adds one. Its rules are the
+-- Logo's. The sidebar gains `compact-logo` (the Icon alone); every stored choice keeps its meaning.
 ALTER TABLE "ekklesia_core_installation_branding" DROP CONSTRAINT "ekklesia_core_installation_branding_sidebar_check";--> statement-breakpoint
 ALTER TABLE "ekklesia_core_installation_branding" ADD COLUMN "compact_logo_media_type" text;--> statement-breakpoint
 ALTER TABLE "ekklesia_core_installation_branding" ADD COLUMN "compact_logo_bytes" "bytea";--> statement-breakpoint
