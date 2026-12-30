@@ -27,6 +27,16 @@ This entry stays, shortened, until each check below is recorded on #50.
   installer refuses one that doesn't.
 - **Recovering after a break-in** has only been tested automatically.
 
+## The sign-in library's telemetry can't be switched on
+
+**For operators:** Better Auth, the library behind sign-in, can report how it is set up to an address
+given in its environment. It sends nothing unless both a switch and an address are set there, and
+Ekklesia sets neither, so this repairs no leak. Now it can't be switched on either: the server, and the
+two commands that create the first owner and reset an owner's password, ignore every
+`BETTER_AUTH_TELEMETRY…` variable. A test keeps it so when the library is upgraded. Nothing to do.
+
+No migration, and no API, permission, or module contract changes.
+
 ## Upgrading from 0.2.13, not from 0.2.12
 
 **For operators:** an installation of 0.2.13 upgrades to this release with 0.2.13's own installer:
@@ -253,6 +263,15 @@ one* in `docs/module-development/releasing.md`. Without it, a release stops befo
 
 No migration, and no API, permission, or module contract changes.
 
+## A move can be cancelled on a release that is an early version
+
+**For operators:** on an installation of 0.2.14, which was published as an early version, *Cancel the
+move* on the setup page and `ekklesia-install move --cancel` or `--back` ended with "installing it needs
+PRERELEASE=yes", and the old server stayed off. Nothing was lost. They now bring the installation back.
+So does `restore --mode in-place`, without `PRERELEASE=yes` in an answers file.
+
+No migration, and no API, permission, or module contract changes.
+
 ## The groundwork for encrypting private records (ADR 0081, Stage 2 plan task 50)
 
 **For operators. Migration `core:0028_encryption_keys` is applied by `pnpm migrations:apply`**, as every
@@ -265,6 +284,27 @@ there are none. When Doctor can't reach the database, it now reports encryption 
 logs one more line when it starts: "Encryption is not activated, and nothing is encrypted".
 
 No HTTP API, permission, or module contract changes.
+
+## The church's time zone (ADR 0142)
+
+**For owners:** Settings → System has a Time zone card. Choose the church's time zone once, and every
+module that uses it follows, with no restart. Nothing is chosen for you: until you choose, it says "Not
+set", and each module keeps using what it uses today.
+
+**For operators:**
+- **One Core migration, `0029_installation_time_zone`,** adds two columns and changes no existing value.
+  Until it is applied, the Time zone card can't be loaded and modules are told nothing; everything else
+  works as before.
+- **New audit field:** a `settings.identity.update` record can name the field `time-zone`, never the
+  place.
+- **Rolling back the Core release after applying it:** the earlier release runs, seals and verifies as
+  before, and leaves the time zone alone. Its `migrations:apply` refuses, and its Doctor fails the
+  migration plan. Roll forward to clear both: nothing is applied again.
+
+**For module authors:** `services.installation.timeZone()` on the server, and `installation.timeZone` in
+the UI context, both optional members. Once the church's time zone is set, it wins over a `timezone`
+setting of a module's own. No manifest or ABI version changes. See "The church's time zone" in the module
+development guide.
 
 ## Module manifest version 11: a row for each permission, outside services, and going back (ADR 0128, ADR 0143)
 

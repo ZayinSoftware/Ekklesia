@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, describe, expect, it } from "vitest";
 import {
+  EARLY_RELEASE,
   INSTALLATION,
   Installation,
   removeScratch,
@@ -250,6 +251,23 @@ describe("restore in place: what holds the instance until it ends", () => {
     expect(outcome.code).toBe(1);
     expect(outcome.output).toContain("instance main's credentials are being replaced");
     expect(await installation.read("calls")).toBeUndefined();
+  });
+});
+
+describe("restore in place: the installation's own answers", () => {
+  it("take the installed release as it is, an early version too, without being told so again", async () => {
+    const installation = await Installation.create();
+    const { code, output } = await installation.run(
+      [
+        SETUP,
+        EARLY_RELEASE,
+        "in_place_answers; check_installed_release",
+        'echo "RESTORES $release_version prerelease=$release_prerelease at ${answers[HOSTNAME]}"',
+      ].join("\n"),
+      { answers: {} },
+    );
+    expect(code, output).toBe(0);
+    expect(output).toContain("RESTORES 0.9.0 prerelease=true at hope.example");
   });
 });
 
