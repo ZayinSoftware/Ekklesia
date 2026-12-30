@@ -2490,7 +2490,7 @@ mkfifo -m 600 "$work/recovered-keys"
     local waited=0 screen="$work/recovered-typescript"
     [[ "$1" != --records ]] || { screen="$work/recovered-terminal" && shift; }
     until [[ -f "$screen" && "$(tr -d '\r' <"$screen" | grep -cF -- "$1")" -ge 1 ]]; do
-      ((waited++ < 1800)) || exit 1
+      ((waited++ < 600)) || { echo "The operator still waits for: $1" >&2 && exit 1; }
       sleep 1
     done
   }
@@ -2502,6 +2502,9 @@ mkfifo -m 600 "$work/recovered-keys"
   shown "Confirm password: "
   printf '%s\r' "$owner_password" >&3
   shown "Reset the password of owner@example.org."
+  # Docker's client reads this terminal until the password's container has ended, and would take with it
+  # what is typed before the kit is asked for (#424).
+  shown --records "When both copies are written, press Enter."
   printf '%s\n' "" "$recovered_kit" >&3
   # Holding the terminal's input open until the run ends.
   exec sleep 3600
@@ -2509,7 +2512,8 @@ mkfifo -m 600 "$work/recovered-keys"
 operator=$!
 takeover_started="$(date +%s)"
 takeover_status=0
-timeout 1800 script -qfec "$(printf '%q ' bash "$work/recovered-takeover.sh" "$work/installer.sh" "$repository_root" \
+# Two minutes of work; a run that stands still ends while the job still has time to say where.
+timeout 900 script -qfec "$(printf '%q ' bash "$work/recovered-takeover.sh" "$work/installer.sh" "$repository_root" \
   "$work/recovered-terminal" "$work/recovered-kit" install --answers "$work/recovered-install.answers")" \
   "$work/recovered-typescript" <"$work/recovered-keys" >/dev/null || takeover_status=$?
 kill "$operator" 2>/dev/null || true
