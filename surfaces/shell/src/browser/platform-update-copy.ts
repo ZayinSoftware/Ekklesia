@@ -304,7 +304,7 @@ export interface PastLine {
   readonly text?: string;
 }
 
-/** "Today, 3:06 AM", "December 27, 3:04 AM", or with its year when that isn't this one. */
+/** "Today, 3:06 AM", "Dec 27, 3:04 AM", or with its year when that isn't this one. */
 function moment(at: Date, now: Date, locale?: string): string {
   const days = daysAgo(at, now);
   const day =
@@ -314,7 +314,7 @@ function moment(at: Date, now: Date, locale?: string): string {
         ? "Yesterday"
         : new Intl.DateTimeFormat(locale, {
             day: "numeric",
-            month: "long",
+            month: "short",
             ...(at.getFullYear() === now.getFullYear() ? {} : { year: "numeric" }),
           }).format(at);
   return `${day}, ${timeOfDay(at, locale)}`;

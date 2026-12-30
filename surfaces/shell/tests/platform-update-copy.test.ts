@@ -286,8 +286,8 @@ describe("what there was", () => {
     expect(whens).toEqual([
       "Today, 3:06 AM",
       "Yesterday, 3:04 AM",
-      "December 28, 5:00 AM",
-      "December 12, 2025, 6:15 PM",
+      "Dec 28, 5:00 AM",
+      "Dec 12, 2025, 6:15 PM",
     ]);
     expect(new Set(lines.map(({ key }) => key)).size).toBe(4);
   });

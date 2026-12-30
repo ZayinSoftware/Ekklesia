@@ -2951,7 +2951,6 @@ html:has(.ek-shell-mobile-bar) {
   box-sizing: border-box;
   display: flex;
   gap: ${designToken("spacing.lg")};
-  max-width: 60rem;
   padding: ${designToken("spacing.lg")};
 }
 
@@ -3036,7 +3035,7 @@ html:has(.ek-shell-mobile-bar) {
   align-items: center;
   display: grid;
   gap: ${designToken("spacing.md")};
-  grid-template-columns: 4rem minmax(0, 1fr) auto;
+  grid-template-columns: 3.5rem minmax(0, 1fr) auto;
   padding-block: ${designToken("spacing.md")};
 }
 
@@ -3061,15 +3060,20 @@ html:has(.ek-shell-mobile-bar) {
   flex-wrap: wrap;
   font-size: ${designToken("typography.size-sm")};
   gap: ${designToken("spacing.xs")} ${designToken("spacing.sm")};
-  max-width: 60rem;
 }
 
 .ek-shell-update-foot p {
   margin: 0;
 }
 
+/* Links in how they look: no more than a word each. */
+.ek-shell-update-foot .ek-button:not(:disabled) {
+  color: ${designToken("accent.strong")};
+}
+
 .ek-shell-update-foot__history {
-  margin-inline-start: auto;
+  /* Its word ends where the cards above it do. */
+  margin-inline: auto calc(-1 * ${designToken("spacing.md")});
 }
 
 /* The server is starting again: a strip at the foot of the window, over the page and under any

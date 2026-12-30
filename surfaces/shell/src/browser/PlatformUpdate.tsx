@@ -100,7 +100,7 @@ export function PlatformUpdateCard(
           data-testid={`platform-update-${action.kind}`}
           disabled={controls.asking || looking}
           onClick={act[action.kind]}
-          {...(action.kind === "ask" || action.kind === "modules"
+          {...(action.kind === "ask" || action.kind === "modules" || card.attention === true
             ? { variant: "primary" as const }
             : {})}
         >
