@@ -216,6 +216,42 @@ module_start_api_unseen; waiting_page_ready; ls "$WORK/containers"; docker rm --
   });
 });
 
+describe("a page's container", () => {
+  it("is this installation's by its id, its instance and its project, and no other is touched", async () => {
+    const made = await Installation.create();
+    // What an unrelated one, or another instance's, says of itself: `<id> <instance> <project>`.
+    const others = {
+      "another-installation": `label=org.ekklesia.install.id=another\nlabel=org.ekklesia.install.instance=main\nlabel=org.ekklesia.install.project=ekklesia-main\n`,
+      "another-instance": `label=org.ekklesia.install.id=${INSTALLATION}\nlabel=org.ekklesia.install.instance=other\nlabel=org.ekklesia.install.project=ekklesia-other\n`,
+      "ekklesia-main-waiting-api": "",
+    };
+    await run(made, ":");
+    for (const [id, labels] of Object.entries(others)) {
+      await writeFile(
+        path.join(made.work, "containers", id),
+        `what=page\nplace=api\nstate=created\nnet=\nrestarts=0\n${labels}`,
+      );
+    }
+    const { code, output } = await run(
+      made,
+      `api_runs; waiting_page_prepare updating backup 120; module_close_door; compose stop api; waiting_page_stand
+module_start_api_unseen; opens`,
+    );
+    // The page stands under its own name; where another has the name, the change goes on without a page there.
+    expect(code, output).toBe(0);
+    expect(await made.read("state/logs/module-start.log")).toContain(
+      "could not be moved to where the API starts",
+    );
+    expect((await seen(made)).at(-1)).toBe("api");
+    expect(await left(made)).toEqual([
+      "another-installation",
+      "another-instance",
+      "api-1",
+      "ekklesia-main-waiting-api",
+    ]);
+  });
+});
+
 describe("what the installer has it say", () => {
   it("is what the page's own test reads, each of them and nothing else", async () => {
     const installer = await readFile(path.join(repositoryRoot, "deploy/ekklesia-install"), "utf8");

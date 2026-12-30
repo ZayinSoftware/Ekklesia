@@ -136,17 +136,25 @@ function restarting(readyAt: number | null, now: number): Card {
   };
 }
 
-const DONE: Card = {
-  body: `<p>Opening the Dashboard.</p>${steps(UPDATE_STEPS, UPDATE_STEPS.length)}`,
-  said: "All done. Opening the Dashboard.",
-  title: "All done",
-};
+// How an update ended, as the installer says it right before the server answers again, and then once it does: the
+// templates, which `client.ts` puts in place only after the first.
+function updated(words: string): Card {
+  return {
+    body: `<p>${words}</p>${steps(UPDATE_STEPS, UPDATE_STEPS.length)}`,
+    said: `All done. ${words}`,
+    title: "All done",
+  };
+}
+const DONE = updated("Opening the Dashboard.");
 
-const UNDONE: Card = {
-  body: `<p>The old version is back. Everything saved is still there.</p><button class="button" data-open type="button">Open the Dashboard</button>`,
-  said: "The update didn’t work. The old version is back.",
-  title: "The update didn’t work",
-};
+function undone(rest: string): Card {
+  return {
+    body: `<p>The old version is back. Everything saved is still there.</p>${rest}`,
+    said: "The update didn’t work. The old version is back.",
+    title: "The update didn’t work",
+  };
+}
+const UNDONE = undone('<button class="button" data-open type="button">Open the Dashboard</button>');
 
 function card(content: Card, state: string): string {
   return `<section class="card" data-said="${escapeHtml(content.said)}" data-waiting="${state}"><h1>${content.title}</h1>${content.body}</section>`;
@@ -161,6 +169,13 @@ export function waitingCard(state: WaitingState, now: number): string {
       return card(undoing(state.stage), state.name);
     case "stuck":
       return card(STUCK, state.name);
+    case "updated":
+      return card(
+        updated(state.readyAt !== null && now >= state.readyAt ? LONGER : "Back in a moment."),
+        state.name,
+      );
+    case "undone":
+      return card(undone(""), state.name);
     case "restarting":
       return card(restarting(state.readyAt, now), state.name);
   }
@@ -295,7 +310,7 @@ export function waitingPage(parts: WaitingPageParts): string {
 ${brand(parts.look)}
 <main>${now}</main>
 <p class="hidden" role="status"></p>
-<template id="done">${card(DONE, "done")}</template>
+<template id="updated">${card(DONE, "done")}</template>
 <template id="undone">${card(UNDONE, "undone")}</template>
 <script>${parts.script}</script>
 </body>
