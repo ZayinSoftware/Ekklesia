@@ -18,6 +18,7 @@ import {
   parseCommandLine,
   parseReleaseArguments,
   parseReleaseManifest,
+  parseUpdateFacts,
   parseVerifyArguments,
   SIGNERS,
   signerOf,
@@ -209,6 +210,71 @@ describe("the release manifest", () => {
       );
     }
     expect(code(() => parseReleaseManifest(Buffer.from("not json")))).toBe("MANIFEST_MALFORMED");
+  });
+});
+
+describe("what a release states about being updated to (ADR 0152 §14)", () => {
+  const facts = { attended: [], from: ["0.2.10"], previousImagesOpen: ["object-storage"] };
+  const stated = (update: unknown) =>
+    parseReleaseManifest(
+      release((manifest) => {
+        manifest.version = VERSION;
+        manifest.update = update;
+      }).manifestBytes,
+    ).update;
+
+  it("reads it from the release manifest, every part of it", () => {
+    expect(VERSION).toBe("0.2.11");
+    expect(stated(facts)).toEqual(facts);
+    expect(stated({ attended: [], from: [], previousImagesOpen: [] })).toEqual({
+      attended: [],
+      from: [],
+      previousImagesOpen: [],
+    });
+    expect(
+      stated({
+        attended: ["PostgreSQL 19 can't open what 18 wrote.", "Free 20 GB first (see the guide)."],
+        from: ["0.1.9", "0.2.9", "0.2.11-rc.1"],
+        previousImagesOpen: ["postgres", "object-storage"],
+      }),
+    ).toBeDefined();
+  });
+
+  it("takes anything else for a release that states nothing, and still reads its manifest", () => {
+    for (const update of [
+      undefined,
+      null,
+      "yes",
+      [],
+      {},
+      { ...facts, attended: undefined },
+      { ...facts, more: true },
+      // The version itself, a later one, and no version.
+      { ...facts, from: [VERSION] },
+      { ...facts, from: ["0.2.12"] },
+      { ...facts, from: ["0.3.0-rc.1"] },
+      { ...facts, from: ["0.2"] },
+      { ...facts, from: ["0.2.10", "0.2.10"] },
+      { ...facts, from: "0.2.10" },
+      { ...facts, previousImagesOpen: ["api"] },
+      // Nothing a page or a terminal would take for more than a sentence.
+      { ...facts, attended: ["Line one.\nLine two."] },
+      { ...facts, attended: ["<b>Bold.</b>"] },
+      { ...facts, attended: ["No full stop"] },
+      { ...facts, attended: [`${"A".repeat(200)}.`] },
+    ]) {
+      expect(stated(update), JSON.stringify(update)).toBeUndefined();
+    }
+  });
+
+  it("is what this repository's own file states", async () => {
+    const own = JSON.parse(
+      await readFile(new URL("../deploy/dashboard-update.json", import.meta.url), "utf8"),
+    );
+    const { version } = JSON.parse(
+      await readFile(new URL("../package.json", import.meta.url), "utf8"),
+    );
+    expect(parseUpdateFacts(own, version)).toEqual(own);
   });
 });
 

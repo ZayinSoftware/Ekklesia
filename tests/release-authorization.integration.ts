@@ -158,6 +158,11 @@ describe("the release authorization, verified by the pinned gh", () => {
         repository: REPOSITORY,
         run: RUN,
         tag: `v${VERSION}`,
+        update: {
+          attended: ["A sentence."],
+          from: ["0.2.9", "0.2.10"],
+          previousImagesOpen: ["postgres"],
+        },
         version: VERSION,
       },
     });
@@ -533,6 +538,11 @@ describe("the shipped verifier", () => {
       `base=${BASE}`,
       "prerelease=false",
       `manifest-sha256=${digests([{ bytes: subject.manifestBytes, name: MANIFEST_NAME }])[0]?.sha256}`,
+      "update=stated",
+      "update-from=0.2.9",
+      "update-from=0.2.10",
+      "update-attended=A sentence.",
+      "update-opens=postgres",
       `run=${RUN.id}/${RUN.attempt}`,
     ]);
     const refused = command(path.join(directory, "missing.sigstore.json"));

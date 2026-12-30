@@ -10188,7 +10188,7 @@ release_check() {
     checked="$(refusal_of "$output")"
     return 1
   }
-  checked="$(printf '%s\n' "$output" | grep -E '^(authorization|repository|version|tag|commit|base|prerelease|manifest-sha256|run|asset)=')"
+  checked="$(printf '%s\n' "$output" | grep -E '^(authorization|repository|version|tag|commit|base|prerelease|manifest-sha256|update(-from|-attended|-opens)?|run|asset)=')"
   checked+=$'\n'"directory=${out}"
 }
 

@@ -269,6 +269,7 @@ export function parseReleaseManifest(bytes) {
       "the release manifest does not record main's protection and CI evidence",
     ]);
   }
+  const update = parseUpdateFacts(manifest.update, manifest.version);
   return Object.freeze({
     assets: Object.freeze(
       assets.map((asset) => Object.freeze({ name: asset.name, sha256: asset.sha256 })),
@@ -283,7 +284,66 @@ export function parseReleaseManifest(bytes) {
     prerelease: manifest.prerelease,
     repository: manifest.repository,
     tag: manifest.tag,
+    ...(update === undefined ? {} : { update }),
     version: manifest.version,
+  });
+}
+
+// --- What a release states about being updated to -----------------------------------------------
+
+/** The images an update may change while it can still be undone (ADR 0152 §4). */
+export const UPDATE_IMAGES = Object.freeze(["object-storage", "postgres"]);
+/** One plain sentence: letters, digits and simple punctuation, for a terminal and a page alike. */
+const UPDATE_SENTENCE = /^[A-Z0-9][A-Za-z0-9 .,:;'()/-]{0,198}\.$/u;
+
+/** The numbers of an exact version, to compare two by. */
+const versionNumbers = (version) =>
+  version
+    .replace(/-.*$/u, "")
+    .split(".")
+    .map((part) => Number(part));
+
+/**
+ * What a release of Ekklesia states about being updated to (ADR 0152 §14), as `deploy/dashboard-update.json`
+ * holds it and its release manifest carries it as `update`:
+ *
+ * - `from`: the versions whose Dashboard may update to it, each earlier than it: exactly those from
+ *   which its own CI made the update, and undid it;
+ * - `attended`: what an update to it does that can't be taken back, or that needs a person at the
+ *   server, one sentence each. With any, only the terminal's attended way installs it;
+ * - `previousImagesOpen`: which of UPDATE_IMAGES' previous images open what this release's wrote.
+ *
+ * Undefined for anything else. The release that is installed then has only the terminal's attended way to
+ * it: a manifest that states nothing, or in a way this verifier doesn't know, never stops the release itself.
+ */
+export function parseUpdateFacts(value, version) {
+  if (!isRecord(value) || typeof version !== "string" || !VERSION.test(version)) return undefined;
+  const { attended, from, previousImagesOpen, ...rest } = value;
+  const listOf = (list, valid, most) =>
+    Array.isArray(list) &&
+    list.length <= most &&
+    new Set(list).size === list.length &&
+    list.every((entry) => typeof entry === "string" && valid(entry));
+  const earlier = (entry) => {
+    if (!VERSION.test(entry)) return false;
+    const ours = versionNumbers(version);
+    const theirs = versionNumbers(entry);
+    const index = ours.findIndex((part, at) => part !== theirs[at]);
+    // Of one version's own prereleases, which came first is not told from their names here.
+    return index === -1 ? entry.includes("-") && entry !== version : theirs[index] < ours[index];
+  };
+  if (
+    Object.keys(rest).length > 0 ||
+    !listOf(from, earlier, 100) ||
+    !listOf(attended, (entry) => UPDATE_SENTENCE.test(entry), 10) ||
+    !listOf(previousImagesOpen, (entry) => UPDATE_IMAGES.includes(entry), UPDATE_IMAGES.length)
+  ) {
+    return undefined;
+  }
+  return Object.freeze({
+    attended: Object.freeze([...attended]),
+    from: Object.freeze([...from]),
+    previousImagesOpen: Object.freeze([...previousImagesOpen]),
   });
 }
 
@@ -854,6 +914,7 @@ export async function verifyReleaseAuthorization({
       repository,
       run: verdict.run,
       tag: manifest.tag,
+      ...(manifest.update === undefined ? {} : { update: manifest.update }),
       version: manifest.version,
     });
   } finally {
@@ -1066,6 +1127,14 @@ function describe(verified) {
     `base=${verified.base}`,
     `prerelease=${verified.prerelease}`,
     `manifest-sha256=${verified.manifestSha256}`,
+    ...(verified.update === undefined
+      ? []
+      : [
+          "update=stated",
+          ...verified.update.from.map((version) => `update-from=${version}`),
+          ...verified.update.attended.map((sentence) => `update-attended=${sentence}`),
+          ...verified.update.previousImagesOpen.map((image) => `update-opens=${image}`),
+        ]),
     `run=${verified.run.id}/${verified.run.attempt}`,
     ...(verified.assets ?? []).map((asset) => `asset=${asset.name} ${asset.sha256}`),
   ].join("\n");
