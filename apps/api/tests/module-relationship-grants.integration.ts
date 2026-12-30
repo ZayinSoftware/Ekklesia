@@ -20,6 +20,7 @@ import {
   createModuleRelationshipGrants,
   createRelationshipGrantWriter,
   reconcilePermissionRecords,
+  recordInstalledScopeTypes,
 } from "@ekklesia/core/authorization";
 import { createValidatedPostgresPool } from "@ekklesia/core/database";
 import {
@@ -137,6 +138,7 @@ beforeAll(async () => {
   });
 
   const installedScopeTypes = new Set(["example.board"]);
+  await recordInstalledScopeTypes(db, installedScopeTypes);
   const services: ModuleRuntimeServicesLookup = new Map([
     [
       "example",
@@ -144,7 +146,7 @@ beforeAll(async () => {
         database: createModuleDatabaseExecutor(pool, { moduleId: "example" }),
         relationshipGrants: createModuleRelationshipGrants({
           moduleId: "example" as ModuleId,
-          writer: createRelationshipGrantWriter({ installedScopeTypes, lockTimeoutMs: 300 }),
+          writer: createRelationshipGrantWriter({ lockTimeoutMs: 300 }),
         }),
       }),
     ],
