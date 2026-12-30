@@ -73,8 +73,8 @@ term (ADR 0154 §2).
 
 | Provision | Applies | Today | Planned or proposed | The church |
 | --- | --- | --- | --- | --- |
-| Art. 6(1), (2): lawful, in good faith, proportionate | Always | No module holds people's information | Planned: roles for one team only (0076). Proposed: a purpose and a task for everything (0156) | Collects only what it needs. Gives few people access |
-| Art. 6(3): for a purpose the person can recognise, and compatible with it later | Always | — | Proposed: purpose on each kind of record, shown to the person; a changed purpose is reviewed (0156) | Says what it does in its privacy notice, and does no more |
+| Art. 6(1), (2): lawful, in good faith, proportionate | Always | No module holds people's information | Planned: roles for one team only (0076), a purpose and a task for everything (0156) | Collects only what it needs. Gives few people access |
+| Art. 6(3): for a purpose the person can recognise, and compatible with it later | Always | — | Planned: a purpose on each kind of information, shown to the person; a changed purpose is reviewed (0156) | Says what it does in its privacy notice, and does no more |
 | Art. 6(4): destroyed or made anonymous when no longer needed | Always | Expired sign-ins are deleted. Nothing else ends by itself | Planned: retention by kind of record, deletion, holds (0081 §8, tasks 43, 47, 48) | Chooses the times, within limits, and can say why |
 | Art. 6(5): correct | Always | — | Proposed: corrections (0157). People: finding duplicates | Corrects when told |
 | Art. 6(6), (7): consent is free, informed, specific, and explicit for sensitive data | **Where consent is needed at all.** Not for everything | — | Proposed: 0150. Separate, versioned, nothing ticked beforehand | Asks only for what one can refuse |
@@ -99,7 +99,7 @@ term (ADR 0154 §2).
 
 | Provision | Applies | Today | Planned or proposed | The church |
 | --- | --- | --- | --- | --- |
-| Art. 19; DPO Art. 13: who, what for, who receives it, which country. If it didn't come from the person: also what kind, within a month | Always. Exceptions in Art. 20 | — | Designed in #202: a notice put together from what is installed. Proposed: purposes and recipients come from 0156 | Checks and publishes it. Tells people who were imported from another system |
+| Art. 19; DPO Art. 13: who, what for, who receives it, which country. If it didn't come from the person: also what kind, within a month | Always. Exceptions in Art. 20 | — | Designed in #202: a notice put together from what is installed. Planned: purposes and recipients come from 0156 | Checks and publishes it. Tells people who were imported from another system |
 | Art. 21: decisions made only by a computer, with real effect | If there are any | None. PRINCIPLES §17A asks for rules people can read | — | Doesn't let a rule decide about a person alone |
 | Informing staff that openings are recorded, with their names | Employment and data protection law ⚖ | — | Proposed: Ekklesia reminds the church before the history is switched on for its first use, and has a text for it | **Tells staff and volunteers beforehand** ([FDPIC](https://www.edoeb.admin.ch/en/monitoring-systems-in-the-workplace)) |
 
@@ -119,7 +119,7 @@ term (ADR 0154 §2).
 | Provision | Applies | Today | Planned or proposed | The church |
 | --- | --- | --- | --- | --- |
 | Art. 9; DPO Art. 7: a processor only does what the church may do, keeps it safe, and asks before using others | For mail, texting, tunnel, hosting and backup providers | — | Proposed: each is listed with what it gets | **Has a contract with each** |
-| Art. 16 to 18; DPO Art. 8 to 12, Annex 1: abroad only to countries with adequate protection, or with safeguards. The **USA only for companies certified** under the Swiss-US framework | If information goes abroad, a mail provider in the USA included | — | Proposed: country and basis shown where the module states them, "not known" otherwise (0156) | Checks the provider's certification or signs the safeguards |
+| Art. 16 to 18; DPO Art. 8 to 12, Annex 1: abroad only to countries with adequate protection, or with safeguards. The **USA only for companies certified** under the Swiss-US framework | If information goes abroad, a mail provider in the USA included | — | Planned: the country shown where the module states it, "unknown" otherwise (0156) | Checks the provider's certification or signs the safeguards |
 | Art. 14, 15: a representative in Switzerland | For a controller abroad that does large, regular, high-risk processing of people in Switzerland | — | Nothing | ⚖ |
 
 ## Records, impact, and when something goes wrong
