@@ -20,6 +20,7 @@ import { serviceAuditContext } from "./request-audit-context.js";
  *
  * - The request is recorded in the security audit before it is made. One that can't be recorded isn't.
  * - While one waits, or a backup is under way, that one is what was asked for, and nothing more is.
+ *   Looking, recording and asking are one step, so two people who press at the same moment ask for one.
  */
 
 export const INSTALLATION_BACKUP_PATH = "/api/v1/installation/backup";
@@ -51,6 +52,25 @@ export function createInstallationBackupRoutes(
   const routes = new Hono();
   const { now = () => new Date(), readInstallationReport, record, requests } = options.backup;
 
+  /** Everybody who asked so far, one after another. One API serves an installation. */
+  let asked: Promise<unknown> = Promise.resolve();
+  /** What is waiting or under way. If nothing is, this one, recorded as `entry` says. */
+  const askOnce = async (
+    entry: () => Promise<SecurityAuditRecordInput>,
+  ): Promise<InstallationBackupResponse["state"]> => {
+    // In this order: the report says that a backup is under way before the request for it is gone.
+    if ((await requests.state()).state === "waiting") {
+      return "waiting";
+    }
+    const standing = backupStanding(await readInstallationReport(), now().getTime());
+    if (standing.runningSince !== undefined) {
+      return "running";
+    }
+    await record(await entry());
+    await requests.ask();
+    return "waiting";
+  };
+
   routes.post(
     INSTALLATION_BACKUP_PATH,
     refuseCrossSite,
@@ -59,29 +79,23 @@ export function createInstallationBackupRoutes(
     requirePlatformOwner({ platformOwners: options.platformOwners, runtime: options.runtime }),
     async (c) => {
       c.header("Cache-Control", "no-store");
-      const answer = (state: InstallationBackupResponse["state"]) =>
-        c.json({ state } satisfies InstallationBackupResponse, 202);
       if (!(await requests.listens())) {
         return c.json({ code: "BACKUP_UNAVAILABLE" }, 409);
       }
       try {
-        // In this order: the report says that a backup is under way before the request for it is gone.
-        if ((await requests.state()).state === "waiting") {
-          return answer("waiting");
-        }
-        const standing = backupStanding(await readInstallationReport(), now().getTime());
-        if (standing.runningSince !== undefined) {
-          return answer("running");
-        }
-        // The owner gate admits only an authenticated Account.
-        const { userId } = getAuthorizedPrincipal(c) as { readonly userId: EkklesiaUserId };
-        await record({
-          action: "settings.backup.run",
-          actor: { id: userId, kind: "account" },
-          ...securityAuditContextFields(await serviceAuditContext(c, options.runtime, userId)),
-        });
-        await requests.ask();
-        return answer("waiting");
+        const mine = () =>
+          askOnce(async () => {
+            // The owner gate admits only an authenticated Account.
+            const { userId } = getAuthorizedPrincipal(c) as { readonly userId: EkklesiaUserId };
+            return {
+              action: "settings.backup.run",
+              actor: { id: userId, kind: "account" },
+              ...securityAuditContextFields(await serviceAuditContext(c, options.runtime, userId)),
+            };
+          });
+        const turn = asked.then(mine, mine);
+        asked = turn;
+        return c.json({ state: await turn } satisfies InstallationBackupResponse, 202);
       } catch {
         return c.json({ code: "BACKUP_REQUEST_FAILED" }, 503);
       }

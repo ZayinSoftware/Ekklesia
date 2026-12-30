@@ -1,3 +1,4 @@
+import { setTimeout } from "node:timers/promises";
 import {
   ANONYMOUS_PRINCIPAL,
   createAuthenticatedPrincipal,
@@ -48,8 +49,12 @@ const report = (runs: Record<string, unknown>): InstallationReportReading =>
 function harness(
   server: {
     readonly askFails?: boolean;
+    /** The server takes the request as soon as it is made, and begins. */
+    readonly beginsAtOnce?: boolean;
     readonly listens?: boolean;
     readonly recordFails?: boolean;
+    /** How long recording takes, in milliseconds. */
+    readonly recordTakes?: number;
     readonly report?: InstallationReportReading;
     readonly state?: BackupRequestState;
   } = {},
@@ -57,11 +62,16 @@ function harness(
   /** Everything that happened, in order. */
   const happened: string[] = [];
   let state: BackupRequestState = server.state ?? { state: "none" };
+  let told = server.report ?? report({});
   const requests: BackupRequests = {
     ask: async () => {
       if (server.askFails) throw new Error("ENOSPC: /run/ekklesia/backup-requests/asked");
       happened.push("asked");
-      state = { since: "2027-06-03T12:00:00Z", state: "waiting" };
+      if (server.beginsAtOnce) {
+        told = report({ startedAt: "2027-06-03T12:00:00Z" });
+      } else {
+        state = { since: "2027-06-03T12:00:00Z", state: "waiting" };
+      }
     },
     listens: async () => server.listens ?? true,
     state: async () => state,
@@ -72,8 +82,9 @@ function harness(
     createInstallationBackupRoutes({
       backup: {
         now: () => new Date(NOW),
-        readInstallationReport: async () => server.report ?? report({}),
+        readInstallationReport: async () => told,
         record: async (record: SecurityAuditRecordInput) => {
+          if (server.recordTakes) await setTimeout(server.recordTakes);
           if (server.recordFails) throw new Error("postgres://runtime:s3cret@db.internal");
           // The writer's own validation: an action it doesn't know, or a field, would throw here.
           buildSecurityAuditEnvelope(record);
@@ -106,6 +117,31 @@ describe("Back up now", () => {
     const { happened, press } = harness();
     expect(await press()).toEqual(waiting);
     expect(await press()).toEqual(waiting);
+    expect(happened).toEqual(["recorded settings.backup.run u_owner", "asked"]);
+  });
+
+  it("asks once when several press at the same moment, also if the server begins at once", async () => {
+    for (const beginsAtOnce of [false, true]) {
+      const { happened, press } = harness({ beginsAtOnce, recordTakes: 20 });
+      const answers = await Promise.all([press(), press(), press()]);
+      const others = beginsAtOnce ? { body: { state: "running" }, status: 202 } : waiting;
+      expect(answers).toEqual([waiting, others, others]);
+      expect(happened).toEqual(["recorded settings.backup.run u_owner", "asked"]);
+    }
+  });
+
+  it("lets the next one ask when the one before it failed", async () => {
+    let fails = true;
+    const { happened, press } = harness({
+      get recordFails() {
+        const now = fails;
+        fails = false;
+        return now;
+      },
+    });
+    const [first, second] = await Promise.all([press(), press()]);
+    expect(first.status).toBe(503);
+    expect(second).toEqual(waiting);
     expect(happened).toEqual(["recorded settings.backup.run u_owner", "asked"]);
   });
 
