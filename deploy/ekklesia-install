@@ -16,7 +16,8 @@
 #   sudo deploy/ekklesia-install rotate [--answers FILE] [--instance NAME] [--confirm NAME]
 #   sudo deploy/ekklesia-install tunnel-remove    [--answers FILE] [--instance NAME] [--confirm NAME]
 #   sudo deploy/ekklesia-install tunnel-provision --answers FILE [--instance NAME] [--confirm NAME]
-#   sudo deploy/ekklesia-install upgrade [--plan] [--answers FILE] [--instance NAME] [--to VERSION] [--confirm NAME]
+#   sudo deploy/ekklesia-install upgrade [--plan] [--answers FILE] [--instance NAME] [--to VERSION]
+#        [--with-modules] [--confirm NAME]
 #
 # It installs one of two compositions (ADR 0102 §4), chosen by COMPOSITION:
 #   - release: a published release, from a clean checkout of its commit. Before anything is made, its
