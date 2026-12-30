@@ -213,18 +213,20 @@ Only who begins it differs. A single record whose period ends isn't this: the mo
 
 - **"At once" is Core's own doing, and no module's.** Core keeps one state for each person's reference: nothing, `optional`, or `all`. Only when that
   is saved does anybody read that it is done. From that moment Core looks at it wherever something goes out:
-  - **at each opening,** in the step that saves its entry, and at each piece of a long answer. An opening that was saved earlier stays what it was,
-    and after this moment there is none;
+  - **at each opening,** in the step that saves its entry and under a lock on the state, so that one of the two is first, and at each piece of a long
+    answer. An opening that was saved earlier stays what it was, and after this moment there is none;
   - **at each answer** and each result for another module, by its cover (0156 §5). One that names the person is thrown away as a whole;
-  - **before a message leaves** (0148 §5), before a prepared file or an export is fetched, in every job, in Core's search, and on the page behind a
-    link;
+  - **before a message leaves** (0148 §5), before a prepared file or an export is fetched, in every job, in Core's search before it counts the hits,
+    and on the page behind a link;
   - **what is public** is closed in the same step. A page or file that names the person isn't served any more, and comes back without them.
 - **Then the modules tidy up,** by `restrict`. Until one has confirmed it, its pages may fail where that person would have been. They can't show them.
   The request says which module hasn't, and it is tried again. For a module that is off nothing goes out anyway, and for a removed one only Core
   answers.
 - **`optional`** works in the same way for the tasks that the manifest names as optional (§3).
-- **Two things may still open something about somebody who is held back:** this request's own steps, and Core's page of those who wait, for whoever
-  may bring them back. What stays under a ground is opened only for that ground.
+- **Three things may still open something about somebody who is held back:** this request's own steps; Core's page of those who wait, for whoever may
+  bring them back; and an update's own steps, which convert what is stored and show it to nobody (0155 §7). Otherwise one person who waits would keep
+  a module closed for 30 days. What stays under a ground is opened only for that ground.
+- **For a refusal of this kind the module gets a code of its own.** Whoever looks reads the same as for somebody who isn't there, and never "try again".
 - **What Core can't hold back:** what has left already, such as a printed page or an email, and what a module gives out without saying whom it is
   about (0156 §9). The page says the first, and the review looks for the second.
 - **A person's own request doesn't wait for a keyholder and isn't counted** (0162 §3b). It is a kind of its own from its first step on, with how the
@@ -434,7 +436,8 @@ Through the API, PostgreSQL with its roles, and real module packages. People are
 - A module leaves one row and doesn't name it: nothing is erased, and the request says which module. One that names an `operational` ground is refused.
 - **Held back by Core:** a module's `restrict` fails, hangs, or does nothing. The request is saved, and from then on nothing about the person comes
   out: not on a page, in a list, a search, a long answer that has begun, another module's result, a message that waited, a prepared export, a public
-  page or a cached copy of one. The same while the module is off, being updated, and just installed.
+  page or a cached copy of one. The same while the module is off, being updated, and just installed. No number of hits counts them, and an update that
+  converts every row finishes.
 - **Others in the same record:** a field about two people, a text that nobody marked, a field that the module left out, and the same for a removed
   module: none of it goes into a copy before somebody has looked, and the copy can't be handed over until then.
 - The preview and what happens later agree, also when a hold was placed in between: then it says so.
