@@ -22,9 +22,9 @@ chooses. Stage 2's tasks keep their numbers and places in its
 
 | Gate | Asked of | Checked by | Holds |
 | --- | --- | --- | --- |
-| **A. The release** | Ekklesia, before a release lets a module hold real people's information | The maintainer, from the evidence | 0154 to 0157 accepted. Steps 1 and 2 below released. The tests of [design §15](design-and-threat-model.md#15-how-it-will-be-tested) pass. Somebody tried to break it. A lawyer's answers are in |
+| **A. The release** | Ekklesia, before a release lets a module hold real people's information | The maintainer, from the evidence | 0154 to 0157 accepted. Steps 1 and 2 below released. The tests of [design §15](design-and-threat-model.md#15-how-it-will-be-tested) pass. Somebody tried to break it |
 | **B. The installation** | Each church's server | **The activation command, which refuses** | Below |
-| **C. The church** | The people responsible | They confirm, Ekklesia records who and when, and shows it as *confirmed by you* | Staff and volunteers were told that their openings are recorded with their names. A privacy notice is published. Somebody handles requests |
+| **C. The church** | The people responsible | They confirm, Ekklesia records who and when, and shows it as *confirmed by you* | Staff and volunteers were told that their openings are recorded with their names. A privacy notice is published. Somebody handles requests. The church looked at the law of its own place (0166 §3) |
 | **D. Special uses** | One module or service each | As named | Below |
 
 **B, the activation command.** The first six are Stage 2.5b's and stay as they are. The last two are new:
@@ -45,9 +45,9 @@ chooses. Stage 2's tasks keep their numbers and places in its
 | Use | Also needs |
 | --- | --- |
 | Any module with `sensitive` information | Somebody independent is named and confirmed (0154 §5). So task 26b comes first |
-| Modules with safeguarding tasks, and anything about children | The safeguarding design (#202, ADR 0119) accepted. Restricting built (0155 §9). The way for somebody's safety after the limit built and tried (0155 §11). Two people named to oversee, one of whom may be from outside |
+| Modules with safeguarding tasks, and anything about children | The safeguarding design (#202, ADR 0119) accepted. Restricting built (0155 §9). The way for somebody's safety after the limit built and tried (0155 §11). Two people named to oversee, one of whom may be from outside. The church confirms that somebody who knows its law looked first (0166 §3) |
 | Check-In without a connection | 0155 §7 built in Check-In's own design, the station's journal tried on real tablets, and the printed list |
-| Hosting by Ekklesia | 0158 accepted, two trials, an outside security review, a contract (FADP Art. 9) |
+| Hosting by Ekklesia | 0158 accepted, two trials, an outside security review, a contract that a lawyer has looked at (0166 §3) |
 
 ## At a glance
 
@@ -149,7 +149,7 @@ People can be **built** with invented people as soon as step 1 is released. All 
 | 2.6 Nobody gives themselves access to people's information alone (0154 §5): the comparison before and after a change, somebody independent who agrees, the 72 announced hours while there never was a keyholder, and setup's exceptions that can't be had again | 0154. Keyholders come with tasks 21a and 26b, emergency access and appointments with 38 and 39 |
 | 2.7 People: sealed households and names, Core's search, tasks, lists through `disclose`, export, erase, merges. Its approved design changes first | 1, 2.1 |
 | 2.8 A person can get their history and a copy **through the church**, even if there is no page yet | 2.1, 2.5 |
-| 2.9 A person tries to break it, and a lawyer has answered the [open points](swiss-requirements.md#for-a-lawyer). The lawyer can start now | 2.1 to 2.8 |
+| 2.9 A person tries to break it | 2.1 to 2.8 |
 
 ### What has to be shown first
 
