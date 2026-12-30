@@ -187,7 +187,7 @@ into the copy when it makes it.
 
 **After a restore, a move, or going back to an earlier moment,** the page stays closed until somebody with the permission puts the roster there again,
 and Core draws it anew. The public name itself opens again only by the owner (0161 §6). A backup may not know who said no since, so the history's copy
-decides (0155 §11):
+decides (0155 §11), and a no to the website is on the list of what is taken back again (0167 §11):
 
 - **What it shows, holds:** a no since the backup, and a yes that was taken back since.
 - **If it can't show everything that changed, nobody is named,** not even an adult who had been told. Each of them needs a yes of their own to exactly

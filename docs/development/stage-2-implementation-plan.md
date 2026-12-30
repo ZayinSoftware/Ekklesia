@@ -37,6 +37,10 @@
   removed or weakened. The privacy work of ADRs 0154 to 0157 is part of this plan: task 53 has five
   slices, and task 48a is new. 0156 is accepted. 0157 isn't written yet: what follows it here applies once
   it is accepted.
+- **Changes reach the backup within seconds, 2026-12-30 ([ADR 0167](../architecture/decisions/0167-changes-reach-the-backup-within-seconds.md)).**
+  At the maintainer's direction, four releases get a part of it, beside this plan's tasks. Its own steps and
+  tests are in the [continuous backup plan](continuous-backup-plan.md). §5 gets one more requirement: what was
+  taken back is repeated after every restore.
 - **Task 24a complete, 2026-11-30.** ADR 0101 and its three implementation pull requests (#308,
   #312, #316) are merged, each with post-merge CI on `main` passing, and #271 is closed
   ([24a](#24a-password-security-policy)). The rest of Stage 2.5a, the installer and operational
@@ -476,12 +480,12 @@ security fixes from the maintainer's private register.
 | Release | Tasks of this plan | Beside them, in Core | What modules can do from it |
 | --- | --- | --- | --- |
 | **0.2.14** | — | Setup in the browser; the Dashboard module installer (ADR 0143); a new public path to the Dashboard is refused until 0161 is built (ADR 0160 §3) | — |
-| **0.2.15** | 50, 51, 56a | The platform's update from the Dashboard (ADR 0152); manifest 11; a database user for each module (ADR 0153) | — |
-| **0.2.16** | First parts of 26a and 26d | The new look (ADRs 0145 to 0147); the conditions for a public address (ADR 0161); signed-in devices (#310) | — |
-| **0.2.17** | 20–24, 46, 52, 53a–53d | Public events for a church's website | **People** is built, with invented people only |
+| **0.2.15** | 50, 51, 56a | The platform's update from the Dashboard (ADR 0152); manifest 11; a database user for each module (ADR 0153); *Back up now* (ADR 0167) | — |
+| **0.2.16** | First parts of 26a and 26d | The new look (ADRs 0145 to 0147); the conditions for a public address (ADR 0161); signed-in devices (#310); the whole database copied to the backup storage within seconds (ADR 0167) | — |
+| **0.2.17** | 20–24, 46, 52, 53a–53d | Public events for a church's website; files copied to the backup storage as they come (ADR 0167) | **People** is built, with invented people only. A module can say that what was saved is backed up |
 | **0.2.18** | 25, 26, rest of 26a, 29, 30, 43, 47, 53e, and the administrator's removal of a second step (26d) | A one-time link for staff Accounts; signing somebody out everywhere (#311) | People's search |
 | **0.2.19** | 26b, passkeys (rest of 26d) | Messages from modules, and whom people can answer (ADRs 0148, 0150); one look for the church's emails (ADR 0170); the church's name and logos for modules (#377); rooms and Devices (ADR 0138); ADR 0157 | **Roster** is built, with invented people only |
-| **0.2.20** | 26c, 27a (**R2a**), 37, 38 | Stage 2.5b's recovery kit, key-set backup, inventory, drill, and the history's copy with its warnings; links in emails without an Account (ADR 0171) | — |
+| **0.2.20** | 26c, 27a (**R2a**), 37, 38 | Stage 2.5b's recovery kit, key-set backup, inventory, drill, and the history's copy with its warnings; repeating what was taken back after a restore, and going back to an earlier moment (ADR 0167 §11); links in emails without an Account (ADR 0171) | — |
 | **0.2.21** | 27b (**R2b**), 39, 40, 44 | Stage 2.5b's activation command, and separate readiness (ADR 0164); a public page for a published roster (ADR 0174) | A rehearsal of everything, with invented people. By then people who serve choose for themselves through a link in an email, and a guardian for a young person (ADR 0169 §5, ADR 0171 §7) |
 | **0.2.22** | 45, 48, 48a, 55, 57, first part of 56b | A printout as an open PDF, with task 55 (ADR 0172), and one for a church's website (ADR 0174) | **The earliest use by staff with real people's information,** in People. Roster waits for 0.2.23 |
 | **0.2.23** | 31–33, 41, 42, first part of 35 | Fixes from the independent security test | **The release to plan with.** Volunteers sign in. **Roster** can be used with real people's information, young people who serve included, with the page or the PDF for the church's website there by then (ADRs 0169 §6 and 0174) |
@@ -1978,7 +1982,9 @@ People module. Task 49 is done (ADR 0083). Each still ships dormant. *Updated 20
 
 - **Objective:** ADR 0157: a request by or for a person, tracked to its answer; export, correction and
   erasure in every module that holds people's information, also for a module that was removed; and the
-  journal that repeats erasures after a restore, so that an old backup brings nobody back.
+  journal that repeats erasures after a restore, so that an old backup brings nobody back. The journal joins
+  the step that Stage 2.5b builds in 0.2.20 (§5; ADR 0167 §11). *(Clarified 2026-12-30: the privacy plan named
+  the journal with 0.2.20's work.)*
 - **Needs:** tasks 47, 48 and 53, and ADR 0157 accepted.
 - **Tests:** ADR 0157's list. At least: a person made up for the test is exported, corrected and erased in
   two modules, and stays erased after an older backup is restored; a module without export or erasure isn't
@@ -2133,6 +2139,7 @@ in 2.5b. Nothing that was in Stage 2.5 is dropped.
 | Destroyed-key ledger | Chain, copies, reconciliation, crash safety (task 51) | Replication to the key-set backup destination | **2.5b** |
 | Backups | — | Backup tooling, the **backup inventory**, external-backup declarations, erasure verification against it | **Both.** 2.5a: operational backups of the database (under the roles, in `database-trust-boundaries.md` §10.3's order) and of object storage, designed so 2.5b adds the inventory without replacing them; **encrypted before they leave the machine** (key kept off the box) and **stored off the control server, on operator-managed off-host backup storage**, with an independently retained offsite copy (owner, #303). The storage's own protections (deletion protection, redundancy, offsite retention, capacity, monitoring) are the installation operator's, reported by Doctor as verified, operator-confirmed, known absent or unverified (ADR 0103). 2.5b: the inventory, external-backup declarations, erasure verification |
 | Restore and drills | Restore detection in the audit (task 12) and event log (task 10) | The restore procedure and drill command (ADR 0081 slice 7) | **Both.** 2.5a: a verified restore procedure for operational data, **proven onto a different machine** from the one backed up (owner, #303). 2.5b: the drill command, and restores of protected data with and without the kit |
+| What was taken back stays taken back *(added 2026-12-30; ADR 0167 §11)* | A list in Core of what a restore would otherwise bring back: ended access, removed roles and keyholders, changed passwords, used recovery codes, ended pairings, withdrawn consents, destroyed keys, holds. **Each task that adds such a thing adds its part in the same release,** and a test fails for a table that isn't on the list. Tasks 48 and 48a add theirs in 0.2.22 | The step that repeats all of it after a restore, before anybody can sign in, for the newest point, a nightly run and an earlier moment. Going back to an earlier moment is offered with it | **2.5b** |
 | Database roles | Owner and runtime roles in development, CI, and the reference deployment (ADR 0084 P1a and P1b, merged); the audit's strict form and its worker process under the sealer role (P2 and P4, implemented) | The installer provisions them, and activation refuses a superuser runtime (ADR 0084 P5) | **Both.** 2.5a: the installer provisions the owner, runtime, sealer, and backup roles (P5's §10.4 scope). 2.5b: activation records prerequisite 5. **P3 is complete** (PR #321, 2026-12-01), before the installer (ADR 0102) |
 | Storage encryption | — | The installer's check, reported as *confirmed* or *cannot be confirmed* | **Both.** 2.5a: the check is reported. 2.5b: its result is recorded for activation |
 | Invitations and public registration | Built and tested, addresses sealed (tasks 31–35); **refused in production** | Usable in production after activation | **2.5b** |
@@ -2154,7 +2161,8 @@ activation command:
 3. A key-set backup destination apart from data backups, holding the destroyed-key ledger and the
    backup inventory (ADR 0081 §9).
 4. Data backup tooling writing to the inventory, and **one successful restore drill** on this
-   installation.
+   installation. *(Added 2026-12-30; ADR 0167 §11:)* the drill also shows that what was taken back since the
+   restored moment is taken back again, from the newest point and from a nightly run.
 5. Separate database roles for the API, migrations, and the audit sealer.
 6. The storage-encryption check run, with its result recorded, whatever it is.
 7. *(Added 2026-12-28 at the maintainer's direction; ADR 0155 §11.)* An encrypted copy of the audit's
