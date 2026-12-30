@@ -1,4 +1,5 @@
 import { useContext, useEffect, useRef, useState } from "react";
+import type { EkklesiaHostConfig } from "../host-protocol.js";
 import type { InstallationFailure, InstallationSettings } from "../installation-protocol.js";
 import {
   type ActionFailure,
@@ -19,10 +20,11 @@ import { ServerReturnContext, type Standing } from "./server-return.js";
  *   the options with the arrow keys sends at most two requests, not one for every option passed.
  * - **Leaving keeps the pick.** A save already under way finishes, and sends the newest pick after it,
  *   even once the page is gone; every answer still reaches the shell through `adopt`.
- * - **Only for whoever picked it.** Before a pick that waited goes out by itself, and before a page that is gone takes
- *   an answer over, the server is asked who is signed in. When that is someone else, neither happens. When the server
- *   was away since, or doesn't say, the pick stays with Retry; of a page that is gone, the foot of the one the owner is
- *   on says that a change may not be saved.
+ * - **Only for whoever picked it.** Every save says whom it is from, and the server takes it from nobody else, whoever
+ *   is signed in by the time it arrives. Before a pick that waited goes out by itself, and before a page that is gone
+ *   takes an answer over, the server is asked who is signed in. When that is someone else, neither happens. When the
+ *   server was away since, or doesn't say, the pick stays with Retry; of a page that is gone, the foot of the one the
+ *   owner is on says that a change may not be saved. While it doesn't say, no answer is shown either.
  * - **The state shows beside the choice:** Saving, then Saved with Undo, which puts back what was
  *   stored before. A Saved is shown only while the settings are still at the revision it made.
  * - **A refusal keeps the pick on screen** with Retry, as DESIGN §7.6 asks: the server said nothing
@@ -71,8 +73,10 @@ export interface AutosaveFieldOptions<Value, View = InstallationSettings> {
     readonly value: Value;
     readonly revision: number;
   };
-  /** Stores a value at the revision it was read at, and answers with the settings after it. */
-  readonly save: (revision: number, value: Value) => Promise<View>;
+  readonly config: EkklesiaHostConfig;
+  /** Stores a value at the revision it was read at, and answers with the settings after it. Only through the connection
+   * it is given: the server takes nothing that goes through it from anyone but whoever picked it. */
+  readonly save: (config: EkklesiaHostConfig, revision: number, value: Value) => Promise<View>;
   /** Reads the settings as they are stored, after the server was away. */
   readonly read: () => Promise<View>;
   /** Where `save` sends the value, as `PUT /api/v1/…`. */
@@ -100,6 +104,9 @@ export function useAutosavedField<Value, View = InstallationSettings>(
   /** Whether that one may still go out by itself. */
   const standing = useRef<() => Promise<Standing>>(undefined);
   const sending = useRef(false);
+  /** What the server stored and the page doesn't show, because it wasn't known who is signed in: where the next save
+   * goes on from. */
+  const unseen = useRef<{ readonly value: Value; readonly revision: number }>(undefined);
   /** Aborted once the page is gone. */
   const life = useRef<AbortController>(undefined);
   const serverReturn = useContext(ServerReturnContext);
@@ -142,8 +149,14 @@ export function useAutosavedField<Value, View = InstallationSettings>(
       }
     };
     const stands = async (): Promise<Standing> => (await standing.current?.()) ?? "goes-on";
-    let { revision, value: stored } = current.field(start);
+    const own = returns?.mine(current.config) ?? current.config;
+    const shown = current.field(start);
+    let { revision, value: stored } =
+      unseen.current !== undefined && unseen.current.revision > shown.revision
+        ? unseen.current
+        : shown;
     const before = stored;
+    let sent = 0;
     // Saves the server made in this run: none, and there is nothing to call Saved.
     let made = 0;
     try {
@@ -151,19 +164,25 @@ export function useAutosavedField<Value, View = InstallationSettings>(
         const value = wanted.current;
         showing({ kind: "saving" });
         try {
-          const next = await current.save(revision, value);
+          sent += 1;
+          const next = await current.save(own, revision, value);
           made += 1;
           const goes = wanted.current !== value || left.aborted ? await stands() : "goes-on";
           if (goes === "other") {
             drop();
             return;
           }
-          current.adopt(next);
-          ({ revision, value: stored } = current.field(next));
+          const now = current.field(next);
+          ({ revision, value: stored } = now);
+          if (goes === "unknown") {
+            unseen.current = now;
+          } else {
+            current.adopt(next);
+          }
           // Saved, even if the server keeps it spelled another way: never sent again.
           if (wanted.current === value) {
             wanted.current = undefined;
-          } else if (goes === "waits" && wanted.current !== stored) {
+          } else if (goes === "unknown" || (goes === "waits" && wanted.current !== stored)) {
             wait(NOT_SAVED);
             return;
           }
@@ -211,13 +230,19 @@ export function useAutosavedField<Value, View = InstallationSettings>(
           }
           // The server refused this value and changed nothing. A newer pick made meanwhile is
           // still sent, at the same revision, even once the page is gone; only the newest pick's
-          // own refusal stops here, with Retry.
-          if (wanted.current !== value) {
-            const goes = await stands();
+          // own refusal stops here, with Retry. One that went out by itself may be refused because
+          // someone else signed in right before it arrived.
+          const newer = wanted.current !== value;
+          const goes = newer || sent > 1 ? await stands() : undefined;
+          if (goes === "other") {
+            drop();
+            return;
+          }
+          if (newer) {
             if (goes === "goes-on") {
               continue;
             }
-            (goes === "other" ? drop : () => wait(NOT_SAVED))();
+            wait(NOT_SAVED);
             return;
           }
           const reason = current.refusal?.(answer);

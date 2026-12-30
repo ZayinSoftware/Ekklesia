@@ -66,6 +66,7 @@ export function SidebarChoiceSection(props: {
   const sidebar = useAutosavedField<SidebarChoice>({
     action: "sidebar",
     adopt,
+    config,
     field: (settings) => ({ revision: settings.sidebarRevision, value: settings.sidebar }),
     notify: (failure) => {
       focusOutcome.current = true;
@@ -78,7 +79,7 @@ export function SidebarChoiceSection(props: {
     read: () => readInstallationSettings(config),
     recover,
     request: `PUT ${INSTALLATION_SETTINGS_PATHS.sidebar}`,
-    save: (revision, choice) => saveInstallationSidebar(config, revision, choice),
+    save: saveInstallationSidebar,
     view,
   });
 

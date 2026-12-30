@@ -1,4 +1,6 @@
 import { createContext } from "react";
+import type { EkklesiaHostConfig } from "../host-protocol.js";
+import { changesFrom } from "../installation-protocol.js";
 import type { ServerPresence } from "../server-presence.js";
 
 /**
@@ -28,13 +30,17 @@ export interface MissedChange {
  * What becomes of a pick that had to wait for the one before it, when nobody presses anything:
  * - `goes-on`: whoever picked it is still signed in, and the server hasn't been away since.
  * - `other`: someone else is signed in by now, or nobody. It goes with whoever picked it.
- * - `waits`: neither is certain, so only the person sends it.
+ * - `waits`: the server has been away since, so only the person sends it.
+ * - `unknown`: it can't be told who is signed in. Only the person sends it, and nothing that was answered is shown.
  */
-export type Standing = "goes-on" | "other" | "waits";
+export type Standing = "goes-on" | "other" | "unknown" | "waits";
 
 export interface ServerReturn {
   /** Taken when something is picked. Asked again right before it would be sent by itself. */
   readonly picked: () => () => Promise<Standing>;
+  /** For whatever may be sent by itself: the server takes it only from whoever this page is open for. That holds even
+   * when someone else signs in right after `picked` was asked. */
+  readonly mine: (config: EkklesiaHostConfig) => EkklesiaHostConfig;
   /** `request` was never sent, and the page that would say so is gone. */
   readonly unsent: (request: string) => void;
   /** Nothing, unless `request` (`PUT /api/v1/…`) was among what the server didn't answer when it went away. */
@@ -85,13 +91,10 @@ export function createServerReturn(presence: ServerPresence, viewerId: string): 
       const absences = presence.absences();
       return async () => {
         const who = await someoneElse();
-        return who === "other"
-          ? "other"
-          : who === undefined && presence.absences() === absences
-            ? "goes-on"
-            : "waits";
+        return who ?? (presence.absences() === absences ? "goes-on" : "waits");
       };
     },
+    mine: (config) => changesFrom(config, viewerId),
     unsent: presence.changes.unanswered,
     missed: (request) => {
       const change = isHere() ? undefined : presence.changes.claim(request);

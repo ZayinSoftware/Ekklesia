@@ -112,6 +112,7 @@ export {
   resolveApiUrl,
   saveHostAccountPreferences,
 } from "./host-protocol.js";
+export { changesFrom, saveInstallationName } from "./installation-protocol.js";
 export {
   type CreateModuleUiContextOptions,
   createModuleUiContext,

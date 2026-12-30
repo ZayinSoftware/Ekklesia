@@ -6,6 +6,7 @@ import { HostApp } from "../src/browser/HostApp.js";
 import { createMemoryHostHistory } from "../src/browser/host-history.js";
 import { createServerReturn, ServerReturnContext } from "../src/browser/server-return.js";
 import {
+  FROM_ACCOUNT_HEADER,
   INSTALLATION_SETTINGS_PATHS,
   readTimeZoneSettings,
   saveTimeZone,
@@ -77,6 +78,10 @@ describe("a setting that saves by itself, when the server goes away", () => {
   let slow: Promise<void> | undefined;
   /** What the server doesn't take. */
   let refused: string | undefined;
+  /** Whether whoever is signed in may save. */
+  let owner: boolean;
+  /** Whom each save was from that the server didn't take. */
+  let denied: (string | null)[];
   /** What the shell was given to show, page or no page. */
   let adopted: (string | null)[];
 
@@ -87,6 +92,12 @@ describe("a setting that saves by itself, when the server goes away", () => {
       return gone();
     }
     if (pathname === ZONE && init?.method === "PUT") {
+      // The owner gate: from whoever it says it is from, or not at all.
+      const from = new Headers(init.headers).get(FROM_ACCOUNT_HEADER);
+      if (from !== who || !owner) {
+        denied.push(from);
+        return Response.json({ code: "AUTHORIZATION_DENIED" }, { status: 403 });
+      }
       const body = JSON.parse(String(init.body));
       saves.push(body);
       if (body.revision !== stored.revision) {
@@ -126,12 +137,13 @@ describe("a setting that saves by itself, when the server goes away", () => {
         adopted.push(settings.timeZone);
         setView(settings);
       },
+      config: props.config,
       field: (settings) => ({ revision: settings.revision, value: settings.timeZone }),
       notify: (failure) => told.push(failure.title),
       read: () => readTimeZoneSettings(props.config),
       recover: () => undefined,
       request: `PUT ${ZONE}`,
-      save: (revision, value) => saveTimeZone(props.config, revision, value),
+      save: saveTimeZone,
       view,
     });
     return null;
@@ -147,6 +159,8 @@ describe("a setting that saves by itself, when the server goes away", () => {
     reads = 0;
     slow = undefined;
     refused = undefined;
+    owner = true;
+    denied = [];
     adopted = [];
     onRead = () => undefined;
     onWho = () => undefined;
@@ -274,7 +288,7 @@ describe("a setting that saves by itself, when the server goes away", () => {
     const slow = createServerPresence(
       {
         apiBaseUrl,
-        fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        fetch: (async (_input: RequestInfo | URL, init?: RequestInit) => {
           if (init?.method === "PUT") {
             await new Promise<void>((resolve) => {
               end = resolve;
@@ -371,6 +385,45 @@ describe("a setting that saves by itself, when the server goes away", () => {
       }
     });
 
+    it.each([
+      ["with the page open", false, false],
+      ["with the page open, after a refused first one", false, true],
+      ["once the page is left", true, false],
+      ["once the page is left, after a refused first one", true, true],
+    ])("has the server refuse it when someone else signs in right after the last look, %s", async (_, left, first) => {
+      if (first) refused = FIRST.timeZone;
+      await chooseBoth();
+      if (left) await leave();
+      onWho = () => {
+        who = "u_other";
+      };
+      await answerFirst();
+      await pass(60_000);
+      // It went out, for the one who picked it and for nobody else.
+      expect(denied).toEqual(["u_owner"]);
+      expect(saves).toEqual([FIRST]);
+      expect(stored.timeZone).toBe(first ? null : FIRST.timeZone);
+      expect(told).toEqual([]);
+      if (!left) {
+        expect(field.value).not.toBe(SECOND.timeZone);
+        expect(field.status.kind).toBe("idle");
+      }
+    });
+
+    it("keeps it with the server's words when the same person may no longer save", async () => {
+      await chooseBoth();
+      onWho = () => {
+        owner = false;
+      };
+      await answerFirst();
+      expect(denied).toEqual(["u_owner"]);
+      expect(field.value).toBe(SECOND.timeZone);
+      expect(field.status).toMatchObject({
+        copy: { title: "Nothing was changed" },
+        kind: "failed",
+      });
+    });
+
     it("goes on after a refused first one", async () => {
       refused = FIRST.timeZone;
       await chooseBoth();
@@ -415,6 +468,26 @@ describe("a setting that saves by itself, when the server goes away", () => {
       expect(saves).toEqual([FIRST]);
       expect(field.value).toBe(SECOND.timeZone);
       expect(field.status).toEqual(NOT_SAVED);
+      // What was answered isn't shown to whoever that is.
+      expect(adopted).toEqual([]);
+      onWho = () => undefined;
+      await act(async () => field.retry());
+      await pass(0);
+      expect(saves).toEqual([FIRST, SECOND]);
+      expect(adopted).toEqual([SECOND.timeZone]);
+      expect(field.status).toEqual({ kind: "saved", revision: 3, undo: FIRST.timeZone });
+    });
+
+    it("shows and sends none of it once the page is left and the server doesn't say who is signed in", async () => {
+      await chooseBoth();
+      await leave();
+      onWho = () => {
+        throw new TypeError("Failed to fetch");
+      };
+      await answerFirst();
+      await pass(60_000);
+      expect([saves, adopted]).toEqual([[FIRST], []]);
+      expect(presence.changes.state()).toBe("unsaved");
     });
 
     it("tells whoever left the page that it may not be saved, when the server was away meanwhile", async () => {
