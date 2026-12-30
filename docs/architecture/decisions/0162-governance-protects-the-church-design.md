@@ -226,7 +226,7 @@ settings work all along. Where somebody else can confirm, no keyholder is asked.
 1. The process writes the change down in one canonical form:
 
    ```text
-   { v: 1, installation, operation, id, about, from, to, listNumber, targetVersion, asks, ends }
+   { v: 1, installation, generation, operation, id, about, from, to, listNumber, targetVersion, asks, ends }
    ```
 
 2. Its SHA-256 is the WebAuthn challenge. The page shows the same fields in words, which the process makes.
@@ -237,8 +237,9 @@ settings work all along. Where somebody else can confirm, no keyholder is asked.
    - the signature is right, and the challenge is this change's digest, made again from the database;
    - `ends` isn't over.
 4. The yes is stored with its whole answer, so anybody can check it later, a restore too.
-5. With the second yes, one transaction locks the head of the list and the target, does all of 3 again for **both**, carries the change out,
-   writes the audit entries, and marks the id as used. Any failure undoes all of it.
+5. With the second yes, one transaction locks the head of the list and the target, does all of 3 again for **both**, brings the entry into
+   every place (§5), carries the change out, writes the audit entries, and marks the id as used. If it fails before the last place has the
+   entry, nothing has changed. If it fails after, it is carried out again until it is done.
 
 - **An administrator's request** carries no yes. **A keyholder's own** is made on the keyholders' page and is the first one.
 - A synced passkey has no counter that means anything. One that goes backwards is recorded and stops nothing.
@@ -268,11 +269,17 @@ managers](https://developers.google.com/identity/passkeys/supported-environments
 - Numbered from 1. Each entry: number, the digest of the one before, who is on it with which public keys, and the yeses that made it. Number
   1 has a yes from everybody on it. **Checking it** needs nothing but the list itself.
 - **What two keyholders decided** is an entry of the same kind: the change, its digest, its yeses.
-- **Order of a change:** checked and prepared, written to every place off the server that is set up and read back (0155 §11), then it counts.
-  If the server dies in between, the copy has a "prepared" entry: after the restore it counts when its yeses are right.
+- **One row of numbers.** Every entry has the next number: a change, a key on hold, a place that is taken out, and a restore that takes over
+  (§6). **A place gives each number once:** writing one that is there already is refused by the place itself, in one step, also when two write at
+  the same moment. Setting up a place tries that with two writers, as it tries to delete (0155 §11). One that can't do it may keep the history,
+  and isn't one of the places meant here.
+- **Order of a change:** checked, written with the next number into every place that is set up, read back from each, and only then carried out in
+  the database (§4, step 5). **It counts from the moment the last place has it.** If one place refuses the number, the change isn't carried
+  out, and the process reads what stands there first. If the server dies in between, it goes on from what the places have.
 - **While one place can't be reached** nothing protected can change. It is taken out by an entry in all of them, itself included, and from then
-  on it shows nothing. If it is gone, two keyholders agree to go on without it. That counts after 30 days, and only if it hasn't answered until
-  then. If it answers later, it gets the entry first.
+  on it shows nothing. If it is gone, more than half of the keyholders, and at least two, agree to go on without it. That counts after 30 days,
+  and only if it hasn't answered until then. More than half, because two such groups always share somebody, so it can't be agreed on both sides
+  of a church whose places don't see each other. If it answers later, it gets the entry first.
 - **A key on hold** has the same order. It is reported as on hold only once every place has it. Until then the page says "not on hold yet", and
   nothing protected is carried out for anybody. So a hold that took effect is always in the copy, also when the server dies a second later.
 - After each change of the list every keyholder gets it by mail, with its signatures.
@@ -305,14 +312,38 @@ check-in is a signature over "check-in", never over a change, so it can't be mis
 
 **The proof needs no moment at which the old server stopped.** That can't be known: the newest record that survived only shows that it still
 ran then, and what whoever restores says shows nothing. The old installation can't have done anything later than now. If it took effect, a
-removal or a hold had to be in this place too, or two keyholders had to take the place out, and that takes 30 days in which it doesn't answer.
+removal or a hold had to be in this place too, or the place had to be taken out, and that takes 30 days in which it doesn't answer.
 Those days stand in for nobody's yes. They only make sure that an older place can't be taken for a complete one.
 
-- **The restore's first step** writes into every place that it takes over from here. The old installation, if it still runs, finds that before
-  its next protected change and refuses it. 26c-3 makes this step possible from any computer with the kit, so a church that waits for a new
-  server takes it first and keeps within the 30 days.
-- **What can be lost** is a request for a hold that was never confirmed. Whoever asked was told that the key isn't on hold. After a restore
-  everybody on the list is told at once, and can ask again. One key alone agrees to nothing.
+**What can be lost** is a request for a hold that was never confirmed. Whoever asked was told that the key isn't on hold. After a restore
+everybody on the list is told at once, and can ask again. One key alone agrees to nothing.
+
+### Taking over
+
+A restore that goes live begins a new **generation.** Its entry holds the generation's number, a key made for it, the confirmed time, and up to
+which number it has read. Every later entry is signed with the key of its generation, and each yes names it (§4).
+
+1. **One place after the other, in the order in which the list names them,** the restore reads to the end and writes its entry as the next number.
+   If the old installation was faster, it reads what came and takes the number after that. If another restore was, it stops there.
+2. **What stands before its entry in a place it has taken, with two right yeses, is included.** Whatever had counted is in every place, so it is
+   in this one, before the entry. What isn't there can't count any more: the place gives the old installation no number that would come before,
+   and an entry of an older generation after a newer one has begun is ignored and shown as a finding.
+3. **It is complete when its entry is in every place that is set up.** Then it writes one more into each, which says what it begins with: the
+   list, and everything that was included. From there on it can carry out protected changes, and only it.
+4. **Until then** it shows who counts, from a place that is complete in the sense above, and everyday work goes on. No protected change is
+   carried out, except to go on without a place that is gone (§5): more than half of the keyholders, and 30 days without an answer from it.
+
+- **The old installation,** if it still runs, is refused the next number in the first place that was taken. It can't finish the change it was
+  in the middle of, nor begin another. It reads why, says "taken over on …", and carries out nothing protected from then on. It can't go on
+  without that place either: the place answers.
+- **Two restores at once.** They meet at the first place both can reach, and the second one stops. Whoever still wants it begins a new
+  generation, which ends the other one's in the same way, for everybody to see. A running installation can do that too, with the kit, if a
+  restore was begun by mistake. If they can't reach a common place, neither is complete, and more than half of the keyholders can agree to one
+  of them only, unless somebody says yes to both. If that happens it shows as soon as the places meet, with that person's two signatures, and
+  the row above about places that contradict each other holds.
+- **A trial** (0102 §15's proof, 0155 §11's drill) reads and writes no entry. Nobody counts in it.
+- 26c-3 makes taking over possible by itself, from any computer with the kit. A church that waits for a new server does it first and keeps
+  within the 30 days.
 
 **Where nobody counts,** there is temporary administration (0162 §9) and everyday work. Nobody becomes a permanent administrator, no protected
 change is possible, and access to people's information that the copy can't show waits (0155 §11). A keyholder, an administrator or a right to
@@ -337,10 +368,19 @@ test fails for one that isn't.
    - **a place that is old and valid,** silent for 31 days, with nothing that shows what came later, while whoever restores says that the server
      stopped a day after its last sign of life: nobody counts. Silent for 29 days: its list counts;
    - the present time can't be confirmed, or the server's clock was set back: nobody counts;
-   - a place goes silent, two keyholders take it out, and somebody is replaced: refused until 30 days are over, also when the clock is moved;
+   - a place goes silent, the keyholders agree to go on without it, and somebody is replaced: refused until 30 days are over, also when the
+     clock is moved;
    - **a hold confirmed one second before the server stops:** that person doesn't count, with the key and the page in their hand. A hold asked
      for while a place can't be reached: shown as not on hold, and no protected change goes through for anybody until it is;
-   - the old installation still runs after a restore has begun elsewhere: its next protected change is refused;
+   - **taking over in the middle of a change:** the old installation is stopped, and continued, at each step: before its first place, between two
+     places, after the last one and before the database, after the database, while a restore takes over between any two of these. Each time
+     the change is in the new generation, or it takes effect nowhere, and the old one carries out nothing afterwards. The same with a key
+     put on hold in place of the change;
+   - **two restores at once,** from the same backup, with every order in which they reach two and three places: exactly one is complete. With
+     each reaching only a place the other can't: neither is, and after 30 days only the one to which more than half agreed. When one breaks
+     off after its first place: nothing protected changes in it, and a new one can take over;
+   - a place that gives a number twice: refused at setup;
+   - a trial of a restore: no place has a new entry, and nobody counts in it;
 5. somebody whom only a disputed part names;
 6. a page or key that was replaced after the backup was made;
 7. **an administrator who was ended after the backup:** no authority, with and without a copy;
