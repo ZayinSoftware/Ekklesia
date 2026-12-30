@@ -9,6 +9,8 @@
     email says about who else serves, its page says too;
   - **07:00:** the design is approved, with a six-digit code before other people's names and a young person's dates, a public address that shows only
     these pages, and 0.2.20 as its release.
+- §9 amended by [0174](0174-a-published-roster-can-have-a-public-page.md) (2026-12-30), once it is built: this public name also answers with a
+  published roster, the only page there that another website may show.
 - **Amends,** each once the part it belongs to is built:
 
   | Decision | What changes |

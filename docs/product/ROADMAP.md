@@ -1341,6 +1341,8 @@ A volunteer does not need a login account to be scheduled. If a Person has an em
 
 *Decided 2026-12-30* ([ADR 0171](../architecture/decisions/0171-links-in-emails-without-an-account.md)): volunteers see their dates and say that they can't come through a link in their email, without an Account. It signs nobody in, and every other module can use the same kind of link.
 
+*Decided 2026-12-30* ([ADR 0174](../architecture/decisions/0174-a-published-roster-can-have-a-public-page.md)): a published roster can also be a public page, in a box on the church's own website and in its app, with short names. Everybody is told before their name is there and can say no, and a young person is named only with a guardian's yes to exactly that. It is a bridge until people are signed in in Ekklesia's app (Stage 10).
+
 ## Exit criteria
 
 - The current roster PDF → formatter → file distribution chain is no longer required.
