@@ -119,10 +119,12 @@ export function usePlatformUpdate(options: {
   readonly onTimeZone: (timeZone: string) => void;
   /** Another value reads everything again: the server was away and is back. */
   readonly revision: number;
+  /** It is away now, perhaps for an update that began somewhere else. */
+  readonly away: boolean;
   readonly now: () => Date;
   readonly timing?: PlatformUpdateTiming | undefined;
 }): PlatformUpdateControls {
-  const { config, now, onChanged, onTimeZone, revision } = options;
+  const { away, config, now, onChanged, onTimeZone, revision } = options;
   const timing = options.timing ?? TIMING;
   const [state, setState] = useState<PlatformUpdateState>({ kind: "loading" });
   const [dialog, setDialog] = useState<PlatformUpdateControls["dialog"]>();
@@ -136,6 +138,7 @@ export function usePlatformUpdate(options: {
   /** The same as `isLeaving`, for what goes on between two renders. */
   const leaving = useRef(false);
   const [isLeaving, setIsLeaving] = useState(false);
+  const isAway = useRef(false);
   const following = useRef(false);
   const busy = useRef(false);
   const reads = useRef({ begun: 0, ended: 0 });
@@ -227,7 +230,7 @@ export function usePlatformUpdate(options: {
       }
     };
 
-    /** Reads again for as long as an update is near, under way, or got ready. */
+    /** Reads again for as long as an update is near, under way, or got ready, or the server is away. */
     const follow = async (found: PlatformUpdateView | undefined): Promise<void> => {
       if (following.current) {
         return;
@@ -237,7 +240,11 @@ export function usePlatformUpdate(options: {
       let view = found;
       let idle = 0;
       for (;;) {
-        const ms = leaving.current ? timing.askMs : nextRead(view, now().getTime(), timing);
+        const ms = leaving.current
+          ? timing.askMs
+          : isAway.current
+            ? timing.nearMs
+            : nextRead(view, now().getTime(), timing);
         if (ms === undefined) {
           break;
         }
@@ -457,6 +464,13 @@ export function usePlatformUpdate(options: {
     void revision;
     void work.load();
   }, [revision, work]);
+
+  useEffect(() => {
+    isAway.current = away;
+    if (away) {
+      void work.load();
+    }
+  }, [away, work]);
 
   const view = state.kind === "ready" ? state.view : undefined;
   const offer = view?.offer;

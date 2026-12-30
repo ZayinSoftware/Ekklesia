@@ -291,6 +291,7 @@ function SettingsPageView(props: {
   readonly hasModulePage: (moduleId: string) => boolean;
   /** How often the server was away and came back. */
   readonly serverReturns: number;
+  readonly serverAway: boolean;
   /** What Branding shares with the shell: what it reads or saves, and the shell's own read after a
    * change whose outcome isn't known. */
   readonly identity: SharedIdentity;
@@ -462,6 +463,7 @@ function SettingsPageView(props: {
       ) : page.section === "system" ? (
         // What the installation runs (ADR 0130), under Permission review's card (design §3.15).
         <SystemSettingsPage
+          away={props.serverAway}
           back={settingsBack(history, returnTo)}
           config={config}
           onOpenModules={() => history.push(dashboardPath({ kind: "discover", view: "installed" }))}
@@ -832,6 +834,7 @@ export function HostApp(props: HostAppProps): ReactElement {
 
   const { presence } = props;
   const [serverReturns, setServerReturns] = useState(0);
+  const [serverAway, setServerAway] = useState(false);
   useEffect(() => {
     if (presence === undefined) {
       return;
@@ -839,6 +842,7 @@ export function HostApp(props: HostAppProps): ReactElement {
     let was = presence.state();
     return presence.subscribe(() => {
       const now = presence.state();
+      setServerAway(now !== "here");
       if (was !== "here" && now === "here") {
         setServerReturns((count) => count + 1);
         void refreshModules();
@@ -1355,6 +1359,7 @@ export function HostApp(props: HostAppProps): ReactElement {
               }
               onModulesChanged={refreshModules}
               onNavigationChanged={refreshNavigation}
+              serverAway={serverAway}
               serverReturns={serverReturns}
               identity={sharedIdentity}
               onRetry={retryBootstrap}
