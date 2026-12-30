@@ -126,6 +126,7 @@ describe.sequential("live installation store", () => {
   let close: () => Promise<void>;
   let store: InstallationStore;
   let newStore: () => InstallationStore;
+  let view: ReturnType<typeof createInstallationDrizzleView>;
   let readName: () => ReturnType<typeof readInstallationName>;
   let settings: InstallationSettings;
   const png = () => readFile(path.join(fixtures, "rgba.png"));
@@ -139,6 +140,7 @@ describe.sequential("live installation store", () => {
     const handle = createValidatedPostgresPool(database.runtimeUrl);
     close = handle.close;
     const db = createInstallationDrizzleView(handle.pool);
+    view = db;
     newStore = () => createInstallationStore(db);
     store = newStore();
     readName = () => readInstallationName(db);
@@ -556,6 +558,90 @@ describe.sequential("live installation store", () => {
       expect(await reader.readLogo(digest)).toBeUndefined();
     }
     expect(await readName()).toEqual({ state: "not-configured" });
+  });
+
+  it("delivers a digest both logos hold from the one that holds it as it may be shown", async () => {
+    const bytes = await png();
+    const digest = installationLogoDigest(bytes);
+    // The same bytes in both logos, one of them declared as what they are not: the database's
+    // checks hold the digest and the size, not whether the bytes are of the type declared.
+    for (const [logoType, compactType, shown, refused] of [
+      ["image/svg+xml", "image/png", "compactLogo", "logo"],
+      ["image/png", "image/svg+xml", "logo", "compactLogo"],
+    ] as const) {
+      expect(
+        await attempt(
+          database.ownerUrl,
+          `UPDATE ekklesia_core_installation_branding
+              SET logo_media_type = $1, logo_bytes = $3, logo_digest = $4,
+                  compact_logo_media_type = $2, compact_logo_bytes = $3, compact_logo_digest = $4`,
+          [logoType, compactType, bytes, digest],
+        ),
+      ).toBe("ok");
+      for (const reader of [store, newStore()]) {
+        const presentation = await reader.readPresentation();
+        expect(presentation[shown]).toEqual({ digest, mediaType: "image/png" });
+        expect(presentation[refused]).toBeNull();
+        const delivered = await reader.readLogo(digest);
+        expect(delivered?.mediaType).toBe("image/png");
+        expect(delivered?.bytes.equals(bytes)).toBe(true);
+      }
+    }
+  });
+
+  it("keeps delivering a digest both logos hold when one is removed or replaced as it is read", async () => {
+    const bytes = await png();
+    const digest = installationLogoDigest(bytes);
+    const other = await svg();
+    const changes: readonly (readonly [string, unknown[]])[] = [
+      [
+        `UPDATE ekklesia_core_installation_branding
+            SET logo_media_type = NULL, logo_bytes = NULL, logo_digest = NULL`,
+        [],
+      ],
+      [
+        `UPDATE ekklesia_core_installation_branding
+            SET logo_media_type = 'image/svg+xml', logo_bytes = $1, logo_digest = $2`,
+        [other, installationLogoDigest(other)],
+      ],
+    ];
+    for (const [change, values] of changes) {
+      expect(
+        await attempt(
+          database.ownerUrl,
+          `UPDATE ekklesia_core_installation_branding
+              SET logo_media_type = 'image/png', logo_bytes = $1, logo_digest = $2,
+                  compact_logo_media_type = 'image/png', compact_logo_bytes = $1,
+                  compact_logo_digest = $2`,
+          [bytes, digest],
+        ),
+      ).toBe("ok");
+      // The Logo changes after the store has read which logo holds the digest, before it reads
+      // any bytes: the Icon still holds them, and is what is delivered.
+      let changed = false;
+      const racing = createInstallationStore(
+        new Proxy(view, {
+          get(target, key) {
+            const value = Reflect.get(target, key, target);
+            if (key !== "execute" || typeof value !== "function") {
+              return typeof value === "function" ? value.bind(target) : value;
+            }
+            return async (...args: unknown[]) => {
+              const result = await value.apply(target, args);
+              if (!changed) {
+                changed = true;
+                expect(await attempt(database.ownerUrl, change, values)).toBe("ok");
+              }
+              return result;
+            };
+          },
+        }),
+      );
+      const delivered = await racing.readLogo(digest);
+      expect(changed).toBe(true);
+      expect(delivered?.mediaType).toBe("image/png");
+      expect(delivered?.bytes.equals(bytes)).toBe(true);
+    }
   });
 
   it("fails closed when it can't tell what the name is", async () => {

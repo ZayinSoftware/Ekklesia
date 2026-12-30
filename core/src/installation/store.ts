@@ -527,23 +527,26 @@ export function createInstallationStore(db: InstallationDrizzleDatabase): Instal
       }
       try {
         // The two logos share one address space: a digest names its bytes, whichever logo holds
-        // them. Only the logo the digest names is read whole.
+        // them, and both may hold the same bytes. Only a logo the digest names is read whole. Each
+        // is tried in turn, so one that is refused, or was removed or replaced since the state was
+        // read, never hides the other while it holds them as they may be shown.
         const state = await readState(db, false);
-        const slot = LOGO_SLOTS.find((candidate) => state[candidate].digest === digest);
-        if (slot === undefined) {
-          return undefined;
+        for (const slot of LOGO_SLOTS) {
+          if (state[slot].digest !== digest) {
+            continue;
+          }
+          const stored = await readLogoBytes(slot);
+          if (
+            stored.bytes !== null &&
+            stored.digest === digest &&
+            stored.mediaType !== null &&
+            isInstallationLogoMediaType(stored.mediaType) &&
+            accepted(stored.mediaType, digest, stored.bytes)
+          ) {
+            return Object.freeze({ bytes: stored.bytes, digest, mediaType: stored.mediaType });
+          }
         }
-        const stored = await readLogoBytes(slot);
-        if (
-          stored.bytes === null ||
-          stored.digest !== digest ||
-          stored.mediaType === null ||
-          !isInstallationLogoMediaType(stored.mediaType) ||
-          !accepted(stored.mediaType, digest, stored.bytes)
-        ) {
-          return undefined;
-        }
-        return Object.freeze({ bytes: stored.bytes, digest, mediaType: stored.mediaType });
+        return undefined;
       } catch (error) {
         rethrowAsStoreError(error, "INSTALLATION_READ_FAILED");
       }

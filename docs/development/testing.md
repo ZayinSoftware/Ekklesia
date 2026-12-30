@@ -2400,7 +2400,10 @@ EKKLESIA_EARLIER_CORE_DIST=/tmp/ekklesia-c144ed6/core/dist \
   never a value; and a row written outside the store (an unsafe SVG, a name with a direction
   override) neither shown nor delivered. Each of the five sidebar choices is taken and stored as
   chosen, and a value outside them is refused by the store and by the database's own check (ADR
-  0133); the compact logo has the full logo's checks, revision and audit record, on its own.
+  0133); the compact logo has the full logo's checks, revision and audit record, on its own. When
+  both logos hold the same bytes, their digest is delivered from whichever holds them as they may
+  be shown: one declared as another type, or removed or replaced between the store's two reads,
+  never hides the other.
 - **`core/tests/installation-sidebar.test.ts`** reads migrations 0025 and 0029 and their snapshots:
   0025 allows the four choices it shipped with, and 0029 replaces that check with the five, without
   changing a stored row.
