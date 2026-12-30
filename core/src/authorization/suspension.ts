@@ -40,22 +40,14 @@ export interface SuspensionTransaction {
  * `active`, or `undefined`. "Yield" is the approved `implies` closure through active records of the
  * same owner (ADR 0090 §2), so an active permission that implies a suspended one counts as that one:
  * granting it would hand on the suspended one at recovery. A permission with no record is not
- * suspended; whether it may be used at all is the caller's rule.
+ * suspended; whether it may be used at all is the caller's rule. A module's relationship grant asks the
+ * same question inside its database function (migration 0030), and a test holds the two equal.
  */
 export async function suspendedAmong(
   tx: SuspensionTransaction,
   permissions: readonly string[],
 ): Promise<PermissionId | undefined> {
   await lockPermissionRecords(tx);
-  return suspendedAmongLocked(tx, permissions);
-}
-
-/** `suspendedAmong` for a caller that already holds the record table's lock, taken its own way:
- * the relationship-grant writer bounds every one of its waits together (ADR 0096 §3). */
-export async function suspendedAmongLocked(
-  tx: SuspensionTransaction,
-  permissions: readonly string[],
-): Promise<PermissionId | undefined> {
   if (permissions.length === 0) {
     return undefined;
   }

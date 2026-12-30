@@ -631,7 +631,9 @@ export function startEventDispatcher(options: EventDispatcherOptions): EventDisp
           handler(
             event,
             transaction,
-            Object.freeze({ accounts: createAccountStatusLookup(session) }),
+            Object.freeze({
+              accounts: createAccountStatusLookup(session, entry.subscription.moduleId),
+            }),
           ),
         complete: async (session) => {
           try {

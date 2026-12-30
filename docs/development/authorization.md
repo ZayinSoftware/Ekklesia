@@ -1128,6 +1128,18 @@ The module's side is in [Module development](../module-development/README.md#rel
   while no statement of the module's is in flight through the scope, and only if the transaction
   **is** `read committed` read-write: Core reads `transaction_isolation` and `transaction_read_only`
   in its savepoint, whatever `BEGIN` said, since a module can change them in SQL afterwards. The grant, its record, and the module's row commit, or roll back, together.
+- **One database function for each change** (migration `core:0030_module_transaction_functions`,
+  [ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §4). Every lock, check,
+  write, and record below is in `ekklesia_core_module_grant_create_as` or `_revoke_as`, so the
+  module's connection needs no right on Core's tables for it. The function checks the module's
+  arguments and the isolation again itself, by exactly the rules of `sourceRefOf` and `scopeOf`: both
+  count a text in UTF-16 units and refuse whatever whitespace JavaScript's `trim()` would remove, so
+  each accepts what the other does. For the scope types that installed modules declare it reads
+  `ekklesia_core_installed_scope_type`, which the API writes when it starts, before any module does, in
+  one transaction with the permission records and with their retries.
+- **For a module's own login** there are forms without a module's id (`ekklesia_core_module_grant_create`
+  and `_revoke`): they take the module from the login that opened the session, never from an argument.
+  Modules still share the runtime role, so no role may execute these yet (ADR 0153 §10).
 - **What it checks, in order:** the scope fits a grant's record (#253); the record exists, is the
   module's, and its **approved** declaration allows relationship grants (`not-relationship-grantable`);
   nothing suspended (`permission-suspended`); the scope type is accepted and owned

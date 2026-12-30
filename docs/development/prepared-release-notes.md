@@ -263,6 +263,18 @@ one* in `docs/module-development/releasing.md`. Without it, a release stops befo
 
 No migration, and no API, permission, or module contract changes.
 
+## Module manifest version 11: a row for each permission, outside services, and going back (ADR 0128, ADR 0143)
+
+**For module authors:** a new module declares manifest version 11. It is version 10 with four required
+fields: each permission's `label` and `access`, its row and box when someone edits a role;
+`externalConnections`, the outside services the module talks to; and `dataReadableBy`, the earlier
+versions that can go on with its data. The module's platform range starts at this release. Modules on
+versions 8 to 10 load as before. The module development guide has the steps, under "Manifest version 11".
+
+**For operators:** nothing changes yet. The pages that use these fields come in later releases.
+
+No migration, and no API or permission changes.
+
 ## A move can be cancelled on a release that is an early version
 
 **For operators:** on an installation of 0.2.14, which was published as an early version, *Cancel the
@@ -285,17 +297,36 @@ logs one more line when it starts: "Encryption is not activated, and nothing is 
 
 No HTTP API, permission, or module contract changes.
 
-## Module manifest version 11: a row for each permission, outside services, and going back (ADR 0128, ADR 0143)
+## The church's time zone (ADR 0142)
 
-**For module authors:** a new module declares manifest version 11. It is version 10 with four required
-fields: each permission's `label` and `access`, its row and box when someone edits a role;
-`externalConnections`, the outside services the module talks to; and `dataReadableBy`, the earlier
-versions that can go on with its data. The module's platform range starts at this release. Modules on
-versions 8 to 10 load as before. The module development guide has the steps, under "Manifest version 11".
+**For owners:** Settings → System has a Time zone card. Choose the church's time zone once, and every
+module that uses it follows, with no restart. Nothing is chosen for you: until you choose, it says "Not
+set", and each module keeps using what it uses today.
 
-**For operators:** nothing changes yet. The pages that use these fields come in later releases.
+**For operators:**
+- **One Core migration, `0029_installation_time_zone`,** adds two columns and changes no existing value.
+  Until it is applied, the Time zone card can't be loaded and modules are told nothing; everything else
+  works as before.
+- **New audit field:** a `settings.identity.update` record can name the field `time-zone`, never the
+  place.
+- **Rolling back the Core release after applying it:** the earlier release runs, seals and verifies as
+  before, and leaves the time zone alone. Its `migrations:apply` refuses, and its Doctor fails the
+  migration plan. Roll forward to clear both: nothing is applied again.
 
-No migration, and no API or permission changes.
+**For module authors:** `services.installation.timeZone()` on the server, and `installation.timeZone` in
+the UI context, both optional members. Once the church's time zone is set, it wins over a `timezone`
+setting of a module's own. No manifest or ABI version changes. See "The church's time zone" in the module
+development guide.
+
+## Groundwork for a database user for each module (ADR 0153)
+
+**For operators.** Migration `core:0030_module_transaction_functions` is applied by `pnpm
+migrations:apply`, as every migration is. It adds one small table and fourteen database functions, and
+changes no row. What Ekklesia writes when a module gives or takes back access goes through those
+functions now, with the same rules and the same records. Nothing to do. Modules still share one
+database user in this release.
+
+No API, permission, or module contract changes.
 
 ## Module manifest version 12: what a module knows about people (ADR 0156, Stage 2 plan task 53a)
 

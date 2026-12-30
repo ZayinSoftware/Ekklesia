@@ -11,6 +11,8 @@ export interface ModuleUiFrameProps {
   readonly config: EkklesiaHostConfig;
   readonly descriptor: HostModuleUiDescriptor;
   readonly principal: ModuleUiPrincipal;
+  /** The church's time zone (ADR 0142). A different one mounts the module again. */
+  readonly timeZone?: string | null | undefined;
   /** The module's navigation capability (ADR 0063). Must be stable for the module's life: a new one
    * remounts the module. */
   readonly navigation?: ModuleUiNavigation;
@@ -55,8 +57,15 @@ export interface ModuleUiFrameProps {
 export function ModuleUiFrame(props: ModuleUiFrameProps): ReactElement {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [status, setStatus] = useState<FrameStatus>("loading");
-  const { config, descriptor, importModule, navigation, onAuthorizationResponse, principal } =
-    props;
+  const {
+    config,
+    descriptor,
+    importModule,
+    navigation,
+    onAuthorizationResponse,
+    principal,
+    timeZone,
+  } = props;
 
   useEffect(() => {
     const container = containerRef.current;
@@ -84,6 +93,7 @@ export function ModuleUiFrame(props: ModuleUiFrameProps): ReactElement {
             config,
             descriptor,
             principal,
+            timeZone,
             ...(importModule ? { importModule } : {}),
             ...(navigation ? { navigation } : {}),
             ...(onAuthorizationResponse
@@ -119,7 +129,7 @@ export function ModuleUiFrame(props: ModuleUiFrameProps): ReactElement {
       // already in progress, and a module that fails to clean up must not take the shell with it.
       void mounted?.unmount().catch(() => undefined);
     };
-  }, [config, descriptor, importModule, navigation, onAuthorizationResponse, principal]);
+  }, [config, descriptor, importModule, navigation, onAuthorizationResponse, principal, timeZone]);
 
   return (
     <section

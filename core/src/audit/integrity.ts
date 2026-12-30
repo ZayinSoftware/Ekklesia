@@ -698,6 +698,88 @@ export const EXPECTED_EVENT_DELIVERY_FUNCTIONS: readonly ExpectedSecurityAuditFu
     ).map(([signature, sha256, volatility]) => Object.freeze({ signature, sha256, volatility })),
   );
 
+/**
+ * Core's part of a module's transaction, as migration 0030 created its functions (ADR 0153 §4), and the
+ * helpers they call as the owner. A replaced one could give a permission nobody approved, or change one
+ * without its record.
+ */
+export const EXPECTED_MODULE_FUNCTIONS: readonly ExpectedSecurityAuditFunction[] = Object.freeze(
+  (
+    [
+      [
+        "ekklesia_core_module_account_status(text[])",
+        "24fe5cf3fbcecf83354b9dc71e77fd65fdf7c72f9fd445639878d076b46b63d7",
+        "s",
+      ],
+      [
+        "ekklesia_core_module_account_status_as(text,text[])",
+        "38e96a6c3d89f536b40aa0e7f2e6fbdaeab2a7b04d08404a1a60daf7e5ae9e84",
+        "s",
+      ],
+      [
+        "ekklesia_core_module_event_acknowledge(integer,bigint,text,bigint)",
+        "4491c3759dd8e08e1d1b33a46621303d0e0787d1f41efd9ead7df38eedb0abc1",
+        "v",
+      ],
+      [
+        "ekklesia_core_module_event_reconcile_fence(integer,bigint,integer,text,boolean)",
+        "2ae0e7c8627f66c848fc545235fa2b5aca2b6d16de8d9817f84b29eb5a2d24ed",
+        "v",
+      ],
+      [
+        "ekklesia_core_module_event_replay_acknowledge(integer,bigint,text,bigint)",
+        "0fb91f49f2c1ba05cdf60144acb999e7668392fb5d55ce5f6d759bc7b397cfaf",
+        "v",
+      ],
+      [
+        "ekklesia_core_module_grant_check(text,text,text,integer)",
+        "4ce26a71e61bc4b974089482efa38edcaa0227f7509122d3c7d0967a974bf4f5",
+        "v",
+      ],
+      [
+        "ekklesia_core_module_grant_create(text,text,text,text,integer)",
+        "c60152cd674e8a3459a29eea2d930bbeeca6437923b9057fb00613d8ab883c86",
+        "v",
+      ],
+      [
+        "ekklesia_core_module_grant_create_as(text,text,text,text,text,integer)",
+        "bccd3a2ad3fd9b16a35eecb5f8a57db0ecdc9094e5561690b90d6b22f84db1f3",
+        "v",
+      ],
+      [
+        "ekklesia_core_module_grant_record(text,text,uuid,text,text,text)",
+        "ee1a0634b8bdf0685164a06b86f94a446e7861cd7abb0a71dce310fe2b5a5a5a",
+        "v",
+      ],
+      [
+        "ekklesia_core_module_grant_revoke(text,text,integer)",
+        "1c058c16d3dacc5f55260fdbcb8864a35a83284c77e407c5f4de5d82f4b0e553",
+        "v",
+      ],
+      [
+        "ekklesia_core_module_grant_revoke_as(text,text,text,integer)",
+        "d723ddc2588b1b6cc5cb9161134f08405fe32296f2b8da03e7840b89418ca68a",
+        "v",
+      ],
+      [
+        "ekklesia_core_module_of_session()",
+        "c6507aafeac9fb51ebe00de8de182e168f72b202860f66e879f33f61b24c2bcb",
+        "s",
+      ],
+      [
+        "ekklesia_core_module_own_consumer(integer)",
+        "294fbc9f08771bdb3cd2ffeca3d8a08289a855b732922692872cbb2cee78d383",
+        "s",
+      ],
+      [
+        "ekklesia_core_module_text_length(text)",
+        "b5086026e5880e48cd57bfc4bf6849bb004373b163bde17e9c2fe5330a95b99f",
+        "i",
+      ],
+    ] as const
+  ).map(([signature, sha256, volatility]) => Object.freeze({ signature, sha256, volatility })),
+);
+
 /** The event log's function signatures, capture and refusals first, then delivery. */
 export const EVENT_LOG_FUNCTIONS: readonly string[] = Object.freeze(
   [...EXPECTED_EVENT_LOG_FUNCTIONS, ...EXPECTED_EVENT_DELIVERY_FUNCTIONS].map(
@@ -934,7 +1016,8 @@ export interface SecurityAuditIntegrityExpectations {
   readonly functions: readonly ExpectedSecurityAuditFunction[];
 }
 
-/** The release's protections, the audit's and the event log's, checked as one set. */
+/** The release's protections, checked as one set: the audit's, the event log's, and those of what Core
+ * does in a module's transaction. */
 export const SECURITY_AUDIT_INTEGRITY_EXPECTATIONS: SecurityAuditIntegrityExpectations =
   Object.freeze({
     triggers: Object.freeze([...EXPECTED_SECURITY_AUDIT_TRIGGERS, ...EXPECTED_EVENT_LOG_TRIGGERS]),
@@ -942,6 +1025,7 @@ export const SECURITY_AUDIT_INTEGRITY_EXPECTATIONS: SecurityAuditIntegrityExpect
       ...EXPECTED_SECURITY_AUDIT_FUNCTIONS,
       ...EXPECTED_EVENT_LOG_FUNCTIONS,
       ...EXPECTED_EVENT_DELIVERY_FUNCTIONS,
+      ...EXPECTED_MODULE_FUNCTIONS,
     ]),
   });
 

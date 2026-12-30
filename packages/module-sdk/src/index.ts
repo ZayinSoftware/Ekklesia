@@ -118,6 +118,7 @@ export {
   type ModuleConfiguration,
   type ModuleConfigurationValue,
   type ModuleHttpMethod,
+  type ModuleInstallation,
   type ModuleManifest,
   type ModuleManifestIssueCode,
   type ModuleManifestV10,

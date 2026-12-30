@@ -12,6 +12,7 @@ export * from "./module-data-tables.js";
 export * from "./module-database.js";
 export * from "./module-database-abi.js";
 export * from "./module-http.js";
+export * from "./module-installation.js";
 export * from "./module-lifecycle.js";
 export * from "./module-manifest.js";
 export * from "./module-migration.js";

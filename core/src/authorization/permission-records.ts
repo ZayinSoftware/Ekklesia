@@ -13,6 +13,7 @@ import {
 } from "../audit/writer.js";
 import type { AuthorizationDrizzleDatabase } from "./database.js";
 import { scopeTypeOwner } from "./holders.js";
+import { recordInstalledScopeTypes } from "./installed-scope-types.js";
 import { CORE_ANY_SCOPE_TYPE_PERMISSIONS } from "./permissions.js";
 import { ekklesiaCorePermissionRecord } from "./schema.js";
 
@@ -619,6 +620,12 @@ export interface ReconcilePermissionRecordsInput {
   readonly audit?: SecurityAuditRequestContext;
   readonly observed: readonly ObservedPermission[];
   /**
+   * The scope types the installed modules declare, written with the records, `onlyNew` or not: a
+   * module's relationship grant is checked against both in the database (ADR 0153 §4). A comparison
+   * without them leaves them as they are.
+   */
+  readonly installedScopeTypes?: ReadonlySet<string>;
+  /**
    * Writes only the permissions there was no record of. A start does this before its modules start:
    * one may need its new permission then, and what else changed takes access away, which a start that
    * fails must not do (ADR 0143 §6).
@@ -650,6 +657,9 @@ async function reconcileUnderLock(
     guard.onRead?.(recorded);
     if (guard.expected !== undefined && !samePermissionRecords(guard.expected, recorded)) {
       return "superseded";
+    }
+    if (input.installedScopeTypes !== undefined) {
+      await recordInstalledScopeTypes(tx, input.installedScopeTypes);
     }
     const changes = diffPermissionRecords(recorded, input.observed, {
       managedScopeTypes: await readManagedScopeTypes(tx),
