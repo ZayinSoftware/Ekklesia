@@ -29,6 +29,7 @@ import {
 import { createDashboardStore } from "@ekklesia/core/dashboard";
 import { createDeviceStore } from "@ekklesia/core/devices";
 import { buildIdentity, readInstallationReportFile } from "@ekklesia/core/diagnostics";
+import { guardLogStream } from "@ekklesia/core/encryption";
 import {
   BACKUP_CREDENTIAL_IN_API_MESSAGE,
   type HostEnvironment,
@@ -100,6 +101,7 @@ import { loadDashboardHostAssets } from "./dashboard-host-assets.js";
 import { type ApiDatabaseHandle, createApiDatabase } from "./database.js";
 import { withDevicePrincipals } from "./device-principal.js";
 import { loadDisplayHostAssets } from "./display-host-assets.js";
+import { composeEncryption, encryptionStatusLine } from "./encryption.js";
 import { READINESS_DATABASE_TIMEOUT_MS } from "./health-routes.js";
 import { drainHttpServer } from "./http-drain.js";
 import {
@@ -271,6 +273,12 @@ export interface StartApiOptions {
    * System reads on each request (ADR 0130). Unset reads as no report, as in a manual deployment.
    */
   readonly installationReportFile?: string | undefined;
+  /**
+   * The deployment's raw `EKKLESIA_ENCRYPTION_KEY_DIR`: the directory that holds the root key's file
+   * (ADR 0081 §4). Unset on an installation that has none. A missing or wrong key never stops the
+   * API: encrypted data is then unavailable, and everything else works.
+   */
+  readonly encryptionKeyDirectory?: string | undefined;
   /** The deployment's raw `EKKLESIA_SETUP_DIR`: how an owner has this server open the guided setup (ADR
    * 0135 §8). Unset, the Dashboard doesn't offer it. */
   readonly setupDirectory?: string | undefined;
@@ -804,6 +812,16 @@ export async function startApi(
   const securityAuditRecorder = databaseHandle.createSecurityAuditBoundaryRecorder();
   passwordRefusalRecorder = securityAuditRecorder;
 
+  // Platform encryption (ADR 0081; plan task 50). Nothing uses it yet: its first users come with
+  // plan tasks 51 to 53. Its keys are checked once below, so that one that should be here and is not,
+  // or is damaged, is recorded and logged at startup, not when someone first needs it.
+  const encryption = composeEncryption({
+    connect: databaseHandle.connectEncryptionKeys,
+    environment,
+    keyDirectory: options.encryptionKeyDirectory,
+    recorder: securityAuditRecorder,
+  });
+
   // The running modules' scope directories (ADR 0095): containment for scoped delegation, and
   // labels in explanations, one bounded session per request. A label function gets 0094's
   // request-bound authorization for its own module's permissions, bound to the viewer.
@@ -1070,6 +1088,8 @@ export async function startApi(
       : "Security audit sealing runs in the audit worker, as its own database role (ADR 0084 P4); this process does not seal.",
   );
 
+  console.error(encryptionStatusLine(await encryption.checkKeys()));
+
   // Account event delivery (ADR 0075 §3; plan task 11): only to modules running in this process,
   // and only once startup has completed. Any other API process delivers to a consumer only when this
   // one does not hold it. Its failures are logged as fixed lines; a failing module never makes the
@@ -1199,6 +1219,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
   readonly moduleSecrets: ModuleSecretSource;
   readonly modulesDirectory: string | undefined;
   readonly installationReportFile: string | undefined;
+  readonly encryptionKeyDirectory: string | undefined;
   readonly setupDirectory: string | undefined;
   readonly moduleRequestsDirectory: string | undefined;
   readonly buildRevision: string | undefined;
@@ -1230,6 +1251,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
     moduleSecrets: host.moduleSecrets,
     modulesDirectory: host.modulesDirectory,
     installationReportFile: host.installationReportFile,
+    encryptionKeyDirectory: host.encryptionKeyDirectory,
     setupDirectory: host.setupDirectory,
     moduleRequestsDirectory: host.moduleRequestsDirectory,
     buildRevision: processEnvironment.EKKLESIA_BUILD_REVISION,
@@ -1237,12 +1259,17 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
 }
 
 export async function main(): Promise<void> {
+  // Before anything is written: no line of the API's log, whoever writes it, carries an encrypted
+  // value (ADR 0081 §12).
+  guardLogStream(process.stdout);
+  guardLogStream(process.stderr);
   const {
     environment,
     input,
     moduleSecrets,
     modulesDirectory,
     installationReportFile,
+    encryptionKeyDirectory,
     setupDirectory,
     moduleRequestsDirectory,
     buildRevision,
@@ -1251,6 +1278,7 @@ export async function main(): Promise<void> {
   const running = await startApi(config, {
     buildRevision,
     configuredModulesDirectory: modulesDirectory,
+    encryptionKeyDirectory,
     installationReportFile,
     moduleRequestsDirectory,
     moduleSecrets,
