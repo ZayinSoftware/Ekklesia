@@ -373,7 +373,7 @@ A table can't be used while it is written anew. A million rows took one second, 
 6. The restore's entry says how many of each, and Core has counted that none is left.
 
 - **To repeat them no new yes is needed,** from anybody (0162 §10). The holds that count are the newest ones known, not those of the backup. An
-  erasure that was waiting goes on waiting, and its 30 days don't begin again.
+  erasure that was waiting goes on waiting, and its 30 days don't begin again (after a gap: below).
 - **A gap loses no erasure that was final.** Each one was in every place off the server before (§5), so a place that counts knows them all.
 - **What else could have been taken back in a gap doesn't count until it is verified or confirmed anew** (0154 §11, 0155 §11 no. 3). When a server
   dies, nobody can show that nothing came in after the history's last sign of life. So the door opens with all of this closed, **also for work that
@@ -387,10 +387,21 @@ A table can't be used while it is written anew. A million rows took one second, 
 
   - **An opening needs both:** somebody who was confirmed, and a person who has answered. The copy alone shows neither. Core holds this back by
     itself, and the modules aren't called for it.
-  - **They answer** after signing in again, through a link that shows nothing but the question, or at the church to somebody who handles requests, who
-    records that they said it themselves. For a young person their guardian answers, at the church or with the agreement that they give again (0169
-    §5). Nobody answers for a group, and silence isn't an answer. Whoever may get a message (0150) gets one from Core that asks, and no other until
-    they have answered. A request that was lost is made again with the answer.
+  - **Whoever answers is recognised as in §2,** because a false "no" would open what somebody had closed. Either they sign in again, as after a
+    changed sign-in: a password that was replaced in the gap works again in the restored database, so a passkey, or the password with their app or a
+    recovery code, is needed, or one person who handles requests confirms them. A lost phone that was removed in the gap is back too: it alone is
+    never enough, and the first page after signing in asks whether one of these is gone. Or, without an Account, two people confirm that it is them.
+  - **A link only leads there.** It shows nothing but the question, and then asks for the sign-in or names the church's contact. Neither the link nor
+    a code sent to the same address proves who somebody is, and no answer is saved before that is shown. Nobody answers for a group, and silence isn't
+    an answer.
+  - **For a young person who serves** it is the guardian whom the office has confirmed (0169 §5), recognised in the same way. That may have ended in
+    the gap too. So first somebody with the permission for it, once confirmed themselves, confirms again that this is the guardian, and the address.
+    Everything else about children waits for the safeguarding design, as in §2.
+  - **A "no" settles the gap and nothing else.** An erasure that waits, a restriction, a hold or an ended agreement that the history shows stays as it
+    is, and ends only in its own way (§5). With a "yes" the request is made anew, and they stay held back.
+  - **Whoever may get a message (0150) gets one from Core that asks,** and no other until they have answered. To somebody whose erasure waits it says
+    so, with the day on which it is final, because they may have called it off in the gap. That day is seven days after this message at the earliest,
+    also if the 30 days are over.
   - **Besides that one message the exceptions of §5 hold, and no others.** So whoever handles requests, once confirmed, sees by name who hasn't
     answered yet, and nothing else about them. What stays under a ground is opened for that ground.
   - **Or it is verified:** the disk that the old server ran on last has the history to its end. It shows what came in, or that nothing did, and then
@@ -498,6 +509,13 @@ Through the API, PostgreSQL with its roles, and real module packages. People are
   - then the old disk is read: everybody else is back, and the six things that were taken back stay so.
 
   The same restore with nothing lost is just as strict, because nobody can show it.
+- **Who may give that answer:** with the link alone, with a code from the mailbox, with the password alone, with one person who confirms somebody
+  without an Account, with somebody from the same household who confirms, as a guardian whom nobody has confirmed again: no answer is saved, and
+  nothing opens. With a passkey, with the password and one person who confirms, with two who confirm, and as a guardian who was confirmed again: it is
+  saved, and that one person is back.
+- **"No" brings nothing back that the history shows:** of three people with an erasure that waits, a full restriction and an ended agreement each
+  answers "no". All three stay as they were. The first calls the erasure off in its own way, and is back. Another one doesn't, and it is final on its
+  day, but not before the seven days. Somebody answers "yes": there is a request, and they stay held back.
 - While no place can be reached, no page says that a request would survive the loss of the server.
 - **A disk from the drawer:** a backup from before the oldest month that the history still holds, and one where a single month is missing. Nothing
   about people opens, and the page says why.
@@ -518,8 +536,8 @@ what is in the answer. **Where the entry is made:** in Core, at every step. **Wh
   computer but one yes.
 - Until 48a is released, no church can answer a request with Ekklesia. That is why it comes before real information.
 - **After losing a server without warning, the work with people comes back person by person:** first the staff, by name, then everybody it is about,
-  by their own answer. For some that takes weeks, and until then the office can't look them up. What has nothing to do with people goes on at once. A
-  planned move or update needs none of it.
+  by their own answer. Without an Account that takes two people at the church for each. For some it takes weeks, and until then the office can't look
+  them up. What has nothing to do with people goes on at once. A planned move or update needs none of it.
 - An erased person can't be told from one who never was. The church can't look up later whom it erased, only when and how many.
 - For 30 days, and in the backups for some weeks longer, information about somebody who asked to be erased still exists. The page says so from the
   first day on.
