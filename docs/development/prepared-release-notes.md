@@ -9,9 +9,11 @@ here is a version number: which release carries a change is decided when it is r
 
 This entry stays, shortened, until each check below is recorded on #50.
 
-- **Setting up, restoring and moving in the browser have been tried on virtual servers, not yet by a
-  person alone with a real phone.** The runs on GitHub's machines set up, lose power, make a new kit,
-  move, cancel a move and restore. The page paired with a server in Chromium, Firefox and WebKit.
+- **Setting up and restoring in the browser were done by hand once, moving only on virtual servers.** One
+  person with an iPhone set up a new server in about 8 minutes, from a development build of this release,
+  then switched it off and brought it back on a second server with the recovery kit. Trusting the
+  installation's certificate on the iPhone was skipped. The runs on GitHub's machines also lose power, make
+  a new kit, move and cancel a move, and the page paired with a server in Chromium, Firefox and WebKit.
 - **Setting up from this release itself can only be tried once it is published.** Until now the runs
   used test releases of the same source.
 - **Installing a published release by hand hasn't been done yet.**
