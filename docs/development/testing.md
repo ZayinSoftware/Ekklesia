@@ -2019,10 +2019,12 @@ These need Docker and build images locally; nothing is pushed or published.
   **The modules that were really published** run too, unchanged (ADR 0175):
   `EKKLESIA_SMOKE_TOPOLOGY=split EKKLESIA_SMOKE_SCENARIO=released bash scripts/smoke-deploy.sh` fetches the
   packages in `.github/released-modules.json` from their release pages, checks their SHA-256, and installs them all
-  on one installation. A real browser stores something through each, then opens every page it declares and its
-  display. The modules are turned off and on, the API's container is made again, and what each has in its tables must be
-  the same, row for row. CI runs it in `deploy-smoke (same-origin)`. If it fails, Core broke a module that churches
-  have: fix Core, and leave the list as it is.
+  on one installation. A real browser stores something through each and reads it back, then opens every page the
+  module's own package declares and its display. What has to be there is never taken from Core's answer: a page Core had
+  lost would then be one nobody looks for. The modules are turned off and on, the API's container is made again, and
+  everything is looked at again; what each has in its tables must be the same, row for row. CI runs it in
+  `deploy-smoke (same-origin)`. `tests/released-modules.test.ts` shows that each kind of break fails it. If it fails,
+  Core broke a module that churches have: fix Core, and leave the list as it is.
 
   **The image is tested as one exact release.** `main` states a development version
   (`0.2.0-development`, ADR 0082), and a development build is never presented as a release, so the

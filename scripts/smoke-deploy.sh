@@ -1099,10 +1099,18 @@ if [[ "$scenario" == released ]]; then
 
   step "Opening every page of every published module in a real browser, and storing something in each"
   prepare_browser
-  cp "$released_modules_file" "$work/released-modules.json"
-  stage released-modules.json
-  released_browser=(-v "$daemon_work/released-modules.json:/smoke/released-modules.json:ro"
-    -e SMOKE_RELEASED_MODULES=/smoke/released-modules.json)
+  # What has to be there is read from the packages, whose bytes are the pinned ones, and not from Core,
+  # which could have lost it.
+  mkdir "$work/released"
+  cp "$released_modules_file" scripts/lib/released-modules.mjs "$work/released/"
+  for released in "${released_modules[@]}"; do
+    read -r module_id _ package_archive _ <<<"$released"
+    tar -xzOf "$work/package/${package_archive}" "${module_id}/ekklesia.module.json" \
+      >"$work/released/${module_id}.json" || fail "${package_archive} has no manifest."
+  done
+  stage released
+  released_browser=(-v "$daemon_work/released:/smoke/released:ro"
+    -e SMOKE_RELEASED_MODULES=/smoke/released)
   run_browser_checks "${released_browser[@]}" -e SMOKE_RELEASED_STORE=1 ||
     fail "a published module does not work in the browser."
   stored="$(each_released_module released_data)" || fail "the published modules' data could not be read."

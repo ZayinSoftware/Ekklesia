@@ -7,7 +7,17 @@
       "version": "0.4.1",
       "package": "signage-0.4.1-linux-x64-glibc.tar.gz",
       "sha256": "97b1ef659d779c59d7f87cdb25099d1426c5ecc92ab1eceaccfd9fa0ac0aadf9",
-      "stores": { "path": "/image-folders", "body": { "name": "Kept" } }
+      "stores": {
+        "path": "/image-folders",
+        "body": {
+          "name": "Kept until 0.3.0"
+        },
+        "readFrom": "/image-folders",
+        "finds": {
+          "name": "Kept until 0.3.0",
+          "imageCount": 0
+        }
+      }
     },
     {
       "repository": "ZayinSoftware/Calendar",
@@ -22,10 +32,30 @@
           "fields": {
             "date": "2030-01-06",
             "details": "",
-            "name": "Kept",
+            "name": "Kept until 0.3.0",
             "place": "",
             "rule": null,
-            "time": { "allDay": false, "minutes": 60, "start": "10:00" },
+            "time": {
+              "allDay": false,
+              "minutes": 60,
+              "start": "10:00"
+            },
+            "visibility": "internal"
+          }
+        },
+        "readFrom": "/drafts/0f8b1f9e-5a0c-4a53-9d0e-3c1c2f6f7a10",
+        "finds": {
+          "changes": {
+            "date": "2030-01-06",
+            "details": "",
+            "name": "Kept until 0.3.0",
+            "place": "",
+            "rule": null,
+            "time": {
+              "allDay": false,
+              "minutes": 60,
+              "start": "10:00"
+            },
             "visibility": "internal"
           }
         }

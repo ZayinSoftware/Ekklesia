@@ -468,6 +468,8 @@ The gate reads what a module says it supports. Whether it really runs is shown b
 [`.github/released-modules.json`](../../.github/released-modules.json). When a module has another release than
 the one on that list, the gate says so in its log and goes on. Put the new release's version, package file and
 SHA-256 on the list with the next pull request. The SHA-256 is on the release page, in the file ending in `.sha256`.
+`stores` is one thing the check saves through the module and has to find again; it changes only when the module's
+own API does.
 
 **Nothing overrides a refusal** (ADR 0108 §12): there is no input, variable or flag that lets a
 release pass a module that excludes it, or one whose release cannot be read or verified. The fix is

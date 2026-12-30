@@ -70,8 +70,8 @@ of every first-party module that runs on 0.3.0.
 - **A list in the repository names the newest release of each first-party module,** with its version and its package's SHA-256. The
   package comes from the module's own release page, byte for byte. It is never built again.
 - **Every pull request runs them,** all together on one installation made from that commit: verified, installed, their tables made,
-  started, every page and display opened in a real browser, each turned off and on, the server made again, and what
-  they stored still there.
+  started, something stored and read back, every page and display their packages declare opened in a real browser,
+  each turned off and on, the server made again, and what they stored still there.
 - **A failure blocks the pull request** like any other. The fix belongs in Core. Changing the list to get past it is not a fix.
 - **The list moves by a reviewed change,** with the next pull request that prepares a release. When Ekklesia is released, its run says
   which module has a newer release than the one on the list. It doesn't stop for that: the module's own checks ran against

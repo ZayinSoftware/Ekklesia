@@ -269,19 +269,18 @@ check(
 );
 
 // --- The published modules, and nothing else (EKKLESIA_SMOKE_SCENARIO=released, ADR 0175) ---------
-// Every page each one declares, and its display, as they were published. Nothing here knows a module:
-// its pages come from the navigation, and what is stored through it from the list.
+// SMOKE_RELEASED_MODULES is a directory: the list, each module's own manifest as `<module id>.json`, and
+// released-modules.mjs, which says what has to be there. This is only its hands in the browser.
 if (process.env.SMOKE_RELEASED_MODULES) {
   const { readFile } = await import("node:fs/promises");
-  const list = JSON.parse(await readFile(process.env.SMOKE_RELEASED_MODULES, "utf8"));
-  const navigation =
-    await evaluate(`fetch(${JSON.stringify(`${apiOrigin}/api/v1/dashboard/navigation`)}, {
-    credentials: "include",
-  }).then((response) => response.json())`);
-  const installed = [
-    ...navigation.ungrouped,
-    ...navigation.groups.flatMap((group) => group.modules),
-  ];
+  const directory = process.env.SMOKE_RELEASED_MODULES;
+  const readText = (file) => readFile(`${directory}/${file}`, "utf8");
+  const released = await import(`${directory}/released-modules.mjs`);
+  const modules = released.parseReleasedModules(await readText("released-modules.json"));
+  const manifests = {};
+  for (const { module: moduleId } of modules) {
+    manifests[moduleId] = JSON.parse(await readText(`${moduleId}.json`));
+  }
   /** What the page threw and nobody caught. Only the first line, which names what was missing. */
   const thrown = [];
   cdp.on((message) => {
@@ -294,13 +293,24 @@ if (process.env.SMOKE_RELEASED_MODULES) {
       );
     }
   });
+  const request = (url, init = {}) =>
+    evaluate(`fetch(${JSON.stringify(url)}, ${JSON.stringify({ ...init, credentials: "include" })})
+      .then(async (response) => ({
+        body: await response.json().catch(() => null),
+        status: response.status,
+      }))`);
   /** Opens one address, and says whether the module is there and works as far as a page can show it. */
-  const opens = async (moduleId, url, mounted, description) => {
+  const open = async (moduleId, { id, kind, path }) => {
     responses.length = 0;
     failed.length = 0;
     thrown.length = 0;
-    await navigate(url);
-    const shown = await waitFor(mounted, description);
+    await navigate(`${kind === "display" ? apiOrigin : dashboardOrigin}${path}`);
+    const shown = await waitFor(
+      kind === "display"
+        ? `${selector("display-module-container")}?.childElementCount > 0 && !${selector("display-error")}`
+        : `${selector("module-container")}?.childElementCount > 0 && !${selector("module-loading")} && !${selector("module-error")} && ${selector(`select-${moduleId}${id === null ? "" : `-${id}`}`)}?.getAttribute("aria-current") === "page"`,
+      `${moduleId} at ${path}`,
+    );
     // The module's first requests come after it is on the page.
     await new Promise((resolve) => setTimeout(resolve, 1_000));
     const refused = responses.filter(
@@ -316,46 +326,23 @@ if (process.env.SMOKE_RELEASED_MODULES) {
     }
     // A request the page itself gave up on, as when it moves on, is not a failure.
     const broken = failed.filter((failure) => !failure.canceled);
-    check(shown && refused.length === 0 && broken.length === 0 && thrown.length === 0, description);
+    return shown && refused.length === 0 && broken.length === 0 && thrown.length === 0;
   };
-  for (const { module: moduleId, stores, version } of list.modules) {
-    const entry = installed.find((candidate) => candidate.module.id === moduleId);
-    check(entry !== undefined, `the Dashboard has the published ${moduleId} ${version}`);
-    if (entry === undefined) {
-      continue;
-    }
-    if (process.env.SMOKE_RELEASED_STORE) {
-      const status = await evaluate(
-        `fetch(${JSON.stringify(`${apiOrigin}/api/v1/modules/${moduleId}${stores.path}`)}, {
-          body: ${JSON.stringify(JSON.stringify(stores.body))},
-          credentials: "include",
-          headers: { "content-type": "application/json" },
-          method: "POST",
-        }).then((response) => response.status)`,
-      );
-      check(status >= 200 && status < 300, `${moduleId} stores something (${status})`);
-    }
-    const mounted = `${selector("module-container")}?.childElementCount > 0 && !${selector("module-loading")} && !${selector("module-error")}`;
-    const pages = [{ label: "first page", path: "" }, ...(entry.navigation?.pages ?? [])];
-    for (const { id, label, path } of pages) {
-      const current = `${selector(`select-${moduleId}${id === undefined ? "" : `-${id}`}`)}?.getAttribute("aria-current") === "page"`;
-      await opens(
-        moduleId,
-        `${dashboardOrigin}/${moduleId}${path === "" ? "" : `/${path}`}`,
-        `${mounted} && ${current}`,
-        `${moduleId}: ${label} opens, nothing it asks for is refused, and nothing throws`,
-      );
-    }
-    const display = entry.module.display?.url;
-    if (display) {
-      await opens(
-        moduleId,
-        `${apiOrigin}${display}`,
-        `${selector("display-module-container")}?.childElementCount > 0 && !${selector("display-error")}`,
-        `${moduleId}: its display opens, nothing it asks for is refused, and nothing throws`,
-      );
-    }
-  }
+  await released.checkReleasedModules({
+    ask: (moduleId, method, path, body) =>
+      request(`${apiOrigin}/api/v1/modules/${moduleId}${path}`, {
+        method,
+        ...(body === undefined
+          ? {}
+          : { body: JSON.stringify(body), headers: { "content-type": "application/json" } }),
+      }),
+    check,
+    manifests,
+    modules,
+    navigation: (await request(`${apiOrigin}/api/v1/dashboard/navigation`)).body,
+    open,
+    store: Boolean(process.env.SMOKE_RELEASED_STORE),
+  });
   await cdp.send("Target.closeTarget", { targetId });
   cdp.close();
   process.exit(failures > 0 ? 1 : 0);
