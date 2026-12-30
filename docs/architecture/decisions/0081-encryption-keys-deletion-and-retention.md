@@ -5,7 +5,8 @@
   §5, §9, §10 and §12: opening a value names a task and a person and is recorded, a drill brings entries back,
   nobody disposes of `safeguarding` records alone, and Core itself may search a declared field.
 - Amended by [0168](0168-the-list-of-destroyed-keys-shows-who-wrote-it.md) (2026-12-30): §9: every entry of the
-  destroyed-key ledger carries a seal, and only entries this installation wrote count.
+  destroyed-key ledger carries a seal, only entries this installation wrote count, and the copies are
+  compared again while Core runs.
 - Date: 2026-11-10
 - Tracking: issue #149 (Stage 2, decision A8)
 - Builds on:

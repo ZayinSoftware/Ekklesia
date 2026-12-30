@@ -203,6 +203,35 @@ export const destroyingProcess = (site: Installation) => {
   return { ended, kill: () => spawned.kill("SIGKILL") };
 };
 
+/** Another process that encrypts for one person until it is refused. */
+export const writingProcess = (site: Installation, id: string) => {
+  const spawned = spawn(
+    process.execPath,
+    [path.join(here, "encryption-writing-child.mjs"), site.database.runtimeUrl, site.directory, id],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  let output = "";
+  const ended = new Promise<{
+    readonly accepted: readonly number[];
+    readonly envelopes: readonly string[];
+    readonly refused: { readonly at: number; readonly code: string };
+  }>((resolve, reject) =>
+    spawned.on("close", () => {
+      const said = output.split("\n")[1] ?? "";
+      if (said.startsWith("{")) resolve(JSON.parse(said));
+      else reject(new Error(`The writing process said: ${output}`));
+    }),
+  );
+  const warm = new Promise<void>((resolve) =>
+    spawned.stdout.on("data", (chunk) => {
+      output += chunk;
+      if (output.startsWith("warm\n")) resolve();
+    }),
+  );
+  spawned.stderr.on("data", (chunk) => (output += chunk));
+  return { ended, warm: Promise.race([warm, ended.then(() => undefined)]) };
+};
+
 /** Runs that process until it waits for what `sql` locks, and kills it there. */
 export async function killedAt(
   site: Installation,

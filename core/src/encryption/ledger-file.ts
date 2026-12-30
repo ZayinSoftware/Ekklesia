@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { constants, promises as fs } from "node:fs";
 import path from "node:path";
 import { formatLedgerLines, LEDGER_HEADER, type LedgerEntry } from "./ledger-format.js";
@@ -21,6 +21,8 @@ import {
  * - **Never deleted.** A file that is damaged or altered, or that an operator replaces, is kept beside
  *   the new one under a dated name.
  * - **One writer at a time.** The caller holds the ledger's database lock (`ledger-store.ts`).
+ * - **Nothing is written after what nobody checked.** Whoever appends says what was verified, by its
+ *   hash, and the file is read and compared again before a byte is written.
  */
 export const LEDGER_FILE = "destroyed-keys.ledger";
 /** Room for more than a million entries. */
@@ -33,6 +35,27 @@ export type LedgerFileRead =
   | { readonly state: "present"; readonly text: string };
 
 const MISSING = Object.freeze({ state: "missing" } as const);
+
+/** What was verified of a ledger's file: its first `bytes` bytes, by their SHA-256. A length alone would
+ * not show that something in it changed. */
+export interface LedgerFileMark {
+  readonly bytes: number;
+  readonly digest: string;
+}
+
+function markOf(...parts: readonly Buffer[]): LedgerFileMark {
+  const hash = createHash("sha256");
+  for (const part of parts) hash.update(part);
+  return Object.freeze({
+    bytes: parts.reduce((sum, part) => sum + part.length, 0),
+    digest: hash.digest("hex"),
+  });
+}
+
+/** The mark of a text `read` gave, or of its first `bytes` bytes. */
+export function ledgerFileMark(text: string, bytes = text.length): LedgerFileMark {
+  return markOf(Buffer.from(text.slice(0, bytes), "latin1"));
+}
 
 /** Reads one ledger file. `any` accepts a file another user owns: a copy an operator supplies, which
  * only its seals vouch for. */
@@ -69,16 +92,15 @@ export async function readLedgerFile(
 
 export interface LedgerFile {
   read(): Promise<LedgerFileRead>;
-  /** The file's size now, or `undefined` when there is none. */
-  size(): Promise<number | undefined>;
   /**
-   * Writes `entries` after the first `bytes` bytes and flushes them to disk, returning the new size.
-   * `bytes` is what was verified of it: whatever follows is a line whose writing was cut short.
+   * Writes `entries` after what was `verified` of the file and flushes them to disk. Whatever follows
+   * that is a line whose writing was cut short. Refuses, and writes nothing, when the file does not hold
+   * exactly what was verified any more. Returns the mark of the whole new file.
    */
-  append(bytes: number, entries: readonly LedgerEntry[]): Promise<number>;
+  append(verified: LedgerFileMark, entries: readonly LedgerEntry[]): Promise<LedgerFileMark>;
   /** Puts a new file in place, whole or not at all, keeping any file it replaces under a dated name.
-   * Returns its size. */
-  replace(entries: readonly LedgerEntry[], now: Date): Promise<number>;
+   * Returns its mark. */
+  replace(entries: readonly LedgerEntry[], now: Date): Promise<LedgerFileMark>;
 }
 
 /** `directory` is the deployment's setting: a bad one is refused when the file is used, not here. */
@@ -103,24 +125,22 @@ export function createLedgerFile(directory: string): LedgerFile {
       return readLedgerFile(file);
     },
 
-    async size(): Promise<number | undefined> {
-      try {
-        return (await fs.lstat(file)).size;
-      } catch (error) {
-        if ((error as { code?: unknown }).code === "ENOENT") return undefined;
-        throw new EncryptionKeyFileError("ENCRYPTION_LEDGER_UNREADABLE");
-      }
-    },
-
-    append: (bytes: number, entries: readonly LedgerEntry[]) =>
+    append: (verified: LedgerFileMark, entries: readonly LedgerEntry[]) =>
       writing(async () => {
-        const handle = await fs.open(file, constants.O_WRONLY | constants.O_NOFOLLOW);
+        const { bytes } = verified;
+        const handle = await fs.open(file, constants.O_RDWR | constants.O_NOFOLLOW);
         try {
           const stat = await handle.stat();
-          if (!stat.isFile() || !isPrivate(stat) || stat.size < bytes) {
+          if (!stat.isFile() || !isPrivate(stat) || stat.size > LEDGER_FILE_MAX_BYTES) {
             throw new EncryptionKeyFileError("ENCRYPTION_LEDGER_UNSAFE");
           }
-          if (stat.size > bytes) await handle.truncate(bytes);
+          const held = await handle.readFile();
+          const before = held.subarray(0, bytes);
+          const found = markOf(before);
+          if (found.bytes !== bytes || found.digest !== verified.digest) {
+            throw new EncryptionKeyFileError("ENCRYPTION_LEDGER_CHANGED");
+          }
+          if (held.length > bytes) await handle.truncate(bytes);
           const lines = Buffer.from(formatLedgerLines(entries), "latin1");
           let written = 0;
           while (written < lines.length) {
@@ -133,7 +153,7 @@ export function createLedgerFile(directory: string): LedgerFile {
             written += bytesWritten;
           }
           await handle.sync();
-          return bytes + lines.length;
+          return markOf(before, lines);
         } finally {
           await handle.close().catch(() => undefined);
         }
@@ -172,7 +192,7 @@ export function createLedgerFile(directory: string): LedgerFile {
         });
         await fs.rename(temporary, file);
         await syncDirectory(directory);
-        return content.length;
+        return markOf(content);
       }),
   });
 }

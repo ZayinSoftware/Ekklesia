@@ -43,7 +43,7 @@ export {
 export type { HoldCheck } from "./holds.js";
 export type { ConnectEncryptionKeys, EncryptionKeyClient } from "./key-connection.js";
 export type { LedgerFile } from "./ledger-file.js";
-export type { DestructionTarget } from "./ledger-store.js";
+export type { DestructionTarget, HoldCoverage } from "./ledger-store.js";
 export { createLocalKeyProvider, ledgerFileFor, localKeyProviderFor } from "./local-provider.js";
 export { LOOKUP_TOKEN_PREFIX } from "./lookup.js";
 export { guardLogStream, redactEnvelopes } from "./log-redaction.js";

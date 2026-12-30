@@ -4,7 +4,12 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { encryptionKey } from "../src/encryption/cipher.js";
 import { isEncryptionError } from "../src/encryption/errors.js";
-import { createLedgerFile, LEDGER_FILE, readLedgerFile } from "../src/encryption/ledger-file.js";
+import {
+  createLedgerFile,
+  LEDGER_FILE,
+  ledgerFileMark,
+  readLedgerFile,
+} from "../src/encryption/ledger-file.js";
 import {
   formatLedgerHead,
   formatLedgerLines,
@@ -363,13 +368,12 @@ describe("the ledger's file", () => {
     const at = await directory();
     const file = createLedgerFile(at);
     expect(await file.read()).toEqual({ state: "missing" });
-    expect(await file.size()).toBeUndefined();
-    let bytes = await file.replace([], new Date(AT));
+    let mark = await file.replace([], new Date(AT));
     expect((await stat(path.join(at, LEDGER_FILE))).mode & 0o777).toBe(0o600);
-    bytes = await file.append(bytes, chain.slice(0, 2));
-    bytes = await file.append(bytes, chain.slice(2));
+    mark = await file.append(mark, chain.slice(0, 2));
+    mark = await file.append(mark, chain.slice(2));
     expect(await file.read()).toEqual(present(chain));
-    expect(await file.size()).toBe(bytes);
+    expect(mark).toEqual(ledgerFileMark(present(chain).text));
     expect(await readdir(at)).toEqual([LEDGER_FILE]);
 
     const before = await readFile(path.join(at, LEDGER_FILE), "utf8");
@@ -386,8 +390,33 @@ describe("the ledger's file", () => {
     const whole = await file.replace(chain.slice(0, 2), new Date(AT));
     const text = await readFile(path.join(at, LEDGER_FILE), "utf8");
     await writeFile(path.join(at, LEDGER_FILE), `${text}${chain[2]?.line.slice(0, 40)}`);
-    expect(await file.size()).toBe(whole + 40);
+    const cut = await file.read();
+    expect(cut).toEqual({ state: "present", text: text + chain[2]?.line.slice(0, 40) });
+    expect(ledgerFileMark(present(chain).text, whole.bytes)).toEqual(whole);
     await file.append(whole, chain.slice(2));
+    expect(await file.read()).toEqual(present(chain));
+  });
+
+  it("writes nothing after what changed since it was verified, whatever its length", async () => {
+    const at = await directory();
+    const file = createLedgerFile(at);
+    const name = path.join(at, LEDGER_FILE);
+    const verified = await file.replace(chain.slice(0, 2), new Date(AT));
+    const text = await readFile(name, "utf8");
+    for (const changed of [
+      // One character, in an entry that is not the last one.
+      text.replace(/ key ([0-9a-f])/u, (_, digit) => ` key ${digit === "0" ? "1" : "0"}`),
+      text.slice(0, -1),
+      "",
+    ]) {
+      await writeFile(name, changed);
+      await expect(file.append(verified, chain.slice(2))).rejects.toMatchObject({
+        code: "ENCRYPTION_LEDGER_CHANGED",
+      });
+      expect(await readFile(name, "utf8")).toBe(changed);
+    }
+    await writeFile(name, text);
+    await file.append(verified, chain.slice(2));
     expect(await file.read()).toEqual(present(chain));
   });
 
@@ -403,7 +432,7 @@ describe("the ledger's file", () => {
     await writeFile(name, text);
     await chmod(name, 0o644);
     await expect(file.read()).rejects.toMatchObject({ code: "ENCRYPTION_LEDGER_UNSAFE" });
-    await expect(file.append(text.length, [])).rejects.toMatchObject({
+    await expect(file.append(ledgerFileMark(text), [])).rejects.toMatchObject({
       code: "ENCRYPTION_LEDGER_UNSAFE",
     });
     // A copy an operator gives may be anyone's: its seals are what vouch for it.

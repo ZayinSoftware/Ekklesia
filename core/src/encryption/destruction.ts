@@ -13,7 +13,9 @@ import {
   decideDestruction,
   eraseKeys,
   holdDestruction,
+  forgetDeletions,
   insertDestruction,
+  lockHolds,
   lockLedger,
   lockPendingDestruction,
   type PendingDestruction,
@@ -36,8 +38,9 @@ import { type EncryptionQueryable, inKeyTransaction, readActiveDomainKey } from 
  *    file, which is flushed to disk, and only then is its material erased.
  *
  * Deciding is the one point of no return, and it comes before the ledger. So a hold is either there in
- * time, and nothing was entered, or its placing finds the decision (`isDestructionDecided`) and says that
- * it came too late. Never both a hold that was accepted and a key that is gone.
+ * time, and nothing was entered, or its placing finds the decision (`readHoldCoverage`) and says that it
+ * came too late. Never both a hold that was accepted and a key that is gone. Both take the hold registry's
+ * lock here, in Core, whatever a registry does itself.
  *
  * A crash between any two steps leaves work to finish, which the next pass does, here or in any other
  * process, and at the next start before anything encrypted is read.
@@ -51,15 +54,19 @@ export interface DestructionRequest {
 
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 
-export function assertDestructionRequest({ deletionId, target }: DestructionRequest): void {
-  if (typeof deletionId !== "string" || !uuidPattern.test(deletionId)) {
-    throw new EncryptionError("ENCRYPTION_INPUT_INVALID");
-  }
+export function assertDestructionTarget(target: DestructionTarget): void {
   if (target.kind === "subject") {
     assertEncryptionSubject(target.subject);
   } else {
     assertEncryptionRecordId(target.recordId);
   }
+}
+
+export function assertDestructionRequest({ deletionId, target }: DestructionRequest): void {
+  if (typeof deletionId !== "string" || !uuidPattern.test(deletionId)) {
+    throw new EncryptionError("ENCRYPTION_INPUT_INVALID");
+  }
+  assertDestructionTarget(target);
 }
 
 /** Phase one, on the deletion's own connection, inside its transaction. `stored` is the request, sealed
@@ -70,6 +77,7 @@ export async function requestKeyDestruction(
   { domain, target }: DestructionRequest,
   stored: StoredDestruction,
 ): Promise<void> {
+  await lockHolds(transaction);
   if (await holds.covers(transaction, { domain, target })) {
     throw new EncryptionError("ENCRYPTION_DESTRUCTION_HELD");
   }
@@ -124,6 +132,7 @@ async function decideOne(
   const step = await inDestruction<DestructionStep>(db, tools, id, async (request, stored) => {
     if (stored.decided) return "decided";
     const { domain, target } = request;
+    await lockHolds(db);
     if (await tools.holds.covers(db, { domain, target })) {
       await holdDestruction(db, id);
       return "held";
@@ -186,5 +195,6 @@ export async function completeKeyDestructions(
     destroyed.push(...result.destroyed);
     if (result.held) held += 1;
   }
+  await forgetDeletions(db);
   return Object.freeze({ destroyed: Object.freeze(destroyed), held });
 }

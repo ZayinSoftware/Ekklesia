@@ -2114,7 +2114,7 @@ in 2.5b. Nothing that was in Stage 2.5 is dropped.
 | Recovery | Host command, recovery code generation, reason by category (task 25) | The recovery code printed in the kit; the free-text reason, sealed, once activated | **2.5b** (task 25 stays in M4) |
 | Audit | Store, sealing, signing, local checkpoint file, reading, alerts | **Off-host anchors**, the signing-key fingerprint in the kit, digest setup | **Both.** 2.5a: off-host anchors, kept apart from database backups, and the signing key's own attended backup (ADR 0102 §11, §14; decided 2026-11-30). 2.5b: the fingerprint in the kit, and digest setup |
 | Encryption | Every primitive, built and tested, **dormant** | **Root-key generation, the recovery kit with two recorded copies, the key directory, the key-set backup**, then **activation** | **2.5b** |
-| Destroyed-key ledger | Chain, seals, copies, reconciliation, crash safety (task 51) | Replication to the key-set backup destination; how it goes on with a new key after a break-in (ADR 0168 §4) | **2.5b** |
+| Destroyed-key ledger | Chain, seals, copies, reconciliation, crash safety (task 51) | Replication to the key-set backup destination; how it goes on with a new key after a break-in (ADR 0168 §5) | **2.5b** |
 | Backups | — | Backup tooling, the **backup inventory**, external-backup declarations, erasure verification against it | **Both.** 2.5a: operational backups of the database (under the roles, in `database-trust-boundaries.md` §10.3's order) and of object storage, designed so 2.5b adds the inventory without replacing them; **encrypted before they leave the machine** (key kept off the box) and **stored off the control server, on operator-managed off-host backup storage**, with an independently retained offsite copy (owner, #303). The storage's own protections (deletion protection, redundancy, offsite retention, capacity, monitoring) are the installation operator's, reported by Doctor as verified, operator-confirmed, known absent or unverified (ADR 0103). 2.5b: the inventory, external-backup declarations, erasure verification |
 | Restore and drills | Restore detection in the audit (task 12) and event log (task 10) | The restore procedure and drill command (ADR 0081 slice 7) | **Both.** 2.5a: a verified restore procedure for operational data, **proven onto a different machine** from the one backed up (owner, #303). 2.5b: the drill command, and restores of protected data with and without the kit |
 | Database roles | Owner and runtime roles in development, CI, and the reference deployment (ADR 0084 P1a and P1b, merged); the audit's strict form and its worker process under the sealer role (P2 and P4, implemented) | The installer provisions them, and activation refuses a superuser runtime (ADR 0084 P5) | **Both.** 2.5a: the installer provisions the owner, runtime, sealer, and backup roles (P5's §10.4 scope). 2.5b: activation records prerequisite 5. **P3 is complete** (PR #321, 2026-12-01), before the installer (ADR 0102) |
@@ -2240,7 +2240,12 @@ not merge without the hold cases:
 - a hold placed concurrently with the deletion transaction: exactly one outcome, never a destroyed
   held key;
 - a hold placed after the destruction was decided, also when the process was killed before the key was erased:
-  it is refused as too late (ADR 0168 §3);
+  it is refused as too late, and once the key is gone, or after a restore, it is told that nothing is left
+  (ADR 0168 §3);
+- another process that holds the key, and uses of it, when the deletion commits: it encrypts nothing more for
+  that person or record (ADR 0168 §4);
+- the ledger's file or its copy changed after a process verified it: no key is destroyed, and nothing is read,
+  before the copies were compared anew (ADR 0168 §2);
 - an entry this installation did not write, in any copy of the ledger: no key is destroyed for it (ADR 0168
   §2);
 - two API processes completing the same pending destruction: one ledger entry;

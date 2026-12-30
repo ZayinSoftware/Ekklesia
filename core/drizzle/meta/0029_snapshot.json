@@ -4216,7 +4216,7 @@
       "checkConstraints": {
         "ekklesia_core_key_destruction_sealed_check": {
           "name": "ekklesia_core_key_destruction_sealed_check",
-          "value": "(\"ekklesia_core_key_destruction\".\"token\" is null) = (\"ekklesia_core_key_destruction\".\"completed_at\" is not null) and (\"ekklesia_core_key_destruction\".\"sealed_target\" is null) = (\"ekklesia_core_key_destruction\".\"completed_at\" is not null) and (\"ekklesia_core_key_destruction\".\"token\" is null or \"ekklesia_core_key_destruction\".\"token\" like 'ekt1.%') and (\"ekklesia_core_key_destruction\".\"sealed_target\" is null or \"ekklesia_core_key_destruction\".\"sealed_target\" like 'ekx1.%')"
+          "value": "(\"ekklesia_core_key_destruction\".\"token\" is not null or \"ekklesia_core_key_destruction\".\"completed_at\" is not null) and (\"ekklesia_core_key_destruction\".\"sealed_target\" is null) = (\"ekklesia_core_key_destruction\".\"completed_at\" is not null) and (\"ekklesia_core_key_destruction\".\"token\" is null or \"ekklesia_core_key_destruction\".\"token\" like 'ekt1.%') and (\"ekklesia_core_key_destruction\".\"sealed_target\" is null or \"ekklesia_core_key_destruction\".\"sealed_target\" like 'ekx1.%')"
         },
         "ekklesia_core_key_destruction_state_check": {
           "name": "ekklesia_core_key_destruction_state_check",

@@ -550,10 +550,15 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
     // The domain's key, the lookup key, and four of the records' and subjects'.
     expect(keyring.held().keys).toBe(forLedger + 6);
     expect(keyring.held().reservations).toBeLessThanOrEqual(4);
-    const used = connections;
+    // Each use asks whether the person or the record was deleted, and reserves nothing more.
+    const reserved = async () =>
+      (await keyRows(site.database.runtimeUrl))
+        .map((row) => `${row.id} ${row.uses_reserved}`)
+        .sort();
+    const before = await reserved();
     const { id } = await seal(9);
     expect((await seal(9)).id).toBe(id);
-    expect(connections).toBe(used);
+    expect(await reserved()).toEqual(before);
     vi.advanceTimersByTime(KEYRING_LIMITS.keyLifetimeMs);
     expect(keyring.held()).toEqual({ keys: 0, reservations: 0 });
   });

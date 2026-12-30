@@ -14,7 +14,7 @@ CREATE TABLE "ekklesia_core_key_destruction" (
 	"decided_at" timestamp with time zone,
 	"completed_at" timestamp with time zone,
 	"keys_destroyed" integer,
-	CONSTRAINT "ekklesia_core_key_destruction_sealed_check" CHECK (("ekklesia_core_key_destruction"."token" is null) = ("ekklesia_core_key_destruction"."completed_at" is not null) and ("ekklesia_core_key_destruction"."sealed_target" is null) = ("ekklesia_core_key_destruction"."completed_at" is not null) and ("ekklesia_core_key_destruction"."token" is null or "ekklesia_core_key_destruction"."token" like 'ekt1.%') and ("ekklesia_core_key_destruction"."sealed_target" is null or "ekklesia_core_key_destruction"."sealed_target" like 'ekx1.%')),
+	CONSTRAINT "ekklesia_core_key_destruction_sealed_check" CHECK (("ekklesia_core_key_destruction"."token" is not null or "ekklesia_core_key_destruction"."completed_at" is not null) and ("ekklesia_core_key_destruction"."sealed_target" is null) = ("ekklesia_core_key_destruction"."completed_at" is not null) and ("ekklesia_core_key_destruction"."token" is null or "ekklesia_core_key_destruction"."token" like 'ekt1.%') and ("ekklesia_core_key_destruction"."sealed_target" is null or "ekklesia_core_key_destruction"."sealed_target" like 'ekx1.%')),
 	CONSTRAINT "ekklesia_core_key_destruction_state_check" CHECK (("ekklesia_core_key_destruction"."keys_destroyed" is not null) = ("ekklesia_core_key_destruction"."completed_at" is not null) and coalesce("ekklesia_core_key_destruction"."keys_destroyed", 0) >= 0 and ("ekklesia_core_key_destruction"."decided_at" is null or "ekklesia_core_key_destruction"."held_at" is null) and ("ekklesia_core_key_destruction"."completed_at" is null or "ekklesia_core_key_destruction"."decided_at" is not null))
 );
 --> statement-breakpoint

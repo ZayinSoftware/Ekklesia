@@ -152,7 +152,7 @@ export const ekklesiaCoreKey = pgTable(
  * completes the row.
  *
  * **A row never says whose keys they are**, or of which kind of record: that is sealed
- * (`destruction-seal.ts`), and gone once the row is complete.
+ * (`destruction-seal.ts`), and gone once the row is complete. Its token follows soon after.
  *
  * It is a row of its own, not a mark on the key's row, so that a deletion never holds a lock that
  * other key work waits for.
@@ -161,7 +161,8 @@ export const ekklesiaCoreKeyDestruction = pgTable(
   "ekklesia_core_key_destruction",
   {
     id: uuid("id").primaryKey(),
-    /** The same for the same data, so that it is asked for once, and gets no new key meanwhile. */
+    /** The same for the same data, so that it is asked for once, and gets no new key: until its keys
+     * are gone, and for a while after (`DELETION_REMEMBERED_MS`). */
     token: text("token"),
     /** What is destroyed, every key of one subject, one record, or one stored object, and the id of
      * the deletion that asked. */
@@ -179,7 +180,7 @@ export const ekklesiaCoreKeyDestruction = pgTable(
     uniqueIndex("ekklesia_core_key_destruction_token_uidx").on(table.token),
     check(
       "ekklesia_core_key_destruction_sealed_check",
-      sql`(${table.token} is null) = (${table.completedAt} is not null) and (${table.sealedTarget} is null) = (${table.completedAt} is not null) and (${table.token} is null or ${table.token} like 'ekt1.%') and (${table.sealedTarget} is null or ${table.sealedTarget} like 'ekx1.%')`,
+      sql`(${table.token} is not null or ${table.completedAt} is not null) and (${table.sealedTarget} is null) = (${table.completedAt} is not null) and (${table.token} is null or ${table.token} like 'ekt1.%') and (${table.sealedTarget} is null or ${table.sealedTarget} like 'ekx1.%')`,
     ),
     check(
       "ekklesia_core_key_destruction_state_check",

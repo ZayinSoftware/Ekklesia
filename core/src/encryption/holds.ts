@@ -8,14 +8,16 @@ import type { EncryptionQueryable } from "./store.js";
  * The legal hold check (ADR 0081 §8; ADR 0083 §1). Core asks it twice before it destroys a key: in the
  * deletion's own transaction, and again after that commits, when the destruction is decided.
  *
- * **Placing a hold is the other half** (ADR 0168 §3; plan task 47). Under the same lock, and before the
- * hold counts, it asks `isDestructionDecided` for the same data: when the destruction was decided, the
- * hold comes too late, and whoever places it is told so.
+ * **Placing a hold is the other half** (ADR 0168 §3; plan task 47). In its own transaction, and before the
+ * hold counts, it asks `EncryptionService.holdCoverage` for the same data, which takes the registry's lock
+ * and says what the hold can still keep. When a destruction was decided, the hold comes too late, and
+ * whoever places it is told so. When no key is left, the hold keeps nothing here: it may count only for
+ * what its owner finds in the same transaction, readable or under the domain's shared key.
  */
 export interface HoldCheck {
   /**
-   * Whether a legal hold covers this data now. Runs on `db`, inside the caller's transaction, and takes
-   * the hold registry's lock, so that a hold placed at the same moment is seen by one or the other.
+   * Whether a legal hold covers this data now. Runs on `db`, inside the caller's transaction, which holds
+   * the hold registry's lock (`lockHolds`): a hold placed at the same moment is seen by one or the other.
    */
   covers(
     db: EncryptionQueryable,

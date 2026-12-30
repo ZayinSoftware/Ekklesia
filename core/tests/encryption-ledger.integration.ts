@@ -1,30 +1,33 @@
 import { randomUUID } from "node:crypto";
-import { chmod, copyFile, readdir, readFile, writeFile } from "node:fs/promises";
+import { chmod, copyFile, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { recordEncryptionKeyDestroyed } from "../src/encryption/audit.js";
 import { encryptionKey } from "../src/encryption/cipher.js";
 import { DESTRUCTION_DOMAIN, LEDGER_FIELD } from "../src/encryption/destruction-seal.js";
-import type { HoldCheck } from "../src/encryption/index.js";
+import type {
+  DestructionTarget,
+  EncryptionService,
+  HoldCheck,
+  HoldCoverage,
+} from "../src/encryption/index.js";
 import {
   formatLedgerLines,
   LEDGER_HEADER,
   type LedgerEntry,
   type LedgerKeyEntry,
+  type LedgerSeals,
   ledgerHead,
   ledgerSeals,
   nextKeyEntry,
 } from "../src/encryption/ledger-format.js";
-import {
-  appendLedgerCopy,
-  type DestructionTarget,
-  isDestructionDecided,
-} from "../src/encryption/ledger-store.js";
+import { appendLedgerCopy } from "../src/encryption/ledger-store.js";
 import { type EncryptionQueryable, inKeyTransaction } from "../src/encryption/store.js";
 import {
   contact,
   databaseCopy,
   deletePerson,
+  deletion,
   diagnose,
   expectCopiesMatch,
   expectUnavailable,
@@ -35,6 +38,7 @@ import {
   ledgerEntries,
   ledgerFile,
   listedKeys,
+  notes,
   person,
   personal,
   reads,
@@ -66,10 +70,8 @@ afterAll(removeEncryptionInstallations, 120_000);
 
 const AT = "2026-12-27T00:00:00.000Z";
 
-/** An entry for `value`'s key, by somebody who can write to a copy and knows the format, but holds
- * no key of this installation's. It follows on from `entries` in every other way. */
-function forged(entries: readonly LedgerEntry[], value: Kept): LedgerKeyEntry {
-  return nextKeyEntry(
+const entryFor = (entries: readonly LedgerEntry[], value: Kept, seals: LedgerSeals) =>
+  nextKeyEntry(
     ledgerHead(entries),
     {
       dataClass: "personal",
@@ -79,9 +81,24 @@ function forged(entries: readonly LedgerEntry[], value: Kept): LedgerKeyEntry {
       purpose: "subject",
     },
     AT,
-    ledgerSeals(encryptionKey(Buffer.alloc(32, 9))),
+    seals,
   );
-}
+
+/** An entry for `value`'s key, by somebody who can write to a copy and knows the format, but holds
+ * no key of this installation's. It follows on from `entries` in every other way. */
+const forged = (entries: readonly LedgerEntry[], value: Kept): LedgerKeyEntry =>
+  entryFor(entries, value, ledgerSeals(encryptionKey(Buffer.alloc(32, 9))));
+
+/** `entries`, and one of this installation's own for each of `values`. */
+const extendedBy = (
+  entries: readonly LedgerEntry[],
+  values: readonly Kept[],
+  seals: LedgerSeals,
+): readonly LedgerEntry[] =>
+  values.reduce<readonly LedgerEntry[]>(
+    (chain, value) => [...chain, entryFor(chain, value, seals)],
+    entries,
+  );
 
 const inTransaction = async (
   site: Installation,
@@ -310,37 +327,176 @@ describe.sequential("an entry this installation did not write (ADR 0168 §2)", (
   });
 });
 
-/**
- * Holds as the registry will keep them (plan task 47): in the database, under one lock. Placing one asks,
- * under that lock, whether the destruction was decided.
- */
-type Placing = "placed" | "too late" | "nothing left";
+/** Somebody changes what a process verified when it started, and that goes on running. */
+describe.sequential("a ledger that changes while a process runs (ADR 0168 §2)", () => {
+  let site: Installation;
+  let ada: Kept;
+  let ben: Kept;
+  let cat: Kept;
+  let clock: number;
+  let records: unknown[];
+  let running: EncryptionService;
 
+  beforeEach(async () => {
+    site = await installation();
+    clock = Date.now();
+    records = [];
+    ada = await keep(site, "ada", personal("ada"));
+    ben = await keep(site, "ben", personal("ben"));
+    cat = await keep(site, "cat", personal("cat"));
+    await deletePerson(site, "ada");
+    running = await runningService(site, { now: () => clock, records });
+    expect(await opened(running.open(ben))).toBe("text of ben");
+  }, 120_000);
+
+  /** The file, with one digit of its first entry's key changed. It is as long as before. */
+  const changed = (text: string) =>
+    text.replace(/ key ([0-9a-f])/u, (_, digit) => ` key ${digit === "0" ? "1" : "0"}`);
+
+  /** What can happen to the host's file, and why encrypted data is then unavailable. */
+  const changes: readonly (readonly [string, string, (file: string) => Promise<void>])[] = [
+    [
+      "a character is changed",
+      "ledger-missing",
+      async (file) => writeFile(file, changed(await readFile(file, "utf8"))),
+    ],
+    [
+      "its last entry is replaced by one of the same length that somebody else wrote",
+      "ledger-altered",
+      async (file) => {
+        const entry = forged([], ada);
+        const text = LEDGER_HEADER + formatLedgerLines([entry]);
+        expect(text).toHaveLength((await readFile(file, "utf8")).length);
+        await writeFile(file, text);
+      },
+    ],
+    ["it is lost", "ledger-missing", (file) => rm(file)],
+    ["others can write to it", "provider-unavailable", (file) => chmod(file, 0o666)],
+  ];
+
+  it.each(
+    changes,
+  )("in the host's file, when %s: no key is destroyed (%s)", async (_, reason, change) => {
+    const file = ledgerFile(site);
+    const good = path.join(await privateDirectory(), "good");
+    await copyFile(file, good);
+    // The deletion is there, and the process has looked at everything a moment ago.
+    await deletePerson(site, "ben", running);
+    await change(file);
+    const found = await readFile(file, "utf8").catch(() => undefined);
+
+    expect(await refusal(running.completeDestructions())).toBe(`ENCRYPTION_UNAVAILABLE ${reason}`);
+    expect(await stateOf(site, ben)).toBe("active");
+    expect(await databaseCopy(site)).toHaveLength(1);
+    expect(await readFile(file, "utf8").catch(() => undefined)).toBe(found);
+    // It does not go on with what it held in memory either.
+    if (reason.startsWith("ledger-")) {
+      expect(await refusal(running.open(cat))).toBe(`ENCRYPTION_UNAVAILABLE ${reason}`);
+    }
+    expect(records).toHaveLength(1);
+
+    await rm(file, { force: true });
+    await copyFile(good, file);
+    await chmod(file, 0o600);
+    clock += 11_000;
+    expect((await running.completeDestructions()).destroyed.length).toBeLessThanOrEqual(1);
+    expect(await stateOf(site, ben)).toBe("destroyed");
+    expect(await opened(running.open(cat))).toBe("text of cat");
+    expect(await listedKeys(site)).toEqual([ada, ben].map(({ envelope }) => keyRef(envelope)));
+    await expectCopiesMatch(site);
+  });
+
+  it.each(
+    changes,
+  )("is noticed within minutes when nothing is destroyed: %s (%s)", async (_, reason, change) => {
+    await change(ledgerFile(site));
+    clock += 4 * 60_000;
+    expect(await opened(running.open(cat))).toBe("text of cat");
+    clock += 61_000;
+    expect(await refusal(running.open(cat))).toBe(`ENCRYPTION_UNAVAILABLE ${reason}`);
+    expect(await refusal(running.seal({ ...cat, value: "x" }))).toBe(
+      `ENCRYPTION_UNAVAILABLE ${reason}`,
+    );
+    expect(records).toHaveLength(1);
+  });
+
+  it("in the database's copy: it is mended before the next key is entered, and that is recorded", async () => {
+    await inTransaction(site, async (db) => {
+      await db.query("DELETE FROM ekklesia_core_destroyed_key");
+      await appendLedgerCopy(db, [forged([], cat)]);
+    });
+    await deletePerson(site, "ben", running);
+    expect((await running.completeDestructions()).destroyed).toEqual([keyRef(ben.envelope)]);
+    expect(await opened(running.open(cat))).toBe("text of cat");
+    expect(await listedKeys(site)).toEqual([ada, ben].map(({ envelope }) => keyRef(envelope)));
+    await expectCopiesMatch(site);
+    expect(await alterations(site)).toEqual([{ copy: "database", sequence: 1 }]);
+  });
+
+  it("erases what a newer file lists, once it finds that the file is a newer one", async () => {
+    // Another host's copy of this installation went on, and its file is put in place here.
+    const newer = extendedBy(await ledgerEntries(site), [cat], await sealsOf(site));
+    await writeFile(ledgerFile(site), LEDGER_HEADER + formatLedgerLines(newer));
+    clock += 5 * 60_000 + 1;
+    expect(await opened(running.open(ben))).toBe("text of ben");
+    expect(await stateOf(site, cat)).toBe("destroyed");
+    expect(await opened(running.open(cat))).toBe("shredded");
+    await expectCopiesMatch(site);
+  });
+
+  it("says that a key was destroyed only by what it verified, never by what a row says now", async () => {
+    const entries = await ledgerEntries(site);
+    // Rows of keys go missing: nothing but the ledger can say now what became of them.
+    await query(site.database.adminUrl, "DELETE FROM ekklesia_core_key WHERE id = ANY ($1)", [
+      [ada, ben].map(({ envelope }) => keyRef(envelope)),
+    ]);
+    const fresh = await runningService(site);
+    const missing = "ENCRYPTION_KEY_MISSING";
+    expect(await opened(fresh.open(ada))).toBe("shredded");
+    expect(await refusal(fresh.open(ben))).toBe(missing);
+
+    // Now somebody writes that Ben's key was destroyed, in every way that a row can say it.
+    await inTransaction(site, (db) => appendLedgerCopy(db, [forged(entries, ben)]));
+    expect(await refusal(fresh.open(ben))).toBe(missing);
+    await query(site.database.adminUrl, "DELETE FROM ekklesia_core_destroyed_key WHERE seq = 2");
+    await query(site.database.adminUrl, "UPDATE ekklesia_core_destroyed_key SET key_id = $1", [
+      keyRef(ben.envelope),
+    ]);
+    expect(await refusal(fresh.open(ben))).toBe(missing);
+    // Nor does an empty copy take back what is verified.
+    await query(site.database.adminUrl, "DELETE FROM ekklesia_core_destroyed_key");
+    expect(await opened(fresh.open(ada))).toBe("shredded");
+    // An entry speaks for its own domain only.
+    expect(await refusal(fresh.open({ ...ada, domain: notes }))).toBe("INTEGRITY_FAILURE");
+    // And so it stays when the next process compares the copies.
+    expect(await refusal(site.service().open(ben))).toBe(missing);
+    await expectCopiesMatch(site);
+  });
+});
+
+/**
+ * Holds as the registry will keep them (plan task 47): in the database. Placing one asks what it can still
+ * keep, which takes the registry's lock.
+ */
 function holdRegistry(site: Installation) {
-  const lock = (db: EncryptionQueryable) => db.query("SELECT pg_advisory_xact_lock(47)");
   const idOf = (target: DestructionTarget) =>
     target.kind === "subject" ? target.subject.id : target.recordId;
   const holds: HoldCheck = {
     covers: async (db, { target }) => {
-      await lock(db);
       const { rows } = await db.query("SELECT 1 FROM test_hold WHERE id = $1", [idOf(target)]);
       return rows.length > 0;
     },
   };
-  /** `keyId` is the key of what is to be held, for a registry that looks whether it is still there. */
-  const place = async (target: DestructionTarget, keyId?: string): Promise<Placing> => {
-    let answer: Placing = "too late";
+  /** Places a hold where there is something to keep, and says what it was told. */
+  const place = async (by: EncryptionService, target: DestructionTarget): Promise<HoldCoverage> => {
+    let answer: HoldCoverage | undefined;
     await inTransaction(site, async (db) => {
-      await lock(db);
-      const gone = "SELECT 1 FROM ekklesia_core_key WHERE id = $1 AND state = 'destroyed'";
-      if (keyId !== undefined && (await db.query(gone, [keyId])).rows.length > 0) {
-        answer = "nothing left";
-      } else if (!(await isDestructionDecided(db, { domain: contact, target }))) {
+      answer = await by.holdCoverage(db, { domain: contact, target });
+      if (answer === "in-time" || answer === "partly") {
         await db.query("INSERT INTO test_hold (id) VALUES ($1)", [idOf(target)]);
-        answer = "placed";
       }
     });
-    return answer;
+    return answer as HoldCoverage;
   };
   return {
     create: () =>
@@ -358,25 +514,32 @@ function holdRegistry(site: Installation) {
 describe.sequential("a hold placed while a key is being destroyed (ADR 0168 §3)", () => {
   let site: Installation;
   let registry: ReturnType<typeof holdRegistry>;
+  /** The process that places the holds: it has been running, and finishes nothing by itself. */
+  let placing: EncryptionService;
   const subject = (id: string): DestructionTarget => ({ kind: "subject", subject: person(id) });
+  const place = (target: DestructionTarget) => registry.place(placing, target);
 
   beforeAll(async () => {
     site = await installation();
     registry = holdRegistry(site);
     await registry.create();
+    placing = await runningService(site, { holds: registry.holds });
   }, 120_000);
 
   it("before it was decided: the hold counts, and nothing was entered", async () => {
     const ada = await keep(site, "ada", personal("ada"));
     const service = await runningService(site, { holds: registry.holds });
     await deletePerson(site, "ada", service);
-    expect(await registry.place(subject("ada"))).toBe("placed");
+    expect(await place(subject("ada"))).toBe("in-time");
     expect(await service.completeDestructions()).toEqual({ destroyed: [], held: 1 });
     expect(await opened(service.open(ada))).toBe("text of ada");
     expect(await listedKeys(site)).toEqual([]);
 
     await registry.release("ada");
     expect((await service.completeDestructions()).destroyed).toEqual([keyRef(ada.envelope)]);
+    // Now that it is done, the hold could keep nothing, and says so, in every process.
+    expect(await place(subject("ada"))).toBe("missing");
+    expect(await registry.place(service, subject("ada"))).toBe("missing");
   });
 
   it("after it was decided, before the ledger: the hold is told that it comes too late", async () => {
@@ -391,10 +554,10 @@ describe.sequential("a hold placed while a key is being destroyed (ADR 0168 §3)
     const before = await databaseCopy(site);
     expect(await stateOf(site, ben)).toBe("active");
 
-    expect(await registry.place(subject("ben"))).toBe("too late");
-    expect(await registry.place({ kind: "record", recordId: "ben-1" })).toBe("too late");
+    expect(await place(subject("ben"))).toBe("too-late");
+    expect(await place({ kind: "record", recordId: "ben-1" })).toBe("too-late");
     // Others can still be held, and the same person's data in another domain.
-    expect(await registry.place(subject("cat"))).toBe("placed");
+    expect(await place(subject("cat"))).toBe("in-time");
 
     await chmod(ledgerFile(site), 0o600);
     // It goes on after a restart as well, and nobody asks again whether it may.
@@ -408,6 +571,8 @@ describe.sequential("a hold placed while a key is being destroyed (ADR 0168 §3)
     for (const gone of [ben, record]) expect(await opened(next.open(gone))).toBe("shredded");
     expect(await databaseCopy(site)).toHaveLength(before.length + 2);
     await expectCopiesMatch(site);
+    expect(await place(subject("ben"))).toBe("missing");
+    expect(await place({ kind: "record", recordId: "ben-1" })).toBe("missing");
   });
 
   it("after the ledger, when the process was killed before it erased the key: too late as well", async () => {
@@ -417,8 +582,54 @@ describe.sequential("a hold placed while a key is being destroyed (ADR 0168 §3)
       expect((await listedKeys(site)).at(-1)).toBe(keyRef(dan.envelope)),
     );
     expect(await stateOf(site, dan)).toBe("active");
-    expect(await registry.place(subject("dan"))).toBe("too late");
+    expect(await place(subject("dan"))).toBe("too-late");
     expect(await opened(site.service({ holds: registry.holds }).open(dan))).toBe("shredded");
+    expect(await place(subject("dan"))).toBe("missing");
+  });
+
+  it("when one of a person's records is being destroyed: the hold keeps the rest, and says so", async () => {
+    const eve = await keep(site, "eve", personal("eve"));
+    const record = await keep(site, "eve-1", { kind: "record", subject: person("eve") });
+    const service = await runningService(site, { holds: registry.holds });
+    await deletion(site, { kind: "record", recordId: "eve-1" }, service);
+    await chmod(ledgerFile(site), 0o644);
+    expect(await refusal(service.completeDestructions())).toMatch(/^ENCRYPTION_/u);
+    expect(await place(subject("eve"))).toBe("partly");
+    await chmod(ledgerFile(site), 0o600);
+    await service.completeDestructions();
+    expect(await opened(service.open(eve))).toBe("text of eve");
+    expect(await opened(service.open(record))).toBe("shredded");
+    expect(await refusal(deletePerson(site, "eve", service))).toBe("ENCRYPTION_DESTRUCTION_HELD");
+  });
+
+  it("where no key was ever made: there is nothing that a hold on a key keeps", async () => {
+    expect(await place(subject("fay"))).toBe("missing");
+    // A deletion that covers no key is decided and completed like any other, and leaves nothing either.
+    const service = await runningService(site, { holds: registry.holds });
+    await deletePerson(site, "fay", service);
+    expect(await service.completeDestructions()).toEqual({ destroyed: [], held: 0 });
+    expect(await place(subject("fay"))).toBe("missing");
+    // What the church keeps under a shared key has none of its own.
+    await keep(site, "shared");
+    expect(await place({ kind: "record", recordId: "shared" })).toBe("missing");
+    expect(
+      await query(site.database.adminUrl, "SELECT id FROM test_hold WHERE id = 'fay'"),
+    ).toEqual([]);
+  });
+
+  it("refuses to say anything while the ledger cannot be trusted, or for nothing that has a key", async () => {
+    await keep(site, "gil", personal("gil"));
+    const good = path.join(await privateDirectory(), "good");
+    await copyFile(ledgerFile(site), good);
+    await rm(ledgerFile(site));
+    const starting = site.service({ holds: registry.holds });
+    expect(await refusal(registry.place(starting, subject("gil")))).toBe(
+      "ENCRYPTION_UNAVAILABLE ledger-missing",
+    );
+    await copyFile(good, ledgerFile(site));
+    await chmod(ledgerFile(site), 0o600);
+    expect(await refusal(place(subject("")))).toBe("ENCRYPTION_INPUT_INVALID");
+    expect(await place(subject("gil"))).toBe("in-time");
   });
 
   it("at the same moment, many times over: never both a hold that counts and a key that is gone", async () => {
@@ -435,10 +646,7 @@ describe.sequential("a hold placed while a key is being destroyed (ADR 0168 §3)
     const finishing = Promise.all(services.map((service) => service.completeDestructions()));
     const answers = new Map<string, string>();
     // From the last one on, so that the two meet on the way.
-    for (const id of [...people].reverse()) {
-      const value = kept.get(id) as Kept;
-      answers.set(id, await registry.place(subject(id), keyRef(value.envelope)));
-    }
+    for (const id of [...people].reverse()) answers.set(id, await place(subject(id)));
     await finishing;
     const outcomes = new Set<string>();
     const [service] = services;
@@ -446,12 +654,70 @@ describe.sequential("a hold placed while a key is being destroyed (ADR 0168 §3)
       const read = await opened(service?.open(kept.get(id) as Kept) as Promise<never>);
       outcomes.add(`${answers.get(id)}: ${read === "shredded" ? "destroyed" : "readable"}`);
     }
-    expect(outcomes).toContain("placed: readable");
+    expect(outcomes).toContain("in-time: readable");
     for (const outcome of outcomes) {
-      expect(["placed: readable", "too late: destroyed", "nothing left: destroyed"]).toContain(
-        outcome,
-      );
+      expect(["in-time: readable", "too-late: destroyed", "missing: destroyed"]).toContain(outcome);
     }
     expect(outcomes.size).toBeGreaterThan(1);
+  });
+});
+
+describe.sequential("a hold placed after a restore (ADR 0168 §3)", () => {
+  let site: Installation;
+  let registry: ReturnType<typeof holdRegistry>;
+  const ada: DestructionTarget = { kind: "subject", subject: person("ada") };
+
+  beforeEach(async () => {
+    site = await installation();
+    registry = holdRegistry(site);
+    await registry.create();
+  }, 120_000);
+
+  const starting = () => site.service({ holds: registry.holds });
+
+  it("to before the deletion: the key that came back is erased first, and the hold keeps nothing", async () => {
+    const value = await keep(site, "ada", personal("ada"));
+    const backup = await backUpDatabase(site);
+    await deletePerson(site, "ada");
+    await site.service().completeDestructions();
+    await backup.restore();
+    // In the restored database the key looks like any other.
+    expect(await stateOf(site, value)).toBe("active");
+    expect(await registry.place(starting(), ada)).toBe("missing");
+    expect(await stateOf(site, value)).toBe("destroyed");
+  });
+
+  it("to while the deletion waited: the same, whatever the restored database says is undecided", async () => {
+    const value = await keep(site, "ada", personal("ada"));
+    await deletePerson(site, "ada");
+    const backup = await backUpDatabase(site);
+    await site.service().completeDestructions();
+    await backup.restore();
+    expect(await registry.place(starting(), ada)).toBe("missing");
+    expect(await reads(site, value)).toBe("shredded");
+  });
+
+  it("to while a decided destruction waited: it goes on, and no hold can stop it", async () => {
+    const value = await keep(site, "ada", personal("ada"));
+    const service = await runningService(site, { holds: registry.holds });
+    await deletePerson(site, "ada", service);
+    await chmod(ledgerFile(site), 0o644);
+    expect(await refusal(service.completeDestructions())).toMatch(/^ENCRYPTION_/u);
+    await chmod(ledgerFile(site), 0o600);
+    const backup = await backUpDatabase(site);
+    await backup.restore();
+    expect(await listedKeys(site)).toEqual([]);
+    expect(await registry.place(starting(), ada)).toBe("missing");
+    expect(await listedKeys(site)).toEqual([keyRef(value.envelope)]);
+  });
+
+  it("when nothing was destroyed since: the hold is in time", async () => {
+    const value = await keep(site, "ada", personal("ada"));
+    const backup = await backUpDatabase(site);
+    await backup.restore();
+    const service = starting();
+    expect(await registry.place(service, ada)).toBe("in-time");
+    expect(await refusal(deletePerson(site, "ada", service))).toBe("ENCRYPTION_DESTRUCTION_HELD");
+    expect(await opened(service.open(value))).toBe("text of ada");
   });
 });

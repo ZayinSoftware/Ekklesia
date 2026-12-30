@@ -6,6 +6,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DESTRUCTION_DOMAIN } from "../src/encryption/destruction-seal.js";
 import {
   type DestructionTarget,
+  type EncryptionService,
   type HoldCheck,
   type KeyScope,
   startKeyDestructionWorker,
@@ -41,6 +42,7 @@ import {
   runningService,
   sealsOf,
   stateOf,
+  writingProcess,
 } from "./support/encryption-destruction.js";
 import {
   attempt,
@@ -66,6 +68,13 @@ import {
  */
 
 afterAll(removeEncryptionInstallations, 120_000);
+
+/** As if every deletion had been completed an hour before. */
+const agesDeletions = (site: Installation) =>
+  query(
+    site.database.adminUrl,
+    "UPDATE ekklesia_core_key_destruction SET completed_at = completed_at - interval '61 minutes'",
+  );
 
 describe.sequential("destroying the keys of what was deleted", () => {
   let site: Installation;
@@ -409,6 +418,15 @@ describe.sequential("destroying the keys of what was deleted", () => {
     expect(
       await query(
         site.database.adminUrl,
+        "SELECT DISTINCT token IS NULL AS forgotten, sealed_target FROM ekklesia_core_key_destruction",
+      ),
+    ).toEqual([{ forgotten: false, sealed_target: null }]);
+    // Nor does the token stay for longer than somebody may still be working with what was deleted.
+    await agesDeletions(site);
+    await asking.completeDestructions();
+    expect(
+      await query(
+        site.database.adminUrl,
         "SELECT DISTINCT token, sealed_target FROM ekklesia_core_key_destruction",
       ),
     ).toEqual([{ sealed_target: null, token: null }]);
@@ -486,6 +504,7 @@ describe.sequential("destroying the keys of what was deleted", () => {
 /** Holds as the registry will answer (plan task 47): in the database, read in the caller's own
  * transaction. */
 const heldForNow: HoldCheck = { covers: async () => true };
+const noHolds: HoldCheck = { covers: async () => false };
 
 describe.sequential("legal holds (ADR 0083 §1)", () => {
   let site: Installation;
@@ -531,6 +550,134 @@ describe.sequential("legal holds (ADR 0083 §1)", () => {
     expect(await opened(service.open(ben))).toBe("shredded");
     expect((await diagnose(site)).destructions).toEqual({ held: 0, overdue: 0, pending: 0 });
   });
+});
+
+describe.sequential("what a process still holds when another deletes (ADR 0168 §4)", () => {
+  let site: Installation;
+
+  beforeAll(async () => {
+    site = await installation();
+  }, 120_000);
+
+  const writing = (service: EncryptionService, id: string, scope: KeyScope = personal(id)) =>
+    refusal(
+      service.seal({ domain: contact, field: "text", recordId: `${id}-new`, scope, value: "x" }),
+    );
+  const keysOf = async (id: string) =>
+    query(site.database.adminUrl, "SELECT state FROM ekklesia_core_key WHERE subject_id = $1", [
+      id,
+    ]);
+
+  it("encrypts nothing more under it, from the moment the deletion commits", async () => {
+    const holding = await runningService(site, { holds: heldForNow });
+    const deleting = await runningService(site, { holds: noHolds });
+    const record: KeyScope = { kind: "record", subject: person("ada") };
+    expect(await writing(holding, "ada")).toBe("accepted");
+    expect(await writing(holding, "ada", record)).toBe("accepted");
+    expect(await writing(holding, "ben")).toBe("accepted");
+    const ada = await keep(site, "ada", personal("ada"));
+    // A deletion that rolls back is none.
+    const client = await site.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await deleting.requestDestruction(client, {
+        deletionId: randomUUID(),
+        domain: contact,
+        target: { kind: "subject", subject: person("ada") },
+      });
+      expect(await writing(holding, "ada")).toBe("accepted");
+      await client.query("ROLLBACK");
+    } finally {
+      client.release();
+    }
+    expect(await writing(holding, "ada")).toBe("accepted");
+
+    await deletePerson(site, "ada", deleting);
+    // The keys are still there: a hold may yet keep them. They are only read with.
+    expect(await writing(holding, "ada")).toBe("ENCRYPTION_KEY_DESTROYED");
+    expect(await writing(holding, "ada", record)).toBe("ENCRYPTION_KEY_DESTROYED");
+    expect(await opened(holding.open(ada))).toBe("text of ada");
+    expect(await writing(holding, "ben")).toBe("accepted");
+
+    await deleting.completeDestructions();
+    for (const service of [holding, deleting, site.service()]) {
+      expect(await writing(service, "ada")).toBe("ENCRYPTION_KEY_DESTROYED");
+      expect(await writing(service, "ada", record)).toBe("ENCRYPTION_KEY_DESTROYED");
+    }
+    // Nobody made a key for a person who is gone.
+    expect(await keysOf("ada")).toEqual([]);
+    expect(await keysOf("ben")).toHaveLength(1);
+  });
+
+  it("forgets a destroyed key it held when it next wanted to encrypt with it", async () => {
+    const holding = await runningService(site);
+    const deleting = await runningService(site);
+    const cat = await keep(site, "cat", personal("cat"));
+    expect(await writing(holding, "cat")).toBe("accepted");
+    await deletePerson(site, "cat", deleting);
+    await deleting.completeDestructions();
+    expect(await writing(holding, "cat")).toBe("ENCRYPTION_KEY_DESTROYED");
+    expect(await opened(holding.open(cat))).toBe("shredded");
+  });
+
+  it("asks about everything at once, and refuses only what was deleted", async () => {
+    const holding = await runningService(site);
+    const people = Array.from({ length: 40 }, (_, index) => `many-${index}`);
+    for (const id of people) expect(await writing(holding, id)).toBe("accepted");
+    const gone = people.filter((_, index) => index % 4 === 0);
+    const deleting = await runningService(site);
+    for (const id of gone) await deletePerson(site, id, deleting);
+    // Some of their keys are destroyed already, and some deletions only committed.
+    await deleting.completeDestructions();
+    const late = people.filter((_, index) => index % 4 === 1);
+    for (const id of late) await deletePerson(site, id, deleting);
+    const answers = await Promise.all(people.map((id) => writing(holding, id)));
+    expect(answers).toEqual(
+      people.map((id) =>
+        gone.includes(id) || late.includes(id) ? "ENCRYPTION_KEY_DESTROYED" : "accepted",
+      ),
+    );
+    await deleting.completeDestructions();
+  });
+
+  it("can write about the same id anew once the deletion is forgotten, under a new key", async () => {
+    const service = await runningService(site);
+    const old = await keep(site, "dan", personal("dan"));
+    await deletePerson(site, "dan", service);
+    await service.completeDestructions();
+    await agesDeletions(site);
+    expect(await writing(service, "dan")).toBe("ENCRYPTION_KEY_DESTROYED");
+    await service.completeDestructions();
+    const again = await keep(site, "dan", personal("dan"));
+    expect(keyRef(again.envelope)).not.toBe(keyRef(old.envelope));
+    expect(await reads(site, again)).toBe("text of dan");
+    expect(await reads(site, old)).toBe("shredded");
+    // And the next deletion is one of its own.
+    await deletePerson(site, "dan", service);
+    await service.completeDestructions();
+    expect(await reads(site, again)).toBe("shredded");
+  });
+
+  it("holds for processes that go on writing while the person is deleted", async () => {
+    const eve = await keep(site, "eve", personal("eve"));
+    const writers = [1, 2, 3].map(() => writingProcess(site, "eve"));
+    await Promise.all(writers.map(({ warm }) => warm));
+    const deleting = await runningService(site);
+    await deletePerson(site, "eve", deleting);
+    const committed = Date.now();
+    await deleting.completeDestructions();
+    for (const { ended } of writers) {
+      const { accepted, envelopes, refused } = await ended;
+      expect(refused.code).toBe("ENCRYPTION_KEY_DESTROYED");
+      expect(accepted.length).toBeGreaterThan(0);
+      // Whatever began after the deletion had committed was refused.
+      expect(accepted.filter((began) => began > committed)).toEqual([]);
+      // And what began before is as unreadable as everything else about that person.
+      expect(new Set(envelopes.map(keyRef))).toEqual(new Set([keyRef(eve.envelope)]));
+    }
+    expect(await reads(site, eve)).toBe("shredded");
+    expect(await keysOf("eve")).toEqual([]);
+  }, 90_000);
 });
 
 describe.sequential("a deletion and what finishes deletions, at the same time", () => {
@@ -777,16 +924,15 @@ describe.sequential("restoring a backup (ADR 0081 §9)", () => {
     await running.completeDestructions();
     await copyFile(old, ledgerFile(site));
     await deletePerson(site, "cat", running);
-    expect(await refusal(running.completeDestructions())).toBe(
-      "ENCRYPTION_UNAVAILABLE ledger-behind",
-    );
-    // Nothing was erased on a ledger that forgot something.
-    expect(await stateOf(site, cat)).toBe("active");
     expect(await listedKeys(site)).toHaveLength(1);
-    // Its next pass compares the copies again, which mends the file, and finishes.
-    expect(await running.completeDestructions()).toEqual({ destroyed: [], held: 0 });
+    // It compares the copies again before it enters anything, which mends the file first.
+    expect(await running.completeDestructions()).toEqual({
+      destroyed: [keyRef(cat.envelope)],
+      held: 0,
+    });
     expect(await opened(running.open(cat))).toBe("shredded");
-    expect(await listedKeys(site)).toHaveLength(3);
+    expect(await listedKeys(site)).toEqual([ada, ben, cat].map(({ envelope }) => keyRef(envelope)));
+    await expectCopiesMatch(site);
   });
 
   it("serves nothing encrypted when the ledger's file is lost, until its copy is given", async () => {

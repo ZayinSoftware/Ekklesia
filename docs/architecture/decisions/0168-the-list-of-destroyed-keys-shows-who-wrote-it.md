@@ -6,9 +6,11 @@
 - Decides what [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) §8 asks for before task 51.
 - Amends:
   - [0081](0081-encryption-keys-deletion-and-retention.md) §9, *The destroyed-key ledger* and *Integrity and
-    rollback protection*: every entry carries a seal (§1), and only entries whose seal verifies count (§2);
+    rollback protection*: every entry carries a seal (§1), only entries whose seal verifies count, and the
+    copies are compared again while Core runs, not only when it starts (§2);
   - [0083](0083-two-phase-key-destruction-and-rules-before-activation.md) §1, step 2: the second look at
-    legal holds becomes a decision that is saved by itself, before the ledger's entry (§3).
+    legal holds becomes a decision that is saved by itself, before the ledger's entry (§3); and nothing new
+    is encrypted for deleted data, also not by a process that still holds the key (§4).
 - Leaves unchanged: where the copies are, that the longest one wins, that a lost, shortened or forked ledger
   makes encrypted data unavailable until an operator acts (0081 §9), and that nothing is destroyed for a
   deletion that did not commit (0083 §1).
@@ -61,6 +63,13 @@ the audit (`encryption.ledger.altered`), with which copy and the last entry that
 - **Without the ledger's key, no entry can be checked.** Then the ledger reads as lost (`ledger-missing`), as
   when its file is. No process makes a new key by itself. Accepting the loss, on the host and recorded, makes
   one and starts a new ledger.
+- **Nothing is believed only because it was verified once.** Core reads the host's file and the database's
+  copy again, whole, right before it enters a key, and at least every five minutes while it runs. If either
+  isn't, byte for byte, what it verified before, everything is compared anew, as at a start. Until the
+  copies can be trusted again, no key is destroyed and nothing encrypted is read.
+- **Only verified entries say that a key was destroyed.** Where a value's key is missing from the database,
+  Core says "destroyed" on the word of such an entry for that very key and its domain, and otherwise that the
+  key is missing. What a row in the database's copy says by itself counts for nothing.
 - A seal says who wrote an entry. It doesn't say that the list is **complete**. For that, 0081 §9's rules stay
   as they are: the copies outside the database, and a head kept elsewhere. Whatever brings a database back uses
   both, and trusts no copy because of where it came from.
@@ -75,17 +84,42 @@ After the deletion has committed (0083 §1, step 2):
 2. **Destroy.** Only then does it write the ledger's entries, flush them, and erase the keys. A process that
    stops in between is followed by one that goes on from here, and doesn't ask again.
 
-**Placing a hold** takes the same lock and asks for the same data whether its destruction was decided. If it was, the
-hold comes too late for that data, and whoever places it is told so. If it wasn't, the hold counts, and the
-key stays. So there is never both a hold that was accepted and a key that is gone. Task 47's registry has to do
-this, and may not merge without the tests for it.
+**Placing a hold** takes the same lock and asks, in the transaction that saves the hold, what it can still keep:
+
+| Answer | When | Then |
+| --- | --- | --- |
+| In time | Every key that protects the data is there, and none is being destroyed | The hold counts, and the keys stay |
+| Partly | The destruction of some was decided, as of one record of a person | The hold keeps the rest, and whoever places it is told what it doesn't |
+| Too late | The destruction of all of them was decided | The hold keeps nothing, and whoever places it is told so |
+| Missing | No key protects the data: it was destroyed, or there never was one | The same. The hold may count only for what the data's owner finds in that same transaction, readable or under a key shared by the domain |
+
+- So there is never both a hold that was accepted and a key that is gone, however long ago it went.
+- Core can't tell why a key is missing, and doesn't pretend to. Nothing it keeps says whose a destroyed key was.
+- **After a restore** the ledger is applied first, and only then is the question answered. A key that a backup
+  brought back is no key that a hold can keep.
+- Task 47's registry has to do this, and may not merge without the tests for it.
 
 **The decision is the one place where something else can still stop a destruction.** A rule that wants
 somebody's agreement before data is destroyed for good asks there, and not later.
 [0160](0160-people-and-roster-come-first-on-the-way-to-0-3-0.md) §8 names the governance decision (0162) as
 the first that may add one. This decision adds none.
 
-### 4. What this does not do
+### 4. Nothing new is encrypted past a deletion
+
+- **From the moment a deletion commits, nothing new is encrypted for what it covers**, in any process. A process
+  may hold the key in memory, and uses of it that it reserved before. So before every use of a key that belongs
+  to one person, one record, or one file, it asks the database whether a deletion covers it and whether the key
+  still exists.
+- **This goes on for at least an hour after the keys are destroyed**, which is far longer than a request runs or a key
+  stays in memory. So nobody who was still working with the data makes a new key for it. For that long, the
+  deletion's row keeps the keyed token that such a request is recognized by, and nothing else about the data.
+- After that hour the same id can be written about anew, under a new key. A church may erase what it noted
+  about somebody who stays, and note something later. The old key stays destroyed.
+- What was encrypted just before the deletion committed, and stored just after, is under a key that the
+  deletion destroys.
+- Keys that a whole domain shares belong to nobody's deletion, and are not asked about.
+
+### 5. What this does not do
 
 - Whatever runs inside the API's process can use the installation's keys (0081 §12), and so can make a seal.
 - After a break-in in which the root key may have been read, a seal made since then proves nothing. How the
@@ -106,7 +140,10 @@ the first that may add one. This decision adds none.
 - A backup from before the loss of the ledger's key was accepted (§2) holds the key from before that. It reads
   the newer ledger as altered, and starting again there would leave out every destruction since. So a restore must
   never offer a moment from before the ledger was started again.
-- Destroying a key takes one more transaction. It still ends within the worker's next pass.
+- Destroying a key takes one more transaction, and reads the whole ledger again. It still ends within the
+  worker's next pass.
+- Encrypting something for one person or record takes a question to the database each time, some
+  milliseconds. Values that are encrypted together are asked about together. Reading takes none.
 
 ## Alternatives considered
 
@@ -119,5 +156,10 @@ the first that may add one. This decision adds none.
   deleted data is readable, or nothing is.
 - **Look at the holds once more after the ledger's entry.** Not chosen: entries are never taken back, so a hold
   found then would come too late anyway, and could no longer be told so.
+- **Refuse new values for a deleted id for good.** Not chosen: the token would then have to stay for ever, and
+  would show whoever holds the keys that this very person was deleted. It would also refuse what is written
+  rightly later about somebody who stayed.
+- **Keep who a hold came too late for.** A hold could then be told "destroyed" instead of "missing". Not
+  chosen for the same reason: the list says what was destroyed, and never whose it was.
 - **Keep the check and the erasure in one transaction.** The file isn't part of a transaction. A hold placed
   after the entry was flushed would be accepted, and the next start would destroy the key.

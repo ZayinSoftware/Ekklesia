@@ -1,3 +1,4 @@
+import type { Hash } from "node:crypto";
 import type { EncryptionDomain, EncryptionSubject } from "./domains.js";
 import {
   type LedgerEntry,
@@ -20,12 +21,20 @@ import type { EncryptionQueryable } from "./store.js";
 export const LEDGER_LOCK_NAMESPACE = 1_500_000_016;
 export const LEDGER_LOCK_KEY = 1;
 
+/** The legal hold registry's: whoever looks at the holds before a destruction, and whoever places one. */
+export const HOLD_LOCK_NAMESPACE = 1_500_000_017;
+export const HOLD_LOCK_KEY = 1;
+
+const LOCK = "SELECT pg_advisory_xact_lock($1::integer, $2::integer)";
+
 /** Held until the transaction ends. */
 export async function lockLedger(db: EncryptionQueryable): Promise<void> {
-  await db.query("SELECT pg_advisory_xact_lock($1::integer, $2::integer)", [
-    LEDGER_LOCK_NAMESPACE,
-    LEDGER_LOCK_KEY,
-  ]);
+  await db.query(LOCK, [LEDGER_LOCK_NAMESPACE, LEDGER_LOCK_KEY]);
+}
+
+/** Held until the transaction ends. */
+export async function lockHolds(db: EncryptionQueryable): Promise<void> {
+  await db.query(LOCK, [HOLD_LOCK_NAMESPACE, HOLD_LOCK_KEY]);
 }
 
 /** The database's copy, checked. It never counts as missing: an empty one is a copy with no entry. */
@@ -53,12 +62,20 @@ export async function readLedgerCopy(
   );
 }
 
-/** The newest entry the database's copy has, or 0. */
-export async function readLedgerCopyLength(db: EncryptionQueryable): Promise<number> {
+/** SHA-256, in hex, of everything the database's copy holds, the columns beside an entry included. */
+export async function readLedgerCopyDigest(db: EncryptionQueryable): Promise<string> {
   const { rows } = await db.query(
-    "SELECT coalesce(max(seq), 0) AS seq FROM ekklesia_core_destroyed_key",
+    "SELECT encode(sha256(convert_to(coalesce(string_agg(seq || ' ' || coalesce(key_id::text, '-') || ' ' || entry || E'\\n', '' ORDER BY seq), ''), 'UTF8')), 'hex') AS digest FROM ekklesia_core_destroyed_key",
   );
-  return Number(rows[0]?.seq ?? 0);
+  return rows[0]?.digest as string;
+}
+
+/** Goes on with the same digest for a copy that holds `entries` as well. */
+export function digestLedgerCopy(hash: Hash, entries: readonly LedgerEntry[]): Hash {
+  for (const entry of entries) {
+    hash.update(`${entry.seq} ${entry.kind === "key" ? entry.keyId : "-"} ${entry.line}\n`);
+  }
+  return hash;
 }
 
 /** The entry one audit record carries, or `undefined` for a record that does not hold a whole one. */
@@ -148,20 +165,6 @@ export async function eraseKeys(
   return rows.map((row) => row.id as string);
 }
 
-/** The ledger's entry for a key that has no row here at all. */
-export async function readLedgerCopyEntry(
-  db: EncryptionQueryable,
-  keyId: string,
-): Promise<LedgerKeyEntry | undefined> {
-  const { rows } = await db.query(
-    "SELECT entry FROM ekklesia_core_destroyed_key WHERE key_id = $1 LIMIT 1",
-    [keyId],
-  );
-  if (rows[0] === undefined) return undefined;
-  const entry = parseLedgerLine(rows[0].entry as string);
-  return entry?.kind === "key" ? entry : undefined;
-}
-
 /** What a deletion destroys the keys of. */
 export type DestructionTarget =
   | { readonly kind: "subject"; readonly subject: EncryptionSubject }
@@ -229,7 +232,7 @@ export async function holdDestruction(db: EncryptionQueryable, id: string): Prom
 }
 
 /** Decides a destruction, for good, and marks the keys it covers, so that whoever places a hold on
- * anything they protect finds that out (`isDestructionDecided`). */
+ * anything they protect finds that out (`readHoldCoverage`). */
 export async function decideDestruction(
   db: EncryptionQueryable,
   id: string,
@@ -245,28 +248,59 @@ export async function decideDestruction(
   );
 }
 
-/** Completes a destruction. Its row then holds nothing of whose keys they were, not even sealed. */
+/**
+ * Completes a destruction. What was destroyed is gone from its row at once, sealed as it was. The token
+ * stays for `DELETION_REMEMBERED_MS`: whoever was still working with the data gets no new key for it.
+ */
 export async function completeDestruction(
   db: EncryptionQueryable,
   id: string,
   keysDestroyed: number,
 ): Promise<void> {
   await db.query(
-    "UPDATE ekklesia_core_key_destruction SET completed_at = now(), keys_destroyed = $2, held_at = NULL, token = NULL, sealed_target = NULL WHERE id = $1",
+    "UPDATE ekklesia_core_key_destruction SET completed_at = now(), keys_destroyed = $2, held_at = NULL, sealed_target = NULL WHERE id = $1",
     [id, keysDestroyed],
   );
 }
 
-/** Whether a committed deletion covers any of these, by their tokens. */
-export async function isDestructionPending(
+/**
+ * How long a deletion is remembered after its keys were destroyed: far longer than a request runs, or a
+ * key stays in a process's memory (`KEYRING_LIMITS`). After that nothing says any more that it was
+ * asked for, and the same id could be written about anew, under a new key.
+ */
+export const DELETION_REMEMBERED_MS = 60 * 60_000;
+
+/** Forgets the deletions whose keys were destroyed longer ago than that. */
+export async function forgetDeletions(db: EncryptionQueryable): Promise<void> {
+  await db.query(
+    "UPDATE ekklesia_core_key_destruction SET token = NULL WHERE token IS NOT NULL AND completed_at < now() - $1::bigint * interval '1 millisecond'",
+    [DELETION_REMEMBERED_MS],
+  );
+}
+
+export interface EncryptionBoundary {
+  /** Of the tokens asked for, those of a committed deletion. */
+  readonly deleted: ReadonlySet<string>;
+  /** Of the keys asked for, those that still exist. */
+  readonly existing: ReadonlySet<string>;
+}
+
+/** What new values may not be encrypted for, or under, any more. One statement, so that a destruction
+ * that completes meanwhile is seen by its token or by its key. */
+export async function readEncryptionBoundary(
   db: EncryptionQueryable,
   tokens: readonly string[],
-): Promise<boolean> {
+  keyIds: readonly string[] = [],
+): Promise<EncryptionBoundary> {
   const { rows } = await db.query(
-    "SELECT EXISTS (SELECT 1 FROM ekklesia_core_key_destruction WHERE token = ANY ($1::text[])) AS pending",
-    [tokens],
+    `SELECT ARRAY(SELECT token FROM ekklesia_core_key_destruction WHERE token = ANY ($1::text[])) AS deleted,
+            ARRAY(SELECT id::text FROM ekklesia_core_key WHERE id = ANY ($2::uuid[]) AND state <> 'destroyed') AS existing`,
+    [tokens, keyIds],
   );
-  return rows[0]?.pending === true;
+  return Object.freeze({
+    deleted: new Set(rows[0]?.deleted as string[]),
+    existing: new Set(rows[0]?.existing as string[]),
+  });
 }
 
 export interface DestructionCounts {
@@ -328,18 +362,29 @@ export async function readKeysToDestroy(
 }
 
 /**
- * Whether the destruction of a key that protects this data was decided already (ADR 0168 §3). Whoever
- * places a legal hold asks this **after** taking the hold registry's lock and before the hold counts: if
- * so, the hold comes too late, and says so instead of promising anything.
+ * What a legal hold placed now would still keep (ADR 0168 §3):
+ *
+ * - `in-time`: every key that protects this data is here, and none is being destroyed;
+ * - `partly`: some are, and the destruction of others was decided: the hold keeps the rest;
+ * - `too-late`: the destruction of all of them was decided;
+ * - `missing`: no key protects this data. It was destroyed, or there never was one. Core cannot tell
+ *   which, because nothing it keeps says whose a destroyed key was.
  */
-export async function isDestructionDecided(
+export type HoldCoverage = "in-time" | "partly" | "too-late" | "missing";
+
+/** The transaction holds the hold registry's lock, so no destruction is decided meanwhile. */
+export async function readHoldCoverage(
   db: EncryptionQueryable,
   data: { readonly domain: EncryptionDomain; readonly target: DestructionTarget },
-): Promise<boolean> {
+): Promise<HoldCoverage> {
   const { condition, values } = keysOf(data.domain, data.target);
   const { rows } = await db.query(
-    `SELECT EXISTS (SELECT 1 FROM ekklesia_core_key WHERE ${condition} AND destroying_at IS NOT NULL) AS decided`,
+    `SELECT count(*)::integer AS keys, count(destroying_at)::integer AS decided FROM ekklesia_core_key WHERE ${condition}`,
     [...values],
   );
-  return rows[0]?.decided === true;
+  const keys = Number(rows[0]?.keys ?? 0);
+  const decided = Number(rows[0]?.decided ?? 0);
+  if (keys === 0) return "missing";
+  if (decided === 0) return "in-time";
+  return decided === keys ? "too-late" : "partly";
 }

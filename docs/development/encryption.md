@@ -236,20 +236,35 @@ await encryption.completeDestructions();
    then erases the key. Its row stays as a tombstone that names no person and no record.
 
 If the process stops anywhere in between, the API's worker finishes within a minute, and any process
-finishes at its first use of a key, before it reads anything. From the moment the deletion commits,
-nothing new is encrypted for what was deleted.
+finishes at its first use of a key, before it reads anything.
 
-**A legal hold is in time until the decision, and never after it** (ADR 0168 §3). Whoever places one takes the
-hold registry's lock and asks `isDestructionDecided` for the same data. If the answer is no, the hold counts and
-the key stays until it is released. If it is yes, the hold comes too late, and has to say so. The registry is plan
-task 47; until then only the tests place holds.
+**From the moment the deletion commits, nothing new is encrypted for what was deleted** (ADR 0168 §4), in any
+process: `ENCRYPTION_KEY_DESTROYED`. So sealing something for one person, record, or object asks the database
+each time, also when the key is in memory; that takes some milliseconds. Seal the values of one form
+together, with `Promise.all`: they are asked about in one statement. The refusal lasts for at least an hour
+after the keys are gone, so that nobody still at work with the data makes a new key for it. After that, the
+same id can be written about anew.
+
+**A legal hold is in time until the decision, and never after it** (ADR 0168 §3). Whoever places one asks
+`holdCoverage` for the same data, in the transaction that saves the hold. It takes the hold registry's lock,
+which every destruction is decided under, and says what the hold can still keep:
+
+| Answer | Meaning |
+| --- | --- |
+| `in-time` | Everything. The keys stay until the hold is released |
+| `partly` | Some of the keys: the destruction of others was decided. Say so |
+| `too-late` | Nothing: the destruction of every key was decided. Say so |
+| `missing` | No key protects this data: it was destroyed, or there never was one. The hold may count only for what the data's owner finds in the same transaction, readable or under the domain's shared key |
+
+It is refused while encrypted data is unavailable, because then nobody can tell. The registry is plan task 47;
+until then only the tests place holds.
 
 **What waits says nothing of whose it is.** A hold can keep a request for years, in every backup. Its row
 shows that something waits, since when, and whether it is held; what is to be destroyed and the
 deletion's id are sealed, under a key of Core's own. A token takes the place of the target, so that the
-same thing is asked for once and gets no new key meanwhile. Once the keys are gone, both are too. If a
-row was changed, or its key is damaged, nobody can say whose keys must go: then nothing encrypted is
-read (`key-corrupt`).
+same thing is asked for once and gets no new key. What was sealed goes with the keys; the token follows
+about an hour later. If a row was changed, or its key is damaged, nobody can say whose keys must go: then
+nothing encrypted is read (`key-corrupt`).
 
 **PostgreSQL's own statistics hold none of it.** `ANALYZE` copies sample values of each column into a
 table that only a superuser can clear, and a copy of the database's files contains it. So a column with
@@ -259,7 +274,7 @@ and `wrapped_…`, and for the `token` beside one.
 
 A subject's destruction covers that subject's keys **in one domain**: a deletion asks once for each
 domain that holds data about them. Another API process may keep a destroyed key in its memory for up to
-five minutes.
+five minutes, and can read with it for that long, but never encrypt.
 
 ### The ledger of destroyed keys
 
@@ -285,6 +300,15 @@ it compares them:**
 | `ledger-forked`: two copies disagree | Encrypted data is unavailable |
 | `ledger-altered`: the file holds an entry this installation did not write | Encrypted data is unavailable |
 | The database's copy, or an audit record, holds such an entry | It is left out. The copy is replaced, and Doctor warns |
+
+**It does so again while it runs.** Right before it enters a key, and whenever it looks at the root key
+again, which is at least every five minutes while it is used, it reads the file and the database's copy once
+more. If a byte differs from what it verified, it compares everything anew before it goes on. So a file that
+is lost or changed under a running API makes encrypted data unavailable within minutes, and no key is
+destroyed on its word.
+
+Where a value's key has no row in the database, `open` says `SHREDDED` only when an entry that this process
+verified lists that very key, and `ENCRYPTION_KEY_MISSING` otherwise.
 
 An operator goes on from the four that have a name, on the host:
 

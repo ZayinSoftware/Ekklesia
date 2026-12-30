@@ -19,6 +19,7 @@ import { type HoldCheck, holdsNotRegistered } from "./holds.js";
 import type { ConnectEncryptionKeys } from "./key-connection.js";
 import { createKeyring, type Keyring, type KeyringLimits } from "./keyring.js";
 import type { LedgerFile } from "./ledger-file.js";
+import type { HoldCoverage } from "./ledger-store.js";
 import { lookupToken, normalizeLookupValue } from "./lookup.js";
 import { Protected, SHREDDED, type Shredded } from "./protected.js";
 import type { EncryptionKeyProvider } from "./provider.js";
@@ -119,6 +120,15 @@ export interface EncryptionService {
   requestDestruction(transaction: EncryptionQueryable, request: DestructionRequest): Promise<void>;
   /** Destroys the keys of every deletion that has committed and that no legal hold covers. */
   completeDestructions(): Promise<DestructionPass>;
+  /**
+   * What a legal hold still keeps when it is placed **in this transaction** (ADR 0168 §3), which holds the
+   * hold registry's lock from here to its end: no destruction is decided meanwhile. Only `in-time` means
+   * that everything is kept. Refused while encrypted data is unavailable: then nobody can tell.
+   */
+  holdCoverage(
+    transaction: EncryptionQueryable,
+    data: Pick<DestructionRequest, "domain" | "target">,
+  ): Promise<HoldCoverage>;
   /** Whether encrypted data can be read and written now, and if not, why. Never throws. */
   status(): Promise<EncryptionStatus>;
   /** As `status`, and tries every domain's key against its check value (ADR 0081 §3). A damaged one
@@ -277,6 +287,7 @@ export function createEncryptionService(options: EncryptionServiceOptions): Encr
 
     requestDestruction: keyring.requestDestruction,
     completeDestructions: keyring.completeDestructions,
+    holdCoverage: keyring.holdCoverage,
 
     async status(): Promise<EncryptionStatus> {
       try {

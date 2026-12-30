@@ -24,6 +24,7 @@ export type EncryptionKeyFileErrorCode =
   | "ENCRYPTION_KEY_DIRECTORY_INVALID"
   | "ENCRYPTION_KEY_DIRECTORY_MISSING"
   | "ENCRYPTION_KEY_DIRECTORY_UNSAFE"
+  | "ENCRYPTION_LEDGER_CHANGED"
   | "ENCRYPTION_LEDGER_UNREADABLE"
   | "ENCRYPTION_LEDGER_UNSAFE"
   | "ENCRYPTION_LEDGER_UNWRITABLE"
@@ -38,6 +39,8 @@ const messages: Readonly<Record<EncryptionKeyFileErrorCode, string>> = Object.fr
     "The encryption key directory does not exist or cannot be opened.",
   ENCRYPTION_KEY_DIRECTORY_UNSAFE:
     "The encryption key directory must be a directory owned by the user this process runs as, mode 700.",
+  ENCRYPTION_LEDGER_CHANGED:
+    "The destroyed-key ledger is not what was verified a moment ago, so nothing was written to it.",
   ENCRYPTION_LEDGER_UNREADABLE: "The destroyed-key ledger cannot be read.",
   ENCRYPTION_LEDGER_UNSAFE:
     "The destroyed-key ledger must be a regular file owned by the user this process runs as, mode 600.",

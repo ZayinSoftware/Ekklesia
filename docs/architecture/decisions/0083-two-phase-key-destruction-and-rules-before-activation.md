@@ -4,7 +4,8 @@
 - Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
   activation also needs the entries' copy off the server, and a drill that recovered entries from it.
 - Amended by [0168](0168-the-list-of-destroyed-keys-shows-who-wrote-it.md) (2026-12-30): §1, step 2: the second
-  look at holds is a decision, saved before the ledger's entry.
+  look at holds is a decision, saved before the ledger's entry; and nothing new is encrypted for what was
+  deleted, also not by a process that still holds the key.
 - Date: 2026-11-12
 - Amends:
   - [0081](0081-encryption-keys-deletion-and-retention.md) §9, *Ordering*: key destruction is two-phase
