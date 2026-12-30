@@ -100,7 +100,8 @@ and for hosting it isn't, so both stay closed until there is an answer.
 
 **An unusually curious account.** Nobody reads a million entries. A fixed rule could tell those responsible when
 one account opens many more people's details than its work ever needs, for example 200 in an hour. PRINCIPLES
-§17A wants such a rule to be readable, not a guess. FDPIC's advice is that logs aren't there to watch employees.
+§17A wants such a rule to be readable, not a guess. The history isn't there to watch
+employees.
 Recommended: only the count, only above a limit the church knows, and to the people responsible for
 safeguarding or administration. It fits ADR 0080's alerts (task 45). Left open in §17.
 
@@ -236,8 +237,8 @@ asked ─► who is it? ─► each module answers ─► someone looks it over 
 
 | Kind | What happens |
 | --- | --- |
-| **A copy** | A readable file and a file for other software, by kind of record, with why each is held, how long, who gets it, and the history of openings. 30 days (FADP Art. 25(7), DPO Art. 18) |
-| **A correction** | Goes to where the field is edited. If the church disagrees, the person's objection is noted beside it (FADP Art. 32(3)) |
+| **A copy** | A readable file and a file for other software, by kind of record, with why each is held, how long, who gets it, and the history of openings. Within 30 days |
+| **A correction** | Goes to where the field is edited. If the church disagrees, the person's objection is noted beside it |
 | **Erasure** | Each module erases, or says which rule keeps what until when. Ekklesia shows ADR 0081's three steps: asked, deleted, erased |
 | **Restriction or objection** | The person's record is marked. Modules stop optional use: messages, directories, statistics. Safeguarding and legal duties go on, and the answer says so |
 | **Withdrawing consent** | Works at once, without a request (0150) |
@@ -398,8 +399,8 @@ contact can, and the entry is made on the way. What protects the person who repo
 see in a history that a report exists.
 
 **A conflict that stays:** a person under suspicion may ask what is held about them. The law may let the church
-withhold it, but may also ask it to say that something is withheld (FADP Art. 26). Only a lawyer can say how that is
-worded without warning them.
+withhold it, but may also ask it to say that something is withheld. How that is worded without warning them belongs to
+the safeguarding design, and somebody who knows the church's law looks at it (0166 §3).
 
 ## 11. Hosting (outline of ADR 0158)
 
@@ -470,7 +471,7 @@ too, with Microsoft as "whoever runs the server".
 **Money:** hosting may cost what machines, storage and work cost. B, C or D is never "the secure plan". If it exists,
 it is how hosting works.
 
-**In law,** Ekklesia would then be the church's processor (FADP Art. 9): a contract, sub-processors only with the
+**Towards the church,** Ekklesia would then be a processor: a contract, sub-processors only with the
 church's agreement, breaches reported to the church at once, its own list of processing, and its own logs.
 
 ## 12. Ekklesia Lite
@@ -495,11 +496,11 @@ in DESIGN with its first part, in this order:
 
 1. **Requests.** Who asked for what, what is still missing, until when.
 2. **What we hold, and why.** From the modules' declarations: kinds of information, purpose, how long. It is the
-   basis for the church's list of processing (FADP Art. 12) and its privacy notice.
+   basis for the church's list of processing and its privacy notice.
 3. **Who else gets it.** The outside connections.
 4. **How well it is protected.** Below.
-5. Later, if churches need them: notes on an incident with the facts a report needs (DPO Art. 15), and the facts for
-   an impact assessment (FADP Art. 22). Ekklesia supplies facts and never the judgement.
+5. Later, if churches need them: notes on an incident with the facts a report needs, and the facts for
+   an impact assessment. Ekklesia supplies facts and never the judgement.
 
 Retention stays in *Settings → Data* (task 57), and who has access in *Roles & Access*. Privacy links to them.
 

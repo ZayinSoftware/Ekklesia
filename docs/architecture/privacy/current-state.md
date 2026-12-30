@@ -92,7 +92,7 @@ People, giving, groups, chat, check-in and rosters don't exist yet. So most of w
 
 | | State | Evidence |
 | --- | --- | --- |
-| Usage statistics, crash reports, tracking | **None** | No such library in Core. The file store's own is switched off (`-master.telemetry=false`, tested in `tests/deploy.test.ts`), and the build tool's (`TURBO_TELEMETRY_DISABLED`). The sign-in library brings a telemetry package that is off unless somebody sets `BETTER_AUTH_TELEMETRY`; Core doesn't check that |
+| Usage statistics, crash reports, tracking | **None** | No such library in Core. The file store's own is switched off (`-master.telemetry=false`, tested in `tests/deploy.test.ts`), and the build tool's (`TURBO_TELEMETRY_DISABLED`). The sign-in library brings a telemetry package that sends nothing unless it is asked to, and Core keeps it from being asked (`core/src/identity/telemetry.ts`, tested in `core/tests/identity-telemetry.test.ts`) |
 | A list of every outside connection | **Missing** as one list | [Below](#outside-connections) |
 | What a module connects to | Written, as a statement by the module | Manifest 11, `externalConnections` |
 | Logs and errors without personal information | Built | `CLAUDE.md`, `core/src/migrations/runner.ts`, request ids |
@@ -165,5 +165,5 @@ pull requests of their own:
 
 - **Task 56a:** full network addresses and browser texts are kept, and expired sessions stay. The plan allows it
   "at any milestone".
-- **Nothing checks that the sign-in library's telemetry stays off,** as something does for the file store. No sending was
-  found: it is off unless somebody switches it on. This is a missing guard, not a leak.
+- **The guard on the sign-in library's telemetry: built.** Nothing checked that it stays off, as something does for the
+  file store. No sending was found: this was a missing guard, not a leak.

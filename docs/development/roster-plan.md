@@ -107,8 +107,8 @@ Each line waits for the ones above it:
 
 ## 4. Before anything is built
 
-1. ADRs 0169 to 0172 (pull request #452) and 0174 (#454) are accepted by the maintainer. They wait for 0148 and 0150 (#450), 0161 (#432), 0162 (#448),
-   0166 (#451) and 0167 (#435).
+1. ADRs 0169 to 0172 (pull request #452) and 0174 (#454) are accepted by the maintainer. They wait for the pull requests of 0161 (#432), 0162 (#448)
+   and 0167 (#435). 0148 and 0150 are on `main` as proposed, and steps 7, 10 and 12 begin only when they are accepted.
 2. The maintainer has the repositories for People and Roster created, from the module template, with the same rules as the others.
 3. The tracking issue for this plan exists, with the steps of §3 as its list (Stage 2 plan, §9). Each step is then a pull request of its own, or a
    few.
