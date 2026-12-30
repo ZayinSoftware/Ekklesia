@@ -3,14 +3,19 @@ import {
   type EkklesiaUserId,
   type ModuleDatabaseQueryable,
   type ModuleId,
+  isModuleRelationshipGrantError,
   type PermissionId,
 } from "@ekklesia/contracts";
 import { type Client, Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { deactivateAccount } from "../src/account/index.js";
-import { appendSecurityAuditRecordWith } from "../src/audit/index.js";
+import {
+  appendSecurityAuditRecordWith,
+  SECURITY_AUDIT_TEXT_MAX_LENGTH,
+} from "../src/audit/index.js";
 import {
   createAuthorizationDrizzleView,
+  createModuleRelationshipGrants,
   createRelationshipGrantWriter,
   RELATIONSHIP_GRANT_SOURCE_REF_MAX_LENGTH,
   reconcilePermissionRecords,
@@ -402,6 +407,259 @@ describe.sequential("a module's own login (ADR 0153 §4)", () => {
         await direct.query("ROLLBACK");
       }
     }
+  });
+
+  /**
+   * A source reference and a scope are held to one contract, whoever checks them: `sourceRefOf` and
+   * `scopeOf` for a module's code, the functions for its own login. So a grant made one way can always be
+   * named the other way.
+   */
+  describe("reads a source reference and a scope exactly as Core's code does", () => {
+    const grants = createModuleRelationshipGrants({
+      moduleId: "people" as ModuleId,
+      writer: createRelationshipGrantWriter(),
+    });
+    /** What a module gets through its code, on the role that modules share. */
+    const throughCode = (work: (tx: ModuleDatabaseQueryable) => Promise<string>) =>
+      createModuleDatabaseExecutor(install.pool, { moduleId: "people" as ModuleId })
+        .transaction(work)
+        .catch((error: unknown) => {
+          if (
+            isModuleRelationshipGrantError(error) &&
+            error.code === "MODULE_RELATIONSHIP_GRANT_REQUEST_INVALID"
+          ) {
+            return "invalid";
+          }
+          throw error;
+        });
+    const grantThroughCode = (sourceRef: string, scope: string | undefined) =>
+      throughCode(async (tx) => {
+        const result = await grants.grant(tx, {
+          account: ada,
+          permission: READ,
+          sourceRef,
+          ...(scope === undefined ? {} : { scope }),
+        });
+        if (result.outcome === "granted") return result.created ? "created" : "existing";
+        return result.outcome === "refused" ? result.reason : result.outcome;
+      });
+    const revokeThroughCode = (sourceRef: string) =>
+      throughCode(async (tx) => {
+        const result = await grants.revoke(tx, { sourceRef });
+        return result.outcome === "revoked" ? `revoked ${result.revoked}` : result.outcome;
+      });
+    /** The same through a function: 22023 is an invalid argument. */
+    const throughFunction = async (client: Client, text: string, values: unknown[]) => {
+      try {
+        const [row] = await rows<{ outcome?: string; revoked?: number }>(client, text, values);
+        return row?.outcome ?? `revoked ${row?.revoked}`;
+      } catch (error) {
+        if ((error as { code?: string }).code === "22023") return "invalid";
+        throw error;
+      }
+    };
+
+    const TYPE = "people.team:";
+    const FACE = "\u{1f600}"; // one character, two UTF-16 units
+    const LAST = "\u{10ffff}";
+    const EDGE = "\uffff"; // the last character of one unit
+    /** `prefix` and then text of exactly `units` UTF-16 units, ending in `end`. */
+    const filled = (units: number, end: string, prefix = "") =>
+      `${prefix}${"x".repeat(units - prefix.length - end.length)}${end}`;
+    const named = (value: string | undefined) =>
+      value === undefined
+        ? "none"
+        : `${value.length} units: ${JSON.stringify(value.replace(/x{5,}/gu, "x…x")).replace(
+            /[^\x20-\x7e…]/gu,
+            (character) => `\\u{${character.codePointAt(0)?.toString(16)}}`,
+          )}`;
+
+    /** Each source reference with whether the contract takes it. */
+    const references: [string, boolean][] = [
+      ["\u00e9quipe", true],
+      ["\u00a0", false],
+      ["a\u00a0b", true],
+      ["a\u3000b", true],
+      ["a\ufeffb", true],
+      ["a\u2028b", true],
+      ["\u200bx\u200b", true], // no whitespace, by Unicode or JavaScript
+      ["\u180ex\u180e", true],
+      ["a\u0085", false], // a control character
+      ["a\tb", false],
+      ["a\u007fb", false],
+      ...[
+        "\u00a0",
+        "\u1680",
+        "\u2003",
+        "\u2028",
+        "\u2029",
+        "\u202f",
+        "\u205f",
+        "\u3000",
+        "\ufeff",
+      ].flatMap((space): [string, boolean][] => [
+        [`${space}m`, false],
+        [`m${space}`, false],
+      ]),
+      ...["\u00e9", EDGE, FACE, LAST].flatMap((end): [string, boolean][] => [
+        [filled(RELATIONSHIP_GRANT_SOURCE_REF_MAX_LENGTH, end), true],
+        [filled(RELATIONSHIP_GRANT_SOURCE_REF_MAX_LENGTH + 1, end), false],
+      ]),
+      [FACE.repeat(RELATIONSHIP_GRANT_SOURCE_REF_MAX_LENGTH / 2), true],
+      [FACE.repeat(RELATIONSHIP_GRANT_SOURCE_REF_MAX_LENGTH / 2 + 1), false],
+      [FACE.repeat(RELATIONSHIP_GRANT_SOURCE_REF_MAX_LENGTH), false],
+    ];
+
+    /** Each scope with what a grant at it answers. A record holds 200 units, the contract takes 256. */
+    const scopes: [string, string][] = [
+      ["", "invalid"],
+      [`${TYPE}\u00e9`, "created"],
+      [`${TYPE}a\u00a0b`, "created"],
+      [`${TYPE}a\u0085`, "created"], // no rule against a control character in a scope
+      [`${TYPE}a\nb`, "created"],
+      [`${TYPE}\u200b`, "created"],
+      ...[
+        " ",
+        "\t",
+        "\n",
+        "\u00a0",
+        "\u1680",
+        "\u2003",
+        "\u2028",
+        "\u202f",
+        "\u205f",
+        "\u3000",
+        "\ufeff",
+      ].flatMap((space): [string, string][] => [
+        [space, "invalid"],
+        [`${space}${TYPE}a`, "invalid"],
+        [`${TYPE}a${space}`, "invalid"],
+      ]),
+      ...["\u00e9", EDGE, FACE, LAST].flatMap((end): [string, string][] => [
+        [filled(SECURITY_AUDIT_TEXT_MAX_LENGTH, end, TYPE), "created"],
+        [filled(SECURITY_AUDIT_TEXT_MAX_LENGTH + 1, end, TYPE), "scope-not-accepted"],
+        [filled(256, end, TYPE), "scope-not-accepted"],
+        [filled(257, end, TYPE), "invalid"],
+      ]),
+      [`${TYPE}${FACE.repeat(94)}`, "created"], // 200 units, 106 characters
+      [`${TYPE}${FACE.repeat(95)}`, "scope-not-accepted"], // 202 units, 107 characters
+      [`${TYPE}${FACE.repeat(122)}`, "scope-not-accepted"], // 256 units
+      [`${TYPE}${FACE.repeat(123)}`, "invalid"], // 258 units, 135 characters
+      // Too long comes before a type nobody has, and what is no scope at all before both.
+      [filled(SECURITY_AUDIT_TEXT_MAX_LENGTH + 1, "x"), "scope-not-accepted"],
+      [filled(257, "x"), "invalid"],
+    ];
+
+    it("takes and refuses the same source references, and takes back under one way what was given under the other", async () => {
+      const direct = await open(people.url);
+      for (const [sourceRef, valid] of references) {
+        const created = valid ? "created" : "invalid";
+        const revoked = valid ? "revoked 1" : "invalid";
+        const own = [ada, READ, null, sourceRef, WAIT];
+        expect({
+          "given by its code": await grantThroughCode(sourceRef, undefined),
+          "found by its login": await throughFunction(direct, GRANT, own),
+          "taken back by its login": await throughFunction(direct, REVOKE, [sourceRef, null, WAIT]),
+          "given by its login": await throughFunction(direct, GRANT, own),
+          "found by its code": await grantThroughCode(sourceRef, undefined),
+          "taken back by its code": await revokeThroughCode(sourceRef),
+          "with the module's id": await throughFunction(install.runtime, GRANT_AS, [
+            "people",
+            ...own,
+          ]),
+          "and taken back": await throughFunction(
+            install.runtime,
+            "SELECT ekklesia_core_module_grant_revoke_as('people', $1, NULL, $2) AS revoked",
+            [sourceRef, WAIT],
+          ),
+          sourceRef: named(sourceRef),
+        }).toEqual({
+          "given by its code": created,
+          "found by its login": valid ? "existing" : "invalid",
+          "taken back by its login": revoked,
+          "given by its login": created,
+          "found by its code": valid ? "existing" : "invalid",
+          "taken back by its code": revoked,
+          "with the module's id": created,
+          "and taken back": revoked,
+          sourceRef: named(sourceRef),
+        });
+      }
+    });
+
+    it("takes and refuses the same scopes, keeps each one unchanged, and records it", async () => {
+      const direct = await open(people.url);
+      for (const [index, [scope, answer]] of scopes.entries()) {
+        const refs = [0, 1, 2].map((way) => `scope-${index}-${way}`) as [string, string, string];
+        expect({
+          "its code": await grantThroughCode(refs[0], scope),
+          "its login": await throughFunction(direct, GRANT, [ada, READ, scope, refs[1], WAIT]),
+          "the module's id": await throughFunction(install.runtime, GRANT_AS, [
+            "people",
+            ada,
+            READ,
+            scope,
+            refs[2],
+            WAIT,
+          ]),
+          scope: named(scope),
+        }).toEqual({
+          "its code": answer,
+          "its login": answer,
+          "the module's id": answer,
+          scope: named(scope),
+        });
+        const kept = await rows<{ scope: string; recorded: string }>(
+          admin,
+          `SELECT g.scope, a.scope AS recorded
+             FROM ekklesia_core_grant AS g
+             JOIN ekklesia_core_security_audit AS a
+               ON a.target_id = g.id::text AND a.action = 'grant.relationship.create'
+            WHERE g.source_ref = ANY ($1)`,
+          [refs.map((ref) => `people:${ref}`)],
+        );
+        expect(kept).toEqual(
+          answer === "created" ? refs.map(() => ({ recorded: scope, scope })) : [],
+        );
+      }
+      expect(await unattributed()).toBe(0);
+    });
+
+    it("agrees on every single character, at either end", async () => {
+      // The surrogates are no characters, and PostgreSQL keeps no U+0000.
+      const characters = [
+        ...Array.from({ length: 0xffff }, (_, n) => n + 1).filter((n) => n < 0xd800 || n > 0xdfff),
+        0x10000,
+        0x1f600,
+        0x10ffff,
+      ];
+      await admin.query(`
+        CREATE FUNCTION pg_temp.refused(p_source_ref text, p_scope text) RETURNS boolean
+        LANGUAGE plpgsql AS $$
+        BEGIN
+          PERFORM ekklesia_core_module_grant_check('people', p_source_ref, p_scope, 1);
+          RETURN false;
+        EXCEPTION WHEN invalid_parameter_value THEN
+          RETURN true;
+        END;
+        $$`);
+      const refused = await rows<{ n: number; reference: boolean; scope: boolean; units: number }>(
+        admin,
+        `SELECT n, ekklesia_core_module_text_length(chr(n)) AS units,
+                pg_temp.refused('x' || chr(n), NULL) OR pg_temp.refused(chr(n) || 'x', NULL) AS reference,
+                pg_temp.refused('x', 'x' || chr(n)) OR pg_temp.refused('x', chr(n) || 'x') AS scope
+           FROM unnest($1::integer[]) AS n ORDER BY n`,
+        [characters],
+      );
+      const trimmed = (n: number) => String.fromCodePoint(n).trim() === "";
+      expect(refused.filter((row) => row.scope).map((row) => row.n)).toEqual(
+        characters.filter(trimmed),
+      );
+      expect(refused.filter((row) => row.reference).map((row) => row.n)).toEqual(
+        characters.filter((n) => trimmed(n) || /\p{Cc}/u.test(String.fromCodePoint(n))),
+      );
+      expect(refused.filter((row) => row.units !== String.fromCodePoint(row.n).length)).toEqual([]);
+    }, 60_000);
   });
 
   it("waits no longer than asked, and leaves the module's own lock_timeout alone", async () => {

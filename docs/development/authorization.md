@@ -1127,7 +1127,9 @@ The module's side is in [Module development](../module-development/README.md#rel
   [ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §4). Every lock, check,
   write, and record below is in `ekklesia_core_module_grant_create_as` or `_revoke_as`, so the
   module's connection needs no right on Core's tables for it. The function checks the module's
-  arguments and the isolation again itself. For the scope types that installed modules declare it reads
+  arguments and the isolation again itself, by exactly the rules of `sourceRefOf` and `scopeOf`: both
+  count a text in UTF-16 units and refuse whatever whitespace JavaScript's `trim()` would remove, so
+  each accepts what the other does. For the scope types that installed modules declare it reads
   `ekklesia_core_installed_scope_type`, which the API writes when it starts, before any module does, in
   one transaction with the permission records and with their retries.
 - **For a module's own login** there are forms without a module's id (`ekklesia_core_module_grant_create`

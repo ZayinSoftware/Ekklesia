@@ -43,6 +43,13 @@ BEGIN
 END;
 $$;
 --> statement-breakpoint
+-- A text's length as Core's code and a module's count it: in UTF-16 units, so a character above U+FFFF
+-- counts as two. `length()` counts characters, and would accept text that no module may pass to Core.
+CREATE FUNCTION "ekklesia_core_module_text_length"(p_text text) RETURNS integer
+LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, public, pg_temp AS $$
+  SELECT length(p_text) + regexp_count(p_text, E'[\\U00010000-\\U0010ffff]');
+$$;
+--> statement-breakpoint
 -- One relationship grant's record, in the module's transaction (ADR 0096 §6): the module is the actor,
 -- and its source reference is never recorded. It also tells the capture triggers which change the
 -- record describes, exactly as Core's writer does (`describedEntry`, core/src/audit/writer.ts). A scope
@@ -64,22 +71,34 @@ BEGIN
     'actor', jsonb_build_object('kind', 'module', 'id', p_module),
     'target', jsonb_build_object('kind', 'grant', 'id', p_grant),
     'subjectAccountId', p_account, 'permissionId', p_permission,
-    'scope', CASE WHEN length(p_scope) <= 200 THEN p_scope END,
+    'scope', CASE WHEN "public"."ekklesia_core_module_text_length"(p_scope) <= 200 THEN p_scope END,
     'metadata', '{}'::jsonb)));
 END;
 $$;
 --> statement-breakpoint
 -- What both changes of a relationship grant check before anything else: whose grants these are, a source
--- reference within the contract's bounds (ADR 0096 §2), a wait no longer than Core's own, and the one
--- kind of transaction in which the checks hold (§3).
+-- reference and a scope within the contract's bounds (ADR 0096 §2), a wait no longer than Core's own, and
+-- the one kind of transaction in which the checks hold (§3).
+--
+-- The two texts are held to exactly the rules of `sourceRefOf` and `scopeOf`
+-- (core/src/authorization/relationship-grants.ts), so that a grant made here can be named there: their
+-- lengths in UTF-16 units, and no whitespace at an end. Whitespace is what JavaScript's `trim()` removes,
+-- not only the space that `btrim()` does.
 CREATE FUNCTION "ekklesia_core_module_grant_check"(
-  p_module text, p_source_ref text, p_wait_ms integer)
+  p_module text, p_source_ref text, p_scope text, p_wait_ms integer)
 RETURNS void
 LANGUAGE plpgsql SET search_path = pg_catalog, public, pg_temp AS $$
+DECLARE
+  space_at_an_end CONSTANT text := E'^[\\u0009-\\u000d\\u0020\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]'
+    || E'|[\\u0009-\\u000d\\u0020\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff]$';
 BEGIN
   IF p_module IS NULL OR p_module !~ '^[a-z][a-z0-9]*(-[a-z0-9]+)*$' OR length(p_module) > 64
-     OR p_source_ref IS NULL OR length(p_source_ref) NOT BETWEEN 1 AND 128
-     OR p_source_ref ~ E'[\\u0001-\\u001f\\u007f-\\u009f]' OR p_source_ref <> btrim(p_source_ref)
+     OR p_source_ref IS NULL
+     OR "public"."ekklesia_core_module_text_length"(p_source_ref) NOT BETWEEN 1 AND 128
+     OR p_source_ref ~ E'[\\u0001-\\u001f\\u007f-\\u009f]' OR p_source_ref ~ space_at_an_end
+     OR (p_scope IS NOT NULL
+         AND ("public"."ekklesia_core_module_text_length"(p_scope) NOT BETWEEN 1 AND 256
+              OR p_scope ~ space_at_an_end))
      OR p_wait_ms IS NULL OR p_wait_ms NOT BETWEEN 1 AND 10000 THEN
     RAISE EXCEPTION USING ERRCODE = '22023',
       MESSAGE = 'ekklesia relationship grants: an argument is invalid';
@@ -105,13 +124,13 @@ DECLARE
   permission "public"."ekklesia_core_permission_record";
   wanted_type text;
 BEGIN
-  PERFORM "public"."ekklesia_core_module_grant_check"(p_module, p_source_ref, p_wait_ms);
+  PERFORM "public"."ekklesia_core_module_grant_check"(p_module, p_source_ref, p_scope, p_wait_ms);
   IF p_account IS NULL OR p_permission IS NULL THEN
     RAISE EXCEPTION USING ERRCODE = '22023',
       MESSAGE = 'ekklesia relationship grants: an argument is invalid';
   END IF;
   -- A record holds a scope of at most 200 characters (#253).
-  IF length(p_scope) > 200 THEN
+  IF "public"."ekklesia_core_module_text_length"(p_scope) > 200 THEN
     RETURN QUERY SELECT 'scope-not-accepted'::text, NULL::uuid;
     RETURN;
   END IF;
@@ -211,7 +230,7 @@ DECLARE
   changed record;
   revoked integer := 0;
 BEGIN
-  PERFORM "public"."ekklesia_core_module_grant_check"(p_module, p_source_ref, p_wait_ms);
+  PERFORM "public"."ekklesia_core_module_grant_check"(p_module, p_source_ref, NULL, p_wait_ms);
   PERFORM set_config('lock_timeout', p_wait_ms || 'ms', true);
   stored_ref := p_module || ':' || p_source_ref;
   PERFORM pg_advisory_xact_lock(hashtextextended(jsonb_build_array(
@@ -353,7 +372,7 @@ REVOKE EXECUTE ON FUNCTION ekklesia_core_module_of_session() FROM PUBLIC;
 --> statement-breakpoint
 REVOKE EXECUTE ON FUNCTION ekklesia_core_module_own_consumer(integer) FROM PUBLIC;
 --> statement-breakpoint
-REVOKE EXECUTE ON FUNCTION ekklesia_core_module_grant_check(text,text,integer) FROM PUBLIC;
+REVOKE EXECUTE ON FUNCTION ekklesia_core_module_grant_check(text,text,text,integer) FROM PUBLIC;
 --> statement-breakpoint
 REVOKE EXECUTE ON FUNCTION ekklesia_core_module_grant_create(text,text,text,text,integer) FROM PUBLIC;
 --> statement-breakpoint
@@ -365,13 +384,15 @@ REVOKE EXECUTE ON FUNCTION ekklesia_core_module_grant_revoke(text,text,integer) 
 --> statement-breakpoint
 REVOKE EXECUTE ON FUNCTION ekklesia_core_module_grant_revoke_as(text,text,text,integer) FROM PUBLIC;
 --> statement-breakpoint
+REVOKE EXECUTE ON FUNCTION ekklesia_core_module_text_length(text) FROM PUBLIC;
+--> statement-breakpoint
 -- Each function's digest, for the protection check (ADR 0080 §6, layer 2). The table refuses every write
 -- but a migration's, which lifts the refusal for this one insert.
 ALTER TABLE "ekklesia_core_security_audit_function" DISABLE TRIGGER "ekklesia_core_security_audit_function_refuse_change";
 --> statement-breakpoint
 INSERT INTO "ekklesia_core_security_audit_function" ("name", "definition_sha256")
 SELECT f.name, encode(sha256(convert_to(concat_ws(E'\n', p.proname || '(' || pg_get_function_identity_arguments(p.oid) || ')', pg_get_function_result(p.oid), l.lanname, p.prosecdef::text, coalesce(array_to_string(p.proconfig, ','), ''), p.prosrc), 'UTF8')), 'hex')
-  FROM (VALUES ('ekklesia_core_module_account_status(text[])'), ('ekklesia_core_module_account_status_as(text,text[])'), ('ekklesia_core_module_event_acknowledge(integer,bigint,text,bigint)'), ('ekklesia_core_module_event_reconcile_fence(integer,bigint,integer,text,boolean)'), ('ekklesia_core_module_event_replay_acknowledge(integer,bigint,text,bigint)'), ('ekklesia_core_module_of_session()'), ('ekklesia_core_module_own_consumer(integer)'), ('ekklesia_core_module_grant_check(text,text,integer)'), ('ekklesia_core_module_grant_create(text,text,text,text,integer)'), ('ekklesia_core_module_grant_create_as(text,text,text,text,text,integer)'), ('ekklesia_core_module_grant_record(text,text,uuid,text,text,text)'), ('ekklesia_core_module_grant_revoke(text,text,integer)'), ('ekklesia_core_module_grant_revoke_as(text,text,text,integer)')) AS f(name)
+  FROM (VALUES ('ekklesia_core_module_account_status(text[])'), ('ekklesia_core_module_account_status_as(text,text[])'), ('ekklesia_core_module_event_acknowledge(integer,bigint,text,bigint)'), ('ekklesia_core_module_event_reconcile_fence(integer,bigint,integer,text,boolean)'), ('ekklesia_core_module_event_replay_acknowledge(integer,bigint,text,bigint)'), ('ekklesia_core_module_of_session()'), ('ekklesia_core_module_own_consumer(integer)'), ('ekklesia_core_module_grant_check(text,text,text,integer)'), ('ekklesia_core_module_grant_create(text,text,text,text,integer)'), ('ekklesia_core_module_grant_create_as(text,text,text,text,text,integer)'), ('ekklesia_core_module_grant_record(text,text,uuid,text,text,text)'), ('ekklesia_core_module_grant_revoke(text,text,integer)'), ('ekklesia_core_module_grant_revoke_as(text,text,text,integer)'), ('ekklesia_core_module_text_length(text)')) AS f(name)
   JOIN pg_proc AS p ON p.oid = to_regprocedure(f.name)
   JOIN pg_language AS l ON l.oid = p.prolang;
 --> statement-breakpoint

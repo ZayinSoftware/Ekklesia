@@ -732,8 +732,8 @@ export const EXPECTED_MODULE_FUNCTIONS: readonly ExpectedSecurityAuditFunction[]
         "v",
       ],
       [
-        "ekklesia_core_module_grant_check(text,text,integer)",
-        "350297bb481344f4d9397c32aff8a6b308a2c2fb2844628ff2a65dbaa8addacf",
+        "ekklesia_core_module_grant_check(text,text,text,integer)",
+        "4ce26a71e61bc4b974089482efa38edcaa0227f7509122d3c7d0967a974bf4f5",
         "v",
       ],
       [
@@ -743,12 +743,12 @@ export const EXPECTED_MODULE_FUNCTIONS: readonly ExpectedSecurityAuditFunction[]
       ],
       [
         "ekklesia_core_module_grant_create_as(text,text,text,text,text,integer)",
-        "3098a451243f0713b2250243f83607a3ecd2950652c5c431b647c981dd010618",
+        "bccd3a2ad3fd9b16a35eecb5f8a57db0ecdc9094e5561690b90d6b22f84db1f3",
         "v",
       ],
       [
         "ekklesia_core_module_grant_record(text,text,uuid,text,text,text)",
-        "6003f922fac0eb7698e5f1c2ac82975809d6ce74aadb68eefa2f15bf34f4b443",
+        "ee1a0634b8bdf0685164a06b86f94a446e7861cd7abb0a71dce310fe2b5a5a5a",
         "v",
       ],
       [
@@ -758,7 +758,7 @@ export const EXPECTED_MODULE_FUNCTIONS: readonly ExpectedSecurityAuditFunction[]
       ],
       [
         "ekklesia_core_module_grant_revoke_as(text,text,text,integer)",
-        "ea4902f03542a742a1966c07dc39144ed96d9a729a5d2b43948da9e247fe8cbc",
+        "d723ddc2588b1b6cc5cb9161134f08405fe32296f2b8da03e7840b89418ca68a",
         "v",
       ],
       [
@@ -770,6 +770,11 @@ export const EXPECTED_MODULE_FUNCTIONS: readonly ExpectedSecurityAuditFunction[]
         "ekklesia_core_module_own_consumer(integer)",
         "294fbc9f08771bdb3cd2ffeca3d8a08289a855b732922692872cbb2cee78d383",
         "s",
+      ],
+      [
+        "ekklesia_core_module_text_length(text)",
+        "b5086026e5880e48cd57bfc4bf6849bb004373b163bde17e9c2fe5330a95b99f",
+        "i",
       ],
     ] as const
   ).map(([signature, sha256, volatility]) => Object.freeze({ signature, sha256, volatility })),

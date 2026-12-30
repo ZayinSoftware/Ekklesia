@@ -1099,7 +1099,7 @@ every audited change, sign-ins included, because restore detection cannot run.
     - **Rolling forward** applies nothing new. Every check passes, every record is sealed, and the
       capture finding has retired.
 - **Migration `core:0029_module_transaction_functions`** (ADR 0153 §4) is additive: one table of the
-  scope types that installed modules declare, which the API writes when it starts, and thirteen
+  scope types that installed modules declare, which the API writes when it starts, and fourteen
   functions, Core's part of a module's transaction, with their digests
   (`EXPECTED_MODULE_FUNCTIONS`). A relationship grant is written and recorded by them instead of by
   SQL from the API; the records are the same. The runtime role may execute three, the forms that take a

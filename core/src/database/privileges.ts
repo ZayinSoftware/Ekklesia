@@ -322,8 +322,9 @@ export const CORE_FUNCTION_MANIFEST: Readonly<Record<string, CoreFunctionManifes
     // Their helpers, called by them as the owner only.
     "ekklesia_core_module_of_session()": fn(false),
     "ekklesia_core_module_own_consumer(integer)": fn(false),
-    "ekklesia_core_module_grant_check(text, text, integer)": fn(false),
+    "ekklesia_core_module_grant_check(text, text, text, integer)": fn(false),
     "ekklesia_core_module_grant_record(text, text, uuid, text, text, text)": fn(false),
+    "ekklesia_core_module_text_length(text)": fn(false),
     // The one append function: a definer from P2, so the runtime role appends without INSERT. The
     // sealer role calls it too, for `audit.restore.detected` and `audit.gap.acknowledge` (P4).
     "ekklesia_core_security_audit_append(jsonb)": shared(),

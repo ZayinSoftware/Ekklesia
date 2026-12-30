@@ -1,12 +1,13 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { ACCOUNT_LOOKUP_MAX_IDENTIFIERS } from "@ekklesia/contracts";
+import { ACCOUNT_LOOKUP_MAX_IDENTIFIERS, authorizationScopeSchema } from "@ekklesia/contracts";
 import { describe, expect, it } from "vitest";
 import {
   EXPECTED_MODULE_FUNCTIONS,
   SECURITY_AUDIT_FUNCTION_DIGEST_SQL,
   SECURITY_AUDIT_INTEGRITY_EXPECTATIONS,
+  SECURITY_AUDIT_TEXT_MAX_LENGTH,
 } from "../src/audit/index.js";
 import { RELATIONSHIP_GRANT_SOURCE_REF_MAX_LENGTH } from "../src/authorization/index.js";
 import { PERMISSION_RECORD_LOCK_TIMEOUT_MS } from "../src/authorization/suspension.js";
@@ -104,8 +105,18 @@ describe("migration 0029's functions (ADR 0153 §4)", () => {
   it("states the bounds Core's code states", async () => {
     const byName = new Map((await createdFunctions()).map((fn) => [fn.name, fn]));
     const check = byName.get("ekklesia_core_module_grant_check")?.body;
+    const measured = (name: string) => `"public"."ekklesia_core_module_text_length"(${name})`;
     expect(check).toContain(
-      `length(p_source_ref) NOT BETWEEN 1 AND ${RELATIONSHIP_GRANT_SOURCE_REF_MAX_LENGTH}`,
+      `${measured("p_source_ref")} NOT BETWEEN 1 AND ${RELATIONSHIP_GRANT_SOURCE_REF_MAX_LENGTH}`,
+    );
+    const longestScope = authorizationScopeSchema.maxLength;
+    expect(longestScope).toBe(256);
+    expect(check).toContain(`${measured("p_scope")} NOT BETWEEN 1 AND ${longestScope}`);
+    expect(byName.get("ekklesia_core_module_grant_create_as")?.body).toContain(
+      `${measured("p_scope")} > ${SECURITY_AUDIT_TEXT_MAX_LENGTH}`,
+    );
+    expect(byName.get("ekklesia_core_module_grant_record")?.body).toContain(
+      `${measured("p_scope")} <= ${SECURITY_AUDIT_TEXT_MAX_LENGTH}`,
     );
     expect(check).toContain(`p_wait_ms NOT BETWEEN 1 AND ${PERMISSION_RECORD_LOCK_TIMEOUT_MS}`);
     for (const name of NAMED.filter((named) => named.includes("relationship"))) {
