@@ -264,6 +264,7 @@ describe("a development build (ADR 0082)", () => {
     for (const manifest of [
       await released("released-v8-signage-0.1.5.module.json"),
       await released("released-v9-signage-0.2.0.module.json"),
+      // It starts at the target itself (#397).
       await template(),
     ]) {
       const directory = await modulesDirectory();

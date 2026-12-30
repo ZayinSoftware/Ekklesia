@@ -132,17 +132,17 @@ import it yourself, because what it exports is the platform's, not a supported a
     "build": "tsc --project tsconfig.build.json && ekklesia-build-module-ui"
   },
   "dependencies": {
-    "@ekklesia/module-database": "^0.2.13",
-    "@ekklesia/module-sdk": "^0.2.13",
-    "@ekklesia/module-ui-sdk": "^0.2.13",
-    "@ekklesia/ui": "^0.2.13",
+    "@ekklesia/module-database": "^0.2.15",
+    "@ekklesia/module-sdk": "^0.2.15",
+    "@ekklesia/module-ui-sdk": "^0.2.15",
+    "@ekklesia/ui": "^0.2.15",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
   "devDependencies": {
-    "@ekklesia/module-pack": "0.2.13",
-    "@ekklesia/module-ui-build": "^0.2.13",
-    "@ekklesia/typescript-config": "^0.2.13",
+    "@ekklesia/module-pack": "0.2.15",
+    "@ekklesia/module-ui-build": "^0.2.15",
+    "@ekklesia/typescript-config": "^0.2.15",
     "typescript": "7.0.2"
   }
 }
@@ -153,7 +153,7 @@ import it yourself, because what it exports is the platform's, not a supported a
   `compatibility.moduleSdk` against it. Ranges in your `package.json` are fine; your lockfile pins
   exact artifacts, and you install with a frozen lockfile.
 - **Pin `@ekklesia/module-pack` exactly** in `package.json`, not only in the lockfile: its version
-  decides the package it produces.
+  decides the package it produces. A module that ships `sharp` needs 0.2.14 or newer to be released (#408).
 - **Declare only what you support.** See [Compatibility ranges](#compatibility-ranges).
 - **`engines.node` is required.** The packager records your module's supported Node.js range from
   `engines.node` in your `package.json`, and refuses to package without it
@@ -186,20 +186,20 @@ range, when you add them; never add them without one.
 - **An exact version** installs exactly that release:
 
   ```bash
-  pnpm add @ekklesia/module-sdk@0.2.13
-  npm install --save-exact @ekklesia/module-sdk@0.2.13
+  pnpm add @ekklesia/module-sdk@0.2.15
+  npm install --save-exact @ekklesia/module-sdk@0.2.15
   ```
 
   Pin `@ekklesia/module-pack` this way.
 - **`next`** is the newest pre-release. pnpm and npm write the version it resolved to into your
-  `package.json`, as `^0.2.13`:
+  `package.json`, as `^0.2.15`:
 
   ```bash
   pnpm add @ekklesia/module-sdk@next
   ```
-- **A range** such as `^0.2.13` or `>=0.2.13 <0.3.0` selects the newest release inside it,
+- **A range** such as `^0.2.15` or `>=0.2.15 <0.3.0` selects the newest release inside it,
   pre-releases included, whatever `latest` names. Ekklesia's pre-releases have ordinary numeric
-  versions such as `0.2.13`, not semver pre-release suffixes such as `-rc.1`, so a range matches
+  versions such as `0.2.15`, not semver pre-release suffixes such as `-rc.1`, so a range matches
   them like any other version.
 - **`latest`** is the newest full release. Until the first one exists, it names `0.0.0-stage`. That
   is an empty placeholder npm made when the packages were first staged. It is deprecated, and it is
@@ -697,8 +697,8 @@ Core reads it from **0.2.15**, so its platform range starts there
 | `externalConnections` | The outside services your module talks to: `{ id, name, purpose }`. The owner reads `name` (up to 40 characters) and `purpose` (one short sentence, up to 80) before installing it. `[]` when it talks to none. | [ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md) §9 |
 | `dataReadableBy` | The exact earlier versions of your module that can go on working with everything this version may have stored. `[]` when you have proven none. | ADR 0143 §7 |
 
-To move from version 10: change `10` to `11`, start both ranges at `0.2.15`, give every permission a
-`label` and an `access`, and add the two lists.
+To move from version 10: take the `@ekklesia/*` packages of 0.2.15 or newer, change `10` to `11`, start
+both ranges at `0.2.15`, give every permission a `label` and an `access`, and add the two lists.
 
 **Rows.** Permissions with the same `label` form one row, with at most one `read` and one `write`. When
 a row has both, the write must name the read in its own `implies`, so that Write always includes Read.
