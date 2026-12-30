@@ -149,9 +149,9 @@ church can switch the link off (0171 §11). The questions are the same:
 | **His date of birth.** She gives it with her answers, or the office adds it | Without it the agreement doesn't begin, because nobody would know when it ends (§12) |
 
 - **Before the answer the guardian reads what it means:** his dates come to this address; what is printed or sent can't be called back; which company
-  carries the email; and that others may guess why she gets the roster (§13). Beside the second question stands: "The church office reads this answer
-  and calls you. If you have ever said yes here, we call you before the name appears." So she can call somebody else, if it is about somebody who
-  works there. No page or document says that a yes through a link is valid by law.
+  carries the email; and that others may guess why she gets the roster (§13). Beside the second question stands: "The church office reads this. With a
+  yes, we call you. If you ever said yes here, we call you before his name appears." So she can call somebody else, if it is about somebody who works
+  there. No page or document says that a yes through a link is valid by law.
 - **Two authorities, recorded apart:** agreeing that he serves, and getting his dates. A guardian can have one without the other, and two guardians
   can have one each. The office records which. The questions go only to the one whose agreement it is. If another guardian says no, the office ends
   the agreement. Ekklesia doesn't decide who is right.
