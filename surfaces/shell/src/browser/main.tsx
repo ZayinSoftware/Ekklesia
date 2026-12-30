@@ -5,7 +5,8 @@ import {
 import { EkklesiaUiStyles } from "@ekklesia/ui";
 import { createRoot } from "react-dom/client";
 import { consumeAuthLanding } from "../auth-protocol.js";
-import { type EkklesiaHostConfig, resolveApiOrigin } from "../host-protocol.js";
+import { resolveApiOrigin } from "../host-protocol.js";
+import { createServerPresence, type ServerPresence } from "../server-presence.js";
 import { APPEARANCE_CACHE_KEY, createLocalAppearanceCache } from "./appearance-cache.js";
 import { createAppearancePreference } from "./appearance-preference.js";
 import { HostApp } from "./HostApp.js";
@@ -121,8 +122,8 @@ window.addEventListener("storage", (event) => {
  * every request it would make carries credentials to an address it cannot vouch for. The message is
  * fixed and names no address.
  */
-function renderHost(config: EkklesiaHostConfig | undefined) {
-  if (!config) {
+function renderHost(presence: ServerPresence | undefined) {
+  if (!presence) {
     return (
       <main data-testid="host-configuration-invalid" role="alert">
         This page cannot start: the server address it was given is not valid.
@@ -133,9 +134,10 @@ function renderHost(config: EkklesiaHostConfig | undefined) {
     <HostApp
       appearance={appearance}
       authLanding={authLanding}
-      config={config}
+      config={presence.config}
       history={history}
       navigationExpansion={navigationExpansion}
+      presence={presence}
       setDocumentTitle={setDocumentTitle}
       sidebarPreference={sidebarPreference}
       viewport={viewport}
@@ -143,9 +145,10 @@ function renderHost(config: EkklesiaHostConfig | undefined) {
   ) : (
     <HostApp
       appearance={appearance}
-      config={config}
+      config={presence.config}
       history={history}
       navigationExpansion={navigationExpansion}
+      presence={presence}
       setDocumentTitle={setDocumentTitle}
       sidebarPreference={sidebarPreference}
       viewport={viewport}
@@ -156,6 +159,6 @@ function renderHost(config: EkklesiaHostConfig | undefined) {
 createRoot(container).render(
   <>
     <EkklesiaUiStyles />
-    {renderHost(apiBaseUrl === undefined ? undefined : { apiBaseUrl })}
+    {renderHost(apiBaseUrl === undefined ? undefined : createServerPresence({ apiBaseUrl }))}
   </>,
 );

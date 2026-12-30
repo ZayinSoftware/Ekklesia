@@ -1,6 +1,9 @@
 # 0077: Administrative authority belongs to revocable roles, not to an owner
 
 - Status: Accepted
+- Amended by [0154](0154-privacy-is-a-property-of-the-platform.md) (2026-12-28), once it is built:
+  §4: somebody else agrees before an administrator gives themselves access to people's information. Where
+  nobody else can, ordinary information opens after 72 announced hours.
 - Cross-reference (2026-11-26): the maintainer's Governance & Recovery decision (Stage 2 plan
   [D7](../../development/stage-2-implementation-plan.md#d7-governance-and-recovery), task 21a)
   plans an ADR that may amend §1, §6, §7, and §9. This ADR stands unchanged until that ADR is

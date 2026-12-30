@@ -716,7 +716,8 @@ async function upgradeChecks() {
 
   // The owner path: every Settings section, and each account sees everything 0.2.8 showed it,
   // unchanged. ADR 0097 §9 only adds: the Accounts and Roles & Access sections (each by its own
-  // route's check) and the `access` views object. ADR 0107 §1 adds Email, the platform owner's alone.
+  // route's check) and the `access` views object. ADR 0107 §1 adds Email, the platform owner's alone,
+  // and ADR 0143 the number of updates to modules, none on a server that can't install any.
   // ADR 0129 takes General away: it joined Branding, which the same accounts see.
   const addedSections = new Set(["accounts", "access", "email"]);
   const joinedSections = new Set(["general"]);
@@ -733,7 +734,8 @@ async function upgradeChecks() {
           typeof after === "object" &&
           typeof after.access === "object" &&
           JSON.stringify(Object.keys(after).sort()) ===
-            JSON.stringify(["access", "modules", "sections"]) &&
+            JSON.stringify(["access", "modules", "sections", "updates"]) &&
+          after.updates === 0 &&
           JSON.stringify(after.modules) === JSON.stringify(before.modules) &&
           JSON.stringify(after.sections.filter((section) => !addedSections.has(section))) ===
             JSON.stringify(before.sections.filter((section) => !joinedSections.has(section)));

@@ -75,6 +75,13 @@ describe("host configuration loading", () => {
     ).toBe("report.json");
   });
 
+  it("carries the setup's directory verbatim, and nothing when it is unset (ADR 0135 §8)", () => {
+    expect(loadHostConfiguration({}).setupDirectory).toBeUndefined();
+    expect(
+      loadHostConfiguration({ EKKLESIA_SETUP_DIR: "/run/ekklesia/setup" }).setupDirectory,
+    ).toBe("/run/ekklesia/setup");
+  });
+
   it("carries the directory of module requests verbatim, and nothing when it is unset", () => {
     expect(loadHostConfiguration({}).moduleRequestsDirectory).toBeUndefined();
     // Validated by `createModuleRequests`, for which a relative path is no server that listens.

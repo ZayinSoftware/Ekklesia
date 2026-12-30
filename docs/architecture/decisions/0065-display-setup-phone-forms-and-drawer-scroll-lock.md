@@ -2,6 +2,8 @@
 
 - Status: Accepted
 - Date: 2026-10-16
+- The drawer's behaviour carries over, once it is built, to the sheet of:
+  [0146](0146-one-navigation-drawn-three-ways.md)
 - Settings → Displays becoming Settings → Devices decided by: [0138](0138-devices-rooms-and-managed-computers.md)
 - Supersedes, in part: [0036](0036-managed-device-identity-and-pairing.md) (every pairing request
   names a module display)

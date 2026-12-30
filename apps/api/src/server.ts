@@ -8,7 +8,11 @@ import {
   moduleIdSchema,
 } from "@ekklesia/contracts";
 import { createAccountDirectory, createAccountStore } from "@ekklesia/core/account";
-import type { SecurityAuditBoundaryRecorder } from "@ekklesia/core/audit";
+import {
+  appendSecurityAuditRecord,
+  type SecurityAuditBoundaryRecorder,
+  type SecurityAuditRecordInput,
+} from "@ekklesia/core/audit";
 import {
   createAccessInspection,
   createAuthorizationEvaluator,
@@ -40,6 +44,7 @@ import {
   describePasswordListFailure,
   type IdentityNotificationReporter,
   type IdentityRateLimitOverride,
+  isPasswordOf,
   PASSWORD_BREACH_CHECK_OFF,
   type PasswordBreachChecker,
   PasswordBreachCheckSettingError,
@@ -63,6 +68,8 @@ import {
   createModuleDoor,
   createModuleHold,
   createModuleLifecycleStore,
+  createModuleRequestResults,
+  createModuleRequests,
   createModuleUiPublicationRegistry,
   type DiscoveredModule,
   type ModuleConfigurationSettings,
@@ -74,6 +81,7 @@ import {
   startDiscoveredModuleRuntime,
   startModuleInventoryReconciliation,
 } from "@ekklesia/core/modules";
+import { createSetupOpener } from "@ekklesia/core/setup";
 import {
   createModuleStorageLookup,
   createS3StorageProvider,
@@ -264,8 +272,12 @@ export interface StartApiOptions {
    * System reads on each request (ADR 0130). Unset reads as no report, as in a manual deployment.
    */
   readonly installationReportFile?: string | undefined;
-  /** The deployment's raw `EKKLESIA_MODULE_REQUESTS_DIR`: where this server's installer changes modules
-   * from, and has the API wait while it does (ADR 0143). Unset, nothing on this server changes them. */
+  /** The deployment's raw `EKKLESIA_SETUP_DIR`: how an owner has this server open the guided setup (ADR
+   * 0135 §8). Unset, the Dashboard doesn't offer it. */
+  readonly setupDirectory?: string | undefined;
+  /** The deployment's raw `EKKLESIA_MODULE_REQUESTS_DIR`: how this server is asked to install and
+   * remove modules, and how it has the API wait while it does (ADR 0143). Unset, nothing on this server
+   * changes them, and Discover says so. */
   readonly moduleRequestsDirectory?: string | undefined;
   /** The image's own revision (`EKKLESIA_BUILD_REVISION`, ADR 0082), named beside a development
    * build's version in Settings → System. */
@@ -812,6 +824,16 @@ export async function startApi(
     services,
   });
 
+  // Changes of modules, asked of this server (ADR 0143): it stops the API for each, so this start may
+  // be the one that hears how the last ended.
+  const moduleRequests = createModuleRequests(options.moduleRequestsDirectory);
+  const recordAudit = (record: SecurityAuditRecordInput) =>
+    appendSecurityAuditRecord(databaseHandle.identity, record);
+  const moduleRequestResults = createModuleRequestResults({
+    record: recordAudit,
+    requests: moduleRequests,
+  });
+
   let app: Hono;
   try {
     app = createApiApp({
@@ -834,6 +856,7 @@ export async function startApi(
         review: createPermissionReview({
           db: databaseHandle.authorization,
           observed: composeObservedPermissions(inventory.modules),
+          installedModules: new Set(inventory.modules.map((module) => module.manifest.id)),
           // Scope types the installed modules declare (manifest version 10), for the review's
           // "no owner" fact.
           scopeTypeOwners: installedScopeTypes,
@@ -927,6 +950,19 @@ export async function startApi(
       system: {
         build: buildIdentity(platformVersion, options.buildRevision),
         readInstallationReport: () => readInstallationReportFile(options.installationReportFile),
+        setup: createSetupOpener(options.setupDirectory),
+      },
+      // Opening the guided setup from the Dashboard (ADR 0135 §8), for an owner who gives the password.
+      setup: {
+        isPasswordOf: (accountId, password) =>
+          isPasswordOf(databaseHandle.identity, accountId, password),
+        opener: createSetupOpener(options.setupDirectory),
+        record: recordAudit,
+      },
+      moduleInstaller: {
+        record: recordAudit,
+        requests: moduleRequests,
+        results: moduleRequestResults,
       },
       // Settings → Email (ADR 0107): the source this process resolved, the server's settings to show
       // read-only, Dashboard mail's store, and the provider for the owner's test message.
@@ -1089,6 +1125,7 @@ export async function startApi(
         await securityAuditRecorder.stop().catch(() => undefined);
         // A retry of the module inventory must not run against a closing pool.
         await moduleInventoryReconciliation.stop().catch(() => undefined);
+        await moduleRequestResults.stop();
         await permissionRecordReconciliation.stop().catch(() => undefined);
         await securityAuditSealer?.stop().catch(() => undefined);
         await safeCloseDatabase(databaseHandle);
@@ -1105,6 +1142,8 @@ export async function startApi(
     }
     return shutdownPromise;
   };
+
+  moduleRequestResults.follow();
 
   return Object.freeze({ app, server, shutdown });
 }
@@ -1161,6 +1200,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
   readonly moduleSecrets: ModuleSecretSource;
   readonly modulesDirectory: string | undefined;
   readonly installationReportFile: string | undefined;
+  readonly setupDirectory: string | undefined;
   readonly moduleRequestsDirectory: string | undefined;
   readonly buildRevision: string | undefined;
 } {
@@ -1191,6 +1231,7 @@ export function readConfigFromEnvironment(processEnvironment: HostEnvironment): 
     moduleSecrets: host.moduleSecrets,
     modulesDirectory: host.modulesDirectory,
     installationReportFile: host.installationReportFile,
+    setupDirectory: host.setupDirectory,
     moduleRequestsDirectory: host.moduleRequestsDirectory,
     buildRevision: processEnvironment.EKKLESIA_BUILD_REVISION,
   };
@@ -1204,6 +1245,7 @@ export async function main(): Promise<void> {
     moduleSecrets,
     modulesDirectory,
     installationReportFile,
+    setupDirectory,
     moduleRequestsDirectory,
     buildRevision,
   } = readConfigFromEnvironment(process.env);
@@ -1214,6 +1256,7 @@ export async function main(): Promise<void> {
     installationReportFile,
     moduleRequestsDirectory,
     moduleSecrets,
+    setupDirectory,
   });
 
   const address = running.server.address();
