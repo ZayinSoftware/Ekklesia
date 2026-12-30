@@ -51,7 +51,7 @@ There are four, and Core's code holds the list:
 
 | Class | For | Who can send it | What it may skip |
 | --- | --- | --- | --- |
-| **Account security** | Verification, password reset, invitation, a warning about a sign-in | **Core only.** It is not in the module contract | The person's preferences. Nobody can switch off their own password reset |
+| **Account security** | Verification, password reset, invitation, a warning about one's own sign-in, and Core's warnings to those who run the installation | **Core only.** It is not in the module contract | The person's preferences. Nobody can switch off their own password reset |
 | **Contact check** | The code that proves a number or address is someone's, or that somebody can still read the mailbox a personal link was sent to (ADR 0171) | The module that owns contact details, with Core's fixed text (ADR 0151). Core itself, for personal links and for the church's own contact (0148 §3) | Recorded consent, for that one message somebody just asked for |
 | **Service** | Something the recipient takes part in or asked for: their own schedule, a change to an event they signed up for | A module, with an approved kind | Nothing |
 | **Announcement** | What the church wants many to know: a newsletter, an invitation | A module, with an approved kind | Nothing |
@@ -177,7 +177,7 @@ whatever was checked before:
 | 5. People says yes, with preferences, consent, and safeguarding as they are now | Yes | Yes, except consent. Not asked for the church's own contact, which is no person | The Account's own email | Doesn't depend on People |
 | 6. The address carries no mark of Core's for this class (§5) | Yes | Yes | Yes | **A mark never stops it** |
 | 7. No limit is reached | Yes | Its own (0151 §3) | Yes | Its own, never those of church mail (0148 §8) |
-| 8. Openings aren't stopped (0155 §11), and this submission's entry is on disk (below) | Yes | Yes, except for the church's own contact | Yes | Goes on for three messages, each with an entry of its own (below). Yes for an invitation |
+| 8. Openings aren't stopped (0155 §11), and this submission's entry is on disk (below) | Yes | Yes, except for the church's own contact | Yes | Goes on for a closed list, each with an entry of its own (below). Yes for an invitation |
 
 - **A check can only take a recipient away or hold the message.** It never adds someone, and never changes
   the text. A question without an answer holds it, too.
@@ -208,15 +208,18 @@ Core saves who that is about, and waits until it is on disk, in the order of 015
 
 **What goes on while openings are stopped** is what 0155 §11 names: signing in, and one's own Account. For email that
 is a closed list in Core's code, in Core's fixed words: the link that confirms an address, the link to set a new
-password, and the warning about a sign-in.
+password, and the warnings about one's own sign-in, such as that the password was changed.
 
 - **They hold only what belongs to this one Account or registration:** its address, the link and until when it
   works, when it was asked for, and the church's name. Nothing from People or another module, no other person's
   name, no text that somebody typed, and nothing `sensitive` or `safeguarding`. Their type has no field for it.
-- **They have an entry too,** under that Account or registration, in the security audit: which of the three, and
+- **They have an entry too,** under that Account or registration, in the security audit: which of them, and
   "Sent to" with the service's name. If it can't be saved, the email doesn't leave.
 - **Core looks again right before it submits one:** the Account or registration is still there and may use this link,
   the address is still its own, and the link still works.
+- **Core's warnings to those who run the installation go on as well,** such as that openings will stop or have stopped
+  (0155 §11). They go to the address of an Account, are about the installation, and name nobody. The rules above hold
+  for them too.
 - **An invitation is not on this list.** It goes to somebody else, and can hold a personal message and what it offers
   (0079 §3). While openings are stopped it isn't sent. Whoever invites is told, and sends it later. Nobody is locked
   out by that.
@@ -356,8 +359,9 @@ design: one email for a shared address, a preview of one person at a time, and w
 - The process is ended after the entry and before Core records that the submission begins: the message still waits,
   and a second entry says that nothing went out. It is ended at any moment after that record and before an answer:
   the message is *We can't tell*, and no entry says that nothing went out.
-- While openings are stopped, a new password, a confirmed address, and the warning about a sign-in go out, each with
-  its entry. An invitation doesn't. The three can't be made with a name, a typed text, or a value from a module. If
+- While openings are stopped, the emails for a new password and for confirming an address, a warning about one's own
+  sign-in, and the one that openings have stopped go out, each with its entry. An invitation doesn't. None of them
+  can be made with a name, a typed text, or a value from a module. If
   the Account's address changes, or the Account is deleted, right before the submission, nothing leaves.
 - Every email is compared with its cover by 0155's test kit, with invented people who have values of their own. One
   name in it that the cover leaves out fails the module.
