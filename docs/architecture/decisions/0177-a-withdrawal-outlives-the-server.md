@@ -109,6 +109,9 @@ same program. No second system is added.
 
 - **What *gives* authority still counts nowhere** until every place has it (0162 §10). What is only halfway there when somebody takes something back is
   stopped, and void everywhere, also in a restore that reads just the first place. **A withdrawal is never void:** one recorder that has it is enough.
+- **Which of the two came first** is decided by one row in the database that both lock for a moment, never by when something arrives in a place. That,
+  and how places that differ still show one history, is in §5 of 0162's companion ([#448](https://github.com/ZayinSoftware/Ekklesia/pull/448)) and
+  isn't built a second time. When somebody's authority over the church ends, both apply: the line of this decision first, and then 0162's own entry.
 - Whoever controls the server could write false lines. They could only take something away with it.
 
 ### 4. When nothing answers
