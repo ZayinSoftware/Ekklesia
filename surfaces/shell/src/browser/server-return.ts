@@ -38,8 +38,8 @@ export type Standing = "goes-on" | "other" | "unknown" | "waits";
 export interface ServerReturn {
   /** Taken when something is picked. Asked again right before it would be sent by itself. */
   readonly picked: () => () => Promise<Standing>;
-  /** For whatever may be sent by itself: the server takes it only from whoever this page is open for. That holds even
-   * when someone else signs in right after `picked` was asked. */
+  /** For changes that go out some time after the person's hand: the server takes them only from whoever this page is
+   * open for, even when someone else signs in right before they arrive. */
   readonly mine: (config: EkklesiaHostConfig) => EkklesiaHostConfig;
   /** `request` was never sent, and the page that would say so is gone. */
   readonly unsent: (request: string) => void;

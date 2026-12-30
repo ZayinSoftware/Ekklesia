@@ -1,7 +1,10 @@
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SystemSettingsPage } from "../src/browser/SystemSettingsPage.js";
+import { createServerReturn, ServerReturnContext } from "../src/browser/server-return.js";
+import { FROM_ACCOUNT_HEADER } from "../src/installation-protocol.js";
 import type { PlatformUpdateView } from "../src/platform-update-protocol.js";
+import { createServerPresence } from "../src/server-presence.js";
 import { act, beginSteps, endSteps } from "./support/react-steps.js";
 
 declare global {
@@ -68,6 +71,8 @@ let root: Root;
 /** The server, as this test has it: what it tells, and what it was asked. */
 let told: PlatformUpdateView | "away" | "denied" | "failing";
 let zone: string | null;
+/** Who is signed in: an owner, whoever it is. */
+let who: string;
 /** What the waiting page's own server says at this origin, while it is there. */
 let waiting: string | undefined;
 let asked: { readonly path: string; readonly body: unknown }[];
@@ -90,6 +95,10 @@ const serve = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promis
   }
   if (told === "away") {
     return new Response("<html></html>", { status: 502 });
+  }
+  // The owner gate: a change is taken only from whoever it says it is from.
+  if (init?.method !== "GET" && new Headers(init?.headers).get(FROM_ACCOUNT_HEADER) !== who) {
+    return refused("AUTHORIZATION_DENIED", 403);
   }
   const body = init?.body === undefined ? undefined : JSON.parse(String(init.body));
   const update = "/api/v1/platform-update";
@@ -126,6 +135,7 @@ const serve = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promis
   }
 });
 const config = { apiBaseUrl, fetch: serve as unknown as typeof fetch };
+const serverReturn = createServerReturn(createServerPresence(config), "u_owner");
 const onUpdatesChanged = vi.fn(async () => undefined);
 const onTimeZone = vi.fn();
 const timing = { askMs: 5, nearMs: 5, preparingMs: 5 };
@@ -141,6 +151,7 @@ beforeEach(() => {
   root = createRoot(container);
   told = READY;
   zone = CHURCH;
+  who = "u_owner";
   waiting = undefined;
   asked = [];
   onAsked = () => accepted();
@@ -192,16 +203,18 @@ const paint = (timeZone: string | null | undefined, revision = 0) => {
   });
   return act(async () => {
     root.render(
-      <SystemSettingsPage
-        back={{ href: "/settings", label: "Back to Settings", onBack: () => undefined }}
-        config={config}
-        now={clock}
-        onTimeZone={onTimeZone}
-        onUpdatesChanged={onUpdatesChanged}
-        revision={revision}
-        timeZone={timeZone}
-        timing={timing}
-      />,
+      <ServerReturnContext.Provider value={serverReturn}>
+        <SystemSettingsPage
+          back={{ href: "/settings", label: "Back to Settings", onBack: () => undefined }}
+          config={config}
+          now={clock}
+          onTimeZone={onTimeZone}
+          onUpdatesChanged={onUpdatesChanged}
+          revision={revision}
+          timeZone={timeZone}
+          timing={timing}
+        />
+      </ServerReturnContext.Provider>,
     );
   });
 };
@@ -916,6 +929,20 @@ describe("what is asked for", () => {
     await press("platform-update-confirm");
     await until(() => expect(asked).toHaveLength(2));
     expect(asked[1]?.body).toMatchObject({ at: TONIGHT });
+  });
+
+  it("isn't planned in the name of another owner who signs in while the time zone is saved", async () => {
+    zone = null;
+    await openDialog(null);
+    await choose("tonight");
+    await press("platform-update-zone");
+    await press("time-zone-choice");
+    onTimeZone.mockImplementation(() => {
+      who = "u_other";
+    });
+    await press("platform-update-confirm");
+    await until(() => expect(query("platform-update-problem")).not.toBeNull());
+    expect(asked.map(({ path }) => path)).toEqual(["time-zone"]);
   });
 });
 
