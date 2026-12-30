@@ -21,10 +21,10 @@
     from. It can carry a link that works without an Account.
 - **Would amend, once accepted:**
   - [0037](0037-host-provided-outbound-email.md): "Core only, for now"; "There is no `from` field,
-    anywhere" (§3 below: a module names an approved sender, never an address); no *Reply-To* (§3: Core sets
-    it) and no attachments (§5: with a finished message only); and the durable queue, provider adapters and
-    bulk mail it deferred. Its other message rules, its one provider seam and its tests against provider names
-    in Core stay.
+    anywhere" (§3 below: a module names an approved sender, never an address); the optional
+    reply-to, which for a module's message Core sets from the contact (§3); "no attachments" (§5: a finished
+    message may have them); and the durable queue, provider adapters and bulk mail it deferred. Its other
+    message rules, its one provider seam and its tests against provider names in Core stay.
   - [0107](0107-dashboard-mail-settings.md) §1: what Settings → Email holds becomes the account route,
     and church mail's when the owner says so (§2). How those settings are stored and changed is unchanged.
   - [0050](0050-module-database-abi-v1.md) and [0096](0096-relationship-grants-in-the-module-transaction.md)
