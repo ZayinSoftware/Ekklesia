@@ -201,8 +201,15 @@
     {
       "idx": 28,
       "version": "7",
-      "when": 1798424557025,
-      "tag": "0028_session_client_reduced",
+      "when": 1798328703540,
+      "tag": "0028_encryption_keys",
+      "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798610273988,
+      "tag": "0029_session_client_reduced",
       "breakpoints": true
     }
   ]

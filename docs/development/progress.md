@@ -1135,6 +1135,8 @@ any new identifier outside the creation rule, the same on every locale, and its 
 the contract (step 273e, migration 0024, which needs a UTF-8 database).
 A session's row keeps only the client's network and browser family, never the full address or
 user-agent header, and the API deletes expired sessions and verification rows hourly (task 56a, ADR
-0081 §1, migration 0028; [docs/development/identity.md](identity.md)).
+0081 §1, migration 0029; [docs/development/identity.md](identity.md)).
 Core records a version 10 module's role templates without acting on them, and
 refuses protected levels until the owner role is retired and encryption is activated.
+The cryptographic core of platform encryption is built and dormant (ADR 0081, task 50): nothing is
+encrypted yet, and no production installation can activate it ([encryption.md](encryption.md)).

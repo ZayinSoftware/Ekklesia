@@ -29,7 +29,7 @@ This entry stays, shortened, until each check below is recorded on #50.
 
 ## Sign-ins keep less about the device, and expired ones are deleted (ADR 0081 §1)
 
-**For operators. Migration `core:0028_session_client_reduced` is applied by `pnpm migrations:apply`**,
+**For operators. Migration `core:0029_session_client_reduced` is applied by `pnpm migrations:apply`**,
 as every migration is. A signed-in session was stored with the full network address and the browser's
 full description. It now keeps only the network the address belongs to (`203.0.113.0/24` instead of
 `203.0.113.77`) and a short name such as "Firefox on Linux", which is what the security audit already
@@ -270,3 +270,16 @@ make its `release-app` environment and put the release App's key there: *Moving 
 one* in `docs/module-development/releasing.md`. Without it, a release stops before anything is built.
 
 No migration, and no API, permission, or module contract changes.
+
+## The groundwork for encrypting private records (ADR 0081, Stage 2 plan task 50)
+
+**For operators. Migration `core:0028_encryption_keys` is applied by `pnpm migrations:apply`**, as every
+migration is. It adds two empty tables. **Nothing is encrypted yet, and there is nothing to do:** this is
+the part that later releases build on, and no installation can turn it on in this one. Don't create an
+encryption key or set `EKKLESIA_ENCRYPTION_KEY_DIR`: outside development, the command refuses.
+
+Doctor has three new checks, for the root key, the stored keys, and the recovery kit, which pass because
+there are none. When Doctor can't reach the database, it now reports encryption as not checked. The API
+logs one more line when it starts: "Encryption is not activated, and nothing is encrypted".
+
+No HTTP API, permission, or module contract changes.

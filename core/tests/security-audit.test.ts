@@ -79,8 +79,8 @@ const migrations = async () =>
     path.join(coreRoot, "drizzle", "0027_password_reset_stored_hashed.sql"),
     "utf8",
   )) +
-  // Migration 0028 replaces 0012's client-kind function: a kind describes itself (ADR 0081 §1).
-  (await readFile(path.join(coreRoot, "drizzle", "0028_session_client_reduced.sql"), "utf8"));
+  // Migration 0029 replaces 0012's client-kind function: a kind describes itself (ADR 0081 §1).
+  (await readFile(path.join(coreRoot, "drizzle", "0029_session_client_reduced.sql"), "utf8"));
 /**
  * Triggers a later migration dropped and did not create again: created once, and expected no more.
  * One dropped and then created again is expected, as its newest definition.
@@ -349,6 +349,24 @@ describe("Core's action schemas", () => {
       "device.permission.grant": [],
       "device.permission.revoke": [],
       "device.revoke": ["permissionsRevoked:count"],
+      // ADR 0081 §10: which key and which domain, never a key, a value, or whose it is.
+      "encryption.integrity.failure": ["domain:identifier", "failures:count"],
+      "encryption.key.create": [
+        "keyId:identifier",
+        "purpose:enum",
+        "domain:identifier",
+        "dataClass:enum",
+        "version:count",
+      ],
+      "encryption.key.rotate": [
+        "keyId:identifier",
+        "purpose:enum",
+        "domain:identifier",
+        "dataClass:enum",
+        "version:count",
+      ],
+      "encryption.key.unavailable": [],
+      "encryption.root.create": ["version:count", "provider:enum", "fingerprint:identifier"],
       "events.consumer.convert": [
         "subscription:identifier",
         "reason:enum",

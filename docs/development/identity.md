@@ -727,7 +727,7 @@ restores access. A device principal is a separate path and is unaffected.
   user-agent header of whoever signs in. The same session-creation hook replaces them before the row is
   written: `ip_address` holds the IPv4 `/24` or IPv6 `/56` network, and `user_agent` holds a short text
   such as "Firefox on Linux". They are the two values the security audit records, made by the same
-  functions (`core/src/audit/client.ts`). Migration `core:0028_session_client_reduced` reduced the
+  functions (`core/src/audit/client.ts`). Migration `core:0029_session_client_reduced` reduced the
   sessions already stored, because a session in use is extended and could otherwise have kept its full
   values indefinitely. Rate limiting is unaffected: it reads the address from the request.
 - **Not after it has expired.** Better Auth refuses an expired session, and an expired verification or

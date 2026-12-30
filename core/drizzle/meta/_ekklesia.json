@@ -171,7 +171,13 @@
       }
     },
     {
-      "tag": "0028_session_client_reduced",
+      "tag": "0028_encryption_keys",
+      "destructive": {
+        "mode": "none"
+      }
+    },
+    {
+      "tag": "0029_session_client_reduced",
       "destructive": {
         "mode": "none"
       }
