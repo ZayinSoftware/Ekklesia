@@ -4,6 +4,9 @@
 - Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
   §5, §9, §10 and §12: opening a value names a task and a person and is recorded, a drill brings entries back,
   nobody disposes of `safeguarding` records alone, and Core itself may search a declared field.
+- Amended by [0156](0156-modules-say-what-they-know-about-people.md) (2026-12-28), once it is built: §1, §3, §5, §6 and §8: a
+  field names its kind of information, which has the class and the permission, a record class says whom its records and files are about, and a
+  link that is `sensitive` or `safeguarding` by itself no longer stands readable.
 - Amended by [0168](0168-the-list-of-destroyed-keys-shows-who-wrote-it.md) (2026-12-30): §9: every entry of the
   destroyed-key ledger carries a seal, only entries this installation wrote count, and the copies are
   compared again while Core runs.

@@ -3,6 +3,8 @@
 - Status: Accepted
 - Amended by [0153](0153-a-database-user-for-each-module.md) §4 (2026-12-28): Core's writes here become database
   functions that take the module from the session. What a module calls and gets back is unchanged.
+- Amended by [0156](0156-modules-say-what-they-know-about-people.md) §3 (2026-12-28), once it is built: that somebody belongs to a record
+  class whose links to people are sealed never becomes a grant.
 - Date: 2026-11-25 (one pull request, after #253's fix in its own; the maintainer chose: a Core
   migration, 0023, with the module as the records' actor and a capture rule of its own; the
   `relationshipGrantable` flag as part of the **reviewed** declaration, a new permission's flag held
