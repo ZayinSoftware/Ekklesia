@@ -52,7 +52,7 @@ There are four, and Core's code holds the list:
 | Class | For | Who can send it | What it may skip |
 | --- | --- | --- | --- |
 | **Account security** | Verification, password reset, invitation, a warning about a sign-in | **Core only.** It is not in the module contract | The person's preferences. Nobody can switch off their own password reset |
-| **Contact check** | The code that proves a number or address is someone's | Only the module that owns contact details, with Core's fixed text (ADR 0151) | Recorded consent, for that one message the person just asked for |
+| **Contact check** | The code that proves a number or address is someone's, or that somebody can still read the mailbox a personal link was sent to (ADR 0171) | The module that owns contact details, with Core's fixed text (ADR 0151). Core itself, for personal links and for the church's own contact (0148 §3) | Recorded consent, for that one message somebody just asked for |
 | **Service** | Something the recipient takes part in or asked for: their own schedule, a change to an event they signed up for | A module, with an approved kind | Nothing |
 | **Announcement** | What the church wants many to know: a newsletter, an invitation | A module, with an approved kind | Nothing |
 
@@ -172,7 +172,7 @@ whatever was checked before:
 | 2. The module still runs, its kind is on, it still has the sender, and the contact and the links are as approved (0148 §3) | Yes | Yes | Yes | Core's own mail |
 | 3. The deadline hasn't passed (0148 §7) | Yes | Sent at once or not at all | Yes | The link's own life |
 | 4. The sending module says that the approval still holds (0148 §5) | Yes | No approval | No approval | No approval |
-| 5. People says yes, with preferences, consent, and safeguarding as they are now | Yes | Yes, except consent | The Account's own email | Doesn't depend on People |
+| 5. People says yes, with preferences, consent, and safeguarding as they are now | Yes | Yes, except consent. Not asked for the church's own contact, which is no person | The Account's own email | Doesn't depend on People |
 | 6. The address carries no mark of Core's for this class (§5) | Yes | Yes | Yes | **A mark never stops it** |
 | 7. No limit is reached | Yes | Its own (0151 §3) | Yes | Its own, never those of church mail (0148 §8) |
 | 8. Openings aren't stopped (0155 §11), if its kind holds information about people (§2) | Yes | Holds none | Yes | Holds none |

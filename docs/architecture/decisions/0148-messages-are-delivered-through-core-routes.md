@@ -21,9 +21,10 @@
     from. It can carry a link that works without an Account.
 - **Would amend, once accepted:**
   - [0037](0037-host-provided-outbound-email.md): "Core only, for now"; "There is no `from` field,
-    anywhere" (§3 below: a module names an approved sender, never an address); and the durable queue,
-    provider adapters and bulk mail it deferred. Its message rules, its one provider seam and its tests
-    against provider names in Core stay.
+    anywhere" (§3 below: a module names an approved sender, never an address); no *Reply-To* (§3: Core sets
+    it) and no attachments (§5: with a finished message only); and the durable queue, provider adapters and
+    bulk mail it deferred. Its other message rules, its one provider seam and its tests against provider names
+    in Core stay.
   - [0107](0107-dashboard-mail-settings.md) §1: what Settings → Email holds becomes the account route,
     and church mail's when the owner says so (§2). How those settings are stored and changed is unchanged.
   - [0050](0050-module-database-abi-v1.md) and [0096](0096-relationship-grants-in-the-module-transaction.md)
@@ -117,9 +118,9 @@ A provider is chosen, never guessed: installing a module changes no route.
 
 - The owner sets the **contact** in Settings → Email, for every module: a name, and a phone number, an email
   address, or both. A module can be given another one.
-- **Only a confirmed one counts.** An address does once a code that Core sent to it was typed in. Core can't
-  check a phone number, so there the owner confirms that somebody answers it. After a change it is confirmed
-  again.
+- **Only a confirmed one counts.** An address does once a code that Core sent to it was typed in (0150 §1, a
+  contact check). Core can't check a phone number, so there the owner confirms that somebody answers it. After a
+  change it is confirmed again.
 - The number in the church's footer, the sending address, and an Account's own address are not a contact.
 - Everyone who gets an email can read the contact. The page says so, before somebody enters a private number.
 - **Replies go to the contact's address.** Without one, the email says that replies aren't read.
@@ -189,7 +190,7 @@ services.delivery.email.send(transaction, {
   sender,         // optional: an approved sender's id
   contact,        // the contact the email names, as it was approved, or none (§3)
   recipient,      // a one-time handle, never an address (ADR 0150 §3)
-  content,        // subject, attachments, and blocks that Core draws, or a finished message
+  content,        // subject, and blocks that Core draws, or a finished message
   look,           // with blocks: the id of the look that was approved
   personal,       // whether the content holds details of this recipient (ADR 0150 §3)
   approval,       // the module's own reference to the exact version that was approved
@@ -218,8 +219,9 @@ services.delivery.email.closeMailing(transaction, {
 - **Normally a module hands over blocks, and Core draws them.** They say what the email says, such as a
   heading, groups with rows, and a button, and nothing about colors, sizes, or HTML. One function of Core's
   makes the preview, the test, and the email from them (ADR 0170).
-- **A finished message,** HTML and plain text, is for a module that draws its own, as Communications will with
-  its designer. The module declares that in its manifest, and the review before installing shows it.
+- **A finished message,** HTML, plain text, and attachments, is for a module that draws its own, as
+  Communications will with its designer. The module declares that in its manifest, and the review before
+  installing shows it. Blocks can't bring an attachment.
 - **The look is approved too.** The preview gives back an id for the church's branding and for the drawing
   function, each as it was. The approval keeps it, and the handover names it. If Core can't draw exactly that
   any more, it answers *refused*, and staff look again. How long it can is for ADR 0170.
