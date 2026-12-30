@@ -160,11 +160,12 @@ With it **Core refuses:**
 - the mark for somebody's safety after the limit (0155 §11);
 - a way from this value to `true` or to `false`, once something is stored (0156 §8's rule for ids).
 
-**There is no public roster,** neither a page that anybody can open nor a screen in the hall. The maintainer approved it so on 2026-12-30. Whoever
-serves has the email, its page, and paper. If a church needs a public one later, before or with its app, that takes a decision of its own. It has to
-bring a permission of its own for publishing it, one way of showing names that is the same for everybody and says nothing about age, a setting of its
-own that starts at "no" for whoever has a limit, a guardian's yes for exactly that, and what taking it back can still reach. The conditions of §11
-come before it as well.
+**There is no public roster here,** neither a page that anybody can open nor a screen in the hall. For a young person the approved design says
+"never". For everybody else it simply has none, so whether a church needs one before its app is the maintainer's to say, and is asked with this
+decision. Until then whoever serves has the email, its page, and paper. A public roster takes a decision of its own. It has to bring a permission of
+its own for publishing it, one way of showing names that is the same for everybody and says nothing about age, a setting of its own that starts at
+"no" for whoever has a limit, a guardian's yes for exactly that, and what taking it back can still reach. The conditions of §11 come before it as
+well.
 
 `children: true` stays refused as it was. The review before an install or an update shows the value in words: **"Can hold young people who serve, by
 name"**, and an update that adds it is shown as new (0156 §8).
