@@ -29,7 +29,8 @@ import {
 } from "./support/restricted-database.js";
 
 /**
- * The church's name and branding against real PostgreSQL (ADR 0102 §9, migration 0025): what only a
+ * The church's name, branding, and time zone (ADR 0142, migration 0028) against real PostgreSQL (ADR
+ * 0102 §9, migration 0025): what only a
  * database can prove. The migration seeds one row each; the runtime role changes them in place and
  * can neither add nor remove one; the database refuses a logo whose digest is not its bytes'; each
  * field's revision stops a stale change without blocking another field's; concurrent changes from
@@ -444,11 +445,72 @@ describe.sequential("live installation store", () => {
     expect(await readName()).toEqual({ state: "not-configured" });
   });
 
+  it("keeps the time zone, unset until the owner chooses one, against a revision of its own", async () => {
+    expect(await store.readTimeZone()).toEqual({ revision: 0, timeZone: null });
+    const before = await store.readSettings();
+    const written = (await identityRecords(database.runtimeUrl)).length;
+
+    expect(
+      await store.setTimeZone({ actor, expectedRevision: 0, timeZone: "America/Denver" }),
+    ).toEqual({ revision: 1, timeZone: "America/Denver" });
+    // Another reader over the same database has it at once: nothing is kept in memory.
+    expect(await newStore().readTimeZone()).toEqual({ revision: 1, timeZone: "America/Denver" });
+    // Saving what is stored changes nothing, even from a stale view; a stale change is refused.
+    expect(
+      await store.setTimeZone({ actor, expectedRevision: 0, timeZone: "America/Denver" }),
+    ).toEqual({ revision: 1, timeZone: "America/Denver" });
+    expect(
+      await refusal(store.setTimeZone({ actor, expectedRevision: 0, timeZone: "Europe/Lisbon" })),
+    ).toBe("INSTALLATION_CHANGED");
+    expect(await refusal(store.setTimeZone({ actor, expectedRevision: 1, timeZone: "UTC" }))).toBe(
+      "INSTALLATION_TIME_ZONE_INVALID",
+    );
+    // Its revision is its own: no other field's moved with it.
+    expect(await store.readSettings()).toEqual(before);
+
+    const settled = await Promise.allSettled(
+      ["Europe/Lisbon", "Asia/Tokyo"].map((timeZone) =>
+        store.setTimeZone({ actor, expectedRevision: 1, timeZone }),
+      ),
+    );
+    expect(settled.map((result) => result.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(await store.setTimeZone({ actor, expectedRevision: 2, timeZone: null })).toEqual({
+      revision: 3,
+      timeZone: null,
+    });
+    // One record per change, naming the field and never the place.
+    const records = (await identityRecords(database.runtimeUrl)).slice(written);
+    expect(records.map((record) => record.metadata)).toEqual([
+      { change: "set", field: "time-zone" },
+      { change: "set", field: "time-zone" },
+      { change: "cleared", field: "time-zone" },
+    ]);
+    expect(JSON.stringify(records)).not.toMatch(/Denver|Lisbon|Tokyo/u);
+  });
+
+  it("never gives out a stored time zone this server can't calculate with", async () => {
+    const set = (value: string) =>
+      attempt(database.ownerUrl, "UPDATE ekklesia_core_installation_identity SET time_zone = $1", [
+        value,
+      ]);
+    // The database holds only the outer limits; which names are places is the store's to say.
+    expect(await set("")).toBe("23514");
+    expect(await set("A".repeat(65))).toBe("23514");
+    expect(await set("Mars/Phobos")).toBe("ok");
+    expect(await store.readTimeZone()).toEqual({ revision: 3, timeZone: null });
+    // It can be cleared like any other, so it never sticks.
+    expect(await store.setTimeZone({ actor, expectedRevision: 3, timeZone: null })).toEqual({
+      revision: 4,
+      timeZone: null,
+    });
+  });
+
   it("fails closed when it can't tell what the name is", async () => {
     await query(database.ownerUrl, "DELETE FROM ekklesia_core_installation_identity");
     try {
       expect(await refusal(readName())).toBe("INSTALLATION_READ_FAILED");
       expect(await refusal(store.readPresentation())).toBe("INSTALLATION_READ_FAILED");
+      expect(await refusal(store.readTimeZone())).toBe("INSTALLATION_READ_FAILED");
     } finally {
       await query(
         database.ownerUrl,

@@ -132,17 +132,17 @@ import it yourself, because what it exports is the platform's, not a supported a
     "build": "tsc --project tsconfig.build.json && ekklesia-build-module-ui"
   },
   "dependencies": {
-    "@ekklesia/module-database": "^0.2.13",
-    "@ekklesia/module-sdk": "^0.2.13",
-    "@ekklesia/module-ui-sdk": "^0.2.13",
-    "@ekklesia/ui": "^0.2.13",
+    "@ekklesia/module-database": "^0.2.15",
+    "@ekklesia/module-sdk": "^0.2.15",
+    "@ekklesia/module-ui-sdk": "^0.2.15",
+    "@ekklesia/ui": "^0.2.15",
     "react": "19.2.8",
     "react-dom": "19.2.8"
   },
   "devDependencies": {
-    "@ekklesia/module-pack": "0.2.13",
-    "@ekklesia/module-ui-build": "^0.2.13",
-    "@ekklesia/typescript-config": "^0.2.13",
+    "@ekklesia/module-pack": "0.2.15",
+    "@ekklesia/module-ui-build": "^0.2.15",
+    "@ekklesia/typescript-config": "^0.2.15",
     "typescript": "7.0.2"
   }
 }
@@ -153,7 +153,7 @@ import it yourself, because what it exports is the platform's, not a supported a
   `compatibility.moduleSdk` against it. Ranges in your `package.json` are fine; your lockfile pins
   exact artifacts, and you install with a frozen lockfile.
 - **Pin `@ekklesia/module-pack` exactly** in `package.json`, not only in the lockfile: its version
-  decides the package it produces.
+  decides the package it produces. A module that ships `sharp` needs 0.2.14 or newer to be released (#408).
 - **Declare only what you support.** See [Compatibility ranges](#compatibility-ranges).
 - **`engines.node` is required.** The packager records your module's supported Node.js range from
   `engines.node` in your `package.json`, and refuses to package without it
@@ -186,20 +186,20 @@ range, when you add them; never add them without one.
 - **An exact version** installs exactly that release:
 
   ```bash
-  pnpm add @ekklesia/module-sdk@0.2.13
-  npm install --save-exact @ekklesia/module-sdk@0.2.13
+  pnpm add @ekklesia/module-sdk@0.2.15
+  npm install --save-exact @ekklesia/module-sdk@0.2.15
   ```
 
   Pin `@ekklesia/module-pack` this way.
 - **`next`** is the newest pre-release. pnpm and npm write the version it resolved to into your
-  `package.json`, as `^0.2.13`:
+  `package.json`, as `^0.2.15`:
 
   ```bash
   pnpm add @ekklesia/module-sdk@next
   ```
-- **A range** such as `^0.2.13` or `>=0.2.13 <0.3.0` selects the newest release inside it,
+- **A range** such as `^0.2.15` or `>=0.2.15 <0.3.0` selects the newest release inside it,
   pre-releases included, whatever `latest` names. Ekklesia's pre-releases have ordinary numeric
-  versions such as `0.2.13`, not semver pre-release suffixes such as `-rc.1`, so a range matches
+  versions such as `0.2.15`, not semver pre-release suffixes such as `-rc.1`, so a range matches
   them like any other version.
 - **`latest`** is the newest full release. Until the first one exists, it names `0.0.0-stage`. That
   is an empty placeholder npm made when the packages were first staged. It is deprecated, and it is
@@ -518,8 +518,8 @@ without executing module code:
   "name": "Calendar",
   "version": "0.1.0",
   "compatibility": {
-    "platform": ">=0.2.14 <0.3.0",
-    "moduleSdk": ">=0.2.14 <0.3.0"
+    "platform": ">=0.2.15 <0.3.0",
+    "moduleSdk": ">=0.2.15 <0.3.0"
   },
   "dependencies": {
     "modules": {
@@ -687,7 +687,7 @@ section only makes a declared permission *usable* through Core's existing, gener
 **Manifest version 11** is version 10 with four fields, all **required**, so that you have decided each
 one. Nothing else about version 10 changes: everything under
 [Manifest version 10](#manifest-version-10-permissions-accounts-and-audit) holds for version 11 too.
-Core reads it from **0.2.14**, so its platform range starts there
+Core reads it from **0.2.15**, so its platform range starts there
 ([Compatibility ranges](#compatibility-ranges)).
 
 | Field | Meaning | Decided by |
@@ -697,8 +697,8 @@ Core reads it from **0.2.14**, so its platform range starts there
 | `externalConnections` | The outside services your module talks to: `{ id, name, purpose }`. The owner reads `name` (up to 40 characters) and `purpose` (one short sentence, up to 80) before installing it. `[]` when it talks to none. | [ADR 0143](../architecture/decisions/0143-modules-are-installed-from-the-dashboard.md) §9 |
 | `dataReadableBy` | The exact earlier versions of your module that can go on working with everything this version may have stored. `[]` when you have proven none. | ADR 0143 §7 |
 
-To move from version 10: change `10` to `11`, start both ranges at `0.2.14`, give every permission a
-`label` and an `access`, and add the two lists.
+To move from version 10: take the `@ekklesia/*` packages of 0.2.15 or newer, change `10` to `11`, start
+both ranges at `0.2.15`, give every permission a `label` and an `access`, and add the two lists.
 
 **Rows.** Permissions with the same `label` form one row, with at most one `read` and one `write`. When
 a row has both, the write must name the read in its own `implies`, so that Write always includes Read.
@@ -926,12 +926,12 @@ So the range is a promise to every installation:
   | 8 | 0.2.0 |
   | 9 | 0.2.6 |
   | 10 | 0.2.10 |
-  | 11 | 0.2.14 |
+  | 11 | 0.2.15 |
 
   A version 10 or 11 manifest that admits anything older is refused. Versions 8 and 9 are not refused for
   this, because modules made from earlier templates declared `^0.2.0`, but `pnpm doctor` names them.
 - **End it before the next minor release, until you have tested on it.** Before 1.0 a minor release
-  may break modules, so write `>=0.2.14 <0.3.0` and widen it in a release you have tested on the next
+  may break modules, so write `>=0.2.15 <0.3.0` and widen it in a release you have tested on the next
   minor line. `pnpm doctor` names each installed module whose range excludes the next minor
   (`modules.compatibility`), and Ekklesia's release workflow refuses to release a version that a
   first-party module's latest release excludes (#153).
@@ -1059,8 +1059,9 @@ artifact is the role selection.
 
 ### What the host gives you
 
-`mount` receives these members, and nothing else is available. `navigation` is optional: a host that
-has no addressable pages leaves it out, so feature-detect it.
+`mount` receives these members, and nothing else is available. `navigation` and `installation` are
+optional, so feature-detect them: a host that has no addressable pages leaves out the first, and an
+earlier host the second.
 
 | Member | What it is |
 | --- | --- |
@@ -1072,8 +1073,9 @@ has no addressable pages leaves it out, so feature-detect it.
 | `contributions` | Renderers other modules contributed to capabilities **you** provide — see [Browser contributions](#browser-contributions) |
 | `display` | Your display page's URL, or `undefined` when you publish none |
 | `navigation` | Where your module is, and how it moves between its own pages and to its Settings page — see [Module navigation](#module-navigation). Optional: absent on the display host |
+| `installation` | The church's time zone — see [The church's time zone](#the-churchs-time-zone). Optional: absent when the host doesn't say |
 
-Module configuration, organization context, and diagnostics reporting are **not** in the contract.
+Module configuration and diagnostics reporting are **not** in the contract.
 They need designs that do not exist, and a speculative field frozen into a public contract is harder
 to remove than to add.
 
@@ -1975,6 +1977,43 @@ capability access, configuration, `services`, storage, a module-scoped realtime 
 Entrypoint imports must have no top-level side effects. Modules are trusted backend plugins, and ESM
 evaluation cannot be rolled back. Keep registration declarative; open resources in `start` and
 close them in `stop`.
+
+### The church's time zone
+
+The owner sets one time zone for the installation in Settings → System
+([ADR 0142](../architecture/decisions/0142-the-churchs-time-zone.md)). Use it for every time of day your
+module shows or works out, so that your module and every other agree. It is the IANA name of a place
+(`America/Denver`), ready for `Intl.DateTimeFormat`, or `null` while nobody has chosen one.
+
+On the server, in `start`, `stop` and every handler:
+
+```ts
+const timeZone = (await context.services.installation?.timeZone()) ?? null;
+```
+
+In your UI, on the Dashboard and on a display:
+
+```ts
+const timeZone = context.installation?.timeZone ?? null;
+```
+
+- **Ask each time on the server, and don't keep the answer.** The owner can change it while your module
+  runs, with no restart and nothing to tell you. Your UI is mounted again with the new one.
+- **`null` is an answer.** Core never guesses. Say that the time zone isn't set and that it is in
+  Settings → System, and never show a guessed time as the church's. Don't use the viewer's own: they may
+  be somewhere else.
+- **Both members are optional.** `installation` is absent on a Core that doesn't have it yet, and in your
+  UI also when the host couldn't read it just now.
+- **If your module has a `timezone` setting of its own,** use it only while the church's is `null` or
+  absent. Once the church's is set, it wins. Remove your setting in a later version, once the lowest Core
+  you support has this. A new module that requires a Core with it should declare none.
+- **Store what the person meant.** For something at a time of day, such as a service at 9:00, keep the
+  date and the time as typed, and work out the moment when you need it. A stored moment moves by an hour
+  if the rules or the church's time zone change.
+- **Work a time out in one place.** PostgreSQL, the server and a browser each have their own copy of the
+  time zone rules, and one can be older than another.
+- **A failed read** on the server rejects like your own failed query
+  (`isModuleDatabaseError`, `MODULE_DATABASE_QUERY_FAILED`).
 
 ### `stop()` may run after a partially completed `start()`
 

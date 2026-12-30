@@ -15,6 +15,7 @@ import {
   type ModuleStorageAvailability,
   resolveModuleLifecycleView,
 } from "@ekklesia/core/modules";
+import type { SetupOpener } from "@ekklesia/core/setup";
 import { Hono } from "hono";
 import { refuseCrossSite } from "./fetch-metadata.js";
 import { requirePlatformOwner } from "./platform-owner-gate.js";
@@ -53,6 +54,8 @@ export interface InstallationSystemResponse extends InstallationSystemSummary {
   /** `release`, or `development` for a build that is not one. */
   readonly channel: BuildIdentity["channel"];
   readonly modules: readonly InstallationSystemModuleView[];
+  /** Whether this server can open the guided setup from here (ADR 0135 §8). */
+  readonly setup: boolean;
 }
 
 export interface CreateInstallationSystemRoutesOptions {
@@ -70,6 +73,7 @@ export interface CreateInstallationSystemRoutesOptions {
     readonly store: ModuleConfigurationStore;
   };
   readonly moduleStorage: ModuleStorageAvailability;
+  readonly setup: Pick<SetupOpener, "listens">;
   /** For tests: the clock the report's dates are judged against. */
   readonly now?: () => Date;
 }
@@ -135,6 +139,7 @@ export function createInstallationSystemRoutes(
         ...installationSystemSummary(reading, now()),
         channel: options.build.channel,
         modules,
+        setup: await options.setup.listens(),
         version: describeBuildIdentity(options.build),
       } satisfies InstallationSystemResponse,
       200,

@@ -5,8 +5,8 @@
   "description": "A minimal Ekklesia module template with backend behavior and optional primary and display UI.",
   "version": "0.1.0",
   "compatibility": {
-    "platform": ">=0.2.14 <0.3.0",
-    "moduleSdk": ">=0.2.14 <0.3.0"
+    "platform": ">=0.2.15 <0.3.0",
+    "moduleSdk": ">=0.2.15 <0.3.0"
   },
   "database": {
     "abi": 1

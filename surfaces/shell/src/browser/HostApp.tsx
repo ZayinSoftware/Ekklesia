@@ -46,7 +46,7 @@ import {
 import { type InstallationSettings, NEUTRAL_PRESENTATION } from "../installation-protocol.js";
 import { resolveModuleRoute } from "../module-navigation.js";
 import { parseReturnTarget } from "../return-target.js";
-import type { ServerPresence } from "../server-presence.js";
+import { retryDelayMs, type ServerPresence } from "../server-presence.js";
 import { AccountAccessPage } from "./AccountAccessPage.js";
 import { AccountLinkPage } from "./AccountLinkPage.js";
 import { AccountHomePage, AccountLoadFailedPage, AppearancePage } from "./AccountPages.js";
@@ -76,7 +76,7 @@ import { DisplaysSettingsPage } from "./DisplaysSettingsPage.js";
 import { dashboardBack } from "./dashboard-back.js";
 import { EmailSettingsPage } from "./EmailSettingsPage.js";
 import { ForgotPasswordForm } from "./ForgotPasswordForm.js";
-import { ModuleUnavailablePage, NotFoundPage, OverviewPage } from "./HostPages.js";
+import { ModuleUnavailablePage, NotFoundPage } from "./HostPages.js";
 import type { HostHistory } from "./host-history.js";
 import { createBrowserHostViewport, type HostViewport } from "./host-viewport.js";
 import { type SharedIdentity, useSharedIdentity } from "./identity-settings.js";
@@ -89,6 +89,7 @@ import {
   createMemoryNavigationExpansion,
   type NavigationExpansionPreference,
 } from "./navigation-expansion.js";
+import { OverviewPage } from "./OverviewPage.js";
 import { PermissionReviewItemPage, PermissionReviewPage } from "./PermissionReviewPages.js";
 import { ResetPasswordForm } from "./ResetPasswordForm.js";
 import { RolesAccessPage } from "./RolesAccessPage.js";
@@ -246,6 +247,7 @@ export interface HostAppProps {
  * The host's full-page messages (loading, failure, sign-out), in the platform's semantic tokens
  * (ADR 0039). The signed-in Dashboard's own frame is `ShellLayout` (ADR 0058).
  */
+const NO_SECTIONS: DashboardSettings["sections"] = [];
 const shellStyles = {
   actions: { display: "flex", gap: designToken("spacing.sm"), justifyContent: "center" },
   message: {
@@ -286,6 +288,8 @@ function SettingsPageView(props: {
   /** What Branding shares with the shell: what it reads or saves, and the shell's own read after a
    * change whose outcome isn't known. */
   readonly identity: SharedIdentity;
+  /** Told the church's time zone whenever Settings → System reads or saves it (ADR 0142). */
+  readonly onTimeZone: (timeZone: string | null) => void;
   readonly returnTo: SettingsReturn;
   readonly access: (settings: DashboardSettings) => AccessEnvironment;
   readonly settings: DashboardSettings | undefined;
@@ -448,7 +452,11 @@ function SettingsPageView(props: {
         <NotFoundPage history={history} />
       ) : page.section === "system" ? (
         // What the installation runs (ADR 0130), under Permission review's card (design §3.15).
-        <SystemSettingsPage back={settingsBack(history, returnTo)} config={config}>
+        <SystemSettingsPage
+          back={settingsBack(history, returnTo)}
+          config={config}
+          onTimeZone={props.onTimeZone}
+        >
           {props.settings !== undefined && showsSystemReviewCard(props.settings) ? (
             <SystemReviewCard
               config={config}
@@ -557,6 +565,7 @@ function MountedModule(props: {
       navigation={navigation}
       onAuthorizationResponse={props.onAuthorizationResponse}
       principal={bootstrap.principal}
+      timeZone={bootstrap.timeZone}
     />
   );
 }
@@ -573,6 +582,9 @@ function HostMessage(props: {
     </main>
   );
 }
+
+/** An answer that hasn't come by then isn't coming: what the Dashboard opens with is asked for again. */
+const OPENING_LIMIT_MS = 30_000;
 
 /**
  * Principal first, navigation second. A 403 after an authenticated principal is authorization, not
@@ -763,6 +775,16 @@ export function HostApp(props: HostAppProps): ReactElement {
   }, [config]);
   useEffect(() => () => navigationReload.current?.abort(), []);
 
+  /** The church's time zone as Settings → System last read or saved it (ADR 0142), so a module opened
+   * next is given it without another load. */
+  const recordTimeZone = useCallback((timeZone: string | null): void => {
+    setState((current) =>
+      current.status === "ready" && current.bootstrap.timeZone !== timeZone
+        ? { ...current, bootstrap: { ...current.bootstrap, timeZone } }
+        : current,
+    );
+  }, []);
+
   /**
    * There are other modules than before (ADR 0143): the sidebar and the settings are read again, and
    * everything else stays as it is. What can't be read stays as it was.
@@ -852,37 +874,88 @@ export function HostApp(props: HostAppProps): ReactElement {
     };
   }, []);
 
+  /**
+   * Reads what the Dashboard opens with, and shows it. What it returns gives that up.
+   *
+   * The church's name and logo are asked for beside the principal, so a healthy API adds no wait, and
+   * the first screen already shows them. Signing in never depends on them: once the principal is
+   * known, they get at most IDENTITY_WAIT_MS more, and a failure or a stall is neutral wording.
+   */
+  const open = useCallback(
+    (onFailed: () => void): (() => void) => {
+      const { controller, generation } = beginTransition();
+      const reading = new AbortController();
+      const giveUp = (): void => reading.abort();
+      const limit = setTimeout(giveUp, OPENING_LIMIT_MS);
+      controller.signal.addEventListener("abort", giveUp, { once: true });
+      const principal = resolveBootstrapState(config, reading.signal);
+      const identity = startPresentationRead(config, controller.signal);
+      void principal
+        .finally(() => clearTimeout(limit))
+        .then(async (resolved) => ({ read: await identity.within(), resolved }))
+        .then(({ read, resolved }) => {
+          if (!isCurrent(controller, generation)) {
+            return;
+          }
+          activeTransitionRef.current = undefined;
+          setIdentityShown(shellIdentity(read));
+          if (resolved.status === "failed") {
+            onFailed();
+          } else {
+            commitResolvedState(resolved);
+          }
+        });
+      return () => {
+        if (activeTransitionRef.current === controller) {
+          controller.abort();
+          activeTransitionRef.current = undefined;
+        }
+      };
+    },
+    [beginTransition, commitResolvedState, config, isCurrent],
+  );
+
   useEffect(() => {
     // The value is an explicit manual-retry generation; reading it is what makes Retry re-run this
     // otherwise config-driven bootstrap effect.
     void bootstrapAttempt;
-    const { controller, generation } = beginTransition();
     setState({ status: "loading" });
-    // The church's name and logo are asked for beside the principal, so a healthy API adds no wait,
-    // and the first screen already shows them. Signing in never depends on them: once the principal
-    // is known, they get at most IDENTITY_WAIT_MS more, and a failure or a stall is neutral wording.
-    const principal = resolveBootstrapState(config, controller.signal);
-    const identity = startPresentationRead(config, controller.signal);
-    void principal
-      .then(async (resolved) => ({ read: await identity.within(), resolved }))
-      .then(({ read, resolved }) => {
-        if (!isCurrent(controller, generation)) {
-          return;
-        }
-        if (resolved.status === "failed") {
-          console.error("[ekklesia] host bootstrap failed");
-        }
-        setIdentityShown(shellIdentity(read));
-        commitResolvedState(resolved);
-        activeTransitionRef.current = undefined;
-      });
-    return () => {
-      if (activeTransitionRef.current === controller) {
-        controller.abort();
-        activeTransitionRef.current = undefined;
-      }
+    return open(() => {
+      console.error("[ekklesia] host bootstrap failed");
+      setState({ status: "failed" });
+    });
+  }, [bootstrapAttempt, open]);
+
+  // A Dashboard that couldn't open goes on trying, and opens once the server is back. Nothing is on the
+  // page then, so there is nothing to lose; one that is open is never opened again by itself.
+  const failed = state.status === "failed";
+  useEffect(() => {
+    if (!failed) {
+      return;
+    }
+    let tries = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let giveUp: (() => void) | undefined;
+    const again = (): void => {
+      clearTimeout(timer);
+      giveUp = open(later);
     };
-  }, [beginTransition, bootstrapAttempt, commitResolvedState, config, isCurrent]);
+    function later(): void {
+      timer = setTimeout(again, retryDelayMs(tries));
+      tries += 1;
+    }
+    later();
+    const stop = presence?.subscribe(() => {
+      if (presence.state() === "here") {
+        again();
+      }
+    });
+    return () => {
+      clearTimeout(timer);
+      stop?.();
+      giveUp?.();
+    };
+  }, [failed, open, presence]);
 
   const authenticate = useCallback(
     async (credentials: HostSignInCredentials, formSignal: AbortSignal): Promise<void> => {
@@ -1159,7 +1232,7 @@ export function HostApp(props: HostAppProps): ReactElement {
   if (state.status === "failed") {
     return (
       <HostMessage actions={<Button onClick={retryBootstrap}>Retry</Button>} testId="host-error">
-        The server could not be reached.
+        Can’t reach the server. Still trying.
       </HostMessage>
     );
   }
@@ -1244,6 +1317,7 @@ export function HostApp(props: HostAppProps): ReactElement {
               serverReturns={serverReturns}
               identity={sharedIdentity}
               onRetry={retryBootstrap}
+              onTimeZone={recordTimeZone}
               page={settingsPage}
               returnTo={{
                 moduleName: (moduleId) =>
@@ -1283,11 +1357,16 @@ export function HostApp(props: HostAppProps): ReactElement {
             )
           ) : route.kind === "overview" ? (
             <OverviewPage
+              config={config}
               history={history}
               offerDiscover={
                 allEntries(bootstrap).length === 0 &&
                 bootstrap.settings !== "unavailable" &&
                 bootstrap.settings.sections.includes("discover")
+              }
+              presentation={presentation}
+              sections={
+                bootstrap.settings === "unavailable" ? NO_SECTIONS : bootstrap.settings.sections
               }
             />
           ) : route.kind === "module" ? (

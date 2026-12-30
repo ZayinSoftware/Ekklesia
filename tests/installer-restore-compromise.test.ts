@@ -1056,8 +1056,7 @@ describe("compromise recovery: never taken over without its new backups (S12-5b)
     ].join("\n");
   const OWNER = "the owner's new password, set at the terminal";
   const REPOSITORIES = "new data and anchors repositories under a new BACKUP_COMPUTER";
-  const RECOVERY =
-    "new recovery keys R, R′ and K, their records, and the new signing key backed up";
+  const RECOVERY = "a new recovery kit, and the new signing key backed up with it";
 
   it.each([
     ["the owner's password is not set", { owner: false }, [OWNER]],

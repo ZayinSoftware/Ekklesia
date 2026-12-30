@@ -311,12 +311,7 @@ describe("Ekklesia shell — bootstrap", () => {
       apiBaseUrl,
       fetch: platformFetch({
         groups: [],
-        settings: {
-          access: NO_SETTINGS_ACCESS,
-          modules: [],
-          sections: ["branding", "discover"],
-          updates: 0,
-        },
+        settings: { access: NO_SETTINGS_ACCESS, modules: [], sections: ["discover"], updates: 0 },
         ungrouped: [],
       }),
     });
@@ -557,6 +552,8 @@ describe("Ekklesia shell — browser authentication", () => {
       "/api/v1/dashboard/settings",
       // Who is signed in and their own preferences, asked alongside them too (ADR 0062).
       "/api/v1/account",
+      // The church's time zone, for the module about to be shown (ADR 0142).
+      "/api/v1/installation/time-zone",
       // Nothing else: the sidebar is navigation only, so the shell no longer asks for the device
       // list on every page. Displays are Settings → Displays' own business (ADR 0064).
     ]);

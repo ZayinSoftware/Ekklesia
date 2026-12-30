@@ -405,11 +405,11 @@ Core reads version 10 (Stage 2 implementation plan, task 5), and **nothing above
   withdrawn.
 - `protectedLevelRefusal` (`core/src/authorization/protection.ts`) says why protected levels cannot
   be used: `owner-bypass` while `OWNER_BYPASS_IN_FORCE` (the evaluator's owner path) is true, and
-  `encryption-inactive` in production until `encryptionActivation()` (`core/src/encryption/`) reports
-  active. In this release it is always `owner-bypass`, so module discovery refuses every protected
+  `encryption-inactive` in production until encryption is active (`encryptionActivationFor`,
+  [Platform encryption](encryption.md)). In this release it is always `owner-bypass`, so module discovery refuses every protected
   level on a permission, bucket, or audit action (`MODULE_PROTECTION_LEVEL_UNAVAILABLE`). Task 27b
-  sets `OWNER_BYPASS_IN_FORCE` to false when it removes the bypass, and task 50 replaces the
-  activation check.
+  sets `OWNER_BYPASS_IN_FORCE` to false when it removes the bypass, and passes the activation read
+  from the database, which discovery does not have.
 
 ## API startup: discovery, composition, and enforcement
 
@@ -1128,6 +1128,18 @@ The module's side is in [Module development](../module-development/README.md#rel
   while no statement of the module's is in flight through the scope, and only if the transaction
   **is** `read committed` read-write: Core reads `transaction_isolation` and `transaction_read_only`
   in its savepoint, whatever `BEGIN` said, since a module can change them in SQL afterwards. The grant, its record, and the module's row commit, or roll back, together.
+- **One database function for each change** (migration `core:0030_module_transaction_functions`,
+  [ADR 0153](../architecture/decisions/0153-a-database-user-for-each-module.md) §4). Every lock, check,
+  write, and record below is in `ekklesia_core_module_grant_create_as` or `_revoke_as`, so the
+  module's connection needs no right on Core's tables for it. The function checks the module's
+  arguments and the isolation again itself, by exactly the rules of `sourceRefOf` and `scopeOf`: both
+  count a text in UTF-16 units and refuse whatever whitespace JavaScript's `trim()` would remove, so
+  each accepts what the other does. For the scope types that installed modules declare it reads
+  `ekklesia_core_installed_scope_type`, which the API writes when it starts, before any module does, in
+  one transaction with the permission records and with their retries.
+- **For a module's own login** there are forms without a module's id (`ekklesia_core_module_grant_create`
+  and `_revoke`): they take the module from the login that opened the session, never from an argument.
+  Modules still share the runtime role, so no role may execute these yet (ADR 0153 §10).
 - **What it checks, in order:** the scope fits a grant's record (#253); the record exists, is the
   module's, and its **approved** declaration allows relationship grants (`not-relationship-grantable`);
   nothing suspended (`permission-suspended`); the scope type is accepted and owned

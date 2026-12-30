@@ -5,6 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { backupRecentCheck } from "../src/diagnostics/backup-recent-check.js";
+import { backupStanding } from "../src/diagnostics/backup-state.js";
 import {
   BACKUP_PROTECTIONS,
   type InstallationReportReading,
@@ -449,6 +450,33 @@ describe("the installer's own writer", () => {
     });
     expect(JSON.stringify(reading)).not.toContain("/var/lib");
     expect(backupRecentCheck(reading, at(NIGHT_DONE, 1)).status).toBe("warning");
+  });
+
+  it("writes when the first backup of all started, only until a run has ended", async () => {
+    const files = {
+      "etc/backup/schedule": "time=02:30\nwarn-hours=26\ncheck=sun 04:30\n",
+      "state/maintenance": `check-since=${SCHEDULED}\nfirst-backup=started\nfirst-backup-started=${EARLIER_DONE}\n`,
+    };
+    const running = await written(files);
+    expect(running).toMatchObject({
+      kind: "read",
+      report: { backups: { runs: { firstStartedAt: EARLIER_DONE } } },
+    });
+    expect(backupStanding(running, at(EARLIER_DONE, 1)).state).toBe("first-running");
+    const ended = await written({
+      ...files,
+      "state/backup-status": `run=${NIGHT}\nresult=failed\ncompleted=${NIGHT_DONE}\n`,
+    });
+    expect(ended.kind).toBe("read");
+    expect(JSON.stringify(ended)).not.toContain("firstStartedAt");
+    expect(backupStanding(ended, at(NIGHT_DONE, 1)).state).toBe("failed");
+    // A damaged start is not given.
+    const damaged = await written({
+      ...files,
+      "state/maintenance": `check-since=${SCHEDULED}\nfirst-backup-started=yesterday\n`,
+    });
+    expect(damaged.kind).toBe("read");
+    expect(JSON.stringify(damaged)).not.toContain("firstStartedAt");
   });
 
   it("writes the check's schedule and its start, and none for a schedule from before the check", async () => {

@@ -517,6 +517,38 @@ describe.sequential("the church's name and branding over HTTP, without a restart
     expect(refused.bytes.toString("utf8")).not.toContain("onload");
   });
 
+  it("keeps the church's time zone: only the owner sets it, anyone can read it (ADR 0142)", async () => {
+    const publicZone = async () =>
+      (await send("GET", "/api/v1/installation/time-zone")).body as unknown;
+    expect(await publicZone()).toEqual({ timeZone: null });
+    const settingsPath = "/api/v1/installation/settings/time-zone";
+    const before = (await records()).length;
+    for (const cookie of [memberCookie, undefined]) {
+      const refused = await send("PUT", settingsPath, {
+        ...(cookie === undefined ? {} : { cookie }),
+        json: { revision: 0, timeZone: "America/Denver" },
+      });
+      expect(refused.status).toBe(403);
+    }
+    expect(await publicZone()).toEqual({ timeZone: null });
+
+    const saved = await send("PUT", settingsPath, {
+      cookie: ownerCookie,
+      json: { revision: 0, timeZone: "America/Denver" },
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.body).toEqual({ revision: 1, timeZone: "America/Denver" });
+    expect((await send("GET", settingsPath, { cookie: ownerCookie })).body).toEqual(saved.body);
+    expect(await publicZone()).toEqual({ timeZone: "America/Denver" });
+
+    const written = (await records()).slice(before);
+    expect(written.map((record) => record.metadata)).toEqual([
+      { change: "set", field: "time-zone" },
+    ]);
+    expect(written[0]?.actor_id).toBe(ownerId);
+    expect(written[0]?.row).not.toContain("Denver");
+  });
+
   it("shows the owner Settings → System from the real composition, and nobody else (ADR 0130)", async () => {
     const shown = await send("GET", "/api/v1/installation/system", { cookie: ownerCookie });
     expect(shown.status).toBe(200);
@@ -529,6 +561,7 @@ describe.sequential("the church's name and branding over HTTP, without a restart
       backups: { state: "not-reported" },
       certificates: { state: "not-reported" },
       channel: version.includes("-development") ? "development" : "release",
+      setup: false,
     });
     expect(String((shown.body as { version: unknown }).version).startsWith(version)).toBe(true);
     expect(Array.isArray((shown.body as { modules: unknown }).modules)).toBe(true);

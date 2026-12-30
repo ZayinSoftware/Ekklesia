@@ -255,6 +255,8 @@ describe("Core's action schemas", () => {
       // recipient, the relay, or anything else from the settings.
       "settings.mail.test": ["attemptId:identifier", "source:enum", "revision:identifier"],
       "settings.mail.test.result": ["attemptId:identifier", "result:enum", "code:enum"],
+      // ADR 0135 §8: an owner had this server open the guided setup.
+      "settings.setup.open": [],
       "access.inspect": ["view:enum"],
       "account.deactivated": [],
       "account.reactivated": [],
@@ -342,6 +344,24 @@ describe("Core's action schemas", () => {
       "device.permission.grant": [],
       "device.permission.revoke": [],
       "device.revoke": ["permissionsRevoked:count"],
+      // ADR 0081 §10: which key and which domain, never a key, a value, or whose it is.
+      "encryption.integrity.failure": ["domain:identifier", "failures:count"],
+      "encryption.key.create": [
+        "keyId:identifier",
+        "purpose:enum",
+        "domain:identifier",
+        "dataClass:enum",
+        "version:count",
+      ],
+      "encryption.key.rotate": [
+        "keyId:identifier",
+        "purpose:enum",
+        "domain:identifier",
+        "dataClass:enum",
+        "version:count",
+      ],
+      "encryption.key.unavailable": [],
+      "encryption.root.create": ["version:count", "provider:enum", "fingerprint:identifier"],
       "events.consumer.convert": [
         "subscription:identifier",
         "reason:enum",

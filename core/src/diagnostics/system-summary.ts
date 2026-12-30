@@ -1,4 +1,4 @@
-import { backupRecentCheck } from "./backup-recent-check.js";
+import { type BackupStanding, backupStanding } from "./backup-state.js";
 import { certificatesCheck } from "./certificates-check.js";
 import type {
   CertificateAuthorityRecord,
@@ -8,29 +8,15 @@ import type {
 import { publicCertificatesCheck } from "./managed-proxy-check.js";
 
 /**
- * What Settings → System shows of the installation report (ADR 0130): whether backups and
- * certificates are fine, and the one date that says so. It is Doctor's own judgement, from the same
- * checks (`backup.recent`, `certificates.internal`, `certificates.public`), reduced to a state and a
- * date, so the Dashboard and Doctor can never disagree about the same report. Like Doctor, it reports
- * the installer's record, never a measurement of the host.
+ * What Settings → System shows of the installation report (ADR 0130): how well backups protect the
+ * installation (ADR 0135 §9), whether certificates are fine, and the one date that says so. It is
+ * Doctor's own judgement: the state `backup.recent` names, and `certificates.internal` and
+ * `certificates.public` reduced to a state. So the Dashboard and Doctor can never disagree about the
+ * same report. Like Doctor, it reports the installer's record, never a measurement of the host.
  *
  * Only fixed states and dates leave here: no reason, run identifier, certificate role or word of
  * Doctor's, so the Dashboard owns every word it shows.
  */
-
-/**
- * - `ok`: Doctor's check passes.
- * - `attention`: it warns or fails, including a report that can't be used.
- * - `not-set-up`: the installation has no backup destination.
- * - `not-reported`: there is no report to read, as in a manual deployment.
- */
-export type SystemBackupsState = "ok" | "attention" | "not-set-up" | "not-reported";
-
-export interface SystemBackups {
-  readonly state: SystemBackupsState;
-  /** When the last backup that was read back and checked completed, RFC 3339 in UTC. */
-  readonly lastSuccessAt?: string;
-}
 
 /**
  * - `ok`: every certificate check that applies passes.
@@ -47,23 +33,8 @@ export interface SystemCertificates {
 }
 
 export interface InstallationSystemSummary {
-  readonly backups: SystemBackups;
+  readonly backups: BackupStanding;
   readonly certificates: SystemCertificates;
-}
-
-function backups(reading: InstallationReportReading, now: Date): SystemBackups {
-  if (reading.kind === "not-configured") return Object.freeze({ state: "not-reported" });
-  if (reading.kind === "unreadable") return Object.freeze({ state: "attention" });
-  const section = reading.report.backups;
-  if (section === undefined || section.destination === "not-configured") {
-    return Object.freeze({ state: "not-set-up" });
-  }
-  const check = backupRecentCheck(reading, now.getTime());
-  const lastSuccessAt = section.runs?.lastSuccess?.completedAt;
-  return Object.freeze({
-    state: check.status === "pass" ? "ok" : check.status === "skipped" ? "not-set-up" : "attention",
-    ...(lastSuccessAt === undefined ? {} : { lastSuccessAt }),
-  });
 }
 
 function authorityEnd(record: CertificateAuthorityRecord | undefined): string | undefined {
@@ -120,7 +91,7 @@ export function installationSystemSummary(
   now: Date = new Date(),
 ): InstallationSystemSummary {
   return Object.freeze({
-    backups: backups(reading, now),
+    backups: backupStanding(reading, now.getTime()),
     certificates: certificates(reading, now),
   });
 }

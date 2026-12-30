@@ -185,8 +185,8 @@ function asVersion11(manifest: Json): Json {
     ...manifest,
     manifestVersion: 11,
     compatibility: {
-      moduleSdk: ">=0.2.14 <0.3.0",
-      platform: platform.replace(">=0.2.10", ">=0.2.14"),
+      moduleSdk: ">=0.2.15 <0.3.0",
+      platform: platform.replace(">=0.2.10", ">=0.2.15"),
     },
     permissions: permissions(manifest).map((permission, index) => ({
       ...permission,

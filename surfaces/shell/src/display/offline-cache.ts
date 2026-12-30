@@ -32,7 +32,7 @@
  * ## Network first, always
  *
  * Every cached kind is fetched from the network first and only falls back to the cache when that
- * fetch fails. A kiosk therefore picks up new code the moment the server returns, and can never be
+ * fetch fails, or when a proxy answers in place of an API it can't reach (ADR 0152 §12). A kiosk therefore picks up new code the moment the server returns, and can never be
  * trapped on an obsolete build — which is the failure mode a cache-first service worker on an
  * unattended screen produces, and the one that requires physically visiting the screen to fix.
  *
@@ -78,7 +78,7 @@ const MODULE_ARTIFACT_PREFIX = "/api/v1/module-ui/";
  * network untouched and never enters a cache. */
 export type DisplayCacheKind = "shell" | "artifact";
 
-/** Whether the shell or an artifact was served from the cache because the network failed. */
+/** Whether the shell or an artifact was served from the cache because the platform couldn't be reached. */
 export interface DisplayOfflineStatus {
   readonly usingFallback: boolean;
   /** Which kind most recently fell back, for an honest indicator rather than a generic one. */
@@ -212,6 +212,23 @@ function isStorable(response: Response): boolean {
   return response.ok && response.status === 200 && response.type !== "opaque";
 }
 
+/** What a proxy answers for an API that is stopped, starting, or too slow. Every supported
+ * installation has a proxy in front, so an API that is away is an answered `502` far more often than a
+ * failed connection. No other status counts: a `401`, `403` or `404` is the platform's own answer. */
+const UNREACHABLE_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
+
+/** The stored copy for exactly this request, if there is one. Reports the fallback either way. */
+async function storedCopy(
+  request: Request,
+  kind: DisplayCacheKind,
+  cache: DisplayCacheLike,
+  environment: DisplayOfflineEnvironment,
+): Promise<Response | undefined> {
+  const cached = await cache.match(request);
+  environment.notify?.({ kind, usingFallback: true });
+  return cached;
+}
+
 /**
  * Network first, cache as fallback — the one strategy, for both kinds.
  *
@@ -232,6 +249,10 @@ export async function handleDisplayFetch(
   const cache = await environment.caches.open(cacheNameFor(kind));
   try {
     const response = await environment.fetch(request);
+    if (UNREACHABLE_STATUSES.has(response.status)) {
+      // With nothing stored, the proxy's own answer is all there is, and it is passed on unchanged.
+      return (await storedCopy(request, kind, cache, environment)) ?? response;
+    }
     if (isStorable(response)) {
       // Stored as a clone so the live response reaches the page unread — the page must never wait
       // for a cache write to finish rendering.
@@ -243,15 +264,13 @@ export async function handleDisplayFetch(
     }
     return response;
   } catch {
-    const cached = await cache.match(request);
+    const cached = await storedCopy(request, kind, cache, environment);
     if (!cached) {
       // Nothing was ever stored for this exact URL — a first visit during an outage, or a version
       // this screen has never run. There is no honest answer, so the network failure propagates and
       // the page renders its own failure state rather than a fabricated one.
-      environment.notify?.({ kind, usingFallback: true });
       throw new TypeError("Ekklesia display request failed and nothing is cached for it.");
     }
-    environment.notify?.({ kind, usingFallback: true });
     return cached;
   }
 }

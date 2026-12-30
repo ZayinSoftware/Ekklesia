@@ -230,6 +230,9 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0025_installation_identity_branding",
       "core:0026_security_audit_mail_applied",
       "core:0027_password_reset_stored_hashed",
+      "core:0028_encryption_keys",
+      "core:0029_installation_time_zone",
+      "core:0030_module_transaction_functions",
     ]);
     await applyModuleMigrations({
       aggregate,
@@ -286,6 +289,9 @@ async function applyMigrationsWithModule(url: string): Promise<void> {
     "core:0025_installation_identity_branding",
     "core:0026_security_audit_mail_applied",
     "core:0027_password_reset_stored_hashed",
+    "core:0028_encryption_keys",
+    "core:0029_installation_time_zone",
+    "core:0030_module_transaction_functions",
     "db-facade:0000_initial",
   ]);
   expect(aggregate.migrations[0]?.checksum).toBe(
@@ -606,6 +612,30 @@ describe.sequential("live API — module database access through ModuleRuntimeSe
     ]);
     expect(readHandlerEvent?.services).toBeDefined();
     expect(readHandlerEvent?.services?.database).toBe(startEvent?.services?.database);
+  });
+
+  it("gives the module the church's time zone as it is now, with no restart and nothing kept (ADR 0142)", async () => {
+    const asked = async () => {
+      const response = await fetch(`${origin}/api/v1/modules/db-facade/church-time-zone`);
+      return { body: await response.json(), status: response.status };
+    };
+    const store = async (timeZone: string | null) => {
+      const client = await openAdministrativeClient(database.url);
+      try {
+        await safeQuery(client, "UPDATE ekklesia_core_installation_identity SET time_zone = $1", [
+          timeZone,
+        ]);
+      } finally {
+        await safeEnd(client);
+      }
+    };
+    expect(await asked()).toEqual({ body: { timeZone: null }, status: 200 });
+    await store("America/Denver");
+    expect(await asked()).toEqual({ body: { timeZone: "America/Denver" }, status: 200 });
+    // A name this server can't calculate with is never handed on.
+    await store("Mars/Phobos");
+    expect(await asked()).toEqual({ body: { timeZone: null }, status: 200 });
+    await store(null);
   });
 
   it("requires a trusted Origin for the module's mutating route, performs a real insert, and a later read observes it", async () => {

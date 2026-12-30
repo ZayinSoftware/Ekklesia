@@ -78,7 +78,7 @@ const versions = [
     manifest: {
       ...manifest,
       manifestVersion: 11,
-      compatibility: { platform: ">=0.2.14 <0.3.0", moduleSdk: ">=0.2.14 <0.3.0" },
+      compatibility: { platform: ">=0.2.15 <0.3.0", moduleSdk: ">=0.2.15 <0.3.0" },
       dataReadableBy: [],
       externalConnections: [],
     },

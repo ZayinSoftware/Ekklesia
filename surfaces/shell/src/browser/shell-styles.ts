@@ -1065,6 +1065,137 @@ export const SHELL_STYLESHEET = `
   margin: 0;
 }
 
+/* The Overview, while setup has something left or the backups need a look (ADR 0135 §9). */
+.ek-shell-notice,
+.ek-shell-finish {
+  background: ${designToken("background.surface")};
+  border: ${designToken("border.width")} solid ${designToken("border.base")};
+  border-radius: ${designToken("radius.lg")};
+  box-shadow: ${designToken("shadow.sm")};
+  box-sizing: border-box;
+  max-width: 40rem;
+  padding: ${designToken("spacing.lg")};
+}
+
+.ek-shell-notice {
+  border-color: ${designToken("text.danger")};
+  color: ${designToken("text.danger")};
+  display: flex;
+  gap: ${designToken("spacing.md")};
+}
+
+.ek-shell-notice svg {
+  flex: none;
+}
+
+.ek-shell-notice__words {
+  display: grid;
+  gap: ${designToken("spacing.2xs")};
+  justify-items: start;
+  min-width: 0;
+}
+
+.ek-shell-notice__action {
+  background: none;
+  border: 0;
+  cursor: pointer;
+  font-family: inherit;
+  padding: 0;
+}
+
+.ek-shell-setup__open {
+  text-decoration: none;
+}
+
+.ek-shell-setup__text {
+  color: ${designToken("text.secondary")};
+  margin: 0;
+}
+
+.ek-shell-setup__line {
+  background: ${designToken("background.inset")};
+  border-radius: ${designToken("radius.sm")};
+  display: block;
+  font-size: ${designToken("typography.size-sm")};
+  margin-block-start: ${designToken("spacing.sm")};
+  overflow-wrap: anywhere;
+  padding: ${designToken("spacing.sm")} ${designToken("spacing.md")};
+  user-select: all;
+}
+
+.ek-shell-notice__title {
+  color: ${designToken("text.primary")};
+  font-size: ${designToken("typography.size-md")};
+  font-weight: ${designToken("typography.weight-bold")};
+  margin: 0;
+}
+
+.ek-shell-notice__text,
+.ek-shell-finish__note {
+  color: ${designToken("text.secondary")};
+  margin: 0;
+}
+
+.ek-shell-finish {
+  display: grid;
+  gap: ${designToken("spacing.md")};
+}
+
+.ek-shell-finish__title {
+  font-size: ${designToken("typography.size-lg")};
+  font-weight: ${designToken("typography.weight-bold")};
+  margin: 0;
+}
+
+.ek-shell-finish__done,
+.ek-shell-finish__left {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ek-shell-finish__done {
+  display: flex;
+  flex-wrap: wrap;
+  gap: ${designToken("spacing.xs")} ${designToken("spacing.lg")};
+}
+
+.ek-shell-finish__done li {
+  align-items: center;
+  color: ${designToken("text.success")};
+  display: flex;
+  font-size: ${designToken("typography.size-sm")};
+  font-weight: ${designToken("typography.weight-medium")};
+  gap: ${designToken("spacing.xs")};
+}
+
+.ek-shell-finish__done li[data-running] {
+  color: ${designToken("accent.strong")};
+}
+
+.ek-shell-finish__left li {
+  border-top: ${designToken("border.width")} solid ${designToken("border.divider")};
+}
+
+.ek-shell-finish__link {
+  align-items: center;
+  border-radius: ${designToken("radius.sm")};
+  color: ${designToken("text.primary")};
+  display: flex;
+  font-weight: ${designToken("typography.weight-medium")};
+  gap: ${designToken("spacing.md")};
+  min-height: 3.5rem;
+  text-decoration: none;
+}
+
+.ek-shell-finish__link span {
+  flex: 1;
+}
+
+.ek-shell-finish__link svg:first-child {
+  color: ${designToken("accent.strong")};
+}
+
 /* Settings → System's modules (ADR 0130): one row each, its name, version and state. */
 .ek-shell-system-modules {
   display: grid;
@@ -1090,6 +1221,80 @@ export const SHELL_STYLESHEET = `
   color: ${designToken("text.secondary")};
   font-size: ${designToken("typography.size-sm")};
   font-variant-numeric: tabular-nums;
+}
+
+/* Finding the church's time zone (ADR 0142): a search field over a list that scrolls on its own, so
+   the field and Cancel stay where they are. Each choice is one button: the place over what its time is
+   called, and what a clock there says at the end of the row. */
+.ek-dialog.ek-shell-time-zones {
+  grid-template-rows: auto auto minmax(0, 1fr) auto;
+  height: min(36rem, 100%);
+}
+
+.ek-shell-time-zones__list {
+  display: grid;
+  align-content: start;
+  gap: ${designToken("spacing.2xs")};
+  list-style: none;
+  margin: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: ${designToken("spacing.2xs")};
+}
+
+.ek-shell-time-zones__choice {
+  align-items: center;
+  background: transparent;
+  border: 0;
+  border-radius: ${designToken("radius.md")};
+  color: inherit;
+  column-gap: ${designToken("spacing.md")};
+  cursor: pointer;
+  display: grid;
+  font: inherit;
+  grid-template-areas: "place time" "name time";
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-height: ${designToken("control.height-lg")};
+  padding: ${designToken("spacing.xs")} ${designToken("spacing.sm")};
+  text-align: start;
+  width: 100%;
+}
+
+.ek-shell-time-zones__choice:hover {
+  background: ${designToken("state.hover-background")};
+}
+
+.ek-shell-time-zones__choice[aria-current="true"] {
+  background: ${designToken("state.selected-background")};
+  color: ${designToken("state.selected-foreground")};
+}
+
+.ek-shell-time-zones__place {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  font-weight: ${designToken("typography.weight-medium")};
+  gap: ${designToken("spacing.2xs")} ${designToken("spacing.sm")};
+  grid-area: place;
+}
+
+.ek-shell-time-zones__name,
+.ek-shell-time-zones__none {
+  color: ${designToken("text.secondary")};
+  font-size: ${designToken("typography.size-sm")};
+}
+
+.ek-shell-time-zones__name {
+  grid-area: name;
+}
+
+.ek-shell-time-zones__none {
+  margin: 0;
+}
+
+.ek-shell-time-zones__time {
+  font-variant-numeric: tabular-nums;
+  grid-area: time;
 }
 
 .ek-shell-summary__links {

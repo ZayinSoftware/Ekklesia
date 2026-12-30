@@ -128,6 +128,12 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
   ekklesia_core_device: table(dml),
   ekklesia_core_device_pairing_request: table(dml),
   ekklesia_core_device_permission: table(dml),
+  // What production needs before it may encrypt, and the activation record (ADR 0081; plan task 50):
+  // the runtime role reads it, so nothing in the API process can activate encryption.
+  ekklesia_core_encryption_setup: table(
+    readOnly,
+    "Written only by Stage 2.5b's activation command, as the owner (ADR 0081, plan D5).",
+  ),
   // The event log (ADR 0085 §2.5): readable, as ADR 0075's privacy rules assume, and never written by
   // the runtime role. Only the capture trigger appends, and only task 11's fenced Core functions will
   // change delivery state.
@@ -153,6 +159,7 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
     "Stream heads: advanced only by the definer capture trigger (ADR 0085).",
   ),
   ekklesia_core_grant: table(dml),
+  ekklesia_core_installed_scope_type: table(dml),
   ekklesia_core_installation: auditTable(
     readOnly,
     readOnly,
@@ -169,6 +176,9 @@ export const CORE_TABLE_MANIFEST: Readonly<Record<string, CoreTableManifestEntry
     readAndUpdate,
     "One row, seeded by migration 0025; changed in place, never inserted or deleted (ADR 0102 §9).",
   ),
+  // Platform encryption's keys, wrapped (ADR 0081 §3): created, retired, and their uses counted by
+  // the runtime role, and never deleted. A lost row would make what it encrypted unreadable.
+  ekklesia_core_key: table(noDelete, "Retired, never deleted (ADR 0081 §3)."),
   ekklesia_core_migrations: table(readOnly, "Written only by pnpm migrations:apply, as the owner."),
   ekklesia_core_module_configuration: table(dml),
   // The module inventory (migration 0017, ADR 0086 §3): written only by reconciliation, as the runtime.
@@ -296,6 +306,25 @@ export const CORE_FUNCTION_MANIFEST: Readonly<Record<string, CoreFunctionManifes
     // PostgreSQL fires it for every insert, whoever inserts.
     "ekklesia_core_account_identifier_creation_rule()": fn(false),
     "ekklesia_core_event_refuse_truncate()": fn(false),
+    // Core's part of a module's transaction (ADR 0153 §4; migration 0030). The `_as` forms take the
+    // module's id: the runtime role calls them while modules share it. The others take the module from
+    // the login that opened the session, and no role may call them until modules have logins.
+    "ekklesia_core_module_account_status(text[])": definer(),
+    "ekklesia_core_module_account_status_as(text, text[])": transition(),
+    "ekklesia_core_module_event_acknowledge(integer, bigint, text, bigint)": definer(),
+    "ekklesia_core_module_event_reconcile_fence(integer, bigint, integer, text, boolean)":
+      definer(),
+    "ekklesia_core_module_event_replay_acknowledge(integer, bigint, text, bigint)": definer(),
+    "ekklesia_core_module_grant_create(text, text, text, text, integer)": definer(),
+    "ekklesia_core_module_grant_create_as(text, text, text, text, text, integer)": transition(),
+    "ekklesia_core_module_grant_revoke(text, text, integer)": definer(),
+    "ekklesia_core_module_grant_revoke_as(text, text, text, integer)": transition(),
+    // Their helpers, called by them as the owner only.
+    "ekklesia_core_module_of_session()": fn(false),
+    "ekklesia_core_module_own_consumer(integer)": fn(false),
+    "ekklesia_core_module_grant_check(text, text, text, integer)": fn(false),
+    "ekklesia_core_module_grant_record(text, text, uuid, text, text, text)": fn(false),
+    "ekklesia_core_module_text_length(text)": fn(false),
     // The one append function: a definer from P2, so the runtime role appends without INSERT. The
     // sealer role calls it too, for `audit.restore.detected` and `audit.gap.acknowledge` (P4).
     "ekklesia_core_security_audit_append(jsonb)": shared(),
@@ -329,13 +358,15 @@ function fn(runtimeExecute: boolean): CoreFunctionManifestEntry {
   return Object.freeze({ runtimeExecute, sealerExecute: false, securityDefiner: false });
 }
 
-/** A Core `SECURITY DEFINER` trigger function: no `EXECUTE` for any role, ever. */
+/** A Core `SECURITY DEFINER` function no role may execute: a trigger function, which never needs it,
+ * or a form for modules' own logins, which don't exist yet (ADR 0153 §10). */
 function definer(): CoreFunctionManifestEntry {
   return Object.freeze({ runtimeExecute: false, sealerExecute: false, securityDefiner: true });
 }
 
-/** A delivery transition (ADR 0085 §4.2): a `SECURITY DEFINER` function the runtime role may call,
- * because the role holds `SELECT` only on the tables it changes. */
+/** A `SECURITY DEFINER` function the runtime role may call: a delivery transition (ADR 0085 §4.2),
+ * because the role holds `SELECT` only on the tables it changes, or Core's part of a module's
+ * transaction (ADR 0153 §4). */
 function transition(): CoreFunctionManifestEntry {
   return Object.freeze({ runtimeExecute: true, sealerExecute: false, securityDefiner: true });
 }

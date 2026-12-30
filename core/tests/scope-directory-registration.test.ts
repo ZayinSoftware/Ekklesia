@@ -65,7 +65,7 @@ async function moduleWith(
       version: "0.1.0",
       compatibility: {
         moduleSdk: ">=0.2.0 <0.3.0",
-        platform: `>=${manifestVersion === 11 ? "0.2.14" : "0.2.10"} <0.3.0`,
+        platform: `>=${manifestVersion === 11 ? "0.2.15" : "0.2.10"} <0.3.0`,
       },
       database: { abi: 1 },
       capabilities: [],
@@ -93,9 +93,9 @@ function services(id: string): ModuleRuntimeServicesLookup {
 
 async function start(directory: string, id: string) {
   return startModuleRuntime({
-    moduleSdkVersion: "0.2.14",
+    moduleSdkVersion: "0.2.15",
     modulesDirectory: directory,
-    platformVersion: "0.2.14",
+    platformVersion: "0.2.15",
     services: services(id),
   });
 }

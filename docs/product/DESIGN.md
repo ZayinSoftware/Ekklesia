@@ -1346,6 +1346,7 @@ Settings should include an instance/system area displaying useful information su
 - Operating-system/deployment information where meaningful.
 - Installed modules/versions.
 - Diagnostics/service health.
+- The platform's own update, and a short **History** of earlier ones (ADR 0152).
 
 Technical details may be progressively disclosed.
 
@@ -1622,7 +1623,7 @@ Technical details such as version, manifest version, checksums, and migrations a
 Each update is shown with what it updates (ADR 0127):
 
 - **A module's update** is on its card in `Settings → Discover → Installed`, with its own **Update** action. Modules with an update ready are listed first.
-- **The platform's own update** is in `Settings → System`, beside the installed version.
+- **The platform's own update** is in `Settings → System`, beside the installed version. It has one line for its state, one button at most, and a quiet **History** (ADR 0152).
 - **A managed device's software** is on that device's own page in Settings.
 
 There is no separate Updates page.
@@ -1651,6 +1652,16 @@ An update's review shows, where relevant:
 
 Platform-update details may differ from module-update details, but both use the same kind of review, each beside what it updates.
 
+**The platform's own update** (ADR 0152) uses the same words everywhere:
+
+- **Available:** there is a newer version. **Getting ready:** the server prepares it, and everyone keeps working. **Ready:** it was checked on this server with the installed modules, and can start. **Scheduled:** it starts tonight, and can be cancelled. **Blocked:** something has to happen first, and the button leads there, such as to a module's own update.
+- A version is called ready only when nothing stands in its way.
+- The owner chooses **Now** or **Tonight**. Tonight is 3 AM in the church's time zone. A night on which it couldn't run isn't repeated by itself.
+- People who are working get notice first. An open page is never reloaded for them.
+- An update that didn't work is said in one sentence, with what is true now. *The old version is back, and everything saved is still there* is said only once that was checked. Until then the page says that the old version is being put back, or that the server needs help.
+- An update that was decided is never said to be undone, even when nobody has used it yet. If a last step is still open, it says *Installed, not finished yet* and what is missing.
+- **History** uses the same words, one for each update: *Installed*, *Installed, not finished yet*, *Didn't work, the old version came back*, *Needs help*, or *Didn't run*.
+
 ## 12.6 Availability
 
 Disabled modules disappear from normal navigation and their routes should no longer behave as normal active module routes.
@@ -1666,6 +1677,15 @@ Historical metadata may be retained where needed for safe reinstall/migrations.
 Normal install/update should not require manually stopping the whole API.
 
 The product expectation is safe staging, validation, activation, health-checking, and switchover with only minimal reconnect disruption. For now that is a short restart that happens by itself (ADR 0143): the review says so before, the Dashboard says "Back in a moment" during it, and a change that fails is undone.
+
+The platform's own update takes minutes, not seconds (ADR 0152). Until it is over, a **waiting page** stands at the church's address, in the church's name, logo and colours, and works after a reload and on any device:
+
+- It shows the stage the update is really in, and an estimate that is called one. It never shows a made-up percentage.
+- It says it plainly when the old version is being put back, and when the server needs help.
+- Everyone who opens the address sees it, so it shows no version, path, log or reason. Those are in `Settings → System` for the owner.
+- An open Dashboard stays as it is, with everything typed, and says when the server is back. A save that got no answer is never called saved, and is sent again by itself only when repeating it can't do it twice and the same person is still signed in. Otherwise the page keeps what was typed, shows what is there now, and the person decides.
+
+Displays stay paired and come back by themselves. No page says that they keep playing meanwhile until that is proven with the module that plays.
 
 ---
 
@@ -2204,6 +2224,8 @@ Modules supply the details a message can use. There is no fixed list in the prod
 - **Results say what is known, and no more:** Waiting, Sent, Delivered, Not delivered, Not sent with the reason, or We can't tell. *Sent* means that the provider took the message. It is not called delivered.
 - **Every message has a time after which it must not go out,** and staff see it when they approve: "Not after Sunday, 9:00". A message that was held for too long, by a limit or an outage, is shown as *Not sent: its time had passed*. It is never sent late, and never disappears without a word. Mail that has left can still arrive later, so a message that is only true for a day names the day.
 - Before sending, staff see when a limit would hold messages back, how many, and until when.
+- **Opens and clicks are not tracked,** by the product or by a provider for it. Church email goes out only through a service that was checked for this.
+- **An email says how to answer, or says that nobody reads replies.** The church sets one contact for its email: a phone number, an email address, or both, confirmed before an email names it. The address an email was sent from never counts as one. An email that offers no way to answer warns staff before they send it.
 - *We can't tell* stays until there is evidence. Ekklesia does not send such a message again by itself. A person can, after reading that some recipients may get it twice.
 
 ## 18A.6 Approval and scheduled messages
@@ -2228,7 +2250,9 @@ An approval keeps, and the message's history shows:
 **Details have two moments,** shown apart in the editor and the preview:
 
 - **Fixed at approval,** which is the normal case: the month, dates, places, assignments.
-- **Filled in when it is sent,** only for what is meant to be current then, such as the recipient's preferred name.
+- **Filled in when it is sent,** only for what is meant to be current then, such as the recipient's preferred name, or for what nobody else may see before, such as a link that is only for them.
+
+**People who share an address get one email,** with a part for each of them, each as it was approved. The preview shows one person's part at a time and says so. It never shows who shares an address, because that can tell who a young person's guardian is.
 
 **What was approved is what goes out.** The finished message is kept as it was approved, so a later change of a picture, a file, the logo, a template, or a section can't slip into it. What happens with such a change depends on what it means:
 
@@ -2282,7 +2306,7 @@ It does not need the complete email designer. Roster can be finished, released, 
 
 ## 18A.10 Not decided yet
 
-- ADRs 0148 to 0151 are proposals: delivery through the platform, a provider's key, what a message is for and what is recorded, and checking a contact number. Each lists what the maintainer approved and what is still open.
+- ADRs 0148 to 0151 are proposals: delivery through the platform, a provider's key, what a message is for and what is recorded, and checking a contact number. Each lists what the maintainer approved and what is still open. Two more are to come: the blocks and the look of an email, and links that work without an Account.
 - How the designer produces email. MJML is a candidate to be evaluated, not a choice.
 - The contracts between modules for personal details and ready-made sections, and pictures in email.
 - The scope and the date of the first version of Communications.
@@ -2552,7 +2576,7 @@ The following are considered locked unless intentionally revisited:
 
 97. Normal module configuration lives at `/settings/<module-id>`; module lifecycle management does not.
 98. Discover is the canonical module lifecycle area: Discover's own page at `/settings/discover`, and Installed at `/settings/discover/installed`.
-99. Each update is made where its subject is managed: a module's on Installed, the platform's in Settings → System, and a device's on its own page.
+99. Each update is made where its subject is managed: a module's on Installed, the platform's in Settings → System (Now or Tonight, ADR 0152), and a device's on its own page.
 100. Work saves as people make it; leaving a task never discards work or asks about unsaved changes.
 101. Nothing is published automatically except a publication a person deliberately scheduled; edits to published content stay a draft until it is published again.
 102. The look of the product is Windowlight: a calm workspace of glass panes over the church's own background. It comes from materials, composition, layers, navigation, atmosphere, and interaction together, and never depends on one background (P1, ADR 0145).

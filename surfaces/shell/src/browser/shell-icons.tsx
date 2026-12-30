@@ -4,10 +4,11 @@ import {
   ArrowUp,
   ArrowUpRight,
   Blocks,
-  Clock,
   Check,
   ChevronRight,
+  CircleAlert,
   CircleUserRound,
+  Clock,
   Compass,
   DatabaseBackup,
   EllipsisVertical,
@@ -77,6 +78,8 @@ export const SHELL_ICONS = Object.freeze({
   /** Leaving a module's own navigation for the list of every module. */
   allModules: ArrowLeft,
   appearance: SunMoon,
+  /** Something is wrong, or missing, beside the words that say what. */
+  attention: CircleAlert,
   /** The Dashboard is away for a moment. */
   briefly: Clock,
   /** The server is doing it now. Turns, unless motion is reduced. */
@@ -86,6 +89,8 @@ export const SHELL_ICONS = Object.freeze({
   /** A navigation item that opens in place into the pages beneath it: points right while closed,
    * down while open. */
   disclosure: ChevronRight,
+  /** On the Overview: a part of setup that is done. */
+  done: Check,
   /** Grabbing an item to drag it to a new place (Settings → Navigation). */
   dragHandle: GripVertical,
   /** Opening a menu of actions on one item. */
@@ -136,6 +141,7 @@ export const SHELL_ICONS = Object.freeze({
   /** Settings → System's facts (ADR 0130): backups, certificates, and the version. */
   systemBackups: DatabaseBackup,
   systemCertificates: LockKeyhole,
+  systemTimeZone: Clock,
   systemVersion: Tag,
   signOut: LogOut,
   /** Your access, in the account area (ADR 0097 design §3.13). */

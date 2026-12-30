@@ -1,6 +1,14 @@
 # 0080: One security audit: append-only, sealed into a verifiable chain, and honest about its limits
 
 - Status: Accepted
+- Amended by [0155](0155-every-opening-is-recorded-and-people-can-see-it.md) (2026-12-28), once it is built:
+  §2, §4, §6, §8 and §9: entries about people, counts in place of what a link loses when its entry ends,
+  periods that never reach back, and people who read the entries about themselves.
+- Amended by [0152](0152-the-platform-is-updated-from-the-dashboard.md) (2026-12-28), once it is
+  built, §6: the old version's audit worker makes its last checkpoint before the update's trial begins.
+  From then until the update is decided, no audit worker seals, signs or writes a checkpoint.
+- Cross-reference (2026-12-28): [0153](0153-a-database-user-for-each-module.md) §8 adds actions to §3, for what a
+  module may ask others, how much it asked, and what the database refused it.
 - Cross-reference (2026-11-30): [0101](0101-password-security-policy.md) (**Accepted**, #271) adds
   two `authentication` actions to §3, `auth.password.refused` and `auth.password.check.degraded`,
   under §5's flood bounds. This ADR's text is unchanged, and 0101 is implemented (task 24a,
@@ -36,6 +44,8 @@
   [0099](0099-account-identifiers-in-the-security-audit.md) (Accepted, #267; implemented by PR #290, merged as `c3ded5d`)
   gives the writer's Account identifier fields the Account identifier contract's own rule, keeping
   today's rule for every other identifier field.
+- Cross-reference (2026-12-30): [0167](0167-changes-reach-the-backup-within-seconds.md) §13 adds actions to §3, for a
+  continuous copy that broke, a new one, what was removed from it, a restore from it, and a backup somebody asked for.
 - Date: 2026-11-10
 - Tracking: issue #148 (Stage 2, decision A7)
 - Builds on:
