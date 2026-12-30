@@ -3,6 +3,8 @@ import {
   type LedgerEntry,
   type LedgerHead,
   type LedgerKeyEntry,
+  type LedgerSeals,
+  type LedgerTextState,
   ledgerEntryFollows,
   ledgerHead,
   nextKeyEntry,
@@ -10,32 +12,36 @@ import {
 
 /**
  * Comparing the copies of the destroyed-key ledger (ADR 0081 §9, *Integrity and rollback
- * protection*). Pure: it reads and writes nothing.
+ * protection*; ADR 0168 §2). Pure: it reads and writes nothing.
  *
- * Entries are only ever appended and key ids are never reused, so the longest copy is always the
- * safest one. What must never happen is trusting a copy that forgot a destruction, because the key
- * could then come back from a backup.
+ * Two things must never happen: trusting a copy that forgot a destruction, because the key could then
+ * come back from a backup; and destroying a key because of an entry this installation did not write. So
+ * only entries whose seal verified get here, and among those the longest chain is the safest one:
+ * entries are only ever appended, and key ids are never reused.
  */
 
 /** One whole copy, as it was read. `supplied` is one an operator gave: the key-set backup's, or one
  * kept elsewhere. Only `database` is restored together with the database. */
 export interface LedgerCopy {
   readonly name: "primary" | "database" | "supplied";
-  readonly state: "verified" | "missing" | "damaged";
-  /** Verified entries, from the first on. Empty unless `state` is `verified`. */
+  readonly state: LedgerTextState | "missing";
+  /** The entries this installation wrote, from the first on, up to whatever is damaged or altered. */
   readonly entries: readonly LedgerEntry[];
 }
 
 export type LedgerProblem =
   /** No copy outside the database can be read, so nothing shows whether the database was restored. */
   | "missing"
+  /** The host's copy holds an entry this installation did not write, and no other copy outside the
+   * database can stand in for it. */
+  | "altered"
   /** A known destruction is in no copy: the ledger was rolled back, or its newer part is missing. */
   | "behind"
   /** Two copies disagree about an entry. */
   | "forked";
 
 export interface LedgerFinding {
-  /** Undefined when the copies agree and reach every known head. */
+  /** Undefined when the copies agree and reach every known head. An altered copy is then left out. */
   readonly problem: LedgerProblem | undefined;
   /** The longest chain the copies support. */
   readonly chain: readonly LedgerEntry[];
@@ -43,13 +49,16 @@ export interface LedgerFinding {
   readonly unlisted: readonly LedgerKeyEntry[];
   /** The newest entry known to exist past the end of `chain`. */
   readonly missingThrough: LedgerHead | undefined;
+  /** The copies that hold an entry this installation did not write. */
+  readonly altered: readonly LedgerCopy["name"][];
 }
 
 export interface LedgerEvidence {
   readonly copies: readonly LedgerCopy[];
   /**
-   * The entries the audit's `encryption.key.destroy` records carry, in any order. Older ones may have
-   * been pruned, so they are evidence of single entries and never a whole copy.
+   * The entries the audit's `encryption.key.destroy` records carry, in any order, each with a seal that
+   * verified. Older ones may have been pruned, so they are evidence of single entries and never a whole
+   * copy.
    */
   readonly audit: readonly LedgerKeyEntry[];
   /** Heads an operator holds, from outside this host. */
@@ -68,8 +77,8 @@ function coveredByGap(chain: readonly LedgerEntry[], seq: number): boolean {
 }
 
 export function compareLedgerCopies(evidence: LedgerEvidence): LedgerFinding {
-  const verified = evidence.copies.filter((copy) => copy.state === "verified");
-  const longest = verified.reduce<readonly LedgerEntry[]>(
+  const { copies } = evidence;
+  const longest = copies.reduce<readonly LedgerEntry[]>(
     (found, copy) => (ledgerHead(copy.entries).seq > ledgerHead(found).seq ? copy.entries : found),
     [],
   );
@@ -83,7 +92,7 @@ export function compareLedgerCopies(evidence: LedgerEvidence): LedgerFinding {
 
   const bySeq = new Map(chain.map((entry) => [entry.seq, entry]));
   const listed = new Set(chain.flatMap((entry) => (entry.kind === "key" ? [entry.keyId] : [])));
-  const known = [...verified.flatMap((copy) => copy.entries), ...evidence.audit].filter(
+  const known = [...copies.flatMap((copy) => copy.entries), ...evidence.audit].filter(
     (entry): entry is LedgerKeyEntry => entry.kind === "key",
   );
   const unlisted = [
@@ -94,7 +103,7 @@ export function compareLedgerCopies(evidence: LedgerEvidence): LedgerFinding {
 
   const end = ledgerHead(chain);
   // A copy's last hash covers all of its entries, so comparing that one compares the whole copy.
-  const copyHeads = verified.map((copy) => ledgerHead(copy.entries)).filter((head) => head.seq > 0);
+  const copyHeads = copies.map((copy) => ledgerHead(copy.entries)).filter((head) => head.seq > 0);
   // An entry the audit names and the chain lists at another place was entered again when an operator
   // accepted a fork or a gap: it is not a disagreement any more.
   const auditHeads = evidence.audit.filter((entry) => !listed.has(entry.keyId));
@@ -107,7 +116,8 @@ export function compareLedgerCopies(evidence: LedgerEvidence): LedgerFinding {
     (found, head) => (found === undefined || head.seq > found.seq ? head : found),
     undefined,
   );
-  const independent = verified.some((copy) => copy.name !== "database");
+  const independent = copies.some((copy) => copy.name !== "database" && copy.state === "verified");
+  const altered = copies.flatMap((copy) => (copy.state === "altered" ? [copy.name] : []));
 
   const problem: LedgerProblem | undefined = forked
     ? "forked"
@@ -115,8 +125,11 @@ export function compareLedgerCopies(evidence: LedgerEvidence): LedgerFinding {
       ? "behind"
       : independent
         ? undefined
-        : "missing";
+        : altered.includes("primary")
+          ? "altered"
+          : "missing";
   return Object.freeze({
+    altered: Object.freeze(altered),
     chain: Object.freeze(chain),
     missingThrough:
       missingThrough === undefined
@@ -128,16 +141,20 @@ export function compareLedgerCopies(evidence: LedgerEvidence): LedgerFinding {
 }
 
 /**
- * The chain to go on with once an operator accepts that nothing better exists: every entry any copy
- * has is applied, and what is known to be missing is written down as a gap.
+ * The chain to go on with once an operator accepts that nothing better exists: every entry of
+ * this installation's that any copy has is applied, and what is known to be missing is written down as a gap.
  */
-export function acceptLedgerGap(finding: LedgerFinding, at: string): readonly LedgerEntry[] {
+export function acceptLedgerGap(
+  finding: LedgerFinding,
+  at: string,
+  seals: LedgerSeals,
+): readonly LedgerEntry[] {
   const chain: LedgerEntry[] = [...finding.chain];
   if (finding.missingThrough !== undefined) {
-    chain.push(gapEntry(ledgerHead(chain), finding.missingThrough, at));
+    chain.push(gapEntry(ledgerHead(chain), finding.missingThrough, at, seals));
   }
   for (const entry of finding.unlisted) {
-    chain.push(nextKeyEntry(ledgerHead(chain), entry, entry.at));
+    chain.push(nextKeyEntry(ledgerHead(chain), entry, entry.at, seals));
   }
   return Object.freeze(chain);
 }

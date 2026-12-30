@@ -1,20 +1,24 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, type KeyObject, timingSafeEqual } from "node:crypto";
 import { boundData } from "./cipher.js";
+import { encryptionUnavailable } from "./errors.js";
 import type { StoredKeyPurpose } from "./key-wrapping.js";
 
 /**
- * The destroyed-key ledger's durable format (ADR 0081 §9). Text, one entry on each line, so that a
- * person can read it, and a copy can be checked without Ekklesia:
+ * The destroyed-key ledger's durable format (ADR 0081 §9; ADR 0168 §1). Text, one entry on each line,
+ * so that a person can read it, and a copy's chain can be checked without Ekklesia:
  *
  * ```text
  * ekklesia-destroyed-keys 1
- * <seq> <time> key <key id> <purpose> <owner> <domain> <class> <previous hash> <hash>
- * <seq> <time> gap <first missing seq> <last missing seq> <missing head> <previous hash> <hash>
+ * <seq> <time> key <key id> <purpose> <owner> <domain> <class> <previous hash> <hash> <seal>
+ * <seq> <time> gap <first missing seq> <last missing seq> <missing head> <previous hash> <hash> <seal>
  * ```
  *
- * - `hash` is the SHA-256, in hex, of the line up to its last space, under a label of its own.
+ * - `hash` is the SHA-256, in hex, of everything before it on the line, under a label of its own.
  *   `previous hash` is the hash of the entry before it, 64 zeros for the first, so entries form a chain:
  *   one changed, dropped, or put elsewhere breaks every entry after it.
+ * - `seal` is the HMAC-SHA-256, in hex, of `hash`, under the ledger's own key. The chain shows that
+ *   nothing was changed; the seal shows that this installation wrote it. **An entry whose seal does not
+ *   verify is never applied**, however well it fits the chain.
  * - `seq` counts from 1 with no break, except across a `gap`: the entries an operator accepted as
  *   lost. A gap entry takes the number after the last one it covers.
  * - **An entry says what was destroyed, never whose it was**: no subject, no record, no value.
@@ -40,6 +44,8 @@ interface EntryBase {
   readonly at: string;
   readonly previous: string;
   readonly hash: string;
+  /** Shows that this installation wrote the entry (`LedgerSeals`). */
+  readonly seal: string;
   /** The entry as it is stored, without its line end. */
   readonly line: string;
 }
@@ -64,14 +70,32 @@ export interface LedgerHead {
   readonly hash: string;
 }
 
-/** The text is not a ledger, or its chain does not verify. Never carries the text. */
-export class LedgerDamagedError extends Error {
-  readonly code = "ENCRYPTION_LEDGER_DAMAGED";
-  constructor() {
-    super("A copy of the destroyed-key ledger is damaged.");
-    this.name = "LedgerDamagedError";
-    this.stack = `${this.name}: ${this.message}`;
-  }
+/** Makes and checks the seals of one installation's ledger. */
+export interface LedgerSeals {
+  /** False when the ledger's key is missing or does not open: then nothing in any copy can be told from
+   * what somebody else wrote. */
+  readonly usable: boolean;
+  /** The seal of the entry with this hash. Throws when this installation has no key to make it with. */
+  make(hash: string): string;
+  verify(entry: Pick<LedgerEntry, "hash" | "seal">): boolean;
+}
+
+/** Seals made with `key`, or none that verifies. */
+export function ledgerSeals(key: KeyObject | undefined): LedgerSeals {
+  const mac = (hash: string): Buffer => {
+    if (key === undefined) throw encryptionUnavailable("ledger-missing");
+    return createHmac("sha256", key)
+      .update(boundData("ekklesia:destroyed-key-seal:v1", [hash]))
+      .digest();
+  };
+  return Object.freeze({
+    make: (hash: string) => mac(hash).toString("hex"),
+    usable: key !== undefined,
+    verify: ({ hash, seal }: Pick<LedgerEntry, "hash" | "seal">) => {
+      const given = Buffer.from(seal, "hex");
+      return key !== undefined && given.length === 32 && timingSafeEqual(mac(hash), given);
+    },
+  });
 }
 
 function hashOf(unhashed: string): string {
@@ -80,9 +104,13 @@ function hashOf(unhashed: string): string {
     .digest("hex");
 }
 
-function entryLine(unhashed: string): { readonly hash: string; readonly line: string } {
+function entryLine(
+  unhashed: string,
+  seals: LedgerSeals,
+): { readonly hash: string; readonly seal: string; readonly line: string } {
   const hash = hashOf(unhashed);
-  return { hash, line: `${unhashed} ${hash}` };
+  const seal = seals.make(hash);
+  return { hash, line: `${unhashed} ${hash} ${seal}`, seal };
 }
 
 /** The head of a chain: 0 and the genesis hash when it is empty. */
@@ -94,7 +122,12 @@ export function ledgerHead(entries: readonly LedgerEntry[]): LedgerHead {
 }
 
 /** The entry that follows `head` for one destroyed key. */
-export function nextKeyEntry(head: LedgerHead, key: DestroyedKey, at: string): LedgerKeyEntry {
+export function nextKeyEntry(
+  head: LedgerHead,
+  key: DestroyedKey,
+  at: string,
+  seals: LedgerSeals,
+): LedgerKeyEntry {
   const seq = head.seq + 1;
   const { dataClass, domain, keyId, owner, purpose } = key;
   return Object.freeze({
@@ -109,12 +142,18 @@ export function nextKeyEntry(head: LedgerHead, key: DestroyedKey, at: string): L
     seq,
     ...entryLine(
       `${seq} ${at} key ${keyId} ${purpose} ${owner} ${domain} ${dataClass} ${head.hash}`,
+      seals,
     ),
   });
 }
 
 /** The entry that records that everything after `head`, through `missing`, was accepted as lost. */
-export function gapEntry(head: LedgerHead, missing: LedgerHead, at: string): LedgerGapEntry {
+export function gapEntry(
+  head: LedgerHead,
+  missing: LedgerHead,
+  at: string,
+  seals: LedgerSeals,
+): LedgerGapEntry {
   const seq = missing.seq + 1;
   const missingFrom = head.seq + 1;
   return Object.freeze({
@@ -125,7 +164,10 @@ export function gapEntry(head: LedgerHead, missing: LedgerHead, at: string): Led
     missingThrough: missing.seq,
     previous: head.hash,
     seq,
-    ...entryLine(`${seq} ${at} gap ${missingFrom} ${missing.seq} ${missing.hash} ${head.hash}`),
+    ...entryLine(
+      `${seq} ${at} gap ${missingFrom} ${missing.seq} ${missing.hash} ${head.hash}`,
+      seals,
+    ),
   });
 }
 
@@ -135,13 +177,17 @@ const UUID = "([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})";
 const HASH = "([0-9a-f]{64})";
 const DOTTED = "([a-z][a-z0-9-]*(?:[.][a-z][a-z0-9-]*)*)";
 const keyLine = new RegExp(
-  `^(${SEQ} ${TIME} key ${UUID} (domain|data|subject|record|object|lookup) (core|module:[a-z][a-z0-9-]*) ${DOTTED} (personal|sensitive|safeguarding) ${HASH}) ${HASH}$`,
+  `^(${SEQ} ${TIME} key ${UUID} (domain|data|subject|record|object|lookup) (core|module:[a-z][a-z0-9-]*) ${DOTTED} (personal|sensitive|safeguarding) ${HASH}) ${HASH} ${HASH}$`,
   "u",
 );
-const gapLine = new RegExp(`^(${SEQ} ${TIME} gap ${SEQ} ${SEQ} ${HASH} ${HASH}) ${HASH}$`, "u");
+const gapLine = new RegExp(
+  `^(${SEQ} ${TIME} gap ${SEQ} ${SEQ} ${HASH} ${HASH}) ${HASH} ${HASH}$`,
+  "u",
+);
 
-/** Reads one line, and checks its own hash. Its place in a chain is checked by `verifyLedgerChain`. */
-export function parseLedgerLine(line: string): LedgerEntry {
+/** Reads one line and checks its own hash, or `undefined`. Neither its place in a chain nor its seal is
+ * checked here: `readLedgerLines` does. */
+export function parseLedgerLine(line: string): LedgerEntry | undefined {
   if (line.length <= LEDGER_LINE_MAX_LENGTH) {
     const key = keyLine.exec(line);
     if (key !== null && hashOf(key[1] as string) === key[10]) {
@@ -156,6 +202,7 @@ export function parseLedgerLine(line: string): LedgerEntry {
         owner: key[6] as string,
         previous: key[9] as string,
         purpose: key[5] as StoredKeyPurpose,
+        seal: key[11] as string,
         seq: Number(key[2]),
       });
     }
@@ -170,11 +217,12 @@ export function parseLedgerLine(line: string): LedgerEntry {
         missingHead: gap[6] as string,
         missingThrough: Number(gap[5]),
         previous: gap[7] as string,
+        seal: gap[9] as string,
         seq: Number(gap[2]),
       });
     }
   }
-  throw new LedgerDamagedError();
+  return undefined;
 }
 
 /** Whether `entry` may follow `head`. */
@@ -187,34 +235,57 @@ export function ledgerEntryFollows(head: LedgerHead, entry: LedgerEntry): boolea
         entry.seq === entry.missingThrough + 1;
 }
 
-/** The entries, if they are a whole chain from the first entry on. */
-export function verifyLedgerChain(entries: readonly LedgerEntry[]): readonly LedgerEntry[] {
-  let head: LedgerHead = ledgerHead([]);
-  for (const entry of entries) {
-    if (!ledgerEntryFollows(head, entry)) throw new LedgerDamagedError();
-    head = entry;
-  }
-  return Object.freeze([...entries]);
+/** What a copy's entries were found to be:
+ *
+ * - `verified`: a whole chain from the first entry on, and this installation wrote each;
+ * - `damaged`: a line is not an entry, or does not follow the one before it;
+ * - `altered`: a line is an entry in its place, and this installation did not write it. */
+export type LedgerTextState = "verified" | "damaged" | "altered";
+
+export interface ReadLedgerEntries {
+  readonly state: LedgerTextState;
+  /** The entries this installation wrote, from the first on, up to the first line that is not one. */
+  readonly entries: readonly LedgerEntry[];
 }
 
-export interface ParsedLedger {
-  readonly entries: readonly LedgerEntry[];
-  /** How many of the text's bytes are whole lines. */
+export function readLedgerLines(lines: readonly string[], seals: LedgerSeals): ReadLedgerEntries {
+  const entries: LedgerEntry[] = [];
+  let state: LedgerTextState = "verified";
+  for (const line of lines) {
+    const entry = parseLedgerLine(line);
+    if (entry === undefined || !ledgerEntryFollows(ledgerHead(entries), entry)) state = "damaged";
+    else if (!seals.verify(entry)) state = "altered";
+    else entries.push(entry);
+    if (state !== "verified") break;
+  }
+  return Object.freeze({ entries: Object.freeze(entries), state });
+}
+
+export interface ParsedLedger extends ReadLedgerEntries {
+  /** How many of the text's bytes `entries` are, with the first line. */
   readonly bytes: number;
 }
 
 /**
- * Reads a ledger's text and verifies its chain. A last line without its line end is one whose writing
- * was interrupted: nothing was destroyed on its account yet, so it is left out, not a damage.
+ * Reads a ledger's text. A last line without its line end is one whose writing was interrupted: nothing
+ * was destroyed on its account yet, so it is left out, not a damage.
  */
-export function parseLedger(text: string): ParsedLedger {
-  if (!text.startsWith(LEDGER_HEADER)) throw new LedgerDamagedError();
-  const whole = text.slice(0, text.lastIndexOf("\n") + 1);
-  const lines = whole.slice(LEDGER_HEADER.length).split("\n").slice(0, -1);
+export function parseLedger(text: string, seals: LedgerSeals): ParsedLedger {
+  if (!text.startsWith(LEDGER_HEADER)) {
+    return Object.freeze({ bytes: 0, entries: Object.freeze([]), state: "damaged" });
+  }
+  const whole = text.slice(LEDGER_HEADER.length, text.lastIndexOf("\n") + 1);
+  const read = readLedgerLines(whole.split("\n").slice(0, -1), seals);
   return Object.freeze({
-    bytes: Buffer.byteLength(whole, "utf8"),
-    entries: verifyLedgerChain(lines.map(parseLedgerLine)),
+    ...read,
+    bytes: LEDGER_HEADER.length + formatLedgerLines(read.entries).length,
   });
+}
+
+/** Whether a text is a ledger with a whole chain, whoever wrote it. */
+export function isLedgerText(text: string): boolean {
+  const anyone: LedgerSeals = { make: () => "", usable: true, verify: () => true };
+  return parseLedger(text, anyone).state === "verified";
 }
 
 export function formatLedgerLines(entries: readonly LedgerEntry[]): string {

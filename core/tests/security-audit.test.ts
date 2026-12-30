@@ -364,6 +364,7 @@ describe("Core's action schemas", () => {
         "destroyedAt:identifier",
         "previousHead:identifier",
         "chainHead:identifier",
+        "seal:identifier",
       ],
       "encryption.key.rotate": [
         "keyId:identifier",
@@ -373,6 +374,7 @@ describe("Core's action schemas", () => {
         "version:count",
       ],
       "encryption.key.unavailable": [],
+      "encryption.ledger.altered": ["copy:enum", "sequence:count"],
       "encryption.ledger.fork": ["sequence:count", "missingThrough:count"],
       "encryption.ledger.gap-accepted": [
         "problem:enum",

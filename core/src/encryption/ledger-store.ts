@@ -1,10 +1,10 @@
 import type { EncryptionDomain, EncryptionSubject } from "./domains.js";
 import {
-  LedgerDamagedError,
   type LedgerEntry,
   type LedgerKeyEntry,
+  type LedgerSeals,
   parseLedgerLine,
-  verifyLedgerChain,
+  readLedgerLines,
 } from "./ledger-format.js";
 import type { LedgerCopy } from "./ledger-reconcile.js";
 import type { EncryptionQueryable } from "./store.js";
@@ -28,16 +28,29 @@ export async function lockLedger(db: EncryptionQueryable): Promise<void> {
   ]);
 }
 
-/** The database's copy, verified. It never counts as missing: an empty one is a copy with no entry. */
-export async function readLedgerCopy(db: EncryptionQueryable): Promise<LedgerCopy> {
-  const { rows } = await db.query("SELECT entry FROM ekklesia_core_destroyed_key ORDER BY seq");
-  try {
-    const entries = verifyLedgerChain(rows.map((row) => parseLedgerLine(row.entry as string)));
-    return Object.freeze({ entries, name: "database", state: "verified" });
-  } catch (error) {
-    if (!(error instanceof LedgerDamagedError)) throw error;
-    return Object.freeze({ entries: Object.freeze([]), name: "database", state: "damaged" });
-  }
+/** The database's copy, checked. It never counts as missing: an empty one is a copy with no entry. */
+export async function readLedgerCopy(
+  db: EncryptionQueryable,
+  seals: LedgerSeals,
+): Promise<LedgerCopy> {
+  const { rows } = await db.query(
+    "SELECT seq, key_id, entry FROM ekklesia_core_destroyed_key ORDER BY seq",
+  );
+  const { entries, state } = readLedgerLines(
+    rows.map((row) => row.entry as string),
+    seals,
+  );
+  // The columns beside an entry only repeat it, for queries.
+  const repeated = entries.findIndex(
+    (entry, index) =>
+      Number(rows[index]?.seq) !== entry.seq ||
+      (rows[index]?.key_id ?? undefined) !== (entry.kind === "key" ? entry.keyId : undefined),
+  );
+  return Object.freeze(
+    repeated === -1
+      ? { entries, name: "database", state }
+      : { entries: Object.freeze(entries.slice(0, repeated)), name: "database", state: "damaged" },
+  );
 }
 
 /** The newest entry the database's copy has, or 0. */
@@ -52,37 +65,47 @@ export async function readLedgerCopyLength(db: EncryptionQueryable): Promise<num
 function auditEntry(metadata: Record<string, unknown>): LedgerKeyEntry | undefined {
   const name = String(metadata.domain);
   const separator = name.lastIndexOf(":");
-  try {
-    const entry = parseLedgerLine(
-      [
-        metadata.sequence,
-        metadata.destroyedAt,
-        "key",
-        metadata.keyId,
-        metadata.purpose,
-        name.slice(0, separator),
-        name.slice(separator + 1),
-        metadata.dataClass,
-        metadata.previousHead,
-        metadata.chainHead,
-      ].join(" "),
-    );
-    return entry.kind === "key" ? entry : undefined;
-  } catch {
-    return undefined;
-  }
+  const entry = parseLedgerLine(
+    [
+      metadata.sequence,
+      metadata.destroyedAt,
+      "key",
+      metadata.keyId,
+      metadata.purpose,
+      name.slice(0, separator),
+      name.slice(separator + 1),
+      metadata.dataClass,
+      metadata.previousHead,
+      metadata.chainHead,
+      metadata.seal,
+    ].join(" "),
+  );
+  return entry?.kind === "key" ? entry : undefined;
+}
+
+export interface AuditedDestructions {
+  readonly entries: readonly LedgerKeyEntry[];
+  /** How many records name a destroyed key without a seal of this installation's: they count for
+   * nothing. */
+  readonly unsealed: number;
 }
 
 /** The entries the audit's records of destroyed keys carry (ADR 0081 §9, *Audit*). */
 export async function readAuditedDestructions(
   db: EncryptionQueryable,
-): Promise<readonly LedgerKeyEntry[]> {
+  seals: LedgerSeals,
+): Promise<AuditedDestructions> {
   const { rows } = await db.query(
     "SELECT metadata FROM ekklesia_core_security_audit WHERE source = 'core' AND action = 'encryption.key.destroy' AND outcome = 'succeeded' ORDER BY position",
   );
-  return Object.freeze(
-    rows.flatMap((row) => auditEntry(row.metadata as Record<string, unknown>) ?? []),
-  );
+  const entries = rows.flatMap((row) => {
+    const entry = auditEntry(row.metadata as Record<string, unknown>);
+    return entry !== undefined && seals.verify(entry) ? [entry] : [];
+  });
+  return Object.freeze({
+    entries: Object.freeze(entries),
+    unsealed: rows.length - entries.length,
+  });
 }
 
 export async function appendLedgerCopy(
@@ -110,7 +133,7 @@ export async function replaceLedgerCopy(
 }
 
 const ERASED =
-  "state = 'destroyed', destroyed_at = now(), wrapped_key = NULL, check_value = NULL, subject_type = NULL, subject_id = NULL, record_id = NULL";
+  "state = 'destroyed', destroyed_at = now(), destroying_at = NULL, wrapped_key = NULL, check_value = NULL, subject_type = NULL, subject_id = NULL, record_id = NULL";
 
 /** Erases the material, and whose it was, of `ids`. Returns the ids that still existed. */
 export async function eraseKeys(
@@ -121,15 +144,6 @@ export async function eraseKeys(
   const { rows } = await db.query(
     `UPDATE ekklesia_core_key SET ${ERASED} WHERE id = ANY($1::uuid[]) AND purpose <> 'root' AND state <> 'destroyed' RETURNING id`,
     [ids],
-  );
-  return rows.map((row) => row.id as string);
-}
-
-/** Erases every key that the database's copy of the ledger lists and that is still here: what a
- * restored backup brought back (ADR 0081 §9, step 4). */
-export async function eraseListedKeys(db: EncryptionQueryable): Promise<readonly string[]> {
-  const { rows } = await db.query(
-    `UPDATE ekklesia_core_key AS key SET ${ERASED} FROM ekklesia_core_destroyed_key AS listed WHERE listed.key_id = key.id AND key.purpose <> 'root' AND key.state <> 'destroyed' RETURNING key.id`,
   );
   return rows.map((row) => row.id as string);
 }
@@ -145,7 +159,7 @@ export async function readLedgerCopyEntry(
   );
   if (rows[0] === undefined) return undefined;
   const entry = parseLedgerLine(rows[0].entry as string);
-  return entry.kind === "key" ? entry : undefined;
+  return entry?.kind === "key" ? entry : undefined;
 }
 
 /** What a deletion destroys the keys of. */
@@ -158,6 +172,11 @@ export interface StoredDestruction {
   readonly id: string;
   readonly token: string;
   readonly sealed: string;
+}
+
+export interface PendingDestruction extends StoredDestruction {
+  /** It was decided: no legal hold covered it then, and none placed later stops it (ADR 0168 §3). */
+  readonly decided: boolean;
 }
 
 /** Marks a deletion's keys for destruction, in the deletion's own transaction. A second request for
@@ -185,21 +204,43 @@ export async function readPendingDestructions(db: EncryptionQueryable): Promise<
 export async function lockPendingDestruction(
   db: EncryptionQueryable,
   id: string,
-): Promise<StoredDestruction | undefined> {
+): Promise<PendingDestruction | undefined> {
   const { rows } = await db.query(
-    "SELECT token, sealed_target FROM ekklesia_core_key_destruction WHERE id = $1 AND completed_at IS NULL FOR UPDATE",
+    "SELECT token, sealed_target, decided_at IS NOT NULL AS decided FROM ekklesia_core_key_destruction WHERE id = $1 AND completed_at IS NULL FOR UPDATE",
     [id],
   );
   const row = rows[0];
   return row === undefined
     ? undefined
-    : Object.freeze({ id, sealed: row.sealed_target as string, token: row.token as string });
+    : Object.freeze({
+        decided: row.decided === true,
+        id,
+        sealed: row.sealed_target as string,
+        token: row.token as string,
+      });
 }
 
 /** Notes that a legal hold keeps the keys. */
 export async function holdDestruction(db: EncryptionQueryable, id: string): Promise<void> {
   await db.query(
     "UPDATE ekklesia_core_key_destruction SET held_at = coalesce(held_at, now()) WHERE id = $1",
+    [id],
+  );
+}
+
+/** Decides a destruction, for good, and marks the keys it covers, so that whoever places a hold on
+ * anything they protect finds that out (`isDestructionDecided`). */
+export async function decideDestruction(
+  db: EncryptionQueryable,
+  id: string,
+  keyIds: readonly string[],
+): Promise<void> {
+  await db.query(
+    "UPDATE ekklesia_core_key SET destroying_at = now() WHERE id = ANY($1::uuid[]) AND destroying_at IS NULL",
+    [keyIds],
+  );
+  await db.query(
+    "UPDATE ekklesia_core_key_destruction SET decided_at = now(), held_at = NULL WHERE id = $1",
     [id],
   );
 }
@@ -247,30 +288,58 @@ export async function countDestructions(db: EncryptionQueryable): Promise<Destru
   });
 }
 
-/** The keys a destruction covers that still exist, whatever their state. A subject's include the keys
- * of the records that belong to that subject alone. */
-export async function readKeysToDestroy(
-  db: EncryptionQueryable,
-  request: { readonly domain: EncryptionDomain; readonly target: DestructionTarget },
-): Promise<readonly { readonly id: string; readonly purpose: LedgerKeyEntry["purpose"] }[]> {
-  const { domain, target } = request;
-  const { rows } = await db.query(
-    `SELECT id, purpose FROM ekklesia_core_key WHERE owner = $1 AND domain = $2 AND data_class = $3 AND state <> 'destroyed' AND ${
+/** The keys of one subject, record, or object, and the values the condition needs. A subject's include
+ * the keys of the records that belong to that subject alone. */
+function keysOf(
+  { dataClass, id, owner }: EncryptionDomain,
+  target: DestructionTarget,
+): { readonly condition: string; readonly values: readonly string[] } {
+  return {
+    condition: `owner = $1 AND domain = $2 AND data_class = $3 AND state <> 'destroyed' AND ${
       target.kind === "subject"
         ? "subject_type = $4 AND subject_id = $5"
         : "purpose = $4 AND record_id = $5"
-    } ORDER BY created_at, id`,
-    [
-      domain.owner,
-      domain.id,
-      domain.dataClass,
+    }`,
+    values: [
+      owner,
+      id,
+      dataClass,
       ...(target.kind === "subject"
         ? [target.subject.type, target.subject.id]
         : [target.kind, target.recordId]),
     ],
+  };
+}
+
+/** The keys a destruction covers that still exist, whatever their state. */
+export async function readKeysToDestroy(
+  db: EncryptionQueryable,
+  request: { readonly domain: EncryptionDomain; readonly target: DestructionTarget },
+): Promise<readonly { readonly id: string; readonly purpose: LedgerKeyEntry["purpose"] }[]> {
+  const { condition, values } = keysOf(request.domain, request.target);
+  const { rows } = await db.query(
+    `SELECT id, purpose FROM ekklesia_core_key WHERE ${condition} ORDER BY created_at, id`,
+    [...values],
   );
   return rows.map((row) => ({
     id: row.id as string,
     purpose: row.purpose as LedgerKeyEntry["purpose"],
   }));
+}
+
+/**
+ * Whether the destruction of a key that protects this data was decided already (ADR 0168 §3). Whoever
+ * places a legal hold asks this **after** taking the hold registry's lock and before the hold counts: if
+ * so, the hold comes too late, and says so instead of promising anything.
+ */
+export async function isDestructionDecided(
+  db: EncryptionQueryable,
+  data: { readonly domain: EncryptionDomain; readonly target: DestructionTarget },
+): Promise<boolean> {
+  const { condition, values } = keysOf(data.domain, data.target);
+  const { rows } = await db.query(
+    `SELECT EXISTS (SELECT 1 FROM ekklesia_core_key WHERE ${condition} AND destroying_at IS NOT NULL) AS decided`,
+    [...values],
+  );
+  return rows[0]?.decided === true;
 }

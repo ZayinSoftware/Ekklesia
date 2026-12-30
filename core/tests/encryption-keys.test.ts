@@ -267,10 +267,12 @@ describe("Doctor's encryption checks", () => {
   const held = { fingerprint, state: "held", version: 1 } as const;
   const whole = {
     copiesMatch: true,
+    copyAltered: false,
     destroyedKeys: 2,
     head: { hash: "cd".repeat(32), seq: 2 },
     state: "verified",
     toDestroyAgain: 0,
+    unsealedRecords: 0,
   } as const;
   const read = (diagnosis: Partial<EncryptionDiagnosis>): EncryptionReading => ({
     diagnosis: { ...NOTHING_ENCRYPTED, ...diagnosis },
@@ -359,7 +361,7 @@ describe("Doctor's encryption checks", () => {
         environment: "production",
         protectedLevels: "Levels.",
       }).find((check) => check.id === "encryption.ledger");
-    for (const state of ["missing", "behind", "forked"] as const) {
+    for (const state of ["missing", "behind", "forked", "altered"] as const) {
       const check = ledgerCheck({ file: "missing", head: whole.head, missingThrough: 5, state });
       expect(check).toMatchObject({
         status: "failure",
@@ -393,6 +395,36 @@ describe("Doctor's encryption checks", () => {
     const kept = of({ destructions: { held: 2, overdue: 0, pending: 0 } });
     expect(kept?.status).toBe("pass");
     expect(kept?.details).toContain("A legal hold keeps the keys of 2 deletions.");
+  });
+
+  it("says when somebody else wrote to the ledger's copies, and that no key was destroyed for it", () => {
+    const of = (ledger: EncryptionDiagnosis["ledger"]) =>
+      encryptionChecks(read({ ledger, root: held, setup: READY }), {
+        environment: "production",
+        protectedLevels: "Levels.",
+      }).find((check) => check.id === "encryption.ledger");
+    const file = of({
+      file: "altered",
+      head: whole.head,
+      missingThrough: undefined,
+      state: "altered",
+    });
+    expect(file?.details[0]).toBe(
+      "The ledger's file holds an entry this installation did not write. No key was destroyed because of it. Find out who could write to the key directory.",
+    );
+    const copy = of({ ...whole, copiesMatch: false, copyAltered: true });
+    expect(copy?.status).toBe("warning");
+    expect(copy?.details[0]).toBe(
+      "The database's copy holds an entry this installation did not write. No key was destroyed because of it, and the next start replaces the copy. Find out who could write to the database.",
+    );
+    expect(copy?.details.join(" ")).not.toContain("A copy is behind");
+    const records = of({ ...whole, unsealedRecords: 2 });
+    expect(records?.status).toBe("warning");
+    expect(records?.details[0]).toBe(
+      "2 audit records of a destroyed key were not made by this installation, and count for nothing. Find out who could write to the database.",
+    );
+    // Without the root key nothing can be told apart, and the check of the root key says so.
+    expect(of({ state: "unchecked" })?.status).toBe("skipped");
   });
 
   it("skips what it could not read, and fails only when the read itself failed", () => {

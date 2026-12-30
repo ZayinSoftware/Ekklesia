@@ -65,6 +65,9 @@ export const ekklesiaCoreKey = pgTable(
     usesReserved: bigint("uses_reserved", { mode: "number" }).notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     retiredAt: timestamp("retired_at", { withTimezone: true }),
+    /** Set once its destruction is decided, until it is destroyed (ADR 0168 §3): a legal hold placed
+     * from then on comes too late. */
+    destroyingAt: timestamp("destroying_at", { withTimezone: true }),
     destroyedAt: timestamp("destroyed_at", { withTimezone: true }),
   },
   (table) => [
@@ -130,6 +133,10 @@ export const ekklesiaCoreKey = pgTable(
       "ekklesia_core_key_state_check",
       sql`(${table.state} = 'active' and ${table.retiredAt} is null and ${table.destroyedAt} is null) or (${table.state} = 'retired' and ${table.retiredAt} is not null and ${table.destroyedAt} is null) or (${table.state} = 'destroyed' and ${table.destroyedAt} is not null)`,
     ),
+    check(
+      "ekklesia_core_key_destroying_check",
+      sql`${table.destroyingAt} is null or (${table.purpose} in ('subject', 'record', 'object') and ${table.state} <> 'destroyed')`,
+    ),
     // ADR 0081 §2: at most 2^30 encryptions under one key, whatever a process asks for.
     check(
       "ekklesia_core_key_uses_check",
@@ -141,7 +148,8 @@ export const ekklesiaCoreKey = pgTable(
 /**
  * The deletions whose keys must be destroyed (ADR 0083 §1). A deletion adds its row in its own
  * transaction, so a deletion that rolls back leaves nothing here. After it commits, a worker checks
- * legal holds again, enters each key in the destroyed-key ledger, erases it, and completes the row.
+ * legal holds again and decides it, then enters each key in the destroyed-key ledger, erases it, and
+ * completes the row.
  *
  * **A row never says whose keys they are**, or of which kind of record: that is sealed
  * (`destruction-seal.ts`), and gone once the row is complete.
@@ -161,6 +169,9 @@ export const ekklesiaCoreKeyDestruction = pgTable(
     requestedAt: timestamp("requested_at", { withTimezone: true }).defaultNow().notNull(),
     /** Set while a legal hold covers the data: the keys stay until it is released. */
     heldAt: timestamp("held_at", { withTimezone: true }),
+    /** Set once no hold covered the data, just before its keys are entered in the ledger. It is never
+     * asked again: from here on the destruction only goes forward (ADR 0168 §3). */
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
     completedAt: timestamp("completed_at", { withTimezone: true }),
     keysDestroyed: integer("keys_destroyed"),
   },
@@ -172,7 +183,7 @@ export const ekklesiaCoreKeyDestruction = pgTable(
     ),
     check(
       "ekklesia_core_key_destruction_state_check",
-      sql`(${table.keysDestroyed} is not null) = (${table.completedAt} is not null) and coalesce(${table.keysDestroyed}, 0) >= 0 and (${table.completedAt} is null or ${table.heldAt} is null)`,
+      sql`(${table.keysDestroyed} is not null) = (${table.completedAt} is not null) and coalesce(${table.keysDestroyed}, 0) >= 0 and (${table.decidedAt} is null or ${table.heldAt} is null) and (${table.completedAt} is null or ${table.decidedAt} is not null)`,
     ),
   ],
 );

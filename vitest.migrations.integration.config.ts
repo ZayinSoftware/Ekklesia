@@ -56,6 +56,7 @@ export default defineConfig({
       "core/tests/encryption-keys.integration.ts",
       "core/tests/encryption-rotation.integration.ts",
       "core/tests/encryption-destruction.integration.ts",
+      "core/tests/encryption-ledger.integration.ts",
       "core/tests/module-lifecycle-store.integration.ts",
       "core/tests/module-configuration-store.integration.ts",
       "core/tests/mail-transitions.integration.ts",

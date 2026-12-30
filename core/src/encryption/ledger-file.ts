@@ -1,13 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { constants, promises as fs } from "node:fs";
 import path from "node:path";
-import {
-  formatLedgerLines,
-  LEDGER_HEADER,
-  LedgerDamagedError,
-  type LedgerEntry,
-  parseLedger,
-} from "./ledger-format.js";
+import { formatLedgerLines, LEDGER_HEADER, type LedgerEntry } from "./ledger-format.js";
 import {
   assertEncryptionKeyDirectory,
   EncryptionKeyFileError,
@@ -24,30 +18,24 @@ import {
  * - **Append-only.** An entry is written after the last one and flushed to disk before the key it
  *   names is erased. The file is never shortened, except to drop a last line whose writing was cut
  *   short, on whose account nothing was destroyed.
- * - **Never deleted.** A file that does not verify, or that an operator replaces, is kept beside the
- *   new one under a dated name.
+ * - **Never deleted.** A file that is damaged or altered, or that an operator replaces, is kept beside
+ *   the new one under a dated name.
  * - **One writer at a time.** The caller holds the ledger's database lock (`ledger-store.ts`).
  */
 export const LEDGER_FILE = "destroyed-keys.ledger";
 /** Room for more than a million entries. */
 export const LEDGER_FILE_MAX_BYTES = 512 * 1024 * 1024;
 
+/** What a ledger's file holds, not checked yet (`parseLedger`). A ledger is ASCII, and every byte is
+ * one character here, so any other content fails to parse. */
 export type LedgerFileRead =
   | { readonly state: "missing" }
-  | { readonly state: "damaged" }
-  | {
-      readonly state: "verified";
-      readonly entries: readonly LedgerEntry[];
-      /** How many bytes are whole lines, and how many the file has. */
-      readonly bytes: number;
-      readonly size: number;
-    };
+  | { readonly state: "present"; readonly text: string };
 
 const MISSING = Object.freeze({ state: "missing" } as const);
-const DAMAGED = Object.freeze({ state: "damaged" } as const);
 
-/** Reads and verifies one ledger file. `any` accepts a file another user owns: a copy an operator
- * supplies, which only its chain vouches for. */
+/** Reads one ledger file. `any` accepts a file another user owns: a copy an operator supplies, which
+ * only its seals vouch for. */
 export async function readLedgerFile(
   file: string,
   options: { readonly any?: boolean } = {},
@@ -67,12 +55,10 @@ export async function readLedgerFile(
     if (!stat.isFile() || (options.any !== true && !isPrivate(stat))) {
       throw new EncryptionKeyFileError("ENCRYPTION_LEDGER_UNSAFE");
     }
-    if (stat.size > LEDGER_FILE_MAX_BYTES) return DAMAGED;
-    // Latin-1 maps every byte to one character: a ledger is ASCII, and anything else fails to parse.
-    const content = await handle.readFile("latin1");
-    return Object.freeze({ ...parseLedger(content), size: content.length, state: "verified" });
+    // No ledger is that long, so it is as damaged as one that is empty.
+    const text = stat.size > LEDGER_FILE_MAX_BYTES ? "" : await handle.readFile("latin1");
+    return Object.freeze({ state: "present", text });
   } catch (error) {
-    if (error instanceof LedgerDamagedError) return DAMAGED;
     throw error instanceof EncryptionKeyFileError
       ? error
       : new EncryptionKeyFileError("ENCRYPTION_LEDGER_UNREADABLE");
@@ -87,7 +73,7 @@ export interface LedgerFile {
   size(): Promise<number | undefined>;
   /**
    * Writes `entries` after the first `bytes` bytes and flushes them to disk, returning the new size.
-   * `bytes` is what `read` verified: whatever follows is a line whose writing was cut short.
+   * `bytes` is what was verified of it: whatever follows is a line whose writing was cut short.
    */
   append(bytes: number, entries: readonly LedgerEntry[]): Promise<number>;
   /** Puts a new file in place, whole or not at all, keeping any file it replaces under a dated name.

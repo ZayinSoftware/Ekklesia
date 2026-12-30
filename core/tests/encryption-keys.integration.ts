@@ -100,16 +100,16 @@ describe.sequential("sealing and opening across processes", () => {
       ["data", "audit.notes", 1, "active"],
       ["data", "person.contact", 1, "active"],
       ["domain", "audit.notes", 1, "active"],
+      ["domain", "encryption.destructions", 1, "active"],
       ["domain", "person.contact", 1, "active"],
+      // The ledger's own key, made with the root key (ADR 0168 §1).
+      ["lookup", "encryption.destructions", 1, "active"],
       ["root", null, 1, "active"],
     ]);
     const records = await auditRecords(site.database.runtimeUrl);
     expect(records.map(({ action, actor_kind }) => [action, actor_kind])).toEqual([
       ["encryption.root.create", "operator"],
-      ["encryption.key.create", "system"],
-      ["encryption.key.create", "system"],
-      ["encryption.key.create", "system"],
-      ["encryption.key.create", "system"],
+      ...Array.from({ length: 6 }, () => ["encryption.key.create", "system"]),
     ]);
     expect(records.at(-1)?.metadata).toEqual({
       dataClass: "personal",
@@ -311,8 +311,8 @@ describe.sequential("no key and no value reaches PostgreSQL", () => {
       keys.push(bytes);
     }
     // The root key, two versions of the domain key, three data keys of four uses each, and Rosa's own
-    // key, her record's, and the field's lookup key.
-    expect(keys).toHaveLength(9);
+    // key, her record's, and the field's lookup key. The ledger of destroyed keys has two of its own.
+    expect(keys).toHaveLength(11);
     const everything = log.join("\n");
     const row = (
       await query<{ all: string }>(
@@ -423,8 +423,8 @@ describe.sequential("a root key that is missing or wrong", () => {
       );
     expect(await diagnose()).toMatchObject({
       damagedDomains: [],
-      dataKeys: 1,
-      domainKeys: 1,
+      dataKeys: 2,
+      domainKeys: 2,
       root: { state: "held", version: 1 },
     });
     await site.service().seal({ ...place, domain: contact, value: "x" });
@@ -438,8 +438,8 @@ describe.sequential("a root key that is missing or wrong", () => {
     );
     expect(await diagnose()).toMatchObject({
       damagedDomains: ["module:people:person.contact"],
-      dataKeys: 2,
-      domainKeys: 2,
+      dataKeys: 3,
+      domainKeys: 3,
     });
     const before = await keyRows(site.database.runtimeUrl);
     // Found when a process starts, before anyone needs it, and recorded once.
@@ -473,6 +473,8 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
   let site: Installation;
   let connections: number;
   const shared = { purpose: "data" } as const;
+  /** The ledger's own key and the one above it: every process opens them first (ADR 0168 §1). */
+  const forLedger = 2;
 
   beforeAll(async () => {
     site = await installation();
@@ -503,9 +505,9 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
   it("leave on time from a domain nobody uses again, with the uses reserved under them", async () => {
     const keyring = keyringWith();
     await keyring.encryptingKey(notes, shared);
-    expect(keyring.held()).toEqual({ keys: 2, reservations: 1 });
+    expect(keyring.held()).toEqual({ keys: forLedger + 2, reservations: 1 });
     vi.advanceTimersByTime(KEYRING_LIMITS.keyLifetimeMs - 1_000);
-    expect(keyring.held()).toEqual({ keys: 2, reservations: 1 });
+    expect(keyring.held()).toEqual({ keys: forLedger + 2, reservations: 1 });
     vi.advanceTimersByTime(1_000);
     expect(keyring.held()).toEqual({ keys: 0, reservations: 0 });
     // The 127 uses left are spent, not given back or used later.
@@ -522,7 +524,7 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
     for (const domain of domains) {
       await keyring.encryptingKey(domain, shared);
       const { keys, reservations } = keyring.held();
-      expect(keys).toBeLessThanOrEqual(6);
+      expect(keys).toBeLessThanOrEqual(forLedger + 6);
       expect(reservations).toBeLessThanOrEqual(3);
     }
     // The first one's key left, and what was left of its block with it.
@@ -546,7 +548,7 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
     for (let index = 0; index < 10; index += 1) await seal(index);
     await keyring.lookupKey(contact, "email");
     // The domain's key, the lookup key, and four of the records' and subjects'.
-    expect(keyring.held().keys).toBe(6);
+    expect(keyring.held().keys).toBe(forLedger + 6);
     expect(keyring.held().reservations).toBeLessThanOrEqual(4);
     const used = connections;
     const { id } = await seal(9);
@@ -580,7 +582,7 @@ describe.sequential("unwrapped keys in memory (ADR 0081 §4)", () => {
   it("are not kept by the check of every domain at startup", async () => {
     const keyring = keyringWith();
     expect(await keyring.damagedDomains()).toEqual([]);
-    expect(keyring.held()).toEqual({ keys: 0, reservations: 0 });
+    expect(keyring.held()).toEqual({ keys: forLedger, reservations: 0 });
   });
 });
 
@@ -761,13 +763,19 @@ describe.sequential("creating the root key", () => {
     ]);
     const fingerprint = rootKeyFingerprint(key);
     expect(await readRootKeys(site.pool)).toMatchObject([{ fingerprint, version: 1 }]);
-    expect(await auditRecords(site.database.runtimeUrl)).toEqual([
-      {
-        action: "encryption.root.create",
-        actor_kind: "operator",
-        metadata: { fingerprint, provider: "local", version: 1 },
-      },
-    ]);
+    const records = await auditRecords(site.database.runtimeUrl);
+    expect(records[0]).toEqual({
+      action: "encryption.root.create",
+      actor_kind: "operator",
+      metadata: { fingerprint, provider: "local", version: 1 },
+    });
+    // With it the ledger's own key, once, and nothing else.
+    expect(records.slice(1).map(({ action, metadata }) => [action, metadata])).toEqual(
+      ["domain", "lookup"].map((purpose) => [
+        "encryption.key.create",
+        expect.objectContaining({ domain: "core:encryption.destructions", purpose }),
+      ]),
+    );
     expect((await readdir(site.directory)).sort()).toEqual([LEDGER_FILE, "root-1.key"]);
   });
 
@@ -831,7 +839,7 @@ describe.sequential("creating the root key", () => {
 
     await other.service().seal({ domain: notes, field: "note", recordId: "1", value: "x" });
     const rotated = await run(["rotate", "--operator", "ops"]);
-    expect(rotated.output).toContain("Root key rotated. 1 domain key is wrapped by the new one.");
+    expect(rotated.output).toContain("Root key rotated. 2 domain keys are wrapped by the new one.");
     expect(rotated.output).toContain("Keep root-1.key too");
     expect(rotated.code).toBe(0);
     expect(await other.service().status()).toEqual({ state: "available" });

@@ -3,14 +3,14 @@ import { readLedger } from "../encryption/ledger.js";
 import { createLedgerFile, readLedgerFile } from "../encryption/ledger-file.js";
 import {
   formatLedgerHead,
-  type LedgerEntry,
+  isLedgerText,
   type LedgerHead,
   ledgerHead,
   parseLedgerHead,
 } from "../encryption/ledger-format.js";
+import { openLedgerSeals } from "../encryption/ledger-key.js";
 import type { LedgerCopy } from "../encryption/ledger-reconcile.js";
-import { readAuditedDestructions } from "../encryption/ledger-store.js";
-import { localKeyProviderFor } from "../encryption/local-provider.js";
+import { createLocalKeyProvider, localKeyProviderFor } from "../encryption/local-provider.js";
 import { createServiceKeyring } from "../encryption/service.js";
 import {
   AuditCommandUsageError,
@@ -42,18 +42,17 @@ import {
 const usage =
   "Usage: pnpm encryption:ledger -- show [--copy <file> …] | reconcile --operator <label> [--copy <file> …] [--head <number:hash> …] [--accept-gap]";
 
-async function suppliedCopies(parsed: ParsedAuditArguments): Promise<readonly LedgerCopy[]> {
-  const copies: LedgerCopy[] = [];
+async function suppliedCopies(parsed: ParsedAuditArguments): Promise<readonly string[]> {
+  const copies: string[] = [];
   for (const file of parsed.values.get("--copy") ?? []) {
     const read = await readLedgerFile(file, { any: true });
-    if (read.state !== "verified") {
+    if (read.state === "missing") throw new AuditCommandUsageError("A copy given does not exist.");
+    if (!isLedgerText(read.text)) {
       throw new AuditCommandUsageError(
-        read.state === "missing"
-          ? "A copy given does not exist."
-          : "A copy given is damaged, or is not a ledger of destroyed keys.",
+        "A copy given is damaged, or is not a ledger of destroyed keys.",
       );
     }
-    copies.push({ entries: read.entries, name: "supplied", state: "verified" });
+    copies.push(read.text);
   }
   return copies;
 }
@@ -68,31 +67,35 @@ function givenHeads(parsed: ParsedAuditArguments): readonly LedgerHead[] {
   });
 }
 
-function describeCopy(name: string, state: string, entries: readonly LedgerEntry[]): string {
-  if (state !== "verified") return `${name}: ${state}`;
-  return entries.length === 0
-    ? `${name}: no entry yet`
-    : `${name}: ${entries.length} ${entries.length === 1 ? "entry" : "entries"}, newest ${formatLedgerHead(ledgerHead(entries))}`;
+function describeCopy(name: string, { entries, state }: LedgerCopy): string {
+  const written =
+    entries.length === 0
+      ? "no entry yet"
+      : `${entries.length} ${entries.length === 1 ? "entry" : "entries"}, newest ${formatLedgerHead(ledgerHead(entries))}`;
+  if (state === "verified") return `${name}: ${written}`;
+  return state === "altered"
+    ? `${name}: altered. This installation wrote ${entries.length === 0 ? "none of it" : `only the first ${written}`}`
+    : `${name}: ${state}`;
 }
 
 async function show(host: EncryptionCommandHost, args: readonly string[]): Promise<void> {
   const parsed = parseAuditArguments(args, { multi: ["--copy"] });
-  const supplied = await suppliedCopies(parsed);
-  const file = createLedgerFile(encryptionKeyDirectory(host));
+  const given = await suppliedCopies(parsed);
+  const directory = encryptionKeyDirectory(host);
   await withEncryptionPool(host, async (pool) => {
-    const { database, file: primary, finding } = await readLedger(pool, file, { supplied });
-    console.log(
-      describeCopy(
-        "Key directory",
-        primary.state,
-        primary.state === "verified" ? primary.entries : [],
-      ),
+    const seals = await openLedgerSeals(pool, createLocalKeyProvider(directory));
+    const { audit, database, finding, primary, supplied } = await readLedger(
+      pool,
+      createLedgerFile(directory),
+      seals,
+      { supplied: given },
     );
-    console.log(describeCopy("Database", database.state, database.entries));
-    for (const copy of supplied) console.log(describeCopy("Copy given", copy.state, copy.entries));
-    const audited = await readAuditedDestructions(pool);
+    console.log(describeCopy("Key directory", primary));
+    console.log(describeCopy("Database", database));
+    for (const copy of supplied) console.log(describeCopy("Copy given", copy));
+    const { length } = audit.entries;
     console.log(
-      `Audit: ${audited.length} destroyed ${audited.length === 1 ? "key" : "keys"} recorded`,
+      `Audit: ${length} destroyed ${length === 1 ? "key" : "keys"} recorded${audit.unsealed === 0 ? "" : `, and ${audit.unsealed} not by this installation`}`,
     );
     console.log(
       finding.problem === undefined ? "The copies agree." : `Not trusted: ${finding.problem}.`,
@@ -133,6 +136,11 @@ async function reconcile(host: EncryptionCommandHost, args: readonly string[]): 
           : `Entries ${from} to ${through} are in no copy.`,
       );
     }
+  }
+  if (result.altered.length > 0) {
+    console.log(
+      "A copy held an entry this installation did not write. It was left out, no key was destroyed because of it, and that is recorded.",
+    );
   }
   console.log(
     result.head.seq === 0

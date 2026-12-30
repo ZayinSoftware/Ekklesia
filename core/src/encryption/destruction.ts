@@ -10,11 +10,13 @@ import type { KeyLedger } from "./ledger.js";
 import {
   completeDestruction,
   type DestructionTarget,
+  decideDestruction,
   eraseKeys,
   holdDestruction,
   insertDestruction,
   lockLedger,
   lockPendingDestruction,
+  type PendingDestruction,
   readKeysToDestroy,
   readPendingDestructions,
   type StoredDestruction,
@@ -29,8 +31,13 @@ import { type EncryptionQueryable, inKeyTransaction, readActiveDomainKey } from 
  *    row that says nothing readable of whose it is (`destruction-seal.ts`). Nothing is entered in the
  *    ledger and nothing is erased. If the deletion rolls back, nothing is pending, and the data stays
  *    readable.
- * 2. **After it commits**, holds are checked again, each key is entered in the ledger file, which is
- *    flushed to disk, and only then is its material erased.
+ * 2. **After it commits**, holds are checked again, and the destruction is **decided**, in a transaction
+ *    of its own that holds the hold registry's lock (ADR 0168 §3). Then each key is entered in the ledger
+ *    file, which is flushed to disk, and only then is its material erased.
+ *
+ * Deciding is the one point of no return, and it comes before the ledger. So a hold is either there in
+ * time, and nothing was entered, or its placing finds the decision (`isDestructionDecided`) and says that
+ * it came too late. Never both a hold that was accepted and a key that is gone.
  *
  * A crash between any two steps leaves work to finish, which the next pass does, here or in any other
  * process, and at the next start before anything encrypted is read.
@@ -90,28 +97,61 @@ export interface KeyDestructionTools {
   readonly lockTimeoutMs: number;
 }
 
+type DestructionStep = "decided" | "held" | "done";
+
+/** Runs one step of finishing a deletion: one process at a time, so that each key is entered in the
+ * ledger once. `undefined` when another process finished it. */
+function inDestruction<T>(
+  db: EncryptionQueryable,
+  { lockTimeoutMs, open }: KeyDestructionTools,
+  id: string,
+  step: (request: DestructionRequest, stored: PendingDestruction) => Promise<T>,
+): Promise<T | undefined> {
+  return inKeyTransaction(db, async () => {
+    await db.query("SELECT set_config('lock_timeout', $1, true)", [`${lockTimeoutMs}ms`]);
+    await lockLedger(db);
+    const stored = await lockPendingDestruction(db, id);
+    return stored === undefined ? undefined : step(await open(db, stored), stored);
+  });
+}
+
+/** Whether the keys may go: asked once for each deletion, and answered for good. */
+async function decideOne(
+  db: EncryptionQueryable,
+  tools: KeyDestructionTools,
+  id: string,
+): Promise<DestructionStep> {
+  const step = await inDestruction<DestructionStep>(db, tools, id, async (request, stored) => {
+    if (stored.decided) return "decided";
+    const { domain, target } = request;
+    if (await tools.holds.covers(db, { domain, target })) {
+      await holdDestruction(db, id);
+      return "held";
+    }
+    // Making a key in this domain waits for this lock, and then finds the destruction and refuses. So
+    // no key of this subject or record can be made after the ones read here.
+    await readActiveDomainKey(db, domain, { lock: true });
+    const keys = await readKeysToDestroy(db, request);
+    await decideDestruction(
+      db,
+      id,
+      keys.map((key) => key.id),
+    );
+    return "decided";
+  });
+  return step ?? "done";
+}
+
 async function completeOne(
   db: EncryptionQueryable,
   tools: KeyDestructionTools,
   id: string,
 ): Promise<{ readonly destroyed: readonly string[]; readonly held: boolean }> {
-  const { holds, ledger, lockTimeoutMs } = tools;
-  return inKeyTransaction(db, async () => {
-    await db.query("SELECT set_config('lock_timeout', $1, true)", [`${lockTimeoutMs}ms`]);
-    // One process at a time from here on, so each key is entered in the ledger once.
-    await lockLedger(db);
-    const stored = await lockPendingDestruction(db, id);
-    if (stored === undefined) return { destroyed: [], held: false };
-    const { domain, target } = await tools.open(db, stored);
-    if (await holds.covers(db, { domain, target })) {
-      await holdDestruction(db, id);
-      return { destroyed: [], held: true };
-    }
-    // Making a key in this domain waits for this lock, and then finds the destruction and refuses. So
-    // no key of this subject or record can be made after the ones read here.
-    await readActiveDomainKey(db, domain, { lock: true });
+  const decision = await decideOne(db, tools, id);
+  if (decision !== "decided") return { destroyed: [], held: decision === "held" };
+  const erased = await inDestruction(db, tools, id, async ({ domain, target }) => {
     const keys = await readKeysToDestroy(db, { domain, target });
-    const entries = await ledger.enter(
+    const entries = await tools.ledger.enter(
       db,
       keys.map((key) => ({
         dataClass: domain.dataClass,
@@ -129,11 +169,12 @@ async function completeOne(
       await recordEncryptionKeyDestroyed(db, entry);
     }
     await completeDestruction(db, id, destroyed.length);
-    return { destroyed, held: false };
+    return destroyed;
   });
+  return { destroyed: erased ?? [], held: false };
 }
 
-/** Phase two, for every deletion that has committed. Each is completed in a transaction of its own. */
+/** Phase two, for every deletion that has committed. Each is decided and completed by itself. */
 export async function completeKeyDestructions(
   db: EncryptionQueryable,
   tools: KeyDestructionTools,

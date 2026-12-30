@@ -5,7 +5,7 @@ import { type EncryptionDomain, encryptionDomainName } from "./domains.js";
 import type { EncryptionUnavailableReason } from "./errors.js";
 import type { StoredKeyIdentity } from "./key-wrapping.js";
 import type { LedgerHead, LedgerKeyEntry } from "./ledger-format.js";
-import type { LedgerFinding, LedgerProblem } from "./ledger-reconcile.js";
+import type { LedgerCopy, LedgerFinding, LedgerProblem } from "./ledger-reconcile.js";
 import type { EncryptionQueryable } from "./store.js";
 
 /**
@@ -89,6 +89,7 @@ export async function recordEncryptionKeyDestroyed(
       keyId: entry.keyId,
       previousHead: entry.previous,
       purpose: entry.purpose,
+      seal: entry.seal,
       sequence: entry.seq,
     },
   });
@@ -114,6 +115,18 @@ export async function recordLedgerReconciled(
       keysErased: result.keysErased,
       sequence: result.head.seq,
     },
+  });
+}
+
+/** A copy of the ledger held an entry this installation did not write, and what followed it was left
+ * out (ADR 0168 §2). */
+export async function recordLedgerAltered(
+  transaction: EncryptionQueryable,
+  copy: LedgerCopy["name"],
+  head: LedgerHead,
+): Promise<void> {
+  await appendSecurityAuditRecordWith(transaction, {
+    ...ledgerAlteredRecord(copy, head.seq),
   });
 }
 
@@ -180,11 +193,24 @@ export function encryptionKeysUnavailableRecord(
   };
 }
 
+function ledgerAlteredRecord(copy: LedgerCopy["name"], sequence: number): SecurityAuditRecordInput {
+  return {
+    action: "encryption.ledger.altered",
+    actor: { kind: "system" },
+    metadata: { copy, sequence },
+    outcome: "failed",
+    reasonCode: "ledger-altered",
+  };
+}
+
 /** The ledger cannot be trusted, so encrypted data is unavailable. Critical, like every failure here:
- * a rollback and a missing ledger under one action, a fork under its own (§10). */
+ * a rollback and a missing ledger under one action, a fork and an altered copy under their own (§10). */
 export function ledgerProblemRecord(
   finding: Pick<LedgerFinding, "chain" | "missingThrough"> & { readonly problem: LedgerProblem },
 ): SecurityAuditRecordInput {
+  if (finding.problem === "altered") {
+    return ledgerAlteredRecord("primary", finding.chain.at(-1)?.seq ?? 0);
+  }
   return {
     action: finding.problem === "forked" ? "encryption.ledger.fork" : "encryption.ledger.rollback",
     actor: { kind: "system" },

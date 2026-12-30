@@ -267,7 +267,8 @@ describe.sequential("starting the API without a usable root key", () => {
       ),
     ).toEqual([
       { n: 2, purpose: "data" },
-      { n: 2, purpose: "domain" },
+      { n: 3, purpose: "domain" },
+      { n: 1, purpose: "lookup" },
       { n: 1, purpose: "root" },
     ]);
   }, 60_000);

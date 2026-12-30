@@ -145,8 +145,15 @@ function keysCheck(diagnosis: EncryptionDiagnosis): EncryptionCheck {
 }
 
 const LEDGER_PROBLEMS: Readonly<
-  Record<Exclude<LedgerDiagnosis["state"], "none" | "unreadable" | "verified">, readonly string[]>
+  Record<
+    Exclude<LedgerDiagnosis["state"], "none" | "unchecked" | "unreadable" | "verified">,
+    readonly string[]
+  >
 > = Object.freeze({
+  altered: [
+    "The ledger's file holds an entry this installation did not write. No key was destroyed because of it. Find out who could write to the key directory.",
+    "Put back the newest copy: pnpm encryption:ledger -- reconcile --copy <file> --operator <label>.",
+  ],
   behind: [
     "A key is known to have been destroyed that no copy of the ledger lists.",
     "Give a newer copy: pnpm encryption:ledger -- reconcile --copy <file> --operator <label>.",
@@ -156,7 +163,7 @@ const LEDGER_PROBLEMS: Readonly<
     "Compare them: pnpm encryption:ledger -- show. Then give the right one with reconcile --copy <file>.",
   ],
   missing: [
-    "The ledger's file is missing or damaged, so nothing shows whether the database brings back keys that were destroyed.",
+    "The ledger's file, or the key that seals it, is missing or damaged, so nothing shows whether the database brings back keys that were destroyed.",
     "Put back the newest copy: pnpm encryption:ledger -- reconcile --copy <file> --operator <label>.",
   ],
 });
@@ -165,6 +172,11 @@ function ledgerCheck(diagnosis: EncryptionDiagnosis): EncryptionCheck {
   const { destructions, ledger } = diagnosis;
   if (ledger.state === "none") {
     return check("encryption.ledger", "pass", "No destroyed-key ledger yet");
+  }
+  if (ledger.state === "unchecked") {
+    return check("encryption.ledger", "skipped", "Destroyed-key ledger not checked", [
+      "It can be checked only with the root key.",
+    ]);
   }
   if (ledger.state === "unreadable") {
     return check("encryption.ledger", "failure", "Destroyed-key ledger unreadable", [
@@ -191,7 +203,18 @@ function ledgerCheck(diagnosis: EncryptionDiagnosis): EncryptionCheck {
     );
   }
   const waiting = [
-    ...(ledger.copiesMatch ? [] : ["A copy is behind. The next start brings it up to date."]),
+    ...(ledger.copyAltered
+      ? [
+          "The database's copy holds an entry this installation did not write. No key was destroyed because of it, and the next start replaces the copy. Find out who could write to the database.",
+        ]
+      : ledger.copiesMatch
+        ? []
+        : ["A copy is behind. The next start brings it up to date."]),
+    ...(ledger.unsealedRecords === 0
+      ? []
+      : [
+          `${countOf(ledger.unsealedRecords, "audit record")} of a destroyed key ${ledger.unsealedRecords === 1 ? "was not made by this installation, and counts" : "were not made by this installation, and count"} for nothing. Find out who could write to the database.`,
+        ]),
     ...(ledger.toDestroyAgain === 0
       ? []
       : [

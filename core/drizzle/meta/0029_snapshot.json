@@ -1,5 +1,5 @@
 {
-  "id": "5b985994-f796-48e8-bb0f-78968daacb4b",
+  "id": "6940aeb9-d89d-4831-af22-1a3796381232",
   "prevId": "cec1d771-3a6a-4a54-b185-00263ffde63e",
   "version": "7",
   "dialect": "postgresql",
@@ -3752,6 +3752,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "destroying_at": {
+          "name": "destroying_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
         "destroyed_at": {
           "name": "destroyed_at",
           "type": "timestamp with time zone",
@@ -4121,6 +4127,10 @@
           "name": "ekklesia_core_key_state_check",
           "value": "(\"ekklesia_core_key\".\"state\" = 'active' and \"ekklesia_core_key\".\"retired_at\" is null and \"ekklesia_core_key\".\"destroyed_at\" is null) or (\"ekklesia_core_key\".\"state\" = 'retired' and \"ekklesia_core_key\".\"retired_at\" is not null and \"ekklesia_core_key\".\"destroyed_at\" is null) or (\"ekklesia_core_key\".\"state\" = 'destroyed' and \"ekklesia_core_key\".\"destroyed_at\" is not null)"
         },
+        "ekklesia_core_key_destroying_check": {
+          "name": "ekklesia_core_key_destroying_check",
+          "value": "\"ekklesia_core_key\".\"destroying_at\" is null or (\"ekklesia_core_key\".\"purpose\" in ('subject', 'record', 'object') and \"ekklesia_core_key\".\"state\" <> 'destroyed')"
+        },
         "ekklesia_core_key_uses_check": {
           "name": "ekklesia_core_key_uses_check",
           "value": "\"ekklesia_core_key\".\"uses_reserved\" between 0 and 1073741824 and (\"ekklesia_core_key\".\"purpose\" in ('data', 'subject', 'record', 'object') or \"ekklesia_core_key\".\"uses_reserved\" = 0)"
@@ -4159,6 +4169,12 @@
         },
         "held_at": {
           "name": "held_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "decided_at": {
+          "name": "decided_at",
           "type": "timestamp with time zone",
           "primaryKey": false,
           "notNull": false
@@ -4204,7 +4220,7 @@
         },
         "ekklesia_core_key_destruction_state_check": {
           "name": "ekklesia_core_key_destruction_state_check",
-          "value": "(\"ekklesia_core_key_destruction\".\"keys_destroyed\" is not null) = (\"ekklesia_core_key_destruction\".\"completed_at\" is not null) and coalesce(\"ekklesia_core_key_destruction\".\"keys_destroyed\", 0) >= 0 and (\"ekklesia_core_key_destruction\".\"completed_at\" is null or \"ekklesia_core_key_destruction\".\"held_at\" is null)"
+          "value": "(\"ekklesia_core_key_destruction\".\"keys_destroyed\" is not null) = (\"ekklesia_core_key_destruction\".\"completed_at\" is not null) and coalesce(\"ekklesia_core_key_destruction\".\"keys_destroyed\", 0) >= 0 and (\"ekklesia_core_key_destruction\".\"decided_at\" is null or \"ekklesia_core_key_destruction\".\"held_at\" is null) and (\"ekklesia_core_key_destruction\".\"completed_at\" is null or \"ekklesia_core_key_destruction\".\"decided_at\" is not null)"
         }
       },
       "isRLSEnabled": false

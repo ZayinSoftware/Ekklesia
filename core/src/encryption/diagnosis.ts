@@ -6,7 +6,8 @@ import { unwrapKey, wrappingAad } from "./key-wrapping.js";
 import { type LedgerReading, readLedger } from "./ledger.js";
 import type { LedgerFile } from "./ledger-file.js";
 import { type LedgerHead, ledgerHead } from "./ledger-format.js";
-import type { LedgerProblem } from "./ledger-reconcile.js";
+import { openLedgerSeals } from "./ledger-key.js";
+import type { LedgerCopy, LedgerProblem } from "./ledger-reconcile.js";
 import { countDestructions, type DestructionCounts } from "./ledger-store.js";
 import { type EncryptionKeyProvider, EncryptionProviderError } from "./provider.js";
 import {
@@ -37,6 +38,8 @@ export type RootKeyFinding =
 export type LedgerDiagnosis =
   /** No root key was ever created, so there is no ledger. */
   | { readonly state: "none" }
+  /** Its seals can be checked only with the root key. */
+  | { readonly state: "unchecked" }
   | {
       readonly state: "verified";
       readonly head: LedgerHead;
@@ -46,13 +49,17 @@ export type LedgerDiagnosis =
       /** Keys the ledger lists and the database still holds: a restored backup brought them back, and
        * the next start destroys them again. */
       readonly toDestroyAgain: number;
+      /** The database's copy holds an entry this installation did not write. */
+      readonly copyAltered: boolean;
+      /** Audit records that name a destroyed key without this installation's seal. */
+      readonly unsealedRecords: number;
     }
   | {
       readonly state: LedgerProblem;
       readonly head: LedgerHead;
       readonly missingThrough: number | undefined;
       /** The file's own state. */
-      readonly file: "verified" | "missing" | "damaged";
+      readonly file: LedgerCopy["state"];
     }
   | { readonly state: "unreadable"; readonly code: string | undefined };
 
@@ -139,19 +146,23 @@ async function damagedDomains(
 async function diagnoseLedger(
   db: EncryptionQueryable,
   file: LedgerFile | undefined,
-  root: StoredRootKey | undefined,
+  provider: EncryptionKeyProvider | undefined,
+  root: RootKeyFinding,
   keys: readonly StoredKey[],
 ): Promise<LedgerDiagnosis> {
-  if (root === undefined) return Object.freeze({ state: "none" });
-  if (file === undefined) return Object.freeze({ code: undefined, state: "unreadable" });
+  if (root.state === "none") return Object.freeze({ state: "none" });
+  if (file === undefined || provider === undefined) {
+    return Object.freeze({ code: undefined, state: "unreadable" });
+  }
+  if (root.state === "unusable") return Object.freeze({ state: "unchecked" });
   let reading: LedgerReading;
   try {
-    reading = await readLedger(db, file);
+    reading = await readLedger(db, file, await openLedgerSeals(db, provider));
   } catch (error) {
     if (!(error instanceof EncryptionProviderError)) throw error;
     return Object.freeze({ code: error.code, state: "unreadable" });
   }
-  const { database, file: primary, finding } = reading;
+  const { audit, database, finding, primary } = reading;
   const head = ledgerHead(finding.chain);
   if (finding.problem !== undefined) {
     return Object.freeze({
@@ -164,14 +175,16 @@ async function diagnoseLedger(
   const destroyed = new Set(
     finding.chain.flatMap((entry) => (entry.kind === "key" ? [entry.keyId] : [])),
   );
-  const holdsAll = (copy: { readonly state: string; readonly entries?: readonly unknown[] }) =>
-    copy.state === "verified" && copy.entries?.length === finding.chain.length;
+  const holdsAll = (copy: LedgerCopy) =>
+    copy.state === "verified" && copy.entries.length === finding.chain.length;
   return Object.freeze({
+    copyAltered: database.state === "altered",
     copiesMatch: holdsAll(primary) && holdsAll(database),
     destroyedKeys: destroyed.size,
     head,
     state: "verified",
     toDestroyAgain: keys.filter((key) => destroyed.has(key.id)).length,
+    unsealedRecords: audit.unsealed,
   });
 }
 
@@ -195,7 +208,7 @@ export async function diagnoseEncryption(
     destroyedKeys: await countDestroyedKeys(db),
     destructions: await countDestructions(db),
     domainKeys,
-    ledger: await diagnoseLedger(db, ledger, root, keys),
+    ledger: await diagnoseLedger(db, ledger, provider, finding, keys),
     root: finding,
     setup,
   });

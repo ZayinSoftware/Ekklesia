@@ -1,33 +1,47 @@
-import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { copyFile, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { Client } from "pg";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DESTRUCTION_DOMAIN } from "../src/encryption/destruction-seal.js";
-import { diagnoseEncryption } from "../src/encryption/diagnosis.js";
 import {
-  coreEncryptionDomain,
   type DestructionTarget,
-  type EncryptionDomain,
-  type EncryptionService,
-  type EncryptionSubject,
   type HoldCheck,
   type KeyScope,
-  moduleEncryptionDomain,
   startKeyDestructionWorker,
 } from "../src/encryption/index.js";
-import { createLedgerFile, LEDGER_FILE } from "../src/encryption/ledger-file.js";
 import {
   formatLedgerHead,
   type LedgerEntry,
   ledgerHead,
   nextKeyEntry,
 } from "../src/encryption/ledger-format.js";
-import { createLocalKeyProvider } from "../src/encryption/local-provider.js";
 import { rotateRootKey } from "../src/encryption/root-key.js";
-import { inKeyTransaction } from "../src/encryption/store.js";
+import {
+  contact,
+  databaseCopy,
+  deletePerson,
+  deletion,
+  destroyedInAudit,
+  destroyingProcess,
+  diagnose,
+  expectCopiesMatch,
+  expectUnavailable,
+  type Kept,
+  keep,
+  killedAt,
+  ledgerCommand,
+  ledgerEntries,
+  ledgerFile,
+  listedKeys,
+  notes,
+  person,
+  personal,
+  reads,
+  runningService,
+  sealsOf,
+  stateOf,
+} from "./support/encryption-destruction.js";
 import {
   attempt,
   auditRecords,
@@ -41,7 +55,6 @@ import {
   query,
   refusal,
   removeEncryptionInstallations,
-  type ServiceChoices,
 } from "./support/encryption-installation.js";
 
 /**
@@ -52,108 +65,7 @@ import {
  * until an operator decides.
  */
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const contact = moduleEncryptionDomain("people", "person.contact", "personal");
-const notes = coreEncryptionDomain("audit.notes", "sensitive");
-const person = (id: string): EncryptionSubject => ({ id, type: "person" });
-const personal = (id: string): KeyScope => ({ kind: "subject", subject: person(id) });
-
 afterAll(removeEncryptionInstallations, 120_000);
-
-interface Kept {
-  readonly domain: EncryptionDomain;
-  readonly field: string;
-  readonly recordId: string;
-  readonly envelope: string;
-}
-
-async function keep(
-  site: Installation,
-  recordId: string,
-  scope?: KeyScope,
-  domain = contact,
-): Promise<Kept> {
-  const place = { domain, field: "text", recordId };
-  const envelope = await site
-    .service()
-    .seal({ ...place, value: `text of ${recordId}`, ...(scope === undefined ? {} : { scope }) });
-  return { ...place, envelope };
-}
-
-/** What a process that starts now reads. */
-const reads = (site: Installation, value: Kept) => opened(site.service().open(value));
-
-/** Deletes something in a transaction of its own that asks for its keys to be destroyed. A process that
- * starts for it first finishes what already waits; `by` is one that has been running. */
-async function deletion(
-  site: Installation,
-  target: DestructionTarget,
-  by = site.service(),
-): Promise<void> {
-  const client = await site.pool.connect();
-  try {
-    await inKeyTransaction(client, () =>
-      by.requestDestruction(client, { deletionId: randomUUID(), domain: contact, target }),
-    );
-  } finally {
-    client.release();
-  }
-}
-
-const deletePerson = (site: Installation, id: string, by?: EncryptionService) =>
-  deletion(site, { kind: "subject", subject: person(id) }, by);
-
-/** A process that has been running for a while. */
-async function runningService(site: Installation, choices: ServiceChoices = {}) {
-  const service = site.service(choices);
-  expect(await service.status()).toEqual({ state: "available" });
-  return service;
-}
-
-const ledgerFile = (site: Installation) => path.join(site.directory, LEDGER_FILE);
-
-async function ledgerEntries(site: Installation) {
-  const read = await createLedgerFile(site.directory).read();
-  if (read.state !== "verified") throw new Error(`The ledger file is ${read.state}.`);
-  return read.entries;
-}
-
-const listedKeys = async (site: Installation) =>
-  (await ledgerEntries(site)).flatMap((entry) => (entry.kind === "key" ? [entry.keyId] : []));
-
-const databaseCopy = async (site: Installation) =>
-  (
-    await query<{ entry: string }>(
-      site.database.adminUrl,
-      "SELECT entry FROM ekklesia_core_destroyed_key ORDER BY seq",
-    )
-  ).map(({ entry }) => entry);
-
-/** Every copy of the ledger holds the same entries. */
-async function expectCopiesMatch(site: Installation): Promise<void> {
-  expect(await databaseCopy(site)).toEqual((await ledgerEntries(site)).map((entry) => entry.line));
-}
-
-const destroyedInAudit = async (site: Installation) =>
-  (await auditRecords(site.database.runtimeUrl))
-    .filter(({ action }) => action === "encryption.key.destroy")
-    .map(({ metadata }) => metadata);
-
-const stateOf = async (site: Installation, value: Kept) =>
-  (
-    await query<{ state: string }>(
-      site.database.adminUrl,
-      "SELECT state FROM ekklesia_core_key WHERE id = $1",
-      [keyRef(value.envelope)],
-    )
-  )[0]?.state;
-
-const diagnose = (site: Installation) =>
-  diagnoseEncryption(
-    site.pool,
-    createLocalKeyProvider(site.directory),
-    createLedgerFile(site.directory),
-  );
 
 describe.sequential("destroying the keys of what was deleted", () => {
   let site: Installation;
@@ -209,6 +121,7 @@ describe.sequential("destroying the keys of what was deleted", () => {
       keyId: keyRef(ada.envelope),
       previousHead: "0".repeat(64),
       purpose: "subject",
+      seal: entries[0]?.seal,
       sequence: 1,
     });
   });
@@ -476,6 +389,7 @@ describe.sequential("destroying the keys of what was deleted", () => {
     for (const row of waiting) {
       expect(row).toEqual({
         completed_at: null,
+        decided_at: null,
         held_at: expect.any(Date),
         id: expect.any(String),
         keys_destroyed: null,
@@ -707,55 +621,11 @@ describe.sequential("a process killed while it destroys a key (ADR 0083 §1)", (
     site = await installation();
   }, 120_000);
 
-  const child = () => {
-    const spawned = spawn(
-      process.execPath,
-      [
-        path.join(here, "support", "encryption-destruction-child.mjs"),
-        site.database.runtimeUrl,
-        site.directory,
-      ],
-      { stdio: ["ignore", "pipe", "pipe"] },
-    );
-    let output = "";
-    spawned.stdout.on("data", (chunk) => (output += chunk));
-    spawned.stderr.on("data", (chunk) => (output += chunk));
-    const ended = new Promise<string>((resolve) => spawned.on("close", () => resolve(output)));
-    return { ended, kill: () => spawned.kill("SIGKILL") };
-  };
-
-  /** Runs `child` until it waits for the row `sql` locks, and kills it there. */
-  const killedAt = async (sql: string, values: unknown[], reached: () => Promise<void>) => {
-    const blocker = new Client({ connectionString: site.database.adminUrl });
-    await blocker.connect();
-    try {
-      await blocker.query("BEGIN");
-      expect((await blocker.query(sql, values)).rowCount).toBe(1);
-      const process = child();
-      // On another connection: one transaction sees the activity of its own start.
-      await expect
-        .poll(
-          () =>
-            query(
-              site.database.adminUrl,
-              "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
-            ),
-          { timeout: 20_000 },
-        )
-        .toHaveLength(1);
-      await reached();
-      process.kill();
-      expect(await process.ended).toBe("");
-    } finally {
-      await blocker.query("ROLLBACK");
-      await blocker.end();
-    }
-  };
-
   it("after the deletion committed, before the ledger: the key is destroyed at the next start, once", async () => {
     const ada = await keep(site, "ada", personal("ada"));
     await deletePerson(site, "ada");
     await killedAt(
+      site,
       "SELECT id FROM ekklesia_core_key WHERE purpose = 'domain' AND domain = 'person.contact' FOR UPDATE",
       [],
       async () => expect(await listedKeys(site)).toEqual([]),
@@ -774,8 +644,9 @@ describe.sequential("a process killed while it destroys a key (ADR 0083 §1)", (
     const ben = await keep(site, "ben", personal("ben"));
     await deletePerson(site, "ben");
     await killedAt(
-      "SELECT id FROM ekklesia_core_key WHERE id = $1 FOR UPDATE",
-      [keyRef(ben.envelope)],
+      site,
+      "LOCK TABLE ekklesia_core_destroyed_key IN SHARE MODE",
+      [],
       // Flushed to disk already, and the database has nothing of it yet.
       async () => expect((await listedKeys(site)).at(-1)).toBe(keyRef(ben.envelope)),
     );
@@ -816,7 +687,9 @@ describe.sequential("a process killed while it destroys a key (ADR 0083 §1)", (
     for (const id of people) values.push(await keep(site, id, personal(id)));
     const deleting = await runningService(site);
     for (const id of people) await deletePerson(site, id, deleting);
-    const outputs = await Promise.all(Array.from({ length: 4 }, () => child().ended));
+    const outputs = await Promise.all(
+      Array.from({ length: 4 }, () => destroyingProcess(site).ended),
+    );
     expect(outputs).toEqual(Array.from({ length: 4 }, () => "completed\n"));
     for (const value of values) expect(await reads(site, value)).toBe("shredded");
     const listed = await listedKeys(site);
@@ -916,37 +789,25 @@ describe.sequential("restoring a backup (ADR 0081 §9)", () => {
     expect(await listedKeys(site)).toHaveLength(3);
   });
 
-  const unavailable = async (reason: string, action: string, metadata: object) => {
-    const files = await readdir(site.directory);
-    const records: unknown[] = [];
-    const service = site.service({ records });
-    expect(await service.status()).toEqual({ reason, state: "unavailable" });
-    // Nothing is read, for anyone, and nothing is written or destroyed.
-    expect(await refusal(service.open(cat))).toBe(`ENCRYPTION_UNAVAILABLE ${reason}`);
-    expect(await refusal(service.seal({ ...cat, value: "x" }))).toBe(
-      `ENCRYPTION_UNAVAILABLE ${reason}`,
-    );
-    expect(await refusal(service.completeDestructions())).toBe(`ENCRYPTION_UNAVAILABLE ${reason}`);
-    expect(records).toEqual([
-      { action, actor: { kind: "system" }, metadata, outcome: "failed", reasonCode: reason },
-    ]);
-    // It never makes a new ledger, nor changes the one it finds.
-    expect(await readdir(site.directory)).toEqual(files);
-  };
-
   it("serves nothing encrypted when the ledger's file is lost, until its copy is given", async () => {
     const copy = path.join(await privateDirectory(), "copy");
     await rename(ledgerFile(site), copy);
-    await unavailable("ledger-missing", "encryption.ledger.rollback", { sequence: 1 });
+    await expectUnavailable(site, cat, "ledger-missing", {
+      action: "encryption.ledger.rollback",
+      metadata: { sequence: 1 },
+    });
     // A damaged file is no better than none.
     await writeFile(ledgerFile(site), "ekklesia-destroyed-keys 1\nnot an entry\n", { mode: 0o600 });
-    await unavailable("ledger-missing", "encryption.ledger.rollback", { sequence: 1 });
+    await expectUnavailable(site, cat, "ledger-missing", {
+      action: "encryption.ledger.rollback",
+      metadata: { sequence: 1 },
+    });
 
-    const shown = await run(["show", "--copy", copy]);
+    const shown = await ledgerCommand(site, ["show", "--copy", copy]);
     expect(shown.output).toContain("Key directory: damaged");
     expect(shown.output).toContain("Database: 1 entry");
     expect(shown.output).toContain("The copies agree.");
-    const mended = await run(["reconcile", "--copy", copy, "--operator", "ops"]);
+    const mended = await ledgerCommand(site, ["reconcile", "--copy", copy, "--operator", "ops"]);
     expect(mended.output).toContain(
       `The ledger's newest entry is ${formatLedgerHead(ledgerHead(await ledgerEntries(site)))}.`,
     );
@@ -993,17 +854,20 @@ describe.sequential("restoring a backup (ADR 0081 §9)", () => {
        DELETE FROM ekklesia_core_security_audit WHERE metadata->>'chainHead' = '${second?.hash}';
        ALTER TABLE ekklesia_core_security_audit ENABLE TRIGGER USER`,
     );
-    await unavailable("ledger-behind", "encryption.ledger.rollback", {
-      missingThrough: 3,
-      sequence: 1,
+    await expectUnavailable(site, cat, "ledger-behind", {
+      action: "encryption.ledger.rollback",
+      metadata: {
+        missingThrough: 3,
+        sequence: 1,
+      },
     });
 
     // An operator who holds the newest head cannot be told the ledger is whole either.
     const head = formatLedgerHead(third as LedgerEntry);
-    const refused = await run(["reconcile", "--head", head, "--operator", "ops"]);
+    const refused = await ledgerCommand(site, ["reconcile", "--head", head, "--operator", "ops"]);
     expect(refused).toMatchObject({ code: 1 });
     expect(refused.output).toContain("ledger-behind");
-    const accepted = await run(["reconcile", "--accept-gap", "--operator", "ops"]);
+    const accepted = await ledgerCommand(site, ["reconcile", "--accept-gap", "--operator", "ops"]);
     expect(accepted.output).toContain("Accepted (behind), and recorded.");
     expect(accepted.output).toContain("Entries 2 to 3 are in no copy.");
     expect(accepted.code).toBe(0);
@@ -1038,15 +902,19 @@ describe.sequential("restoring a backup (ADR 0081 §9)", () => {
         purpose: "subject",
       },
       "2026-12-27T00:00:00.000Z",
+      await sealsOf(site),
     );
     const lines = (await readFile(ledgerFile(site), "utf8")).replace(
       first?.line ?? "none",
       forged.line,
     );
     await writeFile(ledgerFile(site), lines, { mode: 0o600 });
-    await unavailable("ledger-forked", "encryption.ledger.fork", { sequence: 1 });
+    await expectUnavailable(site, cat, "ledger-forked", {
+      action: "encryption.ledger.fork",
+      metadata: { sequence: 1 },
+    });
 
-    const accepted = await run(["reconcile", "--accept-gap", "--operator", "ops"]);
+    const accepted = await ledgerCommand(site, ["reconcile", "--accept-gap", "--operator", "ops"]);
     expect(accepted.code).toBe(0);
     expect(new Set(await listedKeys(site))).toEqual(
       new Set([ada, ben].map(({ envelope }) => keyRef(envelope))),
@@ -1054,31 +922,6 @@ describe.sequential("restoring a backup (ADR 0081 §9)", () => {
     for (const gone of [ada, ben]) expect(await reads(site, gone)).toBe("shredded");
     expect(await reads(site, cat)).toBe("text of cat");
   });
-
-  const run = (args: readonly string[]) =>
-    new Promise<{ code: number | null; output: string }>((resolve) => {
-      const spawned = spawn(
-        process.execPath,
-        [path.join(here, "..", "dist", "cli", "encryption-ledger.js"), ...args],
-        {
-          env: {
-            DATABASE_URL: site.database.runtimeUrl,
-            EKKLESIA_ENCRYPTION_KEY_DIR: site.directory,
-            NODE_ENV: "development",
-            PATH: process.env.PATH ?? "",
-          },
-          stdio: ["ignore", "pipe", "pipe"],
-        },
-      );
-      let output = "";
-      spawned.stdout.on("data", (chunk) => (output += chunk));
-      spawned.stderr.on("data", (chunk) => (output += chunk));
-      spawned.on("close", (code) => {
-        expect(output).not.toContain(site.directory);
-        expect(output).not.toContain(site.database.name);
-        resolve({ code, output });
-      });
-    });
 
   it("refuses a command that is not one, or a copy that is no ledger", async () => {
     const other = path.join(await privateDirectory(), "notes");
@@ -1091,7 +934,7 @@ describe.sequential("restoring a backup (ADR 0081 §9)", () => {
       ["reconcile", "--operator", "ops", "--copy", `${other}-none`],
       ["reconcile", "--operator", "ops", "--head", "12"],
     ]) {
-      expect((await run(args)).code, args.join(" ")).toBe(64);
+      expect((await ledgerCommand(site, args)).code, args.join(" ")).toBe(64);
     }
     await rm(other);
   });

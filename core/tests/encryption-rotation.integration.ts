@@ -85,6 +85,9 @@ describe.sequential("keys of one person, one record, and one object (ADR 0081 §
       [
         "data under domain: active",
         "domain under root: active",
+        // The ledger's own key, and the one above it.
+        "domain under root: active",
+        "lookup under domain: active",
         "object under domain: active",
         "record under domain: active",
         "record under subject: active",
@@ -165,7 +168,7 @@ describe.sequential("finding a value by equality (ADR 0081 §5)", () => {
     ).not.toBe(token);
     const lookup = await query<{ algorithm: string; field_id: string; uses_reserved: string }>(
       site.database.adminUrl,
-      "SELECT algorithm, field_id, uses_reserved FROM ekklesia_core_key WHERE purpose = 'lookup' ORDER BY field_id",
+      "SELECT algorithm, field_id, uses_reserved FROM ekklesia_core_key WHERE purpose = 'lookup' AND domain = 'person.contact' ORDER BY field_id",
     );
     expect(lookup).toEqual([
       { algorithm: "hmac-sha-256", field_id: "email", uses_reserved: "0" },
@@ -267,7 +270,7 @@ describe.sequential("rotating the root key (ADR 0081 §9)", () => {
     const before = await others();
     const rotated = await rotate();
     expect(rotated).toMatchObject({
-      domainKeys: 2,
+      domainKeys: 3,
       fileCreated: true,
       previousVersion: 1,
       version: 2,
@@ -281,6 +284,7 @@ describe.sequential("rotating the root key (ADR 0081 §9)", () => {
     expect((await purposesOf(site)).filter((line) => line.startsWith("domain"))).toEqual([
       "domain under root: active",
       "domain under root: active",
+      "domain under root: active",
     ]);
     expect(await readRootKeys(site.pool)).toMatchObject([
       { version: 1 },
@@ -291,7 +295,7 @@ describe.sequential("rotating the root key (ADR 0081 §9)", () => {
       action: "encryption.root.rotate",
       actor_kind: "operator",
       metadata: {
-        domainKeys: 2,
+        domainKeys: 3,
         fingerprint: rotated.fingerprint,
         previousVersion: 1,
         version: 2,
@@ -522,7 +526,9 @@ describe.sequential("replacing a domain's keys and re-encrypting (ADR 0081 §9)"
 
   const activeKeys = async () =>
     new Set(
-      (await readStoredKeys(site.pool)).filter((key) => key.state === "active").map(({ id }) => id),
+      (await readStoredKeys(site.pool))
+        .filter((key) => key.state === "active" && key.domain === contact.id)
+        .map(({ id }) => id),
     );
 
   beforeAll(async () => {

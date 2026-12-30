@@ -93,6 +93,7 @@ const suites: Readonly<Record<string, Classification>> = {
   "core/tests/encryption-keys.integration.ts": runtime,
   "core/tests/encryption-rotation.integration.ts": runtime,
   "core/tests/encryption-destruction.integration.ts": runtime,
+  "core/tests/encryption-ledger.integration.ts": runtime,
   "core/tests/module-lifecycle-store.integration.ts": runtime,
   "core/tests/module-configuration-store.integration.ts": runtime,
   "core/tests/mail-transitions.integration.ts": runtime,

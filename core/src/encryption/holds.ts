@@ -6,7 +6,11 @@ import type { EncryptionQueryable } from "./store.js";
 
 /**
  * The legal hold check (ADR 0081 §8; ADR 0083 §1). Core asks it twice before it destroys a key: in the
- * deletion's own transaction, and again after that commits, just before the key is erased.
+ * deletion's own transaction, and again after that commits, when the destruction is decided.
+ *
+ * **Placing a hold is the other half** (ADR 0168 §3; plan task 47). Under the same lock, and before the
+ * hold counts, it asks `isDestructionDecided` for the same data: when the destruction was decided, the
+ * hold comes too late, and whoever places it is told so.
  */
 export interface HoldCheck {
   /**

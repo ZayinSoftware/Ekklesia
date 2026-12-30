@@ -5,7 +5,10 @@ import type { Pool, PoolClient } from "pg";
 import type { SecurityAuditOperator } from "../audit/operations.js";
 import { appendSecurityAuditRecordWith } from "../audit/writer.js";
 import { type EncryptionEnvironment, missingRootKeyPrerequisites } from "./activation.js";
+import { recordEncryptionKeyCreated } from "./audit.js";
 import { encryptionKey, generateKeyBytes } from "./cipher.js";
+import { DESTRUCTION_DOMAIN, LEDGER_FIELD } from "./destruction-seal.js";
+import { makeDomainKey, makeLookupKey, openStoredDomainKey } from "./domain-key.js";
 import { keyCheckVerifies, wrappingAad } from "./key-wrapping.js";
 import { createLedgerFile } from "./ledger-file.js";
 import { createLocalKeyProvider } from "./local-provider.js";
@@ -23,6 +26,7 @@ import {
   syncDirectory,
 } from "./root-key-file.js";
 import {
+  insertKey,
   insertRootKey,
   lockActiveRootKey,
   lockDomainKeys,
@@ -157,6 +161,24 @@ function operatorFields(operator: SecurityAuditOperator) {
   } as const;
 }
 
+/** The key that seals the ledger's entries (ADR 0168 §1), made before anything can be encrypted, so that
+ * no backup holds an encrypted value and not this key. */
+async function makeLedgerKey(
+  client: PoolClient,
+  root: StoredRootKey,
+  provider: EncryptionKeyProvider,
+): Promise<void> {
+  const domainKey = await makeDomainKey(DESTRUCTION_DOMAIN, 1, root, provider);
+  const lookupKey = makeLookupKey(DESTRUCTION_DOMAIN, LEDGER_FIELD, {
+    id: domainKey.id,
+    key: await openStoredDomainKey(domainKey, root, provider),
+  });
+  for (const key of [domainKey, lookupKey]) {
+    await insertKey(client, key);
+    await recordEncryptionKeyCreated(client, DESTRUCTION_DOMAIN, key);
+  }
+}
+
 async function createInTransaction(
   client: PoolClient,
   input: CreateRootKeyInput,
@@ -170,17 +192,19 @@ async function createInTransaction(
   // was lost (ADR 0081 §9).
   const ledger = createLedgerFile(input.directory);
   if ((await ledger.read()).state === "missing") await ledger.replace([], new Date());
-  await insertRootKey(client, {
+  const root: StoredRootKey = {
     fingerprint,
     id: randomUUID(),
     provider: "local",
     version: FIRST_VERSION,
-  });
+  };
+  await insertRootKey(client, root);
   await appendSecurityAuditRecordWith(client, {
     action: "encryption.root.create",
     ...operatorFields(input.operator),
     metadata: { fingerprint, provider: "local", version: FIRST_VERSION },
   });
+  await makeLedgerKey(client, root, createLocalKeyProvider(input.directory));
   return Object.freeze({ fileCreated, fingerprint, version: FIRST_VERSION });
 }
 

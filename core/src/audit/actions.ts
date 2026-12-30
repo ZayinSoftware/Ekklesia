@@ -1550,6 +1550,7 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       destroyedAt: { kind: "identifier" },
       previousHead: { kind: "identifier" },
       chainHead: { kind: "identifier" },
+      seal: { kind: "identifier" },
     },
   }),
   // Moving one field's stored values to the current keys (ADR 0081 §7 and §9): how many, never which.
@@ -1631,6 +1632,21 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
       missingThrough: { kind: "count", optional: true },
     },
   }),
+  // Critical (ADR 0168 §2). A copy of the ledger held an entry this installation did not write: which
+  // copy, and the last entry that counts. Always `failed`; nothing was destroyed because of it.
+  "encryption.ledger.altered": action({
+    action: "encryption.ledger.altered",
+    category: "platform",
+    actionVersion: 1,
+    retentionClass: "administrative",
+    targetKind: "installation",
+    subjectAccount: "none",
+    permission: "none",
+    metadata: {
+      copy: { kind: "enum", values: ["primary", "database", "supplied"] },
+      sequence: { kind: "count" },
+    },
+  }),
   // Critical (ADR 0081 §9). An operator accepted that part of the ledger is lost: the last entry known
   // before it, and the last one missing, when that is known.
   "encryption.ledger.gap-accepted": action({
@@ -1642,7 +1658,7 @@ export const CORE_SECURITY_AUDIT_ACTIONS = Object.freeze({
     subjectAccount: "none",
     permission: "none",
     metadata: {
-      problem: { kind: "enum", values: ["missing", "behind", "forked"] },
+      problem: { kind: "enum", values: ["missing", "behind", "forked", "altered"] },
       sequenceBefore: { kind: "count" },
       missingThrough: { kind: "count", optional: true },
       sequence: { kind: "count" },

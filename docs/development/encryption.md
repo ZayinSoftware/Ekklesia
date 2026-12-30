@@ -231,14 +231,18 @@ await encryption.completeDestructions();
 1. **In the deletion's own transaction** the request is sealed, checks legal holds, and is stored. If the
    deletion rolls back, nothing happened and everything stays readable. While encryption is unavailable
    the request is refused, and the deletion with it: try it again later.
-2. **After it commits**, `completeDestructions` checks the holds again, enters each key in the ledger,
-   flushes the ledger's file to disk, and only then erases the key. Its row stays as a tombstone that
-   names no person and no record.
+2. **After it commits**, `completeDestructions` checks the holds again and saves the **decision**, in a
+   transaction of its own. Then it enters each key in the ledger, flushes the ledger's file to disk, and only
+   then erases the key. Its row stays as a tombstone that names no person and no record.
 
 If the process stops anywhere in between, the API's worker finishes within a minute, and any process
 finishes at its first use of a key, before it reads anything. From the moment the deletion commits,
-nothing new is encrypted for what was deleted. A hold placed in between keeps the key until it is
-released.
+nothing new is encrypted for what was deleted.
+
+**A legal hold is in time until the decision, and never after it** (ADR 0168 §3). Whoever places one takes the
+hold registry's lock and asks `isDestructionDecided` for the same data. If the answer is no, the hold counts and
+the key stays until it is released. If it is yes, the hold comes too late, and has to say so. The registry is plan
+task 47; until then only the tests place holds.
 
 **What waits says nothing of whose it is.** A hold can keep a request for years, in every backup. Its row
 shows that something waits, since when, and whether it is held; what is to be destroyed and the
@@ -262,7 +266,12 @@ five minutes.
 A backup from before a deletion still holds the key. So every destroyed key is listed in a ledger that
 is not restored with the database: `destroyed-keys.ledger`, beside the root key. It is text, one entry
 on each line, and names a key and its domain, never whose it was. Each entry carries the hash of the one
-before, so none can be changed or left out unnoticed.
+before, so none can be changed or left out unnoticed, and a **seal**, so that Core knows its own entries (ADR
+0168). The seal is made with a key of the ledger's own, which `encryption:root-key create` makes with the root
+key. It is stored and wrapped like every other key. There is nothing more to keep safe.
+
+**Core destroys nothing for an entry without its seal.** The copy that holds one is *altered*: what follows the
+entry counts for nothing, and it is recorded.
 
 It has other copies: a table in the database, the audit's `encryption.key.destroy` records, each of
 which holds a whole entry, and any copy an operator keeps. **Before a process reads anything encrypted,
@@ -274,8 +283,10 @@ it compares them:**
 | `ledger-missing`: the file is lost or damaged | Encrypted data is unavailable. The database's own copy proves nothing after a restore |
 | `ledger-behind`: a destruction is known that no copy lists | Encrypted data is unavailable |
 | `ledger-forked`: two copies disagree | Encrypted data is unavailable |
+| `ledger-altered`: the file holds an entry this installation did not write | Encrypted data is unavailable |
+| The database's copy, or an audit record, holds such an entry | It is left out. The copy is replaced, and Doctor warns |
 
-An operator goes on from the last three, on the host:
+An operator goes on from the four that have a name, on the host:
 
 ```bash
 pnpm encryption:ledger -- show                                             # each copy, and whether they agree
@@ -294,6 +305,11 @@ as `reconcile` prints it, lets an operator hold the ledger to a point they wrote
   `destroyed-keys-….kept`.
 - A key directory from before the ledger existed has none, which reads as lost. In a development
   installation, run `reconcile --accept-gap` once.
+- The same goes for a restored database from before the first root key: it holds no key for the ledger, so the
+  file's entries can't be checked. Nothing in it is encrypted.
+- Without the ledger's key, the ledger reads as lost. Only `reconcile --accept-gap` makes a new one. Don't
+  restore a backup from before that: its older key can't check the newer entries, so keys destroyed since would
+  come back.
 
 ## Activation
 
@@ -316,8 +332,8 @@ production here.
 | `root-missing` | The directory holds no file for the recorded version. |
 | `root-mismatch` | The file holds another key than the recorded one. |
 | `provider-unavailable` | The directory or file is missing, unsafe, damaged, or unreadable. |
-| `key-corrupt` | A stored key does not open. Its domain is unavailable; the others work. |
-| `ledger-missing`, `ledger-behind`, `ledger-forked` | The ledger of destroyed keys cannot be trusted (above). |
+| `key-corrupt` | A stored key does not open. Its domain is unavailable; the others work, unless it is `core:encryption.destructions`, which the ledger needs. |
+| `ledger-missing`, `ledger-behind`, `ledger-forked`, `ledger-altered` | The ledger of destroyed keys cannot be trusted (above). |
 | `database` | The key table could not be read or changed. |
 
 **None of these stops the API.** It starts, serves everything that needs no encryption, logs one line,
@@ -359,14 +375,14 @@ log line looks like any other text, which is why `open` returns `Protected`.
 | `security.encryption` | Whether encryption is activated, and whether protected levels may be used |
 | `encryption.provider` | Whether this host holds the recorded root key, and what to do if it does not |
 | `encryption.keys` | Whether every stored key opens and its check value verifies. Nobody's data is decrypted |
-| `encryption.ledger` | Whether the copies of the ledger agree, and whether a deletion has waited more than an hour for its keys to be destroyed |
+| `encryption.ledger` | Whether the copies of the ledger agree, whether anything but this installation wrote to one, and whether a deletion has waited more than an hour for its keys to be destroyed |
 | `encryption.kit` | Whether two copies of the recovery kit are recorded |
 
 ## Audit records
 
 `encryption.root.create` and `.rotate`; `encryption.key.create`, `.rotate`, `.destroy`, and
 `.unavailable`; `encryption.reencrypt.start` and `.complete`; `encryption.ledger.reconcile`,
-`.rollback`, `.fork`, and `.gap-accepted`; and `encryption.integrity.failure`, in the `platform`
+`.rollback`, `.fork`, `.altered`, and `.gap-accepted`; and `encryption.integrity.failure`, in the `platform`
 category ([security-audit.md](security-audit.md)). What changes a key is recorded in the transaction
 that changes it. They name a key's id, its domain, and its version, never a key, a value, or whose data
 it is. A subject's, record's, or object's key is recorded only when it is destroyed. Reading an
@@ -384,5 +400,6 @@ Evidence, in `core/tests/`: `encryption-*.test.ts` for the formats, `Protected`,
 ledger, activation, and Doctor; `encryption-keys.integration.ts` for keys on a real database, with
 several processes at once and one killed; `encryption-rotation.integration.ts` for changing keys at
 every level, interrupted and finished; `encryption-destruction.integration.ts` for deletions, processes
-killed in the middle of one, restored backups, and a ledger that is lost, old, or forked. And
-`apps/api/tests/encryption-startup.integration.ts` for the API without its key or its ledger.
+killed in the middle of one, restored backups, and a ledger that is lost, old, or forked;
+`encryption-ledger.integration.ts` for entries somebody else wrote, in every copy, and for holds placed while a key
+is being destroyed. And `apps/api/tests/encryption-startup.integration.ts` for the API without its key or its ledger.

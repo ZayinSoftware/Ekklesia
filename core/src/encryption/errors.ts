@@ -12,6 +12,7 @@
  *   shows whether the database holds keys that were destroyed (ADR 0081 §9);
  * - `ledger-behind`: a destruction is known that no copy of the ledger lists;
  * - `ledger-forked`: two copies of the ledger disagree;
+ * - `ledger-altered`: the host's copy of the ledger holds an entry this installation did not write;
  * - `database`: the key table could not be read or changed.
  */
 export const ENCRYPTION_UNAVAILABLE_REASONS = Object.freeze([
@@ -25,6 +26,7 @@ export const ENCRYPTION_UNAVAILABLE_REASONS = Object.freeze([
   "ledger-missing",
   "ledger-behind",
   "ledger-forked",
+  "ledger-altered",
   "database",
 ] as const);
 export type EncryptionUnavailableReason = (typeof ENCRYPTION_UNAVAILABLE_REASONS)[number];

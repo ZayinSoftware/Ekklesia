@@ -16,6 +16,10 @@ import { exactLookupValue, lookupToken } from "./lookup.js";
  */
 export const DESTRUCTION_DOMAIN = coreEncryptionDomain("encryption.destructions", "sensitive");
 export const DESTRUCTION_FIELD = "target";
+/** The field whose lookup key seals the ledger's entries (ADR 0168 §1). A lookup key only makes HMACs, is
+ * wrapped again with its domain, and is never replaced or destroyed, so an old entry always verifies.
+ * It is made with the first root key: every backup that holds an encrypted value holds it too. */
+export const LEDGER_FIELD = "ledger";
 
 const place = (id: string) => ({
   field: DESTRUCTION_FIELD,
