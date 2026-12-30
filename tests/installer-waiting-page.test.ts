@@ -199,6 +199,23 @@ describe("the page in the API's place (ADR 0152 §9)", () => {
   });
 });
 
+describe("the page when the new version's API goes for good", () => {
+  it("only has to start, and what stood in that one's place goes last", async () => {
+    const made = await Installation.create();
+    const { code, output } = await run(
+      made,
+      `api_runs; waiting_page_prepare updating backup 120; module_close_door; compose stop api; waiting_page_stand
+module_start_api_unseen; waiting_page_ready; ls "$WORK/containers"; docker rm --force api-1; ls "$WORK/containers"; waiting_page_stand`,
+    );
+    expect(code, output).toBe(0);
+    const own = "ekklesia-main-waiting-own";
+    const place = "ekklesia-main-waiting-api";
+    expect(output.trim().split("\n")).toEqual(["api-1", place, own, place, own]);
+    expect((await seen(made)).slice(-3)).toEqual(["page", "nobody", "page"]);
+    expect(await left(made)).toEqual([own]);
+  });
+});
+
 describe("what the installer has it say", () => {
   it("is what the page's own test reads, each of them and nothing else", async () => {
     const installer = await readFile(path.join(repositoryRoot, "deploy/ekklesia-install"), "utf8");

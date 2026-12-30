@@ -383,7 +383,8 @@ FILE`;
 
 describe("somebody who was signed in still is (ADR 0152 §5, step 6)", () => {
   const COOKIE = "__Secure-better-auth.session_token=Vr4x.c2lnbmF0dXJl%3D";
-  const DOCTOR = "release_version=0.2.16; update_services_ready() { :; }; update_doctor";
+  const DOCTOR =
+    "release_version=0.2.16; answers[PROXY]=existing; update_services_ready() { :; }; update_doctor";
 
   it("keeps the cookie for root alone beside the copy, and shows it to the new release, never to anybody", async () => {
     const made = await installation("copying");

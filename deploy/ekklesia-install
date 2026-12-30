@@ -5549,6 +5549,11 @@ act_tunnel_services() {
   services="$(compose config --services 2>/dev/null)" || die "Compose could not list the services."
   # shellcheck disable=SC2046 # one argument per service
   compose_up services $(grep -vx tunnel <<<"$services") || die "the services did not become healthy."
+  act_connector
+}
+
+# act_connector: the tunnel's connector, last: it runs unless the tunnel is closed.
+act_connector() {
   if [[ -n "$tunnel_closed" ]]; then
     stop_connector
   else
@@ -8355,10 +8360,16 @@ dns_image_record_content() {
   printf 'tag=%s\ntree=%s\nid=%s' "$1" "$(dns_build_tree)" "$(docker image inspect --format '{{.Id}}' "$1" 2>/dev/null)"
 }
 
-# ensure_dns_image: the routing service's build for DNS-01, made once for its tree: from the commit's
-# deploy/caddy-dns/ alone (`git archive`), in the installation's limited builder; then checked to list
-# exactly the modules its `modules` file names, and recorded.
+# ensure_dns_image: the build of the tree installed, there and recorded.
 ensure_dns_image() {
+  build_dns_image
+  write_if_changed "$(dns_image_record)" 644 root:root "$(dns_image_record_content "$(dns_image_tag)")"
+}
+
+# build_dns_image: the routing service's build for DNS-01, made once for its tree: from the commit's
+# deploy/caddy-dns/ alone (`git archive`), in the installation's limited builder; then checked to list
+# exactly the modules its `modules` file names.
+build_dns_image() {
   local tag tree context log oom_before oom_after
   tree="$(dns_build_tree)" || die "the commit installed holds no ${DNS_BUILD_DIRECTORY}; nothing was built."
   tag="$(dns_image_tag)"
@@ -8395,7 +8406,6 @@ ensure_dns_image() {
   fi
   [[ "$(dns_image_modules "$tag")" == "$(dns_build_modules | LC_ALL=C sort)" ]] ||
     die "the routing service's DNS build ${tag} does not list exactly the modules ${DNS_BUILD_DIRECTORY}/modules names; nothing was started."
-  write_if_changed "$(dns_image_record)" 644 root:root "$(dns_image_record_content "$tag")"
 }
 
 # verify_dns_image: the recorded build is the tree's, still this installation's, and the image recorded.
@@ -8927,15 +8937,17 @@ proxy_ca_copy() { printf '%s/proxy-ca.crt' "$(routes_directory)"; }
 # ingress_check <network> [<address> [<CA file>]]: the readiness check, from the installation's own
 # image. With the network `socket`, it goes through the routing endpoint instead (PROXY=other): as root,
 # the socket's owner, with no network, the installation CA trusted, and the host itself named as the
-# client, as a proxy on the socket would name its client. A CA file given is trusted besides the public
-# CAs: the managed proxy's test roots, in the installer suite alone.
+# client, as a proxy on the socket would name its client; in place of an address, the endpoint's directory
+# may be given. A CA file given is trusted besides the public CAs: the managed proxy's test roots, in the
+# installer suite alone, or its site CA.
 ingress_check() {
   local network="$1" address="${2-}" given_ca="${3-}" dashboard="https://${answers[HOSTNAME]}" mounts ca="" socket="" forwarded="" user=()
   [[ "${answers[ORIGINS]}" != split ]] || dashboard="https://${answers[DASHBOARD_HOSTNAME]}"
   mounts=(-v "$scripts_directory/ingress-check.mjs:/check/ingress-check.mjs:ro")
   if [[ "$network" == socket ]]; then
     network=none
-    mounts+=(-v "$(routing_endpoint_directory):/check/endpoint:ro")
+    mounts+=(-v "${address:-$(routing_endpoint_directory)}:/check/endpoint:ro")
+    address=""
     ca=/check/endpoint/ca.crt
     socket="/check/endpoint/${ROUTING_SOCKET_NAME}"
     forwarded=127.0.0.1
@@ -13142,11 +13154,16 @@ act_services() {
     update_start_services
     return 0
   fi
-  if [[ "${answers[PROXY]}" == tunnel ]]; then
-    act_tunnel_services
+  if update_by_trial && update_proxy_kept; then
+    update_replace_proxy
     return 0
   fi
-  compose_up services || die "the services did not become healthy."
+  if [[ "${answers[PROXY]}" == tunnel ]]; then
+    act_tunnel_services
+  else
+    compose_up services || die "the services did not become healthy."
+  fi
+  update_proxy_forget
 }
 
 verify_services() {
@@ -27850,7 +27867,7 @@ upgrade_finish() {
 # this server and answered; and the working places, logs and journals of the installer itself, the running
 # one's checkout among them. Everything else there goes back, also what this release has no name for.
 # tests/installer-update-copy.test.ts holds every name the installer uses there to one or the other.
-readonly -a UPDATE_STAYS=(upgrade upgrade.answers upgrade-copy upgrade-trial.lock update-offer releases logs quiesced backup-status
+readonly -a UPDATE_STAYS=(upgrade upgrade.answers upgrade-copy upgrade-trial.lock upgrade-proxy update-offer releases logs quiesced backup-status
   backup-staging backup-check backup-prune backup-keys anchors-staging anchors.lock build-context build-dns
   module-staging module-packages module-offers module-requests setup claims claims-server claims-waiting
   claims.lock start maintenance managed-proxy waiting)
@@ -28016,6 +28033,7 @@ update_copy_make() {
   settings="$(update_settings_digest "$etc_directory" "$state_directory")" &&
     [[ "$settings" == "$(update_settings_digest "$directory/etc" "$directory/state")" ]] ||
     die "the copy of the installation's configuration and records is not what it was copied from."
+  update_proxy_note "$directory/proxy.yaml" || die "the proxy that runs could not be written down."
   # Synced with the journal's line, which only counts with it.
   update_note_containers "$(update_containers_file)" && sync -- "$(update_containers_file)" "$directory" ||
     die "which containers of the installation run could not be written down."
@@ -28249,6 +28267,10 @@ update_images() {
     docker_on_disk "$image" ||
       die "the image ${image}, which release ${release_version} needs, could not be downloaded; nothing was changed."
   done < <(update_image_names "$1")
+  managed_dns || return 0
+  # The managed proxy's own build takes the network and minutes, as the platform's image does.
+  local checkout="$1" dns_build_tree_cached=""
+  build_dns_image
 }
 update_image_names() {
   sed -nE 's/^( *image:|FROM) +([^ ]+@sha256:[0-9a-f]{64})( .*)?$/\2/p' "$1"/deploy/compose*.yaml "$1/deploy/Dockerfile" |
@@ -28480,6 +28502,7 @@ update_go_on() {
 # older database could be put over what they entered (ADR 0152 §5 step 8).
 update_keep() {
   [[ "$(recorded_upgrade step)" == decided ]] || return 0
+  update_proxy_keep
   update_copy_drop
   fault_point update copy-gone
   update_ways_out
@@ -28703,6 +28726,7 @@ update_services_ready() {
 update_doctor() {
   local overlay
   update_services_ready || update_unwell NOT_STARTED "a service is not ready any more."
+  update_try_proxy
   ensure_release_work
   overlay="$release_work/trial.yaml"
   printf 'services:\n  migrate:\n    networks:\n      egress: !reset null\n' >"$overlay"
@@ -28724,6 +28748,217 @@ update_session_kept() {
   ((status == 0)) || {
     tail -n 5 -- "$state_directory/logs/kept-session.log" >&2
     update_unwell NOT_WELL "whether people stay signed in with release ${release_version} could not be checked."
+  }
+}
+
+# --- The installation's own proxy (ADR 0152 §4, §5) ---
+# With PROXY=other, tunnel or caddy people come in through services of the installation's own. A trial leaves them
+# alone: they show the waiting page. The new release's routing service is only tried beside the one that runs
+# (update_try_proxy), and has to answer as that one does.
+#
+# It takes that one's place after the decision, once everybody is answered. The one before could be made again until
+# then: which containers they were, as Compose has them, with the images by their ids, is noted with the copy; at the
+# decision that and the files they read move to <STATE_ROOT>/<instance>/upgrade-proxy, root's alone:
+#   proxy.yaml   those services, for Compose; the networks and volumes are there and not made by it
+#   etc/         what they read of <ETC_ROOT>/<instance>
+#   said         what the check through them said before they were replaced
+#   old          they were put back, since the new ones didn't answer as they did. They run until another install run
+#                or update replaces them; System says so (update_report_content)
+readonly -a UPDATE_PROXY_SERVICES=(routing routing-remote tunnel-gate tunnel-guard tunnel announce)
+readonly UPDATE_PROXY_SECONDS=60
+update_proxy_directory() { printf '%s/upgrade-proxy' "$state_directory"; }
+update_proxy_kept() { [[ -s "$(update_proxy_directory)/proxy.yaml" ]]; }
+update_proxy_old() { update_proxy_kept && [[ -e "$(update_proxy_directory)/old" ]]; }
+update_proxy_forget() { rm -rf -- "$(update_proxy_directory)"; }
+
+# update_proxy_note <file>: the proxy's services that there are, as the installed release's Compose files have them.
+# Where those of an earlier release still run, they are noted already.
+update_proxy_note() {
+  local service id overlay services=()
+  ! update_proxy_kept || return 0
+  overlay="${1}.overlay"
+  printf 'services:\n' >"$overlay" || return 1
+  for service in "${UPDATE_PROXY_SERVICES[@]}"; do
+    id="$(update_container "$service")" || return 1
+    [[ -n "$id" ]] || continue
+    services+=("$service")
+    printf '  %s:\n    image: %s\n    depends_on: !reset {}\n' "$service" "$(docker inspect --format '{{.Image}}' "$id")" >>"$overlay" || return 1
+  done
+  if ((${#services[@]} == 0)); then
+    rm -f -- "$overlay"
+    return 0
+  fi
+  compose --file "$overlay" config "${services[@]}" | awk '
+    /^[^ ]/ { part = $1; if (part == "services:" || part == "networks:" || part == "volumes:" || part == "name:") print; next }
+    part == "services:" { print }
+    part == "networks:" || part == "volumes:" { if (/^  [^ ]/) print; else if (/^    name: /) { print; print "    external: true" } }' |
+    write_file "$1" 600 root:root || return 1
+  rm -f -- "$overlay"
+  [[ -s "$1" ]]
+}
+
+# update_proxy_keep: at the decision, before the copy goes. What was noted counts once its file is there, the last.
+update_proxy_keep() {
+  local noted directory file name
+  noted="$(update_copy_directory)/proxy.yaml" directory="$(update_proxy_directory)"
+  if update_proxy_kept; then
+    rm -f -- "$directory/old" "$directory/said"
+    return 0
+  fi
+  [[ -s "$noted" ]] || return 0
+  rm -rf -- "$directory" && install -d -m 700 -o root -g root -- "$directory" "$directory/etc" ||
+    die "the proxy that runs could not be kept to go back to."
+  while IFS= read -r file; do
+    name="${file#"${etc_directory}/"}"
+    install -d -m 700 -o root -g root -- "$(dirname -- "$directory/etc/$name")" &&
+      cp -a -- "$(update_copy_directory)/etc/$name" "$directory/etc/$name" ||
+      die "what the proxy that runs reads could not be kept to go back to."
+  done < <(update_proxy_files "$noted")
+  sync --file-system "$directory" && cp -a -- "$noted" "$directory/proxy.yaml.next" &&
+    mv -fT -- "$directory/proxy.yaml.next" "$directory/proxy.yaml" && sync -- "$directory" ||
+    die "the proxy that runs could not be kept to go back to."
+}
+# update_proxy_files <noted services>: what they read of the configuration, one a line.
+update_proxy_files() { sed -n 's/^ *source: //p' "$1" | grep "^${etc_directory}/" | sort -u; }
+
+# update_proxy_says <running|tried>: what the readiness check through that one says; it names no address.
+update_proxy_says() {
+  case "${answers[PROXY]}:$1" in
+  caddy:running) managed_ingress_check ;;
+  caddy:tried) ingress_check "$(ingress_network)" "$(update_try_address)" "$(managed_test_roots)" ;;
+  other:running) ingress_check socket ;;
+  other:tried) ingress_check socket "$release_work/proxy" ;;
+  tunnel:running) check_tunnel_listener ;;
+  tunnel:tried) tunnel_ingress_check "$(ingress_network)" "$(update_try_address)" ;;
+  esac || true
+}
+
+# update_try_address: on the ingress network, beside the API's own; Docker never hands it out.
+update_try_address() {
+  local subnet
+  subnet="$(recorded_network ingress-subnet)"
+  printf '%s.251' "${subnet%.0/24}"
+}
+
+# update_try_overlay: the routing service as the release's Compose files have it, but for what the running one has
+# to itself: its address, its ports (`compose run` publishes none), its way out, its socket, and the certificates'
+# store, which it reads and never writes.
+update_try_overlay() {
+  local bind
+  printf 'services:\n  routing:\n    restart: "no"\n    depends_on: !reset {}\n    networks:\n      ingress:\n        ipv4_address: %s\n' \
+    "$(update_try_address)"
+  case "${answers[PROXY]}" in
+  caddy) printf '      public: !reset null\n    tmpfs:\n      - /data/ekklesia\n    volumes:\n      - acme-data:/data:ro\n' ;;
+  other)
+    install -m 644 -o root -g root -- "$etc_directory/tls/ca.crt" "$release_work/proxy/ca.crt" || return 1
+    printf '    volumes:\n      - %s:%s\n' "$release_work/proxy" "$ROUTING_CONTAINER_ENDPOINT"
+    ;;
+  tunnel)
+    bind="$(printf '\tbind %s' "$(routing_origin_address)")"
+    BIND="$bind" TRIED="$(update_try_address)" awk '$0 == ENVIRON["BIND"] { print "\tbind " ENVIRON["TRIED"]; next } { print }' \
+      "$(routing_directory)/Caddyfile" >"$release_work/proxy/Caddyfile" || return 1
+    printf '      tunnel-origin: !reset null\n    volumes:\n      - %s:/etc/caddy/Caddyfile:ro\n' "$release_work/proxy/Caddyfile"
+    ;;
+  esac
+}
+
+# update_try_proxy: the new release's routing service, beside the one that runs: it has to say of the installation's
+# host names what that one says, whatever that is while nobody is answered. It stays for a moment only.
+update_try_proxy() {
+  local name="${project}-routing-tried" said="" waited=0 same=0
+  case "${answers[PROXY]}" in other | tunnel) ;; caddy) managed_published || return 0 ;; *) return 0 ;; esac
+  ensure_release_work
+  rm -rf -- "$release_work/proxy" && install -d -m 700 -o root -g root -- "$release_work/proxy" &&
+    update_try_overlay >"$release_work/trial-proxy.yaml" || die "the new release's proxy could not be got ready to be tried."
+  images_on_disk compose routing
+  docker rm --force "$name" >/dev/null 2>&1 || true
+  if compose --file "$release_work/trial-proxy.yaml" run --detach --no-deps --name "$name" routing \
+    >"$state_directory/logs/proxy.log" 2>&1; then
+    until docker exec "$name" wget -q -O /dev/null http://127.0.0.1:2020/ >/dev/null 2>&1; do
+      ((waited < UPDATE_PROXY_SECONDS)) || break
+      [[ "$(docker inspect --format '{{.State.Status}}' "$name" 2>/dev/null)" == running ]] || break
+      without_lock sleep 1
+      waited=$((waited + 1))
+    done
+    for _ in 1 2 3 4 5; do
+      said="$(update_proxy_says tried)"
+      [[ "$said" != "$(update_proxy_says running)" ]] || {
+        same=1
+        break
+      }
+      without_lock sleep 2
+    done
+    docker logs --tail 20 "$name" >>"$state_directory/logs/proxy.log" 2>&1 || true
+  fi
+  docker rm --force "$name" >/dev/null 2>&1 || true
+  rm -rf -- "$release_work/proxy"
+  ((same)) || {
+    tail -n 20 -- "$state_directory/logs/proxy.log" >&2
+    [[ -z "$said" ]] || sed 's/^/  /' <<<"$said" >&2
+    update_unwell NOT_WELL "release ${release_version}'s own proxy does not answer as the one that runs does."
+  }
+  [[ -z "$(docker ps --all --quiet --filter "name=^${name}\$")" ]] || die "the new release's proxy, tried, could not be removed."
+}
+
+# update_replace_proxy: everything but the proxy's services runs, and then those of the new release take the place of
+# the ones before. When they don't answer as those did, those are put back, and stay: people come first.
+update_replace_proxy() {
+  local directory services service proxy=() others=()
+  directory="$(update_proxy_directory)"
+  services="$(compose config --services 2>/dev/null)" || die "Compose could not list the services."
+  for service in $services; do
+    if [[ " ${UPDATE_PROXY_SERVICES[*]} " == *" ${service} "* ]]; then proxy+=("$service"); else others+=("$service"); fi
+  done
+  compose_up services "${others[@]}" || die "the services did not become healthy."
+  if ! update_proxy_old; then
+    # Asked once: a run after this one may find the new ones there.
+    [[ -s "$directory/said" ]] || update_proxy_says running | write_file "$directory/said" 600 root:root ||
+      die "what the proxy that runs answers could not be written down."
+    if update_new_proxy "${proxy[@]}"; then
+      update_proxy_forget
+      return 0
+    fi
+    note "release $(recorded_upgrade to)'s own proxy does not answer as the one before did (see above), so that one is put back. The next update, or an install run, tries again."
+    printf '%s\n' "$(now_moment)" | write_file "$directory/old" 600 root:root || true
+    fault_point update proxy-back
+  fi
+  update_old_proxy || die "the proxy that ran before could not be put back."
+}
+
+# update_new_proxy <services>: they run, and what they say is what those before them said, or that all is well.
+update_new_proxy() {
+  local log="$state_directory/logs/proxy.log" said="" until services=()
+  mapfile -t services < <(printf '%s\n' "$@" | grep -vx tunnel)
+  compose up --detach --no-deps --wait --wait-timeout "$UPDATE_PROXY_SECONDS" "${services[@]}" >"$log" 2>&1 || {
+    tail -n 20 -- "$log" >&2
+    return 1
+  }
+  [[ " $* " != *" tunnel "* ]] || act_connector
+  until=$((SECONDS + UPDATE_PROXY_SECONDS))
+  while :; do
+    said="$(update_proxy_says running)"
+    [[ -z "$said" ]] || { grep -q '^failed' <<<"$said" && [[ "$said" != "$(cat -- "$(update_proxy_directory)/said")" ]]; } || return 0
+    ((SECONDS < until)) || break
+    without_lock sleep 1
+  done
+  sed 's/^/  /' <<<"$said" >&2
+  return 1
+}
+
+# update_old_proxy: the services that were noted, on the files they read then.
+update_old_proxy() {
+  local directory file name log="$state_directory/logs/proxy.log" services=()
+  directory="$(update_proxy_directory)"
+  while IFS= read -r file; do
+    name="${file#"${etc_directory}/"}"
+    update_put_back "$directory/etc/$name" "$file" || return 1
+  done < <(update_proxy_files "$directory/proxy.yaml")
+  mapfile -t services < <(docker compose --project-name "$project" --file "$directory/proxy.yaml" config --services 2>/dev/null)
+  ((${#services[@]} > 0)) || return 1
+  docker compose --project-name "$project" --file "$directory/proxy.yaml" up --detach --no-deps --wait \
+    --wait-timeout "$UPDATE_PROXY_SECONDS" "${services[@]}" >"$log" 2>&1 || {
+    tail -n 20 -- "$log" >&2
+    return 1
   }
 }
 
@@ -28835,9 +29070,12 @@ update_remove_trial() {
     [[ -n "$left" ]] || return 0
     rest="$left"
     api="$(update_container api)" || api=""
-    if [[ -n "$api" && " ${left} " == *" ${api} "* ]] && docker rm --force "$api" >/dev/null 2>&1; then
-      rest="${left/" ${api}"/}"
-      update_page_stands
+    if [[ -n "$api" && " ${left} " == *" ${api} "* ]]; then
+      waiting_page waiting_page_ready
+      ! docker rm --force "$api" >/dev/null 2>&1 || {
+        rest="${left/" ${api}"/}"
+        update_page_stands
+      }
     fi
     # shellcheck disable=SC2086 # one argument per container
     [[ -z "$rest" ]] || docker rm --force $rest >/dev/null 2>&1 || true
@@ -29091,16 +29329,23 @@ waiting_page_say() {
   } | write_file "$(waiting_directory)/page/state.json" 640 0:1000
 }
 
-# waiting_page_stand: the page, with the API's name and address. The API is stopped.
+# waiting_page_ready: the container with the API's name and address is made, so that only its start is left.
+waiting_page_ready() {
+  local own
+  [[ -f "$(waiting_directory)/about" ]] || return 0
+  own="$(waiting_page_containers own)" && { [[ -n "$own" ]] || waiting_page_make_own >/dev/null; }
+}
+
+# waiting_page_stand: the page, with the API's name and address. The API is stopped. What stood in the API's
+# network place goes last: it holds neither, and until this one runs nobody is answered.
 waiting_page_stand() {
   local own
   [[ -f "$(waiting_directory)/about" ]] || return 0
-  waiting_page_remove api && own="$(waiting_page_containers own)" || return 1
-  if [[ -n "$own" ]]; then
-    ! docker start "$own" >/dev/null 2>&1 || return 0
-    waiting_page_remove own || return 1
+  own="$(waiting_page_containers own)" || return 1
+  if [[ -z "$own" ]] || ! docker start "$own" >/dev/null 2>&1; then
+    waiting_page_remove own && own="$(waiting_page_make_own)" && docker start "$own" >/dev/null || return 1
   fi
-  own="$(waiting_page_make_own)" && docker start "$own" >/dev/null
+  waiting_page_remove api
 }
 
 # waiting_page_start_api: the API's container, made already, starts where the page stands, behind the closed door,
@@ -29368,11 +29613,12 @@ update_tell_step() { update_tell || note "where the update stands could not be t
 # reads a report whole or not at all, so one from before this section, which only a rollback comes back to, is given none.
 readonly UPDATE_REPORTED_SINCE=0.2.15-0
 update_report_content() {
-  local list="" stuck=false left=false entry at from to rest result reason
+  local list="" stuck=false left=false old=false entry at from to rest result reason
   [[ "$(recorded_composition kind)" == release &&
     "$(version_order "$(recorded_composition version)" "$UPDATE_REPORTED_SINCE")" != -1 ]] || return 0
   [[ -z "$(recorded_upgrade stuck)" ]] || stuck=true
   ! update_copy_left || left=true
+  ! update_proxy_old || old=true
   while read -r entry at from to rest; do
     reason="${rest##* }"
     case "$entry" in
@@ -29382,8 +29628,8 @@ update_report_content() {
     esac
     list+="${list:+,}{\"from\":\"${from}\",\"to\":\"${to}\",\"at\":\"${at}\",\"result\":\"${result}\",\"reason\":$(json_or_null "$reason")}"
   done < <(grep -E '^(upgrade|rollback|undone|missed) ' "$state_directory/history" 2>/dev/null | tail -n "$UPDATE_REPORTED")
-  [[ -n "$list" || "$stuck" == true || "$left" == true ]] || return 0
-  printf '{"history":[%s],"copyLeft":%s,"stuck":%s}' "$list" "$left" "$stuck"
+  [[ -n "$list" || "$stuck" == true || "$left" == true || "$old" == true ]] || return 0
+  printf '{"history":[%s],"copyLeft":%s,"oldProxy":%s,"stuck":%s}' "$list" "$left" "$old" "$stuck"
 }
 
 # update_copy_left: a copy that an update made, and no update that it belongs to (ADR 0152 §7).
@@ -29588,6 +29834,8 @@ update_offer_status() {
   fi
   ! update_copy_left ||
     say "Update:        a copy of the database that an update made is still here, though no update is under way (volumes named ${project}_postgres-data-before-..., or $(update_copy_directory))."
+  ! update_proxy_old ||
+    say "Update:        the proxy is still the one from before the last update, since the new one did not answer as that one does; the next update tries again, and so does an install run."
 }
 
 # --- Its units ---

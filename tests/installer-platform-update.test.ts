@@ -1172,6 +1172,19 @@ describe("what is said afterwards", () => {
     expect(await host.state()).toMatchObject({ running: { step: "stuck" } });
   });
 
+  it("says that the proxy from before an update still runs", async () => {
+    const host = await PlatformHost.create();
+    expect((await host.run("update_offer_status")).output).not.toContain("the proxy is still");
+    await mkdir(host.modules.path("state/upgrade-proxy"));
+    await host.modules.write("state/upgrade-proxy/proxy.yaml", "name: ekklesia-main\n");
+    expect(await reported(host)).toBe("");
+    await host.modules.write("state/upgrade-proxy/old", "2026-12-30T09:00:00Z\n");
+    expect(JSON.parse(await reported(host))).toMatchObject({ oldProxy: true, copyLeft: false });
+    expect((await host.run("update_offer_status")).output).toContain(
+      "the proxy is still the one from before the last update",
+    );
+  });
+
   it("isn't said to a release from before it could be read", async () => {
     const host = await PlatformHost.create();
     await host.modules.write("state/history", line("rollback", "23", "run image"));
