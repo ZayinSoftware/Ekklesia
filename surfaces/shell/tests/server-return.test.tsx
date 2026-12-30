@@ -406,8 +406,11 @@ describe("the order of the navigation, when the server goes away", () => {
   });
 });
 
-describe("the owner who updates it", () => {
-  it("keeps the whole Dashboard as it was, with what is typed in it, until they reload it", async () => {
+describe("an owner", () => {
+  it.each([
+    ["who updates it", true],
+    ["who has the page open while another one does", false],
+  ])("%s keeps the whole Dashboard as it was, with what is typed in it, until they reload it", async (_, begins) => {
     const DIGEST = "d".repeat(64);
     const UPDATE = "/api/v1/platform-update";
     const ready = {
@@ -496,11 +499,15 @@ describe("the owner who updates it", () => {
     typed.value = "Potluck after the service";
     const card = () => container.querySelector('[data-testid="platform-update"]')?.textContent;
     expect(card()).toBe("Version 0.2.16 is readyUpdate");
-    await press("platform-update-ask");
-    await pass(100);
-    await act(async () =>
-      document.querySelector<HTMLElement>('[data-testid="platform-update-confirm"]')?.click(),
-    );
+    if (begins) {
+      await press("platform-update-ask");
+      await pass(100);
+      await act(async () =>
+        document.querySelector<HTMLElement>('[data-testid="platform-update-confirm"]')?.click(),
+      );
+    } else {
+      server = "updating";
+    }
     await pass(300_000);
     expect(card()).toBe("Updating to 0.2.16Installing");
     expect(words()).toBe("Back in a few minutes");
