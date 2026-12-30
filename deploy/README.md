@@ -2584,6 +2584,8 @@ out or have a screen paired again. It needs nothing from you.
 - In `<STATE_ROOT>/<instance>/waiting`, root's, is what it shows. When a page can't be shown the change goes on
   without one, and the log says so.
 - Neither a restore nor a move shows one.
+- A request that is still being answered when the API stops, such as a large upload, gets up to half a minute to
+  finish. Until then the page can't take the API's place, and whoever comes in meanwhile sees the proxy's error.
 - **Screens.** One that is on goes on with what its module has stored there: with Signage, its slides, but no change
   to them. One that is switched on meanwhile says that it is connecting to the server, and shows what it is set to
   show within seconds of the server's return. Only a screen that never opened its page before sees the waiting page.

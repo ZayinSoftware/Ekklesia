@@ -465,7 +465,9 @@ export function DisplayApp(props: DisplayAppProps): ReactElement {
 
   return (
     <div data-testid="display-host" style={displayStyles.host}>
-      {showOffline ? <OfflineIndicator connectivity={connectivity} /> : undefined}
+      {showOffline && state.status !== "connecting" ? (
+        <OfflineIndicator connectivity={connectivity} />
+      ) : undefined}
       {state.status === "loading" ? (
         <DisplayMessage testId="display-host-loading">Loading display…</DisplayMessage>
       ) : undefined}

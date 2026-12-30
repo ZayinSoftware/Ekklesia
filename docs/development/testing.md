@@ -929,6 +929,10 @@ proven here:
   - the setup steps on the API origin;
   - the page locked behind the open drawer and released after;
   - the pairing field at 16px or more on a phone.
+- The display-device step `server-away` (`scripts/lib/deploy-smoke-display.mjs`) stops the API under a display that
+  plays: with Signage it must go on changing its pictures, without a black or an error frame. A second screen that is
+  switched on meanwhile says that it is connecting, and plays by itself afterwards. Signage's repository runs the steps
+  it lists in its `ci/display-scenarios` against a pinned platform.
 - iOS Safari's own zoom and pull-to-refresh are not reproducible in Chromium, so a change here also
   needs a look on a real iPhone.
 

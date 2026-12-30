@@ -695,15 +695,17 @@ audit_ends() {
 # people_begin <name>, people_end <seconds>: somebody opens the Dashboard again and again meanwhile, through the
 # installation's own proxy. A line for each time: when, in milliseconds, and `dashboard`, `page <what it says>`, or the
 # status of what else answered, 000 for nobody. They see the page, and the Dashboard in the end; what is neither never
-# lasts longer than that, over the moments at which the two take turns. Somebody else holds a connection open all the
-# time, as a screen does: a proxy that is replaced would wait for it, and let nobody in.
+# lasts longer than that, over the moments at which the two take turns.
 people_log=""
 people_held=""
 people_at() {
   curl -s --cacert "$etc_directory/routing/site-ca/ca.crt" --resolve "${instance}.installer.test:443:${people_address}" "$@"
 }
-# people_hold: a request that says more is coming, and never sends it. Again whenever it was ended.
+# people_hold: once the Dashboard is back, somebody holds a connection open, as a screen does: a proxy that is replaced
+# would wait for it, and let nobody in. It is a request that says more is coming, and never sends it. Not before: the API
+# gives a request half a minute to finish when it stops (HTTP_DRAIN_TIMEOUT_MS), and ends a screen's by itself.
 people_hold() {
+  until grep -q ' page ' "$people_log" 2>/dev/null && [[ "$(tail -n 1 "$people_log")" == *" dashboard" ]]; do sleep 0.2; done
   while :; do
     people_at -o /dev/null --http1.1 -H "Origin: https://${instance}.installer.test" -H 'Content-Type: application/json' \
       -H 'Content-Length: 9' --data '{' "https://${instance}.installer.test/api/v1/device-pairing/requests" || true
@@ -716,7 +718,8 @@ people_begin() {
     while :; do
       status="$(people_at --max-time 5 -o "$work/people.answer" -w '%{http_code}' -H 'Accept: text/html' \
         "https://${instance}.installer.test/settings/system" 2>/dev/null)" || status=000
-      seen="$(grep -o 'data-waiting="[a-z]*"' "$work/people.answer" 2>/dev/null | cut -d'"' -f2)" || seen=""
+      seen=""
+      [[ ! "$(cat "$work/people.answer" 2>/dev/null)" =~ data-waiting=\"([a-z]+)\" ]] || seen="${BASH_REMATCH[1]}"
       if [[ "$status" == 503 && -n "$seen" ]]; then status="page ${seen}"; elif [[ "$status" == 200 ]]; then status=dashboard; fi
       printf '%s %s\n' "$(date +%s%3N)" "$status" >>"$people_log"
       sleep 0.2

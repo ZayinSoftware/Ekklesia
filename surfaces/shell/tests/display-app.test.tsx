@@ -1187,10 +1187,12 @@ describe("display host — continuity across reconnects and revocation", () => {
       return json({ code: "NOT_FOUND" }, 404);
     }) as unknown as typeof globalThis.fetch;
     const display = countingArtifact();
+    const connectivity = controllableConnectivity();
     await act(async () => {
       root.render(
         <DisplayApp
           config={{ apiBaseUrl, fetch }}
+          connectivity={connectivity.source}
           importModule={display.importModule}
           moduleId="announcements"
           offlineIndicatorDelayMs={0}
@@ -1203,6 +1205,8 @@ describe("display host — continuity across reconnects and revocation", () => {
     const waiting = query("display-host-connecting");
     expect(waiting?.textContent).toBe("Connecting to the serverTrying again…");
     const asked = vi.mocked(fetch).mock.calls.length;
+    // The browser may say that it is offline, too. One of the two is enough.
+    await connectivity.emit("offline");
     // React shows what changed at the end of each of these.
     for (const pause of [50, 80, 120]) {
       await act(async () => {
@@ -1211,6 +1215,7 @@ describe("display host — continuity across reconnects and revocation", () => {
     }
     expect(vi.mocked(fetch).mock.calls.length).toBeGreaterThan(asked + 1);
     expect(query("display-host-connecting")).toBe(waiting);
+    expect(query("display-offline")).toBeNull();
     expect(container.querySelector("button")).toBeNull();
 
     up = true;
