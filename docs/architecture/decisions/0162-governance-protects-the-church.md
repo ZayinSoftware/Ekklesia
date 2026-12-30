@@ -374,13 +374,13 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
   - its history is whole, and fits every other place, every anchor and every signed list that is known;
   - its last sign of life is **less than 30 days old when the restore takes it over,** by a time that something outside the server confirms
     (0155 §11).
-- **What gives authority, lowers a protection or destroys counts only once it is in every place that is set up,** read back. While one can't be
-  reached, nothing of that kind happens.
+- **What gives authority, lowers a protection or destroys counts only once it is in every place that is set up,** read back, and marked there
+  as complete. While one can't be reached, nothing of that kind happens.
 - **What takes authority away is *in effect here* at once:** an administrator's end or pause, a key on hold, the key of a keyholder whom two
   others replace, and giving up one's own administration. From that second nobody can do anything with it on this server, whether a place can
   be reached or not. **It is done only when it is *safe for a restore*,** which is when every place has it. Until then the page says that it
   isn't yet, and why, and nothing else of §2 is carried out, except to take more away. That exception holds wherever this section says that
-  nothing protected changes. A change that was on its way at that moment is stopped, and is void unless every place had it before.
+  nothing protected changes. A change that was on its way and not carried out at that moment is void.
 - **Why that proves it.** Whatever was reported as done is in the place. When the old server stopped doesn't matter, and nobody's word for it
   counts.
 - **What can be missing** is an end that was in effect here and not safe for a restore when the server was lost. Whoever asked for it was told
@@ -391,10 +391,10 @@ Settings → Keyholders, the Overview and Doctor show one of three states. It sa
 - **A place is taken out** by an entry in the place itself. If it is gone, more than half of the keyholders agree to go on without it (with
   three that is two, and never fewer than two), and that counts after 30 days.
 - **Only one installation can go on from there, as long as the places can be reached.** A restore takes over by writing the next number into
-  each place, and a place gives each number once. What the old installation had brought into every place before that is included. What it
-  hadn't is void on both sides, except what takes authority away, which stays in effect in the old one. If two restores begin at once, the one
-  that comes second stops. **Until a restore has every place that is set up, nothing protected changes in it.** A trial of a restore only
-  reads. It takes nothing over, and nobody counts in it.
+  each place, and a place gives each number once. A change is included if the old installation had marked it as complete before that, which it
+  does only once every place has it. Otherwise it is void on both sides, wherever it stands. What takes authority away stays in effect in the
+  old one. If two restores begin at once, the one that comes second stops. **Until a restore has every place that is set up, nothing protected
+  changes in it.** A trial of a restore only reads. It takes nothing over, and nobody counts in it.
 - **A place that is gone for good is the one exception** *(decided by the maintainer, 2026-12-30, 20:50 UTC)*, for a restore and for a server
   that runs on after its storage broke. More than half of the keyholders agree to go on without it, as above. Everyone on the list is told, and
   any one of them can stop it during the 30 days. **Its limit, said plainly:** if the place isn't gone but only out of sight, somebody could
