@@ -243,7 +243,7 @@ describe.skipIf(!earlierFits)("the earlier release against a database migrated t
       // Ada's, of the accepted permission; Sam's, of the one whose flag waits (as a flag withdrawn
       // after the grant leaves one): preserved, and giving nothing here. Both are the row and record
       // that a module's grant leaves, without Core's writer: that is a database function of migration
-      // 0028, which this database doesn't have yet.
+      // 0029, which this database doesn't have yet.
       await seedRelationshipGrant(runtime, {
         account: "u_ada",
         moduleId: "people",

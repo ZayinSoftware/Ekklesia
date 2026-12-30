@@ -1,5 +1,4 @@
 import type { PermissionId, ProtectionLevel } from "@ekklesia/contracts";
-import { encryptionActivation } from "../encryption/index.js";
 import { OWNER_BYPASS_IN_FORCE } from "./evaluator.js";
 import {
   CORE_ACCOUNT_SELF_MANAGE,
@@ -69,7 +68,7 @@ export interface ProtectedLevelConditions {
 /**
  * The rule itself, over explicit conditions: why protected levels are refused, or `undefined` when
  * they may be used. The owner bypass refuses them everywhere. Inactive encryption refuses them in
- * production only, because development and test run with encryption on once it exists (task 50).
+ * production only, because development and test run with encryption on (task 50).
  */
 export function protectedLevelRefusalFor(
   conditions: ProtectedLevelConditions,
@@ -83,14 +82,19 @@ export function protectedLevelRefusalFor(
 
 /**
  * Why this installation refuses protected levels, or `undefined` when it accepts them. An unknown
- * environment is production, so nothing is relaxed by omission. In this release the owner bypass is
- * in force, so the answer is always `owner-bypass`.
+ * environment is production, and encryption nobody checked is inactive, so nothing is relaxed by
+ * omission. In this release the owner bypass is in force, so the answer is always `owner-bypass`.
+ *
+ * `encryptionActive` is Core's one activation check (`encryption/activation.ts`), read from the
+ * database. Module discovery runs before the database is read and passes nothing, which refuses;
+ * task 27b, which retires the owner bypass, passes the answer where the refusal is then decided by it.
  */
 export function protectedLevelRefusal(
   environment: ProtectionEnvironment = "production",
+  encryptionActive = false,
 ): ProtectedLevelRefusalReason | undefined {
   return protectedLevelRefusalFor({
-    encryptionActive: encryptionActivation().active,
+    encryptionActive,
     environment,
     ownerBypass: OWNER_BYPASS_IN_FORCE,
   });

@@ -19,7 +19,7 @@ import {
  *
  * - **On Core's own connection,** it reads Core's Account tables.
  * - **In a handler's transaction** (`moduleId` given), it asks a database function (ADR 0153 §4;
- *   migration 0028), because that connection is the module's. It runs there (ADR 0085 §6.3) so that it
+ *   migration 0029), because that connection is the module's. It runs there (ADR 0085 §6.3) so that it
  *   sees the state the handler's effects will commit against.
  */
 

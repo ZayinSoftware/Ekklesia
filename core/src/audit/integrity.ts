@@ -699,7 +699,7 @@ export const EXPECTED_EVENT_DELIVERY_FUNCTIONS: readonly ExpectedSecurityAuditFu
   );
 
 /**
- * Core's part of a module's transaction, as migration 0028 created its functions (ADR 0153 §4), and the
+ * Core's part of a module's transaction, as migration 0029 created its functions (ADR 0153 §4), and the
  * helpers they call as the owner. A replaced one could give a permission nobody approved, or change one
  * without its record.
  */

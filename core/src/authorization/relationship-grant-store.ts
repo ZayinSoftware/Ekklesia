@@ -15,7 +15,7 @@ import { PERMISSION_RECORD_LOCK_TIMEOUT_MS } from "./suspension.js";
  * together or not at all. Nothing here begins, commits, or rolls back anything; a refusal or failure
  * throws, and the caller's savepoint undoes whatever was done, the locks it took included.
  *
- * **Each write is one database function** (ADR 0153 §4; migration 0028): every lock, check, write, and
+ * **Each write is one database function** (ADR 0153 §4; migration 0029): every lock, check, write, and
  * record is in it, so the connection needs no right to Core's tables. These are the forms that take the
  * module's id, for modules that share one database role.
  *

@@ -13,7 +13,7 @@ import { PERMISSION_RECORD_LOCK_TIMEOUT_MS } from "../src/authorization/suspensi
 import { CORE_FUNCTION_MANIFEST } from "../src/database/index.js";
 
 /**
- * Migration 0028's functions, as text (ADR 0153 §4): what each may be, who may call it, and the bounds it
+ * Migration 0029's functions, as text (ADR 0153 §4): what each may be, who may call it, and the bounds it
  * shares with Core's code. What they do is `module-transaction-functions.integration.ts`'s.
  */
 
@@ -21,7 +21,7 @@ const migration = () =>
   readFile(
     path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
-      "../drizzle/0028_module_transaction_functions.sql",
+      "../drizzle/0029_module_transaction_functions.sql",
     ),
     "utf8",
   );
@@ -58,7 +58,7 @@ const OWN = [
   "ekklesia_core_module_grant_revoke",
 ];
 
-describe("migration 0028's functions (ADR 0153 §4)", () => {
+describe("migration 0029's functions (ADR 0153 §4)", () => {
   it("creates exactly the functions the protection check expects, takes them from PUBLIC, and records each digest", async () => {
     const sql = await migration();
     const names = (await createdFunctions()).map((fn) => fn.name).sort();

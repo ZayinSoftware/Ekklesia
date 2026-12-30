@@ -296,7 +296,8 @@ async function applyCoreMigrations(url: string): Promise<void> {
       "core:0025_installation_identity_branding",
       "core:0026_security_audit_mail_applied",
       "core:0027_password_reset_stored_hashed",
-      "core:0028_module_transaction_functions",
+      "core:0028_encryption_keys",
+      "core:0029_module_transaction_functions",
     ]);
     expect(aggregate.migrations[0]?.checksum).toBe(
       "f8f2086ef06f7a6943e8ffc4350bb010b37aed04c0a72030d2b153c986b1325f",

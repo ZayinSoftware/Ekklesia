@@ -1126,7 +1126,7 @@ suites that share `core/tests/support/event-installation.ts`:
 `core/tests/account-event-registration.test.ts` run in `pnpm verify`. What it guarantees is in
 [event-delivery.md](event-delivery.md).
 
-Core's part of a module's transaction (ADR 0153 §4, migration 0028) is proven in the same run by
+Core's part of a module's transaction (ADR 0153 §4, migration 0029) is proven in the same run by
 `core/tests/module-transaction-functions.integration.ts`, on logins of the kind modules will have
 (`core/tests/support/module-login.ts`):
 - the functions work there with the module's own change, together or not at all, though the login can

@@ -567,7 +567,8 @@ describe.sequential("migration 0024 through the supported full backup and restor
       "core:0025_installation_identity_branding",
       "core:0026_security_audit_mail_applied",
       "core:0027_password_reset_stored_hashed",
-      "core:0028_module_transaction_functions",
+      "core:0028_encryption_keys",
+      "core:0029_module_transaction_functions",
     ]);
     await seal(source);
     expectReleasedObjects(await objects(source));
@@ -628,7 +629,8 @@ describe.sequential("migration 0024 through the supported full backup and restor
         "core:0025_installation_identity_branding",
         "core:0026_security_audit_mail_applied",
         "core:0027_password_reset_stored_hashed",
-        "core:0028_module_transaction_functions",
+        "core:0028_encryption_keys",
+        "core:0029_module_transaction_functions",
       ]);
       expectReleasedObjects(await objects(target));
       await seal(target);
