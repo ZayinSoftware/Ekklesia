@@ -91,8 +91,10 @@ same program. No second system is added.
                          └─ 3 seconds at most. Then it is saved in any case
 ```
 
-1. **The line first.** It says what is being taken back, for which reference, and all that is needed to do it again. It is numbered, chained to the line
-   before, signed, and encrypted by Core like an entry. Nobody's name is in it. A recorder has it only when it was read back from there.
+1. **The line first,** once everything was checked: who asks, whether they may, and every yes that is needed. Otherwise a refused request would leave
+   a line that takes something away. It says what is being taken back, for which reference, and all that is needed to do it again. It is numbered,
+   chained to the line before, signed, and encrypted by Core like an entry. Nobody's name is in it. A recorder has it only when it was read back from
+   there.
 2. **Then the withdrawal itself,** in any case, at the latest after 3 seconds. A drive or a storage in the building should answer in some hundredths
    of a second. The 3 seconds are a first number, to be settled with a real storage. The copying program does the writing and Core only waits for it,
    so a storage that hangs holds nothing up.
@@ -105,6 +107,11 @@ same program. No second system is added.
    the wait and §4 are then the same for all of them. Otherwise whoever reads that mailbox could tell a no from a yes.
 5. **A line without its withdrawal** is left when the server dies in between. After a restore it counts as done, for exactly this person and this one
    thing. Only a cancelled erasure is the other way round: it goes on waiting, and the person is asked.
+   - **The change itself can still refuse,** though everything was checked: two administrators give up their administration in the same second, and
+     the second one would be the last. Then a second line says that the first didn't take effect. **It counts only if no sign of life lies between the
+     two,** which is a minute at most. Otherwise whoever controls the server could undo any earlier withdrawal with it.
+   - If that second line can't be written, or comes too late, the first one counts after a restore. Every line that was left alone is named there: to
+     the person it is about, and for authority over the church to the two keyholders who confirm, so that they can put it right.
 6. **An ordinary restart loses nothing** and needs none of this. Core closes a line that was left open.
 
 - **What *gives* authority still counts nowhere** until every place has it (0162 §10). What is only halfway there when somebody takes something back is
@@ -317,6 +324,9 @@ With real recorders, a killed server, and invented people.
 - **The Saturday, in all five columns,** with Anna and Ben. Each row is looked at through the API and the pages.
 - The server is killed at every step between "I take it back" and the answer, and before and after every change of who counts. Whatever was in effect
   while people's information was open is there again.
+- Two administrators give up their administration in the same second. One stays, and a restore from a recorder shows the same one, also when the server
+  is killed between the first line and the second: then the page names the line. Somebody asks for what they may not have, or with one yes where two
+  are needed: no recorder gets a line. A line "didn't take effect" that is written an hour after the withdrawal it names changes nothing.
 - **The program that writes to both recorders is stopped, and the server runs on.** Each kind of §1 is taken back, one at a time: everything about
   people closes at the first. Then the server is lost, and its disk can't be read. Both recorders show the same last minute. What was taken back is
   missing, no page, entry or mail says "complete", each names 18:40 and says what to do again, and nothing is final for seven days. The old password
