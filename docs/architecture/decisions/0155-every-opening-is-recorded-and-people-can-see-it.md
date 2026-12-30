@@ -19,6 +19,8 @@
     can't be had again by a restore (§11, 0154 §5), and a faster search weakens nothing (§1);
   - **21:43:** the time is **72 hours** for `personal` and `sensitive` information. Several places for the copy, and one
     takes over from another only by what it verifiably has (§11).
+- Amended by [0166](0166-ekklesia-names-no-law-as-its-measure.md) (2026-12-30): §9's wording and §10's periods no longer wait for a
+  lawyer, and the sign ⚖ asks for nothing any more. The articles named there are reasons and examples, not a measure.
 - Carries out [0154](0154-privacy-is-a-property-of-the-platform.md) §4 to §7 and §11.
 - **Amends,** each once the part of §14 that it belongs to is built:
 

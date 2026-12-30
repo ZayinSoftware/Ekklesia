@@ -9,6 +9,9 @@
 - Date: 2026-12-28. Fourth version. The maintainer approved its direction at 21:40 UTC, with conditions that are in §5.
 - Records the maintainer's direction of 2026-12-28 for a platform-wide privacy foundation, and the answer of 02:43 UTC on
   who may give access to people's information (§5).
+- Amended by [0166](0166-ekklesia-names-no-law-as-its-measure.md) (2026-12-30): §1's second point ends, so that no law is named as the
+  measure; §16 no. 3 asks for no lawyer, and no. 4 has the church confirm that it looked at its own law. The page on requirements that is
+  named below is gone.
 - Builds on, and does not change:
   - [0074](0074-account-and-person-boundary.md): an Account is a login, a Person belongs to People;
   - [0078](0078-protected-content-and-emergency-access.md): administration gives no access to content;
@@ -62,7 +65,7 @@ and app, the installer, and any hosting Ekklesia offers.
 
 - There is one Ekklesia. It has no country selector, no privacy mode, and no compliance edition.
 - **The Swiss Federal Act on Data Protection and its Ordinance are the minimum the design is measured
-  against**, wherever a church is. The [mapping](../privacy/swiss-requirements.md) says which provision each
+  against**, wherever a church is. The mapping says which provision each
   rule answers. Meeting this baseline is a design property. It is not legal compliance, for Switzerland or
   for anywhere else, and nothing in Ekklesia says that it is.
 - Ekklesia goes further where it can do so without hurting a church's work, safeguarding, or someone
