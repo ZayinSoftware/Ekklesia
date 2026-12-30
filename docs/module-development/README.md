@@ -776,7 +776,9 @@ ranges at `0.2.17`, and add `content`. If your module keeps a record about a per
 - **A subject** is whom a record can be about: a person People knows, an `own-person` that only your module knows, or a
   `group`, which is never a person by itself. A group can name the `memberField` in which a person's record says
   which one they belong to.
-- **A record class** has one period and one end, and lists its tables. For each table, say whom a row is
+- **A record class** has one period and one end, and lists its tables. Its `basis` is why it is kept: `operational`,
+  `consent`, `legal` or `safeguarding`. With the last two, and wherever it holds `safeguarding` information, it has to
+  say for how long, as `"retention": { "defaultDays": 3650 }`. For each table, say whom a row is
   `about`, or which record it is `partOf`. `columns` are the readable ones that say something about the person:
   ids, links, times, states, and numbers that queries need. A readable name, text, or address is a field with an
   exception.

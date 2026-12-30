@@ -37,6 +37,7 @@ export const MODULE_DATA_ISSUE_CODES = Object.freeze([
   "MANIFEST_RECORD_CLASS_CHILDREN_NOT_AVAILABLE",
   "MANIFEST_RECORD_CLASS_WITHOUT_KIND",
   "MANIFEST_RECORD_CLASS_RETENTION_BOUNDS",
+  "MANIFEST_RECORD_CLASS_PERIOD_REQUIRED",
   "MANIFEST_RECORD_CLASS_SHRED_WITHOUT_KEYS",
   "MANIFEST_RECORD_CLASS_ONE_PERSON",
   "MANIFEST_TABLE_ABOUT_WHOM",
@@ -480,6 +481,20 @@ export function refineModuleData(manifest: ManifestWithData, report: ReportDataI
       report(
         "MANIFEST_RECORD_CLASS_RETENTION_BOUNDS",
         "The default retention must lie between the minimum and the maximum. A class with a maximum needs a default.",
+        [...at, "retention"],
+      );
+    }
+    // What a deletion request may not end, and what is about safeguarding, never stays without a period.
+    const why =
+      recordClass.basis === "legal" || recordClass.basis === "safeguarding"
+        ? `are kept for a ${recordClass.basis} reason`
+        : own.some(({ dataClass }) => dataClass === "safeguarding")
+          ? "hold safeguarding information"
+          : undefined;
+    if (why !== undefined && defaultDays === null) {
+      report(
+        "MANIFEST_RECORD_CLASS_PERIOD_REQUIRED",
+        `Records of ${recordClass.id} ${why}. State how many days they are kept, in retention.defaultDays.`,
         [...at, "retention"],
       );
     }

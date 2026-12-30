@@ -430,6 +430,25 @@ const rules: readonly [string, (manifest: Draft, data: Draft) => void, readonly 
     ["RECORD_CLASS_RETENTION_BOUNDS data.recordClasses.0.retention"],
   ],
   [
+    "records kept for a legal reason, without a period",
+    (_, data) => {
+      data.recordClasses[0].basis = "legal";
+      for (const field of data.fields.slice(0, 3)) field.keyScope = "record";
+      data.fields[0].search = false;
+    },
+    ["RECORD_CLASS_PERIOD_REQUIRED data.recordClasses.0.retention"],
+  ],
+  [
+    "records kept for a safeguarding reason, with a minimum but no period",
+    (_, data) => {
+      data.recordClasses[0].basis = "safeguarding";
+      data.recordClasses[0].retention = { minimumDays: 365 };
+      for (const field of data.fields.slice(0, 3)) field.keyScope = "record";
+      data.fields[0].search = false;
+    },
+    ["RECORD_CLASS_PERIOD_REQUIRED data.recordClasses.0.retention"],
+  ],
+  [
     "a record class that ends by keys it doesn't have",
     (_, data) => {
       data.recordClasses[1].deletionMode = "shred";
@@ -703,6 +722,7 @@ const rules: readonly [string, (manifest: Draft, data: Draft) => void, readonly 
     "a person's key for what the law wants kept",
     (_, data) => {
       data.recordClasses[1].basis = "legal";
+      data.recordClasses[1].retention = { defaultDays: 3650 };
     },
     [
       "FIELD_SUBJECT_KEY_NOT_ALLOWED data.fields.3.keyScope",
@@ -926,11 +946,65 @@ describe("manifest version 12 (ADR 0156)", () => {
     }
   });
 
+  it("keeps nothing for a legal or safeguarding reason, and no safeguarding information, without a period", () => {
+    const kept = (basis: string, dataClass: string, retention?: object) =>
+      broken((manifest, data) => {
+        manifest.permissions.push(permission("concern.view", "read", "safeguarding"));
+        data.kinds.push({
+          ...data.kinds[0],
+          dataClass,
+          id: "concern",
+          readPermission: "people.concern.view",
+          recordClass: "concern",
+        });
+        data.recordClasses.push({
+          ...data.recordClasses[1],
+          basis,
+          id: "concern",
+          ...(retention && { retention }),
+          tables: [
+            {
+              table: "people_concern",
+              recordIdColumn: "id",
+              about: [{ subject: "person", field: "concern.person", kind: "concern" }],
+            },
+          ],
+        });
+        data.fields.push({
+          ...data.fields[3],
+          id: "concern.person",
+          keyScope: "record",
+          kind: "concern",
+          storedIn: [{ table: "people_concern", column: "person", tokenColumn: "person_token" }],
+        });
+        data.tasks.push({
+          id: "see-concerns",
+          name: "See concerns",
+          kinds: ["concern"],
+          effect: "show",
+        });
+      });
+    const refused = ["RECORD_CLASS_PERIOD_REQUIRED data.recordClasses.2.retention"];
+    for (const [basis, dataClass] of [
+      ["legal", "sensitive"],
+      ["safeguarding", "sensitive"],
+      ["operational", "safeguarding"],
+      ["consent", "safeguarding"],
+    ] as const) {
+      expect(kept(basis, dataClass), `${basis}, ${dataClass}`).toEqual(refused);
+      expect(kept(basis, dataClass, { minimumDays: 365 })).toEqual(refused);
+      expect(kept(basis, dataClass, { defaultDays: 3650 })).toEqual([]);
+    }
+    expect(kept("operational", "sensitive")).toEqual([]);
+    expect(kept("consent", "sensitive")).toEqual([]);
+  });
+
   it("allows an exception for an ordinary field, and none for safeguarding", () => {
     const readable = (dataClass: string) =>
       broken((manifest, data) => {
         manifest.permissions.push(permission("name.view", "read", "safeguarding"));
         data.recordClasses[0].deletionMode = "delete";
+        data.recordClasses[0].retention = { defaultDays: 3650 };
         data.kinds.push({
           ...data.kinds[0],
           dataClass,

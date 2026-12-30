@@ -274,7 +274,10 @@ export const moduleRecordClassDeclarationSchema = z
     children: z.boolean(),
     retention: z
       .object({
-        /** `null`: kept until someone deletes it. */
+        /**
+         * `null`: kept until someone deletes it. Not for a record class whose basis is `legal` or
+         * `safeguarding`, nor for one that holds safeguarding information: those name a period.
+         */
         defaultDays: retentionDaysSchema.nullable().default(null),
         minimumDays: retentionDaysSchema.default(0),
         /** `null`: the church may keep it for as long as it wants. */
