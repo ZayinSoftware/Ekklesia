@@ -268,6 +268,99 @@ check(
   "the session cookie is host-only on the API hostname, and the Dashboard hostname holds none",
 );
 
+// --- The published modules, and nothing else (EKKLESIA_SMOKE_SCENARIO=released, ADR 0175) ---------
+// Every page each one declares, and its display, as they were published. Nothing here knows a module:
+// its pages come from the navigation, and what is stored through it from the list.
+if (process.env.SMOKE_RELEASED_MODULES) {
+  const { readFile } = await import("node:fs/promises");
+  const list = JSON.parse(await readFile(process.env.SMOKE_RELEASED_MODULES, "utf8"));
+  const navigation =
+    await evaluate(`fetch(${JSON.stringify(`${apiOrigin}/api/v1/dashboard/navigation`)}, {
+    credentials: "include",
+  }).then((response) => response.json())`);
+  const installed = [
+    ...navigation.ungrouped,
+    ...navigation.groups.flatMap((group) => group.modules),
+  ];
+  /** What the page threw and nobody caught. Only the first line, which names what was missing. */
+  const thrown = [];
+  cdp.on((message) => {
+    if (message.sessionId === sessionId && message.method === "Runtime.exceptionThrown") {
+      const { exception, text } = message.params.exceptionDetails;
+      thrown.push(
+        String(exception?.description ?? text)
+          .split("\n")[0]
+          .slice(0, 200),
+      );
+    }
+  });
+  /** Opens one address, and says whether the module is there and works as far as a page can show it. */
+  const opens = async (moduleId, url, mounted, description) => {
+    responses.length = 0;
+    failed.length = 0;
+    thrown.length = 0;
+    await navigate(url);
+    const shown = await waitFor(mounted, description);
+    // The module's first requests come after it is on the page.
+    await new Promise((resolve) => setTimeout(resolve, 1_000));
+    const refused = responses.filter(
+      ({ status, url: address }) =>
+        status >= 400 &&
+        (address.includes(`/modules/${moduleId}/`) || address.includes(`/module-ui/${moduleId}/`)),
+    );
+    for (const { status, url: address } of refused) {
+      console.log(`info ${status} ${new URL(address).pathname}`);
+    }
+    for (const line of thrown) {
+      console.log(`info ${line}`);
+    }
+    // A request the page itself gave up on, as when it moves on, is not a failure.
+    const broken = failed.filter((failure) => !failure.canceled);
+    check(shown && refused.length === 0 && broken.length === 0 && thrown.length === 0, description);
+  };
+  for (const { module: moduleId, stores, version } of list.modules) {
+    const entry = installed.find((candidate) => candidate.module.id === moduleId);
+    check(entry !== undefined, `the Dashboard has the published ${moduleId} ${version}`);
+    if (entry === undefined) {
+      continue;
+    }
+    if (process.env.SMOKE_RELEASED_STORE) {
+      const status = await evaluate(
+        `fetch(${JSON.stringify(`${apiOrigin}/api/v1/modules/${moduleId}${stores.path}`)}, {
+          body: ${JSON.stringify(JSON.stringify(stores.body))},
+          credentials: "include",
+          headers: { "content-type": "application/json" },
+          method: "POST",
+        }).then((response) => response.status)`,
+      );
+      check(status >= 200 && status < 300, `${moduleId} stores something (${status})`);
+    }
+    const mounted = `${selector("module-container")}?.childElementCount > 0 && !${selector("module-loading")} && !${selector("module-error")}`;
+    const pages = [{ label: "first page", path: "" }, ...(entry.navigation?.pages ?? [])];
+    for (const { id, label, path } of pages) {
+      const current = `${selector(`select-${moduleId}${id === undefined ? "" : `-${id}`}`)}?.getAttribute("aria-current") === "page"`;
+      await opens(
+        moduleId,
+        `${dashboardOrigin}/${moduleId}${path === "" ? "" : `/${path}`}`,
+        `${mounted} && ${current}`,
+        `${moduleId}: ${label} opens, nothing it asks for is refused, and nothing throws`,
+      );
+    }
+    const display = entry.module.display?.url;
+    if (display) {
+      await opens(
+        moduleId,
+        `${apiOrigin}${display}`,
+        `${selector("display-module-container")}?.childElementCount > 0 && !${selector("display-error")}`,
+        `${moduleId}: its display opens, nothing it asks for is refused, and nothing throws`,
+      );
+    }
+  }
+  await cdp.send("Target.closeTarget", { targetId });
+  cdp.close();
+  process.exit(failures > 0 ? 1 : 0);
+}
+
 // --- A module UI, imported from the API's origin -------------------------------------------------
 // The first module link — never the Overview, which is the Dashboard's own landing page (ADR 0057).
 const moduleButton =

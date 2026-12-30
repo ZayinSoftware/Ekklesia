@@ -45,6 +45,14 @@
 #
 #   EKKLESIA_SMOKE_SCENARIO=upgrade bash scripts/smoke-deploy.sh
 #
+# Split topology only: EKKLESIA_SMOKE_SCENARIO=released runs the modules that were really published (ADR
+# 0175) instead of the template: every one in .github/released-modules.json, fetched from its own release
+# page and unchanged, all together on one installation. It installs and migrates them, opens every page
+# each one declares in a real browser, restarts, turns them off and on, and shows that what is in their
+# tables is the same before and after.
+#
+#   EKKLESIA_SMOKE_TOPOLOGY=split EKKLESIA_SMOKE_SCENARIO=released bash scripts/smoke-deploy.sh
+#
 # Opt-in, split topology only: EKKLESIA_SMOKE_DISPLAY_DEVICE=1 adds the display-device scenarios in
 # scripts/lib/deploy-smoke-display.mjs (pairing a kiosk browser with a persistent profile, a clean
 # restart, two pages, injected network failures, revocation), each with its own time budget.
@@ -110,9 +118,9 @@ esac
 #   lifecycle  disabling and re-enabling the module, then removing and reinstalling it
 scenario="${EKKLESIA_SMOKE_SCENARIO:-all}"
 case "$scenario" in
-all | restarts | lifecycle | upgrade) ;;
+all | restarts | lifecycle | upgrade | released) ;;
 *)
-  echo "smoke-deploy: EKKLESIA_SMOKE_SCENARIO must be all, restarts, lifecycle, or upgrade." >&2
+  echo "smoke-deploy: EKKLESIA_SMOKE_SCENARIO must be all, restarts, lifecycle, upgrade, or released." >&2
   exit 1
   ;;
 esac
@@ -137,6 +145,8 @@ if [[ "$scenario" != all && -n "${EKKLESIA_SMOKE_DISPLAY_DEVICE:-}" ]]; then
   echo "smoke-deploy: EKKLESIA_SMOKE_DISPLAY_DEVICE runs the whole lifecycle; use EKKLESIA_SMOKE_SCENARIO=all." >&2
   exit 1
 fi
+# The published module releases this commit has to keep working (released only, ADR 0175).
+released_modules_file=".github/released-modules.json"
 # runs_scenario <half>: whether this run proves that half.
 runs_scenario() { [[ "$scenario" == all || "$scenario" == "$1" ]]; }
 
@@ -372,7 +382,7 @@ if [[ -z "$image" ]]; then
   image="$built_image"
 fi
 
-if [[ "$topology" == split ]]; then
+if [[ "$topology" == split && "$scenario" != released ]]; then
   # Never a second platform image: the package is installed into module storage below, after the
   # generic image verifies it. The default keeps Core's own template smoke self-contained; downstream
   # module CI hands this harness the exact release pair it built instead.
@@ -399,6 +409,30 @@ if [[ "$topology" == split ]]; then
       fail "the packager produced an unexpected archive name."
   fi
   echo "ok   packaged ${package_archive} ($(wc -c <"$work/package/$package_archive") bytes, sha256 $(cut -d' ' -f1 "$work/package/${package_archive}.sha256"))"
+fi
+
+# The published modules this run installs, one `<id> <version> <archive> <sha256> <url>` each (released only).
+released_modules=()
+if [[ "$scenario" == released ]]; then
+  step "Fetching the published modules in ${released_modules_file}, from their own release pages"
+  mkdir -p "$work/package"
+  mapfile -t released_modules < <(
+    docker run --rm --network none --entrypoint node \
+      -v "$repository_root/scripts/lib/released-modules.mjs:/list/released-modules.mjs:ro" \
+      -v "$repository_root/${released_modules_file}:/list/released-modules.json:ro" \
+      "$image" /list/released-modules.mjs /list/released-modules.json
+  )
+  ((${#released_modules[@]} > 0)) || fail "${released_modules_file} could not be read, or lists no module."
+  for released in "${released_modules[@]}"; do
+    read -r _ _ package_archive package_sha256 package_url <<<"$released"
+    curl -fsSL --retry 5 --retry-all-errors -o "$work/package/${package_archive}" "$package_url" ||
+      fail "${package_archive} could not be downloaded from its release."
+    # Pinned in this repository, not taken from the release page: these bytes were reviewed.
+    echo "${package_sha256}  ${package_archive}" >"$work/package/${package_archive}.sha256"
+    (cd "$work/package" && sha256sum -c --quiet "${package_archive}.sha256") ||
+      fail "${package_archive} is not the package the list names."
+    echo "ok   ${package_archive} is the published package (sha256 ${package_sha256})"
+  done
 fi
 
 if [[ "$scenario" == upgrade ]]; then
@@ -978,7 +1012,123 @@ plan_output() {
   "${compose[@]}" run --rm --no-deps migrations 2>&1 || fail "migration planning failed."
 }
 
-if [[ "$topology" == split ]]; then
+# prepare_browser: what a headless Chromium needs before its first start, once the proxy is up.
+prepare_browser() {
+  # Chromium trusts this run's proxy through the public-key hash of Caddy's internal intermediate CA,
+  # which signs every certificate the test proxy serves: no CA is installed anywhere, and nothing but
+  # this run's certificates is accepted.
+  "${compose[@]}" exec -T proxy cat /data/caddy/pki/authorities/local/intermediate.crt \
+    >"$work/caddy-intermediate.crt" || fail "the test proxy's intermediate CA is unavailable."
+  spki="$(openssl x509 -in "$work/caddy-intermediate.crt" -pubkey -noout |
+    openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl base64 -A)"
+  browser_container="${project}-browser"
+  cp scripts/lib/deploy-smoke-browser.mjs "$work/browser.mjs"
+  stage browser.mjs
+}
+
+# start_owner_browser: a fresh browser, with no session of an earlier one.
+start_owner_browser() {
+  docker rm --force "$browser_container" >/dev/null 2>&1 || true
+  # The image's entry script passes its arguments on unquoted, so none may contain a space: the
+  # hostnames reach Chromium through /etc/hosts, which it reads, rather than a resolver rule.
+  # Docker's default 64 MiB /dev/shm is too small for one tab that loads the Dashboard, a module,
+  # and its live streams dozens of times: Chromium then fails requests with
+  # ERR_INSUFFICIENT_RESOURCES partway through. A real desktop has far more.
+  docker run --detach --rm --name "$browser_container" --label "${EKKLESIA_CI_LABEL}=${project}" \
+    --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp --shm-size 512m \
+    --network "$edge_network" --ip "$browser_address" "${host_mappings[@]}" \
+    "$browser_image" \
+    "--ignore-certificate-errors-spki-list=${spki}" \
+    --user-data-dir=/tmp/profile >/dev/null || fail "the headless browser did not start."
+}
+
+# run_browser_checks [<docker run arguments>...]: the browser assertions, on a fresh browser.
+run_browser_checks() {
+  start_owner_browser
+  docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
+    --label "${EKKLESIA_CI_LABEL}=${project}" \
+    --network "$edge_network" \
+    -e SMOKE_CDP_ADDRESS="${browser_address}:9222" \
+    -e SMOKE_HOSTNAME="$hostname" -e SMOKE_DASHBOARD_HOSTNAME="$dashboard_hostname" \
+    -e SMOKE_OWNER_EMAIL="$owner_email" -e SMOKE_OWNER_PASSWORD="$owner_password" \
+    -v "$daemon_work/browser.mjs:/smoke/browser.mjs:ro" "$@" \
+    --entrypoint node "$image" /smoke/browser.mjs
+}
+
+if [[ "$scenario" == released ]]; then
+  install_released_modules() {
+    local released plan
+    for released in "${released_modules[@]}"; do
+      read -r module_id _ package_archive _ <<<"$released"
+      install_test_module
+    done
+    "${compose[@]}" run --rm --no-deps migrations node core/dist/cli/apply-migrations.js >/dev/null ||
+      fail "applying the published modules' migrations failed."
+    plan="$(plan_output)"
+    grep -q '0 pending, 0 approval-blocked' <<<"$plan" ||
+      fail "a published module's migrations are not all applied."
+  }
+  # each_released_module <command...>: the command once for each module, with module_id set to it.
+  each_released_module() {
+    local released
+    for released in "${released_modules[@]}"; do
+      read -r module_id _ <<<"$released"
+      "$@"
+    done
+  }
+  expect_running() { module_check present || fail "the published ${module_id} did not run."; }
+  expect_switched_off() {
+    module_check absent served || fail "the published ${module_id} still runs after being disabled."
+  }
+  set_released_module() {
+    "${compose[@]}" run --rm --no-deps migrate node core/dist/cli/set-module-enabled.js "$1" \
+      --module "$module_id" >/dev/null || fail "${module_id} could not be changed with ${1}."
+  }
+  # released_data: a digest of every row in the current module's own tables. Prints nothing else, and
+  # fails for a module that has stored nothing, which would make "unchanged" worth nothing.
+  released_data() {
+    local rows
+    rows="$("${compose[@]}" exec -T postgres pg_dump -U ekklesia -d ekklesia --data-only --inserts \
+      --table="${module_id//-/_}_*" | grep '^INSERT INTO')" || fail "${module_id} has stored nothing."
+    echo "${module_id} $(LC_ALL=C sort <<<"$rows" | sha256sum | cut -d' ' -f1)"
+  }
+
+  step "Installing the published modules together, unchanged, migrating explicitly, and restarting the API"
+  restart_api install_released_modules
+  each_released_module expect_running
+
+  step "Opening every page of every published module in a real browser, and storing something in each"
+  prepare_browser
+  cp "$released_modules_file" "$work/released-modules.json"
+  stage released-modules.json
+  released_browser=(-v "$daemon_work/released-modules.json:/smoke/released-modules.json:ro"
+    -e SMOKE_RELEASED_MODULES=/smoke/released-modules.json)
+  run_browser_checks "${released_browser[@]}" -e SMOKE_RELEASED_STORE=1 ||
+    fail "a published module does not work in the browser."
+  stored="$(each_released_module released_data)" || fail "the published modules' data could not be read."
+
+  step "Disabling the published modules, and enabling them again"
+  restart_api each_released_module set_released_module --disable
+  each_released_module expect_switched_off
+  restart_api each_released_module set_released_module --enable
+
+  step "Recreating the API's container: the published modules come back with what was stored"
+  recreate_api
+  each_released_module expect_running
+  [[ "$(each_released_module released_data)" == "$stored" ]] ||
+    fail "what a published module had stored changed."
+  echo "ok   what each published module had stored is the same, row for row"
+  run_browser_checks "${released_browser[@]}" ||
+    fail "a published module does not work in the browser after it came back."
+
+  echo "Published modules smoke test passed: $(for released in "${released_modules[@]}"; do
+    read -r module_id module_version _ <<<"$released"
+    printf '%s %s ' "$module_id" "$module_version"
+  done)"
+  exit 0
+fi
+
+if [[ "$topology" == split && "$scenario" != released ]]; then
   step "Booting the generic image with empty module storage"
   module_check absent || fail "the image without modules did not run module-free."
 
@@ -1014,41 +1164,7 @@ if [[ "$topology" == split ]]; then
   fi
 
   step "Driving a real browser through the split Dashboard, a module, its display, and sign-out"
-  # Chromium trusts this run's proxy through the public-key hash of Caddy's internal intermediate CA,
-  # which signs every certificate the test proxy serves: no CA is installed anywhere, and nothing but
-  # this run's certificates is accepted.
-  "${compose[@]}" exec -T proxy cat /data/caddy/pki/authorities/local/intermediate.crt \
-    >"$work/caddy-intermediate.crt" || fail "the test proxy's intermediate CA is unavailable."
-  spki="$(openssl x509 -in "$work/caddy-intermediate.crt" -pubkey -noout |
-    openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | openssl base64 -A)"
-  browser_container="${project}-browser"
-  start_owner_browser() {
-    docker rm --force "$browser_container" >/dev/null 2>&1 || true
-    # The image's entry script passes its arguments on unquoted, so none may contain a space: the
-    # hostnames reach Chromium through /etc/hosts, which it reads, rather than a resolver rule.
-    # Docker's default 64 MiB /dev/shm is too small for one tab that loads the Dashboard, a module,
-    # and its live streams dozens of times: Chromium then fails requests with
-    # ERR_INSUFFICIENT_RESOURCES partway through. A real desktop has far more.
-    docker run --detach --rm --name "$browser_container" --label "${EKKLESIA_CI_LABEL}=${project}" \
-      --cap-drop ALL --security-opt no-new-privileges --tmpfs /tmp --shm-size 512m \
-      --network "$edge_network" --ip "$browser_address" "${host_mappings[@]}" \
-      "$browser_image" \
-      "--ignore-certificate-errors-spki-list=${spki}" \
-      --user-data-dir=/tmp/profile >/dev/null || fail "the headless browser did not start."
-  }
-  cp scripts/lib/deploy-smoke-browser.mjs "$work/browser.mjs"
-  stage browser.mjs
-  run_browser_checks() {
-    start_owner_browser
-    docker run --rm --read-only --cap-drop ALL --security-opt no-new-privileges \
-      --label "${EKKLESIA_CI_LABEL}=${project}" \
-      --network "$edge_network" \
-      -e SMOKE_CDP_ADDRESS="${browser_address}:9222" \
-      -e SMOKE_HOSTNAME="$hostname" -e SMOKE_DASHBOARD_HOSTNAME="$dashboard_hostname" \
-      -e SMOKE_OWNER_EMAIL="$owner_email" -e SMOKE_OWNER_PASSWORD="$owner_password" \
-      -v "$daemon_work/browser.mjs:/smoke/browser.mjs:ro" \
-      --entrypoint node "$image" /smoke/browser.mjs
-  }
+  prepare_browser
   if runs_scenario restarts; then
     run_browser_checks || fail "browser checks failed."
   fi
